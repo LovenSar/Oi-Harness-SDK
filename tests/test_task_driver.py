@@ -4,9 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.contracts import RunStatus, RunResult
+from agent_runtime.contracts import ModelResponse, RunStatus, RunResult, ToolCall, ToolResult
+from agent_runtime.policy import CapabilityPolicy, PolicyRequest
 from agent_runtime.storage import SQLiteRuntimeStore
 from agent_runtime.task_driver import TaskAdapter, TaskDriver, TurnDecision
+from agent_runtime.tools import TOOL_SPECS
 
 
 class FakeRuntime:
@@ -84,6 +86,20 @@ class SkipAdapter(FakeAdapter):
 
     def handle_skip(self):
         return self.skip_decisions.pop(0)
+
+
+class ResumePlanAdapter(FakeAdapter):
+    """声明 resume_plan 形参的适配器，记录 driver 传入的结构化续跑计划。"""
+
+    def __init__(self, decisions, **kwargs):
+        super().__init__(decisions, **kwargs)
+        self.received_plans = []
+
+    def build_runtime(self, *, cancel_event=None, resume_plan=None):
+        self.received_plans.append(resume_plan)
+        runtime = FakeRuntime(_result())
+        self.runtimes.append(runtime)
+        return runtime
 
 
 class TaskDriverTests(unittest.TestCase):
@@ -211,6 +227,99 @@ class TaskDriverTests(unittest.TestCase):
         self.assertEqual(
             self.store.task_by_request("s1", "request-1")["status"],
             "waiting_approval")
+
+    def test_resume_carries_checkpoint_turn_budget_position_into_runtime(self):
+        """E2：跑到 N 轮后崩溃重开，续跑从 checkpoint 带出 turn/预算/position，不是回到对账态。"""
+        first = FakeAdapter([
+            TurnDecision(False, "running"),
+            TurnDecision(False, "running"),
+            TurnDecision(True, "running", "interrupted"),
+        ])
+        TaskDriver(self.store, first).run()
+        # 模拟崩溃前最后一次快照：带轮次与预算计数。
+        self.store.save_checkpoint("s1", None, {
+            "turn": 3,
+            "budget": {"max_attempts": 10, "attempts_used": 2,
+                       "max_tokens": 500, "tokens_used": 40},
+            "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        })
+        # 重开进程：换一个 store 连接证明快照在库里，不靠内存残留。
+        self.store.close()
+        self.store = SQLiteRuntimeStore(self.path)
+
+        resumed = ResumePlanAdapter([TurnDecision(True, "completed", "done")])
+        outcome = TaskDriver(self.store, resumed).run(resume=True)
+
+        self.assertEqual(outcome["status"], "completed")
+        self.assertEqual(len(resumed.runtimes), 1)
+        plan = resumed.received_plans[0]
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["status"], "resumable")
+        self.assertEqual(plan["turn"], 3)
+        self.assertLessEqual(plan["position"], plan["message_count"])
+        self.assertEqual(plan["budget"].attempts_used, 2)
+        self.assertEqual(plan["budget"].tokens_used, 40)
+        self.assertEqual(plan["budget"].tokens_reserved, 0)
+
+    def test_resume_with_unknown_call_stops_reconciliation_without_runtime(self):
+        """E2：调用账存在未决调用 → 停 needs_reconciliation，不装配 runtime 续跑。"""
+        self.store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+        call = ToolCall("c2", "read_file", {"path": "x"})
+        self.store.commit_model_response(
+            "s1", "r1", "t1",
+            ModelResponse(text="go", tool_calls=(call,), history_items=()))
+        self.store.start_tool_calls("r1", [call])
+        self.store.save_checkpoint("s1", "r1", {
+            "turn": 2, "budget": {}, "unfinished_calls": [],
+            "pending_approvals": [], "subtask_refs": [],
+        })
+        self.store.create_task("s1", "task-1", "request-1", {"max_turns": 3},
+                               status="running")
+
+        adapter = ResumePlanAdapter([TurnDecision(True, "completed", "done")])
+        outcome = TaskDriver(self.store, adapter).run(resume=True)
+
+        self.assertEqual(outcome["status"], "needs_reconciliation")
+        self.assertEqual(adapter.runtimes, [])
+        self.assertEqual(outcome["resume_plan"]["status"], "needs_reconciliation")
+
+    def test_resume_with_pending_approval_stops_waiting_approval(self):
+        """E2：审批账存在 pending 请求 → 停 waiting_approval，不装配 runtime。"""
+        self.store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+        call = ToolCall("c1", "submit_flag", {"flag": "FLAG{candidate}"})
+        self.store.commit_model_response(
+            "s1", "r1", "t1",
+            ModelResponse(tool_calls=(call,),
+                          history_items=({"role": "assistant",
+                                           "tool_call_id": "c1"},)))
+        self.store.start_tool_calls("r1", [call])
+        policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
+                                  workspace="C:/work", version="policy-7")
+        decision = policy.authorize(PolicyRequest(
+            "s1", "r1", "C:/work", call, TOOL_SPECS[call.name]))
+        self.store.record_approval_request("s1", "r1", call, decision)
+        approval_result = ToolResult(
+            "c1", "submit_flag", "Approval required; tool was not executed",
+            "approval_required", "explicit approval required")
+        self.store.finish_tool_call("r1", approval_result)
+        self.store.commit_tool_results(
+            "s1", "r1", [approval_result],
+            [{"role": "tool", "tool_call_id": "c1",
+              "content": approval_result.output}])
+        self.store.finish_run("s1", "r1", "waiting_approval", {"turns": 1})
+        self.store.save_checkpoint("s1", "r1", {
+            "turn": 1, "budget": {}, "unfinished_calls": [],
+            "pending_approvals": ["c1"], "subtask_refs": [],
+        })
+        self.store.create_task("s1", "task-1", "request-1", {"max_turns": 3},
+                               status="running")
+
+        adapter = ResumePlanAdapter([TurnDecision(True, "completed", "done")])
+        outcome = TaskDriver(self.store, adapter).run(resume=True)
+
+        self.assertEqual(outcome["status"], "waiting_approval")
+        self.assertEqual(adapter.runtimes, [])
+        self.assertEqual(outcome["resume_plan"]["status"], "waiting_approval")
 
 
 if __name__ == "__main__":

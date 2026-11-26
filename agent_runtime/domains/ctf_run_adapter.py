@@ -249,6 +249,10 @@ class CTFRunAdapter(TaskAdapter):
         self._turn_index = base_turn
         self._calls_before = 0
         self._skip_decision: TurnDecision | None = None
+        # E2 续跑提示：driver 传入的结构化计划与 journal.checkpoint 的归一化视图；
+        # 无快照时为 None / 空 dict。提示只补本地基线缺口，权威结论仍以账本为准。
+        self.resume_plan: Any = None
+        self.resume_hints: dict[str, Any] = {}
         self._assemble()
 
     # ── 装配 ────────────────────────────────────────────────────────────
@@ -279,6 +283,7 @@ class CTFRunAdapter(TaskAdapter):
             self.work_dir / "runtime_state.json", self.journal_metadata,
             self.messages, prior_work=prior_work, run_lease=self.lease)
         self.messages = self.journal.messages
+        self._adopt_resume_hints()
 
         try:
             task_request = self.journal.bind_task_request(
@@ -308,6 +313,27 @@ class CTFRunAdapter(TaskAdapter):
         if reminder:
             self.messages.append({"role": "user", "content": reminder})
         self._build_model_and_executor()
+
+    def _adopt_resume_hints(self) -> None:
+        """把 checkpoint 提示并入适配器基线：轮次回补、已用令牌回补；结论仍以账本为准。
+
+        职责：消费 ``journal.resume_hints()`` 归一化后的 turn/position/预算提示，消除
+        journal.checkpoint 的死字段。输入无；无返回。前置：journal 已 open、
+        request_budget 已装配。易误解点：提示只在本地基线落后于快照时补缺口，不覆盖
+        权威账本；attempts 计数没有公开写入入口，仅作为提示保留在 resume_hints 供观测，
+        不伪造预留额度；position 只作校验提示，消息装载口径以 journal.messages 为准。
+        """
+        hints = self.journal.resume_hints()
+        self.resume_hints = hints
+        hint_turn = hints.get("turn")
+        if isinstance(hint_turn, int) and hint_turn > self._turn_index:
+            self._turn_index = hint_turn
+        hint_budget = hints.get("budget") or {}
+        hint_tokens = hint_budget.get("tokens_used")
+        if (isinstance(hint_tokens, int) and hint_tokens >= 0
+                and hint_tokens > 0
+                and self.request_budget.tokens_used == 0):
+            self.request_budget.charge_nested_tokens(hint_tokens)
 
     def _restore_invocations(self) -> None:
         services = self.services
@@ -508,7 +534,10 @@ class CTFRunAdapter(TaskAdapter):
     def task_deadline(self):
         return self.deadline_epoch
 
-    def build_runtime(self, *, cancel_event=None) -> Any:
+    def build_runtime(self, *, cancel_event=None, resume_plan=None) -> Any:
+        # E2：driver 传入的结构化续跑计划；None 表示首次运行或无快照。计划与
+        # journal.checkpoint 同源，留存供本轮装配读取 turn/position/预算提示。
+        self.resume_plan = resume_plan
         services = self.services
         turn = self._turn_index
         if ctf_task_fully_solved(self.task, self.solved):

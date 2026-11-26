@@ -629,6 +629,32 @@ class CTFRunJournal:
                 return reason if isinstance(reason, str) else ""
         return ""
 
+    def resume_hints(self) -> dict[str, Any]:
+        """消费 latest checkpoint：返回 turn/position/预算提示视图；无快照返回空提示。
+
+        职责：把 open 时读到的 ``self.checkpoint`` 降级为领域装配可用的提示，消掉只写
+        不读的死字段。输入无；输出 dict：``turn``（无则 None）、``position``、
+        ``message_count``、``position_clamped``、``budget``（原始预算 dict，可能为空）。
+        前置：journal 已 open。易误解点：这里只读提示，未完成调用与待审批不在此推导
+        （由调用账/审批账反查），也不改写消息或调用状态；messages/DB 才是权威，
+        checkpoint 只作加速提示。
+        """
+        checkpoint = self.checkpoint
+        if not isinstance(checkpoint, Mapping):
+            return {"turn": None, "position": None, "message_count": None,
+                    "position_clamped": False, "budget": {}}
+        state = checkpoint.get("state")
+        state = state if isinstance(state, Mapping) else {}
+        budget = state.get("budget")
+        turn = state.get("turn")
+        return {
+            "turn": turn if isinstance(turn, int) and turn >= 0 else None,
+            "position": state.get("message_position"),
+            "message_count": checkpoint.get("message_count"),
+            "position_clamped": bool(checkpoint.get("position_clamped")),
+            "budget": dict(budget) if isinstance(budget, Mapping) else {},
+        }
+
     def close(self) -> None:
         if self._closed:
             return

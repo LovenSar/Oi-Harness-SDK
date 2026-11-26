@@ -285,6 +285,34 @@ class CTFRunJournalTests(unittest.TestCase):
         finally:
             restored.close()
 
+    def test_resume_hints_consume_checkpoint_turn_position_budget(self):
+        """E2：重开后 journal.checkpoint 被 resume_hints 真正消费，带出 turn/position/预算提示。"""
+        journal = self._open()
+        run_id, call, result = self._record_tool_result(journal)
+        journal.mark_results_applied(run_id, [result.call_id])
+        journal.store.save_checkpoint(journal.session_id, run_id, {
+            "turn": 5,
+            "budget": {"max_attempts": 8, "attempts_used": 3,
+                       "max_tokens": 600, "tokens_used": 55},
+            "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        })
+        state = RuntimeState.from_dict(
+            json.loads(self.state_path.read_text(encoding="utf-8")))
+        journal.close()
+
+        restored = self._open(state, prior_work=True)
+        try:
+            hints = restored.resume_hints()
+            self.assertEqual(hints["turn"], 5)
+            self.assertIsNotNone(hints["position"])
+            self.assertLessEqual(hints["position"], hints["message_count"])
+            self.assertEqual(hints["budget"]["tokens_used"], 55)
+            self.assertEqual(hints["budget"]["max_attempts"], 8)
+            # 原始快照仍挂在 journal.checkpoint 上，供内核计划构造读取。
+            self.assertEqual(restored.checkpoint["state"]["turn"], 5)
+        finally:
+            restored.close()
+
     def test_changed_result_after_domain_application_fails_closed(self):
         state = RuntimeState(challenge_id="C1")
         journal = self._open(state)

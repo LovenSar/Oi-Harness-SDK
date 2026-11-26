@@ -37,12 +37,16 @@ import json
 import time
 from typing import Any, Mapping
 
+from ..budget import RequestAttemptBudget
 from ..storage_common import RuntimeStoreError, encode_json as _json
 
 CHECKPOINT_SCHEMA_VERSION = 1
 _CHECKPOINT_LIST_FIELDS = ("unfinished_calls", "pending_approvals", "subtask_refs")
 # 历史版本保留条数；最新一条始终保留，超出的旧版在 save 同事务内裁掉。
 DEFAULT_CHECKPOINT_RETENTION = 50
+# 阻塞续跑的调用状态：与 recovery.py 的 has_unknown 口径一致。结果未决的调用
+# 不能在新进程里直接续跑，必须先对账；not_started（未派发）不在此列，可重放。
+_BLOCKING_INVOCATION_STATES = ("running", "unknown", "unknown_result_committed")
 
 
 def validate_checkpoint_state(state: Mapping[str, Any]) -> None:
@@ -168,3 +172,124 @@ class CheckpointMixin:
         latest["message_count"] = actual
         latest["position_clamped"] = clamped != recorded
         return latest
+
+    # ── E2 结构化续跑计划 ──────────────────────────────────────────────
+
+    @staticmethod
+    def _coerce_counter(value: Any) -> int:
+        """把 checkpoint 预算计数字段折算为非负整数；缺失/非法按 0 处理。"""
+        if value is None:
+            return 0
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return 0
+        return number if number >= 0 else 0
+
+    @staticmethod
+    def _coerce_limit(value: Any) -> int | None:
+        """把 checkpoint 预算上限字段折算为非负整数；缺失/非法按 None（不限）处理。"""
+        if value is None:
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return None
+        return number if number >= 0 else None
+
+    @classmethod
+    def _resume_budget(cls, budget: Mapping[str, Any] | None) -> RequestAttemptBudget:
+        """把 checkpoint 预算快照折算成新建的 RequestAttemptBudget，reserved 恒为 0。
+
+        职责：checkpoint 是唯一持久化的预算来源；恢复时已用计数作为初始值，在途
+        预留额度随崩溃消失，不复原（A4）。输入 checkpoint 的 ``budget`` dict 或
+        None；输出 :class:`RequestAttemptBudget`。前置：字段为非负整数、None 或缺失。
+        易误解点：① 历史两种计数键名都认（``attempts_used`` / ``request_attempts``、
+        ``tokens_used``）；② 计数缺失按 0，上限缺失传 None 表示不限；③ 本方法不新建
+        第二套持久预留账，也不回写 checkpoint。
+        """
+        budget = budget if isinstance(budget, Mapping) else {}
+        attempts_used = cls._coerce_counter(
+            budget.get("attempts_used", budget.get("request_attempts")))
+        tokens_used = cls._coerce_counter(budget.get("tokens_used"))
+        return RequestAttemptBudget(
+            cls._coerce_limit(budget.get("max_attempts")),
+            cls._coerce_limit(budget.get("max_tokens")),
+            initial_attempts=attempts_used,
+            initial_tokens_used=tokens_used)
+
+    def _pending_approvals_for_resume(self, session_id: str) -> list[dict[str, str]]:
+        """按审批账反查待审批请求；checkpoint 里的 id 列表不作结论依据。
+
+        职责：恢复决策的待审批口径以 ``approval_requests`` 状态机为准。输入 session
+        标识；返回 ``{run_id, call_id, tool_name}`` 列表。前置：session 存在（无快照
+        时调用方已提前返回）。易误解点：只认 ``pending`` 状态；approved/rejected/
+        consumed/invalidated 均不阻塞续跑。
+        """
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT run_id, call_id, tool_name FROM approval_requests
+                   WHERE session_id=? AND status='pending'
+                   ORDER BY created_at, call_id""",
+                (session_id,)).fetchall()
+        return [{"run_id": row["run_id"], "call_id": row["call_id"],
+                 "tool_name": row["tool_name"]} for row in rows]
+
+    def build_resume_plan(self, session_id: str) -> dict[str, Any] | None:
+        """E2 装配：先跑权威账本校验链，再把 checkpoint 降级为 turn/预算/position 提示。
+
+        职责：重启时构造结构化续跑计划，供 TaskDriver 决定是否装配 runtime。顺序严格
+        按模块 docstring E2：① messages/DB 是权威（position 已由
+        :meth:`latest_checkpoint_for_resume` 按落盘条数夹取）；② 按
+        ``tool_invocations`` / ``approval_requests`` 反查未完成调用与待审批；③ 再读
+        latest checkpoint，只带 turn/budget/position 提示；④ 预算 reserved=0。
+        输入：session 标识。输出：无快照返回 None（走旧全量装载通路）；否则 dict：
+        ``status``（``resumable`` / ``needs_reconciliation`` /
+        ``waiting_approval``）、``run_id``、``version``、``turn``、``position``、
+        ``message_count``、``position_clamped``、``budget``（折算好的
+        :class:`RequestAttemptBudget`）、``unfinished_calls``（调用账反查的未决调用）、
+        ``pending_approvals``（审批账反查的待审批）、``checkpoint``（原始 latest dict，
+        仅冗余提示）。
+        前置：session 标识为非空字符串；不存在的 session 按无快照处理返回 None。
+        易误解点：checkpoint 内的 id 列表只作提示，状态结论以两张调用/审批账为准；
+        本方法只读不写，不改既有结果校验链；不固化任何领域或平台字段。
+        """
+        latest = self.latest_checkpoint_for_resume(session_id)
+        if latest is None:
+            return None
+        state = latest["state"]
+
+        query_pending = getattr(self, "list_pending_invocations", None)
+        if callable(query_pending):
+            unfinished = [
+                {"run_id": call["run_id"], "call_id": call["call_id"],
+                 "name": call["name"], "state": call["state"]}
+                for call in query_pending(session_id, _BLOCKING_INVOCATION_STATES)
+            ]
+        else:
+            # 兼容旧桩：无按状态查方法时，未决清单留空，状态决策只依赖审批账。
+            unfinished = []
+        pending_approvals = self._pending_approvals_for_resume(session_id)
+
+        if unfinished:
+            status = "needs_reconciliation"
+        elif pending_approvals:
+            status = "waiting_approval"
+        else:
+            status = "resumable"
+
+        turn = state.get("turn")
+        turn = turn if isinstance(turn, int) and turn >= 0 else None
+        return {
+            "status": status,
+            "run_id": latest["run_id"],
+            "version": latest["version"],
+            "turn": turn,
+            "position": state["message_position"],
+            "message_count": latest["message_count"],
+            "position_clamped": latest["position_clamped"],
+            "budget": self._resume_budget(state.get("budget")),
+            "unfinished_calls": unfinished,
+            "pending_approvals": pending_approvals,
+            "checkpoint": latest,
+        }

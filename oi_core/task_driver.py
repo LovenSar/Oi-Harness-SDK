@@ -7,6 +7,7 @@ subclassing :class:`TaskAdapter`; the base class only documents the contract.
 """
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -36,8 +37,14 @@ class TaskAdapter:
         """Epoch deadline, or ``None`` when no hard deadline applies."""
         raise NotImplementedError
 
-    def build_runtime(self, *, cancel_event: Any = None) -> Any:
-        """Return a configured, not-yet-run AgentRuntime for one work unit."""
+    def build_runtime(self, *, cancel_event: Any = None,
+                      resume_plan: Any = None) -> Any:
+        """Return a configured, not-yet-run AgentRuntime for one work unit.
+
+        ``resume_plan`` 为 E2 续跑计划（见 ``CheckpointMixin.build_resume_plan``）；
+        首次运行或无快照时为 None。领域装配可从中取 turn/position/预算提示；旧适配器
+        不声明该形参时，驱动按旧两参形式调用，行为不变。
+        """
         raise NotImplementedError
 
     def handle_result(self, result: Any) -> TurnDecision:
@@ -86,6 +93,28 @@ class TaskDriver:
         task_id = task["task_id"]
         generation = task["generation"]
 
+        # E2：resume 时先按权威账本构造续跑计划。未决调用/待审批直接停在对应状态，
+        # 不装配 runtime；可续跑才把计划交给领域 build_runtime。无快照或 store 不提供
+        # 构造方法时 resume_plan 为 None，走既有通路。
+        resume_plan = self._load_resume_plan(adapter.session_id) if resume else None
+        blocked = self._blocked_status(resume_plan)
+        if blocked is not None:
+            committed = self.store.commit_task_turn(
+                task_id, generation, blocked, task["checkpoint_ref"])
+            if not committed:
+                # 新一代已接管：本 worker 不 claimed 结果，停在对账状态。
+                adapter.on_stale_generation()
+                blocked = "needs_reconciliation"
+            return {
+                "task_id": task_id,
+                "generation": generation,
+                "status": blocked,
+                "checkpoint_ref": task["checkpoint_ref"],
+                "reason": ("reconciliation_required"
+                           if blocked == "needs_reconciliation" else "waiting_approval"),
+                "resume_plan": resume_plan,
+            }
+
         final_status = task["status"]
         final_ref = task["checkpoint_ref"]
         reason = ""
@@ -101,7 +130,7 @@ class TaskDriver:
                 reason = "cancelled"
                 break
 
-            runtime = adapter.build_runtime(cancel_event=self.cancel_event)
+            runtime = self._build_runtime(adapter, resume_plan)
             result = None
             if runtime is None:
                 # A domain-only turn advances state without running a runtime.
@@ -134,7 +163,56 @@ class TaskDriver:
             "status": final_status,
             "checkpoint_ref": final_ref,
             "reason": reason,
+            "resume_plan": resume_plan,
         }
+
+    @staticmethod
+    def _blocked_status(plan: dict[str, Any] | None) -> str | None:
+        """把续跑计划状态映射为阻塞续跑的任务状态；可续跑或无计划返回 None。
+
+        职责：驱动据此决定是否直接落阻塞状态、不装配 runtime。输入
+        ``build_resume_plan`` 的结果或 None；输出 ``needs_reconciliation`` /
+        ``waiting_approval`` / None。前置：plan 结构由存储层构造。易误解点：
+        ``resumable`` 与 None 都不阻塞，前者有快照可续跑，后者无快照走旧通路。
+        """
+        if plan is None:
+            return None
+        status = plan.get("status")
+        if status == "needs_reconciliation":
+            return "needs_reconciliation"
+        if status == "waiting_approval":
+            return "waiting_approval"
+        return None
+
+    def _load_resume_plan(self, session_id: str) -> dict[str, Any] | None:
+        """调用 store 的 E2 计划构造方法；store 不提供该方法时返回 None 走旧通路。"""
+        builder = getattr(self.store, "build_resume_plan", None)
+        if not callable(builder):
+            return None
+        return builder(session_id)
+
+    @staticmethod
+    def _accepts_resume_plan(adapter: TaskAdapter) -> bool:
+        """探测适配器 build_runtime 是否声明 resume_plan 形参。"""
+        try:
+            signature = inspect.signature(adapter.build_runtime)
+        except (TypeError, ValueError):
+            return False
+        return "resume_plan" in signature.parameters
+
+    def _build_runtime(self, adapter: TaskAdapter,
+                       resume_plan: dict[str, Any] | None) -> Any:
+        """装配领域 runtime；仅当适配器声明 resume_plan 形参时才传入续跑计划。
+
+        职责：向后兼容地分发 build_runtime 调用。输入适配器与续跑计划（None 表示
+        首次运行或无快照）；输出 runtime 或 None（领域只推进状态的轮次）。前置：
+        适配器实现了 build_runtime。易误解点：未声明 resume_plan 形参的旧适配器仍按
+        旧两参形式调用，避免批量改动无关领域适配器；计划只在 resume 且可续跑时非空。
+        """
+        if resume_plan is not None and self._accepts_resume_plan(adapter):
+            return adapter.build_runtime(cancel_event=self.cancel_event,
+                                         resume_plan=resume_plan)
+        return adapter.build_runtime(cancel_event=self.cancel_event)
 
     def _with_checkpoint(self, decision: TurnDecision, runtime: Any,
                          result: Any) -> TurnDecision:

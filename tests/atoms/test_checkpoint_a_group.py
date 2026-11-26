@@ -9,9 +9,10 @@ import pytest
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import ModelResponse, RunStatus, ToolCall, ToolResult
-from oi_core.policy import PolicyAction, PolicyDecision, PolicyRequest, arguments_digest
+from oi_core.policy import (CapabilityPolicy, PolicyAction, PolicyDecision,
+                            PolicyRequest, arguments_digest)
 from oi_core.storage import SQLiteRuntimeStore
-from oi_core.tools import ToolEffect, ToolSpec
+from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
 
 from fake_kit import FakeModel, FakeTool, MemoryJournal, assistant, tool_call
 
@@ -190,6 +191,118 @@ def test_e2_position_out_of_range_is_clamped(path):
         assert resumed["state"]["message_position"] == 1
         assert resumed["message_count"] == 1
         assert resumed["position_clamped"] is True
+    finally:
+        store.close()
+
+
+def test_resume_plan_carries_turn_budget_position(path):
+    """E2：可续跑计划带出 turn/预算/position；position 不超落盘条数，reserved 为 0。"""
+    store = SQLiteRuntimeStore(path)
+    store.create_session("s1", {})
+    store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+    store.append_messages("s1", [{"role": "user", "content": "m1"},
+                                  {"role": "user", "content": "m2"}], run_id="r1")
+    store.save_checkpoint("s1", "r1", {
+        "turn": 7,
+        "budget": {"max_attempts": 10, "attempts_used": 4,
+                   "max_tokens": 1000, "tokens_used": 88},
+        "unfinished_calls": ["c9"], "pending_approvals": [], "subtask_refs": [],
+    })
+    plan = store.build_resume_plan("s1")
+    try:
+        assert plan is not None
+        assert plan["status"] == "resumable"
+        assert plan["turn"] == 7
+        assert plan["position"] <= plan["message_count"]
+        budget = plan["budget"]
+        assert budget.max_attempts == 10
+        assert budget.max_tokens == 1000
+        assert budget.attempts_used == 4
+        assert budget.tokens_used == 88
+        assert budget.tokens_reserved == 0
+        # checkpoint 里的 id 列表只是提示；调用账为空，未决清单不从 checkpoint 抄。
+        assert plan["unfinished_calls"] == []
+    finally:
+        store.close()
+
+
+def test_resume_plan_budget_missing_fields_default_zero(path):
+    """A4/E2：checkpoint 缺预算字段按 0 折算；上限缺失为不限，reserved 恒为 0。"""
+    store = SQLiteRuntimeStore(path)
+    store.create_session("s1", {})
+    store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+    store.save_checkpoint("s1", "r1", {
+        "turn": 1, "budget": {},
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+    })
+    plan = store.build_resume_plan("s1")
+    try:
+        assert plan is not None
+        budget = plan["budget"]
+        assert budget.max_attempts is None
+        assert budget.max_tokens is None
+        assert budget.attempts_used == 0
+        assert budget.tokens_used == 0
+        assert budget.tokens_reserved == 0
+    finally:
+        store.close()
+
+
+def test_resume_plan_unknown_call_blocks_reconciliation(path):
+    """E2-②：调用账存在 running 调用 → needs_reconciliation，不进入续跑通路。"""
+    store = SQLiteRuntimeStore(path)
+    store.create_session("s1", {})
+    store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+    call = ToolCall("c2", "read_file", {"path": "x"})
+    store.commit_model_response(
+        "s1", "r1", "t1",
+        ModelResponse(text="go", tool_calls=(call,), history_items=()))
+    store.start_tool_calls("r1", [call])
+    store.save_checkpoint("s1", "r1", {
+        "turn": 2, "budget": {}, "unfinished_calls": [],
+        "pending_approvals": [], "subtask_refs": [],
+    })
+    plan = store.build_resume_plan("s1")
+    try:
+        assert plan["status"] == "needs_reconciliation"
+        assert [item["call_id"] for item in plan["unfinished_calls"]] == ["c2"]
+    finally:
+        store.close()
+
+
+def test_resume_plan_pending_approval_blocks_waiting_approval(path):
+    """E2-②：审批账存在 pending 请求 → waiting_approval，不装配 runtime。"""
+    store = SQLiteRuntimeStore(path)
+    store.create_session("s1", {})
+    store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+    call = ToolCall("c1", "submit_flag", {"flag": "FLAG{candidate}"})
+    store.commit_model_response(
+        "s1", "r1", "t1",
+        ModelResponse(tool_calls=(call,),
+                      history_items=({"role": "assistant",
+                                       "tool_call_id": "c1"},)))
+    store.start_tool_calls("r1", [call])
+    policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
+                              workspace="C:/work", version="policy-7")
+    decision = policy.authorize(PolicyRequest(
+        "s1", "r1", "C:/work", call, TOOL_SPECS[call.name]))
+    store.record_approval_request("s1", "r1", call, decision)
+    approval_result = ToolResult(
+        "c1", "submit_flag", "Approval required; tool was not executed",
+        "approval_required", "explicit approval required")
+    store.finish_tool_call("r1", approval_result)
+    store.commit_tool_results(
+        "s1", "r1", [approval_result],
+        [{"role": "tool", "tool_call_id": "c1", "content": approval_result.output}])
+    store.finish_run("s1", "r1", "waiting_approval", {"turns": 1})
+    store.save_checkpoint("s1", "r1", {
+        "turn": 1, "budget": {}, "unfinished_calls": [],
+        "pending_approvals": ["c1"], "subtask_refs": [],
+    })
+    plan = store.build_resume_plan("s1")
+    try:
+        assert plan["status"] == "waiting_approval"
+        assert [item["call_id"] for item in plan["pending_approvals"]] == ["c1"]
     finally:
         store.close()
 
