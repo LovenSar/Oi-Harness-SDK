@@ -58,6 +58,12 @@ class ControlState:
     turn: int = 0
     max_turns: int = 0
     needs_followup: bool = False
+    # Whether a connection/timeout failure may be retried at all. Answers the
+    # question "is there still an untried model to fall back to?"; the loop
+    # fills it from fallback availability and whether the fallback was used.
+    # Default True preserves the existing retry semantics when the loop does
+    # not supply a value.
+    retry_permitted: bool = True
 
 
 @dataclass(frozen=True)
@@ -117,6 +123,9 @@ def decide_next(event: ControlEvent, state: ControlState) -> ControlDecision:
         return ControlDecision(NextAction.COMPACT_RETRY)
 
     if event is ControlEvent.MODEL_CONNECTION_FAILURE:
+        if not state.retry_permitted:
+            return ControlDecision(NextAction.STOP, RunStatus.MODEL_ERROR,
+                                   "connection failure not retryable: no fallback configured or fallback already used")
         if (state.fallback_available
                 and state.connection_streak >= state.fallback_threshold):
             return ControlDecision(NextAction.SWITCH_FALLBACK)

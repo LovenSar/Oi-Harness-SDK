@@ -181,6 +181,43 @@ def test_connection_failure_switches_fallback_at_threshold():
     assert result.status is RunStatus.COMPLETED
 
 
+def test_connection_failure_stops_without_fallback():
+    """无 fallback：首次连接失败即 MODEL_ERROR，不再无限重试；事件文案保持旧样。"""
+    journal = MemoryJournal()
+    primary = FakeModel([
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+    ])
+
+    result = _build(primary, journal=journal, max_turns=5).run()
+
+    assert result.status is RunStatus.MODEL_ERROR
+    model_events = [payload for kind, payload in _events(journal) if kind == "runtime_error"]
+    assert model_events and model_events[0]["category"] == "model"
+    assert "timeout" in model_events[0]["error"]
+    assert primary.complete_calls == 1
+
+
+def test_connection_fallback_stops_after_switching_once():
+    """有 fallback：第 3 次失败切备用模型；备用模型再失败即停，不重复切同一对象。"""
+    journal = MemoryJournal()
+    primary = FakeModel([
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+    ])
+    backup = FakeModel([ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT)])
+
+    result = _build(primary, journal=journal, fallback_model=backup,
+                    fallback_threshold=3, max_turns=5).run()
+
+    fallback_events = [payload for kind, payload in _events(journal) if kind == "model_fallback"]
+    assert len(fallback_events) == 1
+    assert primary.complete_calls == 3
+    assert backup.complete_calls == 1
+    assert result.status is RunStatus.MODEL_ERROR
+
+
 # ── 能力接线：注入的 ModelCapabilities 进入请求上下文 ───────────────────────
 
 

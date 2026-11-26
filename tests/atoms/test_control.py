@@ -91,6 +91,24 @@ def test_connection_failure_without_fallback_keeps_retrying():
     assert decision.action is NextAction.RETRY
 
 
+def test_connection_failure_stops_when_retry_not_permitted():
+    # Even with a fallback advertised and streak at threshold, once no retry
+    # channel remains the connection failure must stop before the fallback
+    # branch can switch to the same model again.
+    decision = decide_next(ControlEvent.MODEL_CONNECTION_FAILURE,
+                           state(connection_streak=3, fallback_threshold=3,
+                                 fallback_available=True, retry_permitted=False))
+    assert decision.action is NextAction.STOP
+    assert decision.status is RunStatus.MODEL_ERROR
+
+
+def test_connection_failure_switches_fallback_when_retry_permitted():
+    decision = decide_next(ControlEvent.MODEL_CONNECTION_FAILURE,
+                           state(connection_streak=3, fallback_threshold=3,
+                                 fallback_available=True, retry_permitted=True))
+    assert decision.action is NextAction.SWITCH_FALLBACK
+
+
 def test_unknown_side_effect_outranks_approval():
     decision = decide_next(ControlEvent.TOOLS_COMPLETED,
                            state(side_effect_unknown=True, approval_required=True))

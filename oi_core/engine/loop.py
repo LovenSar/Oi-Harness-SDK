@@ -559,13 +559,17 @@ class RunLoopMixin:
                 is_connection = exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION)
                 # D5：连续连接/超时失败计数；是否切 fallback、是否重试由 control 决策表给出。
                 self._runtime_conn_streak = self._runtime_conn_streak + 1 if is_connection else 0
+                retry_permitted = (self._fallback_model is not None
+                                   and not getattr(self, "_fallback_used", False))
                 decision = self._decide(
                     ControlEvent.MODEL_CONNECTION_FAILURE if is_connection else ControlEvent.MODEL_OTHER_ERROR,
                     connection_streak=self._runtime_conn_streak,
                     fallback_threshold=self._fallback_threshold,
-                    fallback_available=self._fallback_model is not None)
+                    fallback_available=self._fallback_model is not None,
+                    retry_permitted=retry_permitted)
                 if decision.action is NextAction.SWITCH_FALLBACK:
                     self.model, self._runtime_conn_streak = self._fallback_model, 0
+                    self._fallback_used = True
                     self._emit("model_fallback", reason="connection_failures",
                                threshold=self._fallback_threshold, error_kind=error_kind)
                     continue
