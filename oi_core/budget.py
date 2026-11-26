@@ -50,6 +50,13 @@ class RequestAttemptBudget:
             self._request_tokens_reserved = 0
 
     def reserve_attempt(self, token_reservation: int = 0) -> bool:
+        """Admit one model attempt and optionally reserve estimated tokens.
+
+        Ordering contract: with a token limit configured, begin_request() must
+        run first, because reservations are settled against an active request.
+        Rejection never consumes quota: a persistence veto rolls back both the
+        attempt counter and the token reservation, so retries cannot pay twice.
+        """
         if type(token_reservation) is not int or token_reservation < 0:
             raise ValueError("token_reservation must be a non-negative integer")
         with self._lock:

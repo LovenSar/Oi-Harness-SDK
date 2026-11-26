@@ -70,8 +70,13 @@ class RuntimeJournal(Protocol):
 
 def _estimate_request_tokens(model: Any, messages: Sequence[Mapping[str, Any]],
                              output_tokens: int) -> int:
-    # A missing estimator is a contract violation, not an unexpected crash.
-    # Normalize it so the loop reports a protocol error instead of "unknown".
+    """Return the adapter's request estimate computed on an isolated copy.
+
+    The deepcopy is deliberate: adapters may normalize or mutate the messages
+    they receive, and the runtime history must stay untouched. A missing
+    estimator is a contract violation, so it surfaces as ProtocolError rather
+    than an AttributeError that the loop would classify as unknown.
+    """
     estimator = getattr(model, "estimate_request_tokens", None)
     if not callable(estimator):
         raise ProtocolError("model adapter must provide estimate_request_tokens")
