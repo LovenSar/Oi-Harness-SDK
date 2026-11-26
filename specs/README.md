@@ -19,18 +19,83 @@
 - 另有 JDK 21：`C:\Users\user\jdk21\bin\java.exe`（Temurin 21.0.10）。
 - PATH 里没有 `tla` / `tlc` / `alloy` 命令，仓库内也没有现成的 TLC / Alloy jar，以下载方式获取，放在 `specs\tools\`。
 
-### 下载的 jar（均为本地工具，不入 git）
+### 下载的 jar（本地工具，不入库）
 
-| 文件 | 绝对路径 | 大小 | 来源 | 入库策略 |
-|---|---|---|---|---|
-| TLC 工具包 | `C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar` | 2,274,532 B（约 2.17 MiB） | GitHub `tlaplus/tlaplus` v1.7.4 release 资产 `tla2tools.jar` | 不提交 git |
-| Alloy 发行包 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar` | 21,064,917 B（约 20.1 MiB） | Maven Central `org.alloytools:org.alloytools.alloy.dist:6.2.0` | 不提交 git（>10MB 二进制） |
+两个 jar 均放在 `specs\tools\`，由 `.gitignore` 第 85 行 `/specs/tools/*.jar` 忽略，不提交 git。下表 SHA256 为本机 `Get-FileHash -Algorithm SHA256` 实测值。
+
+#### TLC：`tla2tools-1.7.4.jar`
+
+- 版本：v1.7.4（实测启动标识 `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`）。
+- 本地路径：`C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar`
+- 大小：2,274,532 B（约 2.17 MiB）。
+- SHA256（实测）：`936A262061C914694DFD669A543BE24573C45D5AA0FF20A8B96B23D01E050E88`
+- 来源（本次实际下载地址）：
+  - Release 页：`https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4`
+  - 资产直链：`https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar`
+  - 资产名：`tla2tools.jar`，落地后改名为 `tla2tools-1.7.4.jar`。
+- 运行：Java 8+ 即可，默认 PATH 的 `java 1.8.0_503` 实测可跑：
+
+  ```powershell
+  java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg RunRecovery.tla
+  ```
+
+- 校验说明：GitHub release 未随资产提供官方校验和，上表哈希为本地实物实测；换机器重新下载后用 `Get-FileHash` 比对同值，即可确认未损坏、未被替换。
+
+#### Alloy：`alloy-dist-6.2.0.jar`
+
+- 版本：6.2.0。
+- 本地路径：`C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar`
+- 大小：21,064,917 B（约 20.1 MiB，>10MB 二进制）。
+- SHA256（实测）：`6037CBEEE0E8423C1C468447ED10F5FCF2F2743A2FFC39CB1C81F2905C0FDB9D`
+- 来源（本次实际下载地址）：
+  - Maven 坐标：`org.alloytools:org.alloytools.alloy.dist:6.2.0`
+  - 直链：`https://repo1.maven.org/maven2/org/alloytools/org.alloytools.alloy.dist/6.2.0/org.alloytools.alloy.dist-6.2.0.jar`
+- 运行：bundle 清单声明 `osgi.ee = JavaSE 17`，Java 1.8 加载不了；本机用 JDK 21（`C:\Users\user\jdk21\bin\java.exe`，Temurin 21.0.10）：
+
+  ```powershell
+  & "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
+  ```
+
+- 校验说明：Maven Central 该制品未取到 `.sha256` 侧车文件（请求 `.jar.sha256` 返回 404），上表哈希为本地实物实测；可按坐标重新下载后比对同值。
 
 补充事实：
 
 - TLC 不在 Maven Central（`org.tlaplus` 无制品），只从 GitHub releases 取得。
-- Alloy 6.2.0 的 bundle 清单声明 `osgi.ee = JavaSE 17`，在 Java 1.8 下无法加载，必须用上面的 JDK 21 启动。
-- 仓库 `.gitignore` 当前没有覆盖 `specs/tools/`；本次任务未修改 `.gitignore`，也未执行 `git add` / `git commit`。是否补忽略规则由主编排统一处理。
+- 入库策略：`.gitignore` 已含 `/specs/tools/*.jar`（第 85 行），jar 不进 git；本次未修改 `.gitignore`，也未执行 `git add` / `git commit`。
+
+### 换机器复现步骤
+
+1. 准备运行时：TLC 需要 Java 8+；Alloy 需要 JDK 17+（本机用 JDK 21，路径 `C:\Users\user\jdk21`）。
+2. 按上节地址下载两个 jar 到 `specs\tools\`，文件名与大小同上表。
+3. 校验 SHA256（PowerShell 7，在仓库根目录）：
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 specs\tools\tla2tools-1.7.4.jar
+   Get-FileHash -Algorithm SHA256 specs\tools\alloy-dist-6.2.0.jar
+   ```
+
+   `Hash` 字段应分别等于上节两个实测值；不一致说明下载损坏或版本被替换。
+4. 在 `specs\` 目录下跑 TLC：
+
+   ```powershell
+   java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg RunRecovery.tla
+   ```
+
+   预期：`1976 states generated, 631 distinct states found, 0 states left on queue`，`Model checking completed. No error has been found.`
+5. 跑 Alloy（JDK 21）：
+
+   ```powershell
+   & "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
+   ```
+
+   预期：7 条 check 全部 `UNSAT`。
+6. （可选）阴性对照，确认求解器能报反例：
+
+   ```powershell
+   & "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec tools\probe2.als
+   ```
+
+   预期：`allAboveFive ... SAT`（`1/1`）。
 
 ## 二、模型 1：TLA+ RunRecovery
 
