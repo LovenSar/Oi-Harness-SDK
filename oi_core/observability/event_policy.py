@@ -1,0 +1,38 @@
+"""Event persistence policy: which kinds must survive a crash flush.
+
+本组（B3）只定义清单与判定函数，不做批量刷写。**消费方**是将来性能组
+B1/B2 的事件批量提交：批量落盘时，``must_flush`` 返回 True 的关键 kind 必须
+同步写库（不能随整批延迟），其余观测流可以攒批。当前没有批量通路，本模块仅被
+测试与运行时引用，不改变既有逐条落盘行为。
+
+关键 kind 的判定标准：**一旦丢失，终态对账或恢复结论就无法解释**——例如运行
+是否结束、卡在审批还是待对账、是否降级、预算是否耗尽、检查点是否落失败。
+纯观测流（模型/工具进度、答题摘要、压缩体量、警告分级）不在此列。
+
+清单以仓库实际发射过的 kind 为准，不臆造不存在的 kind；新增终态类事件时必须
+同步更新本集合。
+"""
+from __future__ import annotations
+
+# 丢失后会导致对账 / 终态不可解释的事件 kind。
+CRITICAL_EVENT_KINDS: frozenset[str] = frozenset({
+    "run_summary",              # 运行终态汇总（状态、轮次、用量）
+    "needs_reconciliation",     # 存在未知副作用，待人工对账
+    "run_waiting_approval",     # 暂停等待显式审批
+    "run_stopped",              # 被取消 / 时限 / 外部指令停止
+    "model_fallback",           # 连接连败后切换备用模型
+    "budget_exceeded",          # 请求次数或模型令牌预算耗尽
+    "runtime_error",            # 未归类运行错误
+    "checkpoint_failed",        # 检查点落盘失败（恢复加速丢失，需留痕）
+    "approval_resumed",         # 审批通过后从原调用恢复
+    "turn_limit",               # 达到轮次上限的终态标记
+})
+
+
+def must_flush(kind: str) -> bool:
+    """Return True when ``kind`` is a critical event that must be durably written.
+
+    输入事件 kind 字符串；输出布尔。前置：kind 为运行时已发射的事件名。易误解点：
+    这只是持久化优先级判据，不决定事件是否发射；非关键 kind 不代表可以丢弃。
+    """
+    return kind in CRITICAL_EVENT_KINDS

@@ -87,6 +87,53 @@ class MessageLedgerMixin:
         except (TypeError, ValueError) as exc:
             raise RuntimeStoreError(f"session {session_id} has corrupt message data") from exc
 
+    def load_messages_for_resume(self, session_id: str) -> list[dict[str, Any]]:
+        """Restart load: latest summary message plus everything after its folded range.
+
+        职责：重启时装载历史。输入 session 标识；返回消息 dict 列表，按 ordinal 升序。
+        前置：session 存在。易误解点：messages/DB 是权威，摘要只裁剪被折叠区间；没有
+        source='summary' 消息时等同全量 load_messages。摘要 ``_summary_scope.end``
+        大于实际最大 ordinal 时夹取到最大值，并在该摘要消息上标
+        ``_summary_scope.clamped=True`` 留痕。原文仍可经 load_messages 全量审计读取，
+        本方法不删除任何行。
+        """
+        with self._lock:
+            summary = self._db.execute(
+                "SELECT ordinal, message_json FROM messages "
+                "WHERE session_id=? AND source='summary' ORDER BY ordinal DESC LIMIT 1",
+                (session_id,)).fetchone()
+            if summary is None:
+                return self.load_messages(session_id)
+            try:
+                summary_msg = json.loads(summary["message_json"])
+            except (TypeError, ValueError) as exc:
+                raise RuntimeStoreError("session has corrupt summary message") from exc
+            scope = summary_msg.get("_summary_scope") if isinstance(summary_msg, dict) else None
+            end = scope.get("end") if isinstance(scope, Mapping) else None
+            actual_max = self._db.execute(
+                "SELECT COALESCE(MAX(ordinal), -1) FROM messages WHERE session_id=?",
+                (session_id,)).fetchone()[0]
+            if type(end) is not int or end < 0:
+                end = actual_max
+            clamped = end > actual_max
+            if clamped:
+                end = actual_max
+            rows = self._db.execute(
+                "SELECT ordinal, message_json FROM messages WHERE session_id=? "
+                "AND (ordinal=? OR ordinal>?) ORDER BY ordinal",
+                (session_id, summary["ordinal"], end)).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                item = json.loads(row["message_json"])
+            except (TypeError, ValueError) as exc:
+                raise RuntimeStoreError(f"session {session_id} has corrupt message data") from exc
+            if row["ordinal"] == summary["ordinal"] and clamped:
+                if isinstance(item, dict) and isinstance(item.get("_summary_scope"), dict):
+                    item["_summary_scope"]["clamped"] = True
+            result.append(item)
+        return result
+
     def append_messages(self, session_id: str, messages: Iterable[Mapping[str, Any]], *,
                         run_id: str | None = None, source: str = "runtime") -> None:
         encoded = [_json(dict(message)) for message in messages]

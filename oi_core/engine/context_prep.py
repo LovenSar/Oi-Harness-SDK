@@ -91,6 +91,40 @@ class ContextPrepMixin:
             "event": event,
         }
 
+    def _persist_summary_message(self, request_messages, provenance) -> None:
+        """把压缩摘要落盘为一条 source='summary' 消息，带折叠区间元数据。
+
+        职责：压缩结果给模型看的同时，持久化一条摘要供重启裁剪历史。输入：本轮
+        请求副本消息、压缩 provenance（含 folded_ordinal_start/end）；无返回。
+        前置：journal 存在且 run 进行中。易误解点：摘要正文取请求副本里
+        SUMMARY_PREFIX 开头那条，禁止二次改写；折叠边界复用 provenance 已算好的
+        序号，不重新推导、不用 len(messages) 猜。落盘失败只发
+        summary_persist_failed 事件，不中断 run，也不写入 journal_error（摘要是
+        重启收益，不是权威数据）；请求侧压缩结果照常发送。
+        """
+        if provenance is None or self.journal is None:
+            return
+        start = provenance.get("folded_ordinal_start")
+        end = provenance.get("folded_ordinal_end")
+        if type(start) is not int or type(end) is not int:
+            return
+        summary = next(
+            (str(message.get("content") or "") for message in request_messages
+             if str(message.get("content") or "").startswith(SUMMARY_PREFIX)), "")
+        if not summary:
+            return
+        message = {
+            "role": "assistant",
+            "content": summary,
+            "_summary_scope": {"start": start, "end": end},
+        }
+        try:
+            self.journal.append_messages(self.session_id, [message],
+                                         run_id=self.run_id, source="summary")
+        except Exception as exc:
+            self._emit("summary_persist_failed",
+                       error=f"{type(exc).__name__}: {exc}"[:1000])
+
     def _world_state_briefing(self) -> str:
         """Read the bounded world-state briefing the domain supplies, if any."""
         return self._capabilities.briefing(self.workspace)

@@ -423,6 +423,8 @@ class RunLoopMixin:
                     "context_window_tokens", self.context_window_tokens)
                 self._emit("context_compacted", **compaction_payload)
                 compaction_count += 1
+                # C2：把带折叠区间的压缩摘要落盘为 summary 消息；失败不中断 run。
+                self._persist_summary_message(request_messages, context_event_payload)
             if self._journal_error:
                 status, error = self._persistence_failure()
                 break

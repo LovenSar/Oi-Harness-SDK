@@ -124,14 +124,24 @@ def review_event_payload(report: PlanReviewReport) -> dict:
     }
 
 
-def record_plan_review(store, session_id: str, run_id: str, report: PlanReviewReport):
-    """写入 plan_review。运行中走 append_event，结束后走领域事件。"""
+def record_plan_review(store, session_id: str, run_id: str, report: PlanReviewReport,
+                       *, emit=None):
+    """写入 plan_review。能走运行时发射器就走，否则保持 store 直写回退。
+
+    输入：store、会话/运行标识、已解析报告；可选 ``emit`` 为
+    ``callable(kind, **payload)``，返回事件或 None。前置：report 可序列化。
+    易误解点：传入 emit 后，事件的 session_id/run_id/trace_id/sequence 由运行时
+    填充，不再手工构造 RuntimeEvent；不传 emit 时维持今天的
+    append_event → append_run_event 回退，旧调用方只传旧参数即可工作。
+    """
+    payload = review_event_payload(report)
+    if callable(emit):
+        return emit("plan_review", **payload)
     from uuid import uuid4
 
     from .contracts import RuntimeEvent
     from .storage import RuntimeStoreError
 
-    payload = review_event_payload(report)
     event = RuntimeEvent(
         event_id=uuid4().hex, session_id=session_id, run_id=run_id,
         turn_id="", sequence=0, kind="plan_review", payload=payload,
@@ -191,8 +201,12 @@ def run_plan_review(state, *, complete, executed=(), session: PlanReviewSession 
                     parent_session_id: str = "plan-review-parent", review_turn: int = 0,
                     quality_gate: bool = False, max_deviations: int = 0,
                     max_omissions: int = 0, journal=None, journal_session_id: str = "",
-                    journal_run_id: str = ""):
-    """跑一次隔离复核。不改调用方的预算，也不增加主循环工具调用计数。"""
+                    journal_run_id: str = "", emit=None):
+    """跑一次隔离复核。不改调用方的预算，也不增加主循环工具调用计数。
+
+    ``emit`` 透传给 record_plan_review；传入时复核事件走运行时发射器，不传时
+    维持 journal 直写。其余签名与既有调用方完全兼容。
+    """
     if not callable(complete):
         raise TypeError("complete must be callable")
     session = session or open_plan_review_session(parent_session_id, review_turn)
@@ -214,7 +228,8 @@ def run_plan_review(state, *, complete, executed=(), session: PlanReviewSession 
     if journal is not None:
         if not journal_session_id or not journal_run_id:
             raise ValueError("journal session and run ids are required")
-        event = record_plan_review(journal, journal_session_id, journal_run_id, report)
+        event = record_plan_review(journal, journal_session_id, journal_run_id, report,
+                                   emit=emit)
     return PlanReviewOutcome(
         session, snapshot, raw, report,
         blocks_harvest(report, enabled=quality_gate, max_deviations=max_deviations,

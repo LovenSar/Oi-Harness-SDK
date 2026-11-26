@@ -198,7 +198,9 @@ class CTFRunJournal:
                     f"CTF journal stopped in state {current['status']}",
                 )
 
-            messages = store.load_messages(session_id)
+            # C2：重启装载走 resume 口径——最新 summary 摘要 + 折叠区间之后的消息；
+            # 原文仍可经 load_messages 审计。结果校验链、绑定与租约逻辑不变。
+            messages = store.load_messages_for_resume(session_id)
             if not messages or not all(isinstance(item, dict) for item in messages):
                 store.close()
                 raise CTFJournalError("runtime_journal_invalid", "CTF journal has no valid history")
