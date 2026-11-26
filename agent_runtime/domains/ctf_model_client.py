@@ -21,6 +21,8 @@ from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 
+from http_support import openai_chat_base
+
 from . import ctf_tool_calls
 from .ctf_usage import UsageMeter, default_meter
 
@@ -250,15 +252,7 @@ class ModelClient:
         base = env.get("LLM_BASE_URL", "") or env.get("OPENAI_BASE_URL", "")
         if not key:
             return "", LLMFailure("no_llm_key", kind="authentication")
-        base = (base or "https://api.openai.com/v1").rstrip("/")
-        if "://" not in base:
-            base = "https://" + base
-        # 本客户端说的是 OpenAI 线协议。若配置把 Anthropic 兼容前缀写进 base，
-        # 拼出来的 /anthropic/chat/completions 在多家网关上直接 404，先剥掉。
-        if base.endswith("/anthropic"):
-            base = base[: -len("/anthropic")]
-        if urlparse(base).path in {"", "/"}:
-            base += "/v1"
+        base = openai_chat_base(base)
         # 部分网关（MiniMax 等）拒绝只有 system 的消息，报 chat content is empty。
         # 无 user/assistant 轮次时补一条最小 user，保证首轮可发。
         if not any(isinstance(message, dict)

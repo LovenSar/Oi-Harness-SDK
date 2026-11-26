@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from http_support import request_json_any
+from http_support import openai_chat_base, request_json_any
 
 from ..gateway_headers import gateway_session_headers
 
@@ -192,8 +192,7 @@ class Commander:
         return "\n".join(lines)
 
     def advise(self, brief: Mapping[str, Any]) -> Advice:
-        base = self.config.base_url.rstrip("/")
-        endpoint = base if base.endswith("/v1") or "/v1/" in base else base + "/v1"
+        endpoint = openai_chat_base(self.config.base_url)
         body = {
             "model": self.config.model,
             "temperature": 0.1,

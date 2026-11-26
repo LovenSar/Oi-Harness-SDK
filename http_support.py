@@ -115,3 +115,21 @@ def request_json_any(url, token, method="GET", body=None, timeout=30,
     raw = request_raw(url, token, method, body, timeout, maximum,
                       headers=headers)
     return json.loads(raw or b"{}")
+
+
+def openai_chat_base(base: str) -> str:
+    """把配置里的 base 归一成 OpenAI 线协议的 /v1 根。
+
+    多家网关（MiniMax 等）把 Anthropic 兼容前缀写进 base；直接拼 /v1 会得到
+    /anthropic/v1/chat/completions 这类 404 路径。worker 与 commander 共用
+    这一份归一，避免两条传输路径各修各的。
+    """
+    base = (base or "https://api.openai.com/v1").rstrip("/")
+    if "://" not in base:
+        base = "https://" + base
+    if base.endswith("/anthropic"):
+        base = base[: -len("/anthropic")]
+    if urlsplit(base).path in {"", "/"} or not (
+            base.endswith("/v1") or "/v1/" in base):
+        base += "/v1"
+    return base

@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from brain.aovs.net import json_request as aovs_json_request
 from brain.aovs.util import AppError
-from http_support import HTTP_TIMING, current_timing, request_bytes, request_json
+from http_support import (HTTP_TIMING, current_timing, openai_chat_base,
+                          request_bytes, request_json)
 
 # Public, self-signed localhost test identity; never used by the application.
 CERTIFICATE = """-----BEGIN CERTIFICATE-----
@@ -322,6 +323,26 @@ class HttpDeadlineTests(unittest.TestCase):
                 request_json(self.base, '', maximum=maximum)
         self.assertEqual(self.server.requests, [])
         self.assert_no_deadline_thread()
+
+
+class OpenAIChatBaseTests(unittest.TestCase):
+    def test_anthropic_prefix_is_stripped_before_v1(self):
+        self.assertEqual(
+            openai_chat_base("https://api.minimaxi.com/anthropic"),
+            "https://api.minimaxi.com/v1")
+
+    def test_existing_v1_is_preserved(self):
+        self.assertEqual(openai_chat_base("https://svip.xty.app/v1"),
+                         "https://svip.xty.app/v1")
+        self.assertEqual(openai_chat_base("https://gw.example/v1/"),
+                         "https://gw.example/v1")
+
+    def test_bare_host_gets_v1_and_scheme(self):
+        self.assertEqual(openai_chat_base("https://api.minimaxi.com"),
+                         "https://api.minimaxi.com/v1")
+        self.assertEqual(openai_chat_base("api.minimaxi.com"),
+                         "https://api.minimaxi.com/v1")
+        self.assertEqual(openai_chat_base(""), "https://api.openai.com/v1")
 
 
 if __name__ == '__main__':
