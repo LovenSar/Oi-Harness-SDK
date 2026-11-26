@@ -5,6 +5,7 @@
  * 建模依据（仓库内真实实现，未做平台固化）：
  *   - oi_core/storage/recovery.py: recover_interrupted
  *       running 调用 -> unknown；prepared 调用 -> not_started；
+ *       executed 调用（结果批未提交）-> unknown_result_committed；
  *       恢复后按是否存在未决调用落到 needs_reconciliation /
  *       waiting_approval / interrupted。
  *   - oi_core/contracts.py: RunStatus；tool_invocations.state。
@@ -20,15 +21,16 @@ CONSTANT CallIds, BUDGET_LIMIT, MSG_LIMIT
 RunStates == {"running", "completed", "waiting_approval",
               "needs_reconciliation", "interrupted"}
 
-(* 调用状态。not_started 是 recover 对 prepared 调用的落点。 *)
+(* 调用状态。not_started 是 recover 对 prepared 调用的落点；
+   result_committed 是对账确认副作用已落账后的收口终态。 *)
 CallStates == {"prepared", "running", "executed", "unknown",
-               "unknown_result_committed", "not_started"}
+               "unknown_result_committed", "not_started", "result_committed"}
 
 (* 存在副作用不确定性、必须人工对账的调用状态 *)
-UncertainStates == {"unknown", "unknown_result_committed", "running"}
+UncertainStates == {"unknown", "unknown_result_committed", "running", "executed"}
 
 (* 已落账、可以离开未决集合的调用状态 *)
-FinishedStates == {"executed", "not_started"}
+FinishedStates == {"result_committed", "not_started"}
 
 VARIABLES
     runStatus,              (* 运行状态 *)
@@ -88,7 +90,7 @@ Start(c) ==
     /\ UNCHANGED <<runStatus, crashed, pendingApproval, checkpointExists,
                     messagePosition, persistedMessages, budgetUsed, recoveredUnknown>>
 
-(* 执行完成，结果已落账。 *)
+(* 工具执行完成；结果批尚未提交，副作用是否落账仍待对账确认。 *)
 Finish(c) ==
     /\ runStatus = "running"
     /\ crashed = FALSE
@@ -140,7 +142,8 @@ Crash ==
 
 (*
  * 恢复：对应 recovery.py 的事务。
- *   running -> unknown；prepared -> not_started；其余状态原样保留。
+ *   running -> unknown；prepared -> not_started；
+ *   executed（结果批未提交）-> unknown_result_committed；其余状态原样保留。
  *   存在 unknown/unknown_result_committed -> needs_reconciliation；
  *   否则有待审批 -> waiting_approval；否则 -> interrupted。
  *)
@@ -151,8 +154,9 @@ Recover ==
         [c \in CallIds |->
             IF calls[c] = "running" THEN "unknown"
             ELSE IF calls[c] = "prepared" THEN "not_started"
+            ELSE IF calls[c] = "executed" THEN "unknown_result_committed"
             ELSE calls[c]]
-    /\ recoveredUnknown' = {c \in CallIds : calls'[c] = "unknown"}
+    /\ recoveredUnknown' = {c \in CallIds : calls'[c] \in {"unknown", "unknown_result_committed"}}
     /\ runStatus' =
         IF \E c \in CallIds : calls'[c] \in UncertainStates
         THEN "needs_reconciliation"
@@ -175,19 +179,19 @@ Resume ==
     /\ UNCHANGED <<pendingApproval, checkpointExists, messagePosition,
                     persistedMessages, budgetUsed, recoveredUnknown>>
 
-(* 人工对账：确认副作用已落账，unknown -> executed。 *)
+(* 人工对账：确认副作用已落账，unknown/unknown_result_committed -> result_committed。 *)
 ReconcilePresent(c) ==
     /\ runStatus = "needs_reconciliation"
-    /\ calls[c] = "unknown"
-    /\ calls' = [calls EXCEPT ![c] = "executed"]
+    /\ calls[c] \in {"unknown", "unknown_result_committed"}
+    /\ calls' = [calls EXCEPT ![c] = "result_committed"]
     /\ recoveredUnknown' = recoveredUnknown \ {c}
     /\ UNCHANGED <<runStatus, crashed, pendingApproval, checkpointExists,
                     messagePosition, persistedMessages, budgetUsed>>
 
-(* 人工对账：确认未产生副作用，unknown -> not_started。 *)
+(* 人工对账：确认未产生副作用，unknown/unknown_result_committed -> not_started。 *)
 ReconcileAbsent(c) ==
     /\ runStatus = "needs_reconciliation"
-    /\ calls[c] = "unknown"
+    /\ calls[c] \in {"unknown", "unknown_result_committed"}
     /\ calls' = [calls EXCEPT ![c] = "not_started"]
     /\ recoveredUnknown' = recoveredUnknown \ {c}
     /\ UNCHANGED <<runStatus, crashed, pendingApproval, checkpointExists,

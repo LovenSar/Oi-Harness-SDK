@@ -263,7 +263,7 @@ class ReconciliationStorageMixin:
                             _json(continuation_message), now))
 
             unresolved_run = db.execute("""SELECT 1 FROM tool_invocations
-                WHERE run_id=? AND state IN ('prepared','running','executed','not_started',
+                WHERE run_id=? AND state IN ('prepared','running','executed',
                     'unknown','unknown_result_committed')
                 LIMIT 1""", (run_id,)).fetchone() is not None
             if not unresolved_run:
@@ -279,7 +279,7 @@ class ReconciliationStorageMixin:
 
             unresolved_session = db.execute("""SELECT 1 FROM tool_invocations i
                 JOIN runs r ON r.id=i.run_id WHERE r.session_id=? AND i.state IN
-                ('prepared','running','executed','not_started','unknown',
+                ('prepared','running','executed','unknown',
                  'unknown_result_committed') LIMIT 1""",
                                            (session_id,)).fetchone() is not None
             pending_approval = db.execute("""SELECT 1 FROM approval_requests

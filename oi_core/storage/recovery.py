@@ -1,6 +1,7 @@
 """Interrupted-run recovery for a session store."""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -67,6 +68,45 @@ class RecoveryMixin:
                             completed_at=COALESCE(completed_at, ?)
                             WHERE run_id=? AND call_id=? AND state='prepared'""",
                                    (payload, now, run_id, call["call_id"]))
+                    # executed 但结果批尚未提交：崩溃点在 finish_tool_call 之后、
+                    # commit_tool_results 之前，副作用是否落账无法确认，改判为
+                    # unknown_result_committed，落入既有对账通道；原状态在载荷留痕。
+                    executed_calls = db.execute(
+                        "SELECT call_id,name,result_json FROM tool_invocations "
+                        "WHERE run_id=? AND state='executed'",
+                        (run_id,),
+                    ).fetchall()
+                    reclassified: list[dict[str, Any]] = []
+                    for call in executed_calls:
+                        prior: dict[str, Any] = {}
+                        if call["result_json"]:
+                            try:
+                                parsed = json.loads(call["result_json"])
+                                if isinstance(parsed, dict):
+                                    prior = parsed
+                            except (TypeError, ValueError):
+                                prior = {}
+                        reason = "process stopped before result batch committed; side effect unknown"
+                        payload = _json({
+                            "call_id": call["call_id"], "name": call["name"],
+                            "output": prior.get("output", ""),
+                            "status": "unknown", "error": reason,
+                            "side_effect_unknown": True,
+                            "artifact_uri": prior.get("artifact_uri", ""),
+                            "exit_code": prior.get("exit_code"),
+                            "original_state": "executed",
+                        })
+                        db.execute("""UPDATE tool_invocations
+                            SET state='unknown_result_committed', result_json=?,
+                            completed_at=COALESCE(completed_at, ?)
+                            WHERE run_id=? AND call_id=? AND state='executed'""",
+                                   (payload, now, run_id, call["call_id"]))
+                        reclassified.append({
+                            "call_id": call["call_id"], "name": call["name"],
+                            "original_state": "executed",
+                            "new_state": "unknown_result_committed",
+                            "reason": reason,
+                        })
                     db.execute("""UPDATE approval_requests AS a
                         SET status='pending',approved_by=NULL,resumed_run_id=?,updated_at=?
                         WHERE resumed_run_id=? AND status='approved' AND NOT EXISTS (
@@ -92,12 +132,21 @@ class RecoveryMixin:
                     outcome = _json({
                         "recovered": True,
                         "reason": "session owner lease was available",
-                        "uncertain_calls": [call["call_id"] for call in running_calls],
+                        "uncertain_calls": [call["call_id"] for call in running_calls]
+                        + [item["call_id"] for item in reclassified],
                     })
                     db.execute("UPDATE runs SET status=?, ended_at=?, outcome_json=? WHERE id=?",
                                (state, now, outcome, run_id))
                     db.execute("UPDATE sessions SET status=?, updated_at=? WHERE id=?",
                                (state, now, owner_session))
+                    if reclassified:
+                        self._append_event_tx(
+                            db, owner_session, run_id, "", "needs_reconciliation",
+                            {"run_id": run_id,
+                             "calls": [item["call_id"] for item in reclassified],
+                             "reclassified": reclassified,
+                             "reason": "interrupted before result batch committed"},
+                            now)
                     recovered.append({"run_id": run_id, "session_id": owner_session,
                                       "status": state})
             finally:

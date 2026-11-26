@@ -559,16 +559,23 @@ class RuntimeStorageTests(unittest.TestCase):
         self.store = SQLiteRuntimeStore(self.path)
         self.store.recover_interrupted("s1")
 
+        # 批未提交的 executed 残留同样改判未决；先收口 c1，c2 仍阻塞会话，
+        # 不会被静默提升为已落账终态。
         self.store.reconcile_tool_call(
             "s1", "r1", "c1", "completed", "checked external record", True, "local-user")
 
         invocations = self.store.list_tool_invocations("r1")
         self.assertEqual([item["state"] for item in invocations], [
-            "reconciled_result_committed", "result_committed"])
-        messages = self.store.load_messages("s1")
-        self.assertTrue(any("Tool results:" in item.get("content", "") and
-                            "known output" in item.get("content", "")
-                            for item in messages))
+            "reconciled_result_committed", "unknown_result_committed"])
+        self.assertEqual(self.store.get_session("s1")["status"], "needs_reconciliation")
+
+        self.store.reconcile_tool_call(
+            "s1", "r1", "c2", "completed", "read-only output already in ledger", True,
+            "local-user")
+
+        invocations = self.store.list_tool_invocations("r1")
+        self.assertEqual([item["state"] for item in invocations], [
+            "reconciled_result_committed", "reconciled_result_committed"])
         self.assertEqual(self.store.get_session("s1")["status"], "idle")
 
     def test_interrupted_before_tools_is_not_misreported_as_completed(self):
