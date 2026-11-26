@@ -31,6 +31,7 @@ from .hooks import (
 )
 from ..observability.probes import message_shape, safe_metrics
 from .adapters import _estimate_request_tokens
+from .intent import ResponseIntent, classify_response
 
 MODEL_TEXT_PREVIEW = 4000
 MODEL_REASONING_PREVIEW = 4000
@@ -622,8 +623,11 @@ class RunLoopMixin:
             self._runtime_conn_streak = 0
             calls = response.tool_calls
             duplicate = invocation_ids.intersection(call.id for call in calls)
-            if duplicate:
-                status, error = RunStatus.PROTOCOL_ERROR, "tool call id was reused in this run"
+            # 单一事实来源：响应语义由 intent 模块判定，循环只负责分支后果。
+            intent = classify_response(
+                response, duplicate_call_ids=frozenset(duplicate))
+            if intent.kind is ResponseIntent.PROTOCOL_DUPLICATE_CALL:
+                status, error = RunStatus.PROTOCOL_ERROR, intent.reason
                 self._emit("runtime_error", category="protocol", error=error)
                 results_seen.extend(
                     ToolResult(call.id, call.name,
@@ -634,24 +638,19 @@ class RunLoopMixin:
                 if self._journal_error:
                     status, error = self._persistence_failure()
                 break
-            if calls and not response.history_items:
-                status, error = RunStatus.PROTOCOL_ERROR, "tool calls have no assistant continuation message"
+            if intent.kind is ResponseIntent.PROTOCOL_MISSING_HISTORY:
+                status, error = RunStatus.PROTOCOL_ERROR, intent.reason
                 self._emit("runtime_error", category="protocol", error=error)
                 if self._journal_error:
                     status, error = self._persistence_failure()
                 break
-            if response.incomplete and calls:
-                status, error = RunStatus.INCOMPLETE, "incomplete response contained tool calls"
+            if intent.kind is ResponseIntent.INCOMPLETE and calls:
+                status, error = RunStatus.INCOMPLETE, intent.reason
                 self._emit("runtime_error", category="incomplete", error=error)
                 if self._journal_error:
                     status, error = self._persistence_failure()
                 break
-            truncated = (
-                _output_truncated(response)
-                and not calls
-                and not response.blocked
-                and not response.incomplete
-            )
+            truncated = intent.truncated
             if truncated and not output_escalated:
                 raised = _raised_output_limit(
                     self.model,
@@ -713,13 +712,13 @@ class RunLoopMixin:
                 continue
             if not calls:
                 needs_followup = False
-                if response.blocked:
-                    status, error = RunStatus.BLOCKED, "model provider blocked or declined the response"
+                if intent.kind is ResponseIntent.BLOCKED:
+                    status, error = RunStatus.BLOCKED, intent.reason
                     self._emit("model_blocked", text=response.text[:1000],
                                finish_reason=response.finish_reason)
-                elif response.incomplete or _output_truncated(response):
-                    status, error = RunStatus.INCOMPLETE, response.finish_reason
-                elif response.text.strip():
+                elif intent.kind is ResponseIntent.INCOMPLETE:
+                    status, error = RunStatus.INCOMPLETE, intent.reason
+                elif intent.kind is ResponseIntent.TEXT:
                     status = self._stop_status() or RunStatus.COMPLETED
                     if status != RunStatus.COMPLETED:
                         error = "run cancelled after the model response completed"
