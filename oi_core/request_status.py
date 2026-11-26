@@ -24,10 +24,18 @@ def from_session_input(record: Mapping[str, Any]) -> RequestStatus:
 
 
 def from_gateway_job(request_id: str, job: Mapping[str, Any]) -> RequestStatus:
-    """Project one host job. The job id stays the owner; there is no runtime run id."""
+    """Project one host job. The job id stays the owner; there is no runtime run id.
+
+    Binding rule: when the job carries request fingerprints they must be a
+    mapping and must contain this request id. A job without the field is
+    treated as a legacy record and is not blocked; a malformed field is a
+    protocol error rather than a silent pass, because we cannot prove binding.
+    """
     if not isinstance(job, Mapping):
         raise ProtocolError("gateway job must be an object")
     fingerprints = job.get("request_fingerprints")
+    if fingerprints is not None and not isinstance(fingerprints, Mapping):
+        raise ProtocolError("gateway job request fingerprints must be an object")
     if isinstance(fingerprints, Mapping) and request_id not in fingerprints:
         raise ProtocolError("gateway job is not bound to this request id")
     return RequestStatus(

@@ -26,6 +26,13 @@ class ModelRequestError(RuntimeError):
                  retryable: bool = False, status_code: int | None = None,
                  retry_after: float | None = None, request_attempts: int = 1,
                  input_tokens: int | None = None, output_tokens: int | None = None):
+        """Build one normalized failure.
+
+        An unrecognized ``kind`` degrades to ``UNKNOWN`` on purpose: provider
+        payloads are untrusted input and must never abort error construction.
+        A negative or non-int attempt/token count, by contrast, is a local
+        programming error and raises ``ValueError``.
+        """
         super().__init__(message)
         try:
             self.kind = ModelErrorKind(kind)

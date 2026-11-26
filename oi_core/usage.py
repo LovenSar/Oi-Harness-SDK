@@ -124,6 +124,11 @@ class UsageMeter:
         self._active.set(False)
 
     def begin_attempt(self) -> None:
+        """Open the counting window for one network attempt.
+
+        Must be paired with ``finish_attempt``. Calling it outside an active
+        ledger is a no-op: callers may reuse the meter without extra guards.
+        """
         state = self._ledger.get()
         if state is not None:
             state["request_attempts"] += 1
@@ -133,6 +138,12 @@ class UsageMeter:
             }
 
     def finish_attempt(self) -> None:
+        """Close the window and mark dimensions the provider never reported.
+
+        Only dimensions reported while the window was open count as complete;
+        a dimension absent from the response stays incomplete so snapshots can
+        return ``None`` instead of a fabricated zero.
+        """
         state = self._ledger.get()
         if state is None or state["current_attempt"] is None:
             return
@@ -145,6 +156,13 @@ class UsageMeter:
     # ── 用量记录 ───────────────────────────────────────────────────────
 
     def record_usage(self, data: Mapping[str, Any]) -> None:
+        """Fold one provider usage payload into totals and the request ledger.
+
+        Totals always accumulate, even outside a request or attempt window.
+        The request ledger only accumulates while an attempt window is open;
+        this asymmetry is deliberate, so a missed ``begin_attempt`` yields
+        correct run totals but an empty per-request snapshot.
+        """
         usage = data.get("usage") if isinstance(data, dict) else None
         if not isinstance(usage, dict):
             return
@@ -181,11 +199,16 @@ class UsageMeter:
             state["current_attempt"]["cache_miss_tokens"] = True
 
     def add_retry_wait(self, delay: float) -> None:
+        """Accumulate provider-requested backoff time for the request snapshot."""
         state = self._ledger.get()
         if state is not None:
             state["retry_wait_seconds"] += delay
 
     def finalize_duration(self, clock: Any) -> None:
+        """Freeze wall-clock duration for the request from the injected clock.
+
+        The clock is injected rather than imported so tests can pin time.
+        """
         state = self._ledger.get()
         if state is not None:
             started = state.get("started_at")
@@ -271,6 +294,7 @@ class UsageMeter:
         }
 
     def reset(self) -> None:
+        """Clear run totals only; an in-flight request ledger is untouched."""
         with self._lock:
             for key in self._totals:
                 self._totals[key] = 0
