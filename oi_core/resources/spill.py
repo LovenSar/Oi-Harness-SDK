@@ -12,6 +12,14 @@ from ..tools.shell_status import split_status_marker
 
 def spill_output(text: str, root: Path, tool: str, turn: int, limit: int = 5000,
                  artifact_id: str = "") -> tuple[str, Path | None]:
+    """Write oversized text to an artifact and return a bounded preview.
+
+    The body budget is ``limit`` minus the path header (and any status marker),
+    so a spilled observation still honours the caller's output bound instead of
+    appending a full ``limit`` slice on top of a ~150-character header. If the
+    header alone does not fit, the header is returned and the caller must clamp
+    it; otherwise the complete copy would become unreachable.
+    """
     text = str(text or "")
     if len(text) <= limit:
         return text, None
@@ -37,12 +45,17 @@ def spill_output(text: str, root: Path, tool: str, turn: int, limit: int = 5000,
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-    preview = text[:limit].rstrip()
-    _, status_marker = split_status_marker(text)
-    if status_marker and not preview.endswith(status_marker):
-        preview = f"{preview}\n{status_marker}".strip()
     # Put the path first: a preview that stops mid-line hides the fact that a
     # complete copy exists, and the solver re-fetches the same URL instead.
     header = (f"[full output: {path} | {len(text)} chars"
               " — use read_file on this path for the rest]")
+    _, status_marker = split_status_marker(text)
+    body_budget = max(0, limit - len(header) - 1)
+    preview = text[:body_budget].rstrip()
+    if status_marker and not preview.endswith(status_marker):
+        suffix = f"\n{status_marker}"
+        if len(suffix) < body_budget:
+            preview = f"{preview[:body_budget - len(suffix)].rstrip()}{suffix}"
+        else:
+            preview = suffix.strip()
     return f"{header}\n{preview}", path

@@ -299,7 +299,10 @@ class ToolExecutionMixin:
                     self._sequence, limit=limit, artifact_id=call.id,
                 )
                 if path is not None:
-                    return replace(result, output=preview, artifact_uri=str(path))
+                    # The resource layer already budgets the body, but a limit
+                    # smaller than the path header would still exceed the
+                    # caller's bound; clamp here so the contract always holds.
+                    return replace(result, output=preview[:limit], artifact_uri=str(path))
             except OSError as exc:
                 spill_error = f"{type(exc).__name__}: {exc}"[:500]
             else:

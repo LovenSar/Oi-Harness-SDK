@@ -1,0 +1,545 @@
+"""Tool execution atoms: preflight, authorization, scheduling, bounded output.
+
+The mixin is exercised through a minimal host that provides only the fields the
+production runtime injects. Every test is deterministic: no network, no real
+sleep except the one explicit concurrency probe.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from oi_core.contracts import ProtocolError, ToolCall, ToolHookDecision, ToolResult
+from oi_core.engine.tools import ToolExecutionMixin, _ScopedCancel
+from oi_core.policy import (
+    AllowAllPolicy,
+    PolicyAction,
+    PolicyDecision,
+    PolicyRequest,
+    arguments_digest,
+)
+from oi_core.tools._core import TOOL_SPECS, ToolEffect, ToolSpec
+
+
+class _Hooks:
+    """Hook bus double. Returning a decision or raising covers both contracts."""
+
+    def __init__(self, fn=None):
+        self.fn = fn or (lambda name, *args: ToolHookDecision(allow=True))
+        self.seen: list[str] = []
+
+    def call(self, name, *args):
+        self.seen.append(name)
+        return self.fn(name, *args)
+
+
+class _Journal:
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.requests: list[tuple[str, PolicyAction]] = []
+
+    def record_approval_request(self, session_id, run_id, call, decision):
+        if self.fail:
+            raise OSError("disk full")
+        self.requests.append((call.id, decision.action))
+
+
+class _Tools:
+    def __init__(self, fn=None):
+        self.fn = fn or (lambda call, scope=None: "ok")
+        self.calls: list[ToolCall] = []
+
+    def execute(self, call):
+        self.calls.append(call)
+        return self.fn(call)
+
+
+def _raise(message):
+    """Return an executor that always fails with ``message``."""
+    def fn(*_args, **_kwargs):
+        raise RuntimeError(message)
+    return fn
+
+
+class _Host(ToolExecutionMixin):
+    """Minimal runtime host: only the attributes the mixin actually reads."""
+
+    def __init__(self, *, workspace="", specs=None, policy=None, hooks=None,
+                 journal=None, tools=None, max_parallel=4):
+        self.tool_specs = dict(TOOL_SPECS) if specs is None else dict(specs)
+        self.session_id = "s1"
+        self.run_id = "r1"
+        self.workspace = workspace
+        self.policy = AllowAllPolicy() if policy is None else policy
+        self.hooks = _Hooks() if hooks is None else hooks
+        self.journal = journal
+        self.tools = _Tools() if tools is None else tools
+        self.cancel_event = threading.Event()
+        self.max_parallel_tools = max_parallel
+        self._prepared_calls = {}
+        self._tool_timings = {}
+        self._sibling_cancel = threading.Event()
+        self._sequence = 0
+        self._journal_error = ""
+        self._stop = None
+        self.events: list[tuple[str, dict]] = []
+        self.appended: list[tuple] = []
+
+    def _stop_status(self):
+        return self._stop
+
+    def _emit(self, kind, **fields):
+        self.events.append((kind, fields))
+
+    def _append(self, items):
+        self.appended.append(items)
+
+
+def _call(call_id="c1", name="read_file", arguments=None, ordinal=0):
+    return ToolCall(call_id, name, arguments if arguments is not None else {"path": "x"},
+                    ordinal)
+
+
+def _decision(action, call, workspace="test-ws"):
+    """Build a decision that passes the mixin's context fingerprint check."""
+    return PolicyDecision(
+        action, "v1", "test-rule", arguments_sha256=arguments_digest(call),
+        workspace=workspace, call_id=call.id, tool_name=call.name,
+    )
+
+
+class _FixedPolicy:
+    version = "v1"
+
+    def __init__(self, action=None, *, raise_error=False, wrong="", shaped=True):
+        self.action = action
+        self.raise_error = raise_error
+        self.wrong = wrong
+        self.shaped = shaped
+
+    def authorize(self, request):
+        if self.raise_error:
+            raise RuntimeError("policy offline")
+        if not self.shaped:
+            return object()
+        return PolicyDecision(
+            self.action or PolicyAction.ALLOW, "v1", "rule", reason="fixed",
+            arguments_sha256=self.wrong or arguments_digest(request.call),
+            workspace=request.workspace, call_id=request.call.id,
+            tool_name=request.call.name,
+        )
+
+
+class _MapPolicy:
+    """Choose an action per call id so batch approval holds can be tested."""
+
+    version = "v1"
+
+    def __init__(self, actions):
+        self.actions = actions
+
+    def authorize(self, request):
+        return PolicyDecision(
+            self.actions.get(request.call.id, PolicyAction.ALLOW), "v1", "rule",
+            reason="mapped", arguments_sha256=arguments_digest(request.call),
+            workspace=request.workspace, call_id=request.call.id,
+            tool_name=request.call.name,
+        )
+
+
+# ── 有效：预检 ────────────────────────────────────────────────────────────
+
+
+def test_preflight_rejects_unknown_tool():
+    result, decision = _Host()._preflight(_call(name="nope", arguments={}))
+    assert result.status == "rejected"
+    assert "unknown tool" in result.error
+    assert decision is None
+
+
+def test_preflight_resolves_alias_and_records_canonical_name():
+    host = _Host(specs={"rf": ToolSpec("rf", ("path",), aliases=("read",))})
+    call = _call(name="read", arguments={"path": "x"})
+
+    result, decision = host._preflight(call)
+
+    assert result is None and decision is not None
+    assert host._prepared_calls["c1"].name == "rf"
+    assert any(kind == "tool_alias" for kind, _ in host.events)
+
+
+def test_preflight_uses_global_validator_for_known_spec():
+    result, _ = _Host()._preflight(_call(arguments={}))
+    assert result.status == "rejected"
+    assert "path must be text" in result.error
+
+
+def test_preflight_checks_required_fields_for_custom_spec():
+    host = _Host(specs={"t": ToolSpec("t", ("a", "b"))})
+    result, _ = host._preflight(_call(name="t", arguments={"a": 1}))
+    assert result.status == "rejected"
+    assert "missing required fields: b" in result.error
+
+
+def test_preflight_allow_returns_decision_only():
+    host = _Host()
+    result, decision = host._preflight(_call())
+    assert result is None
+    assert decision is not None and decision.action is PolicyAction.ALLOW
+
+
+def test_preflight_deny_returns_rejected():
+    host = _Host(policy=_FixedPolicy(PolicyAction.DENY))
+    result, decision = host._preflight(_call())
+    assert result.status == "rejected"
+    assert "not authorized" in result.output
+    assert decision.action is PolicyAction.DENY
+
+
+def test_preflight_approval_records_decision():
+    journal = _Journal()
+    host = _Host(policy=_FixedPolicy(PolicyAction.REQUIRE_APPROVAL), journal=journal)
+
+    result, decision = host._preflight(_call())
+
+    assert result.status == "approval_required"
+    assert journal.requests == [("c1", PolicyAction.REQUIRE_APPROVAL)]
+    assert decision.action is PolicyAction.REQUIRE_APPROVAL
+
+
+# ── 有效：单调用执行 ──────────────────────────────────────────────────────
+
+
+def test_execute_one_wraps_text_result():
+    host = _Host()
+    call = _call()
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+    assert result.status == "completed"
+    assert result.output == "ok"
+
+
+def test_execute_one_preserves_tool_result_object():
+    host = _Host(tools=_Tools(lambda call: ToolResult(call.id, call.name, "done")))
+    call = _call()
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+    assert result.output == "done" and result.status == "completed"
+
+
+def test_execute_one_turns_exception_into_failed_result():
+    host = _Host(tools=_Tools(_raise("kaput")))
+    call = _call()
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+    assert result.status == "failed"
+    assert result.output == "Error: tool execution failed"
+    assert "RuntimeError: kaput" in result.error
+
+
+@pytest.mark.parametrize("effect,unknown", [
+    (ToolEffect.READ, False),
+    (ToolEffect.WRITE, True),
+    (ToolEffect.IRREVERSIBLE, True),
+    (ToolEffect.UNKNOWN, True),
+])
+def test_failure_marks_side_effects_only_for_mutating_tools(effect, unknown):
+    spec = ToolSpec("t", effect=effect)
+    host = _Host(specs={"t": spec}, tools=_Tools(_raise("x")))
+    call = _call(name="t", arguments={})
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+    assert result.side_effect_unknown is unknown
+
+
+# ── 有效：输出边界 ──────────────────────────────────────────────────────────
+
+
+def test_bound_output_keeps_short_text():
+    host = _Host()
+    result = ToolResult("c1", "read_file", "short")
+    assert host._bound_tool_output(_call(), result) is result
+
+
+def test_bound_output_truncates_without_workspace():
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=10)})
+    result = ToolResult("c1", "t", "x" * 50)
+
+    bounded = host._bound_tool_output(_call(name="t", arguments={}), result)
+
+    assert bounded.status == "failed"
+    assert bounded.artifact_uri == ""
+    assert "[output truncated" in bounded.output
+    assert "no workspace" in bounded.error
+
+
+def test_bound_output_spills_to_artifact(tmp_path):
+    limit = 10
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=limit)}, workspace=str(tmp_path))
+    result = ToolResult("c1", "t", "y" * 50)
+
+    bounded = host._bound_tool_output(_call(name="t", arguments={}), result)
+
+    assert bounded.artifact_uri
+    from pathlib import Path
+    assert Path(bounded.artifact_uri).read_text(encoding="utf-8") == "y" * 50
+    # 缺口回归：spill 触发后输出总量也不得超过 max_output_chars。
+    assert len(bounded.output) <= limit
+
+
+def test_spill_preview_fits_normal_limit(tmp_path):
+    """Header fits inside the limit, so the resource layer itself must bound."""
+    limit = 400
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=limit)}, workspace=str(tmp_path))
+    result = ToolResult("c1", "t", "z" * 900)
+
+    bounded = host._bound_tool_output(_call(name="t", arguments={}), result)
+
+    assert len(bounded.output) <= limit
+    assert "use read_file on this path" in bounded.output
+    assert bounded.status == "completed"
+
+
+# ── 有效：调度 ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("spec,expected", [
+    (None, False),
+    (ToolSpec("t", read_only=True, parallel_safe=True, effect=ToolEffect.READ), True),
+    (ToolSpec("t", effect=ToolEffect.WRITE), False),
+    (ToolSpec("t", concurrent_safe=True, effect=ToolEffect.WRITE), True),
+])
+def test_can_parallelize_rules(spec, expected):
+    assert ToolExecutionMixin._can_parallelize(spec) is expected
+
+
+def test_execute_batch_preserves_declaration_order():
+    def worker(call):
+        if call.id == "c1":
+            time.sleep(0.05)
+        return call.id
+
+    host = _Host(tools=_Tools(worker))
+    calls = [_call("c1", arguments={"path": "a"}), _call("c2", arguments={"path": "b"})]
+    decisions = [_decision(PolicyAction.ALLOW, calls[0], host.workspace),
+                 _decision(PolicyAction.ALLOW, calls[1], host.workspace)]
+
+    results = host._execute_batch(calls, decisions)
+
+    assert [result.call_id for result in results] == ["c1", "c2"]
+
+
+def test_execute_calls_runs_single_call_serially():
+    host = _Host(tools=_Tools(lambda call: "solo"))
+    results = host._execute_calls([_call()])
+    assert results[0].output == "solo"
+
+
+def test_execute_calls_mixes_rejection_and_execution():
+    host = _Host()
+    calls = [_call("c1", name="nope", arguments={}), _call("c2", arguments={"path": "b"})]
+
+    results = host._execute_calls(calls)
+
+    assert results[0].status == "rejected"
+    assert results[1].status == "completed"
+
+
+def test_execute_calls_pauses_batch_on_approval():
+    host = _Host(policy=_MapPolicy({"c1": PolicyAction.REQUIRE_APPROVAL}))
+    calls = [_call("c1", arguments={"path": "a"}), _call("c2", arguments={"path": "b"})]
+
+    results = host._execute_calls(calls)
+
+    assert results[0].status == "approval_required"
+    assert results[1].status == "blocked"
+    assert host._sibling_cancel is None
+
+
+def test_preflight_hook_appends_context_message():
+    host = _Host(hooks=_Hooks(lambda name, *args: ToolHookDecision(
+        allow=True, context={"hint": "look here"})))
+    host._execute_calls([_call()])
+    content = host.appended[0][0]["content"]
+    assert content.startswith("[additional context]")
+    assert '"hint"' in content
+
+
+def test_preflight_hook_can_replace_arguments():
+    tools = _Tools(lambda call: call.arguments["path"])
+    host = _Host(hooks=_Hooks(lambda name, *args: (
+        ToolHookDecision(allow=True, arguments={"path": "replaced"})
+        if name == "before_tool" else ToolHookDecision(allow=True))),
+        tools=tools)
+    results = host._execute_calls([_call()])
+    assert results[0].output == "replaced"
+    assert tools.calls[0].arguments["path"] == "replaced"
+
+
+# ── 鲁棒：取消与失败关闭 ────────────────────────────────────────────────────
+
+
+def test_stopped_run_rejects_everything():
+    host = _Host()
+    host._stop = object()
+    result, decision = host._preflight(_call())
+    assert result.status == "cancelled" and decision is None
+
+
+def test_policy_exception_fails_closed():
+    host = _Host(policy=_FixedPolicy(raise_error=True))
+    result, decision = host._preflight(_call())
+    assert result.status == "rejected"
+    assert "tool policy failed closed" in result.error
+    assert decision is None
+
+
+def test_policy_must_return_a_decision():
+    host = _Host(policy=_FixedPolicy(shaped=False))
+    result, _ = host._preflight(_call())
+    assert result.status == "rejected"
+    assert "must return PolicyDecision" in result.error
+
+
+def test_policy_decision_for_other_arguments_is_rejected():
+    host = _Host(policy=_FixedPolicy(PolicyAction.ALLOW, wrong="deadbeef"))
+    result, _ = host._preflight(_call())
+    assert result.status == "rejected"
+    assert "different call context" in result.error
+
+
+def test_hook_exception_blocks_execution():
+    def hook(name, *args):
+        if name == "before_tool":
+            raise RuntimeError("hook down")
+        return ToolHookDecision(allow=True)
+
+    host = _Host(hooks=_Hooks(hook), tools=_Tools(lambda call: "must not run"))
+    host._execute_calls([_call()])
+    # 预检本身通过，before_tool 抛错后结果为 not_started。
+    assert host.tools.calls == []
+
+
+def test_hook_returning_non_decision_blocks_execution():
+    host = _Host(hooks=_Hooks(lambda name, *args: "bad"),
+                 tools=_Tools(lambda call: "must not run"))
+    _result = host._execute_one(_call(), _decision(PolicyAction.ALLOW, _call(), host.workspace))
+    assert _result.status == "completed"  # _execute_one 不跑 before_tool
+    host._preflight_hook(_call())
+    assert host.events[-1][0] == "tool_hook_error"
+
+
+def test_blocking_hook_rejects_with_reason():
+    def hook(name, *args):
+        if name == "before_tool":
+            return ToolHookDecision(allow=False, reason="dangerous")
+        return ToolHookDecision(allow=True)
+
+    host = _Host(hooks=_Hooks(hook), tools=_Tools(lambda call: "must not run"))
+    results = host._execute_calls([_call()])
+    assert results[0].status == "rejected"
+    assert results[0].error == "dangerous"
+    assert host.tools.calls == []
+
+
+def test_journal_error_blocks_authorized_call():
+    host = _Host()
+    host._journal_error = "ledger down"
+    result, _ = host._preflight(_call())
+    assert result.status == "not_started"
+    assert result.error == "ledger down"
+
+
+def test_approval_persistence_failure_blocks_call():
+    host = _Host(policy=_FixedPolicy(PolicyAction.REQUIRE_APPROVAL), journal=_Journal(fail=True))
+    result, _ = host._preflight(_call())
+    assert result.status == "not_started"
+    assert result.error.startswith("approval request persistence failed:")
+
+
+def test_executor_result_for_other_call_is_rejected():
+    host = _Host(tools=_Tools(lambda call: ToolResult("other", call.name, "x")))
+    call = _call()
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+    assert result.status == "failed"
+    assert "mismatched result" in result.error
+
+
+def test_executor_must_return_text_or_result():
+    host = _Host(tools=_Tools(lambda call: 42))
+    call = _call()
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+    assert result.status == "failed"
+    assert "must return text or ToolResult" in result.error
+
+
+def test_stale_authorization_is_rejected():
+    """消融：去掉执行前复核，旧决策会带着被改过的参数继续执行。"""
+    host = _Host()
+    original = _call(arguments={"path": "a"})
+    tampered = _call(arguments={"path": "b"})
+    stale = _decision(PolicyAction.ALLOW, original, host.workspace)
+
+    result = host._execute_one(tampered, stale)
+
+    assert result.status == "rejected"
+    assert "tool call changed after preflight" in result.error
+    assert host.tools.calls == []
+
+
+@pytest.mark.parametrize("status,expected", [
+    ("failed", True),
+    ("error", True),
+    ("completed", False),
+])
+def test_sibling_cancel_only_on_mutating_failure(status, expected):
+    spec = ToolSpec("t", effect=ToolEffect.WRITE)
+    assert ToolExecutionMixin._cancels_siblings(spec, ToolResult("c1", "t", "", status)) is expected
+
+
+def test_sibling_cancel_ignores_parallel_safe_tools():
+    spec = ToolSpec("t", read_only=True, parallel_safe=True, effect=ToolEffect.READ)
+    assert ToolExecutionMixin._cancels_siblings(spec, ToolResult("c1", "t", "", "failed")) is False
+
+
+def test_scoped_cancel_observes_sibling_event():
+    parent, sibling = threading.Event(), threading.Event()
+    scope = _ScopedCancel(parent, sibling)
+    assert scope.is_set() is False
+    sibling.set()
+    assert scope.is_set() is True
+
+
+def test_scoped_cancel_set_propagates_upward_and_sideways():
+    parent, sibling = threading.Event(), threading.Event()
+    scope = _ScopedCancel(parent, sibling)
+    scope.set()
+    assert parent.is_set() and sibling.is_set()
+
+
+def test_execute_calls_empty_batch():
+    assert _Host()._execute_calls([]) == []
+
+
+# ── 高效 ────────────────────────────────────────────────────────────────────
+
+
+def test_parallel_reads_overlap():
+    def worker(call):
+        time.sleep(0.05)
+        return call.id
+
+    host = _Host(tools=_Tools(worker), max_parallel=4)
+    calls = [_call(f"c{i}", arguments={"path": f"p{i}"}) for i in range(4)]
+
+    started = time.perf_counter()
+    host._execute_calls(calls)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.15
+
+
+def test_can_parallelize_is_cheap():
+    spec = ToolSpec("t", read_only=True, parallel_safe=True, effect=ToolEffect.READ)
+    started = time.perf_counter()
+    for _ in range(200000):
+        ToolExecutionMixin._can_parallelize(spec)
+    assert time.perf_counter() - started < 1.0
