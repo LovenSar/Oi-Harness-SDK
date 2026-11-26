@@ -76,6 +76,12 @@ class RequestAttemptBudget:
                 except Exception:
                     persisted = False
                 if persisted is False:
+                    # A rejected reservation must not consume admission quota;
+                    # otherwise a retrying caller burns attempts twice.
+                    self._attempts_used -= 1
+                    if self.max_tokens is not None:
+                        self._tokens_reserved -= token_reservation
+                        self._request_tokens_reserved -= token_reservation
                     self._last_exhausted_reason = "persistence"
                     return False
             return True

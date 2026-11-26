@@ -70,7 +70,12 @@ class RuntimeJournal(Protocol):
 
 def _estimate_request_tokens(model: Any, messages: Sequence[Mapping[str, Any]],
                              output_tokens: int) -> int:
-    estimate = model.estimate_request_tokens(deepcopy(list(messages)), output_tokens)
+    # A missing estimator is a contract violation, not an unexpected crash.
+    # Normalize it so the loop reports a protocol error instead of "unknown".
+    estimator = getattr(model, "estimate_request_tokens", None)
+    if not callable(estimator):
+        raise ProtocolError("model adapter must provide estimate_request_tokens")
+    estimate = estimator(deepcopy(list(messages)), output_tokens)
     if type(estimate) is not int or estimate < 0:
         raise ProtocolError("model token estimator must return a non-negative integer")
     return estimate
