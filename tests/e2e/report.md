@@ -1,160 +1,178 @@
-# 真模型冒烟与 2000 轮崩溃注入：实测报告
+# 真模型冒烟与 2000 轮崩溃注入：实测报告（第二轮，覆盖第一轮）
 
 - 日期：2026-11-26
 - 仓库：`C:\work\Oi-CTF-Harness`
-- 基线 HEAD：`6012840`（规格第 0 节写的 `6113b2b` 是过期引用，以 `6012840` 为准）
-- 判据来源：`docs/VERIFICATION_RUBRIC.md`（本报告不改判据、不改阈值）
+- 基线 HEAD：`b6b5b36`（`784f4c8` 复位入口与 run 生命周期事件；`b6b5b36` not_started 移出未决集合 + executed 改判 + TLA 同步）
+- 判据来源：`docs/VERIFICATION_RUBRIC.md`（本轮不改判据、不改阈值；Binary，一条 0 如实记 0）
+- 第一轮结论（HEAD `6012840`）：冒烟通过，长跑因 A/B/D 无续跑出口判不通过；第二轮在两处内核修正落地后按新口径重取证据。
 
 ## 0. 结论
 
 | 步骤 | 结论 | 说明 |
 |---|---|---|
-| 第一步 真模型冒烟 S1—S10 | **通过（附两项术语口径待拍板）** | 3/3 全成功；真实 HTTP → 真实 `read_file` → 结果回填 → 第二次请求 → COMPLETED。S3/S9 依赖「规格用词 ↔ 库内词汇」的映射，见第 5 节。 |
-| 第二步 2000 轮崩溃注入 C1—C14 | **不通过** | 规格 2.1 要求的四类崩溃点（A/B/D）在崩溃后**没有续跑出口**，属内核缺陷（第 4 节）。因此 C3 判 0、四类分布判 0。补充观察（全部 C 类、2000 轮、67 次）已完成，长程不变量全绿，但不构成 C2/C3 通过。 |
+| 第一步 真模型冒烟 S1—S10 | **通过 3/3** | 真实 HTTP → 真实 `read_file` → 结果回填 → 第二次请求 → COMPLETED；S9 按字面 kind 判定，四类阶段齐全且顺序正确。 |
+| 第二步 2000 轮崩溃注入 C1—C14 | **通过** | 2000 轮跑完、67 次强杀全部恢复；四类 A/B/C/D 成功率均 100%；复位入口 A/B/D 共 50 次全部 `ok`，C 类 17 次走对账、复位调用 0 次；未出现会话被历史 `not_started` 钉回 `needs_reconciliation`。 |
 
-一句话：冒烟证明了真模型链是通的；2000 轮证明了位置/预算/调用账在 67 次真实强杀下对得上；但**崩溃恢复只覆盖了「工具执行中途」一类**，另外三类卡在 `interrupted` 出不来。
+一句话：两处内核修正落地后，第一轮卡住的 A/B/D 三类都有了续跑出口；本轮 67 次真实强杀下位置、预算、调用账三者仍对得上，终态会话 `idle`。
 
 ## 1. 环境与方法
 
-- 端点 `http://127.0.0.1:3425/v1`，模型 `group/auto-balance`（`GET /v1/models` 实测 200，`tool_call: true`）。
-- Python 3.13.18（PATH），PowerShell 7，Bash 禁用。
-- 内核存储 `SQLiteRuntimeStore`，WAL + `synchronous=FULL`（`oi_core/storage/_core.py:56-59`），全程未关闭、未改动。
-- 基线回归：`python -m pytest tests/atoms -q` → **390 passed**（冒烟与长跑改动后各复跑一次，结果不变）。
-- 脚本（本次新增，均未进 CI 主路径）：
-  - `tests/e2e/smoke_real_model.py`（747 行）
-  - `tests/e2e/soak_driver.py`（独立子进程 driver）
-  - `tests/e2e/soak_crash.py`（父进程编排器，`taskkill /F /PID`）
+- 端点 `http://127.0.0.1:3425/v1`，模型 `group/auto-balance`（`GET /v1/models` 实测 200）。
+- Python 3.13，PowerShell 7，Bash 禁用；内核存储 `SQLiteRuntimeStore`，WAL + `synchronous=FULL`，全程未关闭、未改动。
+- 基线回归（本轮复跑）：`python -m pytest tests/atoms -q` → **417 passed**；`python -m pytest tests/test_runtime_storage.py tests/test_trace_stream.py -q` → **56 passed**；TLC 无不变量违反（内核侧已跑）。
+- 长跑参数：`--rounds 2000 --crashes 67 --seed 20261126`；driver 跑独立子进程，父进程 `taskkill /F /PID` 强杀；未用 try/except、`os._exit` 或异常注入模拟崩溃；未重建库、未清表、未关 fsync、未直连 SQL 改会话状态。
+- 脚本：`tests/e2e/smoke_real_model.py`、`tests/e2e/soak_driver.py`、`tests/e2e/soak_crash.py`。
 
 ## 2. 第一步：真模型冒烟 S1—S10
 
-原始产物：`_temp/smoke-20261126-190610/`（`result.json` + `run-1..3/`，每次含 `runtime.sqlite3`、请求/响应原文、`messages.json`、`events.json`、`tool_invocations.json`、`answer_consistency.json`）。
+原始产物：`_temp/smoke-v5-20261126-210539/`（`result.json` + `run-1..3/`，每次含 `runtime.sqlite3`、请求/响应原文、`messages.json`、`events.json`、`tool_invocations.json`、`answer_consistency.json`）。三次逐条实测如下。
 
-| 编号 | 判据 | 实测值 | 判 | 证据 |
+| 编号 | 判据 | 实测值（run-1 / run-2 / run-3） | 判 | 证据位置 |
 |---|---|---|---|---|
-| S1 | 首次请求 HTTP 200 | 三次均 200 | 1 | `run-N/response-1.json`；HTTP 行 `smoke_real_model.py:198`（`urllib.request.urlopen`） |
-| S2 | `tool_calls` 恰好 1 个，name=`read_file`，arguments 为 dict | 三次均为 1 个，`{"path":"secret.txt"}` | 1 | `response-1.json` → `choices[0].message.tool_calls` |
-| S3 | `tool_invocations` 1 条、状态 completed、side_effect 非 unknown | 1 条；`state=result_committed`、`result.status=completed`、`side_effect_unknown=false`、`spec_effect=read` | 1（见 5.1） | `run-N/tool_invocations.json` 与库表直查 |
-| S4 | 第二次请求含 `[tool_result call_id=…]` 且含文件内容 | 库内 `messages` 表 `role=tool`、ordinal=3、`tool_call_id` 与调用账一致、含 secret 原文 | 1 | `run-N/messages.json`；库内直查 |
-| S5 | 终态 COMPLETED | 三次 `status=completed`、`error=""`、turns=2 | 1 | `run-N/run_result.json`；库表 `runs.status` |
-| S6 | input/output tokens 非 None 且 >0 | run-1 1036/48、run-2 1035/48、run-3 1037/48；原始 usage 原样留存（`prompt_tokens`/`completion_tokens` + cache details） | 1 | `run-N/response-*.json` 的 `usage` |
-| S7 | `budget.tokens_used` 与 usage 累加值之差为 0 | 1084=1084、1083=1083、1085=1085，diff 全 0 | 1 | `run-N/run_result.json`（`accounted_model_tokens` vs `outcome.usage`） |
-| S8 | 最终答复非空且含 secret 原文 | 库内 ordinal=4、`source=model`、含 `SMOKE-SECRET-…`，与内存答复逐字一致 | 1 | `run-N/messages.json` + `answer_consistency.json` |
-| S9 | 事件含四类且顺序正确 | `model_started(0) → tool(2) → run_summary(10)`；四类阶段全部命中 | 1（见 5.2） | `run-N/events.json`（库表 `events` 按 `sequence`） |
+| S1 | 首次请求 HTTP 200 | 200 / 200 / 200 | 1 | `run-N/response-1.json`；HTTP 行 `smoke_real_model.py:198`（`urllib.request.urlopen`） |
+| S2 | `tool_calls` 恰好 1 个，name=`read_file`，arguments 可反序列化为 dict | 1 个 / 1 个 / 1 个；均 `read_file`，`{"path":"secret.txt"}` | 1 | `run-N/response-1.json` → `choices[0].message.tool_calls` |
+| S3 | 1 条调用账；state ∈ {`executed`,`result_committed`} 且 `result_json.status=completed`；`side_effect_unknown=false` | 均 1 条；`state=result_committed`、`status=completed`、`side_effect_unknown=false`、`spec_effect=read` | 1 | `run-N/tool_invocations.json`（库表 `tool_invocations`） |
+| S4 | 库内 tool 消息含 `[tool_result call_id=…]` 且含文件内容 | 均 1 条 tool 行，ordinal=3，`tool_call_id` 与调用账一致，marker=true，含 secret 原文 | 1 | `run-N/messages.json`；库表 `messages` role=tool 行 |
+| S5 | 终态 `RunStatus.COMPLETED` | 均 `completed`，`error=""`，turns=2 | 1 | `run-N/run_result.json`；库表 `runs.status` |
+| S6 | input/output tokens 非 None 且 >0 | 1043/55、1044/55、1040/55；原始 usage 原样留存 | 1 | `run-N/response-*.json` 的 `usage` |
+| S7 | `budget.tokens_used` 与 usage 累加值之差为 0 | 1098=1098、1099=1099、1095=1095，diff 全 0 | 1 | `run-N/run_result.json`（`accounted_model_tokens` vs `outcome.usage`） |
+| S8 | 末条答复非空、含 secret 原文、与内存答复逐字一致 | 均 ordinal=4、`source=model`、含 `SMOKE-SECRET-20261126-7f3a9c21be44`，`consistent=true` | 1 | `run-N/messages.json` + `answer_consistency.json` |
+| S9 | 字面四阶段齐全且顺序正确：`run_started` < 首个 `model_started` < `tool_started|tool_completed` < 末个 `model_started` < `run_finished` | 三次同构：`run_started[0] → model_started[1,8] → tool[3,7] → run_finished[12]`，`order_ok=true` | 1 | `run-N/events.json`（库表 `events` 按 `sequence` 升序） |
 | S10 | 连跑 3 次全成功 | 3/3 | 1 | `result.json` → `summary.S10` |
 
-口径说明（实测，非推断）：
-
-- `tool_invocations.state` 的状态机词汇是 `prepared → executed → result_committed`，**不发生**字面 `completed`；`completed` 出现在 `result_json.status`。本报告按「工具结果成功提交」判 S3=1。
-- 事件 kind 是 `model_started` / `tool_started` / `tool_completed` / `answer` / `run_summary`，规格写的四类是阶段抽象；映射见 5.2。
-- 冒烟过程中唯一一次失败不在模型链上：脚本首次给 `AgentRuntime` 传了不存在的 `task_id`，`begin_run` 核对 `tasks` 表时报 `persistence_error`；去掉该参数后通过。内核零改动。
+口径（按规格 1.3，非推断）：`tool_invocations.state` 是状态机，不产出字面 `completed`；`completed` 落在 `result_json.status`。本轮 `run_started` / `run_finished` 已作为字面 kind 落库，S9 按字面判定，不再依赖阶段抽象映射。
 
 ## 3. 第二步：2000 轮崩溃注入 C1—C14
 
-### 3.1 规格场景未执行的原因
+原始产物：`_temp/soak-v4-20261126-210706/`（`soak.sqlite3`、`evidence.json`、`crashes.jsonl`、`reset_log.jsonl`、`markers/fired.json`、`counter.txt`、`reconciliation_evidence.json`、`done.json`）。
 
-`docs/VERIFICATION_RUBRIC.md` 2.1 要求 A/B/C/D 四类崩溃各 ≥15 次、且「每次杀进程后重启 driver，从 checkpoint 续跑」。实测：**A/B/D 三类在崩溃后无法在同一会话续跑**，见第 4 节。因此规格场景（四类 67 次）没有跑，只跑了**明确标注的补充观察**：全部 C 类、2000 轮、67 次。
-
-原始产物：`_temp/soak-c-only3-20261126-190638/`（`soak.sqlite3`、`evidence.json`、`crashes.jsonl`、`markers/fired.json`、`counter.txt`、`reconciliation_evidence.json`）。
-
-### 3.2 实测表
-
-| 编号 | 判据 | 实测值（补充观察·全 C 类） | 规格场景 | 判 |
+| 编号 | 判据 | 实测值 | 判 | 证据字段 / 文件 |
 |---|---|---|---|---|
-| C1 | 终态 COMPLETED，turn 到 2000 | 末 run `41fb809b…` 状态 `completed`；checkpoint `turn=2000`；会话 `idle` | 未执行 | 1（观察） |
-| C2 | 崩溃 67±2，逐次记 PID 与轮次 | 计划 67 / 实测 67；每条 `crashes.jsonl` 有 PID、planned_round、fired_at_round；种子 20261126 写死 | 四类分布：A/B/D 各 0 | **0**（四类分布未达成） |
-| C3 | 每次崩溃都恢复，100% | 67/67，blocked 0；判据为「有即刻快照 + 会话可运行(idle/running) + turn 在 [before, before+1]」 | A/B/D 结构性不可恢复 | **0**（规格场景） |
-| C4 | 重启后 turn 与崩溃前一致或 +1 | 67 条 `delta_immediate` 全 0；首条 before 256 / immediate 256，末条 1796 / 1796 | 同上 | 1（观察） |
-| C5 | `message_position ≤` 已落盘消息条数 | messages=4070，max(position)=4070，越界 0 | 同上 | 1（观察） |
-| C6 | 位置跨重启单调不减 | 50 个 checkpoint 版本，position 单调，违规 0 | 同上 | 1（观察） |
-| C7 | 重启后无 `prepared` 残留 | `prepared` 0 条；1933 `result_committed` + 67 `reconciled_result_committed` | 同上 | 1（观察） |
-| C8 | counter 行数 = 唯一 call_id 数 | 2000 行 / 2000 唯一；`counter 集合 == 调用账集合`，差集 0；对账 67 条全 `evidence_found=true` | 同上 | 1（观察） |
-| C9 | `tokens_used` 单调不减、重启不归零 | 终值 193400，序列单调，违规 0 | 同上 | 1（观察） |
-| C10 | 结束时 DB ≤ 20MB（超出只记录） | 15,134,720 B = **14.434 MiB**（main 15,101,952 / wal 0 / shm 32,768） | 同上 | 1（观察） |
-| C11 | 不停在 `needs_reconciliation` 直到结束 | 67 条 `unknown` 全部经对账进入明确终态 `reconciled`；结束时会话 `idle` | 同上 | 1（观察） |
-| C12 | 归档区间不重叠 | 三表无重复主键，热表与归档无同一条 | 同上 | 1（观察） |
-| C13 | `PRAGMA integrity_check` = ok | `['ok']` | 同上 | 1（观察） |
-| C14 | 每次恢复在 events 留痕 | 2001 个 run 均有 `model_started`；67 次对账各 1 条 ui_event + 1 条对账消息 | A/B/D 恢复无事件留痕 | 1（观察，见 4.3） |
+| C1 | 2000 轮跑完，终态 COMPLETED，turn 到 2000 | 末 run `c895e8bf…` 状态 `completed`；checkpoint `turn=2000`；会话 `idle`；`last_run_exists/last_run_completed/checkpoint_turn_matches` 均 true | 1 | `evidence.json` → `C1`；`done.json`（turn=2000） |
+| C2 | 实测崩溃 = 计划 67±2，逐次记 PID 与轮次 | 计划 67 / 实测 67；每条 `crashes.jsonl` 有 PID、planned_round、fired_at_round；delay 全 0（min/max/mean=0，nonzero=0）；四类 A17 / B17 / C17 / D16，每类 ≥15 | 1 | `evidence.json` → `C2.alignment`；`markers/fired.json` |
+| C3 | 每次崩溃都恢复成功，100% | 67/67，blocked 0；四类成功率见第 4 节，均 100% | 1 | `evidence.json` → `C3.by_point`；`crashes.jsonl` 的 `recovery_checks` |
+| C4 | 重启后 turn 与崩溃前一致或 +1，不回 0 | 67 条 `delta_immediate` 全 0 | 1 | `evidence.json` → `C4[].delta_immediate` |
+| C5 | `message_position ≤` 已落盘消息条数 | messages=4037，越界违规 0 | 1 | `evidence.json` → `C5.violations`（空） |
+| C6 | 位置跨重启单调不减 | 50 个 checkpoint 版本，position 单调，违规 0 | 1 | `evidence.json` → `C6.violations`（空） |
+| C7 | 重启后无 `prepared` 残留 | `prepared` 0 条 | 1 | `evidence.json` → `C7.prepared_residual` |
+| C8 | counter 行数 = 唯一 call_id 数，无重复执行 | counter 2000 行 / 2000 唯一；`counter 集合 == 调用账集合`，差集 0；对账 17 条全 `completed`，`not_executed` 0 | 1 | `evidence.json` → `C8`；`counter.txt`；`reconciliation_evidence.json` |
+| C9 | `tokens_used` 单调不减、重启不归零 | 终值 196800，序列单调，违规 0 | 1 | `evidence.json` → `C9`；`done.json.tokens_used` |
+| C10 | 结束时 DB ≤ 20MB（超出只记录） | 17,231,872 B = **16.434 MiB**（main 17,199,104 / wal 0 / shm 32,768） | 1（观察项） | `evidence.json` → `C10` |
+| C11 | 不停在 `needs_reconciliation` 直到结束 | 终态会话 `idle`，`stuck_in_needs_reconciliation=false` | 1 | `evidence.json` → `C11` |
+| C12 | 归档主键无重复，热表与归档无同一条 | 三归档表（messages/events/tool_invocations）`duplicate_keys` 空、`hot_archive_overlap` 空 | 1 | `evidence.json` → `C12` |
+| C13 | `PRAGMA integrity_check` 返回 `ok` | `['ok']` | 1 | `evidence.json` → `C13` |
+| C14 | 每次恢复在 events 留痕，无静默吞异常 | 2035 个 run 均有 `run_started`（缺 0）；50 条 `session_reset`（A17+B17+D16）；17 条对账 ui_event + 17 条对账消息（C 类） | 1 | `evidence.json` → `C14`；库表 `events`、`ui_events`、`messages` |
 
-成本与观察：墙钟 233.7s（2000 轮 + 67 次重启），116.85 ms/轮，事务 0.611/轮；恢复耗时（强杀→就绪哨兵）min 0.155s / mean 0.207s / max 0.231s。每轮耗时高于无崩溃基线的 18.25 ms，原因是 `_pending_crash` 每轮全量 `load_messages()`，属测试侧开销，不影响正确性。
+## 4. 四类恢复成功率（分列，不合并总数）
 
-## 4. 内核缺陷（C 组不通过的根因）
+判据沿用三硬判据：有即刻快照 + 会话 `idle/running` + turn ∈ [before, before+1]。
 
-### 4.1 现象
-
-| 崩溃点 | 被杀后状态 | 调用账 | 重启能否续跑 |
+| 崩溃点 | 成功数 / 该类崩溃数 | 百分比 | blocked |
 |---|---|---|---|
-| A 模型响应落盘前 | run `interrupted`、session `interrupted` | 无调用 | **不能** |
-| B 落盘后工具前 | 同上 | 1 条 `not_started` | **不能** |
-| C 工具执行中途 | session `needs_reconciliation` | 1 条 `unknown` | **能**（对账后回 `idle`） |
-| D 结果落盘后 | run `interrupted`、session `interrupted` | 1 条 `result_committed` | **不能** |
+| A 模型响应落盘前 | 17/17 | 100.0% | 0 |
+| B 落盘后、工具执行前 | 17/17 | 100.0% | 0 |
+| C 工具执行中途 | 17/17 | 100.0% | 0 |
+| D 工具结果落盘后、下一轮请求前 | 16/16 | 100.0% | 0 |
 
-排练库实证：`_temp/soak-rehearsal-A-20261126-173456`、`-B-…-173520`、`-C-ok-…-174018`、`-D-…-173541`（各库 `sessions.status` 与 `tool_invocations.state` 如上表）。
+证据：`evidence.json` → `C3.by_point[point].{fraction, success_percent, recovered, total, blocked}`。
 
-### 4.2 证据链
+## 5. 复位入口返回码分布（按类拆分）
 
-1. `begin_run` 硬要求会话 `idle`：
-   `oi_core/storage/message_ledger.py:252-253` → `if row[0] != "idle": raise RuntimeStoreError("session is not ready to run ...")`。
-2. `recover_interrupted` 把会话写成三态之一，A/B/D 落到 `interrupted`：
-   `oi_core/storage/recovery.py:90-100`（`has_unknown` → `needs_reconciliation`；`pending_approval` → `waiting_approval`；否则 `interrupted`），并同时 `UPDATE sessions SET status=?`。
-3. 唯一能回 `idle` 的公开出口是对账：
-   `oi_core/reconciliation_storage.py:288-291`。但对账只接受 `running / unknown / unknown_result_committed`（同文件 `229-234` 的状态谓词），B 的 `not_started` 与 D 的 `result_committed` 都会被「tool call changed before reconciliation was saved」拒绝；A 根本没有调用可对账。
-4. 存储层 64 个公开方法里没有 `interrupted → idle` 的复位入口（实测枚举：`begin_run`、`build_resume_plan`、`recover_interrupted`、`reconcile_tool_call`、`finish_run` 等，无 reset/abandon）。
-5. `TaskDriver` 的续跑计划只按调用账分类，不看会话状态：
-   `oi_core/task_driver.py:170-185`，A/B/D 会得到 `status="resumable"`，随后 `begin_run` 被第 1 条拒绝。
+复位入口 `reset_interrupted_session`；reason_code 七枚举：`session_not_found / not_interrupted / prepared_pending / blocking_invocation / lease_busy / state_unavailable / run_unavailable`。C 类走对账，不调复位入口。
 
-### 4.3 附带缺口
+| 类 | 复位调用次数 | `ok` 次数 | 拒绝 reason_code 计数 | `pending_not_started` 命中次数 | pending 清单长度累计 |
+|---|---|---|---|---|---|
+| A | 17 | 17 | 七枚举全 0 | 16 | 136 |
+| B | 17 | 17 | 七枚举全 0 | 17 | 153 |
+| C | **0**（`reconciliation` 17 次） | — | — | 0 | 0 |
+| D | 16 | 16 | 七枚举全 0 | 16 | 136 |
 
-- C14：A/B/D 的恢复只写 `runs.outcome_json`，**不产生 events 记录**；规格要求「每次恢复在 events 里留痕」，这三类不满足。
-- C11 的「明确终态」：`interrupted` 是终态但不带任何可继续的出口，等于把会话钉死，需要人工介入而系统没有提供人工通道。
+- C 类复位调用观测 0，与预期对齐：`C_reset_invocations_expected=0`、`C_reset_invocations_observed=0`、`C_reset_invocations_ok=true`。
+- 口径备注：`pending_not_started` 是复位入口按会话级汇总的未派发调用清单，随 B 类崩溃跨次累积；“清单长度累计”是各次返回清单长度之和，不等于本次崩溃新增的未派发行数。终态库内 17 条 `not_started` 为 B 类旧 run 残留，每条对应新 run 一行 `result_committed`，counter 仅落一行，无重复执行。
 
-### 4.4 待拍板的两个选项
+证据：`evidence.json` → `reset_distribution_by_point.by_point`；逐条见 `reset_log.jsonl` 与 `C4[].reset`。
 
-1. **内核补一条公开复位通路**（如 `resume_interrupted_session(session_id)`：确认无未决调用后把 `interrupted → idle`，并写事件）。这会改动 `oi_core`，且测的就不再是当前基线，需要重新跑四类 67 次并重跑 3 次冒烟。
-2. **保持现状，按实判 0**：把「A/B/D 不可续跑」作为本轮结论写死，C3 判 0；脚本与证据保留，等复位通路落地后再跑。
+## 6. 两条守卫：not_started 残留是否钉回对账态
 
-本报告不替任何一方选择，也不擅自改内核。
+- 恢复后状态终值序列：67 条，A17 / B17 / C17 / D16，`immediate_status` 全部 `idle`，`final_status` 全部 `idle`，无非 idle 残留。
+- `needs_reconciliation_residual_count = 0`；`resumable_count = 67`。
+- 终态调用账分布：`result_committed` 1983、`reconciled_result_committed` 17、`not_started` 17；无 `prepared / running / unknown / executed / unknown_result_committed` 残留。
+- 结论：`not_started` 移出未决集合后，未出现「对账完成 / 复位完成后会话被历史 `not_started` 钉回 `needs_reconciliation`」的情况。17 条历史 `not_started` 行留在旧 run，不再进入对账未决判定，会话终态 `idle`。
 
-## 5. 规格口径歧义（需拍板）
+证据：`evidence.json` → `recovery_status.sequence`、`recovery_status.needs_reconciliation_residual_count`；库表 `tool_invocations` 状态分布直查。
 
-### 5.1 S3 的「状态 completed」
+## 7. executed 改判留痕样例
 
-规格写「`tool_invocations` 落 1 条，状态 `completed`」。库内该表 `state` 列是状态机（`prepared/executed/result_committed`），`completed` 落在 `result_json.status`。两种读法：
+### 7.1 长跑内取证结果：未命中
 
-- 按**意图**（工具结果成功落账）：`state ∈ {executed, result_committed}` 且 `result.status == completed` → 判 1。
-- 按**字面**（`state` 列等于 `completed`）：该列永不产出此值 → 判 0。
+`evidence.json` → `recovery_reclassification`：**`found=false`**，`confirmed_count=0`，`candidate_count=0`。
 
-本报告取前者，并把 `state=result_committed` 原样写出供复核。
+- 本轮崩溃计划四类边界均未落在 `finish_tool_call` 之后、`commit_tool_results` 之前的 `executed` 窗口：A 在响应落盘前、B 在落盘后工具前、C 在 `finish_tool_call` 前、D 在 `commit_tool_results` 后。因此没有 `executed` 崩溃残余触发改判路径。
+- 旁证：终态库内无 `executed`、无 `unknown_result_committed` 调用账行；`events` 表无改判类 kind（`session_reset` 50、对账 ui_event/消息 17，无 `reclassified` 留痕事件）。
+- 按要求未拿 `run_started / run_finished / session_reset / model_started / tool_*` 等其他 kind 顶替。
 
-### 5.2 S9 的四个事件名
+### 7.2 专项探针：真实内核 API 构造该窗口
 
-规格写 `run_started / model_request / tool_batch / run_finished`，内核实际 kind 是 `model_started / tool_started / tool_completed / answer / run_summary`，`run_started` 对应 `runs` 表落库（`begin_run`）。映射关系写在 `result.json` 的 `stage_mapping_note`。按阶段抽象判 1；按字面 kind 名判 0。
+四类崩溃注入不落这个窗口，改用一个专项探针直接构造，不计入 67 次崩溃统计。脚本 `_temp/soak-probe/executed_reclass_sample.py`，结果 `_temp/soak-probe/executed_reclass_sample.json`（`ok=true`、`error=null`）。链路全部走内核公开 API：`create_session` → `begin_run` → `commit_model_response` → `start_tool_calls` → `finish_tool_call`（落 `executed`）→ 关库重开模拟进程死亡 → `recover_interrupted` → `reconcile_tool_call`。真实 sqlite，未 mock、未直连 SQL 改状态。
 
-## 6. 三个问题
+改判事件原文（`events` 表按 `sequence` 升序）：
+
+```json
+{
+  "sequence": 2,
+  "event_id": "952c114d29b942e9af0723ff3040e8d3",
+  "run_id": "probe-run-0001",
+  "kind": "needs_reconciliation",
+  "payload": {
+    "run_id": "probe-run-0001",
+    "calls": ["probe-call-0001"],
+    "reason": "interrupted before result batch committed",
+    "reclassified": [{
+      "call_id": "probe-call-0001",
+      "name": "probe_echo",
+      "original_state": "executed",
+      "new_state": "unknown_result_committed",
+      "reason": "process stopped before result batch committed; side effect unknown"
+    }]
+  }
+}
+```
+
+调用账三次快照：
+
+| 阶段 | state | 关键字段 |
+|---|---|---|
+| `finish_tool_call` 后 | `executed` | `status=completed`、`side_effect_unknown=false`、`output=probe-output`、`error=""` |
+| `recover_interrupted` 后 | `unknown_result_committed` | `status=unknown`、`side_effect_unknown=true`、`original_state=executed`、`output=probe-output` 留存 |
+| `reconcile_tool_call` 后 | `reconciled_result_committed` | `human_reconciliation=true`、`previous_uncertain_result` 留存、`status=completed` |
+
+会话/run 状态序列：`idle → running → running/executed → needs_reconciliation/unknown_result_committed → idle/reconciled`。
+
+探针 12 条断言全部通过（`prepared`/`running`/`executed` 逐级到位、`post_recover_state=unknown_result_committed`、`post_recover_session=needs_reconciliation`、事件含 `original_state=executed`、`new_state=unknown_result_committed`、`reason` 非空、`post_reconcile_state=reconciled_result_committed`、`post_reconcile_session=idle`、`run_reconciled`）；对账返回 `status=reconciled`、`idempotent=false`、`session_status=idle`。
+
+## 8. 三个规格问题
 
 **1. 真模型这条链，哪一环第一次就错了？**
-没有哪一环错。首次请求 200、`tool_calls` 解析出 1 个 `read_file`、工具真执行并落 `result_committed`、结果回填进第二次请求（库内 ordinal=3 的 tool 行）、终态 COMPLETED、usage 与账面差 0。第一次「失败」是脚本自己传错 `task_id` 导致的装配报错，与模型链无关，去掉即通过（3/3）。
+本轮没有哪一环错。三次首次请求均 200、`tool_calls` 解析出 1 个 `read_file`、工具真执行并落 `result_committed`、结果回填进第二次请求（库内 ordinal=3 tool 行）、终态 COMPLETED、usage 与账面差 0。
 
 **2. 67 次崩溃，有没有一次没恢复回来？是哪一类崩溃点？**
-- 规格场景（四类）没跑成：A/B/D 三类**不是偶发失败，而是没有续跑出口**（第 4 节），所以「四类 67 次」一次都没发生。
-- 补充观察（全 C 类）67/67 全部恢复，没有一次失败；恢复耗时 0.155–0.231s。
-- 结论：**C 类 0 例失败；A/B/D 是系统性不可恢复**，不是「偶尔没回来」。
+没有。67/67 全部恢复：A 17/17、B 17/17、C 17/17、D 16/16，均 100%，blocked 0。第一轮 A/B/D 无续跑出口的问题，在复位入口落地后本轮全部走通。
 
 **3. 2000 轮之后，位置、预算、调用账三者还对得上吗？**
-对得上：位置 `max(message_position)=4070` 等于 `messages` 条数 4070（越界 0、跨重启单调）；预算 `tokens_used` 终值 193400，50 个快照版本单调不减、重启不归零；调用账 2000 行 / 2000 唯一 call_id，与计数器 2000 行完全相等，67 条对账全部有计数器证据，重复执行 0 次。
+对得上：`message_position` 越界 0、跨重启单调；`tokens_used` 终值 196800，单调不减、重启不归零；counter 2000 行 = 调用账 2000 = 唯一 2000，17 条对账全部有计数器证据，重复执行 0 次。
 
-## 7. 遗留与观察项
+## 9. 遗留与观察项
 
-1. `checkpoint` 只保留最近 50 个版本（内核保留策略），C6/C9 的序列覆盖是这 50 个版本，不是全部 2000 轮的历史。
-2. 长跑每轮 116.85 ms 高于无崩溃基线 18.25 ms，来源是测试侧每轮全量读 `messages`，不是内核退化。
-3. `smoke_real_model.py` 747 行，落在 AGENTS.md「>500 检查职责、<800 拆分」区间，暂未拆分。
-4. 补充观察的 `meta.observation_only=true`，明确「崩溃点为单一类别，四类分布未满足，不构成 C2/C3 通过」。
-5. 历史排练库（A/B/C/D 各库、两版观察目录、一次被工具超时中断的目录）按规则保留未删，均在 `_temp/` 下且不入库。
+1. `checkpoint` 只保留最近 50 个版本，C6/C9 的序列覆盖是这 50 个版本，不是全部 2000 轮历史。
+2. 长跑墙钟 248.444s，124.222 ms/轮，事务 0.611/轮；重启耗时 0.222s/次，重启开销 14.85s。每轮耗时高于无崩溃基线，来源是测试侧每轮全量读 `messages`，非内核退化。
+3. 终态保留 17 条 B 类旧 run 的 `not_started` 行（未派发残留）；它们不阻塞会话、不进对账未决集合，是 B 类重跑口径下的预期留痕。
+4. 本轮 `executed → unknown_result_committed` 改判路径未被 67 次崩溃命中（四类边界都不落该窗口）；端到端留痕样例由 7.2 节专项探针经真实内核 API 构造取证，该探针不计入 67 次崩溃统计。
+5. 历史排练库与旧观察目录按规则保留在 `_temp/` 下，不入库；本轮未复用 `_temp/smoke-v4-20261126-195136/`。
 
-## 8. 复现
+## 10. 复现
 
 ```powershell
 cd C:\work\Oi-CTF-Harness
-python tests\e2e\smoke_real_model.py                     # S1—S10，3 次，退出码 0 仅当全 1
-python tests\e2e\soak_crash.py --rounds 2000 --crashes 67 --single-point C --seed 20261126
-python tests\e2e\soak_crash.py --rounds 60 --crashes 8 --seed 20261126   # 四类排练（A/B/D 会阻塞，属预期）
+python tests\e2e\smoke_real_model.py
+python tests\e2e\soak_crash.py --mode soak --run-dir "_temp\soak-v4-<时间戳>" --rounds 2000 --crashes 67 --seed 20261126
 ```

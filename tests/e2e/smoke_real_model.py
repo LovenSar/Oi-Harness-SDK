@@ -387,25 +387,28 @@ def evaluate_run(obs: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "evidence": "response-1.json -> choices[0].message.tool_calls",
     }
 
-    # S3 tool_invocations 落 1 条，状态 completed，side_effect 非 unknown
+    # S3 按规格 1.3 映射：state ∈ {executed, result_committed} 且 result_json.status == completed，
+    # 且 result_json.side_effect_unknown == false（side_effect 非 unknown）。
     invocations = obs["invocations"]
     inv_ok = len(invocations) == 1
     inv = invocations[0] if invocations else None
     result = (inv or {}).get("result") or {}
     state = (inv or {}).get("state")
+    result_status = result.get("status")
     side_unknown = result.get("side_effect_unknown")
     spec_effect = getattr(TOOL_SPECS.get("read_file"), "effect", None)
     spec_effect_value = getattr(spec_effect, "value", spec_effect)
-    s3_ok = (inv_ok and result.get("status") == "completed"
+    s3_ok = (inv_ok and result_status == "completed"
              and state in {"executed", "result_committed"} and side_unknown is False)
     checks["S3"] = {
-        "criterion": "tool_invocations 1 条，状态 completed，side_effect 非 unknown",
+        "criterion": "tool_invocations 1 条；state ∈ {executed, result_committed} 且 "
+                     "result_json.status==completed；result_json.side_effect_unknown==false",
         "measured": {"count": len(invocations), "state": state,
-                     "result_status": result.get("status"),
-                     "side_effect_unknown": side_unknown,
+                     "result_json.status": result_status,
+                     "result_json.side_effect_unknown": side_unknown,
                      "spec_effect": spec_effect_value, "invocation": inv},
         "pass": 1 if s3_ok else 0,
-        "evidence": "tool_invocations.json（DB 表 tool_invocations）",
+        "evidence": "tool_invocations.json（DB 表 tool_invocations：state 与 result_json.status）",
     }
 
     # S4 查库：messages 表 role=tool 行含 [tool_result call_id=<call_id>] 且含 secret 原文
@@ -502,36 +505,55 @@ def evaluate_run(obs: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "evidence": "messages 表末条 model 行（messages.json 同源，含 ordinal）；answer_consistency.json",
     }
 
-    # S9 事件序列：run_started / model_request / tool_batch / run_finished 四类且顺序正确
+    # S9 字面判定（规格 1.3）：events 表按 sequence 升序，四类字面 kind 齐全且顺序正确。
+    # 映射说明仅作注释，不再作为通过依据：
+    #   run_started=run_started；model_request=model_started；
+    #   tool_batch=tool_started/tool_completed；run_finished=run_finished。
     kinds = [event["kind"] for event in obs["events"]]
-    stage_map = {
-        "run_started": bool(obs["run_record"]),
-        "model_request": "model_started" in kinds,
-        "tool_batch": ("tool_started" in kinds or "tool_completed" in kinds),
-        "run_finished": "run_summary" in kinds,
-    }
 
-    def _index(kind: str) -> int:
-        return kinds.index(kind) if kind in kinds else -1
+    def _positions(kind: str) -> list[int]:
+        return [i for i, k in enumerate(kinds) if k == kind]
 
-    idx_model = _index("model_started")
-    idx_tool = _index("tool_started") if "tool_started" in kinds else _index("tool_completed")
-    idx_finish = _index("run_summary")
-    order_ok = (idx_model >= 0 and idx_tool >= 0 and idx_finish >= 0
-                and idx_model < idx_tool < idx_finish)
-    s9_ok = all(stage_map.values()) and order_ok
+    started_pos = _positions("run_started")
+    model_pos = _positions("model_started")
+    tool_pos = sorted(_positions("tool_started") + _positions("tool_completed"))
+    finished_pos = _positions("run_finished")
+
+    has_started = len(started_pos) >= 1
+    has_model = len(model_pos) >= 2
+    has_tool = len(tool_pos) >= 1
+    has_finished = len(finished_pos) >= 1
+
+    idx_started = started_pos[0] if started_pos else -1
+    idx_first_model = model_pos[0] if model_pos else -1
+    idx_last_model = model_pos[-1] if model_pos else -1
+    idx_tool = tool_pos[0] if tool_pos else -1
+    idx_finished = finished_pos[0] if finished_pos else -1
+
+    order_ok = (
+        has_started and has_model and has_tool and has_finished
+        and idx_started < idx_first_model
+        and idx_first_model < idx_tool < idx_last_model
+        and idx_finished > idx_last_model
+    )
     checks["S9"] = {
-        "criterion": "事件至少含 run_started/model_request/tool_batch/run_finished 四类，顺序正确",
+        "criterion": "字面检查：run_started 在首个 model_started 之前；tool_started/tool_completed "
+                     "在两次 model_started 之间；run_finished 在末个 model_started 之后",
         "measured": {
             "raw_kinds": kinds,
-            "stage_map": stage_map,
-            "stage_mapping_note": "规格术语映射内核实际事件：run_started=begin_run 落库 runs 记录；"
-                                  "model_request=model_started；tool_batch=tool_started/tool_completed；"
-                                  "run_finished=run_summary",
-            "order": {"model_started": idx_model, "tool": idx_tool, "run_summary": idx_finish},
+            "positions": {
+                "run_started": started_pos,
+                "model_started": model_pos,
+                "tool_started|tool_completed": tool_pos,
+                "run_finished": finished_pos,
+            },
+            "order": {"run_started": idx_started, "first_model_started": idx_first_model,
+                      "tool": idx_tool, "last_model_started": idx_last_model,
+                      "run_finished": idx_finished},
+            "has_all_kinds": has_started and has_model and has_tool and has_finished,
             "order_ok": order_ok,
         },
-        "pass": 1 if s9_ok else 0,
+        "pass": 1 if order_ok else 0,
         "evidence": "events.json（DB 表 events，按 sequence 升序）",
     }
     return checks
@@ -688,7 +710,7 @@ def run_once(run_index: int, root_dir: Path) -> dict[str, Any]:
 
 def main() -> int:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    root_dir = REPO_ROOT / "_temp" / f"smoke-{timestamp}"
+    root_dir = REPO_ROOT / "_temp" / f"smoke-v5-{timestamp}"
     root_dir.mkdir(parents=True, exist_ok=True)
 
     runs: list[dict[str, Any]] = []

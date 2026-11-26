@@ -417,6 +417,25 @@ def _reconcile_pending(
     return evidence_entries
 
 
+def _append_reset_log(run_dir: Path, record: dict[str, Any]) -> None:
+    """把一次重启后的分派结果追加到 reset_log.jsonl；跨重启累积，供编排器逐条关联。"""
+    path = run_dir / "reset_log.jsonl"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _residual_states(store: SQLiteRuntimeStore, session_id: str) -> dict[str, Any]:
+    """汇总会话各 run 的调用账状态分布；仅作证据记录，不作为分派判据。"""
+    states: dict[str, int] = {}
+    pending_not_started: list[str] = []
+    for run in store.list_runs(session_id):
+        for inv in store.list_tool_invocations(run["run_id"]):
+            states[inv["state"]] = states.get(inv["state"], 0) + 1
+            if inv["state"] == "not_started":
+                pending_not_started.append(inv["call_id"])
+    return {"states": states, "pending_not_started": pending_not_started}
+
+
 # ── 主流程 ───────────────────────────────────────────────────────────────────
 
 def _initial_messages() -> list[dict[str, Any]]:
@@ -458,33 +477,82 @@ def run_driver(args: argparse.Namespace) -> int:
                            ensure_ascii=False, indent=2), encoding="utf-8")
         else:
             store.recover_interrupted(args.session_id)
-            recon_entries = _reconcile_pending(store, args.session_id, counter_path)
-            # 对账证据跨重启累积：按 call_id 合并旧条目，避免每次覆写丢失历史。
-            recon_path = run_dir / "reconciliation_evidence.json"
-            merged: dict[str, dict[str, Any]] = {}
-            if recon_path.exists():
-                try:
-                    old = json.loads(recon_path.read_text(encoding="utf-8"))
-                    for entry in old.get("entries", []):
-                        merged[entry["call_id"]] = entry
-                except (OSError, json.JSONDecodeError, KeyError):
-                    merged = {}
-            for entry in recon_entries:
-                merged[entry["call_id"]] = entry
-            if merged:
-                recon_path.write_text(
-                    json.dumps({"entries": list(merged.values())},
-                               ensure_ascii=False, indent=2), encoding="utf-8")
-            # 恢复就绪哨兵：编排器在此刻抓 after_restart_immediate 快照，
-            # 早于本进程下一轮 begin_run / 工具推进。
-            (run_dir / "resumed.json").write_text(
-                json.dumps(_library_snapshot(store, args.session_id),
-                           ensure_ascii=False, indent=2), encoding="utf-8")
             session = store.get_session(args.session_id)
-            status = session["status"]
-            if status != "idle":
-                # 非 idle 会话无法 begin_run：interrupted 无公开回 idle 出口（内核缺口）；
-                # 残留 needs_reconciliation 说明对账未清完。不绕过封装直连 SQL 改状态。
+            status = session["status"] if session else None
+
+            recon_entries: list[dict[str, Any]] = []
+            reset_record: dict[str, Any] = {"session_status_before": status}
+
+            if status == "needs_reconciliation":
+                # C 类：存在 unknown / in-flight 调用，走证据驱动对账（先查 counter.txt）。
+                recon_entries = _reconcile_pending(store, args.session_id, counter_path)
+                session = store.get_session(args.session_id)
+                status = session["status"]
+                reset_record = {
+                    "path": "reconciliation",
+                    "session_status_before": "needs_reconciliation",
+                    "reconciled_entries": len(recon_entries),
+                }
+            elif status == "interrupted":
+                # A/B/D 类：走唯一公开复位出口 interrupted -> idle；不直连 SQL 改状态。
+                reset_result = store.reset_interrupted_session(args.session_id)
+                residual = _residual_states(store, args.session_id)
+                latest_run_id = reset_result.get("run_id") or ""
+                latest_states: dict[str, int] = {}
+                if latest_run_id:
+                    for inv in store.list_tool_invocations(latest_run_id):
+                        latest_states[inv["state"]] = \
+                            latest_states.get(inv["state"], 0) + 1
+                # 续跑规则（只看最近崩溃 run 的残留状态，不把历史完成轮误判为本轮残留）：
+                # - A 该 run 零调用残留：本轮重跑；
+                # - B 该 run not_started 残留：本轮重跑（不补派）。not_started 未派发、
+                #   counter 无行、无已提交副作用；公开对账入口拒收 not_started，运行时
+                #   也不支持重放指定旧 call，故复用模型按 tool 消息计数重新生成同序号
+                #   call；旧 not_started 行留在旧 run、新 run 新起一行，counter 仅落
+                #   一行，同一 call_id 不会被执行两次；
+                # - D 该 run result_committed 残留：结果已记账，直接进下一轮，不重放。
+                if reset_result.get("pending_not_started"):
+                    resume_policy = "rerun_round"
+                elif latest_states.get("result_committed"):
+                    resume_policy = "next_round"
+                else:
+                    resume_policy = "rerun_round"
+                reset_record = {
+                    "path": "reset",
+                    "session_status_before": "interrupted",
+                    "ok": bool(reset_result.get("ok")),
+                    "reason_code": reset_result.get("reason_code"),
+                    "turn": reset_result.get("turn"),
+                    "position": reset_result.get("position"),
+                    "pending_not_started": reset_result.get("pending_not_started"),
+                    "run_id": reset_result.get("run_id"),
+                    "from_status": reset_result.get("from_status"),
+                    "to_status": reset_result.get("to_status"),
+                    "residual_states": residual["states"],
+                    "latest_run_states": latest_states,
+                    "resume_policy": resume_policy,
+                }
+                if not reset_result.get("ok"):
+                    # 复位被拒绝：不许假装成功，原样记 reason_code 并停下，该条记 0。
+                    report = {
+                        "blocked": True,
+                        "reason": f"reset rejected: {reset_result.get('reason_code')}",
+                        "session_id": args.session_id,
+                        "status": status,
+                        "reset": reset_result,
+                        "timestamp": time.time(),
+                    }
+                    (run_dir / "blocked.json").write_text(
+                        json.dumps(report, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+                    return 3
+                session = store.get_session(args.session_id)
+                status = session["status"]
+            elif status == "idle":
+                reset_record = {"path": "already_idle",
+                                "session_status_before": "idle"}
+            else:
+                # waiting_approval / running 等不可续跑状态：不绕过封装直连 SQL。
                 report = {
                     "blocked": True,
                     "reason": f"session not resumable (status={status})",
@@ -496,6 +564,48 @@ def run_driver(args: argparse.Namespace) -> int:
                 (run_dir / "blocked.json").write_text(
                     json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
                 return 3
+
+            # 对账证据跨重启累积：按 call_id 合并旧条目，避免每次覆写丢失历史。
+            if recon_entries:
+                recon_path = run_dir / "reconciliation_evidence.json"
+                merged: dict[str, dict[str, Any]] = {}
+                if recon_path.exists():
+                    try:
+                        old = json.loads(recon_path.read_text(encoding="utf-8"))
+                        for entry in old.get("entries", []):
+                            merged[entry["call_id"]] = entry
+                    except (OSError, json.JSONDecodeError, KeyError):
+                        merged = {}
+                for entry in recon_entries:
+                    merged[entry["call_id"]] = entry
+                if merged:
+                    recon_path.write_text(
+                        json.dumps({"entries": list(merged.values())},
+                                   ensure_ascii=False, indent=2), encoding="utf-8")
+
+            reset_record["session_status_after"] = status
+            reset_record["timestamp"] = time.time()
+            _append_reset_log(run_dir, reset_record)
+
+            if status != "idle":
+                # 对账未清完，会话仍不可续跑；如实停下，不直连 SQL 改状态。
+                report = {
+                    "blocked": True,
+                    "reason": f"session not resumable after dispatch (status={status})",
+                    "session_id": args.session_id,
+                    "status": status,
+                    "reset_record": reset_record,
+                    "timestamp": time.time(),
+                }
+                (run_dir / "blocked.json").write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                return 3
+
+            # 恢复就绪哨兵：编排器在此刻抓 after_restart_immediate 快照，
+            # 早于本进程下一轮 begin_run / 工具推进。
+            (run_dir / "resumed.json").write_text(
+                json.dumps(_library_snapshot(store, args.session_id),
+                           ensure_ascii=False, indent=2), encoding="utf-8")
             start_messages = ()
             budget = _resume_budget(store, args.session_id)
 

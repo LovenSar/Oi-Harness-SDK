@@ -38,6 +38,25 @@ POINTS = ("A", "B", "C", "D")
 # 恢复后可继续跑的会话状态；其余状态一律不算恢复成功。
 RESUMABLE_SESSION_STATUSES = {"idle", "running"}
 
+# 复位入口 reason_code 全枚举（含内核可能新增的 run_unavailable）；未出现的计数为 0。
+RESET_REASON_CODES = (
+    "session_not_found", "not_interrupted", "prepared_pending",
+    "blocking_invocation", "lease_busy", "state_unavailable", "run_unavailable",
+)
+
+# recover 把 executed 改判为 unknown_result_committed 的事件识别。已对齐内核落地
+# 结构：事件 kind=needs_reconciliation，载荷顶层 calls/reason，逐条改判在
+# reclassified 数组（条目 call_id/name/original_state/new_state/reason）；探测不到
+# 对应键时原样保留 payload，不臆造字段。
+RECLASS_FROM_STATES = ("executed",)
+RECLASS_TO_STATES = ("unknown_result_committed",)
+_RECLASS_ORIGIN_KEYS = ("original_state", "from_state", "previous_state",
+                         "old_state", "source_state", "state_before")
+_RECLASS_REASON_KEYS = ("reason", "reason_code", "error", "cause", "message",
+                        "reclassification_reason")
+_RECLASS_TARGET_KEYS = ("new_state", "to_state", "target_state", "state_after", "state")
+_RECLASS_KIND_HINTS = ("reclassif", "recover", "state_change", "invocation_state")
+
 MODE_DEFAULTS = {
     "speed": {"rounds": 100, "crashes": 0},
     "rehearsal": {"rounds": 60, "crashes": 8},
@@ -150,6 +169,23 @@ def _clear_resumed(run_dir: Path) -> None:
         sentinel.unlink()
 
 
+def _read_last_reset_log(run_dir: Path) -> dict[str, Any] | None:
+    """读 reset_log.jsonl 最后一条分派/复位记录；不存在或损坏返回 None。"""
+    path = run_dir / "reset_log.jsonl"
+    if not path.exists():
+        return None
+    last: dict[str, Any] | None = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            last = json.loads(line)
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+    return last
+
+
 def _wait_resumed(run_dir: Path, timeout: float) -> dict[str, Any] | None:
     """等 driver 重启后写出的恢复就绪哨兵；超时或进程结束返回 None。"""
     sentinel = run_dir / "resumed.json"
@@ -188,6 +224,238 @@ def poll_marker(markers_dir: Path, expected_index: int, timeout: float
 
 # ── 取证 C1—C14 ──────────────────────────────────────────────────────────────
 
+def _group_by_point(crash_log: list[dict[str, Any]]) -> dict[str, Any]:
+    buckets: dict[str, dict[str, Any]] = {}
+    for c in crash_log:
+        point = c.get("point") or "?"
+        b = buckets.setdefault(point, {"total": 0, "recovered": 0, "blocked": 0,
+                                       "indices": []})
+        b["total"] += 1
+        b["indices"].append(c["index"])
+        if c["recovery_ok"]:
+            b["recovered"] += 1
+        else:
+            b["blocked"] += 1
+    for b in buckets.values():
+        b["success_rate"] = round(b["recovered"] / b["total"], 4) if b["total"] else None
+        b["success_percent"] = round(100 * b["recovered"] / b["total"], 2) \
+            if b["total"] else None
+        b["fraction"] = f"{b['recovered']}/{b['total']}"
+    return dict(sorted(buckets.items()))
+
+
+def _reset_distribution(crash_log: list[dict[str, Any]]) -> dict[str, Any]:
+    paths: dict[str, int] = {}
+    reason_codes: dict[str, int] = {}
+    policies: dict[str, int] = {}
+    reset_ok = 0
+    reset_rejected = 0
+    rejected_entries: list[dict[str, Any]] = []
+    for c in crash_log:
+        record = c.get("reset")
+        if not record:
+            continue
+        path = record.get("path") or "unknown"
+        paths[path] = paths.get(path, 0) + 1
+        if path != "reset":
+            continue
+        if record.get("ok"):
+            reset_ok += 1
+            policy = record.get("resume_policy") or "unknown"
+            policies[policy] = policies.get(policy, 0) + 1
+        else:
+            reset_rejected += 1
+            rc = record.get("reason_code") or "unknown"
+            reason_codes[rc] = reason_codes.get(rc, 0) + 1
+            rejected_entries.append({
+                "index": c["index"], "point": c["point"],
+                "reason_code": rc, "turn": record.get("turn"),
+                "pending_not_started": record.get("pending_not_started"),
+            })
+    return {"paths": paths, "reset_ok": reset_ok,
+            "reset_rejected": reset_rejected, "reason_codes": reason_codes,
+            "resume_policies": policies, "rejected_entries": rejected_entries}
+
+
+def _reset_distribution_by_point(crash_log: list[dict[str, Any]]) -> dict[str, Any]:
+    """复位返回码按崩溃点 A/B/C/D 拆分。
+
+    A/B/D 走复位入口：每类统计 reset_calls、ok、reason_code 全枚举计数、
+    pending_not_started 命中次数与调用条数。C 走对账路径，不调复位，观测调用次数
+    应为 0；reason_code 桶仍按枚举预置 0，便于核对未出现的拒绝原因。
+    """
+    def _empty_bucket() -> dict[str, Any]:
+        return {"reset_calls": 0, "paths": {}, "ok": 0,
+                "reason_codes": {code: 0 for code in RESET_REASON_CODES},
+                "pending_not_started_hits": 0,
+                "pending_not_started_count": 0}
+
+    buckets: dict[str, dict[str, Any]] = {p: _empty_bucket() for p in POINTS}
+    for c in crash_log:
+        point = c.get("point") or "?"
+        bucket = buckets.setdefault(point, _empty_bucket())
+        record = c.get("reset")
+        if not record:
+            continue
+        path = record.get("path") or "unknown"
+        bucket["paths"][path] = bucket["paths"].get(path, 0) + 1
+        if path != "reset":
+            continue
+        bucket["reset_calls"] += 1
+        if record.get("ok"):
+            bucket["ok"] += 1
+        else:
+            rc = record.get("reason_code") or "unknown"
+            bucket["reason_codes"][rc] = bucket["reason_codes"].get(rc, 0) + 1
+        pending = record.get("pending_not_started") or []
+        if pending:
+            bucket["pending_not_started_hits"] += 1
+            bucket["pending_not_started_count"] += len(pending)
+    c_calls = buckets.get("C", {}).get("reset_calls", 0)
+    return {"by_point": dict(sorted(buckets.items())),
+            "C_reset_invocations_expected": 0,
+            "C_reset_invocations_observed": c_calls,
+            "C_reset_invocations_ok": c_calls == 0,
+            "note": "C 类走对账路径，不调用 reset_interrupted_session；"
+                    "观测复位调用次数应为 0"}
+
+
+def _recovery_status_sequence(crash_log: list[dict[str, Any]]) -> dict[str, Any]:
+    """每次崩溃恢复后的会话状态序列与 needs_reconciliation 残留计数。
+
+    immediate_status 为重启后、再推进前的即刻快照状态；final_status 为结束终态
+    旁证。残留计数只统计即刻快照仍停在 needs_reconciliation 的条数，用于核对新
+    口径下 B 重跑、C 对账后 not_started 残留不再把会话钉回对账态。
+    """
+    sequence: list[dict[str, Any]] = []
+    residual = 0
+    resumable = 0
+    for c in crash_log:
+        immediate = c.get("after_restart_immediate") or {}
+        final = c.get("final_snapshot") or {}
+        status_immediate = immediate.get("session_status")
+        status_final = final.get("session_status")
+        if status_immediate == "needs_reconciliation":
+            residual += 1
+        if status_immediate in RESUMABLE_SESSION_STATUSES:
+            resumable += 1
+        sequence.append({
+            "index": c["index"], "point": c.get("point"),
+            "immediate_status": status_immediate,
+            "final_status": status_final,
+            "recovery_ok": c.get("recovery_ok"),
+        })
+    return {"sequence": sequence,
+            "needs_reconciliation_residual_count": residual,
+            "resumable_count": resumable,
+            "total": len(sequence)}
+
+
+def _reset_brief(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not record:
+        return None
+    return {
+        "path": record.get("path"),
+        "ok": record.get("ok"),
+        "reason_code": record.get("reason_code"),
+        "turn": record.get("turn"),
+        "position": record.get("position"),
+        "pending_not_started": record.get("pending_not_started"),
+        "resume_policy": record.get("resume_policy"),
+        "session_status_after": record.get("session_status_after"),
+    }
+
+
+def _probe_state_pair(payload: dict[str, Any]) -> dict[str, Any]:
+    """按候选键探测载荷里的原状态 / 新状态 / 改判原因；命中不到置 None。"""
+    def _first(keys: tuple[str, ...]) -> Any:
+        for key in keys:
+            if key in payload and payload[key] is not None:
+                return payload[key]
+        return None
+    return {"origin": _first(_RECLASS_ORIGIN_KEYS),
+            "target": _first(_RECLASS_TARGET_KEYS),
+            "reason": _first(_RECLASS_REASON_KEYS)}
+
+
+def _reclass_row(event: dict[str, Any], call_id: Any, name: Any,
+                 origin: Any, target: Any, reason: Any,
+                 payload: dict[str, Any],
+                 invocation_index: dict[tuple[str, str], str]) -> dict[str, Any]:
+    inv_state = (invocation_index.get((event.get("run_id"), call_id))
+                 if call_id else None)
+    return {
+        "sequence": event.get("sequence"),
+        "run_id": event.get("run_id"),
+        "turn_id": event.get("turn_id"),
+        "kind": event.get("kind"),
+        "call_id": call_id,
+        "name": name,
+        "origin_state": origin,
+        "target_state": target,
+        "reason": reason,
+        "invocation_state_after": inv_state,
+        "payload": payload,
+    }
+
+
+def _detect_reclassification(
+    events: list[dict[str, Any]],
+    invocation_index: dict[tuple[str, str], str],
+) -> dict[str, Any]:
+    """识别 recover 把 ``executed`` 改判为 ``unknown_result_committed`` 的留痕事件。
+
+    对齐内核实现：改判事件 kind 为 ``needs_reconciliation``，载荷顶层 ``calls`` 与
+    ``reason``，逐条改判调用在 ``reclassified`` 数组里（条目含 call_id/name/
+    original_state/new_state/reason）。载荷整行原样落盘；条目与顶层按候选键探测原
+    状态/新状态/原因，探测不到保留 None。``reclassified`` 条目成对识别出
+    ``executed -> unknown_result_committed`` 才算确凿改判样例；其余语义候选放入
+    candidates，不顶替确凿样例。生命周期事件一律排除。
+    """
+    lifecycle_kinds = {"run_started", "run_finished", "session_reset",
+                       "model_started", "tool_started", "tool_completed",
+                       "run_summary", "turn_limit", "model_completed"}
+    confirmed: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    for event in events:
+        kind = event.get("kind") or ""
+        payload = event.get("payload")
+        if not isinstance(payload, dict) or kind in lifecycle_kinds:
+            continue
+        top_pair = _probe_state_pair(payload)
+        reclass_items = payload.get("reclassified")
+        if isinstance(reclass_items, list) and reclass_items:
+            for item in reclass_items:
+                if not isinstance(item, dict):
+                    continue
+                pair = _probe_state_pair(item)
+                origin = pair["origin"] or top_pair["origin"]
+                target = pair["target"] or top_pair["target"]
+                reason = pair["reason"] or top_pair["reason"]
+                call_id = item.get("call_id") or payload.get("call_id")
+                row = _reclass_row(event, call_id, item.get("name"), origin,
+                                   target, reason, payload, invocation_index)
+                if origin in RECLASS_FROM_STATES and \
+                        target in RECLASS_TO_STATES:
+                    confirmed.append(row)
+                else:
+                    candidates.append(row)
+            continue
+        call_id = payload.get("call_id")
+        row = _reclass_row(event, call_id, payload.get("name"),
+                           top_pair["origin"], top_pair["target"],
+                           top_pair["reason"], payload, invocation_index)
+        if top_pair["origin"] in RECLASS_FROM_STATES and \
+                top_pair["target"] in RECLASS_TO_STATES:
+            confirmed.append(row)
+        elif any(h in kind for h in _RECLASS_KIND_HINTS):
+            candidates.append(row)
+    return {"found": bool(confirmed), "confirmed_count": len(confirmed),
+            "candidate_count": len(candidates),
+            "confirmed_samples": confirmed[:20],
+            "candidate_samples": candidates[:20]}
+
+
 def _checkpoint_rows(con: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
     rows = con.execute(
         "SELECT version, state_json, created_at FROM checkpoints "
@@ -220,8 +488,12 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
         runs = store.list_runs(session_id)
         messages = store.load_messages(session_id)
         invocations: list[dict[str, Any]] = []
+        invocation_index: dict[tuple[str, str], str] = {}
         for run in runs:
-            invocations.extend(store.list_tool_invocations(run["run_id"]))
+            run_calls = store.list_tool_invocations(run["run_id"])
+            invocations.extend(run_calls)
+            for call in run_calls:
+                invocation_index[(run["run_id"], call["call_id"])] = call["state"]
         events = store.list_events(session_id)
 
         con = _ro_connection(db_path)
@@ -304,6 +576,19 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
         missing_events = sorted(all_run_ids - runs_with_event)
         reconciliations = store.list_reconciliation_operations(session_id)
 
+        event_kinds = sorted({e["kind"] for e in events})
+        key_kinds = ("run_started", "model_started", "tool_started",
+                     "tool_completed", "run_finished", "session_reset")
+        event_samples: dict[str, list[dict[str, Any]]] = {}
+        for kind in key_kinds:
+            event_samples[kind] = [
+                {"sequence": e["sequence"], "run_id": e["run_id"],
+                 "turn_id": e["turn_id"], "kind": e["kind"],
+                 "payload": e["payload"]}
+                for e in events if e["kind"] == kind][:5]
+        key_sequence = [e["kind"] for e in events if e["kind"] in key_kinds]
+        session_reset_count = sum(1 for e in events if e["kind"] == "session_reset")
+
         final_checkpoint = cp_rows[-1]["state"] if cp_rows else {}
         # runs 已按 started_at 升序，最后一个即收尾 run。
         last_run = runs[-1] if runs else None
@@ -346,13 +631,20 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
                 "nonzero_delay": sum(1 for d in delays if d != 0),
             },
         }
+        c3_recovered = sum(1 for c in crash_log if c["recovery_ok"])
         evidence["C3"] = {
-            "recovered": sum(1 for c in crash_log if c["recovery_ok"]),
+            "recovered": c3_recovered,
             "blocked": sum(1 for c in crash_log if not c["recovery_ok"]),
             "total": len(crash_log),
-            "success_rate": (sum(1 for c in crash_log if c["recovery_ok"]) / len(crash_log)
+            "success_rate": (c3_recovered / len(crash_log)
                              if crash_log else 1.0),
+            "by_point": _group_by_point(crash_log),
         }
+        evidence["reset_distribution"] = _reset_distribution(crash_log)
+        evidence["reset_distribution_by_point"] = _reset_distribution_by_point(crash_log)
+        evidence["recovery_reclassification"] = _detect_reclassification(
+            events, invocation_index)
+        evidence["recovery_status"] = _recovery_status_sequence(crash_log)
         evidence["C4"] = [
             {"index": c["index"], "point": c["point"],
              "planned_round": c.get("planned_round"),
@@ -363,6 +655,7 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
              "tokens_before": c["snapshot_before"].get("tokens_used"),
              "after_restart_immediate": c.get("after_restart_immediate"),
              "final_snapshot": c.get("final_snapshot"),
+             "reset": _reset_brief(c.get("reset")),
              "delta_immediate": (
                  None if c.get("turn_after") is None or
                  c["snapshot_before"].get("turn") is None
@@ -405,6 +698,13 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
             "reconciliation_ops": len(reconciliations),
             "reconciliation_ui_events": recon_ui_events,
             "reconciliation_messages": recon_messages,
+            "session_reset_events": session_reset_count,
+        }
+        evidence["events"] = {
+            "kinds": event_kinds,
+            "session_reset_count": session_reset_count,
+            "key_sequence_sample": key_sequence[:60],
+            "samples": event_samples,
         }
 
         # 单轮耗时与推算
@@ -563,6 +863,8 @@ def run(argv: Sequence[str] | None = None) -> int:
         resumed_mono = time.monotonic()
         if prev_entry is not None:
             kill_mono = prev_entry.pop("_kill_mono", None)
+            # 本次重启的分派/复位结果（对账路径或复位入口返回码），原样挂到上一条崩溃。
+            prev_entry["reset"] = _read_last_reset_log(run_dir)
             if resumed is not None and kill_mono is not None:
                 # 恢复耗时口径：杀掉上一进程的时刻 → 本次就绪哨兵写出时刻。
                 prev_entry["restart_latency_seconds"] = round(
@@ -608,6 +910,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                     "turn_after": None,
                     "after_restart_immediate": None,
                     "restart_latency_seconds": None,
+                    "reset": None,
                     "_kill_mono": kill_mono,
                 }
                 crash_log.append(crash_entry)
