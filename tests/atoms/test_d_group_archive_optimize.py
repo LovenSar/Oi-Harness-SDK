@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from agent_runtime.domains.ctf_journal import CTFRunJournal
+from agent_runtime.domains.ctf_journal import CTFRunJournal, CTFJournalError
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
 from oi_core.storage import SQLiteRuntimeStore
 
@@ -209,7 +209,7 @@ def test_archive_and_restore_events_roundtrip(tmp_path):
 
 def test_combined_events_invocations_archive_restart_passes_without_reconciliation(tmp_path):
     """A5：events+invocations 归档后重启，invocations 回填热表使 D3 标记命中短路，
-    归档事件明细仍可校验，组合场景不误判 needs_reconciliation。"""
+    组合场景不误判 needs_reconciliation。"""
     store = _seed_store(tmp_path / "r.sqlite3")
     invocation = store.get_tool_invocation("r1", "c1")
     result_hash = CTFRunJournal._result_sha256(invocation["result"])
@@ -229,6 +229,8 @@ def test_combined_events_invocations_archive_restart_passes_without_reconciliati
     assert plan["archived"]["tool_invocations"] == 1
     # 调用明细按需回填热表；事件留在归档表，由 D3 物化标记替代替换链扫描。
     assert store.restore_archive("tool_invocations") == 1
+    # 已回填的 1 行从调用归档表清出；本场景无热表重叠行，归档调用表应为空。
+    assert _count(store, "tool_invocations_archive") == 0
     assert _count(store, "events") == 0
     assert _count(store, "events_archive") == 1
 
@@ -236,6 +238,8 @@ def test_combined_events_invocations_archive_restart_passes_without_reconciliati
     store.close()
     store = SQLiteRuntimeStore(tmp_path / "r.sqlite3")
     store.recover_interrupted("s1")
+    # 重开后热表事件仍为空：事件未被 restore 回填，替换链只能靠标记短路。
+    assert _count(store, "events") == 0
     CTFRunJournal._require_domain_results_applied(store, "s1")
 
     # 标记命中短路：热表调用摘要与标记 digest 一致，标记未被回退扫描改写。
@@ -243,7 +247,9 @@ def test_combined_events_invocations_archive_restart_passes_without_reconciliati
     restored_inv = store.get_tool_invocation("r1", "c1")
     assert CTFRunJournal._result_sha256(restored_inv["result"]) == result_hash
 
-    # 归档事件明细仍可校验：载荷含原 call_id 与结果指纹。
+    # 已知边界（非生产链回读）：生产校验链的 list_events 只读热表 events，不读
+    # events_archive；下面这条手工 SELECT 仅证明归档副本载荷在搬运后未损坏，
+    # 不代表生产 _require_domain_results_applied 会回读归档事件做校验。
     archived_event = store._db.execute(
         "SELECT payload_json FROM events_archive WHERE run_id=?", ("r1",)).fetchone()
     assert archived_event is not None
@@ -255,4 +261,65 @@ def test_combined_events_invocations_archive_restart_passes_without_reconciliati
     resume_plan = store.build_resume_plan("s1")
     assert resume_plan is not None
     assert resume_plan["status"] == "resumable"
+    store.close()
+
+
+def test_archived_combo_without_marker_fails_closed_after_restart(tmp_path):
+    """A5 反向对照：同一归档组合布局、热表调用回填但标记缺失时，回退扫描读不到热表
+    事件，必须 fail-closed 报错；由此反证上一用例通过来自标记短路，而非扫描宽容。"""
+    store = _seed_store(tmp_path / "r.sqlite3")
+    invocation = store.get_tool_invocation("r1", "c1")
+    result_hash = CTFRunJournal._result_sha256(invocation["result"])
+    store.append_run_event(
+        "s1", "r1", CTFRunJournal.RESULTS_APPLIED_EVENT,
+        {"call_ids": ["c1"], "result_sha256": {"c1": result_hash}})
+    digest = _digest(store, "r1")
+    store.upsert_domain_results_marker("r1", 1, digest)
+
+    store.archive_cold_data(
+        "s1", kinds=["events", "tool_invocations"], dry_run=False)
+    assert store.restore_archive("tool_invocations") == 1
+    # 重开前抹掉物化标记：模拟标记缺失，强制校验链回退全量事件扫描。
+    store.close()
+    store = SQLiteRuntimeStore(tmp_path / "r.sqlite3")
+    store.recover_interrupted("s1")
+    store._db.execute("DELETE FROM run_domain_results_applied WHERE run_id=?", ("r1",))
+    assert _count(store, "events") == 0
+    with pytest.raises(CTFJournalError):
+        CTFRunJournal._require_domain_results_applied(store, "s1")
+    store.close()
+
+
+def test_restore_limit_with_overlap_keeps_skipped_and_outside_rows(tmp_path):
+    """任务4：limit 与热表重叠行同时出现——窗口内跳过行保留归档、窗口内可回填行清出，
+    窗口外行未触碰；返回值只计本次实际回填行数。"""
+    store = _seed_store(tmp_path / "r.sqlite3", history=["m1", "m2", "m3", "m4"])
+    store.save_checkpoint("s1", "r1", {
+        "message_position": _count(store, "messages"),
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        "budget": {},
+    })
+    plan = store.archive_cold_data("s1", before_ordinal=5, dry_run=False)
+    archived = plan["archived"]["messages"]
+    assert archived == 5
+
+    archive_rows = _all_rows(store, "messages_archive")
+    by_ordinal = {row[1]: row for row in archive_rows}
+    assert set(by_ordinal) == {0, 1, 2, 3, 4}
+    # 热表已存在 ordinal 0（落在 LIMIT=2 窗口内）：回填时跳过该行。
+    overlap = by_ordinal[0]
+    with store._lock:
+        store._db.execute(
+            "INSERT INTO messages (session_id, ordinal, run_id, source, "
+            "message_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", overlap[:6])
+
+    restored = store.restore_archive("messages", limit=2)
+    # 窗口 ordinal 0 跳过、ordinal 1 回填；ordinal 2/3/4 超出 LIMIT 未触碰。
+    assert restored == 1
+    remaining = {row[1] for row in _all_rows(store, "messages_archive")}
+    assert remaining == {0, 2, 3, 4}
+    # 热表：重叠行 ordinal 0 保留，回填行 ordinal 1 回到热表；窗口外行仍只在归档表；
+    # ordinal 5 是工具结果消息，本就不在归档窗口内，留在热表。
+    hot_ordinals = {row[1] for row in _all_rows(store, "messages")}
+    assert hot_ordinals == {0, 1, 5}
     store.close()
