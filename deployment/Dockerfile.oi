@@ -10,6 +10,7 @@ FROM ctfy-agent:local
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONUTF8=1 \
+    PYTHONPATH=/opt/oi-agent \
     TZ=Asia/Shanghai \
     CTFY_WORK_DIR=/ctfy/work \
     CTFY_KB_INDEX=/app/cases/index/knowledge.sqlite \
@@ -17,6 +18,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/oi-agent/venv/bin:/opt/oi-agent/runtime/usr/local/bin:/opt/oi-agent/runtime/opt/ctf-tools/jdk-25/bin:/usr/local/bin:/usr/bin:/bin \
     JAVA_HOME=/opt/oi-agent/runtime/opt/ctf-tools/jdk-25
 
+# 基镜像不带 VPN 拨号与路由工具；从固定的供体镜像拷贝 openvpn/ip 及依赖库，
+# 避免 bootstrap 拨号后无法加 10.0.0.0/8 路由。供体镜像缺失时改用
+# apt-get install -y openvpn iproute2 等效替代。
+COPY --from=oi-agent:self-211d051 /usr/sbin/openvpn /usr/sbin/openvpn
+COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/liblzo2.so.2* /lib/x86_64-linux-gnu/
+COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/libpkcs11-helper.so.1* /lib/x86_64-linux-gnu/
+COPY --from=oi-agent:self-211d051 /usr/bin/ip /usr/bin/ip
+COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/libmnl.so.0* /lib/x86_64-linux-gnu/
+COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/libelf.so.1* /lib/x86_64-linux-gnu/
+COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/libbpf.so.0* /lib/x86_64-linux-gnu/
 COPY rootfs/opt/oi-agent/ /opt/oi-agent/
 COPY oi-harness/ /opt/oi-agent/self/
 COPY oi-harness/deployment/oi_self_commander.py /opt/oi-agent/commander_self.py
