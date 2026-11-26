@@ -21,6 +21,20 @@ def question_for(task: dict, question_id: str) -> dict | None:
                  if isinstance(item, dict) and str(item.get("id")) == str(question_id)), None)
 
 
+def task_defines_questions(task: Mapping[str, Any]) -> bool:
+    """任务是否携带可绑定的问题定义。
+
+    平台型题目（TSecBench 的列表接口）只给 unique_code、flag_count，不返回
+    questions；答案按题目整体提交，没有可绑定的 question_id。空列表、None
+    与不含 id 的脏条目都视为没有定义。
+    """
+    questions = task.get("questions") if isinstance(task, Mapping) else None
+    if not isinstance(questions, list):
+        return False
+    return any(isinstance(item, Mapping) and str(item.get("id") or "").strip()
+               for item in questions)
+
+
 def _multi_values(answer) -> list[str]:
     if isinstance(answer, (list, tuple)):
         values = [str(item) for item in answer]
@@ -98,6 +112,13 @@ def answer_error(task: dict, question_id: str, answer, *,
     """
     question = question_for(task, question_id)
     if not isinstance(question, dict):
+        if not task_defines_questions(task):
+            # 无问题定义的题目：答案归属整道题，只做通用形状与占位值校验。
+            if not isinstance(answer, str) or not answer.strip():
+                return "Error: answer must be non-empty text"
+            if placeholder_check is not None and placeholder_check(answer):
+                return placeholder_message
+            return None
         return f"Error: question_id {question_id!r} is not in the task."
     mode = str(question.get("mode") or "")
     choices = question.get("choices")

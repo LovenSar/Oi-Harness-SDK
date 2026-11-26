@@ -513,6 +513,19 @@ class VerifierTests(unittest.TestCase):
             placeholder_check=is_placeholder_flag))
         self.assertIn("not in the task", answer_error(task, "other", "x"))
 
+    def test_answer_error_accepts_whole_task_answers_when_questions_are_absent(self):
+        # TSecBench 列表接口不返回 questions：答案按整题提交，不应被
+        # question_id 绑定校验拦掉，但空值与占位 flag 仍要拒。
+        for task in ({}, {"questions": []}, {"questions": None},
+                     {"questions": ["oops"]}):
+            with self.subTest(task=task):
+                self.assertIsNone(answer_error(task, "flag", "flag{real_value}"))
+                self.assertEqual(answer_error(task, "flag", "  "),
+                                 "Error: answer must be non-empty text")
+                self.assertIn("placeholder", answer_error(
+                    task, "flag", "FLAG{flag}",
+                    placeholder_check=is_placeholder_flag))
+
     def test_multi_select_answers_accept_lists_and_normalize_choice_names(self):
         task = {"questions": [{"id": "technique", "mode": "multi_select",
                                "choices": ["ssrf", "lfi", "xss"]}]}
