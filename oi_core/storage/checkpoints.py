@@ -207,14 +207,22 @@ class CheckpointMixin:
         易误解点：① 历史两种计数键名都认（``attempts_used`` / ``request_attempts``、
         ``tokens_used``）；② 计数缺失按 0，上限缺失传 None 表示不限；③ 本方法不新建
         第二套持久预留账，也不回写 checkpoint。
+        脏数据夹取：checkpoint 里已用计数大于有限上限（崩溃前记账错位/手工改库）时，
+        按「恢复不中断」口径把已用计数夹到上限，而不是构造一个已超上限的预算；上限
+        为 None（不限）时不夹取。构造器只校验非负、不夹取，故夹取在本折算层完成。
         """
         budget = budget if isinstance(budget, Mapping) else {}
+        max_attempts = cls._coerce_limit(budget.get("max_attempts"))
+        max_tokens = cls._coerce_limit(budget.get("max_tokens"))
         attempts_used = cls._coerce_counter(
             budget.get("attempts_used", budget.get("request_attempts")))
         tokens_used = cls._coerce_counter(budget.get("tokens_used"))
+        if max_attempts is not None:
+            attempts_used = min(attempts_used, max_attempts)
+        if max_tokens is not None:
+            tokens_used = min(tokens_used, max_tokens)
         return RequestAttemptBudget(
-            cls._coerce_limit(budget.get("max_attempts")),
-            cls._coerce_limit(budget.get("max_tokens")),
+            max_attempts, max_tokens,
             initial_attempts=attempts_used,
             initial_tokens_used=tokens_used)
 
