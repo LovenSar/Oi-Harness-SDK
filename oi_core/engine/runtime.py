@@ -38,6 +38,7 @@ from ..context import (
     micro_compact_messages,
 )
 from ..errors import ModelErrorKind, ModelRequestError
+from ..observability.event_policy import must_flush
 from ..engine.hooks import (
     HookTimeoutError,
     LifecycleHookContext,
@@ -122,6 +123,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         micro_compact_min_chars: int | None = None,
         micro_compact_keep_recent: int | None = None,
         micro_compact_idle_secs: int | None = None,
+        event_batch_size: int = 1,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -279,6 +281,12 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.workspace = workspace
         self._sequence = 0
         self._journal_error = ""
+        if type(event_batch_size) is not int or event_batch_size < 1:
+            raise ValueError("event_batch_size must be a positive integer")
+        self._event_batch_size = event_batch_size
+        self._event_buffer: list[RuntimeEvent] = []
+        # 非关键事件落盘失败被丢弃的计数；可选可观测字段，不进 _journal_error。
+        self._dropped_events = 0
         self._tool_timings: dict[str, float] = {}
         self._tool_seconds = 0.0
 
@@ -290,6 +298,15 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             return
 
     def _emit(self, kind: str, **payload: Any) -> None:
+        """Emit a runtime event; persistence follows the critical/non-critical policy.
+
+        职责：构造事件并按事件级别决定落盘时机。前置：journal 满足 RuntimeJournal
+        协议。易误解点：``must_flush`` 判定的关键事件在返回前直写库（立即可见，
+        写失败按 fail-closed 记入 ``_journal_error``）；非关键事件在批量关闭
+        （``event_batch_size=1``）时逐条落盘并立即可见，批量开启时进入缓冲，在批次末
+        或显式 flush 时落库，``on_event`` 对这类事件变为「本轮末可见」。非关键落盘
+        失败只累加 ``_dropped_events``，不污染 ``_journal_error``。
+        """
         self._sequence += 1
         payload.setdefault("trace_id", getattr(self, "trace_id", None))
         payload.setdefault("parent_run_id", getattr(self, "parent_run_id", None))
@@ -302,13 +319,57 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             kind=kind,
             payload=payload,
         )
-        if self.journal is not None:
+        if self.journal is None:
+            self._deliver_hook(event)
+            return
+        if must_flush(kind):
+            # 关键事件：先刷出已缓冲的非关键事件，再直写；失败 fail-closed。
+            self._flush_event_buffer()
             try:
                 event = self.journal.append_event(event)
             except Exception as exc:
                 self._journal_error = f"runtime journal failed: {type(exc).__name__}: {exc}"[:1000]
                 return
             self._sequence = event.sequence
+            self._deliver_hook(event)
+            return
+        if self._event_batch_size <= 1:
+            # 默认逐条路径：成功后立即可见；非关键失败只计数，不否决运行。
+            try:
+                event = self.journal.append_event(event)
+            except Exception:
+                self._dropped_events += 1
+                return
+            self._sequence = event.sequence
+            self._deliver_hook(event)
+            return
+        self._event_buffer.append(event)
+        if len(self._event_buffer) >= self._event_batch_size:
+            self._flush_event_buffer()
+
+    def _flush_event_buffer(self) -> None:
+        """Persist buffered non-critical events in one batch; failures degrade by count.
+
+        职责：把缓冲的非关键事件一次性批量落库。无缓冲则直接返回。前置：journal 已
+        注入。易误解点：缓冲内不含关键事件（关键已在 ``_emit`` 直写）；批量失败时整批
+        非关键事件丢弃并累加 ``_dropped_events``，不重试、不进 ``_journal_error``；
+        成功后把运行时序列回填为库内最后一个连续号，并对每条投递 hook。
+        """
+        if not self._event_buffer:
+            return
+        pending = self._event_buffer
+        self._event_buffer = []
+        try:
+            persisted = self.journal.append_events(pending)
+        except Exception:
+            self._dropped_events += len(pending)
+            return
+        if persisted:
+            self._sequence = persisted[-1].sequence
+        for event in persisted:
+            self._deliver_hook(event)
+
+    def _deliver_hook(self, event: RuntimeEvent) -> None:
         try:
             self.hooks.call("on_event", event)
         except Exception:

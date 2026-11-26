@@ -241,15 +241,38 @@ class CTFRunJournal:
                 "runtime_journal_error", "could not load the CTF runtime journal",
             ) from exc
 
+    _PENDING_STATES = ("unknown", "unknown_result_committed")
+
     @classmethod
     def _pending_calls(cls, store: SQLiteRuntimeStore,
                        session_id: str) -> list[dict[str, Any]]:
-        pending: list[dict[str, Any]] = []
+        """待定/待审批调用清单。优先按状态 SQL 过滤；旧桩无该方法时退回全遍历。
+
+        职责：恢复与对账时取出尚未落定结果的调用。输入 store、session 标识；返回
+        ``{run_id, call_id, tool_name, arguments, status, error, output}`` 列表。
+        前置：session 存在。易误解点：状态口径固定为 ``_PENDING_STATES``；按状态查
+        与全遍历结果集必须等价（有测试比对），归档与 D3 物化标记不经过本清单。
+        """
+        query = getattr(store, "list_pending_invocations", None)
+        if callable(query):
+            calls = query(session_id, cls._PENDING_STATES)
+            pending: list[dict[str, Any]] = []
+            for call in calls:
+                result = call.get("result") or {}
+                pending.append({
+                    "run_id": call["run_id"], "call_id": call["call_id"],
+                    "tool_name": call["name"], "arguments": call["arguments"],
+                    "status": result.get("status", "unknown"),
+                    "error": result.get("error", ""), "output": result.get("output", ""),
+                })
+            return pending
+        # 兼容旧桩：无按状态查方法时保留全遍历，结果集与上面等价。
+        pending = []
         for run in store.list_runs(session_id):
             for call in store.list_tool_invocations(run["run_id"]):
-                result = call.get("result") or {}
-                if call["state"] not in {"unknown", "unknown_result_committed"}:
+                if call["state"] not in cls._PENDING_STATES:
                     continue
+                result = call.get("result") or {}
                 pending.append({
                     "run_id": run["run_id"], "call_id": call["call_id"],
                     "tool_name": call["name"], "arguments": call["arguments"],

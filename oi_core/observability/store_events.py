@@ -23,6 +23,35 @@ class EventLogMixin:
                         event.turn_id, event.kind, _json(dict(event.payload)), now))
         return replace(event, sequence=sequence)
 
+    def append_events(self, events: list[Any]) -> list[Any]:
+        """Persist a batch of runtime events in one transaction with contiguous sequences.
+
+        职责：批量落盘运行时事件，替代逐条 BEGIN/COMMIT。输入同一会话/运行的事件
+        列表；返回回填连续 sequence 的事件列表。前置：每条事件所属 run 均在运行中。
+        易误解点：序列在同一事务内从当前 MAX 起连续分配，不预占跨事务号段；批量内
+        任一事件校验失败整批回滚，不留空洞。调用方负责关键 kind 不走本批量缓冲。
+        """
+        from dataclasses import replace
+
+        if not events:
+            return []
+        now = time.time()
+        session_id = events[0].session_id
+        with self._transaction() as db:
+            base = db.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM events WHERE session_id=?",
+                (session_id,)).fetchone()[0]
+            rows: list[tuple[Any, ...]] = []
+            persisted: list[Any] = []
+            for offset, event in enumerate(events):
+                self._require_running_run(db, event.session_id, event.run_id)
+                sequence = base + offset + 1
+                rows.append((event.session_id, sequence, event.event_id, event.run_id,
+                             event.turn_id, event.kind, _json(dict(event.payload)), now))
+                persisted.append(replace(event, sequence=sequence))
+            db.executemany("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        return persisted
+
     def append_run_event(self, session_id: str, run_id: str, kind: str,
                          payload: Mapping[str, Any]) -> dict[str, Any]:
         """Append a domain event after its runtime run has finished."""

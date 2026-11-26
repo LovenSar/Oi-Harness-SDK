@@ -922,6 +922,8 @@ class RunLoopMixin:
             ttft_seconds_avg=(round(sum(ttft_samples) / len(ttft_samples), 3)
                               if ttft_samples else None))
         if journal_started:
+            # 批量缓冲在 finish_run 前落库；关键事件已在 _emit 直写，此处只刷非关键。
+            self._flush_event_buffer()
             # 触发点④：finish_run 之前落最后一次 checkpoint，供下次启动按 E2 顺序恢复。
             self._save_checkpoint("before_finish", turns,
                                   unfinished_calls=_unfinished_ids())

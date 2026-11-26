@@ -77,11 +77,29 @@ class MessageLedgerMixin:
         except (TypeError, ValueError) as exc:
             raise RuntimeStoreError(f"tool invocation {call_id} is corrupt") from exc
 
-    def load_messages(self, session_id: str) -> list[dict[str, Any]]:
+    def load_messages(self, session_id: str, *, after: int | None = None,
+                       limit: int | None = None) -> list[dict[str, Any]]:
+        """Load durable messages ordered by ordinal, optionally paged by ordinal.
+
+        输入 session 标识；``after`` 只返回 ordinal 大于该值的行，``limit`` 限制条数；
+        两者默认 None 等同全量装载。前置：session 存在。易误解点：分页按 DB ordinal
+        而非请求下标；``after`` 是排他下界。返回消息 dict 列表，按 ordinal 升序。
+        """
+        if after is not None and (type(after) is not int or after < 0):
+            raise ValueError("after must be a non-negative integer")
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError("limit must be a positive integer")
+        clauses = ["session_id=?"]
+        params: list[Any] = [session_id]
+        if after is not None:
+            clauses.append("ordinal > ?")
+            params.append(after)
+        sql = "SELECT message_json FROM messages WHERE " + " AND ".join(clauses) + " ORDER BY ordinal"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
         with self._lock:
-            rows = self._db.execute(
-                "SELECT message_json FROM messages WHERE session_id=? ORDER BY ordinal",
-                (session_id,)).fetchall()
+            rows = self._db.execute(sql, params).fetchall()
         try:
             return [json.loads(row[0]) for row in rows]
         except (TypeError, ValueError) as exc:
@@ -155,6 +173,43 @@ class MessageLedgerMixin:
                 if isinstance(item, dict) and isinstance(item.get("_summary_scope"), dict):
                     item["_summary_scope"]["clamped"] = True
             result.append(item)
+        return result
+
+    def list_pending_invocations(self, session_id: str,
+                                  states: Iterable[str]) -> list[dict[str, Any]]:
+        """Return invocations in the given states for the session, joined through runs.
+
+        职责：按状态直接 SQL 过滤待定调用，替代「所有 run × 所有调用」全遍历。输入
+        session 标识、状态字符串集合；返回与 ``list_tool_invocations`` 同构的 dict
+        列表。前置：session 存在。易误解点：状态集合由调用方按对账口径传入；本方法
+        不做结果哈希校验，只按状态筛行，结果集必须与全遍历等价。
+        """
+        state_list = list(dict.fromkeys(states))
+        if not state_list:
+            return []
+        placeholders = ",".join("?" for _ in state_list)
+        with self._lock:
+            rows = self._db.execute(
+                f"""SELECT i.run_id, i.call_id, i.ordinal, i.turn_id, i.name,
+                           i.arguments_json, i.state, i.result_json
+                    FROM tool_invocations i
+                    JOIN runs r ON r.id=i.run_id
+                    WHERE r.session_id=? AND i.state IN ({placeholders})
+                    ORDER BY i.ordinal, i.call_id""",
+                [session_id, *state_list]).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                result.append({
+                    "run_id": row["run_id"], "call_id": row["call_id"],
+                    "ordinal": row["ordinal"], "turn_id": row["turn_id"],
+                    "name": row["name"],
+                    "arguments": json.loads(row["arguments_json"]),
+                    "state": row["state"],
+                    "result": json.loads(row["result_json"]) if row["result_json"] else None,
+                })
+            except (TypeError, ValueError) as exc:
+                raise RuntimeStoreError(f"run {row['run_id']} has corrupt tool invocation data") from exc
         return result
 
     def append_messages(self, session_id: str, messages: Iterable[Mapping[str, Any]], *,

@@ -95,6 +95,8 @@ class MemoryJournal:
         self.finished: list[tuple[str, str]] = []
         self._sequence = 0
         self._lock = threading.Lock()
+        self.append_event_calls = 0
+        self.append_events_calls = 0
 
     def _maybe_fail(self, method: str) -> None:
         if self.fail_on == method:
@@ -132,11 +134,24 @@ class MemoryJournal:
 
     def append_event(self, event: RuntimeEvent) -> RuntimeEvent:
         self._maybe_fail("append_event")
+        self.append_event_calls += 1
         with self._lock:
             self._sequence += 1
             stored = replace(event, sequence=self._sequence)
             self.events.append(stored)
             return stored
+
+    def append_events(self, events: Sequence[RuntimeEvent]) -> list[RuntimeEvent]:
+        self._maybe_fail("append_events")
+        self.append_events_calls += 1
+        persisted: list[RuntimeEvent] = []
+        with self._lock:
+            for event in events:
+                self._sequence += 1
+                stored = replace(event, sequence=self._sequence)
+                self.events.append(stored)
+                persisted.append(stored)
+        return persisted
 
     def finish_run(self, session_id: str, run_id: str, status: str,
                    outcome: Mapping[str, Any]) -> None:

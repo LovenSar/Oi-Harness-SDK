@@ -22,13 +22,13 @@ class _Model:
 
 def test_estimator_deepcopies_exactly_once_per_call(monkeypatch):
     counter = {"n": 0}
-    original = adapters.deepcopy
+    original = adapters._tracked_deepcopy
 
     def counting(value):
         counter["n"] += 1
         return original(value)
 
-    monkeypatch.setattr(adapters, "deepcopy", counting)
+    monkeypatch.setattr(adapters, "_tracked_deepcopy", counting)
     model = _Model(7)
 
     assert adapters._estimate_request_tokens(model, [{"role": "user", "content": "x"}], 0) == 7
