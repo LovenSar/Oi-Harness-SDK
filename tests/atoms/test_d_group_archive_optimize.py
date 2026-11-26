@@ -98,7 +98,8 @@ def test_events_archive_requires_d3_marker(tmp_path):
 
     store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
     with_marker = store.archive_cold_data("s1", kinds=["events"], dry_run=True)
-    assert with_marker["plans"]["events"]["candidate"] == 1
+    # 带 D3 标记后可归档的事件：run_started、run_finished、结果应用事件共 3 条。
+    assert with_marker["plans"]["events"]["candidate"] == 3
     store.close()
 
 
@@ -171,9 +172,9 @@ def test_restore_keeps_archive_copy_of_rows_already_present_in_hot_events(tmp_pa
     store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
 
     plan = store.archive_cold_data("s1", kinds=["events"], dry_run=False)
-    assert plan["archived"]["events"] == 1
+    assert plan["archived"]["events"] == 3
     archive_rows = _all_rows(store, "events_archive")
-    assert len(archive_rows) == 1
+    assert len(archive_rows) == 3
     # 热表已存在同主键事件：把归档副本插回热表，restore 应跳过它。
     overlap = archive_rows[0]
     with store._lock:
@@ -183,7 +184,8 @@ def test_restore_keeps_archive_copy_of_rows_already_present_in_hot_events(tmp_pa
             overlap[:8])
 
     restored = store.restore_archive("events")
-    assert restored == 0
+    # 3 条归档行中 1 条主键已在热表被跳过，其余 2 条回填，归档表只留跳过的 1 条。
+    assert restored == 2
     assert _count(store, "events_archive") == 1
     store.close()
 
@@ -198,12 +200,12 @@ def test_archive_and_restore_events_roundtrip(tmp_path):
     store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
 
     plan = store.archive_cold_data("s1", kinds=["events"], dry_run=False)
-    assert plan["archived"]["events"] == 1
+    assert plan["archived"]["events"] == 3
     assert _count(store, "events") == 0
-    assert _count(store, "events_archive") == 1
+    assert _count(store, "events_archive") == 3
     restored = store.restore_archive("events")
-    assert restored == 1
-    assert _count(store, "events") == 1
+    assert restored == 3
+    assert _count(store, "events") == 3
     store.close()
 
 
@@ -225,14 +227,14 @@ def test_combined_events_invocations_archive_restart_passes_without_reconciliati
 
     plan = store.archive_cold_data(
         "s1", kinds=["events", "tool_invocations"], dry_run=False)
-    assert plan["archived"]["events"] == 1
+    assert plan["archived"]["events"] == 3
     assert plan["archived"]["tool_invocations"] == 1
     # 调用明细按需回填热表；事件留在归档表，由 D3 物化标记替代替换链扫描。
     assert store.restore_archive("tool_invocations") == 1
     # 已回填的 1 行从调用归档表清出；本场景无热表重叠行，归档调用表应为空。
     assert _count(store, "tool_invocations_archive") == 0
     assert _count(store, "events") == 0
-    assert _count(store, "events_archive") == 1
+    assert _count(store, "events_archive") == 3
 
     # 模拟重启：重开连接，先跑中断恢复，再跑结果应用物化校验链。
     store.close()
@@ -251,7 +253,8 @@ def test_combined_events_invocations_archive_restart_passes_without_reconciliati
     # events_archive；下面这条手工 SELECT 仅证明归档副本载荷在搬运后未损坏，
     # 不代表生产 _require_domain_results_applied 会回读归档事件做校验。
     archived_event = store._db.execute(
-        "SELECT payload_json FROM events_archive WHERE run_id=?", ("r1",)).fetchone()
+        "SELECT payload_json FROM events_archive WHERE run_id=? AND kind=?",
+        ("r1", CTFRunJournal.RESULTS_APPLIED_EVENT)).fetchone()
     assert archived_event is not None
     payload = json.loads(archived_event["payload_json"])
     assert payload["call_ids"] == ["c1"]

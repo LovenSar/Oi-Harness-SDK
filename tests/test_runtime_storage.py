@@ -285,7 +285,11 @@ class RuntimeStorageTests(unittest.TestCase):
                                        [{"role": "tool", "content": "ok"}])
         event = RuntimeEvent("e1", "s1", "r1", "t1", 77, "tool_completed", {"call_id": "c1"})
         durable = self.store.append_event(event)
-        self.assertEqual(durable.sequence, 1)
+        # begin_run 同事务先写 run_started（seq 1），探针事件续接为 seq 2。
+        self.assertEqual(durable.sequence, 2)
+        probe = next(item for item in self.store.list_events("s1")
+                     if item["kind"] == "tool_completed")
+        self.assertEqual(probe["payload"], {"call_id": "c1"})
         self.store.finish_run("s1", "r1", "completed", {"turns": 1})
         self.assertEqual(self.store.get_session("s1")["status"], "idle")
         invocation = self.store.list_tool_invocations("r1")[0]
@@ -633,9 +637,11 @@ class RuntimeStorageTests(unittest.TestCase):
         event = self.store.append_run_event(
             "s1", "r1", "ctf_tool_results_applied", {"call_ids": ["call-1"]})
 
-        self.assertEqual(event["sequence"], 1)
-        self.assertEqual(self.store.list_events("s1")[0]["payload"],
-                         {"call_ids": ["call-1"]})
+        # run_started（seq 1）、run_finished（seq 2）同事务先落，域事件续接为 seq 3。
+        self.assertEqual(event["sequence"], 3)
+        domain_event = next(item for item in self.store.list_events("s1")
+                           if item["kind"] == "ctf_tool_results_applied")
+        self.assertEqual(domain_event["payload"], {"call_ids": ["call-1"]})
 
     def test_domain_event_mirror_is_idempotent_and_rejects_identity_reuse(self):
         source_hash = "a" * 64

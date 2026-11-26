@@ -182,8 +182,10 @@ def test_append_event_requires_running_run_and_increments_sequence(store):
     _start(store)
     event = RuntimeEvent("e1", "s1", "r1", "t1", 0, "probe", {"n": 1})
     saved = store.append_event(event)
-    assert saved.sequence == 1
-    assert store.list_events("s1")[0]["payload"] == {"n": 1}
+    # begin_run 同事务先写 run_started（seq 1），探针事件续接为 seq 2。
+    assert saved.sequence == 2
+    probe = next(item for item in store.list_events("s1") if item["kind"] == "probe")
+    assert probe["payload"] == {"n": 1}
 
 
 def test_ui_event_cursor_pagination(store):

@@ -284,6 +284,10 @@ class MessageLedgerMixin:
                                           (run_id, now, input_id))
                     if consumed.rowcount != 1:
                         raise RuntimeStoreError("active request changed while its run was starting")
+                self._append_event_tx(
+                    db, session_id, run_id, "", "run_started",
+                    {"session_id": session_id, "run_id": run_id, "task_id": task_id,
+                     "turn": 0}, now)
         except Exception:
             self._leases.release(session_id)
             raise
@@ -431,6 +435,10 @@ class MessageLedgerMixin:
                               else "idle")
             db.execute("UPDATE sessions SET status=?, updated_at=? WHERE id=?",
                        (session_status, now, session_id))
+            self._append_event_tx(
+                db, session_id, run_id, "", "run_finished",
+                {"session_id": session_id, "run_id": run_id, "status": final_status,
+                 "outcome": dict(outcome)}, now)
         self._leases.release(session_id)
 
     def list_runs(self, session_id: str) -> list[dict[str, Any]]:

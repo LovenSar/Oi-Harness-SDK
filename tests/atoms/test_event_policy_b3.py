@@ -65,7 +65,8 @@ def test_record_plan_review_without_emit_keeps_direct_store_write(tmp_path):
         db.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
         record_plan_review(db, "s1", "r1", _report())
         events = db.list_events("s1")
-        assert len(events) == 1
-        assert events[0]["kind"] == "plan_review"
+        # seq 1 为 begin_run 同事务写入的 run_started，plan_review 为第二条。
+        assert len(events) == 2
+        assert events[1]["kind"] == "plan_review"
     finally:
         db.close()

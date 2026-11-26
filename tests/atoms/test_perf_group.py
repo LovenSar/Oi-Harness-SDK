@@ -154,9 +154,10 @@ def test_store_batch_events_contiguous(tmp_path):
         ]
         persisted = store.append_events(events)
         seqs = [e.sequence for e in persisted]
-        assert seqs == [1, 2, 3, 4, 5]
+        # begin_run 同事务先写 run_started（seq 1），批量事件从 2 起连续。
+        assert seqs == [2, 3, 4, 5, 6]
         rows = store.list_events("s1")
-        assert [r["sequence"] for r in rows] == [1, 2, 3, 4, 5]
+        assert [r["sequence"] for r in rows] == [1, 2, 3, 4, 5, 6]
     finally:
         store.close()
 

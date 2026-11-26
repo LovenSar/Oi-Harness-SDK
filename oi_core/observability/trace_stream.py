@@ -30,8 +30,11 @@ RUNTIME_TYPE = {
     "tool_started": "tool/call",
     "tool_completed": "tool/result",
     "context_compacted": "context/compacted",
+    "run_started": "run/start",
+    "run_finished": "run/end",
     "run_summary": "run/summary",
     "run_stopped": "run/end",
+    "session_reset": "run/reset",
     "answer": "assistant/message",
     "model_blocked": "model/blocked",
     "empty_response": "model/empty",
@@ -50,7 +53,8 @@ RUNTIME_LANE = {
     "step/start": 1, "step/end": 1, "assistant/message": 1,
     "model/blocked": 1, "model/empty": 1,
     "tool/call": 2, "tool/result": 2, "tool/reconciliation": 2,
-    "context/compacted": 0, "run/summary": 0, "run/end": 0,
+    "context/compacted": 0, "run/start": 0, "run/end": 0, "run/reset": 0,
+    "run/summary": 0,
     "runtime/error": 0, "guard/observation": 0, "guard/reflection": 0,
     "guard/stop": 0, "ctf/action": 0,
     "subagent/start": 0, "subagent/note": 0, "subagent/end": 0,
@@ -190,6 +194,12 @@ def _runtime_summary(kind: str, payload: Mapping[str, Any]) -> str:
         return " · ".join(parts)
     if kind == "context_compacted":
         return f"上下文压缩 · {payload.get('trigger') or 'auto'}"
+    if kind == "run_started":
+        return "运行开始"
+    if kind == "run_finished":
+        return f"运行结束 · {payload.get('status') or 'finished'}"
+    if kind == "session_reset":
+        return "会话复位 · interrupted → idle"
     if kind == "run_summary":
         return f"运行结束 · {payload.get('status') or payload.get('stop_reason') or 'summary'}"
     if kind == "run_stopped":
@@ -473,6 +483,25 @@ def runtime_trace_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, An
             continue
         if kind == "ctf_action":
             add({"rowId": f"event:{event.get('seq')}", "kind": "context",
+                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
+                 "startedAt": at, "timeSeconds": None, "isError": False,
+                 "sourceSeq": event.get("seq"), "data": payload})
+            continue
+        if kind == "run_started":
+            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
+                 "text": _runtime_summary(kind, payload), "phase": "start",
+                 "turn": turn, "step": step, "startedAt": at, "timeSeconds": None,
+                 "isError": False, "sourceSeq": event.get("seq"), "data": payload})
+            continue
+        if kind == "run_finished":
+            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
+                 "text": _runtime_summary(kind, payload), "phase": "end",
+                 "turn": turn, "step": step, "startedAt": at, "timeSeconds": None,
+                 "isError": str(payload.get("status") or "") not in {"", "completed"},
+                 "sourceSeq": event.get("seq"), "data": payload})
+            continue
+        if kind == "session_reset":
+            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
                  "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
                  "startedAt": at, "timeSeconds": None, "isError": False,
                  "sourceSeq": event.get("seq"), "data": payload})

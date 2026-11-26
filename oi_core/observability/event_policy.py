@@ -35,6 +35,11 @@ CRITICAL_EVENT_KINDS: frozenset[str] = frozenset({
     "model_blocked",
 })
 
+# 刻意不纳入关键清单的生命周期事件：``run_started`` / ``run_finished`` /
+# ``session_reset`` 在存储层与会话/运行状态变更同一事务内落库（见 message_ledger 与
+# storage/reset.py），提交即持久，不经过引擎 ``_emit`` 的非关键批量缓冲；终态权威是
+# ``runs.status`` / ``sessions.status`` 行本身，事件只是镜像，因此不需要强制 flush。
+
 
 def must_flush(kind: str) -> bool:
     """Return True when ``kind`` is a critical event that must be durably written.

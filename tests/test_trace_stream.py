@@ -46,31 +46,36 @@ class RuntimeTraceTests(unittest.TestCase):
         self._seed_run()
         page = trace_stream.runtime_trace_page(self.path, "s1", 0, 10)
         self.assertTrue(page["available"])
+        # run_started / run_finished 随 begin_run / finish_run 同事务落库，
+        # 占据 seq 1 与末位；中间四条仍是模型/工具生命周期事件。
         self.assertEqual([event["type"] for event in page["events"]],
-                         ["step/start", "tool/call", "tool/result", "step/end"])
-        self.assertEqual([event["seq"] for event in page["events"]], [1, 2, 3, 4])
-        self.assertEqual([event["turn"] for event in page["events"]], [1, 1, 1, 1])
-        self.assertEqual(page["events"][0]["lane"], 1)
-        self.assertEqual(page["events"][1]["lane"], 2)
-        self.assertEqual(page["cursor"], 4)
+                         ["run/start", "step/start", "tool/call", "tool/result",
+                          "step/end", "run/end"])
+        self.assertEqual([event["seq"] for event in page["events"]], [1, 2, 3, 4, 5, 6])
+        self.assertEqual([event["turn"] for event in page["events"]], [0, 1, 1, 1, 1, None])
+        self.assertEqual(page["events"][1]["lane"], 1)
+        self.assertEqual(page["events"][2]["lane"], 2)
+        self.assertEqual(page["cursor"], 6)
         self.assertFalse(page["has_more"])
 
     def test_page_loads_the_tail_then_pages_forward(self):
         self._seed_run()
         tail = trace_stream.runtime_trace_page(self.path, "s1", 0, 2)
-        self.assertEqual([event["seq"] for event in tail["events"]], [3, 4])
+        self.assertEqual([event["seq"] for event in tail["events"]], [5, 6])
         self.assertTrue(tail["has_older"])
         self.assertFalse(tail["has_more"])
         forward = trace_stream.runtime_trace_page(self.path, "s1", 2, 2)
         self.assertEqual([event["seq"] for event in forward["events"]], [3, 4])
-        self.assertFalse(forward["has_more"])
+        self.assertTrue(forward["has_more"])
 
     def test_rows_pair_model_and_tool_lifecycles_without_inventing_time(self):
         self._seed_run()
         page = trace_stream.runtime_trace_page(self.path, "s1", 0, 10)
         rows = page["rows"]
-        self.assertEqual([row["kind"] for row in rows], ["message", "tool"])
-        model, tool = rows
+        # 首尾 system 行为 run_started / run_finished 生命周期行；配对测点取 message/tool。
+        self.assertEqual([row["kind"] for row in rows], ["system", "message", "tool", "system"])
+        model = next(row for row in rows if row["kind"] == "message")
+        tool = next(row for row in rows if row["kind"] == "tool")
         self.assertEqual(model["turn"], 1)
         self.assertEqual(model["timeSeconds"], 2.5)
         self.assertEqual(model["output"], 120)
@@ -133,7 +138,9 @@ class RuntimeTraceTests(unittest.TestCase):
         page = trace_stream.runtime_trace_page(self.path, "", 0, 10)
         self.assertTrue(page["available"])
         self.assertEqual(page["session_id"], "s2")
-        self.assertEqual(page["events"][0]["type"], "step/start")
+        # 首条为同事务落库的 run_started，其后才是模型事件。
+        self.assertEqual(page["events"][0]["type"], "run/start")
+        self.assertEqual(page["events"][1]["type"], "step/start")
 
     def test_unknown_session_and_missing_journal_are_unavailable(self):
         missing = trace_stream.runtime_trace_page(self.path, "nope", 0, 10)

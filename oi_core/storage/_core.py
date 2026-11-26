@@ -26,6 +26,7 @@ from .checkpoints import (
 )
 from .message_ledger import MessageLedgerMixin
 from .recovery import RecoveryMixin
+from .reset import SessionResetMixin
 from ..reconciliation_storage import ReconciliationStorageMixin
 from ..storage_common import RuntimeStoreError, encode_json as _json
 from ..storage_inputs import SessionInputStorageMixin
@@ -36,7 +37,8 @@ SCHEMA_VERSION = 9
 
 
 class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
-                         ArchiveMixin, RecoveryMixin, DomainEventStorageMixin,
+                         ArchiveMixin, RecoveryMixin, SessionResetMixin,
+                         DomainEventStorageMixin,
                          DomainApprovalStorageMixin, DomainReceiptStorageMixin,
                          ReconciliationStorageMixin, ApprovalStorageMixin,
                          SessionInputStorageMixin, TaskStorageMixin):

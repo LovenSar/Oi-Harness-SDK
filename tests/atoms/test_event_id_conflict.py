@@ -35,7 +35,9 @@ def test_duplicate_event_id_rejected_without_overwriting(path):
             store.append_event(duplicate)
 
         rows = store.list_events("s1")
-        assert len(rows) == 1
-        assert rows[0]["payload"] == {"v": 1}
+        # run_started（begin_run 同事务）+ 首条探针；重复 event_id 被拒绝，不覆盖首条。
+        assert len(rows) == 2
+        probe = next(row for row in rows if row["event_id"] == "e1")
+        assert probe["payload"] == {"v": 1}
     finally:
         store.close()

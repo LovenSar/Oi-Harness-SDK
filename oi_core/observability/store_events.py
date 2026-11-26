@@ -52,6 +52,28 @@ class EventLogMixin:
             db.executemany("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         return persisted
 
+    def _append_event_tx(self, db: Any, session_id: str, run_id: str, turn_id: str,
+                         kind: str, payload: Mapping[str, Any],
+                         now: float) -> dict[str, Any]:
+        """Insert one event inside an already-open transaction, without a running-run check.
+
+        供与状态变更同事务写入的生命周期事件（``run_started`` / ``run_finished`` /
+        ``session_reset``）使用：事件必须随事务一起提交或回滚，因此不走 ``append_event``
+        的运行中 run 校验。调用方负责在事务内先写好引用的 run 行。
+        """
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError("event kind must be non-empty text")
+        sequence = db.execute(
+            "SELECT COALESCE(MAX(sequence), 0)+1 FROM events WHERE session_id=?",
+            (session_id,)).fetchone()[0]
+        event_id = uuid4().hex
+        db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (session_id, sequence, event_id, run_id, turn_id, kind,
+                    _json(dict(payload)), now))
+        return {"event_id": event_id, "session_id": session_id, "run_id": run_id,
+                "sequence": sequence, "kind": kind, "payload": dict(payload),
+                "created_at": now}
+
     def append_run_event(self, session_id: str, run_id: str, kind: str,
                          payload: Mapping[str, Any]) -> dict[str, Any]:
         """Append a domain event after its runtime run has finished."""
