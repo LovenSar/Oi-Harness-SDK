@@ -331,6 +331,30 @@ def test_resume_plan_budget_over_limit_is_clamped(path):
         store.close()
 
 
+def test_resume_plan_budget_unlimited_keeps_large_counters(path):
+    """不限上限（None）时已用计数原样保留，不夹到 0；reserved 仍为 0。"""
+    store = SQLiteRuntimeStore(path)
+    store.create_session("s1", {})
+    store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+    store.save_checkpoint("s1", "r1", {
+        "turn": 1,
+        # 故意不落上限字段；已用计数给非零大值，验证不限流口径不做夹取。
+        "budget": {"attempts_used": 10, "tokens_used": 500},
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+    })
+    plan = store.build_resume_plan("s1")
+    try:
+        assert plan is not None
+        budget = plan["budget"]
+        assert budget.max_attempts is None
+        assert budget.max_tokens is None
+        assert budget.attempts_used == 10
+        assert budget.tokens_used == 500
+        assert budget.tokens_reserved == 0
+    finally:
+        store.close()
+
+
 def test_resume_plan_ignores_checkpoint_id_lists_when_ledger_clean(path):
     """E2-③：checkpoint 的 id 列表只是提示；调用账/审批账干净时，plan 不据快照列阻塞项。"""
     store = SQLiteRuntimeStore(path)

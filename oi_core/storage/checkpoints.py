@@ -230,9 +230,10 @@ class CheckpointMixin:
         """按审批账反查待审批请求；checkpoint 里的 id 列表不作结论依据。
 
         职责：恢复决策的待审批口径以 ``approval_requests`` 状态机为准。输入 session
-        标识；返回 ``{run_id, call_id, tool_name}`` 列表。前置：session 存在（无快照
-        时调用方已提前返回）。易误解点：只认 ``pending`` 状态；approved/rejected/
-        consumed/invalidated 均不阻塞续跑。
+        标识；返回 ``{run_id, call_id, tool_name}`` 列表。前置：session 标识非空；
+        按 E2 新顺序，本方法在读取 latest checkpoint 之前调用，不依赖快照是否存在，
+        无快照时调用方在账本反查之后再判 None。易误解点：只认 ``pending`` 状态；
+        approved/rejected/consumed/invalidated 均不阻塞续跑。
         """
         with self._lock:
             rows = self._db.execute(
