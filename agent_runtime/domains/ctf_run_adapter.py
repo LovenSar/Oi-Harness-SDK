@@ -253,11 +253,15 @@ class CTFRunAdapter(TaskAdapter):
         # 无快照时为 None / 空 dict。提示只补本地基线缺口，权威结论仍以账本为准。
         self.resume_plan: Any = None
         self.resume_hints: dict[str, Any] = {}
+        self._budget_reseeded = False
         self._assemble()
 
     # ── 装配 ────────────────────────────────────────────────────────────
     def _assemble(self) -> None:
         services = self.services
+        # 装配期 resume_plan 尚未由 driver 传入（见 build_runtime），此处调用为
+        # 无计划时的旧路径空操作；真实回补在 build_runtime 拿到计划后重做预算装配。
+        self._seed_state_from_resume_plan()
         try:
             self.checkpointed_budget = CheckpointedRequestBudget(
                 self.state, self.work_dir / "runtime_state.json",
@@ -334,6 +338,68 @@ class CTFRunAdapter(TaskAdapter):
                 and hint_tokens > 0
                 and self.request_budget.tokens_used == 0):
             self.request_budget.charge_nested_tokens(hint_tokens)
+
+    @staticmethod
+    def _effective_limit(configured: Any, saved: Any) -> Any:
+        """有效上限：配置与快照保存上限都非 None 取小；任一 None 用另一个；都 None 不限。"""
+        if configured is None:
+            return saved
+        if saved is None:
+            return configured
+        return min(configured, saved)
+
+    def _seed_state_from_resume_plan(self) -> None:
+        """把续跑计划里的预算已用计数种入运行状态，供准入预算构造器取作初始值。
+
+        职责：``resume_plan["budget"]`` 是 checkpoint 折算好的
+        :class:`RequestAttemptBudget`；恢复时若本地 state 计数落后于快照计划（状态
+        文件滞后/记账错位），按只增不减取大值回补，再按有效上限夹取。输入无；
+        无返回。前置：``state`` 非 None；无计划、无 state 或计划无 budget 时完全走
+        旧路径，不写任何字段。
+        易误解点：① 计数只增不减，不覆盖账本已记的更大值；② 有效上限取配置上限
+        与快照保存上限的较小值，任一 None 用另一个，都 None 不限；③ reserved 随
+        崩溃消失，种入后清零，由预算构造器把已用令牌并入 initial；④ 不新增写通道，
+        只改领域侧 state 字段。
+        """
+        plan = self.resume_plan
+        state = self.state
+        if plan is None or state is None:
+            return
+        plan_budget = plan.get("budget")
+        if plan_budget is None:
+            return
+        plan_attempts = getattr(plan_budget, "attempts_used", 0)
+        plan_tokens = getattr(plan_budget, "tokens_used", 0)
+        if not isinstance(plan_attempts, int) or plan_attempts < 0:
+            plan_attempts = 0
+        if not isinstance(plan_tokens, int) or plan_tokens < 0:
+            plan_tokens = 0
+
+        effective_attempt_limit = self._effective_limit(
+            self.max_request_attempts, state.budget_max_request_attempts)
+        effective_token_limit = self._effective_limit(
+            self.max_model_tokens, state.budget_max_model_tokens)
+
+        seeded_attempts = max(state.request_attempts, plan_attempts)
+        state_tokens = (state.accounted_model_tokens
+                        + state.reserved_model_tokens)
+        seeded_tokens = max(state_tokens, plan_tokens)
+        if effective_attempt_limit is not None:
+            seeded_attempts = min(seeded_attempts, effective_attempt_limit)
+        if effective_token_limit is not None:
+            seeded_tokens = min(seeded_tokens, effective_token_limit)
+        state.request_attempts = seeded_attempts
+        state.accounted_model_tokens = seeded_tokens
+        state.reserved_model_tokens = 0
+
+    def _rebuild_checkpointed_budget(self) -> None:
+        """种子回补后按更新后的 state 重建准入预算；装配期只在有续跑计划时调用一次。"""
+        self.checkpointed_budget = CheckpointedRequestBudget(
+            self.state, self.work_dir / "runtime_state.json",
+            self.max_request_attempts, self.max_model_tokens)
+        self.request_budget = self.checkpointed_budget.request_budget
+        self.max_request_attempts = self.checkpointed_budget.max_attempts
+        self.max_model_tokens = self.checkpointed_budget.max_tokens
 
     def _restore_invocations(self) -> None:
         services = self.services
@@ -538,6 +604,13 @@ class CTFRunAdapter(TaskAdapter):
         # E2：driver 传入的结构化续跑计划；None 表示首次运行或无快照。计划与
         # journal.checkpoint 同源，留存供本轮装配读取 turn/position/预算提示。
         self.resume_plan = resume_plan
+        # 拿到续跑计划后把快照预算计数真回补进 state，再重建准入预算；装配期
+        # resume_plan 为 None，首次带计划的 build_runtime 才重做一次。
+        if resume_plan is not None:
+            self._seed_state_from_resume_plan()
+            if not self._budget_reseeded:
+                self._rebuild_checkpointed_budget()
+                self._budget_reseeded = True
         services = self.services
         turn = self._turn_index
         if ctf_task_fully_solved(self.task, self.solved):

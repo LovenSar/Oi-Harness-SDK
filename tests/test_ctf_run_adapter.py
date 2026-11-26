@@ -651,3 +651,88 @@ class TurnCompletionMappingTests(unittest.TestCase):
         self.assertEqual(decision.reason, "done_pending")
         self.assertIn("verifier-confirmed", adapter.messages[-1]["content"])
         self.assertNotIn("platform-confirmed", adapter.messages[-1]["content"])
+
+
+class ResumeBudgetSeedTests(unittest.TestCase):
+    """续跑计划的预算已用计数真回补进准入预算：只增不减、按有效上限夹取。"""
+
+    def _state(self, *, attempts=0, tokens=0, reserved=0,
+               saved_attempts=10, saved_tokens=5000):
+        from agent_runtime.state import RuntimeState
+        return RuntimeState(
+            challenge_id="t1",
+            budget_accounting_version=1,
+            request_attempts=attempts,
+            accounted_model_tokens=tokens,
+            reserved_model_tokens=reserved,
+            budget_max_request_attempts=saved_attempts,
+            budget_max_model_tokens=saved_tokens,
+        )
+
+    def _adapter(self, tmp_path, *, state, resume_plan,
+                 max_attempts, max_tokens):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.state = state
+        adapter.work_dir = tmp_path
+        adapter.max_request_attempts = max_attempts
+        adapter.max_model_tokens = max_tokens
+        adapter.resume_plan = resume_plan
+        adapter._budget_reseeded = False
+        adapter._seed_state_from_resume_plan()
+        if resume_plan is not None:
+            adapter._rebuild_checkpointed_budget()
+        return adapter
+
+    def test_plan_budget_seeds_used_counters(self):
+        import tempfile
+        from pathlib import Path
+        from oi_core.budget import RequestAttemptBudget
+        with tempfile.TemporaryDirectory() as temporary:
+            state = self._state()
+            plan = {"budget": RequestAttemptBudget(
+                10, 5000, initial_attempts=4, initial_tokens_used=1200)}
+            adapter = self._adapter(
+                Path(temporary), state=state, resume_plan=plan,
+                max_attempts=10, max_tokens=5000)
+            self.assertEqual(adapter.request_budget.attempts_used, 4)
+            self.assertEqual(adapter.request_budget.tokens_used, 1200)
+
+    def test_seeded_attempts_clamped_to_effective_limit(self):
+        import tempfile
+        from pathlib import Path
+        from oi_core.budget import RequestAttemptBudget
+        with tempfile.TemporaryDirectory() as temporary:
+            # 配置上限 3、快照保存上限 10，有效上限取小 3；计划已用 10 夹到 3。
+            state = self._state(saved_attempts=10)
+            plan = {"budget": RequestAttemptBudget(
+                10, 5000, initial_attempts=10, initial_tokens_used=0)}
+            adapter = self._adapter(
+                Path(temporary), state=state, resume_plan=plan,
+                max_attempts=3, max_tokens=5000)
+            self.assertEqual(adapter.request_budget.attempts_used, 3)
+
+    def test_seeded_tokens_clamped_to_effective_limit(self):
+        import tempfile
+        from pathlib import Path
+        from oi_core.budget import RequestAttemptBudget
+        with tempfile.TemporaryDirectory() as temporary:
+            # 配置令牌上限 1000、快照保存 4000，有效上限取小 1000；计划已用 4000 夹到 1000。
+            state = self._state(saved_tokens=4000)
+            plan = {"budget": RequestAttemptBudget(
+                10, 4000, initial_attempts=0, initial_tokens_used=4000)}
+            adapter = self._adapter(
+                Path(temporary), state=state, resume_plan=plan,
+                max_attempts=10, max_tokens=1000)
+            self.assertEqual(adapter.request_budget.tokens_used, 1000)
+
+    def test_no_plan_leaves_state_counters_untouched(self):
+        state = self._state(attempts=2, tokens=300, reserved=50)
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.state = state
+        adapter.max_request_attempts = 10
+        adapter.max_model_tokens = 5000
+        adapter.resume_plan = None
+        adapter._seed_state_from_resume_plan()
+        self.assertEqual(state.request_attempts, 2)
+        self.assertEqual(state.accounted_model_tokens, 300)
+        self.assertEqual(state.reserved_model_tokens, 50)
