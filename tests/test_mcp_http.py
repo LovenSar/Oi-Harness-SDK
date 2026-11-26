@@ -46,7 +46,7 @@ class MCPHttpTests(unittest.TestCase):
                 request.full_url, 404, "missing", Message(),
                 io.BytesIO(b"session not found"))
 
-        with mock.patch("oi_core.extensions.mcp_http.urllib.request.urlopen",
+        with mock.patch("adapters.ctf.mcp_http.urllib.request.urlopen",
                         side_effect=urlopen):
             with self.assertRaises(MCPSessionError) as first:
                 client.call_tool("echo", {"value": 1})

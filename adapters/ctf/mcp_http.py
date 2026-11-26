@@ -11,7 +11,9 @@ import os
 import urllib.error
 import urllib.request
 
-from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from oi_core.extensions.mcp_lifecycle import (
+    ConnectionLifecycle, ConnectionUnavailable,
+)
 
 
 class MCPHttpError(RuntimeError):

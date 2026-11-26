@@ -15,7 +15,7 @@
 
 MCP 客户端入口约定（D27）：
 
-- 平台远端工具：``agent_runtime.extensions.mcp_http.MCPHttpClient``（Streamable
+- 平台远端工具：``adapters.ctf.mcp_http.MCPHttpClient``（Streamable
   HTTP），工具体经本模块 :func:`mcp_invoke` 唯一调用；
 - 本地 stdio CLI 服务器：``agent_runtime.extensions.mcp_client.MCPClient``，
   当前未接入 solver 的工具 dispatch（理由见 D28 登记），仅供后续本地工具层
@@ -186,7 +186,7 @@ def build_http_client(base: str, token: str,
     """构造平台 HTTP MCP 客户端；``factory`` 供测试注入假客户端。"""
     if factory is not None:
         return factory(base + "/api/v1/mcp/", token=token)
-    from agent_runtime.mcp_http import MCPHttpClient
+    from adapters.ctf.mcp_http import MCPHttpClient
     return MCPHttpClient(base + "/api/v1/mcp/", token=token)
 
 
@@ -244,7 +244,7 @@ def mcp_invoke(name: str, arguments: Any = None, *,
         if isinstance(routed, str):
             return routed[:20000], client
         result = routed
-        from agent_runtime.mcp_http import MCPHttpClient
+        from adapters.ctf.mcp_http import MCPHttpClient
         if result.get("isError"):
             return ("Error: MCP tool failed: "
                     + MCPHttpClient.tool_text(result)[:1000]), client

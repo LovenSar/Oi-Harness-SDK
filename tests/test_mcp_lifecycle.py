@@ -186,7 +186,7 @@ class ClientGateTests(unittest.TestCase):
                 request.full_url, 401, "unauthorized", Message(),
                 io.BytesIO(b"invalid token"))
 
-        with mock.patch("oi_core.extensions.mcp_http.urllib.request.urlopen",
+        with mock.patch("adapters.ctf.mcp_http.urllib.request.urlopen",
                         side_effect=urlopen):
             with self.assertRaises(Exception):
                 client.initialize()
@@ -199,7 +199,9 @@ class ClientGateTests(unittest.TestCase):
         root = Path(__file__).parent.parent / "oi_core" / "extensions"
         text = "\n".join(
             (root / name).read_text(encoding="utf-8")
-            for name in ("mcp_lifecycle.py", "mcp_client.py", "mcp_http.py"))
+            for name in ("mcp_lifecycle.py", "mcp_client.py"))
+        text += (Path(__file__).parent.parent / "adapters" / "ctf"
+                 / "mcp_http.py").read_text(encoding="utf-8")
         for name in ("CONNECTED", "FAILED", "NEEDS_AUTH", "PENDING", "DISABLED"):
             self.assertIn(name, text)
         self.assertNotIn("ctypes", text)

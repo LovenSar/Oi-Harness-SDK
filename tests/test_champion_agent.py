@@ -545,7 +545,7 @@ class AgentLoopTests(unittest.TestCase):
             def tool_text(result):
                 return result["content"][0]["text"]
 
-        import agent_runtime.mcp_http as mcp_http
+        import adapters.ctf.mcp_http as mcp_http
         with patch.dict(os.environ, {"CTFY_TOKEN": "test",
                                      "CTFY_PLATFORM_URL": "https://example.invalid"}), \
                 patch.object(mcp_http, "MCPHttpClient", FakeClient):
