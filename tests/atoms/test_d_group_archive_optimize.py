@@ -5,6 +5,8 @@ transaction before hot rows are deleted; restore copies values byte-for-byte.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from agent_runtime.domains.ctf_journal import CTFRunJournal
@@ -202,4 +204,55 @@ def test_archive_and_restore_events_roundtrip(tmp_path):
     restored = store.restore_archive("events")
     assert restored == 1
     assert _count(store, "events") == 1
+    store.close()
+
+
+def test_combined_events_invocations_archive_restart_passes_without_reconciliation(tmp_path):
+    """A5：events+invocations 归档后重启，invocations 回填热表使 D3 标记命中短路，
+    归档事件明细仍可校验，组合场景不误判 needs_reconciliation。"""
+    store = _seed_store(tmp_path / "r.sqlite3")
+    invocation = store.get_tool_invocation("r1", "c1")
+    result_hash = CTFRunJournal._result_sha256(invocation["result"])
+    store.append_run_event(
+        "s1", "r1", CTFRunJournal.RESULTS_APPLIED_EVENT,
+        {"call_ids": ["c1"], "result_sha256": {"c1": result_hash}})
+    digest = _digest(store, "r1")
+    store.upsert_domain_results_marker("r1", 1, digest)
+    store.save_checkpoint("s1", "r1", {
+        "turn": 1, "budget": {},
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+    })
+
+    plan = store.archive_cold_data(
+        "s1", kinds=["events", "tool_invocations"], dry_run=False)
+    assert plan["archived"]["events"] == 1
+    assert plan["archived"]["tool_invocations"] == 1
+    # 调用明细按需回填热表；事件留在归档表，由 D3 物化标记替代替换链扫描。
+    assert store.restore_archive("tool_invocations") == 1
+    assert _count(store, "events") == 0
+    assert _count(store, "events_archive") == 1
+
+    # 模拟重启：重开连接，先跑中断恢复，再跑结果应用物化校验链。
+    store.close()
+    store = SQLiteRuntimeStore(tmp_path / "r.sqlite3")
+    store.recover_interrupted("s1")
+    CTFRunJournal._require_domain_results_applied(store, "s1")
+
+    # 标记命中短路：热表调用摘要与标记 digest 一致，标记未被回退扫描改写。
+    assert store.get_domain_results_marker("r1")["digest"] == digest
+    restored_inv = store.get_tool_invocation("r1", "c1")
+    assert CTFRunJournal._result_sha256(restored_inv["result"]) == result_hash
+
+    # 归档事件明细仍可校验：载荷含原 call_id 与结果指纹。
+    archived_event = store._db.execute(
+        "SELECT payload_json FROM events_archive WHERE run_id=?", ("r1",)).fetchone()
+    assert archived_event is not None
+    payload = json.loads(archived_event["payload_json"])
+    assert payload["call_ids"] == ["c1"]
+    assert payload["result_sha256"]["c1"] == result_hash
+
+    # 组合场景不误判 needs_reconciliation：调用账/审批账无未决项，计划可续跑。
+    resume_plan = store.build_resume_plan("s1")
+    assert resume_plan is not None
+    assert resume_plan["status"] == "resumable"
     store.close()
