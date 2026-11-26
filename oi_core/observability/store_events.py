@@ -47,6 +47,49 @@ class EventLogMixin:
                 "sequence": sequence, "kind": kind, "payload": dict(payload),
                 "created_at": now}
 
+    def get_domain_results_marker(self, run_id: str) -> dict[str, Any] | None:
+        """Return the persisted results-applied marker for a run, or None.
+
+        职责：D3 短路缓存读取。输入 run_id；返回 ``{run_id, applied_count, digest,
+        applied_at}`` 或 None。前置：run 已存在。易误解点：digest 只对「被应用调用
+        集合 + 结果指纹」做摘要，不复制调用明细；标记命中只代表该 run 的应用结论可
+        复用，invocation 状态仍由调用账 fail-closed 校验。
+        """
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("run_id must be non-empty text")
+        with self._lock:
+            row = self._db.execute(
+                "SELECT run_id, applied_count, digest, applied_at "
+                "FROM run_domain_results_applied WHERE run_id=?",
+                (run_id,)).fetchone()
+        if row is None:
+            return None
+        return {"run_id": row["run_id"], "applied_count": row["applied_count"],
+                "digest": row["digest"], "applied_at": row["applied_at"]}
+
+    def upsert_domain_results_marker(self, run_id: str, applied_count: int,
+                                     digest: str) -> None:
+        """Persist (or refresh) the results-applied marker for a run in one transaction.
+
+        输入 run_id、已应用调用数、稳定摘要；无返回。前置：run 存在、digest 为非空
+        十六进制摘要。易误解点：这是校验通过后的物化缓存，不是新的对账账；重复写入
+        同一 run 覆盖旧标记，不产生历史版本。
+        """
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("run_id must be non-empty text")
+        if type(applied_count) is not int or applied_count < 0:
+            raise ValueError("applied_count must be a non-negative integer")
+        if not isinstance(digest, str) or not digest:
+            raise ValueError("marker digest must be non-empty text")
+        now = time.time()
+        with self._transaction() as db:
+            db.execute("""INSERT INTO run_domain_results_applied
+                (run_id, applied_count, digest, applied_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    applied_count=excluded.applied_count, digest=excluded.digest,
+                    applied_at=excluded.applied_at""",
+                       (run_id, applied_count, digest, now))
+
     def list_events(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(

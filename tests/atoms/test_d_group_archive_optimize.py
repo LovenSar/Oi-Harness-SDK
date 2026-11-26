@@ -1,0 +1,147 @@
+"""D1/D2 atoms: reversible cold-data archive, conservative boundaries, optimize.
+
+Real SQLite in tmp_path. Archive is a move: counts are checked inside one
+transaction before hot rows are deleted; restore copies values byte-for-byte.
+"""
+from __future__ import annotations
+
+import pytest
+
+from agent_runtime.domains.ctf_journal import CTFRunJournal
+from oi_core.contracts import ModelResponse, ToolCall, ToolResult
+from oi_core.storage import SQLiteRuntimeStore
+
+
+def _seed_store(path, session: str = "s1", run: str = "r1", call_id: str = "c1",
+                history: list[str] | None = None):
+    """One finished committed run plus optional idle-history messages."""
+    store = SQLiteRuntimeStore(path)
+    store.create_session(session, {"workspace": "/tmp"})
+    store.begin_run(session, run, [{"role": "user", "content": "hi"}])
+    call = ToolCall(call_id, "bash", {"command": "true"})
+    store.commit_model_response(
+        session, run, "t1",
+        ModelResponse(text="a", tool_calls=(call,), history_items=()))
+    store.start_tool_calls(run, [call])
+    result = ToolResult(call_id, "bash", "ok")
+    store.finish_tool_call(run, result)
+    store.commit_tool_results(
+        session, run, [result], [{"role": "user", "content": "[tool result] ok"}])
+    store.finish_run(session, run, "completed", {"ok": True})
+    for text in history or []:
+        store.append_messages(session, [{"role": "user", "content": text}])
+    return store
+
+
+def _count(store: SQLiteRuntimeStore, table: str) -> int:
+    with store._lock:
+        return store._db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def _all_rows(store: SQLiteRuntimeStore, table: str) -> list[tuple]:
+    with store._lock:
+        rows = store._db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall()
+    return [tuple(row) for row in rows]
+
+
+def _digest(store: SQLiteRuntimeStore, run_id: str) -> str:
+    return CTFRunJournal._run_applied_digest(store.list_tool_invocations(run_id))
+
+
+def test_dry_run_plans_without_writing(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3", history=["m1", "m2", "m3"])
+    before = _count(store, "messages")
+    plan = store.archive_cold_data("s1", before_ordinal=10, dry_run=True)
+    assert plan["dry_run"] is True
+    assert _count(store, "messages") == before
+    assert _count(store, "messages_archive") == 0
+    assert plan["plans"]["messages"]["candidate"] >= 0
+    store.close()
+
+
+def test_message_archive_then_restore_byte_identical(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3", history=["m1", "m2", "m3", "m4"])
+    store.save_checkpoint("s1", "r1", {
+        "message_position": _count(store, "messages"),
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        "budget": {},
+    })
+    before_rows = _all_rows(store, "messages")
+    before_resume = store.load_messages_for_resume("s1")
+
+    plan = store.archive_cold_data("s1", before_ordinal=3, dry_run=False)
+    archived = plan["archived"]["messages"]
+    assert archived >= 1
+    assert _count(store, "messages") == len(before_rows) - archived
+    assert _count(store, "messages_archive") == archived
+
+    restored = store.restore_archive("messages")
+    assert restored == archived
+    assert _all_rows(store, "messages") == before_rows
+    assert store.load_messages_for_resume("s1") == before_resume
+    store.close()
+
+
+def test_events_archive_requires_d3_marker(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3")
+    invocation = store.get_tool_invocation("r1", "c1")
+    result_hash = CTFRunJournal._result_sha256(invocation["result"])
+    store.append_run_event(
+        "s1", "r1", CTFRunJournal.RESULTS_APPLIED_EVENT,
+        {"call_ids": ["c1"], "result_sha256": {"c1": result_hash}})
+
+    no_marker = store.archive_cold_data("s1", kinds=["events"], dry_run=True)
+    assert no_marker["plans"]["events"]["candidate"] == 0
+    assert any(item["kind"] == "events" for item in no_marker["rejected"])
+
+    store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
+    with_marker = store.archive_cold_data("s1", kinds=["events"], dry_run=True)
+    assert with_marker["plans"]["events"]["candidate"] == 1
+    store.close()
+
+
+def test_messages_need_explicit_ordinal_boundary(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3", history=["m1", "m2", "m3"])
+    plan = store.archive_cold_data("s1", dry_run=True)
+    assert plan["plans"]["messages"]["candidate"] == 0
+    assert plan["boundary"]["safe_ordinal"] is None
+    store.close()
+
+
+def test_invocations_archive_only_committed_with_marker(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3")
+    no_marker = store.archive_cold_data("s1", kinds=["tool_invocations"], dry_run=True)
+    assert no_marker["plans"]["tool_invocations"]["candidate"] == 0
+    store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
+    marked = store.archive_cold_data("s1", kinds=["tool_invocations"], dry_run=True)
+    assert marked["plans"]["tool_invocations"]["candidate"] == 1
+    store.close()
+
+
+def test_optimize_records_deterministic_metrics(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3")
+    metrics = store.optimize_store()
+    assert metrics["before"]["page_count"] >= 0
+    assert metrics["after"]["page_count"] >= 0
+    assert metrics["before"]["freelist_count"] >= 0
+    assert metrics["analyze"] is False
+    store.close()
+
+
+def test_archive_and_restore_events_roundtrip(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3")
+    invocation = store.get_tool_invocation("r1", "c1")
+    result_hash = CTFRunJournal._result_sha256(invocation["result"])
+    store.append_run_event(
+        "s1", "r1", CTFRunJournal.RESULTS_APPLIED_EVENT,
+        {"call_ids": ["c1"], "result_sha256": {"c1": result_hash}})
+    store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
+
+    plan = store.archive_cold_data("s1", kinds=["events"], dry_run=False)
+    assert plan["archived"]["events"] == 1
+    assert _count(store, "events") == 0
+    assert _count(store, "events_archive") == 1
+    restored = store.restore_archive("events")
+    assert restored == 1
+    assert _count(store, "events") == 1
+    store.close()

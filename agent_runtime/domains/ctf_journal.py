@@ -89,6 +89,24 @@ class CTFRunJournal:
         return hashlib.sha256(encode_json(dict(result)).encode("utf-8")).hexdigest()
 
     @staticmethod
+    def _run_applied_digest(calls: Sequence[Mapping[str, Any]]) -> str:
+        """Stable digest of one run's applied call ids and result fingerprints.
+
+        输入该 run 的 invocation 列表；返回 sha256 摘要。digest 只覆盖 call_id 集合
+        与结果指纹，不复制参数/明细（明细权威在 tool_invocations）。易误解点：结果为
+        非 Mapping 时指纹记空串，保证未应用调用不会被误判为已应用。
+        """
+        rows = []
+        for call in calls:
+            result = call.get("result")
+            result_hash = (CTFRunJournal._result_sha256(result)
+                           if isinstance(result, Mapping) else "")
+            rows.append((call["call_id"], result_hash))
+        rows.sort()
+        payload = "\n".join(f"{call_id}|{fingerprint}" for call_id, fingerprint in rows)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    @staticmethod
     def _fresh_session_id(path: str | Path, metadata: Mapping[str, Any]) -> str:
         workspace = str(Path(path).expanduser().resolve().parent)
         identity = "\0".join((
@@ -241,14 +259,24 @@ class CTFRunJournal:
         return pending
 
     @classmethod
-    def _require_domain_results_applied(cls, store: SQLiteRuntimeStore,
-                                        session_id: str) -> None:
-        events = store.list_events(session_id)
+    def _scan_applied_events(cls, events: list[dict[str, Any]],
+                             pending_run_ids: set[str]
+                             ) -> tuple[set[tuple[str, str]], dict[tuple[str, str], str],
+                                        dict[tuple[str, str], str]]:
+        """Parse RESULTS_APPLIED markers for runs that fall back to a full scan.
+
+        职责：回退路径下解析事件替换链。输入事件列表与待扫描 run 集合；返回
+        (已应用 key 集合, 结果指纹表, 被取代指纹表)。前置：pending 内 run 的事件
+        必须完整。易误解点：命中物化标记的 run 不在 pending，其事件行即便被归档也
+        不参与解析，避免归档造成断链。
+        """
         applied: set[tuple[str, str]] = set()
         result_hashes: dict[tuple[str, str], str] = {}
         superseded_hashes: dict[tuple[str, str], str] = {}
         for event in events:
             if event["kind"] != cls.RESULTS_APPLIED_EVENT:
+                continue
+            if event["run_id"] not in pending_run_ids:
                 continue
             payload = event.get("payload")
             if not isinstance(payload, Mapping):
@@ -293,12 +321,35 @@ class CTFRunJournal:
                 applied.add(key)
                 if saved_hash is not None:
                     result_hashes[key] = saved_hash
+        return applied, result_hashes, superseded_hashes
+
+    @classmethod
+    def _require_domain_results_applied(cls, store: SQLiteRuntimeStore,
+                                        session_id: str) -> None:
+        runs = store.list_runs(session_id)
+        invocations_by_run: dict[str, list[Mapping[str, Any]]] = {
+            run["run_id"]: store.list_tool_invocations(run["run_id"]) for run in runs
+        }
+        # D3：按 run 比对物化标记 digest；命中且一致的 run 跳过事件替换链扫描。
+        # 标记缺失、digest 不符的 run 回退全量扫描，通过后补写标记。
+        pending_run_ids: set[str] = set()
+        for run_id, calls in invocations_by_run.items():
+            digest = cls._run_applied_digest(calls)
+            marker = store.get_domain_results_marker(run_id)
+            if marker is None or marker["digest"] != digest:
+                pending_run_ids.add(run_id)
+
+        applied, result_hashes, superseded_hashes = cls._scan_applied_events(
+            store.list_events(session_id), pending_run_ids)
+        for run_id, calls in invocations_by_run.items():
+            if run_id not in pending_run_ids:
+                applied.update((run_id, call["call_id"]) for call in calls)
 
         invocation_keys: set[tuple[str, str]] = set()
         invocations_by_key: dict[tuple[str, str], Mapping[str, Any]] = {}
-        for run in store.list_runs(session_id):
-            for call in store.list_tool_invocations(run["run_id"]):
-                key = (run["run_id"], call["call_id"])
+        for run_id, calls in invocations_by_run.items():
+            for call in calls:
+                key = (run_id, call["call_id"])
                 invocation_keys.add(key)
                 invocations_by_key[key] = call
                 if call["state"] not in cls.RESULT_STATES:
@@ -340,6 +391,11 @@ class CTFRunJournal:
                 raise CTFJournalError(
                     "runtime_journal_invalid", "CTF result replacement lacks a matching reconciliation",
                 )
+        # 回退扫描通过后补写标记；命中标记的 run 不重复写。
+        for run_id in pending_run_ids:
+            calls = invocations_by_run[run_id]
+            store.upsert_domain_results_marker(
+                run_id, len(calls), cls._run_applied_digest(calls))
 
     def mark_results_applied(self, run_id: str, call_ids: Iterable[str]) -> None:
         identifiers = list(dict.fromkeys(call_ids))

@@ -18,6 +18,7 @@ from ..domain_approval_storage import DomainApprovalStorageMixin
 from ..domain_receipt_storage import DomainReceiptStorageMixin
 from ..observability.store_events import EventLogMixin
 from ..resources.leases import SessionLeaseRegistry
+from .archive import ArchiveMixin
 from .checkpoints import (
     CHECKPOINT_SCHEMA_VERSION,
     CheckpointMixin,
@@ -35,7 +36,7 @@ SCHEMA_VERSION = 9
 
 
 class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
-                         RecoveryMixin, DomainEventStorageMixin,
+                         ArchiveMixin, RecoveryMixin, DomainEventStorageMixin,
                          DomainApprovalStorageMixin, DomainReceiptStorageMixin,
                          ReconciliationStorageMixin, ApprovalStorageMixin,
                          SessionInputStorageMixin, TaskStorageMixin):
@@ -242,6 +243,54 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 )""",
                 """CREATE INDEX IF NOT EXISTS tasks_by_session
                     ON tasks(session_id, created_at)""",
+                # D3：结果已应用的物化标记（按 run）。惰性 IF NOT EXISTS 建表，
+                # 不升 SCHEMA_VERSION：纯追加缓存，不改既有表列，旧库打开时幂等补建。
+                """CREATE TABLE IF NOT EXISTS run_domain_results_applied (
+                    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+                    applied_count INTEGER NOT NULL,
+                    digest TEXT NOT NULL,
+                    applied_at REAL NOT NULL
+                )""",
+                # D1：冷数据归档表。列与原表对齐并加 archived_at；不加回 runs 的
+                # 外键，避免归档后原 run 变动时归档行被外键连带约束。可按原表恢复。
+                """CREATE TABLE IF NOT EXISTS messages_archive (
+                    session_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    run_id TEXT,
+                    source TEXT NOT NULL,
+                    message_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    archived_at REAL NOT NULL,
+                    PRIMARY KEY(session_id, ordinal)
+                )""",
+                """CREATE TABLE IF NOT EXISTS events_archive (
+                    session_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    event_id TEXT NOT NULL UNIQUE,
+                    run_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    archived_at REAL NOT NULL,
+                    PRIMARY KEY(session_id, sequence)
+                )""",
+                """CREATE TABLE IF NOT EXISTS tool_invocations_archive (
+                    run_id TEXT NOT NULL,
+                    call_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    arguments_json TEXT NOT NULL,
+                    domain TEXT NOT NULL DEFAULT '',
+                    domain_operation_id TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL,
+                    result_json TEXT,
+                    started_at REAL,
+                    completed_at REAL,
+                    archived_at REAL NOT NULL,
+                    PRIMARY KEY(run_id, call_id)
+                )""",
             )
             for statement in schema:
                 db.execute(statement)
