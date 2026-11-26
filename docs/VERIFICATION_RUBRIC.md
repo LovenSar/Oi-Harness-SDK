@@ -4,7 +4,7 @@
 
 ## 0. 前提
 
-- 仓库 `C:\work\Oi-CTF-Harness`，基线 HEAD `6113b2b`，atoms 390 passed。
+- 仓库 `C:\work\Oi-CTF-Harness`，基线 HEAD `6012840`，atoms 390 passed。
 - 真模型端点 `http://127.0.0.1:3425/v1`，模型 `group/auto-balance`。端点不可用时本步直接中止并报原文，不许回落到假模型冒充。
 - 高效性不在本规格内。耗时、DB 大小只作为观察记录，不作为通过条件（DB 大小一项例外，见 C10）。
 - 两套脚本都不进 CI 主路径，手动触发。
@@ -32,7 +32,20 @@
 | S9 | 事件序列完整 | 至少包含 run_started / model_request / tool_batch / run_finished 四类，顺序正确 |
 | S10 | 连跑 3 次都成功 | 3/3 通过才算 1。任一失败即 0，记录失败那次的原始响应 |
 
-### 1.3 判 0 情形
+### 1.3 术语映射（S3、S9 判定口径）
+
+S3 的「状态 `completed`」按意图判定：工具结果成功落账即判 1。库内实际词汇如下，字面读法会让 S3 永远为 0，故不采用。
+
+| 规格用词 | 库内实际 |
+|---|---|
+| 状态 `completed` | `tool_invocations.state` ∈ {`executed`, `result_committed`} **且** `result_json.status` = `completed` |
+| `side_effect` 非 unknown | `result_json.side_effect_unknown` = `false` |
+
+`tool_invocations.state` 是状态机（`prepared` → `executed` → `result_committed`），不产出字面 `completed`。
+
+S9 的四类事件名对应：`run_started` = `run_started`；`model_request` = `model_started`；`tool_batch` = `tool_started` / `tool_completed`；`run_finished` = `run_finished`。
+
+### 1.4 判 0 情形
 
 - 用 mock 或本地假 HTTP 服务替代真端点。
 - 把模型返回写死成 fixture。
