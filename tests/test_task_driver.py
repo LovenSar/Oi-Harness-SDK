@@ -194,6 +194,16 @@ class TaskDriverTests(unittest.TestCase):
         self.assertEqual(saved["status"], "running")
         self.assertEqual(saved["generation"], 2)
 
+    def test_save_checkpoint_legacy_state_positional_with_run_id(self):
+        """M1：旧三参 ``save(sid, state, run_id=rid)`` 兼容识别，不再报参数冲突。"""
+        self.store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+        state = {"schema_version": 1, "unfinished_calls": [], "pending_approvals": [],
+                 "subtask_refs": [], "budget": {}}
+        version = self.store.save_checkpoint("s1", state, run_id="r1")
+        self.assertEqual(version, 1)
+        latest = self.store.load_latest_checkpoint("s1")
+        self.assertEqual(latest["run_id"], "r1")
+
     def test_waiting_approval_is_persisted_as_a_queryable_task_state(self):
         adapter = FakeAdapter(
             [TurnDecision(True, "waiting_approval", "waiting_approval")])

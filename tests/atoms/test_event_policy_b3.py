@@ -23,6 +23,7 @@ def test_critical_kinds_are_critical():
         "run_summary", "needs_reconciliation", "run_waiting_approval",
         "run_stopped", "model_fallback", "budget_exceeded", "runtime_error",
         "checkpoint_failed", "approval_resumed", "turn_limit",
+        "summary_persist_failed", "context_window_exceeded", "model_blocked",
     ):
         assert must_flush(kind) is True
         assert kind in CRITICAL_EVENT_KINDS

@@ -19,12 +19,13 @@
   ``tokens_reserved`` **没有恢复接口**：重启后在途请求不存在，预留额度一律按 0
   处理；恢复预算走 ``RequestAttemptBudget(initial_attempts=, initial_tokens_used=)``
   已有的折算通路，不新造一套持久化预留。
-- **E2 恢复顺序**：① 读 latest checkpoint；② 无 checkpoint 走旧的全量装载，有
-  则装载 messages；③ 用 ``tool_invocations`` 推导未完成调用（prepared →
-  not_started）、用 ``approval_requests`` 推导待审批；④ 恢复预算（reserved=0）；
-  ⑤ 冲突规则：**messages/DB 是权威**，checkpoint 只提供 turn/budget/position
-  提示；若 position 大于实际已落盘条数，夹取到实际值并留痕（见
-  :meth:`CheckpointMixin.latest_checkpoint_for_resume`）。
+- **E2 恢复顺序**：① 先装载 messages（messages/DB 是权威）；② 跑结果应用与
+  绑定校验链（``tool_invocations`` / ``approval_requests`` 反查未完成调用与待
+  审批）；③ 再读 latest checkpoint，只带出 turn/budget/position 等冗余提示；
+  ④ 恢复预算（reserved=0）。顺序不能反过来：绑定比较与结果校验必须先有消息与
+  调用账，checkpoint 只是加速提示，不参与权威结论。冲突规则：**messages/DB 是
+  权威**，checkpoint 只提供提示；若 position 大于实际已落盘条数，夹取到实际值并
+  留痕（见 :meth:`CheckpointMixin.latest_checkpoint_for_resume`）。
 - **幂等**：checkpoint 与消息不在同一业务事务；每次 save 生成新 version，读取
   永远取最新，重复 save 不改变恢复语义。不要把 checkpoint 塞进消息事务。
 - **失败不静默**：save 失败由上层 runtime 捕获——checkpoint 是冗余的恢复加速，
@@ -76,20 +77,29 @@ class CheckpointMixin:
             "SELECT COUNT(*) FROM messages WHERE session_id=?", (session_id,)
         ).fetchone()[0]
 
-    def save_checkpoint(self, session_id: str, run_id: str | None,
-                        state: Mapping[str, Any] | None = None, *,
+    def save_checkpoint(self, session_id: str, *args: Any, run_id: str | None = None,
+                        state: Mapping[str, Any] | None = None,
                         retention: int = DEFAULT_CHECKPOINT_RETENTION) -> int:
         """Persist one checkpoint version and prune older versions in one transaction.
 
         输入：session 标识、本次 run_id、语义事实 dict；``retention`` 为保留条数。
-        兼容旧两参调用 ``save_checkpoint(session_id, state, run_id=None)``。
-        前置：session 已存在。补齐 schema_version 与（未显式给出时）由落盘条数盖章
-        的 message_position 后再校验；返回新版本号。易误解点：position 不取内存
-        历史长度，只认库里的 ordinal 计数。
+        兼容三种历史调用形式：新三参 ``save(sid, run_id, state)``、旧两参
+        ``save(sid, state)``、旧三参 ``save(sid, state, run_id=rid)``——第二位置参数
+        为 Mapping 时按 state 识别，关键字 run_id 保留。前置：session 已存在。
+        补齐 schema_version 与 message_position 后再校验；返回新版本号。
+        易误解点：position 不取内存历史长度，只认库里的 ordinal 计数；调用方自填的
+        position 会被防御性夹取到落盘条数上限（A3）。
         """
-        if state is None:
-            # 旧位置签名：save_checkpoint(session_id, state, run_id=None)。
-            state, run_id = run_id, None
+        if len(args) > 2:
+            raise RuntimeStoreError("save_checkpoint takes at most two positional arguments")
+        if len(args) == 2:
+            run_id, state = args
+        elif len(args) == 1:
+            arg = args[0]
+            if isinstance(arg, Mapping):
+                state = arg
+            else:
+                run_id = arg
         if not isinstance(state, Mapping):
             raise RuntimeStoreError("checkpoint state must be an object")
         if type(retention) is not int or retention < 1:
@@ -100,9 +110,14 @@ class CheckpointMixin:
         with self._transaction() as db:
             if db.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
                 raise RuntimeStoreError(f"unknown session {session_id}")
+            durable_count = self._message_count(db, session_id)
             if "message_position" not in snapshot:
                 # A3：同事务内用已落盘条数盖章，禁止读运行时内存长度。
-                snapshot["message_position"] = self._message_count(db, session_id)
+                snapshot["message_position"] = durable_count
+            else:
+                # A3 防御性夹取：自填 position 不得超过实际落盘条数，下限为 0。
+                snapshot["message_position"] = max(
+                    0, min(int(snapshot["message_position"]), durable_count))
             validate_checkpoint_state(snapshot)
             version = db.execute(
                 "SELECT COALESCE(MAX(version), 0)+1 FROM checkpoints WHERE session_id=?",

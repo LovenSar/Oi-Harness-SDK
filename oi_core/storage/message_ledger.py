@@ -87,6 +87,29 @@ class MessageLedgerMixin:
         except (TypeError, ValueError) as exc:
             raise RuntimeStoreError(f"session {session_id} has corrupt message data") from exc
 
+    def message_ordinal_at(self, session_id: str, index: int) -> int | None:
+        """Return the DB ordinal at request-list position ``index``, or None if out of range.
+
+        职责：把请求副本的 enumerate 下标翻译成 messages 表真实 ordinal。输入 session
+        标识、0 基列表下标；返回 ordinal 或 None。前置：session 存在。易误解点：请求
+        视图与落盘行在存在未落盘注入消息时会错位，必须以 DB ``ORDER BY ordinal OFFSET``
+        为准，不能按下标假设对齐；下标超出已落盘条数时返回 None，由调用方夹取留痕。
+        """
+        if type(index) is not int or index < 0:
+            raise ValueError("message index must be a non-negative integer")
+        with self._lock:
+            row = self._db.execute(
+                "SELECT ordinal FROM messages WHERE session_id=? "
+                "ORDER BY ordinal LIMIT 1 OFFSET ?", (session_id, index)).fetchone()
+        return row["ordinal"] if row is not None else None
+
+    def message_max_ordinal(self, session_id: str) -> int:
+        """Return the largest durable ordinal for the session, or -1 when empty."""
+        with self._lock:
+            return self._db.execute(
+                "SELECT COALESCE(MAX(ordinal), -1) FROM messages WHERE session_id=?",
+                (session_id,)).fetchone()[0]
+
     def load_messages_for_resume(self, session_id: str) -> list[dict[str, Any]]:
         """Restart load: latest summary message plus everything after its folded range.
 

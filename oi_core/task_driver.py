@@ -153,7 +153,6 @@ class TaskDriver:
 def checkpoint_document(runtime: Any, result: Any,
                         subtask_refs: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
     """Minimal recoverable snapshot for one finished work unit."""
-    messages = getattr(runtime, "messages", None) if runtime is not None else None
     budget_source = getattr(runtime, "request_budget", None) if runtime is not None else None
     unfinished: list[str] = []
     pending: list[str] = []
@@ -175,7 +174,8 @@ def checkpoint_document(runtime: Any, result: Any,
         }
     return {
         "schema_version": 1,
-        "message_position": len(messages) if isinstance(messages, list) else 0,
+        # A3：message_position 不由驱动按内存长度自填，交给 store 在保存事务内
+        # 按落盘条数盖章（并防御性夹取）；这里只传语义事实。
         "unfinished_calls": unfinished,
         "pending_approvals": pending,
         "budget": budget,

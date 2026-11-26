@@ -137,8 +137,11 @@ def _checkpoint(message_position=3):
 
 def test_checkpoint_roundtrip_and_versions(store):
     store.create_session("s1", {})
+    store.append_messages("s1", [{"role": "user", "content": "m1"},
+                                 {"role": "user", "content": "m2"}])
     first = store.save_checkpoint("s1", _checkpoint(1))
-    second = store.save_checkpoint("s1", _checkpoint(2))
+    # 超界 position 被防御性夹取到落盘条数（A3）。
+    second = store.save_checkpoint("s1", _checkpoint(99))
 
     assert (first, second) == (1, 2)
     latest = store.load_latest_checkpoint("s1")

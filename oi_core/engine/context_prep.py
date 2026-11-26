@@ -113,10 +113,28 @@ class ContextPrepMixin:
              if str(message.get("content") or "").startswith(SUMMARY_PREFIX)), "")
         if not summary:
             return
+        # provenance 的 start/end 是请求副本 enumerate 下标，与 DB ordinal 在存在
+        # 未落盘注入消息时会错位；落盘前翻译成真实 ordinal。翻译不到（下标超出已
+        # 落盘条数）夹取到最大 ordinal 并标 scope_partial。桩 journal 无翻译方法时
+        # 退回原下标，行为不变。
+        scope: dict[str, Any] = {"start": start, "end": end}
+        translate = getattr(self.journal, "message_ordinal_at", None)
+        if callable(translate):
+            actual_max = self.journal.message_max_ordinal(self.session_id)
+            start_db = translate(self.session_id, start)
+            end_db = translate(self.session_id, end)
+            partial = False
+            if start_db is None:
+                start_db, partial = actual_max, True
+            if end_db is None:
+                end_db, partial = actual_max, True
+            scope = {"start": start_db, "end": end_db}
+            if partial:
+                scope["scope_partial"] = True
         message = {
             "role": "assistant",
             "content": summary,
-            "_summary_scope": {"start": start, "end": end},
+            "_summary_scope": scope,
         }
         try:
             self.journal.append_messages(self.session_id, [message],

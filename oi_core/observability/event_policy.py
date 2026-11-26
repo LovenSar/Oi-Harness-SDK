@@ -26,6 +26,13 @@ CRITICAL_EVENT_KINDS: frozenset[str] = frozenset({
     "checkpoint_failed",        # 检查点落盘失败（恢复加速丢失，需留痕）
     "approval_resumed",         # 审批通过后从原调用恢复
     "turn_limit",               # 达到轮次上限的终态标记
+    # 摘要落盘失败：与 checkpoint_failed 同类，恢复加速丢失必须留痕，否则重启裁剪
+    # 历史时无法解释摘要为何缺失。
+    "summary_persist_failed",
+    # 上下文窗口装不下导致终态 break（停止决策）：丢失后无法解释本轮为何停止。
+    "context_window_exceeded",
+    # 模型拒答转 BLOCKED 终态：丢失后无法解释 blocked 结果的来源与原因。
+    "model_blocked",
 })
 
 

@@ -102,6 +102,81 @@ def test_persist_summary_message_writes_scope_and_verbatim_text():
     assert persisted["_summary_scope"] == {"start": 0, "end": 2}
 
 
+def test_message_ordinal_at_maps_index_to_durable_ordinal(tmp_path):
+    """下标→ordinal 映射：请求视图多出未落盘注入时按下标直比会错位。"""
+    db = _open_store(tmp_path)
+    try:
+        _append(db, "m1")
+        _append(db, "m2")
+        _append(db, "m3")
+        # DB ordinal: hi=0, m1=1, m2=2, m3=3；越界下标返回 None。
+        assert db.message_ordinal_at("s1", 0) == 0
+        assert db.message_ordinal_at("s1", 2) == 2
+        assert db.message_ordinal_at("s1", 9) is None
+        assert db.message_max_ordinal("s1") == 3
+    finally:
+        db.close()
+
+
+def test_persist_translates_offset_index_to_db_ordinal_and_resume_keeps_tail(tmp_path):
+    """折叠下标翻译为 DB ordinal；resume 按 ordinal 裁剪，尾部不多裁。
+
+    DB 行序：hi=0, m1=1, m2=2, m3=3。provenance 下标 1/2 经 OFFSET 映射到真实
+    ordinal 1/2；若按下标与 ordinal 混比会错位，翻译后裁剪以 DB ordinal 为准。
+    """
+    db = _open_store(tmp_path)
+    try:
+        _append(db, "m1")
+        _append(db, "m2")
+        _append(db, "m3")
+        runtime = AgentRuntime(
+            model=FakeModel([assistant("ok")]), tools=FakeTool(),
+            messages=[{"role": "user", "content": "hi"}], journal=db, session_id="s1",
+        )
+        runtime.run_id = "r1"  # 复用已 begin 的 run，通过 append_messages 的运行校验
+        summary_text = SUMMARY_PREFIX + " 早期要点"
+        runtime._persist_summary_message(
+            [{"role": "user", "content": "hi"},
+             {"role": "assistant", "content": summary_text}],
+            {"folded_ordinal_start": 1, "folded_ordinal_end": 2})
+
+        persisted = db.load_messages("s1")[-1]
+        scope = persisted["_summary_scope"]
+        assert scope["start"] == 1
+        assert scope["end"] == 2
+        assert "scope_partial" not in scope
+
+        resumed = [m["content"] for m in db.load_messages_for_resume("s1")]
+        assert summary_text in resumed
+        assert "m3" in resumed          # 尾部未被多裁
+        assert "m1" not in resumed and "m2" not in resumed
+    finally:
+        db.close()
+
+
+def test_persist_clamps_out_of_range_index_and_marks_partial(tmp_path):
+    """下标超出已落盘条数时夹取到最大 ordinal，并标 scope_partial 留痕。"""
+    db = _open_store(tmp_path)
+    try:
+        _append(db, "m1")
+        _append(db, "m2")  # DB ordinal: hi=0, m1=1, m2=2
+        runtime = AgentRuntime(
+            model=FakeModel([assistant("ok")]), tools=FakeTool(),
+            messages=[{"role": "user", "content": "hi"}], journal=db, session_id="s1",
+        )
+        runtime.run_id = "r1"
+        runtime._persist_summary_message(
+            [{"role": "user", "content": "hi"},
+             {"role": "assistant", "content": SUMMARY_PREFIX + " 要点"}],
+            {"folded_ordinal_start": 9, "folded_ordinal_end": 9})
+        persisted = db.load_messages("s1")[-1]
+        scope = persisted["_summary_scope"]
+        assert scope["start"] == 2 and scope["end"] == 2
+        assert scope["scope_partial"] is True
+    finally:
+        db.close()
+
+
 def test_persist_summary_failure_does_not_stop_run_and_leaves_trace():
     """落盘失败不抛断 run，发独立 summary_persist_failed 事件留痕。"""
     journal = MemoryJournal(fail_on="append_messages")
