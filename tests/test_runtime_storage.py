@@ -808,15 +808,22 @@ class RuntimeStorageTests(unittest.TestCase):
 
     def test_checkpoints_are_versioned_and_non_json_state_fails(self):
         self.store.create_session("s1", {})
+        # A3：message_position 由存储层按已落盘条数盖章/夹取。先真实落盘 5 条初始
+        # 消息，快照自填的 3、5 才在有效范围内被保留；不落盘时会被夹到 0。
+        self.store.begin_run("s1", "r1", [
+            {"role": "user", "content": f"m{i}"} for i in range(5)])
         first = _checkpoint(message_position=3)
         second = _checkpoint(message_position=5)
         self.assertEqual(self.store.save_checkpoint("s1", first), 1)
+        self.assertEqual(
+            self.store.load_latest_checkpoint("s1")["state"]["message_position"], 3)
         self.assertEqual(self.store.save_checkpoint("s1", second), 2)
         self.assertEqual(self.store.load_latest_checkpoint("s1")["state"], second)
         with self.assertRaises(RuntimeStoreError):
             self.store.save_checkpoint("s1", {"bad": object()})
+        # save 会为缺省快照补 schema_version 默认值；错版号才命中版本校验分支。
         with self.assertRaisesRegex(RuntimeStoreError, "schema_version"):
-            self.store.save_checkpoint("s1", {"message_position": 1})
+            self.store.save_checkpoint("s1", _checkpoint(schema_version=999))
 
     def test_corrupt_checkpoint_json_fails_closed(self):
         self.store.create_session("s1", {})

@@ -609,7 +609,9 @@ class LocalRecordAnswerTests(unittest.TestCase):
             adapter, captured = self._adapter(Path(temporary), worker=True,
                                               expected=False)
             output = self._run_record(adapter, "requires")
-            self.assertIn("Router verifies", output)
+            # ee2cea8 剥离平台提交链路后，worker 记录答案不再回 "Router verifies"，
+            # 仅落 result.json 交 Router 后续校验；断言新文案稳定片段。
+            self.assertIn("kept in result.json", output)
             self.assertEqual(captured["published"], ("flag", "requires"))
             self.assertEqual(adapter.answers, {"flag": "requires"})
             self.assertEqual(adapter.solved, [])
