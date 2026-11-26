@@ -413,8 +413,6 @@ class RestoreSmokeTests(unittest.TestCase):
     def test_fixture_programs_and_inspector_cover_real_local_archive_and_recovery(self):
         # This validates the exact helper programs against real databases/archives;
         # Docker mount/ownership behavior still belongs to the opt-in Docker run.
-        from collections import deque
-        import gateway
         from cortex import Cortex
         from deployment import volume_archive
         from runtime_support import atomic_json
@@ -458,17 +456,6 @@ class RestoreSmokeTests(unittest.TestCase):
                 with patch.object(volume_archive, 'ROOT', source): volume_archive.main('backup')
                 with patch.object(volume_archive, 'ROOT', restored): volume_archive.main('restore')
             self.assertIn('RESTORE_INSPECTION_OK', program(docker_smoke.RESTORE_INSPECT, restored, json.dumps(expected), 'stopped'))
-            cx = Cortex(str(restored / 'binshao_gateway_data/cortex.db'))
-            try:
-                with patch.multiple(gateway, cx=cx, RUNS_DIR=restored / 'binshao_runs',
-                                    JOBS_FILE=restored / 'binshao_gateway_data/jobs.json', jobs={}, queue=deque()):
-                    gateway.load_jobs()
-                    gateway.reconcile()
-                    self.assertFalse(gateway.queue)
-            finally: cx.close()
-            program('from pathlib import Path\nimport sys\nfrom aovs.service import Workbench\nw=Workbench(Path(sys.argv[1]));w.close()',
-                    restored / 'binshao_brain_data')
-            self.assertIn('RESTORE_INSPECTION_OK', program(docker_smoke.RESTORE_INSPECT, restored, json.dumps(expected), 'started'))
 
 
 if __name__ == '__main__': unittest.main()

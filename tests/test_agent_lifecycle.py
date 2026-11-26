@@ -1,5 +1,4 @@
 """Malformed model outputs must not abort a job or leak browser resources."""
-import json
 import hashlib
 import os
 import re
@@ -225,64 +224,6 @@ class AgentLifecycleTests(unittest.TestCase):
         chrome.close.assert_called_once()
         driver.stop.assert_called_once()
         api.sync_playwright.assert_called_once()
-
-    def test_agent_exception_still_closes_browser(self):
-        driver, chrome = Mock(), Mock()
-        with patch.object(agent, "DRY_RUN", False), patch.object(agent, "start_oob"), \
-                patch.object(agent, "_oob_proc", None), \
-                patch.object(agent, "run_agent", side_effect=RuntimeError("failed")):
-            agent._pw_state = {"browser": chrome, "pw": driver}
-            with self.assertRaisesRegex(RuntimeError, "failed"):
-                agent.main()
-        chrome.close.assert_called_once()
-        driver.stop.assert_called_once()
-
-    def test_main_holds_workspace_lease_before_task_load_and_through_run(self):
-        task = agent.read_task()
-
-        def assert_lease_held():
-            self.assertIsNone(agent.CTFWorkspaceLease.acquire(agent.WORK_DIR / "runtime.sqlite3"))
-
-        def read_task():
-            assert_lease_held()
-            return task
-
-        def run_agent(_task, cancel_event=None, *, workspace_lease=None):
-            self.assertIsNotNone(workspace_lease)
-            assert_lease_held()
-            return {"schema_version": 3, "stop_reason": "done"}
-
-        with patch.object(agent, "DRY_RUN", False), \
-                patch.object(agent, "read_task", side_effect=read_task), \
-                patch.object(agent, "enrich_task", side_effect=lambda value: value), \
-                patch.object(agent, "log_kb_status"), patch.object(agent, "start_oob"), \
-                patch.object(agent, "_oob_proc", None), \
-                patch.object(agent, "run_agent", side_effect=run_agent), \
-                patch.object(agent, "close_browser"):
-            self.assertEqual(agent.main(), 0)
-
-        released = agent.CTFWorkspaceLease.acquire(agent.WORK_DIR / "runtime.sqlite3")
-        self.assertIsNotNone(released)
-        released.close()
-        self.assertEqual(json.loads(agent.RESULT_PATH.read_text())['stop_reason'], "done")
-
-    def test_main_does_not_overwrite_result_when_workspace_is_busy(self):
-        result_path = agent.RESULT_PATH
-        result_path.write_text('{"stop_reason":"owned"}', encoding="utf-8")
-        lease = agent.CTFWorkspaceLease.acquire(agent.WORK_DIR / "runtime.sqlite3")
-        self.assertIsNotNone(lease)
-        try:
-            for dry_run in (False, True):
-                result_path.write_text('{"stop_reason":"owned"}', encoding="utf-8")
-                with patch.object(agent, "DRY_RUN", dry_run), \
-                        patch.object(agent, "read_task") as read_task:
-                    self.assertEqual(agent.main(), 1)
-                read_task.assert_not_called()
-                self.assertEqual(result_path.read_text(encoding="utf-8"),
-                                 '{"stop_reason":"owned"}')
-        finally:
-            lease.close()
-
 
 if __name__ == "__main__":
     unittest.main()

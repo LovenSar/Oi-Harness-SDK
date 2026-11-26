@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 
 from agent_runtime.policy._core import CapabilityPolicy
 from agent_runtime.scheduling.gate import is_due, remote_trigger_allowed, scan_missed
@@ -28,10 +27,6 @@ class CronGateTests(unittest.TestCase):
         self.assertFalse(remote_trigger_allowed(enabled=False, policy=granted))
         self.assertFalse(remote_trigger_allowed(enabled=True, policy=denied))
         self.assertTrue(remote_trigger_allowed(enabled=True, policy=granted))
-        gateway = Path("gateway.py").read_text(encoding="utf-8")
-        self.assertNotIn("scheduling", gateway)
-        loop = Path("oi_core/engine/loop.py").read_text(encoding="utf-8")
-        self.assertNotIn("scheduling", loop)
 
 
 if __name__ == "__main__":

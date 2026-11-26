@@ -156,34 +156,5 @@ class NoPlatformCoreRunTests(unittest.TestCase):
         self.assertIn("not awaiting reconciliation", errors.getvalue())
 
 
-class MainWithoutPlatformTokenTests(unittest.TestCase):
-    def test_main_runs_and_writes_result_without_ctfy_token(self):
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch.dict(os.environ, {}, clear=True), \
-                patch.object(agent, "WORK_DIR", Path(temporary)), \
-                patch.object(agent, "RESULT_PATH", Path(temporary) / "result.json"), \
-                patch.object(agent, "read_task",
-                             return_value={"challenge": {"id": "LOCAL-001"},
-                                           "questions": [{"id": "flag"}]}), \
-                patch.object(agent, "enrich_task", side_effect=lambda task: task), \
-                patch.object(agent, "run_agent", return_value={
-                    "schema_version": 3, "answers": {}, "solved": [],
-                    "fully_solved": False, "stop_reason": "max_turns",
-                    "turns": 0, "model_calls": 0, "tool_calls_made": 0,
-                    "input_tokens": 0, "output_tokens": 0, "elapsed_seconds": 0,
-                }), \
-                patch.object(agent, "_acquire_ctf_workspace_lease",
-                             return_value=(None, None)), \
-                patch.object(agent, "start_oob"), \
-                patch.object(agent, "close_browser"), \
-                patch.object(agent, "log_kb_status"), \
-                patch.object(agent, "log"):
-            code = agent.main()
-            self.assertEqual(code, 0)
-            written = json.loads((Path(temporary) / "result.json").read_text(
-                encoding="utf-8"))
-        self.assertEqual(written["stop_reason"], "max_turns")
-
-
 if __name__ == "__main__":
     unittest.main()

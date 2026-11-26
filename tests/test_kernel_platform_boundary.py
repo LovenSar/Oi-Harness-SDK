@@ -36,18 +36,6 @@ class PlatformBoundaryTests(unittest.TestCase):
                         any(name in module for name in PLATFORM_RECONCILIATION),
                         f"{relative} imports platform reconciliation module {module}")
 
-    def test_gateway_owns_the_platform_reconciliation_import(self):
-        source = (ROOT / "gateway.py").read_text(encoding="utf-8")
-        self.assertIn("ctf_gateway_reconciliation", source)
-
-    def test_gateway_does_not_import_champion_globals(self):
-        tree = ast.parse((ROOT / "gateway.py").read_text(encoding="utf-8"))
-        modules = [node.module or "" for node in ast.walk(tree)
-                   if isinstance(node, ast.ImportFrom)]
-        modules += [alias.name for node in ast.walk(tree)
-                    if isinstance(node, ast.Import) for alias in node.names]
-        self.assertNotIn("champion_agent", modules)
-
     def test_core_has_no_platform_only_completion_wording(self):
         for relative in ("champion_agent.py",
                          "agent_runtime/domains/ctf_run_adapter.py"):

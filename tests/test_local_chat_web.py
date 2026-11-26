@@ -18,7 +18,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 import local_chat
-import local_chat_cli
 import local_chat_router
 import local_chat_web
 from agent_runtime.storage import SQLiteRuntimeStore
@@ -162,42 +161,6 @@ class LocalChatWebTests(unittest.TestCase):
 
         self.assertEqual(result["session_status"], "idle")
         self.assertFalse(result["automatic_replay"])
-
-    def test_inspection_cli_reads_the_journal_without_loading_an_agent(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "runtime.sqlite3"
-            store = SQLiteRuntimeStore(path)
-            store.create_session("inspect-me", {"workspace": "unused"})
-            store.close()
-            output = io.StringIO()
-            with mock.patch.object(sys, "argv", ["local_chat.py", "--inspect-session",
-                                                   "inspect-me"]), \
-                    mock.patch.object(SQLiteRuntimeStore, "default_path", return_value=path), \
-                    redirect_stdout(output):
-                result = local_chat.main()
-
-        self.assertEqual(result, 0)
-        self.assertEqual(json.loads(output.getvalue())["session"]["id"], "inspect-me")
-
-    def test_recovery_cli_only_marks_a_stale_run_without_replaying_tools(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "runtime.sqlite3"
-            store = SQLiteRuntimeStore(path)
-            store.create_session("recover-me", {})
-            store.begin_run("recover-me", "old-run")
-            store.close()
-            output = io.StringIO()
-            with mock.patch.object(sys, "argv", ["local_chat.py", "--recover-interrupted",
-                                                   "recover-me"]), \
-                    mock.patch.object(SQLiteRuntimeStore, "default_path", return_value=path), \
-                    redirect_stdout(output):
-                result = local_chat.main()
-
-        report = json.loads(output.getvalue())
-        self.assertEqual(result, 0)
-        self.assertEqual(report["session"]["status"], "interrupted")
-        self.assertEqual(len(report["recovered_runs"]), 1)
-        self.assertFalse(report["automatic_tool_replay"])
 
     def test_durable_ui_events_resume_from_the_last_cursor(self):
         with tempfile.TemporaryDirectory() as temp:

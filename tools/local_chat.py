@@ -1552,11 +1552,3 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
             if summary:
                 return "[context compacted]"
         return ""
-
-
-
-
-
-def cli_key_bindings():
-    from local_chat_cli import cli_key_bindings as make_bindings
-    return make_bindings()

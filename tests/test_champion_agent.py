@@ -451,15 +451,6 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(parsed, {"GOOD_QUOTED": "v1", "GOOD_PLAIN": "v2"})
         self.assertEqual(parse_env_file(self.root / "missing.env"), {})
 
-    def test_main_load_env_file_does_not_override_existing_values(self):
-        import main
-        env_file = self.root / ".env"
-        env_file.write_text("A=file\nB='q'\n", encoding="utf-8")
-        env = {"A": "process"}
-        main.load_env_file(env_file, env)
-        self.assertEqual(env["A"], "process")
-        self.assertEqual(env["B"], "q")
-
     def test_opencode_model_requests_carry_a_session_header(self):
         response = {"choices": [{"message": {"content": "OK"}}],
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1}}

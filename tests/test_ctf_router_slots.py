@@ -7,12 +7,10 @@ handoff and replacement work.
 """
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 
 import pytest
 
-from agent_runtime.domains.ctf_router.__main__ import main as cli_main
 from agent_runtime.domains.ctf_router.board import RouterBoard
 from agent_runtime.domains.ctf_router.contracts import (
     Challenge, LeaseLimitError, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS,
@@ -207,25 +205,3 @@ def test_supervisor_rejects_two_workers_without_a_reserve(board):
             board, scheduler, platform, FlagVerifier(board, platform),
             FakeWorker(_idle), clock=FakeClock(), sleep=lambda _seconds: None,
             active_slots=1, max_workers=2, work_root="work")
-
-
-# ---------------------------------------------------------------------------
-# CLI dry-run
-# ---------------------------------------------------------------------------
-def test_dry_run_with_one_active_slot_lists_at_most_one_candidate(
-        tmp_path, capsys):
-    db_path = tmp_path / "dry-run.sqlite3"
-    seeded = RouterBoard(db_path)
-    try:
-        seed(seeded, ["C1", "C2", "C3"])
-    finally:
-        seeded.close()
-
-    exit_code = cli_main(["--dry-run", "--db", str(db_path),
-                          "--workers", "5", "--active-slots", "1"])
-
-    assert exit_code == 0
-    summary = json.loads(capsys.readouterr().out)
-    assert summary["active_slots"] == 1
-    assert summary["worker_slots"] == MAX_WORKER_SLOTS
-    assert len(summary["next_candidates"]) == 1

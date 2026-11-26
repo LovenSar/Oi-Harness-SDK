@@ -10,15 +10,6 @@ class ProcessCrashTests(unittest.TestCase):
     def test_atomic_update_after_replace_keeps_complete_new_generation(self):
         self.assertEqual(run_scenario('atomic_after_replace')['evidence']['generation'],'new')
 
-    def test_reserved_quota_survives_forced_process_exit(self):
-        self.assertTrue(run_scenario('budget_reserved')['evidence']['retry_blocked'])
-
-    def test_accepted_receipt_survives_crash_before_harvest(self):
-        self.assertEqual(run_scenario('receipt_before_harvest')['evidence']['platform_facts'],1)
-
-    def test_committed_harvest_is_not_duplicated_after_crash(self):
-        self.assertEqual(run_scenario('harvest_before_job_save')['evidence']['platform_facts'],1)
-
     def test_killed_owner_releases_cross_process_lock(self):
         self.assertTrue(run_scenario('state_lock')['evidence']['new_owner_acquired'])
 

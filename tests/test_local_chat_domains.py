@@ -6,11 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 import local_chat
-import local_chat_cli
 from agent_runtime.contracts import DomainOutcome, RunResult, RunStatus, ToolCall, ToolResult
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 from local_chat_fakes import FakeAgent
@@ -235,18 +233,6 @@ class LocalChatDomainTests(unittest.TestCase):
 
         self.assertIn("outside the workspace", result)
         self.assertIsNone(agent.read_path)
-
-    def test_cli_rejects_ctf_task_before_creating_the_workspace(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            work = Path(temporary) / "work"
-            arguments = ["local_chat", "--domain", "programming", "--task", "task.json",
-                         "--work", str(work)]
-            with mock.patch.object(sys, "argv", arguments):
-                with self.assertRaises(SystemExit) as raised:
-                    local_chat_cli.main()
-            self.assertFalse(work.exists())
-
-        self.assertEqual(raised.exception.code, 2)
 
     def test_programming_domain_binds_a_programming_session_and_hides_ctf_tools(self):
         with tempfile.TemporaryDirectory() as temporary:

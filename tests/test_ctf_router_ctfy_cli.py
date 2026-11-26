@@ -1,24 +1,17 @@
-"""Offline tests for ctfy router wiring: CLI selection, medians, attachments.
+"""Offline tests for ctfy router wiring: medians, attachments.
 
 Every platform here is in memory. No handler opens a socket, and no token is
 real.
 """
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from agent_runtime.domains.ctf_router import __main__ as cli
-from agent_runtime.domains.ctf_router.__main__ import (
-    _resolve_api_style, build_parser, main as cli_main,
-)
 from agent_runtime.domains.ctf_router.board import RouterBoard
 from agent_runtime.domains.ctf_router.contracts import Challenge, WorkerReport
-from agent_runtime.domains.ctf_router.ctfy import CtfyPlatformClient
-from agent_runtime.domains.ctf_router.platform import PlatformClient
 from agent_runtime.domains.ctf_router.scheduler import Scheduler
 from agent_runtime.domains.ctf_router.supervisor import (
     MAX_WORKER_RESTARTS, RouterSupervisor,
@@ -110,35 +103,6 @@ class AttachmentPlatform(FakePlatform):
         return [str(root / name) for name in self.files]
 
 
-class ReadOnlyPlatform:
-    """A list-only client; start, close, and submit are hard failures."""
-
-    base_url = "https://ctfy.io"
-
-    def __init__(self, challenges=()):
-        self.challenges = list(challenges)
-        self.list_calls = 0
-        self.start_calls: list[str] = []
-        self.close_calls: list[str] = []
-        self.submit_calls: list[tuple[str, str]] = []
-
-    def list_challenges(self):
-        self.list_calls += 1
-        return list(self.challenges)
-
-    def start(self, challenge_code: str):
-        self.start_calls.append(challenge_code)
-        raise AssertionError("list-remote must not start an instance")
-
-    def close(self, challenge_code: str):
-        self.close_calls.append(challenge_code)
-        raise AssertionError("list-remote must not close an instance")
-
-    def submit(self, challenge_code: str, flag: str, question_id: str = ""):
-        self.submit_calls.append((challenge_code, flag))
-        raise AssertionError("list-remote must not submit a flag")
-
-
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch):
     for name in ("BENCHMARK_BASE_URL", "CTFY_PLATFORM_URL", "BENCHMARK_TOKEN",
@@ -152,10 +116,6 @@ def board(tmp_path):
     router_board = RouterBoard(tmp_path / "ctfy-router.sqlite3")
     yield router_board
     router_board.close()
-
-
-def parse(argv):
-    return build_parser().parse_args(argv)
 
 
 def seed(board, codes):
@@ -181,184 +141,6 @@ def make_supervisor(board, platform, worker, tmp_path) -> RouterSupervisor:
         board, scheduler, platform, FlagVerifier(board, platform), worker,
         clock=FakeClock(), sleep=lambda _seconds: None, active_slots=1,
         max_workers=1, work_root=tmp_path / "work")
-
-
-# ---------------------------------------------------------------------------
-# CLI API style and credentials
-# ---------------------------------------------------------------------------
-def test_auto_style_prefers_ctfy_for_a_ctfy_host_or_competition_id():
-    assert _resolve_api_style(
-        parse(["--platform-base", "https://ctfy.io"])) == "ctfy"
-    assert _resolve_api_style(
-        parse(["--platform-base", "https://play.ctfy.io"])) == "ctfy"
-    assert _resolve_api_style(
-        parse(["--platform-base", "https://bench.example",
-               "--competition-id", "comp-1"])) == "ctfy"
-    assert _resolve_api_style(
-        parse(["--platform-base", "https://bench.example"])) == "legacy"
-    assert _resolve_api_style(
-        parse(["--api-style", "legacy", "--platform-base", "https://ctfy.io",
-               "--competition-id", "comp-1"])) == "legacy"
-
-
-def test_build_platform_returns_the_selected_client_without_the_token():
-    legacy = cli._build_platform(
-        parse(["--platform-base", "https://bench.example"]),
-        "fake-token-value")
-    ctfy = cli._build_platform(
-        parse(["--platform-base", "https://ctfy.io",
-               "--competition-id", "comp-1"]),
-        "fake-token-value")
-
-    assert isinstance(legacy, PlatformClient)
-    assert isinstance(ctfy, CtfyPlatformClient)
-    assert legacy.base_url == "https://bench.example"
-    assert ctfy.competition_id == "comp-1"
-    assert "fake-token-value" not in repr(legacy)
-    assert "fake-token-value" not in repr(ctfy)
-
-
-@pytest.mark.parametrize("argv", [
-    ["--api-style", "ctfy", "--platform-base", "https://ctfy.io"],
-    ["--platform-base", "https://play.ctfy.io"],
-])
-def test_ctfy_mode_without_a_competition_id_exits_two(argv, capsys):
-    exit_code = cli_main(argv + ["--list-remote"])
-
-    assert exit_code == 2
-    summary = json.loads(capsys.readouterr().out)
-    assert "competition" in summary["error"]
-    assert summary["api_style"] == "ctfy"
-
-
-def test_only_filter_limits_the_challenge_list():
-    class Inner:
-        base_url = "https://ctfy.example"
-
-        def list_challenges(self):
-            return [Challenge(code="A"), Challenge(code="B")]
-
-    filtered = cli._OnlyChallenges(Inner(), {"A"})
-    assert [challenge.code for challenge in filtered.list_challenges()] == ["A"]
-    assert filtered.base_url == "https://ctfy.example"
-
-
-def test_token_env_defaults_follow_the_resolved_api_style(
-        monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("CTFY_TOKEN", "ctfy-fake-token")
-    monkeypatch.setenv("BENCHMARK_TOKEN", "legacy-fake-token")
-    monkeypatch.setenv("TEST_TOKEN", "explicit-fake-token")
-    seen: list[str] = []
-
-    def builder(_args, token):
-        seen.append(token)
-        return ReadOnlyPlatform()
-
-    monkeypatch.setattr(cli, "_build_platform", builder)
-
-    assert cli_main(["--list-remote", "--api-style", "ctfy",
-                     "--competition-id", "comp-1",
-                     "--platform-base", "https://ctfy.io",
-                     "--db", str(tmp_path / "ctfy.sqlite3")]) == 0
-    assert cli_main(["--list-remote", "--api-style", "legacy",
-                     "--platform-base", "https://bench.example",
-                     "--db", str(tmp_path / "legacy.sqlite3")]) == 0
-    assert cli_main(["--list-remote", "--api-style", "legacy",
-                     "--token-env", "TEST_TOKEN",
-                     "--platform-base", "https://bench.example",
-                     "--db", str(tmp_path / "explicit.sqlite3")]) == 0
-
-    assert seen == ["ctfy-fake-token", "legacy-fake-token",
-                    "explicit-fake-token"]
-    output = capsys.readouterr().out
-    for token in ("ctfy-fake-token", "legacy-fake-token", "explicit-fake-token"):
-        assert token not in output
-
-
-def test_competition_id_defaults_to_the_environment(
-        monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("CTFY_COMPETITION_ID", "comp-env")
-    monkeypatch.setenv("CTFY_TOKEN", "fake-token")
-    seen: dict[str, str] = {}
-
-    def builder(args, _token):
-        seen["competition_id"] = args.competition_id
-        seen["style"] = _resolve_api_style(args)
-        return ReadOnlyPlatform()
-
-    monkeypatch.setattr(cli, "_build_platform", builder)
-
-    assert cli_main(["--list-remote", "--platform-base", "https://bench.example",
-                     "--db", str(tmp_path / "env.sqlite3")]) == 0
-    assert seen == {"competition_id": "comp-env", "style": "ctfy"}
-
-
-def test_list_remote_lists_once_and_prints_the_expected_fields(
-        monkeypatch, capsys, tmp_path):
-    challenge = Challenge(
-        code="C1", difficulty="medium", points=250, flag_count=2,
-        correct_flags=1, container_status="available")
-    platform = ReadOnlyPlatform([challenge])
-    monkeypatch.setattr(cli, "_build_platform", lambda _args, _token: platform)
-    monkeypatch.setenv("BENCHMARK_TOKEN", "fake-token")
-
-    exit_code = cli_main([
-        "--list-remote", "--api-style", "legacy",
-        "--platform-base", "https://bench.example",
-        "--db", str(tmp_path / "list.sqlite3")])
-
-    assert exit_code == 0
-    summary = json.loads(capsys.readouterr().out)
-    assert summary["mode"] == "list-remote"
-    assert summary["api_style"] == "legacy"
-    assert summary["challenges"] == [{
-        "id": "C1", "difficulty": "medium", "flag_count": 2, "solved": 1,
-        "container_status": "available"}]
-    assert platform.list_calls == 1
-    assert platform.start_calls == []
-    assert platform.close_calls == []
-    assert platform.submit_calls == []
-
-
-def test_list_remote_refuses_without_credentials(
-        monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(
-        cli, "_build_platform",
-        lambda *_args, **_kwargs: pytest.fail("no client without credentials"))
-
-    exit_code = cli_main([
-        "--list-remote", "--api-style", "legacy",
-        "--platform-base", "https://bench.example",
-        "--db", str(tmp_path / "nocreds.sqlite3")])
-
-    assert exit_code == 2
-    summary = json.loads(capsys.readouterr().out)
-    assert "token" in summary["error"]
-
-
-def test_dry_run_stays_local_and_reports_the_resolved_style(
-        monkeypatch, capsys, tmp_path):
-    db_path = tmp_path / "dry.sqlite3"
-    local = RouterBoard(db_path)
-    try:
-        seed(local, ["C1"])
-    finally:
-        local.close()
-    monkeypatch.setattr(
-        cli, "_build_platform",
-        lambda *_args, **_kwargs: pytest.fail("dry-run must stay local"))
-    monkeypatch.setenv("CTFY_TOKEN", "fake-token")
-
-    exit_code = cli_main([
-        "--dry-run", "--api-style", "ctfy", "--competition-id", "comp-1",
-        "--db", str(db_path)])
-
-    assert exit_code == 0
-    summary = json.loads(capsys.readouterr().out)
-    assert summary["mode"] == "dry-run"
-    assert summary["api_style"] == "ctfy"
-    assert summary["token_env"] == "CTFY_TOKEN"
-    assert summary["next_candidates"] == ["C1"]
 
 
 # ---------------------------------------------------------------------------

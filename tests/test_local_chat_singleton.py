@@ -10,8 +10,6 @@ import sys
 import tempfile
 import time
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -33,14 +31,6 @@ def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
-
-
-def website_ready(port):
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=0.4) as response:
-            return response.status == 200
-    except (OSError, urllib.error.URLError):
-        return False
 
 
 def kill_fixture(process):
@@ -227,85 +217,6 @@ class SingletonTests(unittest.TestCase):
         with mock.patch.object(singleton.psutil, "net_connections") as query:
             singleton._listeners(port)
         query.assert_not_called()
-
-    def test_real_main_replaces_a_port_owner_and_a_previous_web_instance(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            port = free_port()
-            blocker_code = (
-                "import socket, sys, time; s=socket.socket(); "
-                "s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(); time.sleep(120)"
-            )
-            blocker = subprocess.Popen([sys.executable, "-c", blocker_code, str(port)],
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL)
-            first = second = None
-            try:
-                wait_for(lambda: blocker.pid in singleton._listeners(port))
-                first = self._start_main(root, port, "first")
-                wait_for(lambda: website_ready(port) and blocker.poll() is not None)
-                second_port = free_port()
-                second = self._start_main(root, second_port, "second")
-                wait_for(lambda: first.poll() is not None and website_ready(second_port))
-                self.assertIsNone(second.poll())
-                self.assertEqual(singleton._listeners(port), set())
-                self.assertEqual(singleton._listeners(second_port), {second.pid})
-            finally:
-                kill_fixture(second)
-                kill_fixture(first)
-                kill_fixture(blocker)
-
-    def test_simultaneous_starts_serialize_until_the_first_binds(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            port = free_port()
-            first = self._start_main(root, port, "first", delay=2)
-            second = None
-            try:
-                wait_for((root / "first.locked").exists)
-                second = self._start_main(root, port, "second")
-                wait_for(lambda: first.poll() is not None and website_ready(port), timeout=35)
-                self.assertIsNone(second.poll())
-                self.assertEqual(singleton._listeners(port), {second.pid})
-            finally:
-                kill_fixture(second)
-                kill_fixture(first)
-
-    @staticmethod
-    def _start_main(root, port, name, delay=0):
-        # Only the lock directory and legacy-port probe are isolated. The real
-        # entry point, argument parser, startup code, and HTTP server are used.
-        code = r'''
-import sys, time
-from pathlib import Path
-repo, temporary, port, name, delay = sys.argv[1:]
-sys.path.insert(0, str(Path(repo) / "tools"))
-sys.path.insert(0, repo)
-import local_chat_singleton as singleton
-import main
-singleton._looks_like_chat = lambda _port: False
-original = singleton.WebStartupGuard
-class IsolatedGuard(original):
-    def __init__(self, _root, host, port):
-        super().__init__(Path(temporary), host, port)
-    def __enter__(self):
-        result = super().__enter__()
-        Path(temporary, name + ".locked").write_text("locked")
-        time.sleep(float(delay))
-        return result
-singleton.WebStartupGuard = IsolatedGuard
-raise SystemExit(main.main(["chat", "--web", "--no-open", "--router", "off",
-    "--port", port, "--work", str(Path(temporary, name)),
-    "--runtime-db", str(Path(temporary, name + ".sqlite3"))]))
-'''
-        log = (root / (name + ".log")).open("w", encoding="utf-8")
-        try:
-            return subprocess.Popen([sys.executable, "-c", code, str(ROOT), str(root),
-                                     str(port), name, str(delay)], cwd=ROOT,
-                                    stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT)
-        finally:
-            log.close()
 
 
 if __name__ == "__main__":
