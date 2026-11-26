@@ -34,20 +34,3 @@ def record_submission(path, qid, answer, response, required):
     result["fully_solved"] = bool(required) and set(required) <= set(result["solved"])
     atomic_json(path, result)
     return result
-
-
-def finalize(path, candidate_path):
-    result = read_artifact(path) if path.exists() else {
-        "schema_version": 3, "answers": {}, "solved": [], "fully_solved": False,
-        "verification_source": "launcher_platform"}
-    try:
-        candidate = read_artifact(candidate_path)
-    except (OSError, ValueError):
-        candidate = {}
-    count = candidate.get("tool_calls_made", 0)
-    result["tool_calls_made"] = min(10000, max(0, count)) if type(count) is int else 0
-    result["stop_reason"] = str(candidate.get("stop_reason", "no_result"))[:120]
-    if not candidate:
-        result["state"] = "no_result"
-    atomic_json(path, result)
-    return result

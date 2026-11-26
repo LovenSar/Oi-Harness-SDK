@@ -11,7 +11,6 @@ Run standalone with ``python -m agent_runtime.domains.ctf_router.watchdog
 """
 from __future__ import annotations
 
-import argparse
 import ctypes
 import json
 import os
@@ -531,27 +530,3 @@ class RouterWatchdog:
             print(line, file=stream, flush=True)
         except (OSError, ValueError):
             pass
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="python -m agent_runtime.domains.ctf_router.watchdog",
-        description="Restart the CTF router when its status heartbeat stops.")
-    parser.add_argument("--spec", required=True,
-                        help="JSON watchdog spec written by the launcher")
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    try:
-        raw = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-        spec = WatchdogSpec.from_mapping(raw)
-    except (OSError, ValueError, TypeError) as exc:
-        print(f"watchdog spec error: {exc}", file=sys.stderr)
-        return 2
-    return RouterWatchdog(spec).run()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

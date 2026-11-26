@@ -1557,16 +1557,6 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
 
 
 
-def main() -> int:
-    from local_chat_cli import main as cli_main
-    return cli_main()
-
-
 def cli_key_bindings():
     from local_chat_cli import cli_key_bindings as make_bindings
     return make_bindings()
-
-
-if __name__ == "__main__":
-    sys.modules.setdefault("local_chat", sys.modules[__name__])
-    raise SystemExit(main())
