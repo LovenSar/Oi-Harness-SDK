@@ -101,11 +101,13 @@ class ReconciliationStorageMixin:
             db.execute("INSERT INTO messages VALUES (?, ?, ?, 'recovered_tool_results', ?, ?)",
                        (session_id, ordinal, run_id, message, created))
             for row, _result in results:
-                if row["state"] in {"executed", "not_started"}:
-                    final_state = ("result_committed" if row["state"] == "executed" else
-                                   "not_started_result_committed")
-                    db.execute("UPDATE tool_invocations SET state=? WHERE run_id=? AND call_id=?",
-                               (final_state, run_id, row["call_id"]))
+                # 仅未派发（not_started）可在批次修复时持久化为已记账未派发；
+                # executed 兄弟必须走带证据的对账路径，不在此处静默提升终态。
+                if row["state"] == "not_started":
+                    db.execute("""UPDATE tool_invocations
+                        SET state='not_started_result_committed'
+                        WHERE run_id=? AND call_id=?""",
+                               (run_id, row["call_id"]))
 
     def reconcile_tool_call(self, session_id: str, run_id: str, call_id: str,
                             outcome: str, evidence: str, confirmed: bool,

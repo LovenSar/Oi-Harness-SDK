@@ -128,7 +128,8 @@ def test_recover_reclassifies_executed_to_uncertain_and_reconciles_to_idle(store
                           "status": "needs_reconciliation"}]
     invocation = store.get_tool_invocation("r1", "c1")
     assert invocation["state"] == "unknown_result_committed"
-    assert invocation["result"]["side_effect_unknown"] is True
+    # 历史 side_effect_unknown（成功调用默认为 False）原样保留，不被改判强改。
+    assert invocation["result"]["side_effect_unknown"] is False
     assert invocation["result"]["original_state"] == "executed"
 
     # 审计留痕：改判条目必须写出原状态、新状态与原因，不能只看到新状态。
@@ -169,3 +170,54 @@ def test_reject_reconcile_without_evidence_keeps_session_pending(store):
 
     assert store.get_session("s1")["status"] == "needs_reconciliation"
     assert store.get_tool_invocation("r1", "c1")["state"] == "unknown_result_committed"
+
+
+def test_reclassify_preserves_historical_result_fields(store):
+    """改判不得覆盖原 error/状态/输出/产物/退出码/副作用标记，留痕字段独立。"""
+    _begin(store)
+    call = ToolCall("c1", "bash", {"command": "submit"})
+    store.commit_model_response("s1", "r1", "t1", _model(calls=[call]))
+    store.start_tool_calls("r1", [call])
+    prior = ToolResult(
+        "c1", "bash", "prior output", status="completed",
+        error="prior failure detail", side_effect_unknown=False,
+        artifact_uri="artifacts/x.tar", exit_code=2)
+    store.finish_tool_call("r1", prior)
+    before = store.get_tool_invocation("r1", "c1")["result"]
+
+    _release_and_recover(store)
+    result = store.get_tool_invocation("r1", "c1")["result"]
+
+    # 四个历史字段改判前后逐值相等。
+    assert result["output"] == before["output"] == "prior output"
+    assert result["artifact_uri"] == "artifacts/x.tar"
+    assert result["exit_code"] == 2
+    assert result["side_effect_unknown"] is False
+    # original_error / original_status 独立留痕；error 原文不被改判原因覆盖。
+    assert result["original_error"] == "prior failure detail"
+    assert result["original_status"] == "completed"
+    assert result["error"] == "prior failure detail"
+    assert result["original_error"] != result["reclassified_reason"]
+    # status 允许置 unknown 表达不确定，历史值由 original_status 保留。
+    assert result["status"] == "unknown"
+
+
+def test_executed_sibling_without_evidence_is_not_promoted_to_committed(store):
+    """executed 兄弟无对账证据：不得被静默提升为 result_committed，会话停留未决。"""
+    _begin(store)
+    blocker = ToolCall("c1", "bash", {"command": "remote"})
+    sibling = ToolCall("c2", "read_file", {"path": "result.txt"})
+    store.commit_model_response("s1", "r1", "t1", _model(calls=[blocker, sibling]))
+    store.start_tool_calls("r1", [blocker, sibling])
+    store.finish_tool_call("r1", ToolResult(
+        "c1", "bash", "remote outcome unknown", "failed", "connection lost", True))
+    store.finish_tool_call("r1", ToolResult("c2", "read_file", "known output"))
+    _release_and_recover(store)
+
+    store.reconcile_tool_call(
+        "s1", "r1", "c1", "completed", "checked external record", True, "local-user")
+
+    states = {item["state"] for item in store.list_tool_invocations("r1")}
+    assert "result_committed" not in states
+    assert store.get_tool_invocation("r1", "c2")["state"] == "unknown_result_committed"
+    assert store.get_session("s1")["status"] == "needs_reconciliation"

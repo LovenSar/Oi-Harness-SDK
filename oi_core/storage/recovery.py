@@ -87,14 +87,26 @@ class RecoveryMixin:
                             except (TypeError, ValueError):
                                 prior = {}
                         reason = "process stopped before result batch committed; side effect unknown"
+                        prior_error = prior.get("error")
+                        prior_error = prior_error if isinstance(prior_error, str) else ""
+                        prior_status = prior.get("status")
+                        prior_status = prior_status if isinstance(prior_status, str) else ""
+                        prior_side_effect = prior.get("side_effect_unknown")
+                        prior_side_effect = bool(prior_side_effect)
+                        # output/artifact_uri/exit_code/side_effect_unknown 为改判前
+                        # 历史值，原样保留；original_error/original_status 独立留痕，
+                        # 与改判 reason 互不覆盖。
                         payload = _json({
                             "call_id": call["call_id"], "name": call["name"],
                             "output": prior.get("output", ""),
-                            "status": "unknown", "error": reason,
-                            "side_effect_unknown": True,
+                            "status": "unknown", "error": prior_error,
+                            "side_effect_unknown": prior_side_effect,
                             "artifact_uri": prior.get("artifact_uri", ""),
                             "exit_code": prior.get("exit_code"),
                             "original_state": "executed",
+                            "original_status": prior_status,
+                            "original_error": prior_error,
+                            "reclassified_reason": reason,
                         })
                         db.execute("""UPDATE tool_invocations
                             SET state='unknown_result_committed', result_json=?,
