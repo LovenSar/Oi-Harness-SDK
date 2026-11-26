@@ -59,7 +59,9 @@ def test_save_settings_writes_the_env_file_and_applies_it(tmp_path):
     assert "CTFY_TOKEN=secret-token" in text
     assert "CTFY_COMPETITION_ID=comp-1" in text
     assert "CTFY_PLATFORM_URL=https://ctfy.example" in text
-    assert oct((tmp_path / ".env").stat().st_mode)[-3:] == "600"
+    if os.name != "nt":
+        # Windows 的 chmod 只切换只读位，POSIX 权限位断言仅适用于类 Unix。
+        assert oct((tmp_path / ".env").stat().st_mode)[-3:] == "600"
 
 
 def test_save_settings_keeps_the_other_lines(tmp_path):

@@ -299,7 +299,10 @@ class CommandWorkerHandle:
             return float(self._timeout_seconds)
         if self.task.timeout_seconds > 0:
             return float(self.task.timeout_seconds)
-        return max(60.0, float(self.task.budget_seconds) * 1.5)
+        if self.task.budget_seconds > 0:
+            return max(60.0, float(self.task.budget_seconds) * 1.5)
+        # 与 CommandWorker.start 同口径：无预算不限时，0 在 poll 中为假。
+        return 0.0
 
     def _terminate(self, *, force: bool) -> None:
         if self.process.poll() is not None:
@@ -438,8 +441,14 @@ class CommandWorker:
             raise
         timeout = self.timeout_seconds
         if timeout is None:
-            timeout = (float(task.timeout_seconds) if task.timeout_seconds > 0
-                       else max(60.0, float(task.budget_seconds) * 1.5))
+            if task.timeout_seconds > 0:
+                timeout = float(task.timeout_seconds)
+            elif task.budget_seconds > 0:
+                timeout = max(60.0, float(task.budget_seconds) * 1.5)
+            # 没有配置任何预算/时限时不限时（None）。旧实现回退 max(60, 0)=60，
+            # 会把无预算的 solve/scout worker 每 60 秒杀一次，router 记
+            # wall-clock error 后无限重启，result.json 永远来不及落盘。
+            # worker 自身有轮次上限与 run deadline 兜底。
         self.starts.append(task)
         return CommandWorkerHandle(
             task, process, log_stream=log_stream, clock=self._clock,
