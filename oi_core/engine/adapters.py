@@ -64,6 +64,9 @@ class RuntimeJournal(Protocol):
 
     def append_event(self, event: RuntimeEvent) -> RuntimeEvent: ...
 
+    def save_checkpoint(self, session_id: str, run_id: str,
+                        state: Mapping[str, Any]) -> int: ...
+
     def finish_run(self, session_id: str, run_id: str, status: str,
                    outcome: Mapping[str, Any]) -> None: ...
 

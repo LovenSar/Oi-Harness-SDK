@@ -75,6 +75,9 @@ class CTFRunJournal:
         self.run_lease_scope = run_lease_scope
         self.messages = messages
         self.owns_run_lease = owns_run_lease
+        # E2 恢复提示：latest checkpoint 的 turn/budget/position；None 表示无快照。
+        # 仅作提示，messages/DB 才是权威；未完成调用与待审批由调用账反查。
+        self.checkpoint: dict[str, Any] | None = None
         self._closed = False
 
     @staticmethod
@@ -200,8 +203,13 @@ class CTFRunJournal:
                 store.close()
                 raise CTFJournalError("runtime_journal_invalid", "CTF journal has no valid history")
             cls._require_domain_results_applied(store, session_id)
-            return cls(store, session_id, run_lease_scope, messages,
-                       owns_run_lease=owns_run_lease)
+            journal = cls(store, session_id, run_lease_scope, messages,
+                          owns_run_lease=owns_run_lease)
+            # E2 顺序：消息装载与结果校验链之后，再读 latest checkpoint 带出
+            # turn/budget/position 提示；position 已按落盘条数夹取。此处不推导
+            # 未完成调用与待审批，也不改动既有结果校验链。
+            journal.checkpoint = store.latest_checkpoint_for_resume(session_id)
+            return journal
         except CTFJournalError:
             if store is not None:
                 store.close()

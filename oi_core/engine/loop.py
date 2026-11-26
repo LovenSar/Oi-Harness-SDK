@@ -221,6 +221,11 @@ class RunLoopMixin:
         continuation_count = 0
         pending_output_limit: int | None = None
 
+        def _unfinished_ids() -> list[str]:
+            """未完成调用 id：本轮已见调用减去已有结果的调用（只传 id，A2）。"""
+            done = {result.call_id for result in results_seen}
+            return [call.id for call in calls_seen if call.id not in done]
+
         def finish_model_call(response: ModelResponse | None = None) -> float:
             nonlocal model_seconds, model_calls
             duration = max(0.0, time.monotonic() - model_started_at)
@@ -380,6 +385,10 @@ class RunLoopMixin:
                 1 for message in request_messages
                 if MICRO_COMPACT_CLEARED in str(message.get("content") or ""))
             turns += 1
+            # 触发点①：每 10 轮落一次 checkpoint；失败由辅助方法留痕，不中断 run。
+            if turns % 10 == 0:
+                self._save_checkpoint("turn_interval", turns,
+                                      unfinished_calls=_unfinished_ids())
             self._emit(
                 "model_started", turn=turns,
                 message_count=request_shape["message_count"],
@@ -829,6 +838,9 @@ class RunLoopMixin:
                     status, error = self._persistence_failure()
                     break
             self._append(result_messages)
+            # 触发点③：工具批完成后落盘，位置已由消息落账事务先行持久化。
+            self._save_checkpoint("tool_batch", turns,
+                                  unfinished_calls=_unfinished_ids())
             try:
                 self.hooks.call("after_results", self.messages)
             except Exception as exc:
@@ -859,6 +871,10 @@ class RunLoopMixin:
                 break
             if decision.status is RunStatus.WAITING_APPROVAL:
                 status, error = RunStatus.WAITING_APPROVAL, "one or more tool calls require explicit authorization"
+                # 触发点②：进入审批等待前落盘，待审批 id 一并记入 checkpoint。
+                self._save_checkpoint("before_approval", turns,
+                                      unfinished_calls=_unfinished_ids(),
+                                      pending_approvals=approval_ids)
                 self._emit("run_waiting_approval", calls=approval_ids)
                 if self._journal_error:
                     status, error = self._persistence_failure()
@@ -903,6 +919,9 @@ class RunLoopMixin:
             ttft_seconds_avg=(round(sum(ttft_samples) / len(ttft_samples), 3)
                               if ttft_samples else None))
         if journal_started:
+            # 触发点④：finish_run 之前落最后一次 checkpoint，供下次启动按 E2 顺序恢复。
+            self._save_checkpoint("before_finish", turns,
+                                  unfinished_calls=_unfinished_ids())
             try:
                 self.journal.finish_run(
                     self.session_id, self.run_id, status.value,

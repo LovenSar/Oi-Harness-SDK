@@ -317,6 +317,42 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
     def _persistence_failure(self) -> tuple[RunStatus, str]:
         return RunStatus.PERSISTENCE_ERROR, self._journal_error
 
+    def _save_checkpoint(self, trigger: str, turn: int, *,
+                         unfinished_calls: Sequence[str] = (),
+                         pending_approvals: Sequence[str] = ()) -> None:
+        """Persist a recoverable snapshot at one of the four runtime triggers.
+
+        职责：把当前轮次、预算快照与未完成/待审批/子任务 id 引用交给 journal 落盘。
+        输入：触发点名、当前轮次、两组 id 列表；无返回。前置：journal 存在且实现了
+        可选的 save_checkpoint；未实现（MemoryJournal、旧调用方）直接返回，行为不变。
+        易误解点：checkpoint 是冗余恢复加速，抛错不中断 run，只发独立
+        checkpoint_failed 事件，不写入 _journal_error（那是权威持久化否决）；三律
+        只存 id 引用，明细由 tool_invocations / approval_requests 反查（A2）；预留
+        额度不落盘，重启后按 0 恢复（A4）。
+        """
+        save = getattr(self.journal, "save_checkpoint", None)
+        if not callable(save):
+            return
+        budget = self.request_budget
+        state: dict[str, Any] = {
+            "turn": turn,
+            "trigger": trigger,
+            "budget": {
+                "request_attempts": budget.attempts_used,
+                "tokens_used": budget.tokens_used,
+                "max_attempts": budget.max_attempts,
+                "max_tokens": budget.max_tokens,
+            },
+            "unfinished_calls": list(dict.fromkeys(unfinished_calls)),
+            "pending_approvals": list(dict.fromkeys(pending_approvals)),
+            "subtask_refs": [ref for ref in (self.parent_run_id,) if ref],
+        }
+        try:
+            save(self.session_id, self.run_id, state)
+        except Exception as exc:
+            self._emit("checkpoint_failed", trigger=trigger,
+                       error=f"{type(exc).__name__}: {exc}"[:1000])
+
     def _stop_status(self) -> RunStatus | None:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             return RunStatus.DEADLINE_EXCEEDED
