@@ -260,8 +260,9 @@ def test_bound_output_keeps_short_text():
 
 
 def test_bound_output_truncates_without_workspace():
-    host = _Host(specs={"t": ToolSpec("t", max_output_chars=10)})
-    result = ToolResult("c1", "t", "x" * 50)
+    limit = 200
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=limit)})
+    result = ToolResult("c1", "t", "x" * 500)
 
     bounded = host._bound_tool_output(_call(name="t", arguments={}), result)
 
@@ -269,6 +270,7 @@ def test_bound_output_truncates_without_workspace():
     assert bounded.artifact_uri == ""
     assert "[output truncated" in bounded.output
     assert "no workspace" in bounded.error
+    assert len(bounded.output) <= limit
 
 
 def test_bound_output_spills_to_artifact(tmp_path):
@@ -296,6 +298,63 @@ def test_spill_preview_fits_normal_limit(tmp_path):
     assert len(bounded.output) <= limit
     assert "use read_file on this path" in bounded.output
     assert bounded.status == "completed"
+
+
+def test_spill_non_os_error_still_truncates(monkeypatch):
+    """非 OSError 落盘异常也必须降级为截断，不能冒泡丢掉正文。"""
+    import oi_core.engine.tools as tools_module
+
+    def boom(*_args, **_kwargs):
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "boom")
+
+    monkeypatch.setattr(tools_module, "spill_output", boom)
+    limit = 200
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=limit)}, workspace="C:/work")
+    bounded = host._bound_tool_output(_call(name="t", arguments={}),
+                                      ToolResult("c1", "t", "y" * 500))
+
+    assert bounded.status == "failed"
+    assert bounded.output.startswith("y" * 100)
+    assert "[output truncated" in bounded.output
+    assert "UnicodeEncodeError" in bounded.error
+    assert bounded.artifact_uri == ""
+    assert len(bounded.output) <= limit
+
+
+def test_spill_os_error_still_truncates(monkeypatch):
+    import oi_core.engine.tools as tools_module
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(tools_module, "spill_output", denied)
+    limit = 200
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=limit)}, workspace="C:/work")
+    bounded = host._bound_tool_output(_call(name="t", arguments={}),
+                                      ToolResult("c1", "t", "y" * 500))
+
+    assert bounded.status == "failed"
+    assert "PermissionError" in bounded.error
+    assert len(bounded.output) <= limit
+
+
+def test_execute_one_keeps_truncated_output_when_spill_crashes(monkeypatch, tmp_path):
+    import oi_core.engine.tools as tools_module
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("spill crashed")
+
+    monkeypatch.setattr(tools_module, "spill_output", boom)
+    limit = 200
+    host = _Host(specs={"t": ToolSpec("t", max_output_chars=limit)},
+                 workspace=str(tmp_path), tools=_Tools(lambda call: "z" * 500))
+    call = _call(name="t", arguments={})
+    result = host._execute_one(call, _decision(PolicyAction.ALLOW, call, host.workspace))
+
+    assert result.status == "failed"
+    assert result.output.startswith("z" * 100)
+    assert "RuntimeError: spill crashed" in result.error
+    assert len(result.output) <= limit
 
 
 # ── 有效：调度 ─────────────────────────────────────────────────────────────

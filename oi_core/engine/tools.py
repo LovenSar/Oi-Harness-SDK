@@ -303,16 +303,26 @@ class ToolExecutionMixin:
                     # smaller than the path header would still exceed the
                     # caller's bound; clamp here so the contract always holds.
                     return replace(result, output=preview[:limit], artifact_uri=str(path))
-            except OSError as exc:
+            except Exception as exc:
+                # Any spill failure must degrade to "truncate + failed" here.
+                # Letting a non-OSError bubble up would turn the whole call into
+                # "tool execution failed" and discard the first ``limit`` chars
+                # this frame already holds, so the model would see no output at
+                # all. BaseException (cancel/exit) is deliberately not caught.
                 spill_error = f"{type(exc).__name__}: {exc}"[:500]
             else:
                 spill_error = "output spill returned no artifact"
         else:
             spill_error = "no workspace is configured for artifact storage"
         effect = getattr(spec.effect, "value", spec.effect) if spec else "unknown"
+        notice = "\n[output truncated; artifact storage failed]"
+        # The fallback must honour the same bound as a successful spill: keep
+        # the notice (it is the only signal that no copy exists) and give the
+        # remaining budget to the body, then hard-clamp for tiny limits.
+        body = result.output[:max(0, limit - len(notice))]
         return replace(
             result,
-            output=f"{result.output[:limit]}\n[output truncated; artifact storage failed]",
+            output=(body + notice)[:limit],
             status="failed",
             error=f"tool output could not be stored: {spill_error}",
             side_effect_unknown=(result.side_effect_unknown or
