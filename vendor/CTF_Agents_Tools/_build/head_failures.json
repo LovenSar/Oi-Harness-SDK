@@ -1,0 +1,192 @@
+[
+  {
+    "category": "00-base",
+    "name": "ripgrep",
+    "version": "15.2.0",
+    "file": "packages/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz",
+    "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz",
+    "kind": "tar.gz",
+    "install": "/usr/local/bin/rg",
+    "note": "静态 musl 构建"
+  },
+  {
+    "category": "00-base",
+    "name": "jq",
+    "version": "1.8.2",
+    "file": "packages/jq-linux-amd64",
+    "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
+    "kind": "bin",
+    "install": "/usr/local/bin/jq",
+    "note": "静态单二进制"
+  },
+  {
+    "category": "00-base",
+    "name": "SecLists-top1m",
+    "version": "2026",
+    "file": "wordlists/10-million-password-list-top-1000000.txt",
+    "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10-million-password-list-top-1000000.txt",
+    "kind": "txt",
+    "install": "/opt/wordlists/passwords/",
+    "note": "常用口令前 100 万"
+  },
+  {
+    "category": "01-misc",
+    "name": "unblob",
+    "version": "26.6.4",
+    "file": "packages/unblob-26.6.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+    "kind": "wheel",
+    "install": "pip install",
+    "note": "复杂嵌套镜像解包"
+  },
+  {
+    "category": "01-misc",
+    "name": "StegSolve",
+    "version": "1.3",
+    "file": "packages/StegSolve-1.3.jar",
+    "url": "https://github.com/Giotino/stegsolve/releases/download/1.3/StegSolve-1.3.jar",
+    "kind": "jar",
+    "install": "java -jar",
+    "note": "位平面与通道查看"
+  },
+  {
+    "category": "02-crypto",
+    "name": "hashcat",
+    "version": "8.0.0",
+    "file": "packages/hashcat-8.0.0.7z",
+    "url": "https://github.com/hashcat/hashcat/releases/download/v8.0.0/hashcat-8.0.0.7z",
+    "kind": "7z",
+    "install": "/opt/hashcat",
+    "note": "含 Linux 二进制；CPU 模式可用"
+  },
+  {
+    "category": "03-web",
+    "name": "ffuf",
+    "version": "2.3.0",
+    "file": "packages/ffuf_2.3.0_linux_amd64.tar.gz",
+    "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_amd64.tar.gz",
+    "kind": "tar.gz",
+    "install": "/usr/local/bin/ffuf",
+    "note": "目录与参数爆破"
+  },
+  {
+    "category": "03-web",
+    "name": "nuclei",
+    "version": "3.11.1",
+    "file": "packages/nuclei_3.11.1_linux_amd64.zip",
+    "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip",
+    "kind": "zip",
+    "install": "/usr/local/bin/nuclei",
+    "note": "模板化漏洞验证"
+  },
+  {
+    "category": "03-web",
+    "name": "jwt_tool",
+    "version": "2.3.0",
+    "file": "packages/jwt_tool-v2.3.0.tar.gz",
+    "url": "https://github.com/ticarpi/jwt_tool/archive/refs/tags/v2.3.0.tar.gz",
+    "kind": "tar.gz",
+    "install": "/opt/jwt_tool",
+    "note": "JWT 篡改与爆破"
+  },
+  {
+    "category": "03-web",
+    "name": "Arjun",
+    "version": "2.2.7",
+    "file": "packages/Arjun-2.2.7.tar.gz",
+    "url": "https://github.com/s0md3v/Arjun/archive/refs/tags/2.2.7.tar.gz",
+    "kind": "tar.gz",
+    "install": "pip install",
+    "note": "隐藏参数发现"
+  },
+  {
+    "category": "03-web",
+    "name": "ligolo-ng-proxy",
+    "version": "0.9.2",
+    "file": "packages/ligolo-ng_proxy_0.9.2_linux_amd64.tar.gz",
+    "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_linux_amd64.tar.gz",
+    "kind": "tar.gz",
+    "install": "/usr/local/bin/ligolo-proxy",
+    "note": "内网隧道服务端"
+  },
+  {
+    "category": "05-reverse",
+    "name": "Ghidra",
+    "version": "12.2",
+    "file": "packages/ghidra_12.2_PUBLIC_20261016.zip",
+    "url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip",
+    "kind": "zip",
+    "install": "/opt/ghidra",
+    "note": "NSA 反编译器，含 analyzeHeadless"
+  },
+  {
+    "category": "05-reverse",
+    "name": "rizin",
+    "version": "0.9.1",
+    "file": "packages/rizin-v0.9.1-static-x86_64.tar.xz",
+    "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz",
+    "kind": "tar.xz",
+    "install": "/opt/rizin",
+    "note": "静态构建，rz-bin/rz-asm 可直接跑"
+  },
+  {
+    "category": "05-reverse",
+    "name": "JD-GUI",
+    "version": "1.6.6",
+    "file": "packages/jd-gui-1.6.6.jar",
+    "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-1.6.6.jar",
+    "kind": "jar",
+    "install": "java -jar",
+    "note": "单个 class 快速查看"
+  },
+  {
+    "category": "05-reverse",
+    "name": "ILSpy",
+    "version": "11.2",
+    "file": "packages/ILSpy_linux-x64_11.2.0.10050.zip",
+    "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_linux-x64_11.2.0.10050.zip",
+    "kind": "zip",
+    "install": "/opt/ilspy",
+    "note": ".NET 反编译命令行"
+  },
+  {
+    "category": "09-ics",
+    "name": "mbpoll",
+    "version": "1.5.4",
+    "file": "packages/mbpoll_1.5.4_amd64.deb",
+    "url": "https://github.com/epsilonrt/mbpoll/releases/download/v1.5.4/mbpoll_1.5.4_amd64.deb",
+    "kind": "deb",
+    "install": "dpkg -i",
+    "note": "Modbus 命令行读写"
+  },
+  {
+    "category": "09-ics",
+    "name": "libiec61850",
+    "version": "1.6.2.1",
+    "file": "packages/libiec61850-v1.6.2.1.tar.gz",
+    "url": "https://github.com/mz-automation/libiec61850/archive/refs/tags/v1.6.2.1.tar.gz",
+    "kind": "tar.gz",
+    "install": "cmake 编译",
+    "note": "IEC 61850/GOOSE 协议栈"
+  },
+  {
+    "category": "10-blockchain",
+    "name": "Foundry",
+    "version": "1.9.0",
+    "file": "packages/foundry_v1.9.0_linux_amd64.tar.gz",
+    "url": "https://github.com/foundry-rs/foundry/releases/download/v1.9.0/foundry_v1.9.0_linux_amd64.tar.gz",
+    "kind": "tar.gz",
+    "install": "/usr/local/bin（forge/cast/anvil/chisel）",
+    "note": "合约编译、测试、本地链"
+  },
+  {
+    "category": "10-blockchain",
+    "name": "solc",
+    "version": "0.8.38",
+    "file": "packages/solc-static-linux",
+    "url": "https://github.com/ethereum/solidity/releases/download/v0.8.38/solc-static-linux",
+    "kind": "bin",
+    "install": "/usr/local/bin/solc",
+    "note": "最新稳定编译器"
+  }
+]

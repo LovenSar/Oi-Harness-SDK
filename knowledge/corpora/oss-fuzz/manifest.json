@@ -1,0 +1,58 @@
+{
+  "source": "Google OSS-Fuzz / OSV",
+  "dataset": "OSS-Fuzz vulnerabilities",
+  "version": "oss-fuzz-vulns git 208dc43eceff9de8af932a1c0ef08ca154a77692; OSV schema 1.7.3",
+  "retrieved_at": "2026-11-02T21:44:01+08:00",
+  "url": "https://github.com/google/oss-fuzz-vulns",
+  "file": "原件/ (oss-fuzz-vulns + osv-oss-fuzz-json)",
+  "files": {
+    "oss-fuzz-vulns": 4132,
+    "osv-oss-fuzz-json": 4275
+  },
+  "bytes": {
+    "oss-fuzz-vulns": 19336022,
+    "osv-oss-fuzz-json": 5050262
+  },
+  "size_bytes": 24386284,
+  "sha256": "8fdbc7d07ae7e66c3fb939cf6c0280344f1667568f329a76939a88329f97877b",
+  "license": {
+    "name": "CC BY 4.0",
+    "url": "https://github.com/google/oss-fuzz-vulns/blob/main/LICENSE",
+    "note": "OSV JSON is derived from the same upstream data; verify before redistribution."
+  },
+  "storage": {
+    "raw_in_git": false,
+    "raw_location": "SlowDatabase_AB/知识与进化/外部数据集/OSS-Fuzz/原件",
+    "normalized_in_git": true
+  },
+  "normalized": {
+    "osv.jsonl.gz": {
+      "records": 4286,
+      "sha256": "2f487b43c87bcda530749de305dff9c26aa1be3bcddc310a145782dea4aeaf5f"
+    },
+    "oss-fuzz.jsonl.gz": {
+      "records": 4084,
+      "sha256": "8e8c2da9013387ce89d03c6e1f83003cd68a6c029c42b84239c9ac32dc00c356"
+    },
+    "id-crosswalk.json": {
+      "sha256": "8b7bd423d36947207bc8ac399dded30ecdc45f694f8260859cdc30b62b46eb2f"
+    }
+  },
+  "cross_source": {
+    "duplicate_yaml_groups": 5,
+    "json_files": 4275,
+    "json_only": 202,
+    "json_unique": 4275,
+    "overlap": 4073,
+    "unique_ids": 4286,
+    "yaml_files": 4132,
+    "yaml_only": 11,
+    "yaml_records": 4089,
+    "yaml_unique": 4084
+  },
+  "usage": "knowledge_engine.adapters.oss.collect_oss_corpus 生成 vulnerability 节点；原始文件不进入索引正文。",
+  "provenance_status": "采集时间、下载来源与跨源版本对应关系未核验；oss-fuzz-vulns 是包含未提交状态的工作区快照。",
+  "upstream_url": "https://github.com/google/oss-fuzz-vulns",
+  "upstream_commit": "208dc43eceff9de8af932a1c0ef08ca154a77692",
+  "snapshot_layout_note": "oss-fuzz-vulns 是含未提交状态的 worktree：41 个已跟踪路径删除，41 个对应文件位于 vulns/https_/；clean checkout at 208dc43 的对应内容在原路径。"
+}

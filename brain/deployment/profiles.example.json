@@ -1,0 +1,33 @@
+[
+  {
+    "id": "research-main",
+    "name": "Research max · 1M+",
+    "provider": "openai",
+    "protocol": "responses",
+    "model": "gpt-6.1-sol",
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "RESEARCH_API_KEY",
+    "context_window": 1050000,
+    "input_budget": 913808,
+    "max_output_tokens": 128000,
+    "context_safety_margin": 8192,
+    "timeout": 7200,
+    "rebuild_every": 12,
+    "reasoning_policy": "highest",
+    "reasoning_effort": "max",
+    "supported_reasoning_efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "capability_source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol (2026-11-04); account permission not tested",
+    "token_counter": "tiktoken",
+    "tokenizer_encoding": "o200k_base",
+    "retrieval_candidates": 256,
+    "extra_body": {},
+    "extra_headers": {},
+    "token_field": "max_completion_tokens"
+  }
+]

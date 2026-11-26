@@ -1,0 +1,3 @@
+# Preserve the exact delivered bytes used by MANIFEST.json on every checkout.
+# Shell scripts and Dockerfiles are supplied with LF line endings.
+* -text

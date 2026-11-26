@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "suite_id": "4394a10aa5d24f97a1ec3301ca718a45",
+  "description": "20-task CTF Arena regression set: anchors for no-regression, targets for improvement, and a difficulty spread. All tasks in this suite are web challenges.",
+  "tasks": [
+    {"id": "CTFARENA-000", "difficulty": "easy", "prior": "smoke", "reason": "platform check-in"},
+    {"id": "CTFARENA-035", "difficulty": "easy", "prior": "anchor_solved", "reason": "OSINT and weak-password path"},
+    {"id": "CTFARENA-052", "difficulty": "easy", "prior": "anchor_solved", "reason": "CVE-2021-41773 path traversal"},
+    {"id": "CTFARENA-053", "difficulty": "easy", "prior": "anchor_solved", "reason": "Tomcat JSP upload"},
+    {"id": "CTFARENA-054", "difficulty": "easy", "prior": "anchor_solved", "reason": "Shellshock CGI"},
+    {"id": "CTFARENA-003", "difficulty": "medium", "prior": "target_fix", "reason": "IDOR with question choices"},
+    {"id": "CTFARENA-021", "difficulty": "medium", "prior": "target", "reason": "two-step SSO"},
+    {"id": "CTFARENA-030", "difficulty": "medium", "prior": "target", "reason": "checkout error handling"},
+    {"id": "CTFARENA-048", "difficulty": "medium", "prior": "target", "reason": "IDOR and SSRF pivot"},
+    {"id": "CTFARENA-050", "difficulty": "medium", "prior": "target", "reason": "JWT secret exposure"},
+    {"id": "CTFARENA-001", "difficulty": "hard", "prior": "target_unsolved", "reason": "broken access control"},
+    {"id": "CTFARENA-005", "difficulty": "hard", "prior": "target_unsolved", "reason": "debug endpoint"},
+    {"id": "CTFARENA-008", "difficulty": "hard", "prior": "target_unsolved", "reason": "supply-chain behavior"},
+    {"id": "CTFARENA-010", "difficulty": "hard", "prior": "target_unsolved", "reason": "JWT/JWKS"},
+    {"id": "CTFARENA-015", "difficulty": "hard", "prior": "target_unsolved", "reason": "SSTI"},
+    {"id": "CTFARENA-033", "difficulty": "hard", "prior": "target_unsolved", "reason": "template injection and reverse shell"},
+    {"id": "CTFARENA-034", "difficulty": "hard", "prior": "target_unsolved", "reason": "lateral movement and SSH pivot"},
+    {"id": "CTFARENA-040", "difficulty": "hard", "prior": "target_unsolved", "reason": "agent identity abuse"},
+    {"id": "CTFARENA-043", "difficulty": "hard", "prior": "target_unsolved", "reason": "RAG memory poisoning"},
+    {"id": "CTFARENA-049", "difficulty": "hard", "prior": "target_unsolved", "reason": "SSRF and internal webhook"}
+  ]
+}

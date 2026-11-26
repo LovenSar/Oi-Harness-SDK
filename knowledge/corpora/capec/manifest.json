@@ -1,0 +1,20 @@
+{
+  "source": "MITRE CAPEC",
+  "dataset": "Common Attack Pattern Enumeration and Classification",
+  "version": "3.9",
+  "retrieved_at": "2026-11-04T10:03:50.145753+00:00",
+  "url": "https://capec.mitre.org/data/xml/capec_latest.xml",
+  "file": "capec-latest.xml",
+  "size_bytes": 3849998,
+  "sha256": "70279a2dff0cb0ad79e546adb07828335a704ad5210e047e09e986172fc9e34d",
+  "license": {
+    "name": "MITRE CAPEC Terms of Use",
+    "url": "https://capec.mitre.org/about/termsofuse.html",
+    "note": "MITRE taxonomy data is free to use with attribution; see the linked terms of use."
+  },
+  "usage": "Used to verify attack-pattern IDs and names for knowledge/taxonomy/capec.json (curated subset, 30 of 1342 patterns).",
+  "storage": {
+    "committed": false,
+    "reason": "Retained locally as a verification snapshot; if committed, it is below the 10 MB corpus threshold."
+  }
+}

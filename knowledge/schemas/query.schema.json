@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "query.schema.json",
+  "title": "KnowledgeQuery",
+  "description": "共享知识库检索条件。与 knowledge_engine.query.KnowledgeQuery 一致。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "text": {
+      "type": "string",
+      "default": ""
+    },
+    "types": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "artifact",
+          "awd_scenario",
+          "case",
+          "claim",
+          "detection",
+          "lesson",
+          "mitigation",
+          "paper",
+          "patch",
+          "recipe",
+          "service",
+          "technique",
+          "template",
+          "vulnerability",
+          "weakness"
+        ]
+      },
+      "default": []
+    },
+    "domains": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["academic", "awd", "case", "engineering", "oss"]
+      },
+      "default": []
+    },
+    "tags": {
+      "type": "array",
+      "items": {"type": "string"},
+      "default": []
+    },
+    "attack_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?:attack:)?[Tt]\\d{4}(?:\\.\\d{3})?$"
+      },
+      "default": []
+    },
+    "cwe_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?:cwe:)?[Cc][Ww][Ee]-\\d+$"
+      },
+      "default": []
+    },
+    "cve_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?:cve:)?[Cc][Vv][Ee]-\\d{4}-\\d{4,}$"
+      },
+      "default": []
+    },
+    "osv_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?:osv:)?[Oo][Ss][Vv]-\\d{4}-\\d+$"
+      },
+      "default": []
+    },
+    "statuses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["deprecated", "inferred", "raw", "refuted", "verified"]
+      },
+      "default": []
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 10
+    }
+  }
+}

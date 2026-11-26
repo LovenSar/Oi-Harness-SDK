@@ -1,0 +1,82 @@
+__pycache__/
+*.pyc
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
+*.key
+token.txt
+gateway.env
+gateway.pid
+gateway.log
+gateway.lock
+jobs.json
+.env
+secrets/
+.pytest_cache/
+backups/
+release-lock.json
+.release-operation.lock
+verification/
+model-call-ledger.json
+
+**/.ruff_cache
+**/.pytest_cache
+config-transaction.json
+
+vendor/*.tgz
+vendor/*.zip
+vendor/*.deb
+
+# Vendored CTF toolkit: keep docs, manifests, and install scripts; ignore
+# downloaded archives, extracted binaries, and large wordlists.
+/vendor/CTF_Agents_Tools/**/packages/
+/vendor/CTF_Agents_Tools/**/wordlists/
+/vendor/CTF_Agents_Tools/_build/stale/
+/vendor/**/*.zip
+/vendor/**/*.tar
+/vendor/**/*.tar.gz
+/vendor/**/*.tar.xz
+/vendor/**/*.tar.bz2
+/vendor/**/*.tgz
+/vendor/**/*.7z
+/vendor/**/*.gz
+/vendor/**/*.xz
+/vendor/**/*.bz2
+/vendor/**/*.zst
+/vendor/**/*.deb
+/vendor/**/*.rpm
+/vendor/**/*.jar
+/vendor/**/*.whl
+/vendor/**/*.gem
+/vendor/**/*.so
+/vendor/**/*.dll
+/vendor/**/*.exe
+/vendor/**/*.class
+/vendor/**/*.bin
+/vendor/**/*.img
+/vendor/**/*.iso
+
+# Runtime-generated evidence ledger
+/ledger.md
+
+# Root-level local helpers and temporary workspace
+/.remote-*
+/tmp_*
+/_temp/
+/knowledge_local/
+/knowledge/knowledge_base/_source/
+/knowledge/knowledge_base/_incoming/*/
+
+# Runtime artifacts written by ctfswarm and OpenJiuwen on every run. These are
+# never inputs: they stay out of MANIFEST.json, every image and the knowledge
+# index, and the knowledge engine rejects runs-native outright.
+/logs/
+/runs-native/
+/runs-swarm/
+/sub_agents/
+**/logs/logs/
+
+# Delivery packaging output; build_source_package.py writes this into the
+# destination folder, never back into the source tree.
+/DELIVERY.json

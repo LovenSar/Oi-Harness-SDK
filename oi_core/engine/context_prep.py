@@ -1,0 +1,221 @@
+"""Context-window fitting for one runtime turn."""
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from ..context._core import (
+    CONTEXT_WINDOW_BLOCKING_RATIO,
+    CONTEXT_WINDOW_WARNING_RATIO,
+    SUMMARY_PREFIX,
+    CompactionError,
+    context_window_grade,
+    summary_budget_chars,
+)
+from ..contracts import ProtocolError, RunStatus
+from .adapters import _context_output_limit, _estimate_request_tokens
+from .hooks import CompactHookContext
+
+
+class ContextPrepMixin:
+    def _fit_context_window(self, request_messages, micro_compacted):
+        estimate_one = lambda candidate: _estimate_request_tokens(self.model, candidate, 1)
+        estimate_input = lambda candidate: _estimate_request_tokens(self.model, candidate, 0)
+        cancelled = lambda: self._stop_status() is not None
+        retained = self._capabilities.retained()
+        summary_chars = summary_budget_chars(self.context_window_tokens,
+                                            retained=retained)
+        weights = self._capabilities.weights(self.workspace)
+        extract_values = self._capabilities.values
+        self._observe_compact("before_compact", request_messages, "auto", estimate_input)
+        request_messages, auto_compacted, auto_provenance = self._auto_compact(
+            request_messages,
+            estimate_input_tokens=estimate_input,
+            context_window_tokens=self.context_window_tokens,
+            compact_ratio=self.auto_compact_ratio,
+            summary_chars=summary_chars,
+            weights=weights,
+            retained=retained,
+            extract_values=extract_values,
+            should_cancel=cancelled,
+        )
+        request_messages, compacted, compact_provenance = self._compact_to_fit(
+            request_messages,
+            lambda candidate, minimum: _estimate_request_tokens(
+                self.model, candidate, minimum) <= self.context_window_tokens,
+            summary_chars=summary_chars,
+            weights=weights,
+            retained=retained,
+            extract_values=extract_values,
+            should_cancel=cancelled,
+        )
+        request_messages = self._inject_note_summary(request_messages)
+        compacted = compacted or auto_compacted or micro_compacted
+        if auto_provenance is not None:
+            compact_provenance = {**(compact_provenance or {}), **auto_provenance}
+        if compact_provenance is not None:
+            compact_provenance = dict(compact_provenance)
+            final_summary = next(
+                (str(message.get("content") or "") for message in request_messages
+                 if str(message.get("content") or "").startswith(SUMMARY_PREFIX)), "")
+            if final_summary:
+                # The auto pass and the overflow pass can fold different
+                # amounts.  The digest must name the summary actually sent.
+                compact_provenance["summary_sha256"] = hashlib.sha256(
+                    final_summary.encode("utf-8")).hexdigest()
+        if auto_compacted or compacted:
+            self._observe_compact(
+                "after_compact", request_messages,
+                "auto" if auto_compacted else "overflow", estimate_input)
+        context_output_limit, context_estimate = _context_output_limit(
+            self.model, request_messages, self.context_window_tokens,
+        )
+        event = None
+        if compacted:
+            self._overflow_recovery.record_success()
+            event = {
+                "original_estimated_request_tokens": estimate_one(self.messages),
+                "compacted_estimated_request_tokens": estimate_one(request_messages),
+                "original_message_count": len(self.messages),
+                "compacted_message_count": len(request_messages),
+                "history_replaced": False,
+            }
+            if compact_provenance is not None:
+                event.update(compact_provenance)
+        self._observe_window_grade(request_messages)
+        return {
+            "messages": request_messages,
+            "compacted": compacted,
+            "output_limit": context_output_limit,
+            "estimate": context_estimate,
+            "event": event,
+        }
+
+    def _world_state_briefing(self) -> str:
+        """Read the bounded world-state briefing the domain supplies, if any."""
+        return self._capabilities.briefing(self.workspace)
+
+    def _inject_note_summary(self, messages: list[dict[str, Any]]):
+        """Attach a bounded, request-local view of persisted notes and world state."""
+        summary = self._capabilities.summary(self.workspace)
+        briefing = self._world_state_briefing()
+        if not summary and not briefing:
+            return messages
+        marker = "[PERSISTED NOTES]"
+        block = marker + "\nUse these durable notes first; append only new facts.\n"
+        if summary:
+            block += summary[:3000]
+        if briefing:
+            block += ("\n\n[WORLD STATE]\nRuntime-discovered artifacts (durable; "
+                      "pursue leads not yet acted on):\n" + briefing)
+        result = list(messages)
+        for index, message in enumerate(result):
+            if message.get("role") not in {"system", "developer"}:
+                continue
+            content = str(message.get("content") or "")
+            if marker in content:
+                return result
+            result[index] = {
+                **message,
+                "content": content + "\n\n" + block,
+            }
+            return result
+        return result
+
+    def _compaction_failure(self, exc: Exception) -> dict[str, Any]:
+        if not isinstance(exc, CompactionError):
+            exc = CompactionError(
+                f"model context estimate failed: {type(exc).__name__}: {exc}", cause=exc)
+        failures = self._overflow_recovery.record_failure()
+        circuit_open = self._overflow_recovery.circuit_open
+        status = RunStatus.BUDGET_EXCEEDED if circuit_open else RunStatus.MODEL_ERROR
+        reason = ("context compaction circuit breaker open" if circuit_open
+                  else "context compaction failed")
+        error = f"{reason}: {exc}"[:1000]
+        self._emit("runtime_error", category="context_budget", error=error,
+                   consecutive_compaction_failures=failures, circuit_open=circuit_open)
+        return {"stopped_status": status, "error": error, "error_kind": "compaction_failed",
+                "retryable": False if circuit_open else True}
+
+    def _prepare_context_window(self, request_messages, micro_compacted) -> dict[str, Any]:
+        last_error: Exception = CompactionError("context compaction failed")
+        for attempt in range(2):
+            if self._stop_status() is not None:
+                return {"stopped_status": self._stop_status(),
+                        "error": "run cancelled during context compaction"}
+            try:
+                fitted = self._fit_context_window(request_messages, micro_compacted)
+            except ProtocolError:
+                raise
+            except Exception as exc:
+                if self._stop_status() is not None:
+                    return {"stopped_status": self._stop_status(),
+                            "error": "run cancelled during context compaction"}
+                last_error = exc
+                failure = self._compaction_failure(exc)
+                if failure["stopped_status"] == RunStatus.BUDGET_EXCEEDED or attempt == 1:
+                    return failure
+                try:
+                    self._overflow_recovery.begin_targeted_recovery()
+                except CompactionError:
+                    return failure
+                continue
+            if fitted["output_limit"] < 1:
+                return {
+                    "stopped_status": RunStatus.BUDGET_EXCEEDED,
+                    "error": ("model context window cannot fit the request input "
+                              "and one output token"),
+                    "error_kind": "context_window",
+                    "estimate": fitted["estimate"],
+                    "window_grade": self._window_grade(fitted["messages"]),
+                }
+            return fitted
+        return self._compaction_failure(last_error)
+
+    def _window_grade(self, messages) -> str | None:
+        try:
+            estimated = _estimate_request_tokens(self.model, messages, 0)
+        except Exception:
+            return None
+        if type(estimated) is not int or estimated < 0:
+            return None
+        try:
+            return context_window_grade(estimated, self.context_window_tokens)
+        except (TypeError, ValueError):
+            return None
+
+    def _observe_window_grade(self, messages) -> None:
+        grade = self._window_grade(messages)
+        if grade not in {"warning", "danger"}:
+            return
+        estimated = _estimate_request_tokens(self.model, messages, 0)
+        self._emit(
+            "context_window_pressure",
+            grade=grade,
+            estimated_input_tokens=estimated,
+            context_window_tokens=self.context_window_tokens,
+            warning_ratio=CONTEXT_WINDOW_WARNING_RATIO,
+            blocking_ratio=CONTEXT_WINDOW_BLOCKING_RATIO,
+            provenance="context_window_grade",
+        )
+
+    def _observe_compact(self, slot: str, messages, trigger: str, estimate_input) -> None:
+        try:
+            estimated = estimate_input(messages)
+        except Exception:
+            estimated = 0
+        if type(estimated) is not int or estimated < 0:
+            estimated = 0
+        summary = next(
+            (str(message.get("content") or "") for message in messages
+             if str(message.get("content") or "").startswith(SUMMARY_PREFIX)), "")
+        context = CompactHookContext(
+            session_id=self.session_id,
+            run_id=self.run_id,
+            trigger=trigger,
+            message_count=len(messages),
+            estimated_tokens=estimated,
+            summary=summary if slot == "after_compact" else "",
+        )
+        self._observe_hook(slot, context)
+

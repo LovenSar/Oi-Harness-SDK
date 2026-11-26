@@ -1,0 +1,17 @@
+# 01-misc：文件、隐写、取证与文档分析
+-r 00-base.txt
+oletools>=0.60
+msoffcrypto-tool>=5.4
+unblob>=26.6
+volatility3>=2.28
+scapy>=2.5
+pillow>=10.0
+pytesseract>=0.3.10
+qrcode[pil]>=7.4
+pyzbar>=0.1.9
+pdfid>=1.1
+# peepdf 0.4.2 固定依赖 Pillow==3.2.0，与 Pillow>=10 冲突；源码已单独放入 01-misc/packages，按需手工安装。
+pycdlib>=1.14
+python-magic>=0.4.27
+zstandard>=0.22
+lz4>=4.3

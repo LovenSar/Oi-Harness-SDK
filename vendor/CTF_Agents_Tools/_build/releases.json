@@ -1,0 +1,4223 @@
+{
+  "00-base": [
+    {
+      "repo": "BurntSushi/ripgrep",
+      "tag": "15.2.0",
+      "assets": [
+        {
+          "name": "ripgrep-15.2.0-aarch64-apple-darwin.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-apple-darwin.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-apple-darwin.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-apple-darwin.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-pc-windows-msvc.zip.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-pc-windows-msvc.zip.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-aarch64-unknown-linux-musl.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-musl.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-armv7-unknown-linux-gnueabihf.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-armv7-unknown-linux-gnueabihf.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-armv7-unknown-linux-gnueabihf.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-armv7-unknown-linux-gnueabihf.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-armv7-unknown-linux-musleabi.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-armv7-unknown-linux-musleabi.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-armv7-unknown-linux-musleabi.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-armv7-unknown-linux-musleabi.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-armv7-unknown-linux-musleabihf.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-armv7-unknown-linux-musleabihf.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-armv7-unknown-linux-musleabihf.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-armv7-unknown-linux-musleabihf.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-i686-pc-windows-msvc.zip",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-i686-pc-windows-msvc.zip"
+        },
+        {
+          "name": "ripgrep-15.2.0-i686-pc-windows-msvc.zip.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-i686-pc-windows-msvc.zip.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-s390x-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-s390x-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-s390x-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-s390x-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-apple-darwin.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-apple-darwin.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-apple-darwin.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-apple-darwin.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-pc-windows-gnu.zip",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-gnu.zip"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-pc-windows-gnu.zip.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-gnu.zip.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-pc-windows-msvc.zip.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip.sha256"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz.sha256"
+        },
+        {
+          "name": "ripgrep_15.2.0-1_amd64.deb",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep_15.2.0-1_amd64.deb"
+        },
+        {
+          "name": "ripgrep_15.2.0-1_amd64.deb.sha256",
+          "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep_15.2.0-1_amd64.deb.sha256"
+        }
+      ]
+    },
+    {
+      "repo": "GCHQ/CyberChef",
+      "tag": "v11.5.0",
+      "assets": [
+        {
+          "name": "CyberChef_8cd426dd4f40f1423912d5fad91b578a86a65112.zip",
+          "url": "https://github.com/gchq/CyberChef/releases/download/v11.5.0/CyberChef_8cd426dd4f40f1423912d5fad91b578a86a65112.zip"
+        }
+      ]
+    },
+    {
+      "repo": "astral-sh/uv",
+      "tag": "0.13.7",
+      "assets": [
+        {
+          "name": "dist-manifest.json",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/dist-manifest.json"
+        },
+        {
+          "name": "sha256.sum",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/sha256.sum"
+        },
+        {
+          "name": "source.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/source.tar.gz"
+        },
+        {
+          "name": "source.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/source.tar.gz.sha256"
+        },
+        {
+          "name": "uv-aarch64-apple-darwin.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-apple-darwin.tar.gz"
+        },
+        {
+          "name": "uv-aarch64-apple-darwin.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-apple-darwin.tar.gz.sha256"
+        },
+        {
+          "name": "uv-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "uv-aarch64-pc-windows-msvc.zip.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-pc-windows-msvc.zip.sha256"
+        },
+        {
+          "name": "uv-aarch64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "uv-aarch64-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "uv-aarch64-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "uv-aarch64-unknown-linux-musl.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-unknown-linux-musl.tar.gz.sha256"
+        },
+        {
+          "name": "uv-arm-unknown-linux-musleabihf.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-arm-unknown-linux-musleabihf.tar.gz"
+        },
+        {
+          "name": "uv-arm-unknown-linux-musleabihf.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-arm-unknown-linux-musleabihf.tar.gz.sha256"
+        },
+        {
+          "name": "uv-armv7-unknown-linux-gnueabihf.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-armv7-unknown-linux-gnueabihf.tar.gz"
+        },
+        {
+          "name": "uv-armv7-unknown-linux-gnueabihf.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-armv7-unknown-linux-gnueabihf.tar.gz.sha256"
+        },
+        {
+          "name": "uv-armv7-unknown-linux-musleabihf.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-armv7-unknown-linux-musleabihf.tar.gz"
+        },
+        {
+          "name": "uv-armv7-unknown-linux-musleabihf.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-armv7-unknown-linux-musleabihf.tar.gz.sha256"
+        },
+        {
+          "name": "uv-i686-pc-windows-msvc.zip",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-i686-pc-windows-msvc.zip"
+        },
+        {
+          "name": "uv-i686-pc-windows-msvc.zip.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-i686-pc-windows-msvc.zip.sha256"
+        },
+        {
+          "name": "uv-i686-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-i686-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "uv-i686-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-i686-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "uv-i686-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-i686-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "uv-i686-unknown-linux-musl.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-i686-unknown-linux-musl.tar.gz.sha256"
+        },
+        {
+          "name": "uv-installer.ps1",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-installer.ps1"
+        },
+        {
+          "name": "uv-installer.sh",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-installer.sh"
+        },
+        {
+          "name": "uv-powerpc64le-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-powerpc64le-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "uv-powerpc64le-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-powerpc64le-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "uv-riscv64gc-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-riscv64gc-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "uv-riscv64gc-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-riscv64gc-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "uv-riscv64gc-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-riscv64gc-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "uv-riscv64gc-unknown-linux-musl.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-riscv64gc-unknown-linux-musl.tar.gz.sha256"
+        },
+        {
+          "name": "uv-s390x-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-s390x-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "uv-s390x-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-s390x-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "uv-x86_64-apple-darwin.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-apple-darwin.tar.gz"
+        },
+        {
+          "name": "uv-x86_64-apple-darwin.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-apple-darwin.tar.gz.sha256"
+        },
+        {
+          "name": "uv-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "uv-x86_64-pc-windows-msvc.zip.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-pc-windows-msvc.zip.sha256"
+        },
+        {
+          "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "uv-x86_64-unknown-linux-gnu.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz.sha256"
+        },
+        {
+          "name": "uv-x86_64-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "uv-x86_64-unknown-linux-musl.tar.gz.sha256",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-musl.tar.gz.sha256"
+        }
+      ]
+    },
+    {
+      "repo": "ip7z/7zip",
+      "tag": "26.06",
+      "assets": [
+        {
+          "name": "7z2606-arm.exe",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-arm.exe"
+        },
+        {
+          "name": "7z2606-arm64.exe",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-arm64.exe"
+        },
+        {
+          "name": "7z2606-extra.7z",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z"
+        },
+        {
+          "name": "7z2606-linux-arm.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-arm.tar.xz"
+        },
+        {
+          "name": "7z2606-linux-arm64.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-arm64.tar.xz"
+        },
+        {
+          "name": "7z2606-linux-x64.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz"
+        },
+        {
+          "name": "7z2606-linux-x86.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x86.tar.xz"
+        },
+        {
+          "name": "7z2606-mac-x64.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-mac-x64.tar.xz"
+        },
+        {
+          "name": "7z2606-mac.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-mac.tar.xz"
+        },
+        {
+          "name": "7z2606-src.7z",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.7z"
+        },
+        {
+          "name": "7z2606-src.tar.xz",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.tar.xz"
+        },
+        {
+          "name": "7z2606-x64.exe",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe"
+        },
+        {
+          "name": "7z2606-x64.msi",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi"
+        },
+        {
+          "name": "7z2606.exe",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606.exe"
+        },
+        {
+          "name": "7z2606.msi",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606.msi"
+        },
+        {
+          "name": "7zr.exe",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe"
+        },
+        {
+          "name": "lzma2606.7z",
+          "url": "https://github.com/ip7z/7zip/releases/download/26.06/lzma2606.7z"
+        }
+      ]
+    },
+    {
+      "repo": "jqlang/jq",
+      "tag": "jq-1.8.2",
+      "assets": [
+        {
+          "name": "jq-1.8.2.tar.gz",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.tar.gz"
+        },
+        {
+          "name": "jq-1.8.2.zip",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-1.8.2.zip"
+        },
+        {
+          "name": "jq-attestation.json",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-attestation.json"
+        },
+        {
+          "name": "jq-linux-amd64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"
+        },
+        {
+          "name": "jq-linux-arm64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"
+        },
+        {
+          "name": "jq-linux-armel",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-armel"
+        },
+        {
+          "name": "jq-linux-armhf",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-armhf"
+        },
+        {
+          "name": "jq-linux-i386",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-i386"
+        },
+        {
+          "name": "jq-linux-mips",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mips"
+        },
+        {
+          "name": "jq-linux-mips64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mips64"
+        },
+        {
+          "name": "jq-linux-mips64el",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mips64el"
+        },
+        {
+          "name": "jq-linux-mips64r6",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mips64r6"
+        },
+        {
+          "name": "jq-linux-mips64r6el",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mips64r6el"
+        },
+        {
+          "name": "jq-linux-mipsel",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mipsel"
+        },
+        {
+          "name": "jq-linux-mipsr6",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mipsr6"
+        },
+        {
+          "name": "jq-linux-mipsr6el",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-mipsr6el"
+        },
+        {
+          "name": "jq-linux-powerpc",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-powerpc"
+        },
+        {
+          "name": "jq-linux-ppc64el",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-ppc64el"
+        },
+        {
+          "name": "jq-linux-riscv64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-riscv64"
+        },
+        {
+          "name": "jq-linux-s390x",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-s390x"
+        },
+        {
+          "name": "jq-linux64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux64"
+        },
+        {
+          "name": "jq-macos-amd64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-amd64"
+        },
+        {
+          "name": "jq-macos-arm64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-arm64"
+        },
+        {
+          "name": "jq-osx-amd64",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-osx-amd64"
+        },
+        {
+          "name": "jq-win64.exe",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-win64.exe"
+        },
+        {
+          "name": "jq-windows-amd64.exe",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe"
+        },
+        {
+          "name": "jq-windows-arm64.exe",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-arm64.exe"
+        },
+        {
+          "name": "jq-windows-i386.exe",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-i386.exe"
+        },
+        {
+          "name": "sha256sum.txt",
+          "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/sha256sum.txt"
+        }
+      ]
+    },
+    {
+      "repo": "junegunn/fzf",
+      "tag": "v0.75.0",
+      "assets": [
+        {
+          "name": "fzf-0.75.0-android_arm64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-android_arm64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-darwin_amd64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-darwin_amd64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-darwin_arm64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-darwin_arm64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-freebsd_amd64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-freebsd_amd64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_amd64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_amd64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_arm64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_arm64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_armv5.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_armv5.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_armv6.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_armv6.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_armv7.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_armv7.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_loong64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_loong64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_ppc64le.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_ppc64le.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_riscv64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_riscv64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-linux_s390x.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_s390x.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-openbsd_amd64.tar.gz",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-openbsd_amd64.tar.gz"
+        },
+        {
+          "name": "fzf-0.75.0-windows_amd64.msi",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-windows_amd64.msi"
+        },
+        {
+          "name": "fzf-0.75.0-windows_amd64.zip",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-windows_amd64.zip"
+        },
+        {
+          "name": "fzf-0.75.0-windows_arm64.msi",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-windows_arm64.msi"
+        },
+        {
+          "name": "fzf-0.75.0-windows_arm64.zip",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-windows_arm64.zip"
+        },
+        {
+          "name": "fzf_0.75.0_amd64.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_amd64.deb"
+        },
+        {
+          "name": "fzf_0.75.0_arm64.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_arm64.deb"
+        },
+        {
+          "name": "fzf_0.75.0_armv5.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_armv5.deb"
+        },
+        {
+          "name": "fzf_0.75.0_armv6.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_armv6.deb"
+        },
+        {
+          "name": "fzf_0.75.0_armv7.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_armv7.deb"
+        },
+        {
+          "name": "fzf_0.75.0_checksums.txt",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_checksums.txt"
+        },
+        {
+          "name": "fzf_0.75.0_loong64.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_loong64.deb"
+        },
+        {
+          "name": "fzf_0.75.0_ppc64le.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_ppc64le.deb"
+        },
+        {
+          "name": "fzf_0.75.0_riscv64.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_riscv64.deb"
+        },
+        {
+          "name": "fzf_0.75.0_s390x.deb",
+          "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf_0.75.0_s390x.deb"
+        }
+      ]
+    },
+    {
+      "repo": "mikefarah/yq",
+      "tag": "v4.54.3",
+      "assets": [
+        {
+          "name": "checksums",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums"
+        },
+        {
+          "name": "checksums-bsd",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums-bsd"
+        },
+        {
+          "name": "checksums-bsd.bundle",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums-bsd.bundle"
+        },
+        {
+          "name": "checksums.bundle",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums.bundle"
+        },
+        {
+          "name": "checksums_hashes_order",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums_hashes_order"
+        },
+        {
+          "name": "extract-checksum.sh",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/extract-checksum.sh"
+        },
+        {
+          "name": "yq_darwin_amd64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_darwin_amd64"
+        },
+        {
+          "name": "yq_darwin_amd64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_darwin_amd64.tar.gz"
+        },
+        {
+          "name": "yq_darwin_arm64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_darwin_arm64"
+        },
+        {
+          "name": "yq_darwin_arm64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_darwin_arm64.tar.gz"
+        },
+        {
+          "name": "yq_freebsd_386",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_freebsd_386"
+        },
+        {
+          "name": "yq_freebsd_386.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_freebsd_386.tar.gz"
+        },
+        {
+          "name": "yq_freebsd_amd64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_freebsd_amd64"
+        },
+        {
+          "name": "yq_freebsd_amd64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_freebsd_amd64.tar.gz"
+        },
+        {
+          "name": "yq_freebsd_arm",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_freebsd_arm"
+        },
+        {
+          "name": "yq_freebsd_arm.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_freebsd_arm.tar.gz"
+        },
+        {
+          "name": "yq_linux_386",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_386"
+        },
+        {
+          "name": "yq_linux_386.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_386.tar.gz"
+        },
+        {
+          "name": "yq_linux_amd64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64"
+        },
+        {
+          "name": "yq_linux_amd64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64.tar.gz"
+        },
+        {
+          "name": "yq_linux_arm",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm"
+        },
+        {
+          "name": "yq_linux_arm.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm.tar.gz"
+        },
+        {
+          "name": "yq_linux_arm64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm64"
+        },
+        {
+          "name": "yq_linux_arm64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm64.tar.gz"
+        },
+        {
+          "name": "yq_linux_loong64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_loong64"
+        },
+        {
+          "name": "yq_linux_loong64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_loong64.tar.gz"
+        },
+        {
+          "name": "yq_linux_mips",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mips"
+        },
+        {
+          "name": "yq_linux_mips.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mips.tar.gz"
+        },
+        {
+          "name": "yq_linux_mips64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mips64"
+        },
+        {
+          "name": "yq_linux_mips64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mips64.tar.gz"
+        },
+        {
+          "name": "yq_linux_mips64le",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mips64le"
+        },
+        {
+          "name": "yq_linux_mips64le.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mips64le.tar.gz"
+        },
+        {
+          "name": "yq_linux_mipsle",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mipsle"
+        },
+        {
+          "name": "yq_linux_mipsle.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_mipsle.tar.gz"
+        },
+        {
+          "name": "yq_linux_ppc64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_ppc64"
+        },
+        {
+          "name": "yq_linux_ppc64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_ppc64.tar.gz"
+        },
+        {
+          "name": "yq_linux_ppc64le",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_ppc64le"
+        },
+        {
+          "name": "yq_linux_ppc64le.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_ppc64le.tar.gz"
+        },
+        {
+          "name": "yq_linux_riscv64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_riscv64"
+        },
+        {
+          "name": "yq_linux_riscv64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_riscv64.tar.gz"
+        },
+        {
+          "name": "yq_linux_s390x",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_s390x"
+        },
+        {
+          "name": "yq_linux_s390x.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_s390x.tar.gz"
+        },
+        {
+          "name": "yq_man_page_only.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_man_page_only.tar.gz"
+        },
+        {
+          "name": "yq_netbsd_386",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_netbsd_386"
+        },
+        {
+          "name": "yq_netbsd_386.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_netbsd_386.tar.gz"
+        },
+        {
+          "name": "yq_netbsd_amd64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_netbsd_amd64"
+        },
+        {
+          "name": "yq_netbsd_amd64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_netbsd_amd64.tar.gz"
+        },
+        {
+          "name": "yq_netbsd_arm",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_netbsd_arm"
+        },
+        {
+          "name": "yq_netbsd_arm.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_netbsd_arm.tar.gz"
+        },
+        {
+          "name": "yq_openbsd_386",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_openbsd_386"
+        },
+        {
+          "name": "yq_openbsd_386.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_openbsd_386.tar.gz"
+        },
+        {
+          "name": "yq_openbsd_amd64",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_openbsd_amd64"
+        },
+        {
+          "name": "yq_openbsd_amd64.tar.gz",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_openbsd_amd64.tar.gz"
+        },
+        {
+          "name": "yq_windows_386.exe",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_386.exe"
+        },
+        {
+          "name": "yq_windows_386.zip",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_386.zip"
+        },
+        {
+          "name": "yq_windows_amd64.exe",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_amd64.exe"
+        },
+        {
+          "name": "yq_windows_amd64.zip",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_amd64.zip"
+        },
+        {
+          "name": "yq_windows_arm64.exe",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_arm64.exe"
+        },
+        {
+          "name": "yq_windows_arm64.zip",
+          "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_windows_arm64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "sharkdp/fd",
+      "tag": "v10.5.2",
+      "assets": [
+        {
+          "name": "fd-musl_10.5.2_amd64.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-musl_10.5.2_amd64.deb"
+        },
+        {
+          "name": "fd-musl_10.5.2_arm64.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-musl_10.5.2_arm64.deb"
+        },
+        {
+          "name": "fd-musl_10.5.2_armhf.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-musl_10.5.2_armhf.deb"
+        },
+        {
+          "name": "fd-musl_10.5.2_i686.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-musl_10.5.2_i686.deb"
+        },
+        {
+          "name": "fd-v10.5.2-aarch64-apple-darwin.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-apple-darwin.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-aarch64-pc-windows-gnullvm.zip",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-pc-windows-gnullvm.zip"
+        },
+        {
+          "name": "fd-v10.5.2-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "fd-v10.5.2-aarch64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-aarch64-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-aarch64-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-arm-unknown-linux-gnueabihf.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-arm-unknown-linux-gnueabihf.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-arm-unknown-linux-musleabihf.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-arm-unknown-linux-musleabihf.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-i686-pc-windows-msvc.zip",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-i686-pc-windows-msvc.zip"
+        },
+        {
+          "name": "fd-v10.5.2-i686-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-i686-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-i686-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-i686-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-x86_64-apple-darwin.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-apple-darwin.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-x86_64-pc-windows-gnu.zip",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-gnu.zip"
+        },
+        {
+          "name": "fd-v10.5.2-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz"
+        },
+        {
+          "name": "fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz"
+        },
+        {
+          "name": "fd_10.5.2_amd64.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd_10.5.2_amd64.deb"
+        },
+        {
+          "name": "fd_10.5.2_arm64.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd_10.5.2_arm64.deb"
+        },
+        {
+          "name": "fd_10.5.2_armhf.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd_10.5.2_armhf.deb"
+        },
+        {
+          "name": "fd_10.5.2_i686.deb",
+          "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd_10.5.2_i686.deb"
+        }
+      ]
+    }
+  ],
+  "01-misc": [
+    {
+      "repo": "ReFirmLabs/binwalk",
+      "tag": "v3.1.0",
+      "assets": []
+    },
+    {
+      "repo": "RickdeJager/stegseek",
+      "tag": "v0.6",
+      "assets": [
+        {
+          "name": "stegseek_0.6-1.deb",
+          "url": "https://github.com/RickdeJager/stegseek/releases/download/v0.6/stegseek_0.6-1.deb"
+        }
+      ]
+    },
+    {
+      "repo": "decalage2/oletools",
+      "tag": "v0.60.2",
+      "assets": [
+        {
+          "name": "oletools-0.60.2-py2.py3-none-any.whl",
+          "url": "https://github.com/decalage2/oletools/releases/download/v0.60.2/oletools-0.60.2-py2.py3-none-any.whl"
+        },
+        {
+          "name": "oletools-0.60.2.zip",
+          "url": "https://github.com/decalage2/oletools/releases/download/v0.60.2/oletools-0.60.2.zip"
+        }
+      ]
+    },
+    {
+      "repo": "jesparza/peepdf",
+      "error": "no release tag"
+    },
+    {
+      "repo": "kolobok123/StegSolve",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    },
+    {
+      "repo": "onekey-sec/unblob",
+      "tag": "26.6.4",
+      "assets": [
+        {
+          "name": "unblob-26.6.4-cp39-abi3-macosx_10_12_x86_64.whl",
+          "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-macosx_10_12_x86_64.whl"
+        },
+        {
+          "name": "unblob-26.6.4-cp39-abi3-macosx_11_0_arm64.whl",
+          "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-macosx_11_0_arm64.whl"
+        },
+        {
+          "name": "unblob-26.6.4-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
+        },
+        {
+          "name": "unblob-26.6.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+        },
+        {
+          "name": "unblob-26.6.4-cp39-abi3-musllinux_1_1_x86_64.whl",
+          "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-musllinux_1_1_x86_64.whl"
+        },
+        {
+          "name": "unblob-26.6.4.tar.gz",
+          "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4.tar.gz"
+        }
+      ]
+    },
+    {
+      "repo": "volatilityfoundation/volatility3",
+      "tag": "v2.28.2",
+      "assets": [
+        {
+          "name": "volatility3-2.28.2-py3-none-any.whl",
+          "url": "https://github.com/volatilityfoundation/volatility3/releases/download/v2.28.2/volatility3-2.28.2-py3-none-any.whl"
+        },
+        {
+          "name": "volatility3-win-exes-2.28.2.zip",
+          "url": "https://github.com/volatilityfoundation/volatility3/releases/download/v2.28.2/volatility3-win-exes-2.28.2.zip"
+        }
+      ]
+    }
+  ],
+  "02-crypto": [
+    {
+      "repo": "AonCyberLabs/PadBuster",
+      "error": "no release tag"
+    },
+    {
+      "repo": "RsaCtfTool/RsaCtfTool",
+      "error": "no release tag"
+    },
+    {
+      "repo": "bbuhrow/yafu",
+      "tag": "v3.1.9",
+      "assets": [
+        {
+          "name": "yafu-linux-avx2",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-linux-avx2"
+        },
+        {
+          "name": "yafu-linux-avx512",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-linux-avx512"
+        },
+        {
+          "name": "yafu-linux-avx512ifma",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-linux-avx512ifma"
+        },
+        {
+          "name": "yafu-linux-generic",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-linux-generic"
+        },
+        {
+          "name": "yafu-linux-sse41",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-linux-sse41"
+        },
+        {
+          "name": "yafu-windows-avx2.exe",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-windows-avx2.exe"
+        },
+        {
+          "name": "yafu-windows-avx512.exe",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-windows-avx512.exe"
+        },
+        {
+          "name": "yafu-windows-avx512ifma.exe",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-windows-avx512ifma.exe"
+        },
+        {
+          "name": "yafu-windows-generic.exe",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-windows-generic.exe"
+        },
+        {
+          "name": "yafu-windows-sse41.exe",
+          "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-windows-sse41.exe"
+        }
+      ]
+    },
+    {
+      "repo": "hashcat/hashcat",
+      "tag": "v8.0.0",
+      "assets": [
+        {
+          "name": "hashcat-8.0.0.7z",
+          "url": "https://github.com/hashcat/hashcat/releases/download/v8.0.0/hashcat-8.0.0.7z"
+        },
+        {
+          "name": "hashcat-8.0.0.7z.asc",
+          "url": "https://github.com/hashcat/hashcat/releases/download/v8.0.0/hashcat-8.0.0.7z.asc"
+        }
+      ]
+    },
+    {
+      "repo": "jvdsn/crypto-attacks",
+      "error": "no release tag"
+    },
+    {
+      "repo": "keeganryan/flatter",
+      "error": "no release tag"
+    }
+  ],
+  "03-web": [
+    {
+      "repo": "OJ/gobuster",
+      "tag": "v3.8.2",
+      "assets": [
+        {
+          "name": "gobuster_3.8.2_checksums.txt",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_3.8.2_checksums.txt"
+        },
+        {
+          "name": "gobuster_Darwin_arm64.tar.gz",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Darwin_arm64.tar.gz"
+        },
+        {
+          "name": "gobuster_Darwin_x86_64.tar.gz",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Darwin_x86_64.tar.gz"
+        },
+        {
+          "name": "gobuster_Linux_arm64.tar.gz",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Linux_arm64.tar.gz"
+        },
+        {
+          "name": "gobuster_Linux_i386.tar.gz",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Linux_i386.tar.gz"
+        },
+        {
+          "name": "gobuster_Linux_x86_64.tar.gz",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Linux_x86_64.tar.gz"
+        },
+        {
+          "name": "gobuster_Windows_arm64.zip",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Windows_arm64.zip"
+        },
+        {
+          "name": "gobuster_Windows_i386.zip",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Windows_i386.zip"
+        },
+        {
+          "name": "gobuster_Windows_x86_64.zip",
+          "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Windows_x86_64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "ambionics/phpggc",
+      "error": "no release tag"
+    },
+    {
+      "repo": "arthaud/git-dumper",
+      "tag": "1.0.9",
+      "assets": []
+    },
+    {
+      "repo": "codingo/NoSQLMap",
+      "tag": "0.5",
+      "assets": []
+    },
+    {
+      "repo": "commixproject/commix",
+      "tag": "v4.1",
+      "assets": []
+    },
+    {
+      "repo": "enjoiz/XXEinjector",
+      "error": "no release tag"
+    },
+    {
+      "repo": "epi052/feroxbuster",
+      "tag": "v2.13.1",
+      "assets": [
+        {
+          "name": "aarch64-linux-feroxbuster.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/aarch64-linux-feroxbuster.zip"
+        },
+        {
+          "name": "aarch64-macos-feroxbuster.tar.gz",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/aarch64-macos-feroxbuster.tar.gz"
+        },
+        {
+          "name": "aarch64-macos-feroxbuster.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/aarch64-macos-feroxbuster.zip"
+        },
+        {
+          "name": "armv7-linux-feroxbuster.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/armv7-linux-feroxbuster.zip"
+        },
+        {
+          "name": "feroxbuster_amd64.deb.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/feroxbuster_amd64.deb.zip"
+        },
+        {
+          "name": "x86-linux-feroxbuster.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86-linux-feroxbuster.zip"
+        },
+        {
+          "name": "x86-windows-feroxbuster.exe.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86-windows-feroxbuster.exe.zip"
+        },
+        {
+          "name": "x86_64-linux-feroxbuster.tar.gz",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-linux-feroxbuster.tar.gz"
+        },
+        {
+          "name": "x86_64-linux-feroxbuster.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-linux-feroxbuster.zip"
+        },
+        {
+          "name": "x86_64-macos-feroxbuster.tar.gz",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-macos-feroxbuster.tar.gz"
+        },
+        {
+          "name": "x86_64-macos-feroxbuster.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-macos-feroxbuster.zip"
+        },
+        {
+          "name": "x86_64-windows-debug-feroxbuster.exe.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-windows-debug-feroxbuster.exe.zip"
+        },
+        {
+          "name": "x86_64-windows-feroxbuster.exe.zip",
+          "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-windows-feroxbuster.exe.zip"
+        }
+      ]
+    },
+    {
+      "repo": "ffuf/ffuf",
+      "tag": "v2.3.0",
+      "assets": [
+        {
+          "name": "ffuf_2.3.0_checksums.txt",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_checksums.txt"
+        },
+        {
+          "name": "ffuf_2.3.0_checksums.txt.sig",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_checksums.txt.sig"
+        },
+        {
+          "name": "ffuf_2.3.0_freebsd_386.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_freebsd_386.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_freebsd_amd64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_freebsd_amd64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_freebsd_armv6.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_freebsd_armv6.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_linux_386.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_386.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_linux_amd64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_amd64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_linux_arm64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_arm64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_linux_armv6.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_armv6.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_macOS_amd64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_macOS_amd64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_macOS_arm64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_macOS_arm64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_openbsd_386.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_openbsd_386.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_openbsd_amd64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_openbsd_amd64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_openbsd_arm64.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_openbsd_arm64.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_openbsd_armv6.tar.gz",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_openbsd_armv6.tar.gz"
+        },
+        {
+          "name": "ffuf_2.3.0_windows_386.zip",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_windows_386.zip"
+        },
+        {
+          "name": "ffuf_2.3.0_windows_amd64.zip",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_windows_amd64.zip"
+        },
+        {
+          "name": "ffuf_2.3.0_windows_arm64.zip",
+          "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_windows_arm64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "frohoff/ysoserial",
+      "tag": "v0.0.6",
+      "assets": [
+        {
+          "name": "ysoserial-all.jar",
+          "url": "https://github.com/frohoff/ysoserial/releases/download/v0.0.6/ysoserial-all.jar"
+        }
+      ]
+    },
+    {
+      "repo": "hahwul/dalfox",
+      "tag": "v3.3.0",
+      "assets": [
+        {
+          "name": "checksum.txt",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/checksum.txt"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64-musl.tar.gz",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64-musl.tar.gz"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64-musl.tar.gz.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64-musl.tar.gz.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64.deb",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64.deb"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64.deb.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64.deb.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64.rpm",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64.rpm"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64.rpm.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64.rpm.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64.tar.gz",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64.tar.gz"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-aarch64.tar.gz.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-aarch64.tar.gz.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64-musl.tar.gz",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64-musl.tar.gz"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64-musl.tar.gz.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64-musl.tar.gz.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64.deb",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.deb"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64.deb.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.deb.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64.rpm",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.rpm"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64.rpm.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.rpm.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64.tar.gz",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.tar.gz"
+        },
+        {
+          "name": "dalfox-v3.3.0-linux-x86_64.tar.gz.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.tar.gz.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-macos-aarch64.tar.gz",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-macos-aarch64.tar.gz"
+        },
+        {
+          "name": "dalfox-v3.3.0-macos-aarch64.tar.gz.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-macos-aarch64.tar.gz.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-macos-x86_64.tar.gz",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-macos-x86_64.tar.gz"
+        },
+        {
+          "name": "dalfox-v3.3.0-macos-x86_64.tar.gz.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-macos-x86_64.tar.gz.sha256"
+        },
+        {
+          "name": "dalfox-v3.3.0-windows-x86_64.zip",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-windows-x86_64.zip"
+        },
+        {
+          "name": "dalfox-v3.3.0-windows-x86_64.zip.sha256",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-windows-x86_64.zip.sha256"
+        },
+        {
+          "name": "dalfox.cdx.xml",
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox.cdx.xml"
+        }
+      ]
+    },
+    {
+      "repo": "jpillora/chisel",
+      "tag": "v1.12.0",
+      "assets": [
+        {
+          "name": "chisel_1.12.0_checksums.txt",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_checksums.txt"
+        },
+        {
+          "name": "chisel_1.12.0_darwin_amd64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_darwin_amd64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_darwin_arm64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_darwin_arm64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_386.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_386.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_386.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_386.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_386.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_386.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_386.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_386.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_amd64.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_amd64.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_amd64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_amd64.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_arm64.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_arm64.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_arm64.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_arm64.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_arm64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_arm64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_arm64.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_arm64.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv5.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv5.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv5.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv5.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv5.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv5.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv5.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv5.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv6.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv6.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv6.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv6.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv6.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv6.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv6.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv6.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv7.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv7.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv7.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv7.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv7.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv7.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_armv7.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_armv7.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_hardfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_hardfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_hardfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_hardfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_hardfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_hardfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_hardfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_hardfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_softfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_softfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_softfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_softfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_softfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_softfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64le_softfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64le_softfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_hardfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_hardfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_hardfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_hardfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_hardfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_hardfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_hardfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_hardfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_softfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_softfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_softfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_softfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_softfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_softfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips64_softfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips64_softfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_hardfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_hardfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_hardfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_hardfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_hardfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_hardfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_hardfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_hardfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_softfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_softfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_softfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_softfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_softfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_softfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mipsle_softfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mipsle_softfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_hardfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_hardfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_hardfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_hardfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_hardfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_hardfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_hardfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_hardfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_softfloat.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_softfloat.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_softfloat.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_softfloat.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_softfloat.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_softfloat.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_mips_softfloat.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_mips_softfloat.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64le.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64le.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64le.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64le.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64le.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64le.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_ppc64le.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_ppc64le.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_linux_s390x.apk",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_s390x.apk"
+        },
+        {
+          "name": "chisel_1.12.0_linux_s390x.deb",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_s390x.deb"
+        },
+        {
+          "name": "chisel_1.12.0_linux_s390x.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_s390x.gz"
+        },
+        {
+          "name": "chisel_1.12.0_linux_s390x.rpm",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_s390x.rpm"
+        },
+        {
+          "name": "chisel_1.12.0_openbsd_386.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_openbsd_386.gz"
+        },
+        {
+          "name": "chisel_1.12.0_openbsd_amd64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_openbsd_amd64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_openbsd_arm64.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_openbsd_arm64.gz"
+        },
+        {
+          "name": "chisel_1.12.0_openbsd_armv5.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_openbsd_armv5.gz"
+        },
+        {
+          "name": "chisel_1.12.0_openbsd_armv6.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_openbsd_armv6.gz"
+        },
+        {
+          "name": "chisel_1.12.0_openbsd_armv7.gz",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_openbsd_armv7.gz"
+        },
+        {
+          "name": "chisel_1.12.0_windows_386.zip",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_windows_386.zip"
+        },
+        {
+          "name": "chisel_1.12.0_windows_amd64.zip",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_windows_amd64.zip"
+        },
+        {
+          "name": "chisel_1.12.0_windows_arm64.zip",
+          "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_windows_arm64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "kost/dvcs-ripper",
+      "error": "no release tag"
+    },
+    {
+      "repo": "m4ll0k/SSTImap",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    },
+    {
+      "repo": "maurosoria/dirsearch",
+      "tag": "v0.5.0",
+      "assets": [
+        {
+          "name": "container-image-async.txt",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/container-image-async.txt"
+        },
+        {
+          "name": "container-image-native-rust.txt",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/container-image-native-rust.txt"
+        },
+        {
+          "name": "container-image-threaded.txt",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/container-image-threaded.txt"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-arm64-async",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-arm64-async"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-arm64-async-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-arm64-async-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-arm64-native-rust",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-arm64-native-rust"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-arm64-native-rust-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-arm64-native-rust-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-arm64-threaded",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-arm64-threaded"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-arm64-threaded-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-arm64-threaded-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-x64-async",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-x64-async"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-x64-async-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-x64-async-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-x64-native-rust",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-x64-native-rust"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-x64-native-rust-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-x64-native-rust-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-x64-threaded",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-x64-threaded"
+        },
+        {
+          "name": "dirsearch-v0.5.0-linux-x64-threaded-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-linux-x64-threaded-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-intel-async",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-intel-async"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-intel-async-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-intel-async-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-intel-native-rust",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-intel-native-rust"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-intel-native-rust-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-intel-native-rust-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-intel-threaded",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-intel-threaded"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-intel-threaded-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-intel-threaded-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-silicon-async",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-silicon-async"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-silicon-async-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-silicon-async-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-silicon-native-rust",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-silicon-native-rust"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-silicon-native-rust-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-silicon-native-rust-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-silicon-threaded",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-silicon-threaded"
+        },
+        {
+          "name": "dirsearch-v0.5.0-macos-silicon-threaded-portable.tar.gz",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-macos-silicon-threaded-portable.tar.gz"
+        },
+        {
+          "name": "dirsearch-v0.5.0-windows-x64-async-portable.zip",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-windows-x64-async-portable.zip"
+        },
+        {
+          "name": "dirsearch-v0.5.0-windows-x64-async.exe",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-windows-x64-async.exe"
+        },
+        {
+          "name": "dirsearch-v0.5.0-windows-x64-native-rust-portable.zip",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-windows-x64-native-rust-portable.zip"
+        },
+        {
+          "name": "dirsearch-v0.5.0-windows-x64-native-rust.exe",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-windows-x64-native-rust.exe"
+        },
+        {
+          "name": "dirsearch-v0.5.0-windows-x64-threaded-portable.zip",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-windows-x64-threaded-portable.zip"
+        },
+        {
+          "name": "dirsearch-v0.5.0-windows-x64-threaded.exe",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/dirsearch-v0.5.0-windows-x64-threaded.exe"
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/maurosoria/dirsearch/releases/download/v0.5.0/SHA256SUMS.txt"
+        }
+      ]
+    },
+    {
+      "repo": "mbechler/marshalsec",
+      "error": "no release tag"
+    },
+    {
+      "repo": "nicocha30/ligolo-ng",
+      "tag": "v0.9.2",
+      "assets": [
+        {
+          "name": "ligolo-ng_0.9.2_checksums.txt",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_0.9.2_checksums.txt"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_darwin_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_darwin_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_darwin_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_darwin_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_freebsd_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_freebsd_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_freebsd_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_freebsd_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_freebsd_armv6.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_freebsd_armv6.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_freebsd_armv7.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_freebsd_armv7.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_linux_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_linux_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_linux_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_linux_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_linux_armv6.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_linux_armv6.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_linux_armv7.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_linux_armv7.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_openbsd_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_openbsd_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_openbsd_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_openbsd_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_openbsd_armv6.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_openbsd_armv6.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_openbsd_armv7.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_openbsd_armv7.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_windows_amd64.zip",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_windows_amd64.zip"
+        },
+        {
+          "name": "ligolo-ng_agent_0.9.2_windows_arm64.zip",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_windows_arm64.zip"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_darwin_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_darwin_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_darwin_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_darwin_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_freebsd_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_freebsd_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_freebsd_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_freebsd_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_linux_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_linux_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_linux_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_linux_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_openbsd_amd64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_openbsd_amd64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_openbsd_arm64.tar.gz",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_openbsd_arm64.tar.gz"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_windows_amd64.zip",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_windows_amd64.zip"
+        },
+        {
+          "name": "ligolo-ng_proxy_0.9.2_windows_arm64.zip",
+          "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_windows_arm64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "paradoxis/flask-unsign",
+      "error": "no release tag"
+    },
+    {
+      "repo": "projectdiscovery/nuclei",
+      "tag": "v3.11.1",
+      "assets": [
+        {
+          "name": "nuclei_3.11.1_checksums.txt",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_checksums.txt"
+        },
+        {
+          "name": "nuclei_3.11.1_linux_386.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_386.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_linux_amd64.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_linux_arm.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_arm.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_linux_arm64.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_arm64.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_macOS_amd64.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_macOS_amd64.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_macOS_arm64.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_macOS_arm64.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_windows_386.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_windows_386.zip"
+        },
+        {
+          "name": "nuclei_3.11.1_windows_amd64.zip",
+          "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_windows_amd64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "pwntester/ysoserial.net",
+      "tag": "v1.36",
+      "assets": [
+        {
+          "name": "ysoserial-1dba9c4416ba6e79b6b262b758fa75e2ee9008e9.zip",
+          "url": "https://github.com/pwntester/ysoserial.net/releases/download/v1.36/ysoserial-1dba9c4416ba6e79b6b262b758fa75e2ee9008e9.zip"
+        }
+      ]
+    },
+    {
+      "repo": "rofl0r/proxychains-ng",
+      "tag": "v4.17",
+      "assets": [
+        {
+          "name": "proxychains-ng-4.17.tar.xz",
+          "url": "https://github.com/rofl0r/proxychains-ng/releases/download/v4.17/proxychains-ng-4.17.tar.xz"
+        }
+      ]
+    },
+    {
+      "repo": "s0md3v/Arjun",
+      "tag": "2.2.7",
+      "assets": []
+    },
+    {
+      "repo": "s0md3v/XSStrike",
+      "tag": "3.1.6",
+      "assets": []
+    },
+    {
+      "repo": "sqlmapproject/sqlmap",
+      "tag": "1.10",
+      "assets": []
+    },
+    {
+      "repo": "sullo/nikto",
+      "tag": "2.6.1",
+      "assets": []
+    },
+    {
+      "repo": "swisskyrepo/SSRFmap",
+      "error": "no release tag"
+    },
+    {
+      "repo": "tarunkant/Gopherus",
+      "error": "no release tag"
+    },
+    {
+      "repo": "ticarpi/jwt_tool",
+      "tag": "v2.3.0",
+      "assets": []
+    },
+    {
+      "repo": "urbanadventurer/WhatWeb",
+      "tag": "v0.6.4",
+      "assets": []
+    },
+    {
+      "repo": "vanhauser-thc/thc-hydra",
+      "tag": "v9.7",
+      "assets": []
+    }
+  ],
+  "04-pwn": [
+    {
+      "repo": "AFLplusplus/AFLplusplus",
+      "tag": "v5.03c",
+      "assets": []
+    },
+    {
+      "repo": "Gallopsled/pwntools",
+      "tag": "4.15.0",
+      "assets": []
+    },
+    {
+      "repo": "JonathanSalwan/ROPgadget",
+      "tag": "v7.7",
+      "assets": []
+    },
+    {
+      "repo": "david942j/one_gadget",
+      "tag": "v2.1.1",
+      "assets": []
+    },
+    {
+      "repo": "david942j/seccomp-tools",
+      "tag": "v1.7.1",
+      "assets": []
+    },
+    {
+      "repo": "hugsy/gef",
+      "tag": "2026.01",
+      "assets": []
+    },
+    {
+      "repo": "io12/pwninit",
+      "tag": "3.3.3",
+      "assets": [
+        {
+          "name": "pwninit",
+          "url": "https://github.com/io12/pwninit/releases/download/3.3.3/pwninit"
+        }
+      ]
+    },
+    {
+      "repo": "longld/peda",
+      "tag": "v1.2",
+      "assets": []
+    },
+    {
+      "repo": "pwndbg/pwndbg",
+      "tag": "2026.10.28",
+      "assets": [
+        {
+          "name": "pwndbg-2026.10.28-1-aarch64.pkg.tar.zst",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-2026.10.28-1-aarch64.pkg.tar.zst"
+        },
+        {
+          "name": "pwndbg-2026.10.28-1-x86_64.pkg.tar.zst",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-2026.10.28-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "name": "pwndbg-2026.10.28-1.aarch64.rpm",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-2026.10.28-1.aarch64.rpm"
+        },
+        {
+          "name": "pwndbg-2026.10.28-1.x86_64.rpm",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-2026.10.28-1.x86_64.rpm"
+        },
+        {
+          "name": "pwndbg-lldb-2026.10.28-1-aarch64.pkg.tar.zst",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb-2026.10.28-1-aarch64.pkg.tar.zst"
+        },
+        {
+          "name": "pwndbg-lldb-2026.10.28-1-x86_64.pkg.tar.zst",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb-2026.10.28-1-x86_64.pkg.tar.zst"
+        },
+        {
+          "name": "pwndbg-lldb-2026.10.28-1.aarch64.rpm",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb-2026.10.28-1.aarch64.rpm"
+        },
+        {
+          "name": "pwndbg-lldb-2026.10.28-1.x86_64.rpm",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb-2026.10.28-1.x86_64.rpm"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_aarch64.apk",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_aarch64.apk"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_amd64.deb",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_amd64.deb"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_arm64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_arm64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_arm64.deb",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_arm64.deb"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_armv7-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_armv7-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_loongarch64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_loongarch64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_macos_amd64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_macos_amd64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_macos_arm64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_macos_arm64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_powerpc64le-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_powerpc64le-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_riscv64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_riscv64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_s390x-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_s390x-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_x86_32-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_x86_32-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_x86_64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_x86_64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg-lldb_2026.10.28_x86_64.apk",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg-lldb_2026.10.28_x86_64.apk"
+        },
+        {
+          "name": "pwndbg_2026.10.28_aarch64.apk",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_aarch64.apk"
+        },
+        {
+          "name": "pwndbg_2026.10.28_amd64.deb",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_amd64.deb"
+        },
+        {
+          "name": "pwndbg_2026.10.28_arm64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_arm64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_arm64.deb",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_arm64.deb"
+        },
+        {
+          "name": "pwndbg_2026.10.28_armv7-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_armv7-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_loongarch64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_loongarch64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_macos_amd64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_macos_amd64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_macos_arm64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_macos_arm64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_powerpc64le-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_powerpc64le-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_riscv64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_riscv64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_s390x-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_s390x-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_x86_32-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_x86_32-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_x86_64-portable.tar.xz",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_x86_64-portable.tar.xz"
+        },
+        {
+          "name": "pwndbg_2026.10.28_x86_64.apk",
+          "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_x86_64.apk"
+        }
+      ]
+    },
+    {
+      "repo": "sasdf/ropper",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    }
+  ],
+  "05-reverse": [
+    {
+      "repo": "JesusFreke/smali",
+      "error": "no release tag"
+    },
+    {
+      "repo": "NationalSecurityAgency/ghidra",
+      "tag": "Ghidra_12.2_build",
+      "assets": [
+        {
+          "name": "ghidra_12.2_PUBLIC_20261016.zip",
+          "url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip"
+        }
+      ]
+    },
+    {
+      "repo": "Storyyeller/enjarify",
+      "error": "no release tag"
+    },
+    {
+      "repo": "avast-retdec/retdec",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    },
+    {
+      "repo": "dnSpyEx/dnSpyEx",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    },
+    {
+      "repo": "horsicq/Detect-It-Easy",
+      "error": "no release tag"
+    },
+    {
+      "repo": "iBotPeaches/Apktool",
+      "tag": "v3.0.3",
+      "assets": [
+        {
+          "name": "apktool_3.0.3.jar",
+          "url": "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"
+        }
+      ]
+    },
+    {
+      "repo": "icsharpcode/ILSpy",
+      "tag": "v11.2",
+      "assets": [
+        {
+          "name": "ilspy-11.2.0.10050-1.x86_64.rpm",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ilspy-11.2.0.10050-1.x86_64.rpm"
+        },
+        {
+          "name": "ILSpy.AddIn.VS2022_11.2.0.10050.vsix",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy.AddIn.VS2022_11.2.0.10050.vsix"
+        },
+        {
+          "name": "ilspy_11.2.0.10050-1_amd64.deb",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ilspy_11.2.0.10050-1_amd64.deb"
+        },
+        {
+          "name": "ILSpy_Installer_11.2.0.10050-arm64.msi",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_Installer_11.2.0.10050-arm64.msi"
+        },
+        {
+          "name": "ILSpy_Installer_11.2.0.10050-x64.msi",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_Installer_11.2.0.10050-x64.msi"
+        },
+        {
+          "name": "ILSpy_linux-x64_11.2.0.10050.zip",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_linux-x64_11.2.0.10050.zip"
+        },
+        {
+          "name": "ILSpy_macos-arm64_11.2.0.10050.zip",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_macos-arm64_11.2.0.10050.zip"
+        },
+        {
+          "name": "ILSpy_windows_11.2.0.10050-arm64.zip",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_windows_11.2.0.10050-arm64.zip"
+        },
+        {
+          "name": "ILSpy_windows_11.2.0.10050-x64.zip",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_windows_11.2.0.10050-x64.zip"
+        },
+        {
+          "name": "ILSpy_windows_selfcontained_11.2.0.10050-x64.zip",
+          "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_windows_selfcontained_11.2.0.10050-x64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "java-decompiler/jd-gui",
+      "tag": "v1.6.6",
+      "assets": [
+        {
+          "name": "jd-gui-1.6.6-min.jar",
+          "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-1.6.6-min.jar"
+        },
+        {
+          "name": "jd-gui-1.6.6.deb",
+          "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-1.6.6.deb"
+        },
+        {
+          "name": "jd-gui-1.6.6.jar",
+          "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-1.6.6.jar"
+        },
+        {
+          "name": "jd-gui-1.6.6.rpm",
+          "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-1.6.6.rpm"
+        },
+        {
+          "name": "jd-gui-osx-1.6.6.tar",
+          "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-osx-1.6.6.tar"
+        },
+        {
+          "name": "jd-gui-windows-1.6.6.zip",
+          "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-windows-1.6.6.zip"
+        }
+      ]
+    },
+    {
+      "repo": "leibnitz27/cfr",
+      "tag": "0.152",
+      "assets": [
+        {
+          "name": "cfr-0.152-javadoc.jar",
+          "url": "https://github.com/leibnitz27/cfr/releases/download/0.152/cfr-0.152-javadoc.jar"
+        },
+        {
+          "name": "cfr-0.152-sources.jar",
+          "url": "https://github.com/leibnitz27/cfr/releases/download/0.152/cfr-0.152-sources.jar"
+        },
+        {
+          "name": "cfr-0.152.jar",
+          "url": "https://github.com/leibnitz27/cfr/releases/download/0.152/cfr-0.152.jar"
+        }
+      ]
+    },
+    {
+      "repo": "lief-project/LIEF",
+      "tag": "1.0.0",
+      "assets": [
+        {
+          "name": "documentation.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/documentation.zip"
+        },
+        {
+          "name": "LIEF-1.0.0-Android-aarch64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Android-aarch64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Android-armv7-a.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Android-armv7-a.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Android-x86_64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Android-x86_64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Darwin-arm64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Darwin-arm64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Darwin-x86_64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Darwin-x86_64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-iOS-arm64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-iOS-arm64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-aarch64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-aarch64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-i686.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-i686.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-musl-aarch64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-musl-aarch64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-musl-i686.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-musl-i686.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-musl-riscv64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-musl-riscv64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-musl-x86_64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-musl-x86_64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-riscv64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-riscv64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-Linux-x86_64.tar.gz",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-Linux-x86_64.tar.gz"
+        },
+        {
+          "name": "LIEF-1.0.0-win32.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-win32.zip"
+        },
+        {
+          "name": "LIEF-1.0.0-win64.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-win64.zip"
+        },
+        {
+          "name": "LIEF-1.0.0-windows-arm64.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-1.0.0-windows-arm64.zip"
+        },
+        {
+          "name": "LIEF-rs-aarch64-apple-darwin.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-aarch64-apple-darwin.zip"
+        },
+        {
+          "name": "LIEF-rs-aarch64-apple-ios.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-aarch64-apple-ios.zip"
+        },
+        {
+          "name": "LIEF-rs-aarch64-linux-android.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-aarch64-linux-android.zip"
+        },
+        {
+          "name": "LIEF-rs-aarch64-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-aarch64-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "LIEF-rs-aarch64-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-aarch64-unknown-linux-musl.zip"
+        },
+        {
+          "name": "LIEF-rs-armv7-linux-androideabi.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-armv7-linux-androideabi.zip"
+        },
+        {
+          "name": "LIEF-rs-i686-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-i686-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "LIEF-rs-i686-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-i686-unknown-linux-musl.zip"
+        },
+        {
+          "name": "LIEF-rs-MD-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-MD-aarch64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "LIEF-rs-MD-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-MD-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "LIEF-rs-MT-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-MT-aarch64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "LIEF-rs-MT-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-MT-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "LIEF-rs-riscv64a23-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-riscv64a23-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "LIEF-rs-riscv64gc-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-riscv64gc-unknown-linux-musl.zip"
+        },
+        {
+          "name": "LIEF-rs-x86_64-apple-darwin.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-x86_64-apple-darwin.zip"
+        },
+        {
+          "name": "LIEF-rs-x86_64-linux-android.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-x86_64-linux-android.zip"
+        },
+        {
+          "name": "LIEF-rs-x86_64-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-x86_64-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "LIEF-rs-x86_64-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/LIEF-rs-x86_64-unknown-linux-musl.zip"
+        },
+        {
+          "name": "lief-tools-aarch64-apple-darwin.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-aarch64-apple-darwin.zip"
+        },
+        {
+          "name": "lief-tools-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-aarch64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "lief-tools-aarch64-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-aarch64-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "lief-tools-aarch64-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-aarch64-unknown-linux-musl.zip"
+        },
+        {
+          "name": "lief-tools-i686-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-i686-unknown-linux-musl.zip"
+        },
+        {
+          "name": "lief-tools-riscv64a23-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-riscv64a23-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "lief-tools-riscv64gc-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-riscv64gc-unknown-linux-musl.zip"
+        },
+        {
+          "name": "lief-tools-x86_64-apple-darwin.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-x86_64-apple-darwin.zip"
+        },
+        {
+          "name": "lief-tools-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-x86_64-pc-windows-msvc.zip"
+        },
+        {
+          "name": "lief-tools-x86_64-unknown-linux-gnu.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-x86_64-unknown-linux-gnu.zip"
+        },
+        {
+          "name": "lief-tools-x86_64-unknown-linux-musl.zip",
+          "url": "https://github.com/lief-project/LIEF/releases/download/1.0.0/lief-tools-x86_64-unknown-linux-musl.zip"
+        }
+      ]
+    },
+    {
+      "repo": "mandiant/capa",
+      "tag": "v10.0.0",
+      "assets": [
+        {
+          "name": "capa-v10.0.0-linux-arm64.zip",
+          "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-linux-arm64.zip"
+        },
+        {
+          "name": "capa-v10.0.0-linux-py313.zip",
+          "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-linux-py313.zip"
+        },
+        {
+          "name": "capa-v10.0.0-linux.zip",
+          "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-linux.zip"
+        },
+        {
+          "name": "capa-v10.0.0-macos-arm64.zip",
+          "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-macos-arm64.zip"
+        },
+        {
+          "name": "capa-v10.0.0-macos.zip",
+          "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-macos.zip"
+        },
+        {
+          "name": "capa-v10.0.0-windows.zip",
+          "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-windows.zip"
+        }
+      ]
+    },
+    {
+      "repo": "mandiant/flare-floss",
+      "tag": "v3.2.0",
+      "assets": [
+        {
+          "name": "floss-v3.2.0-linux.zip",
+          "url": "https://github.com/mandiant/flare-floss/releases/download/v3.2.0/floss-v3.2.0-linux.zip"
+        },
+        {
+          "name": "floss-v3.2.0-macos.zip",
+          "url": "https://github.com/mandiant/flare-floss/releases/download/v3.2.0/floss-v3.2.0-macos.zip"
+        },
+        {
+          "name": "floss-v3.2.0-windows.zip",
+          "url": "https://github.com/mandiant/flare-floss/releases/download/v3.2.0/floss-v3.2.0-windows.zip"
+        }
+      ]
+    },
+    {
+      "repo": "pxb1988/dex2jar",
+      "tag": "v2.4",
+      "assets": [
+        {
+          "name": "dex-tools-v2.4.zip",
+          "url": "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip"
+        }
+      ]
+    },
+    {
+      "repo": "radareorg/radare2",
+      "tag": "6.2.6",
+      "assets": [
+        {
+          "name": "checksums.txt",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/checksums.txt"
+        },
+        {
+          "name": "r2blob-6.2.6-w64.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/r2blob-6.2.6-w64.zip"
+        },
+        {
+          "name": "r2ios-sdk-6.2.6.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/r2ios-sdk-6.2.6.zip"
+        },
+        {
+          "name": "radare2-6.2.6-android-aarch64.tar.gz",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-android-aarch64.tar.gz"
+        },
+        {
+          "name": "radare2-6.2.6-android-arm.tar.gz",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-android-arm.tar.gz"
+        },
+        {
+          "name": "radare2-6.2.6-android-sdk.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-android-sdk.zip"
+        },
+        {
+          "name": "radare2-6.2.6-filc.tar.xz",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-filc.tar.xz"
+        },
+        {
+          "name": "radare2-6.2.6-uefi-arm64.efi",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-uefi-arm64.efi"
+        },
+        {
+          "name": "radare2-6.2.6-uefi-x86_64.efi",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-uefi-x86_64.efi"
+        },
+        {
+          "name": "radare2-6.2.6-w32.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-w32.zip"
+        },
+        {
+          "name": "radare2-6.2.6-w64-arm64.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-w64-arm64.zip"
+        },
+        {
+          "name": "radare2-6.2.6-w64.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-w64.zip"
+        },
+        {
+          "name": "radare2-6.2.6-wasi-api-http.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-wasi-api-http.zip"
+        },
+        {
+          "name": "radare2-6.2.6-wasi-api.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-wasi-api.zip"
+        },
+        {
+          "name": "radare2-6.2.6-wasi-browser.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-wasi-browser.zip"
+        },
+        {
+          "name": "radare2-6.2.6-wasi.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6-wasi.zip"
+        },
+        {
+          "name": "radare2-6.2.6.tar.xz",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-6.2.6.tar.xz"
+        },
+        {
+          "name": "radare2-arm64-6.2.6.pkg",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-arm64-6.2.6.pkg"
+        },
+        {
+          "name": "radare2-dev_6.2.6_amd64.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-dev_6.2.6_amd64.deb"
+        },
+        {
+          "name": "radare2-dev_6.2.6_arm64.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-dev_6.2.6_arm64.deb"
+        },
+        {
+          "name": "radare2-dev_6.2.6_i386.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-dev_6.2.6_i386.deb"
+        },
+        {
+          "name": "radare2-x64-6.2.6.pkg",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2-x64-6.2.6.pkg"
+        },
+        {
+          "name": "Radare2.xcframework.zip",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/Radare2.xcframework.zip"
+        },
+        {
+          "name": "radare2_6.2.6_amd64.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2_6.2.6_amd64.deb"
+        },
+        {
+          "name": "radare2_6.2.6_arm64.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2_6.2.6_arm64.deb"
+        },
+        {
+          "name": "radare2_6.2.6_i386.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2_6.2.6_i386.deb"
+        },
+        {
+          "name": "radare2_6.2.6_iphoneos-arm64.deb",
+          "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2_6.2.6_iphoneos-arm64.deb"
+        }
+      ]
+    },
+    {
+      "repo": "rizinorg/cutter",
+      "tag": "v2.5.0",
+      "assets": [
+        {
+          "name": "Cutter-v2.5.0-Linux-Qt5-x86_64.AppImage",
+          "url": "https://github.com/rizinorg/cutter/releases/download/v2.5.0/Cutter-v2.5.0-Linux-Qt5-x86_64.AppImage"
+        },
+        {
+          "name": "Cutter-v2.5.0-Linux-x86_64.AppImage",
+          "url": "https://github.com/rizinorg/cutter/releases/download/v2.5.0/Cutter-v2.5.0-Linux-x86_64.AppImage"
+        },
+        {
+          "name": "Cutter-v2.5.0-macOS-arm64.dmg",
+          "url": "https://github.com/rizinorg/cutter/releases/download/v2.5.0/Cutter-v2.5.0-macOS-arm64.dmg"
+        },
+        {
+          "name": "Cutter-v2.5.0-macOS-x86_64.dmg",
+          "url": "https://github.com/rizinorg/cutter/releases/download/v2.5.0/Cutter-v2.5.0-macOS-x86_64.dmg"
+        },
+        {
+          "name": "Cutter-v2.5.0-src.tar.gz",
+          "url": "https://github.com/rizinorg/cutter/releases/download/v2.5.0/Cutter-v2.5.0-src.tar.gz"
+        },
+        {
+          "name": "Cutter-v2.5.0-Windows-x86_64.zip",
+          "url": "https://github.com/rizinorg/cutter/releases/download/v2.5.0/Cutter-v2.5.0-Windows-x86_64.zip"
+        }
+      ]
+    },
+    {
+      "repo": "rizinorg/rizin",
+      "tag": "v0.9.1",
+      "assets": [
+        {
+          "name": "rizin-macos-v0.9.1.pkg",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-macos-v0.9.1.pkg"
+        },
+        {
+          "name": "rizin-src-v0.9.1.tar.xz",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-src-v0.9.1.tar.xz"
+        },
+        {
+          "name": "rizin-v0.9.1-android-aarch64.tar.gz",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-android-aarch64.tar.gz"
+        },
+        {
+          "name": "rizin-v0.9.1-android-arm.tar.gz",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-android-arm.tar.gz"
+        },
+        {
+          "name": "rizin-v0.9.1-android-x86_64.tar.gz",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-android-x86_64.tar.gz"
+        },
+        {
+          "name": "rizin-v0.9.1-static-x86_64.tar.xz",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz"
+        },
+        {
+          "name": "rizin-windows-shared64-v0.9.1.zip",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-windows-shared64-v0.9.1.zip"
+        },
+        {
+          "name": "rizin-windows-static-v0.9.1.zip",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-windows-static-v0.9.1.zip"
+        },
+        {
+          "name": "rizin_installer-v0.9.1-x86.exe",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin_installer-v0.9.1-x86.exe"
+        },
+        {
+          "name": "rizin_installer-v0.9.1-x86_64.exe",
+          "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin_installer-v0.9.1-x86_64.exe"
+        }
+      ]
+    },
+    {
+      "repo": "skylot/jadx",
+      "tag": "v1.5.6",
+      "assets": [
+        {
+          "name": "jadx-1.5.6.zip",
+          "url": "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip"
+        },
+        {
+          "name": "jadx-gui-1.5.6-win.zip",
+          "url": "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-gui-1.5.6-win.zip"
+        },
+        {
+          "name": "jadx-gui-1.5.6-with-jre-win.zip",
+          "url": "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-gui-1.5.6-with-jre-win.zip"
+        }
+      ]
+    },
+    {
+      "repo": "upx/upx",
+      "tag": "v5.3.0",
+      "assets": [
+        {
+          "name": "upx-5.3.0-amd64_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-amd64_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-arm64_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-arm64_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-armeb_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-armeb_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-arm_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-arm_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-dos.zip",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-dos.zip"
+        },
+        {
+          "name": "upx-5.3.0-i386_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-i386_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-mipsel_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-mipsel_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-mips_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-mips_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-powerpc64le_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-powerpc64le_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-powerpc_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-powerpc_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-riscv64_linux.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-riscv64_linux.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-src.tar.xz",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-src.tar.xz"
+        },
+        {
+          "name": "upx-5.3.0-win32.zip",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-win32.zip"
+        },
+        {
+          "name": "upx-5.3.0-win64.zip",
+          "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-win64.zip"
+        }
+      ]
+    }
+  ],
+  "07-android": [
+    {
+      "repo": "Genymobile/scrcpy",
+      "tag": "v5.0.1",
+      "assets": [
+        {
+          "name": "scrcpy-linux-x86_64-v5.0.1.tar.gz",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-linux-x86_64-v5.0.1.tar.gz"
+        },
+        {
+          "name": "scrcpy-macos-aarch64-v5.0.1.tar.gz",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-macos-aarch64-v5.0.1.tar.gz"
+        },
+        {
+          "name": "scrcpy-macos-x86_64-v5.0.1.tar.gz",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-macos-x86_64-v5.0.1.tar.gz"
+        },
+        {
+          "name": "scrcpy-server-v5.0.1",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1"
+        },
+        {
+          "name": "scrcpy-win32-v5.0.1.zip",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win32-v5.0.1.zip"
+        },
+        {
+          "name": "scrcpy-win64-v5.0.1.zip",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip"
+        },
+        {
+          "name": "scrcpy-winarm64-v5.0.1.zip",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-winarm64-v5.0.1.zip"
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/SHA256SUMS.txt"
+        },
+        {
+          "name": "SHA256SUMS.txt.asc",
+          "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/SHA256SUMS.txt.asc"
+        }
+      ]
+    },
+    {
+      "repo": "Magisk-Modules-Repo/LSPosed",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    },
+    {
+      "repo": "MobSF/Mobile-Security-Framework-MobSF",
+      "tag": "v4.6.4",
+      "assets": []
+    },
+    {
+      "repo": "androguard/androguard",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "frida/frida",
+      "tag": "17.26.2",
+      "assets": [
+        {
+          "name": "frida-barebone-agent-17.26.2-linux-arm.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-linux-arm.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-linux-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-linux-arm64.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-linux-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-linux-x86.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-linux-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-linux-x86_64.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-win9x-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-win9x-x86.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-winnt-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-winnt-arm64.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-winnt-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-winnt-x86.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-winnt-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-winnt-x86_64.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-xnu-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-xnu-arm64.xz"
+        },
+        {
+          "name": "frida-barebone-agent-17.26.2-xnu-kext-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-barebone-agent-17.26.2-xnu-kext-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-android-arm.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-android-arm.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-android-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-android-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-android-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-android-x86.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-android-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-android-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-ios-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-ios-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-ios-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-ios-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-ios-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-ios-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-ios-x86_64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-ios-x86_64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-arm64-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-arm64-musl.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-arm64be.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-arm64be.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-armbe8.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-armbe8.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-armhf-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-armhf-musl.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-armhf.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-armhf.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-mips.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-mips.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-mips64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-mips64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-mips64el.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-mips64el.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-mipsel.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-mipsel.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-x86.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-x86_64-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-x86_64-musl.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-linux-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-linux-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-macos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-macos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-macos-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-macos-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-macos-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-macos-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-prospero-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-prospero-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-qnx-armeabi.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-qnx-armeabi.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-tvos-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-tvos-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-tvos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-tvos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-watchos-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-watchos-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-watchos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-watchos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-windows-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-windows-arm64.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-windows-x86.exe",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-windows-x86.exe"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-windows-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-windows-x86.tar.xz"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-windows-x86_64.exe",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-windows-x86_64.exe"
+        },
+        {
+          "name": "frida-core-devkit-17.26.2-windows-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-core-devkit-17.26.2-windows-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-android-arm.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-android-arm.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-android-arm64.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-android-arm64.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-android-x86.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-android-x86.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-android-x86_64.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-android-x86_64.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-ios-simulator-universal.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-ios-simulator-universal.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-ios-universal.dylib.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-ios-universal.dylib.gz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-ios-universal.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-ios-universal.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-arm64-musl.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-arm64-musl.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-arm64.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-arm64.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-arm64be.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-arm64be.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-armbe8.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-armbe8.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-armhf-musl.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-armhf-musl.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-armhf.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-armhf.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-mips.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-mips.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-mips64.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-mips64.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-mips64el.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-mips64el.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-mipsel.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-mipsel.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-x86.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-x86.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-x86_64-musl.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-x86_64-musl.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-linux-x86_64.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-linux-x86_64.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-macos-universal.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-macos-universal.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-prospero-x86_64.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-prospero-x86_64.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-qnx-armeabi.so.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-qnx-armeabi.so.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-tvos-arm64-simulator.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-tvos-arm64-simulator.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-tvos-arm64.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-tvos-arm64.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-watchos-arm64-simulator.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-watchos-arm64-simulator.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-watchos-arm64.dylib.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-watchos-arm64.dylib.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-windows-arm64.dll.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-windows-arm64.dll.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-windows-x86.dll.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-windows-x86.dll.xz"
+        },
+        {
+          "name": "frida-gadget-17.26.2-windows-x86_64.dll.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gadget-17.26.2-windows-x86_64.dll.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-android-arm.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-android-arm.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-android-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-android-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-android-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-android-x86.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-android-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-android-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-ios-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-ios-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-ios-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-ios-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-ios-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-ios-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-ios-x86_64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-ios-x86_64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-arm64-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-arm64-musl.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-arm64be.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-arm64be.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-armbe8.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-armbe8.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-armhf-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-armhf-musl.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-armhf.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-armhf.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-mips.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-mips.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-mips64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-mips64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-mips64el.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-mips64el.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-mipsel.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-mipsel.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-x86.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-x86_64-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-x86_64-musl.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-linux-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-linux-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-macos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-macos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-macos-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-macos-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-macos-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-macos-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-arm-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-arm-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-arm64-softfloat_nopic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-arm64-softfloat_nopic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-arm64-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-arm64-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-x86-softfloat_nopic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-x86-softfloat_nopic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-x86-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-x86-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-x86_64-softfloat_nopic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-x86_64-softfloat_nopic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-x86_64-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-x86_64-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-none-x86_64-softfloat_pic_msabi.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-none-x86_64-softfloat_pic_msabi.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-prospero-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-prospero-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-qnx-armeabi.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-qnx-armeabi.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-tvos-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-tvos-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-tvos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-tvos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-watchos-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-watchos-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-watchos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-watchos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-windows-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-windows-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-windows-x86.exe",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-windows-x86.exe"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-windows-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-windows-x86.tar.xz"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-windows-x86_64.exe",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-windows-x86_64.exe"
+        },
+        {
+          "name": "frida-gum-devkit-17.26.2-windows-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gum-devkit-17.26.2-windows-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-android-arm.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-android-arm.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-android-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-android-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-android-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-android-x86.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-android-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-android-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-ios-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-ios-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-ios-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-ios-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-ios-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-ios-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-ios-x86_64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-ios-x86_64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-arm64-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-arm64-musl.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-arm64be.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-arm64be.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-armbe8.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-armbe8.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-armhf-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-armhf-musl.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-armhf.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-armhf.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-mips.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-mips.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-mips64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-mips64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-mips64el.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-mips64el.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-mipsel.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-mipsel.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-x86.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-x86_64-musl.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-x86_64-musl.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-linux-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-linux-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-macos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-macos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-macos-arm64e.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-macos-arm64e.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-macos-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-macos-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-arm-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-arm-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-arm64-softfloat_nopic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-arm64-softfloat_nopic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-arm64-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-arm64-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-x86-softfloat_nopic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-x86-softfloat_nopic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-x86-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-x86-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-x86_64-softfloat_nopic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-x86_64-softfloat_nopic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-x86_64-softfloat_pic.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-x86_64-softfloat_pic.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-none-x86_64-softfloat_pic_msabi.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-none-x86_64-softfloat_pic_msabi.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-prospero-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-prospero-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-qnx-armeabi.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-qnx-armeabi.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-tvos-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-tvos-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-tvos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-tvos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-watchos-arm64-simulator.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-watchos-arm64-simulator.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-watchos-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-watchos-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-windows-arm64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-windows-arm64.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-windows-x86.exe",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-windows-x86.exe"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-windows-x86.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-windows-x86.tar.xz"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-windows-x86_64.exe",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-windows-x86_64.exe"
+        },
+        {
+          "name": "frida-gumjs-devkit-17.26.2-windows-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-gumjs-devkit-17.26.2-windows-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-android-arm.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-android-arm.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-android-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-android-arm64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-android-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-android-x86.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-android-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-android-x86_64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-arm64-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-arm64-musl.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-arm64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-arm64be.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-arm64be.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-armbe8.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-armbe8.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-armhf-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-armhf-musl.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-armhf.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-armhf.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-mips.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-mips.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-mips64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-mips64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-mips64el.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-mips64el.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-mipsel.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-mipsel.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-x86.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-x86_64-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-x86_64-musl.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-linux-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-linux-x86_64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-macos-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-macos-arm64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-macos-arm64e.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-macos-arm64e.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-macos-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-macos-x86_64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-prospero-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-prospero-x86_64.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-qnx-armeabi.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-qnx-armeabi.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-windows-arm64.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-windows-arm64.exe.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-windows-x86.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-windows-x86.exe.xz"
+        },
+        {
+          "name": "frida-inject-17.26.2-windows-x86_64.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-inject-17.26.2-windows-x86_64.exe.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-android-arm.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-android-arm.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-android-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-android-arm64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-android-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-android-x86.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-android-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-android-x86_64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-ios-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-ios-arm64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-ios-arm64e.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-ios-arm64e.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-arm64-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-arm64-musl.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-arm64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-arm64be.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-arm64be.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-armbe8.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-armbe8.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-armhf-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-armhf-musl.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-armhf.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-armhf.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-mips.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-mips.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-mips64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-mips64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-mips64el.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-mips64el.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-mipsel.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-mipsel.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-x86.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-x86_64-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-x86_64-musl.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-linux-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-linux-x86_64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-macos-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-macos-arm64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-macos-arm64e.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-macos-arm64e.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-macos-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-macos-x86_64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-prospero-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-prospero-x86_64.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-qnx-armeabi.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-qnx-armeabi.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-windows-arm64.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-windows-arm64.exe.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-windows-x86.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-windows-x86.exe.xz"
+        },
+        {
+          "name": "frida-portal-17.26.2-windows-x86_64.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-portal-17.26.2-windows-x86_64.exe.xz"
+        },
+        {
+          "name": "frida-qml-17.26.2-linux-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-qml-17.26.2-linux-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-qml-17.26.2-macos-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-qml-17.26.2-macos-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-qml-17.26.2-windows-x86_64.tar.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-qml-17.26.2-windows-x86_64.tar.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-android-arm.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-android-arm.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-android-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-android-arm64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-android-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-android-x86.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-android-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-android-x86_64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-arm64-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-arm64-musl.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-arm64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-arm64be.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-arm64be.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-armbe8.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-armbe8.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-armhf-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-armhf-musl.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-armhf.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-armhf.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-mips.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-mips.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-mips64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-mips64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-mips64el.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-mips64el.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-mipsel.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-mipsel.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-x86.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-x86.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-x86_64-musl.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-x86_64-musl.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-linux-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-x86_64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-macos-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-macos-arm64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-macos-arm64e.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-macos-arm64e.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-macos-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-macos-x86_64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-prospero-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-prospero-x86_64.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-qnx-armeabi.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-qnx-armeabi.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-windows-arm64.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-windows-arm64.exe.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-windows-x86.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-windows-x86.exe.xz"
+        },
+        {
+          "name": "frida-server-17.26.2-windows-x86_64.exe.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-windows-x86_64.exe.xz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-darwin-arm64.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-darwin-arm64.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-darwin-x64.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-darwin-x64.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-linux-arm64.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-linux-arm64.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-linux-armv7l.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-linux-armv7l.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-linux-ia32.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-linux-ia32.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-linux-x64.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-linux-x64.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-win32-arm64.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-win32-arm64.tar.gz"
+        },
+        {
+          "name": "frida-v17.26.2-napi-v8-win32-x64.tar.gz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-v17.26.2-napi-v8-win32-x64.tar.gz"
+        },
+        {
+          "name": "frida_17.26.2_appletvos-arm64.deb",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida_17.26.2_appletvos-arm64.deb"
+        },
+        {
+          "name": "frida_17.26.2_iphoneos-arm.deb",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida_17.26.2_iphoneos-arm.deb"
+        },
+        {
+          "name": "frida_17.26.2_iphoneos-arm64.deb",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/frida_17.26.2_iphoneos-arm64.deb"
+        },
+        {
+          "name": "gum-graft-17.26.2-macos-arm64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/gum-graft-17.26.2-macos-arm64.xz"
+        },
+        {
+          "name": "gum-graft-17.26.2-macos-x86_64.xz",
+          "url": "https://github.com/frida/frida/releases/download/17.26.2/gum-graft-17.26.2-macos-x86_64.xz"
+        }
+      ]
+    },
+    {
+      "repo": "quark-engine/quark-engine",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "sensepost/drozer",
+      "error": "HTTPError: HTTP Error 404: Not Found"
+    }
+  ],
+  "08-ai": [
+    {
+      "repo": "Azure/PyRIT",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "NVIDIA/garak",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "QData/TextAttack",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "Trusted-AI/adversarial-robustness-toolbox",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "bethgelab/foolbox",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "ggml-org/llama.cpp",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "microsoft/picklescan",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "ollama/ollama",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "promptfoo/promptfoo",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "protectai/modelscan",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "trailofbits/fickling",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    }
+  ],
+  "09-ics": [
+    {
+      "repo": "conpot/conpot",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "epsilonrt/mbpoll",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "gijzelaerr/python-snap7",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "mz-automation/libiec61850",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "plcscan/plcscan",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "sigrokproject/sigrok-cli",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "thiagoralves/OpenPLC_v3",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "w3h/isf",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    }
+  ],
+  "10-blockchain": [
+    {
+      "repo": "ConsenSys/mythril",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "Jon-Becker/heimdall-rs",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "NomicFoundation/hardhat",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "a16z/halmos",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "crytic/echidna",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "crytic/medusa",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "crytic/slither",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "ethereum/go-ethereum",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "ethereum/py-evm",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "ethereum/web3.py",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "foundry-rs/foundry",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "fuzzland/ityfuzz",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "trailofbits/manticore",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    },
+    {
+      "repo": "vyperlang/vyper",
+      "error": "HTTPError: HTTP Error 429: Too Many Requests"
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+name: binshao
+
+services:
+  workbench:
+    image: ${REGISTRY:-local}/binshao-workbench:${VERSION:-1.0.0-rc1}
+    build: ./brain
+    init: true
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 2
+    stop_grace_period: 120s
+    ports:
+      - "127.0.0.1:${AOVS_PORT:-8765}:8765"
+    environment:
+      AOVS_DATA: /data
+      AOVS_PUBLIC_ORIGIN: ${AOVS_PUBLIC_ORIGIN:-http://127.0.0.1:8765}
+      AOVS_PROFILES_FILE: /run/config/profiles.json
+      RESEARCH_API_KEY_FILE: /run/secrets/research_api_key
+      CTFY_TOKEN_FILE: /run/secrets/platform_token
+      AOVS_CHAMPION_TOKEN_FILE: /run/secrets/gateway_token
+      AOVS_CHAMPION_URL: http://gateway:8780
+      AOVS_CTFY_COMPETITION: ${CORTEX_COMPETITION:-}
+      AOVS_CTFY_BASE_URL: ${CORTEX_PLATFORM_URL:-https://ctfy.tsinghua.edu.cn}
+      AOVS_EXECUTION_GATEWAY: "1"
+    volumes:
+      - brain_data:/data
+      - ./brain/deployment/profiles.json:/run/config/profiles.json:ro
+    secrets: [research_api_key, platform_token, gateway_token]
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, deployment/healthcheck.py]
+      interval: 30s
+      timeout: 10s
+      start_period: 40s
+      retries: 3
+    logging: &logs
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+  gateway:
+    image: ${REGISTRY:-local}/binshao-gateway:${VERSION:-1.0.0-rc1}
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.gateway
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 1
+    stop_grace_period: 90s
+    environment:
+      CORTEX_STATE_DIR: /state
+      CORTEX_STACK_ID: binshao
+      CORTEX_RUNS_DIR: /runs
+      CORTEX_RUNS_VOLUME: binshao_runs
+      CORTEX_GATEWAY_TOKEN_FILE: /run/secrets/gateway_token
+      LLM_API_KEY_FILE: /run/secrets/solver_api_key
+      CTFY_TOKEN_FILE: /run/secrets/platform_token
+      CORTEX_COMPETITION: ${CORTEX_COMPETITION:-}
+      CORTEX_PLATFORM_URL: ${CORTEX_PLATFORM_URL:-https://ctfy.tsinghua.edu.cn}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-reasoner}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+      CORTEX_AGENT_URL: http://gateway:8780
+      CORTEX_DOCKER_NETWORK: binshao_agents
+      CORTEX_DAILY_MODEL_CALLS: ${CORTEX_DAILY_MODEL_CALLS:-300}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-128000}
+      AOVS_SANDBOX_ROOT: /runs/.sandbox
+      CHAMPION_IMAGE: ${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc1}
+      CORTEX_RETENTION_DAYS: ${CORTEX_RETENTION_DAYS:-14}
+    networks: [default, agents]
+    volumes:
+      - gateway_data:/state
+      - runs:/runs
+      - /var/run/docker.sock:/var/run/docker.sock
+    secrets: [solver_api_key, platform_token, gateway_token]
+    tmpfs: ["/tmp:size=128m,mode=1777"]
+    healthcheck:
+      test: [CMD, python, deployment/gateway_healthcheck.py]
+      interval: 30s
+      timeout: 10s
+      start_period: 40s
+      retries: 3
+    logging: *logs
+
+  champion-image:
+    profiles: [build]
+    image: ${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc1}
+    build: .
+    entrypoint: [python3, -c, "print('image build only')"]
+
+volumes:
+  brain_data:
+  gateway_data:
+  runs:
+    name: binshao_runs
+secrets:
+  research_api_key:
+    file: ./secrets/research_api_key.txt
+  solver_api_key:
+    file: ./secrets/solver_api_key.txt
+  platform_token:
+    file: ./secrets/platform_token.txt
+  gateway_token:
+    file: ./secrets/gateway_token.txt
+
+networks:
+  agents:
+    name: binshao_agents

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TO_CLAUDE_UNITS=(
+  oi-commander.service
+  oi-event-watch.timer
+  oi-prestart.timer
+  oi-prestart-check.timer
+  oi-official-switch.timer
+)
+TO_SELF_UNITS=(
+  oi-event-watch.timer
+  oi-prestart.timer
+  oi-prestart-check.timer
+  oi-official-switch.timer
+  oi-commander.service
+)
+
+usage() {
+  echo "usage: oi-engine status|claude|self" >&2
+  exit 2
+}
+
+status() {
+  for unit in oi-commander.service oi-self.service; do
+    printf '%-22s ' "$unit"
+    systemctl is-active "$unit" 2>/dev/null || true
+  done
+}
+
+case "${1:-}" in
+  status)
+    status
+    ;;
+  self)
+    systemctl disable --now "${TO_CLAUDE_UNITS[@]}" >/dev/null 2>&1 || true
+    systemctl enable oi-self.service >/dev/null 2>&1 || true
+    systemctl restart oi-self.service
+    status
+    ;;
+  claude)
+    systemctl disable --now oi-self.service >/dev/null 2>&1 || true
+    systemctl enable "${TO_SELF_UNITS[@]}" >/dev/null 2>&1 || true
+    systemctl restart oi-commander.service
+    status
+    ;;
+  *)
+    usage
+    ;;
+esac

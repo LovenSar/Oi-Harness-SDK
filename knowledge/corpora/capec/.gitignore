@@ -1,0 +1,2 @@
+# 原始 CAPEC XML 超过 1 MB，只保留 manifest.json 与 SHA256，不提交原始文件。
+capec-latest.xml

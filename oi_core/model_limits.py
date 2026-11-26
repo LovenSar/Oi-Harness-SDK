@@ -1,0 +1,107 @@
+"""Resolve an upstream model's context window from its model catalog.
+
+The deployment used to hardcode 262144. OpenAI-compatible model catalogs often
+publish the real limit under ``limit.context`` or a vendor-specific field; use
+that value when ``CHAMPION_CONTEXT_WINDOW_TOKENS=auto``. An explicit numeric
+value remains an override for tests and unusual providers.
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from typing import Any
+
+from .gateway_headers import gateway_session_headers
+
+_CACHE: dict[tuple[str, str], int | None] = {}
+# Used only when the catalog is unavailable; an explicit numeric override still
+# wins. Keeping a bounded fallback is safer than silently disabling compaction.
+FALLBACK_CONTEXT_WINDOW_TOKENS = 262_144
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _catalog_value(item: dict[str, Any]) -> int | None:
+    for key in ("limit.context", "context_window", "context_length",
+                "max_context_length", "max_model_len", "max_input_tokens",
+                "input_token_limit", "context"):
+        value: Any = item
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        parsed = _positive_int(value)
+        if parsed:
+            return parsed
+    return None
+
+
+def detect_context_window(*, base_url: str | None = None,
+                          model: str | None = None,
+                          api_key: str | None = None,
+                          timeout: float = 3.0) -> int | None:
+    base = (base_url or os.environ.get("LLM_BASE_URL", "")
+            or os.environ.get("OPENAI_BASE_URL", "")).strip().rstrip("/")
+    model = (model or os.environ.get("LLM_MODEL", "")
+             or os.environ.get("OPENAI_MODEL", "")).strip()
+    key = (api_key or os.environ.get("LLM_API_KEY", "")
+           or os.environ.get("OPENAI_API_KEY", "")).strip()
+    if not base or not model or not key:
+        return None
+    if "://" not in base:
+        base = "https://" + base
+    if base.rsplit("/", 1)[-1] != "v1":
+        base += "/v1"
+    cache_key = (base, model)
+    if cache_key in _CACHE:
+        return _CACHE[cache_key]
+    headers = {"Authorization": "Bearer " + key}
+    headers.update(gateway_session_headers(
+        base, os.environ.get("LLM_SESSION_ID", "") or "model-catalog"))
+    request = urllib.request.Request(base + "/models", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=max(0.5, timeout)) as response:
+            payload = json.loads(response.read(2_000_000).decode("utf-8", "replace"))
+    except Exception:
+        return None
+    items = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id") or "") != model:
+            continue
+        value = _catalog_value(item)
+        _CACHE[cache_key] = value
+        return value
+    _CACHE[cache_key] = None
+    return None
+
+
+def resolve_context_window(*, explicit: int | None = None,
+                           default: int | None = None,
+                           detect: bool = True) -> int | None:
+    if explicit is not None:
+        return _positive_int(explicit)
+    configured = os.environ.get("CHAMPION_CONTEXT_WINDOW_TOKENS")
+    if configured is not None and str(configured).strip().lower() not in {"", "auto"}:
+        parsed = _positive_int(configured)
+        if parsed:
+            return parsed
+    if detect and (configured is None or
+                   str(configured).strip().lower() == "auto"):
+        detected = detect_context_window()
+        if detected:
+            return detected
+    return default
+
+
+__all__ = ["detect_context_window", "resolve_context_window"]

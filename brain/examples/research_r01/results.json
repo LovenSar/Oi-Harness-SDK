@@ -1,0 +1,368 @@
+{
+  "experiment_id": "cross-disciplinary-agent-r01-20261103",
+  "status": "OFFLINE_SYNTHETIC_AND_ANALYTIC_ONLY",
+  "model_calls": 0,
+  "external_side_effects": 0,
+  "weight_updates": 0,
+  "code_sha256": "3c76f45b51ad28e5e8d669f523f1e3ed856f60e5311d451d127d3582ab49b8e5",
+  "experiment_1_information": {
+    "method": "Exact enumeration; uniform independent binary X,Z; no LLM.",
+    "assumptions": [
+      "Decoder has access only to the encoded state and the query type.",
+      "The xor_only encoder knows the XOR task and computes its answer exactly.",
+      "Codebook metadata is excluded; all encodings are fixed and public.",
+      "This is a known information-synergy construction, not a novel theorem."
+    ],
+    "rows": [
+      {
+        "encoding": "nothing",
+        "state_bits": 0,
+        "best_accuracy_xor": 0.5,
+        "best_accuracy_x": 0.5,
+        "best_accuracy_z": 0.5
+      },
+      {
+        "encoding": "x_only",
+        "state_bits": 1,
+        "best_accuracy_xor": 0.5,
+        "best_accuracy_x": 1.0,
+        "best_accuracy_z": 0.5
+      },
+      {
+        "encoding": "z_only",
+        "state_bits": 1,
+        "best_accuracy_xor": 0.5,
+        "best_accuracy_x": 0.5,
+        "best_accuracy_z": 1.0
+      },
+      {
+        "encoding": "joint_x_z",
+        "state_bits": 2,
+        "best_accuracy_xor": 1.0,
+        "best_accuracy_x": 1.0,
+        "best_accuracy_z": 1.0
+      },
+      {
+        "encoding": "xor_only",
+        "state_bits": 1,
+        "best_accuracy_xor": 1.0,
+        "best_accuracy_x": 0.5,
+        "best_accuracy_z": 0.5
+      }
+    ]
+  },
+  "experiment_2_consistency": {
+    "method": "Exhaustive finite event-order enumeration, not a stochastic benchmark.",
+    "events": [
+      "read",
+      "check",
+      "commit",
+      "change_code",
+      "change_schema",
+      "change_unrelated",
+      "revoke"
+    ],
+    "total_schedules": 840,
+    "validity_definition": "At commit, both relevant revisions equal the read snapshot, and authorization remains allowed.",
+    "assumptions": [
+      "One internal candidate commit, one read, one precheck, one update per resource, one permanent revocation.",
+      "Relevant dependencies are code AND schema; unrelated has no semantic influence in this fixture.",
+      "Atomic policies validate and commit at one indivisible internal event.",
+      "Every revision increases monotonically; no ABA aliasing.",
+      "No external side effects, rollback, retries, network, source forgery, or real LLM outputs are modeled.",
+      "Validity means revision/authority consistency, NOT semantic correctness.",
+      "Event counts are NOT estimates of real-world failure probabilities."
+    ],
+    "rows": [
+      {
+        "policy": "unchecked",
+        "schedules": 840,
+        "accepted": 840,
+        "version_and_authorization_valid_at_commit": 84,
+        "bad_acceptance": 756,
+        "unnecessary_rejection": 0,
+        "accepted_valid": 84
+      },
+      {
+        "policy": "check_then_commit",
+        "schedules": 840,
+        "accepted": 280,
+        "version_and_authorization_valid_at_commit": 84,
+        "bad_acceptance": 196,
+        "unnecessary_rejection": 0,
+        "accepted_valid": 84
+      },
+      {
+        "policy": "atomic_global_version",
+        "schedules": 840,
+        "accepted": 60,
+        "version_and_authorization_valid_at_commit": 84,
+        "bad_acceptance": 0,
+        "unnecessary_rejection": 24,
+        "accepted_valid": 60
+      },
+      {
+        "policy": "atomic_declared_dependencies",
+        "schedules": 840,
+        "accepted": 84,
+        "version_and_authorization_valid_at_commit": 84,
+        "bad_acceptance": 0,
+        "unnecessary_rejection": 0,
+        "accepted_valid": 84
+      },
+      {
+        "policy": "atomic_missing_schema_dependency",
+        "schedules": 840,
+        "accepted": 126,
+        "version_and_authorization_valid_at_commit": 84,
+        "bad_acceptance": 42,
+        "unnecessary_rejection": 0,
+        "accepted_valid": 84
+      },
+      {
+        "policy": "atomic_dependencies_without_authorization",
+        "schedules": 840,
+        "accepted": 252,
+        "version_and_authorization_valid_at_commit": 84,
+        "bad_acceptance": 168,
+        "unnecessary_rejection": 0,
+        "accepted_valid": 84
+      }
+    ],
+    "counterexamples": {
+      "unchecked": {
+        "bad_acceptance": {
+          "events": [
+            "read",
+            "check",
+            "change_code",
+            "commit",
+            "change_schema",
+            "change_unrelated",
+            "revoke"
+          ],
+          "decision": {
+            "accepted": true,
+            "version_and_authorization_valid_at_commit": false,
+            "bad_acceptance": true,
+            "unnecessary_rejection": false,
+            "current_versions_at_commit": {
+              "code": 1,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "snapshot_versions": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "permission_at_commit": true
+          }
+        },
+        "unnecessary_rejection": null
+      },
+      "check_then_commit": {
+        "bad_acceptance": {
+          "events": [
+            "read",
+            "check",
+            "change_code",
+            "commit",
+            "change_schema",
+            "change_unrelated",
+            "revoke"
+          ],
+          "decision": {
+            "accepted": true,
+            "version_and_authorization_valid_at_commit": false,
+            "bad_acceptance": true,
+            "unnecessary_rejection": false,
+            "current_versions_at_commit": {
+              "code": 1,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "snapshot_versions": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "permission_at_commit": true
+          }
+        },
+        "unnecessary_rejection": null
+      },
+      "atomic_global_version": {
+        "bad_acceptance": null,
+        "unnecessary_rejection": {
+          "events": [
+            "read",
+            "check",
+            "change_unrelated",
+            "commit",
+            "change_code",
+            "change_schema",
+            "revoke"
+          ],
+          "decision": {
+            "accepted": false,
+            "version_and_authorization_valid_at_commit": true,
+            "bad_acceptance": false,
+            "unnecessary_rejection": true,
+            "current_versions_at_commit": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 1
+            },
+            "snapshot_versions": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "permission_at_commit": true
+          }
+        }
+      },
+      "atomic_declared_dependencies": {
+        "bad_acceptance": null,
+        "unnecessary_rejection": null
+      },
+      "atomic_missing_schema_dependency": {
+        "bad_acceptance": {
+          "events": [
+            "read",
+            "check",
+            "change_schema",
+            "commit",
+            "change_code",
+            "change_unrelated",
+            "revoke"
+          ],
+          "decision": {
+            "accepted": true,
+            "version_and_authorization_valid_at_commit": false,
+            "bad_acceptance": true,
+            "unnecessary_rejection": false,
+            "current_versions_at_commit": {
+              "code": 0,
+              "schema": 1,
+              "unrelated": 0
+            },
+            "snapshot_versions": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "permission_at_commit": true
+          }
+        },
+        "unnecessary_rejection": null
+      },
+      "atomic_dependencies_without_authorization": {
+        "bad_acceptance": {
+          "events": [
+            "read",
+            "check",
+            "change_unrelated",
+            "revoke",
+            "commit",
+            "change_code",
+            "change_schema"
+          ],
+          "decision": {
+            "accepted": true,
+            "version_and_authorization_valid_at_commit": false,
+            "bad_acceptance": true,
+            "unnecessary_rejection": false,
+            "current_versions_at_commit": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 1
+            },
+            "snapshot_versions": {
+              "code": 0,
+              "schema": 0,
+              "unrelated": 0
+            },
+            "permission_at_commit": false
+          }
+        },
+        "unnecessary_rejection": null
+      }
+    }
+  },
+  "experiment_3_freshness": {
+    "method": "Analytical sensitivity calculation; parameters are hypothetical, not fitted to any model.",
+    "assumptions": [
+      "Snapshot solution probability is p(t)=1-exp(-k*t).",
+      "Material dependency invalidations follow a Poisson process of rate lambda.",
+      "Invalidation and snapshot-solution correctness are independent.",
+      "Any material invalidation makes direct submission ineligible without revalidation.",
+      "No mid-computation refresh, locking, repair, retry or revalidation is included.",
+      "Time is an abstract unit, NOT a measured API latency or real second."
+    ],
+    "k": 0.08,
+    "lambda": 0.02,
+    "optimum_abstract_time": 20.117973905426254,
+    "optimal_useful_probability": 0.5349922439811376,
+    "rows": [
+      {
+        "abstract_time": 5.0,
+        "snapshot_solution_probability": 0.32967995396436073,
+        "no_invalidation_probability": 0.9048374180359595,
+        "directly_usable_probability": 0.29830675832332615
+      },
+      {
+        "abstract_time": 10.0,
+        "snapshot_solution_probability": 0.5506710358827784,
+        "no_invalidation_probability": 0.8187307530779818,
+        "directly_usable_probability": 0.45085131190653954
+      },
+      {
+        "abstract_time": 20.0,
+        "snapshot_solution_probability": 0.7981034820053446,
+        "no_invalidation_probability": 0.6703200460356393,
+        "directly_usable_probability": 0.5349847627990266
+      },
+      {
+        "abstract_time": 40.0,
+        "snapshot_solution_probability": 0.9592377960216338,
+        "no_invalidation_probability": 0.44932896411722156,
+        "directly_usable_probability": 0.4310133252284874
+      },
+      {
+        "abstract_time": 80.0,
+        "snapshot_solution_probability": 0.998338442726826,
+        "no_invalidation_probability": 0.20189651799465538,
+        "directly_usable_probability": 0.20156105536675287
+      }
+    ],
+    "hazard_sweep": [
+      {
+        "lambda": 0.0,
+        "optimum_abstract_time": null,
+        "interpretation": "No finite optimum; probability increases toward 1"
+      },
+      {
+        "lambda": 0.002,
+        "optimum_abstract_time": 46.41965083380385,
+        "interpretation": "Interior maximum under the stated model"
+      },
+      {
+        "lambda": 0.01,
+        "optimum_abstract_time": 27.465307216702744,
+        "interpretation": "Interior maximum under the stated model"
+      },
+      {
+        "lambda": 0.02,
+        "optimum_abstract_time": 20.117973905426254,
+        "interpretation": "Interior maximum under the stated model"
+      },
+      {
+        "lambda": 0.05,
+        "optimum_abstract_time": 11.943893062842953,
+        "interpretation": "Interior maximum under the stated model"
+      }
+    ]
+  }
+}

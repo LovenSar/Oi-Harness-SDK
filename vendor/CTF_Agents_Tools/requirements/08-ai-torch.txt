@@ -1,0 +1,11 @@
+# 08-ai-torch：PyTorch 相关，体积大，按需安装
+# CPU 环境先执行：
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+torch>=2.2
+torchvision>=0.17
+accelerate>=0.30
+sentence-transformers>=2.7
+garak>=0.10
+FlagEmbedding>=1.4
+lm-eval>=0.4
+timm>=1.0

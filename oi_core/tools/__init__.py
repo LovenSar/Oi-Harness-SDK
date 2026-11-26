@@ -1,0 +1,27 @@
+"""tools 功能包：工具注册表、参数校验和结果规范化的公开入口。"""
+from __future__ import annotations
+
+from ._core import (
+    TOOL_SPECS,
+    ToolEffect,
+    ToolSpec,
+    format_catalog,
+    micro_compactable_tool_names,
+    normalized_commands,
+    read_only_tool_names,
+    validate_tool_call,
+)
+from .shell_status import (
+    is_abnormal_termination,
+    parse_exit_code,
+    shell_exit_code,
+    split_status_marker,
+)
+
+__all__ = [
+    "TOOL_SPECS", "ToolEffect", "ToolSpec",
+    "format_catalog", "micro_compactable_tool_names", "normalized_commands",
+    "read_only_tool_names",
+    "is_abnormal_termination", "parse_exit_code", "shell_exit_code",
+    "split_status_marker", "validate_tool_call",
+]

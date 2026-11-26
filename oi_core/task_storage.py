@@ -1,0 +1,187 @@
+"""Durable shared task records and the generation lease that guards stale writes.
+
+A task spans several runtime runs (turn runs). Each recovery or re-dispatch moves
+to a new generation; a result from an older generation fails the conditional
+write and therefore cannot overwrite a newer state.
+"""
+from __future__ import annotations
+
+import math
+import time
+from typing import Any, Mapping
+
+from .storage_common import RuntimeStoreError, encode_json
+
+
+TASK_STATUSES = frozenset({
+    "queued", "running", "waiting_approval", "needs_reconciliation",
+    "completed", "cancelled", "failed",
+})
+
+TERMINAL_TASK_STATUSES = frozenset({"completed", "cancelled", "failed"})
+
+
+class TaskStorageMixin:
+    """Persist task identity without replacing the existing run/request ledgers."""
+
+    def create_task(self, session_id: str, task_id: str, request_id: str,
+                     budget: Mapping[str, Any], *,
+                     deadline: float | None = None,
+                     status: str = "queued",
+                     checkpoint_ref: str = "") -> dict[str, Any]:
+        self._require_identifier("session_id", session_id)
+        self._require_identifier("task_id", task_id)
+        self._require_identifier("request_id", request_id, limit=128)
+        if not isinstance(budget, Mapping):
+            raise RuntimeStoreError("task budget must be an object")
+        self._validate_deadline(deadline)
+        if status not in TASK_STATUSES:
+            raise RuntimeStoreError("task status is not supported")
+        if not isinstance(checkpoint_ref, str):
+            raise RuntimeStoreError("task checkpoint reference must be text")
+        budget_json = encode_json(dict(budget))
+        now = time.time()
+        with self._transaction() as db:
+            existing = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if existing is not None:
+                return self._existing_task(db, existing, session_id, request_id,
+                                           budget_json, deadline)
+            same_request = db.execute(
+                "SELECT id FROM tasks WHERE session_id=? AND request_id=?",
+                (session_id, request_id)).fetchone()
+            if same_request is not None:
+                raise RuntimeStoreError(
+                    "task request id is already bound to a different task")
+            db.execute("""INSERT INTO tasks
+                (id, session_id, request_id, status, generation, budget_json,
+                 deadline, checkpoint_ref, created_at, updated_at)
+                VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
+                       (task_id, session_id, request_id, status, budget_json,
+                        deadline, checkpoint_ref, now, now))
+        return {**self.get_task(task_id), "created": True}
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        self._require_identifier("task_id", task_id)
+        with self._lock:
+            row = self._db.execute("SELECT * FROM tasks WHERE id=?",
+                                   (task_id,)).fetchone()
+        if row is None:
+            return None
+        return self._task_row(row)
+
+    def list_tasks(self, session_id: str) -> list[dict[str, Any]]:
+        self._require_identifier("session_id", session_id)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM tasks WHERE session_id=? ORDER BY created_at,id",
+                (session_id,)).fetchall()
+        return [self._task_row(row) for row in rows]
+
+    def task_by_request(self, session_id: str,
+                        request_id: str) -> dict[str, Any] | None:
+        self._require_identifier("session_id", session_id)
+        self._require_identifier("request_id", request_id, limit=128)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM tasks WHERE session_id=? AND request_id=?",
+                (session_id, request_id)).fetchone()
+        if row is None:
+            return None
+        return self._task_row(row)
+
+    def renew_task_generation(self, task_id: str, *,
+                              status: str | None = None) -> dict[str, Any]:
+        """Advance to a new generation before re-dispatching a recovered task."""
+        self._require_identifier("task_id", task_id)
+        if status is not None and status not in TASK_STATUSES:
+            raise RuntimeStoreError("task status is not supported")
+        now = time.time()
+        with self._transaction() as db:
+            row = db.execute("SELECT status,generation FROM tasks WHERE id=?",
+                             (task_id,)).fetchone()
+            if row is None:
+                raise RuntimeStoreError("unknown task")
+            if row["status"] in TERMINAL_TASK_STATUSES:
+                raise RuntimeStoreError(
+                    "a finished task cannot start another generation")
+            new_status = status if status is not None else row["status"]
+            db.execute(
+                "UPDATE tasks SET generation=generation+1,status=?,updated_at=? "
+                "WHERE id=?", (new_status, now, task_id))
+        result = self.get_task(task_id)
+        assert result is not None
+        return result
+
+    def commit_task_turn(self, task_id: str, expected_generation: int,
+                         status: str, checkpoint_ref: str = "") -> bool:
+        """Write only while the caller still owns the current generation."""
+        self._require_identifier("task_id", task_id)
+        if type(expected_generation) is not int or expected_generation < 1:
+            raise RuntimeStoreError("expected generation must be a positive integer")
+        if status not in TASK_STATUSES:
+            raise RuntimeStoreError("task status is not supported")
+        if not isinstance(checkpoint_ref, str):
+            raise RuntimeStoreError("task checkpoint reference must be text")
+        now = time.time()
+        with self._transaction() as db:
+            cursor = db.execute(
+                "UPDATE tasks SET status=?,checkpoint_ref=?,updated_at=? "
+                "WHERE id=? AND generation=?",
+                (status, checkpoint_ref, now, task_id, expected_generation))
+            return cursor.rowcount == 1
+
+    def list_task_runs(self, task_id: str) -> list[dict[str, Any]]:
+        """Return the turn runs linked to one task in startup order."""
+        self._require_identifier("task_id", task_id)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id FROM runs WHERE task_id=? ORDER BY started_at,id",
+                (task_id,)).fetchall()
+        return [{"run_id": row["id"]} for row in rows]
+
+    @staticmethod
+    def _existing_task(db: Any, existing: Any, session_id: str,
+                       request_id: str, budget_json: str,
+                       deadline: float | None) -> dict[str, Any]:
+        if (existing["session_id"] != session_id or
+                existing["request_id"] != request_id):
+            raise RuntimeStoreError("task identity was reused with a different request")
+        if (existing["budget_json"] != budget_json or
+                existing["deadline"] != deadline):
+            raise RuntimeStoreError(
+                "task was already created with a different budget or deadline")
+        return TaskStorageMixin._task_row(existing, created=False)
+
+    @staticmethod
+    def _task_row(row: Any, *, created: bool = False) -> dict[str, Any]:
+        import json
+
+        try:
+            budget = json.loads(row["budget_json"])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeStoreError("task has corrupt budget data") from exc
+        result = {
+            "task_id": row["id"], "session_id": row["session_id"],
+            "request_id": row["request_id"], "status": row["status"],
+            "generation": row["generation"], "budget": budget,
+            "deadline": row["deadline"], "checkpoint_ref": row["checkpoint_ref"],
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+        }
+        if created:
+            result["created"] = True
+        return result
+
+    @staticmethod
+    def _require_identifier(name: str, value: Any, *, limit: int = 256) -> None:
+        if (not isinstance(value, str) or not value.strip() or len(value) > limit or
+                any(char.isspace() for char in value)):
+            raise RuntimeStoreError(
+                f"{name} must be non-empty whitespace-free text up to {limit} characters")
+
+    @staticmethod
+    def _validate_deadline(deadline: float | None) -> None:
+        if deadline is None:
+            return
+        if (type(deadline) not in (int, float) or not math.isfinite(deadline) or
+                deadline <= 0):
+            raise RuntimeStoreError("task deadline must be a positive finite timestamp")

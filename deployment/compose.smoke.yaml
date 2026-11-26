@@ -1,0 +1,15 @@
+# Input to docker_smoke.py only. The runner assigns isolated volumes, networks and secrets.
+services:
+  fixture:
+    image: python:3.12-slim
+    command: [python, /fixture/platform_stub.py]
+    volumes:
+      - ./tests/fixtures:/fixture:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"]
+      interval: 2s
+      timeout: 5s
+      retries: 15

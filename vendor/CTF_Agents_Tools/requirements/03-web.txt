@@ -1,0 +1,18 @@
+# 03-web：代理、注入、目录爆破与会话利用
+-r 00-base.txt
+mitmproxy>=12.0
+sqlmap>=1.10
+dirsearch>=0.5
+wafw00f>=2.4
+arjun>=2.2
+git-dumper>=1.0
+flask-unsign>=1.2
+pyjwt>=2.8
+pyopenssl>=24.0
+tldextract>=5.0
+paramiko>=3.4
+couchdb>=1.2
+pymongo>=4.0
+pbkdf2>=1.1
+httplib2>=0.22
+ipcalc>=1.0

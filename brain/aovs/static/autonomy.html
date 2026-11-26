@@ -1,0 +1,29 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AOVS · 无人值守托管</title><link rel="stylesheet" href="/autonomy.css"><script src="/autonomy.js" defer></script></head><body>
+<header><a class="brand" href="/">AOVS <small>RESEARCH WORKBENCH 0.4</small></a><nav><a href="/">主工作台</a><a href="/lab">研究控制台</a><a aria-current="page" href="/autonomy">无人值守</a></nav></header>
+<main><section class="hero"><div><div class="eyebrow">DOCKER / MAX REASONING / 1M CONTEXT</div><h1>研究持续，状态不丢。</h1><p>以明确授权的模型、权限和预算推进研究。断点可恢复，草稿可追溯；不会代替你确认结论。</p></div><span id="online" class="pill">连接中</span></section>
+<div id="login" class="panel" hidden><h2>连接本机服务</h2><p>从启动窗口或 runtime/local-access.json 取得本机令牌。</p><input id="token" type="password" placeholder="本机访问令牌" autocomplete="off"><button id="connect">连接</button></div>
+<div id="error" role="alert" hidden></div>
+<section class="stats" id="stats"></section>
+<div class="layout"><section class="panel"><div class="section-title"><h2>新的托管授权</h2><span class="pill">只读研究</span></div><p class="hint">开始前在主工作台添加模型和资料。模型请求写文件、执行代码或超出授权时暂停，不自动放权。</p>
+<form id="mission-form"><label>资源模式<select id="resource-mode"><option value="research_unlimited" selected>研究专用：不限累计Token／调用／轮次／期限</option><option value="bounded">有界：使用下方日／总预算</option></select></label><p class="hint">研究模式下，灰色的期限与累计额度字段不生效；每轮调用和时长只划分检查点，达到后自动进入下一轮，不是项目总限额。</p><label class="check"><input type="checkbox" id="unlimited-ack">明确授权取消应用层累计额度（仍受提供方及故障保护限制）</label><label class="check"><input type="checkbox" id="strict-research" checked>要求所有执行／审查模型声明至少1M窗口与最高推理配置</label><label>研究项目<select id="project" required></select></label><label>明确的研究目标<textarea id="goal" rows="4" required maxlength="12000" placeholder="持续核查资料、比较机制、保存证据和未决问题；只使用授权材料。"></textarea></label><label>允许发送资料的模型<select id="profiles" multiple size="4" required></select></label><label>独立审查模型<select id="reviewer"></select></label>
+<div class="two"><label>授权期限（小时）<input id="duration" type="number" min="1" max="720" value="168"></label><label>最多研究轮次<input id="rounds" type="number" min="1" max="1000" value="24"></label></div>
+<div class="two"><label>轮次间隔（秒）<input id="interval" type="number" min="1" value="300"></label><label>总调用上限<input id="calls" type="number" min="1" max="10000" value="200"></label></div>
+<div class="two"><label>总预算代理（非精确Token）<input id="tokens" type="number" min="4096" value="5000000"></label><label>UTC每日调用上限<input id="daily-calls" type="number" min="1" value="100"></label></div>
+<label class="check"><input type="checkbox" id="network">允许使用项目已经授权的公共联网检索</label>
+<label class="check"><input type="checkbox" id="paid-search">另行授权 Tavily 等已配置付费检索（费用不计入模型美元估算）</label>
+<label class="check"><input type="checkbox" id="live">授权上述真实模型接口调用与计费（离线demo无需勾选）</label>
+<label class="check"><input type="checkbox" id="unknown">允许网络/进程中断后可能重复计费的有限恢复；未知请求不退还预留额度</label>
+<details><summary>高级预算与策略</summary><p class="hint">JSON仅覆盖未在上方显示的字段。美元限额依赖你填写的模型单价，不是提供方账单硬限额。</p><textarea id="advanced" rows="12" spellcheck="false">{
+  "round_max_calls": 64,
+  "round_max_tokens": 500000,
+  "round_max_seconds": 14400,
+  "daily_max_tokens": 2500000,
+  "max_estimated_usd": null,
+  "max_network_requests": 200,
+  "max_retries": 6,
+  "no_progress_rounds": 3,
+  "options": {"search_mode": "off"}
+}</textarea></details>
+<button id="create" class="primary" type="submit">确认边界并开始托管</button></form><div class="notice">关闭网页不停止研究；关闭程序、电脑睡眠或断电会停止实际计算。Docker使用 <code>docker compose up -d</code>；不用挂载宿主Docker socket。</div></section>
+<section class="panel"><div class="section-title"><h2>任务与恢复状态</h2><button id="refresh" type="button">刷新</button></div><div id="missions"><p class="hint">尚未加载</p></div><h2 class="alerts-title">需要关注的事件</h2><div id="alerts"></div></section></div>
+<footer>自动归档 ≠ 人工接受 · 允许范围外暂停 · 无限研究仍保留总账本与故障保护 · 单用户容器，不是多租户服务</footer></main></body></html>

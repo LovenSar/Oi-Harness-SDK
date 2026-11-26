@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import pytest
+
+from agent_runtime.orchestration import (
+    MAX_MESSAGE_CHARS, MailboxError, MailboxStore, send_message,
+)
+from agent_runtime.orchestration import mailbox as mailbox_module
+
+
+@pytest.fixture()
+def store(tmp_path):
+    instance = MailboxStore(tmp_path / "mail" / "mailbox.db")
+    yield instance
+    instance.close()
+
+
+def test_post_and_poll_are_ordered_by_sequence(store):
+    first = store.post("worker-1", sender="router", kind="directive",
+                       payload={"action": "continue"})
+    second = store.post("worker-1", sender="router", kind="directive",
+                        payload={"action": "extend"})
+    page = store.poll("worker-1")
+    assert [message["seq"] for message in page["messages"]] == [
+        first["seq"], second["seq"]]
+    assert page["messages"][0]["payload"] == {"action": "continue"}
+    assert page["cursor"] == second["seq"]
+    assert page["has_more"] is False
+
+
+def test_poll_uses_the_cursor_for_forward_pages(store):
+    ids = [store.post("worker-1", sender="router", kind="note")["seq"]
+           for _ in range(5)]
+    first = store.poll("worker-1", after=0, limit=2)
+    assert [message["seq"] for message in first["messages"]] == ids[:2]
+    assert first["has_more"] is True
+    second = store.poll("worker-1", after=first["cursor"], limit=2)
+    assert [message["seq"] for message in second["messages"]] == ids[2:4]
+    assert second["has_more"] is True
+    third = store.poll("worker-1", after=second["cursor"], limit=2)
+    assert [message["seq"] for message in third["messages"]] == ids[4:]
+    assert third["has_more"] is False
+
+
+def test_mailboxes_are_isolated(store):
+    store.post("worker-1", sender="router", kind="directive")
+    assert store.poll("worker-2")["messages"] == []
+
+
+def test_consume_is_idempotent_and_filters_unconsumed(store):
+    first = store.post("worker-1", sender="router", kind="directive")
+    second = store.post("worker-1", sender="router", kind="directive")
+    assert store.consume("worker-1", first["seq"]) == 1
+    assert store.consume("worker-1", first["seq"]) == 0
+    pending = store.poll("worker-1", unconsumed=True)
+    assert [message["seq"] for message in pending["messages"]] == [second["seq"]]
+    assert pending["messages"][0]["consumed_at"] is None
+    assert store.consume("worker-1", 0) == 0
+
+
+def test_consume_does_not_touch_another_mailbox(store):
+    store.post("worker-1", sender="router", kind="directive")
+    store.post("worker-2", sender="router", kind="directive")
+    store.consume("worker-1", 10_000)
+    assert store.poll("worker-2", unconsumed=True)["messages"]
+
+
+def test_store_persists_across_instances(tmp_path):
+    path = tmp_path / "mailbox.db"
+    first = MailboxStore(path)
+    record = first.post("worker-1", sender="router", kind="directive",
+                        payload={"action": "park"})
+    first.close()
+    second = MailboxStore(path)
+    try:
+        page = second.poll("worker-1")
+        assert page["messages"][0]["seq"] == record["seq"]
+        assert page["messages"][0]["payload"] == {"action": "park"}
+    finally:
+        second.close()
+
+
+def test_two_readers_see_the_same_stream(tmp_path):
+    path = tmp_path / "mailbox.db"
+    writer = MailboxStore(path)
+    reader = MailboxStore(path)
+    try:
+        writer.post("worker-1", sender="router", kind="directive")
+        assert len(reader.poll("worker-1")["messages"]) == 1
+        writer.post("worker-1", sender="router", kind="directive")
+        assert len(reader.poll("worker-1")["messages"]) == 2
+    finally:
+        reader.close()
+        writer.close()
+
+
+def test_invalid_names_and_payloads_are_rejected(store):
+    with pytest.raises(MailboxError):
+        store.post("", sender="router", kind="directive")
+    with pytest.raises(MailboxError):
+        store.post("worker-1", sender="", kind="directive")
+    with pytest.raises(MailboxError):
+        store.post("worker-1", sender="router", kind="")
+    with pytest.raises(MailboxError):
+        store.post("worker-1", sender="router", kind="directive",
+                   payload={"bad": object()})
+    with pytest.raises(MailboxError):
+        store.post("worker-1", sender="router", kind="directive",
+                   payload=[])  # type: ignore[arg-type]
+    with pytest.raises(MailboxError):
+        store.post("worker-1", sender="router", kind="directive",
+                   payload={"text": "x" * (mailbox_module.MAX_PAYLOAD_CHARS + 1)})
+
+
+def test_poll_clamps_a_non_positive_limit(store):
+    store.post("worker-1", sender="router", kind="directive")
+    page = store.poll("worker-1", limit=0)
+    assert len(page["messages"]) == 1
+    assert mailbox_module.MAX_LIMIT >= 1
+
+
+def test_take_returns_pending_messages_and_acknowledges_them(store):
+    first = store.post("worker-1", sender="router", kind="directive")
+    second = store.post("worker-1", sender="router", kind="directive")
+    taken = store.take("worker-1")
+    assert [message["seq"] for message in taken["messages"]] == [
+        first["seq"], second["seq"]]
+    assert store.take("worker-1")["messages"] == []
+    assert store.poll("worker-1")["messages"][-1]["seq"] == second["seq"]
+
+
+def test_take_bounds_a_batch_and_leaves_the_rest_pending(store):
+    ids = [store.post("worker-1", sender="router", kind="directive")["seq"]
+           for _ in range(3)]
+    first = store.take("worker-1", limit=2)
+    assert [message["seq"] for message in first["messages"]] == ids[:2]
+    second = store.take("worker-1", limit=2)
+    assert [message["seq"] for message in second["messages"]] == ids[2:]
+
+
+def test_send_message_posts_a_bounded_note(tmp_path):
+    path = tmp_path / "mailbox.sqlite3"
+    record = send_message(
+        path, sender="C1", recipient="C2", text="  use the\nleaked key ",
+        kind="question", extra={"worker_id": "worker-1", "ignored": 5})
+    assert record["mailbox"] == "C2"
+    assert record["sender"] == "C1"
+    assert record["kind"] == "question"
+    assert record["payload"] == {
+        "text": "use the leaked key", "to": "C2", "worker_id": "worker-1"}
+    store = MailboxStore(path)
+    try:
+        assert store.poll("C2")["messages"][0]["seq"] == record["seq"]
+    finally:
+        store.close()
+
+
+def test_send_message_normalizes_the_commander_alias(tmp_path):
+    record = send_message(tmp_path / "mailbox.sqlite3", sender="C1",
+                          recipient="commander", text="stuck on the parser")
+    assert record["mailbox"] == "router"
+    assert record["payload"]["to"] == "router"
+
+
+def test_send_message_rejects_self_messages_and_bad_input(tmp_path):
+    path = tmp_path / "mailbox.sqlite3"
+    with pytest.raises(MailboxError):
+        send_message(path, sender="C1", recipient="C1", text="hi")
+    with pytest.raises(MailboxError):
+        send_message(path, sender="C1", recipient="C2", text="   ")
+    with pytest.raises(MailboxError):
+        send_message(path, sender="C1", recipient="C2",
+                     text="x" * (MAX_MESSAGE_CHARS + 1))
+    with pytest.raises(MailboxError):
+        send_message(path, sender="C1", recipient="C2", text="hi", kind="shout")
+    with pytest.raises(MailboxError):
+        send_message(path, sender="", recipient="C2", text="hi")
+
+
+def test_created_at_is_recorded(store):
+    record = store.post("worker-1", sender="router", kind="directive",
+                        created_at=123.5)
+    assert record["created_at"] == 123.5
+    assert store.poll("worker-1")["messages"][0]["created_at"] == 123.5

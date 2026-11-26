@@ -1,0 +1,13 @@
+data
+backups
+secrets
+.env
+*.zip
+**/__pycache__
+.git
+verification
+
+**/.ruff_cache
+**/.pytest_cache
+**/config-transaction.json
+**/secrets.json

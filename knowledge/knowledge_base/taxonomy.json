@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "root": "knowledge_base",
+  "categories": {
+    "solve": {
+      "dir": "01-solve",
+      "scope": "具体题目的解题思路、入口、利用链、验证和失败路径；组合 AWD 与二进制方法形成可执行流程。",
+      "subcategories": ["cases", "playbooks", "methods"],
+      "examples": ["CTFARENA 题解", "engagement 链路", "枚举/验证/止损清单"]
+    },
+    "authoring": {
+      "dir": "02-authoring",
+      "scope": "出题模式、服务面、约束、flag 位置、难度校准、现实案例和现实 CVE 的设计理解。",
+      "subcategories": ["patterns", "real-world", "cves", "checklists"],
+      "examples": ["历史 CVE 出题", "IDOR 设计", "agentic AI 出题", "出题审阅清单"]
+    },
+    "awd": {
+      "dir": "03-awd",
+      "scope": "MITRE ATT&CK、Web 攻防、横向移动、驻留、检测响应和 AWD 场景。",
+      "subcategories": ["playbooks", "attck", "web", "lateral", "persistence", "detection", "scenarios"],
+      "examples": ["T1055 进程注入", "Kerberoasting", "Web Shell 检测", "应急响应"]
+    },
+    "binary": {
+      "dir": "04-binary",
+      "scope": "密码学、逆向、Pwn、取证、漏洞研究、公开 CVE、CWE/CAPEC。",
+      "subcategories": ["patterns", "crypto", "reversing", "pwn", "forensics", "cves", "cwe-capec"],
+      "examples": ["AES-CTR nonce 复用", "UPX 脱壳", "补丁对比", "CVE-2021-44228 分析"]
+    }
+  },
+  "status": {
+    "raw": "原始录入，未复核；不能作为结论引用。",
+    "inferred": "由已有记录或案例推导；必须能指出依据。",
+    "verified": "有可复现证据并经人工或确定性工具核对；可作为结论引用。",
+    "refuted": "有反证或复现失败；保留用于避免重复踩坑。",
+    "deprecated": "上游撤销/弃用或被新记录取代；保留历史与边。"
+  },
+  "fields": {
+    "id": "category/subcategory/slug；稳定、不复用",
+    "category": "solve|authoring|awd|binary",
+    "subcategory": "二级目录名",
+    "title": "面向人的短标题",
+    "source": "可复查来源（相对路径、URL、CVE/ATT&CK/CWE 编号）",
+    "tags": "检索标签；CVE、CWE、ATT&CK、产品、框架、漏洞类",
+    "status": "raw|inferred|verified|refuted|deprecated",
+    "confidence": "0-1，只表达不确定度，不能替代 status",
+    "related": "跨类链接的稳定 id 列表",
+    "evidence": "命令、请求、文件、日志、截图等可复现证据"
+  },
+  "redaction": {
+    "remove": ["flag", "JWT", "bearer token", "password", "private key", "cloud key",
+               "instance hostname", "internal hostname", "session cookie"],
+    "keep": ["CVE/CWE/CAPEC/ATT&CK id", "payload shape", "request path",
+             "parameter names", "tool names", "product/version"],
+    "rule": "正式文档不保存秘密；原始材料放 _incoming 或 _source，不复制进正文。"
+  },
+  "indexing": {
+    "source_of_truth": "knowledge_base/<category dir>/**/*.md and knowledge/ shared cards",
+    "generated": "knowledge_local/corpus + manifest.json + index/knowledge.sqlite",
+    "not_committed": ["knowledge_base/_source/", "knowledge_local/"],
+    "retrieval": "SQLite FTS5 trigram + bm25; category filter solve|authoring|awd|binary"
+  }
+}

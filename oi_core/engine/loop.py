@@ -1,0 +1,994 @@
+"""The model and tool turn loop."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+import os
+import time
+from typing import Any, Mapping, Sequence
+from ..budget import RequestAttemptBudget, budget_warn_level
+from ..context import CompactionError, MICRO_COMPACT_CLEARED
+from ..contracts import (
+    ModelRequestContext,
+    ModelResponse,
+    ProtocolError,
+    RunResult,
+    RunStatus,
+    LifecycleState,
+    RuntimeEvent,
+    ToolCall,
+    ToolHookDecision,
+    ToolResult,
+)
+from ..deadlines import schedule_deadline_cancellation
+from ..errors import ModelErrorKind, ModelRequestError
+from .hooks import (
+    HookTimeoutError,
+    LifecycleHookContext,
+    SessionStartHookContext,
+    UserPromptHookContext,
+    invoke_hook_with_timeout,
+)
+from ..observability.probes import message_shape, safe_metrics
+from .adapters import _estimate_request_tokens
+
+MODEL_TEXT_PREVIEW = 4000
+MODEL_REASONING_PREVIEW = 4000
+# 轻量压缩触发阈值（字符）与保留最近工具结果数。小上下文不清空旧工具结果，
+# 避免"失忆"并保留前缀缓存；体量超阈值才清，超窗仍由全量压缩兜底。
+MICRO_COMPACT_MIN_CHARS = int(os.environ.get("CHAMPION_MICRO_COMPACT_MIN_CHARS", "200000"))
+MICRO_COMPACT_KEEP_RECENT = int(os.environ.get("CHAMPION_MICRO_COMPACT_KEEP_RECENT", "8"))
+MICRO_COMPACT_IDLE_SECS = int(os.environ.get("CHAMPION_MICRO_COMPACT_IDLE_SECS", "300"))
+
+
+def _emit_budget_warn(runtime) -> None:
+    """D6 成本预算分级预警：档位跃迁才发，只读计算不改记账。"""
+    budget = runtime.request_budget
+    try:
+        thresholds = tuple(int(v) for v in os.environ.get(
+            "CHAMPION_BUDGET_WARN_THRESHOLDS", "50,80,95").split(","))
+    except ValueError:
+        thresholds = (50, 80, 95)
+    percent = budget.usage_ratio * 100
+    level = budget_warn_level(percent, thresholds)
+    prev = getattr(runtime, "_budget_warn_tier", "none")
+    if level == prev:
+        return
+    runtime._budget_warn_tier = level
+    if level == "none":
+        return
+    runtime._emit("budget_warn", level=level, occupancy=round(percent, 1),
+                  remaining=budget.tokens_remaining,
+                  dimension="model_tokens" if budget.max_tokens is not None
+                  else "request_attempts",
+                  hint={"warn": "suggest_compact",
+                        "limit": "defer_nonessential_tools"}.get(level, ""))
+
+
+def _runtime_monotonic(runtime) -> float:
+    clock = getattr(runtime, "_clock", None)
+    if callable(clock):
+        try:
+            return float(clock())
+        except Exception:
+            pass
+    return time.monotonic()
+
+
+def _micro_idle_expired(runtime) -> bool:
+    """B7：距上次助手消息超过空闲阈值（提示缓存过期）才触发；首轮/时钟异常不触发。"""
+    last = getattr(runtime, "_last_assistant_at", None)
+    if last is None:
+        return False
+    clock = getattr(runtime, "_clock", None)
+    if callable(clock):
+        try:
+            now = float(clock())
+        except Exception:
+            return False  # 时钟不可用退化为仅体量触发
+    else:
+        now = time.monotonic()
+    try:
+        return (now - last) >= MICRO_COMPACT_IDLE_SECS
+    except Exception:
+        return False
+# 供应商原始截断标记。length / max_tokens 表示输出限额截断，可续作。
+_OUTPUT_TRUNCATION_REASONS = frozenset({"length", "max_tokens"})
+_MAX_OUTPUT_CONTINUATIONS = 2
+_OUTPUT_CONTINUATION_PROMPT = (
+    "上一段输出在断点处被截断。请从断点继续，不要重复已输出内容。"
+)
+TOOL_ARGUMENT_PREVIEW = 1200
+TOOL_OUTPUT_PREVIEW = 2000
+ANSWER_PREVIEW = 8000
+
+
+def _preview_arguments(arguments: Mapping[str, Any]) -> str:
+    try:
+        text = json.dumps(dict(arguments), ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = str(arguments)
+    return text if len(text) <= TOOL_ARGUMENT_PREVIEW else (
+        text[:TOOL_ARGUMENT_PREVIEW] + "…")
+
+
+def _latest_user_text(messages: Sequence[Mapping[str, Any]]) -> str:
+    for message in reversed(list(messages)):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+    return ""
+
+
+def _preview(value: Any, limit: int) -> str:
+    text = str(value or "")
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _output_truncated(response: ModelResponse) -> bool:
+    return response.finish_reason in _OUTPUT_TRUNCATION_REASONS
+
+
+def _stop_hook_feedback(decision: ToolHookDecision) -> str:
+    return (decision.stop_reason or decision.reason).strip()
+
+
+def _stop_hook_blocks(decision: ToolHookDecision | None) -> bool:
+    if not isinstance(decision, ToolHookDecision):
+        return False
+    if decision.force_continue or decision.allow:
+        return False
+    return bool(_stop_hook_feedback(decision))
+
+
+def _raised_output_limit(model: Any, *, current: int | None,
+                         context_output_limit: int | None,
+                         tokens_remaining: int | None,
+                         has_token_budget: bool) -> int | None:
+    """Double the output cap once when the adapter can accept a higher limit."""
+    if context_output_limit is not None:
+        return None
+    if not callable(getattr(model, "complete_with_context", None)):
+        return None
+    model_limit = getattr(model, "output_token_limit", None)
+    if type(model_limit) is not int or model_limit < 1:
+        return None
+    base = current if type(current) is int and current > 0 else model_limit
+    raised = base * 2
+    if raised <= base:
+        return None
+    if has_token_budget:
+        if type(tokens_remaining) is not int or tokens_remaining <= base:
+            return None
+        raised = min(raised, tokens_remaining)
+        if raised <= base:
+            return None
+    return raised
+
+
+class RunLoopMixin:
+    def _observe_hook(self, event: str, context) -> None:
+        """运行观察类钩子链。异常只记事件，不改变运行结果。"""
+        try:
+            self.hooks.call(event, context)
+        except Exception as exc:
+            self._emit(
+                "runtime_error", category="hook",
+                error=f"{type(exc).__name__}: {exc}"[:1000])
+
+    def run(self) -> RunResult:
+        timer = (schedule_deadline_cancellation(self.cancel_event, self.deadline)
+                 if self.deadline is not None else None)
+        try:
+            return self._run()
+        finally:
+            if timer is not None:
+                timer.cancel()
+
+    def _run(self) -> RunResult:
+        calls_seen: list[ToolCall] = []
+        results_seen: list[ToolResult] = []
+        turns = 0
+        status = RunStatus.COMPLETED
+        error = ""
+        needs_followup = False
+        invocation_ids: set[str] = set()
+        journal_started = False
+        error_kind = ""
+        retryable: bool | None = None
+        request_attempts = 0
+        input_tokens = 0
+        output_tokens = 0
+        input_usage_complete = True
+        output_usage_complete = True
+        cache_read_tokens = 0
+        cache_read_reports = 0
+        cache_read_complete = True
+        run_started_at = time.monotonic()
+        model_started_at = 0.0
+        model_seconds = 0.0
+        model_calls = 0
+        compaction_count = 0
+        ttft_samples: list[float] = []
+        output_escalated = False
+        continuation_count = 0
+        pending_output_limit: int | None = None
+
+        def finish_model_call(response: ModelResponse | None = None) -> float:
+            nonlocal model_seconds, model_calls
+            duration = max(0.0, time.monotonic() - model_started_at)
+            model_seconds += duration
+            model_calls += 1
+            if response is not None and isinstance(response.metrics, Mapping):
+                value = response.metrics.get("ttft_seconds")
+                if type(value) in (int, float) and value >= 0:
+                    ttft_samples.append(float(value))
+            return duration
+
+        def record_usage(attempts: int, input_count: int | None,
+                         output_count: int | None) -> None:
+            nonlocal request_attempts, input_tokens, output_tokens
+            nonlocal input_usage_complete, output_usage_complete
+            request_attempts += attempts
+            if input_count is None:
+                input_usage_complete = False
+            elif input_usage_complete:
+                input_tokens += input_count
+            if output_count is None:
+                output_usage_complete = False
+            elif output_usage_complete:
+                output_tokens += output_count
+
+        def record_cache_usage(response: ModelResponse) -> None:
+            nonlocal cache_read_tokens, cache_read_reports, cache_read_complete
+            metrics = response.metrics if isinstance(response.metrics, Mapping) else {}
+            value = metrics.get("cache_read_tokens")
+            if type(value) is int and value >= 0:
+                cache_read_tokens += value
+                cache_read_reports += 1
+            else:
+                cache_read_complete = False
+
+        def settle_model_tokens(input_count: int | None, output_count: int | None) -> None:
+            if self.request_budget.max_tokens is not None:
+                self.request_budget.settle_request(input_count, output_count)
+
+        if self.journal is not None:
+            try:
+                if self.start_input_id is None:
+                    self.journal.begin_run(self.session_id, self.run_id, self.start_messages,
+                                           task_id=self.task_id)
+                else:
+                    self.journal.begin_run(self.session_id, self.run_id, self.start_messages,
+                                           input_id=self.start_input_id,
+                                           task_id=self.task_id)
+                journal_started = True
+            except Exception as exc:
+                error = f"runtime journal failed: {type(exc).__name__}: {exc}"[:1000]
+                self._close_lifecycle(RunStatus.PERSISTENCE_ERROR)
+                return RunResult(RunStatus.PERSISTENCE_ERROR, self.messages, turns,
+                                 tuple(calls_seen), tuple(results_seen), error,
+                                 run_id=self.run_id,
+                                 max_request_attempts=self.request_budget.max_attempts,
+                                 max_model_tokens=self.request_budget.max_tokens,
+                                 accounted_model_tokens=(self.request_budget.tokens_used
+                                                         if self.request_budget.max_tokens is not None
+                                                         else None))
+
+        self._observe_hook("on_session_start", SessionStartHookContext(
+            session_id=self.session_id, run_id=self.run_id, source="startup",
+            workspace=self.workspace if isinstance(self.workspace, str) else "",
+            turns=0,
+        ))
+        user_text = _latest_user_text(self.messages)
+        if user_text:
+            self._observe_hook("on_user_submit", UserPromptHookContext(
+                session_id=self.session_id,
+                run_id=self.run_id,
+                text=user_text,
+                messages=tuple(deepcopy(dict(item)) for item in self.messages
+                               if isinstance(item, Mapping)),
+            ))
+
+        while self.max_turns == 0 or turns < self.max_turns:
+            if self.lifecycle.state in {LifecycleState.QUEUED, LifecycleState.PAUSED,
+                                        LifecycleState.NEEDS_RECONCILIATION}:
+                self.lifecycle.transition(LifecycleState.PREPARING)
+            if self.lifecycle.state == LifecycleState.PREPARING:
+                self.lifecycle.transition(LifecycleState.MODEL_PENDING)
+            elif self.lifecycle.state == LifecycleState.RESULTS_COMMITTED:
+                self.lifecycle.transition(LifecycleState.MODEL_PENDING)
+            status = self._stop_status() or RunStatus.COMPLETED
+            if status != RunStatus.COMPLETED:
+                break
+            if self.request_budget.exhausted:
+                status = RunStatus.BUDGET_EXCEEDED
+                reason = self.request_budget.exhausted_reason
+                budget_name = ("model token" if reason == "model_tokens"
+                               else "model request attempt")
+                error = f"{budget_name} budget exhausted"
+                limit = (self.request_budget.max_tokens if reason == "model_tokens"
+                         else self.request_budget.max_attempts)
+                used = (self.request_budget.tokens_used if reason == "model_tokens"
+                        else self.request_budget.attempts_used)
+                self._emit("budget_exceeded", budget=reason, limit=limit, used=used)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            try:
+                self.hooks.call("before_model", self.messages)
+            except Exception as exc:
+                status, error = RunStatus.RUNTIME_ERROR, f"before-model hook failed: {exc}"[:1000]
+                self._emit("runtime_error", category="hook", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            status = self._stop_status() or RunStatus.COMPLETED
+            if status != RunStatus.COMPLETED:
+                break
+            original_shape = message_shape(self.messages)
+            request_messages = deepcopy(self.messages)
+            # 轻量压缩按体量触发：历史小于阈值时保留全部工具结果（防失忆、
+            # 保前缀缓存），超过阈值才清空旧工具结果内容。
+            micro_compacted = False
+            if (original_shape["message_chars"] >= MICRO_COMPACT_MIN_CHARS
+                    or _micro_idle_expired(self)):
+                request_messages, micro_compacted = self._micro_compact(
+                    request_messages, keep_recent=MICRO_COMPACT_KEEP_RECENT)
+            context_output_limit = None
+            compacted = micro_compacted
+            context_event_payload = None
+            self._turn_id = self._uuid_factory()
+            if self.context_window_tokens is not None:
+                prepared = self._prepare_context_window(request_messages, micro_compacted)
+                if prepared.get("stopped_status") is not None:
+                    status = prepared["stopped_status"]
+                    error = prepared["error"]
+                    error_kind = prepared.get("error_kind", error_kind)
+                    if "retryable" in prepared:
+                        retryable = prepared["retryable"]
+                    if error_kind == "context_window":
+                        self._emit("context_window_exceeded",
+                                   limit=self.context_window_tokens,
+                                   estimated_request_tokens=prepared.get("estimate"),
+                                   grade=prepared.get("window_grade"))
+                    if self._journal_error:
+                        status, error = self._persistence_failure()
+                    break
+                request_messages = prepared["messages"]
+                compacted = prepared["compacted"]
+                context_output_limit = prepared["output_limit"]
+                context_event_payload = prepared["event"]
+            request_shape = message_shape(request_messages)
+            try:
+                request_estimate = _estimate_request_tokens(
+                    self.model, request_messages, 0)
+            except Exception:
+                request_estimate = None
+            try:
+                output_limit_probe = getattr(self.model, "output_token_limit", None)
+            except Exception:
+                output_limit_probe = None
+            cleared_results = sum(
+                1 for message in request_messages
+                if MICRO_COMPACT_CLEARED in str(message.get("content") or ""))
+            turns += 1
+            self._emit(
+                "model_started", turn=turns,
+                message_count=request_shape["message_count"],
+                message_chars=request_shape["message_chars"],
+                role_counts=request_shape["role_counts"],
+                tool_result_count=request_shape["tool_result_count"],
+                system_sha256=request_shape["system_sha256"],
+                estimated_request_tokens=request_estimate,
+                context_window_tokens=self.context_window_tokens,
+                output_token_limit=(output_limit_probe
+                                    if type(output_limit_probe) is int else None),
+                micro_compacted=micro_compacted,
+                compacted=compacted)
+            if micro_compacted or context_event_payload is not None:
+                compaction_payload = dict(context_event_payload or {})
+                compaction_payload.setdefault(
+                    "trigger", "auto" if context_event_payload is not None
+                    else "micro")
+                compaction_payload.setdefault(
+                    "micro_compacted", micro_compacted)
+                compaction_payload.setdefault(
+                    "original_message_count", original_shape["message_count"])
+                compaction_payload.setdefault(
+                    "compacted_message_count", request_shape["message_count"])
+                compaction_payload.setdefault(
+                    "original_chars", original_shape["message_chars"])
+                compaction_payload.setdefault(
+                    "compacted_chars", request_shape["message_chars"])
+                compaction_payload.setdefault(
+                    "cleared_tool_results", cleared_results)
+                compaction_payload.setdefault(
+                    "context_window_tokens", self.context_window_tokens)
+                self._emit("context_compacted", **compaction_payload)
+                compaction_count += 1
+            if self._journal_error:
+                status, error = self._persistence_failure()
+                break
+            token_reservation = 0
+            request_output_tokens = context_output_limit
+            if self.request_budget.max_tokens is not None:
+                try:
+                    input_reservation = _estimate_request_tokens(
+                        self.model, request_messages, 0)
+                    if type(input_reservation) is not int or input_reservation < 0:
+                        raise ProtocolError(
+                            "model token estimator must return a non-negative input estimate")
+                    remaining = self.request_budget.tokens_remaining
+                    if remaining is None:
+                        raise ProtocolError("token budget has no remaining-token count")
+                    if remaining <= input_reservation:
+                        status = RunStatus.BUDGET_EXCEEDED
+                        error = "model token budget cannot cover the request input and one output token"
+                        self._emit("budget_exceeded", budget="model_tokens",
+                                   limit=self.request_budget.max_tokens,
+                                   used=self.request_budget.tokens_used)
+                        if self._journal_error:
+                            status, error = self._persistence_failure()
+                        break
+                    output_limit = getattr(self.model, "output_token_limit", None)
+                    if type(output_limit) is not int or output_limit < 1:
+                        raise ProtocolError(
+                            "model adapter must expose a positive output token limit")
+                    request_output_tokens = min(output_limit, remaining - input_reservation)
+                    if context_output_limit is not None:
+                        request_output_tokens = min(request_output_tokens, context_output_limit)
+                    if pending_output_limit is not None:
+                        raised_limit = pending_output_limit
+                        pending_output_limit = None
+                        headroom = remaining - input_reservation
+                        if headroom > request_output_tokens:
+                            request_output_tokens = min(raised_limit, headroom)
+                    token_reservation = _estimate_request_tokens(
+                        self.model, request_messages, request_output_tokens)
+                    if (type(token_reservation) is not int
+                            or token_reservation < input_reservation):
+                        raise ProtocolError(
+                            "model token estimator must return a valid request reservation")
+                    self.request_budget.begin_request()
+                except Exception as exc:
+                    status = RunStatus.MODEL_ERROR
+                    error = f"model request token estimate failed: {type(exc).__name__}: {exc}"[:1000]
+                    error_kind = "token_estimation"
+                    self._emit("runtime_error", category="budget", error=error)
+                    if self._journal_error:
+                        status, error = self._persistence_failure()
+                    break
+            elif pending_output_limit is not None:
+                request_output_tokens = pending_output_limit
+                pending_output_limit = None
+            attempts_before = self.request_budget.attempts_used
+            model_started_at = time.monotonic()
+            contextual_complete = getattr(self.model, "complete_with_context", None)
+            uses_request_context = (callable(contextual_complete)
+                                    and (self.request_budget.max_attempts is not None
+                                         or self.request_budget.max_tokens is not None
+                                         or self.context_window_tokens is not None
+                                         or self.deadline is not None))
+            tracks_request_budget = (uses_request_context
+                                    and (self.request_budget.max_attempts is not None
+                                         or self.request_budget.max_tokens is not None))
+            try:
+                if uses_request_context:
+                    reserve_attempt = (lambda: self.request_budget.reserve_attempt(token_reservation)
+                                       if tracks_request_budget else None)
+                    response = contextual_complete(
+                        request_messages,
+                        ModelRequestContext(self.cancel_event,
+                                            reserve_attempt if tracks_request_budget else None,
+                                            self.deadline, request_output_tokens),
+                    )
+                else:
+                    if not self.request_budget.reserve_attempt():
+                        status = RunStatus.BUDGET_EXCEEDED
+                        error = "model request attempt budget exhausted"
+                        self._emit("budget_exceeded", budget="request_attempts",
+                                   limit=self.request_budget.max_attempts,
+                                   used=self.request_budget.attempts_used)
+                        if self._journal_error:
+                            status, error = self._persistence_failure()
+                        break
+                    complete_with_cancel = getattr(self.model, "complete_with_cancel", None)
+                    response = (complete_with_cancel(request_messages, self.cancel_event)
+                                if callable(complete_with_cancel) else
+                                self.model.complete(request_messages))
+                if not isinstance(response, ModelResponse):
+                    raise ProtocolError("model adapter must return ModelResponse")
+            except ProtocolError as exc:
+                settle_model_tokens(None, None)
+                elapsed = finish_model_call()
+                attempts = (self.request_budget.attempts_used - attempts_before
+                            if tracks_request_budget else 1)
+                record_usage(attempts, None, None)
+                status, error = RunStatus.PROTOCOL_ERROR, str(exc)
+                error_kind = "protocol"
+                retryable = False
+                self._emit("runtime_error", category="protocol", error=error,
+                           duration_seconds=round(elapsed, 3))
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            except ModelRequestError as exc:
+                if exc.kind == ModelErrorKind.CONTEXT_LIMIT:
+                    settle_model_tokens(exc.input_tokens, exc.output_tokens)
+                    finish_model_call()
+                    failure = self._compaction_failure(exc)
+                    if failure["stopped_status"] != RunStatus.BUDGET_EXCEEDED:
+                        try:
+                            self._overflow_recovery.begin_targeted_recovery()
+                        except CompactionError:
+                            pass
+                        else:
+                            continue
+                    status = failure["stopped_status"]
+                    error = failure["error"]
+                    error_kind = failure["error_kind"]
+                    retryable = failure["retryable"]
+                    if self._journal_error:
+                        status, error = self._persistence_failure()
+                    break
+                settle_model_tokens(exc.input_tokens, exc.output_tokens)
+                elapsed = finish_model_call()
+                attempts = (self.request_budget.attempts_used - attempts_before
+                            if tracks_request_budget else exc.request_attempts)
+                if not (attempts == 0 and exc.kind in {
+                        ModelErrorKind.BUDGET_EXCEEDED, ModelErrorKind.INVALID_REQUEST
+                } and exc.input_tokens is None and exc.output_tokens is None):
+                    record_usage(attempts, exc.input_tokens, exc.output_tokens)
+                stopped = self._stop_status()
+                status = (stopped if stopped is not None else
+                          RunStatus.BUDGET_EXCEEDED
+                          if exc.kind == ModelErrorKind.BUDGET_EXCEEDED else RunStatus.MODEL_ERROR)
+                error = str(exc)[:1000]
+                error_kind = exc.kind.value
+                retryable = exc.retryable
+                # D5：连续连接/超时失败计数；达阈值且配置了 fallback 则运行期切换并继续，
+                # 复用同一 budget/deadline/usage；未配置 fallback 维持原 break 行为。
+                if exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION):
+                    self._runtime_conn_streak += 1
+                else:
+                    self._runtime_conn_streak = 0
+                if (self._fallback_model is not None and stopped is None
+                        and exc.kind in (ModelErrorKind.TIMEOUT,
+                                         ModelErrorKind.CONNECTION)):
+                    if self._runtime_conn_streak >= self._fallback_threshold:
+                        self.model = self._fallback_model
+                        self._runtime_conn_streak = 0
+                        self._emit("model_fallback", reason="connection_failures",
+                                   threshold=self._fallback_threshold,
+                                   error_kind=error_kind)
+                    continue
+                if stopped is not None:
+                    self._emit("run_stopped", reason=status.value, phase="model",
+                               error_kind=error_kind, error=error,
+                               duration_seconds=round(elapsed, 3))
+                else:
+                    budget_reason = self.request_budget.exhausted_reason or "model_requests"
+                    budget_limit = (self.request_budget.max_tokens
+                                    if budget_reason == "model_tokens"
+                                    else self.request_budget.max_attempts)
+                    budget_used = (self.request_budget.tokens_used
+                                   if budget_reason == "model_tokens"
+                                   else self.request_budget.attempts_used)
+                    self._emit("budget_exceeded" if status == RunStatus.BUDGET_EXCEEDED
+                               else "runtime_error", category="model", error_kind=error_kind,
+                               retryable=retryable, status_code=exc.status_code, error=error,
+                               request_attempts=attempts, input_tokens=exc.input_tokens,
+                               output_tokens=exc.output_tokens,
+                               duration_seconds=round(elapsed, 3),
+                               budget=budget_reason, limit=budget_limit, used=budget_used)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            except Exception as exc:
+                settle_model_tokens(None, None)
+                elapsed = finish_model_call()
+                attempts = (self.request_budget.attempts_used - attempts_before
+                            if tracks_request_budget else 1)
+                record_usage(attempts, None, None)
+                stopped = self._stop_status()
+                if stopped is not None:
+                    status = stopped
+                    error = f"model request stopped before returning: {type(exc).__name__}: {exc}"[:1000]
+                    self._emit("run_stopped", reason=status.value, phase="model",
+                               duration_seconds=round(elapsed, 3))
+                else:
+                    status, error = RunStatus.MODEL_ERROR, f"{type(exc).__name__}: {exc}"[:1000]
+                    error_kind = "unknown"
+                    retryable = False
+                    self._emit("runtime_error", category="model", error=error,
+                               duration_seconds=round(elapsed, 3))
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+
+            self.lifecycle.transition(LifecycleState.MODEL_STREAMING)
+            self.lifecycle.transition(LifecycleState.RESPONSE_COMMITTED)
+            model_elapsed = finish_model_call(response)
+            settle_model_tokens(response.input_tokens, response.output_tokens)
+            attempts = (self.request_budget.attempts_used - attempts_before
+                        if tracks_request_budget else response.request_attempts)
+            record_usage(attempts, response.input_tokens, response.output_tokens)
+            record_cache_usage(response)
+            _emit_budget_warn(self)
+            self._last_assistant_at = _runtime_monotonic(self)
+            self._runtime_conn_streak = 0
+            calls = response.tool_calls
+            duplicate = invocation_ids.intersection(call.id for call in calls)
+            if duplicate:
+                status, error = RunStatus.PROTOCOL_ERROR, "tool call id was reused in this run"
+                self._emit("runtime_error", category="protocol", error=error)
+                results_seen.extend(
+                    ToolResult(call.id, call.name,
+                               "Error: tool call id was reused in this run",
+                               "rejected", error)
+                    for call in calls if call.id in duplicate
+                )
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            if calls and not response.history_items:
+                status, error = RunStatus.PROTOCOL_ERROR, "tool calls have no assistant continuation message"
+                self._emit("runtime_error", category="protocol", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            if response.incomplete and calls:
+                status, error = RunStatus.INCOMPLETE, "incomplete response contained tool calls"
+                self._emit("runtime_error", category="incomplete", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            truncated = (
+                _output_truncated(response)
+                and not calls
+                and not response.blocked
+                and not response.incomplete
+            )
+            if truncated and not output_escalated:
+                raised = _raised_output_limit(
+                    self.model,
+                    current=request_output_tokens if type(request_output_tokens) is int else None,
+                    context_output_limit=context_output_limit,
+                    tokens_remaining=self.request_budget.tokens_remaining,
+                    has_token_budget=self.request_budget.max_tokens is not None,
+                )
+                if raised is not None:
+                    output_escalated = True
+                    pending_output_limit = raised
+                    self._emit("output_truncated", stage="escalate",
+                               finish_reason=response.finish_reason,
+                               output_limit=raised)
+                    self.lifecycle.transition(LifecycleState.PAUSED)
+                    continue
+            will_continue = truncated and continuation_count < _MAX_OUTPUT_CONTINUATIONS
+            if self.journal is not None:
+                try:
+                    self.journal.commit_model_response(self.session_id, self.run_id,
+                                                       self._turn_id, response)
+                except Exception as exc:
+                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                    status, error = self._persistence_failure()
+                    break
+            self._append(response.history_items)
+            try:
+                self.hooks.call("on_response", response)
+            except Exception as exc:
+                status, error = RunStatus.RUNTIME_ERROR, f"response hook failed: {exc}"[:1000]
+                self._emit("runtime_error", category="hook", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            self._emit("model_completed", turn=turns, tool_calls=len(calls),
+                       request_attempts=attempts,
+                       input_tokens=response.input_tokens, output_tokens=response.output_tokens,
+                       blocked=response.blocked,
+                       total_request_attempts=request_attempts,
+                       duration_seconds=round(model_elapsed, 3),
+                       ttft_seconds=(response.metrics.get("ttft_seconds")
+                                     if isinstance(response.metrics, Mapping) else None),
+                       finish_reason=response.finish_reason,
+                       incomplete=response.incomplete,
+                       tool_names=[call.name for call in calls],
+                       text=_preview(response.text, MODEL_TEXT_PREVIEW),
+                       reasoning=_preview(response.reasoning, MODEL_REASONING_PREVIEW),
+                       metrics=safe_metrics(response.metrics))
+            if self._journal_error:
+                status, error = self._persistence_failure()
+                break
+            if will_continue:
+                continuation_count += 1
+                self._append(({"role": "user", "content": _OUTPUT_CONTINUATION_PROMPT},))
+                self._emit("output_truncated", stage="continuation",
+                           finish_reason=response.finish_reason,
+                           continuation=continuation_count)
+                self.lifecycle.transition(LifecycleState.PAUSED)
+                continue
+            if not calls:
+                needs_followup = False
+                if response.blocked:
+                    status, error = RunStatus.BLOCKED, "model provider blocked or declined the response"
+                    self._emit("model_blocked", text=response.text[:1000],
+                               finish_reason=response.finish_reason)
+                elif response.incomplete or _output_truncated(response):
+                    status, error = RunStatus.INCOMPLETE, response.finish_reason
+                elif response.text.strip():
+                    status = self._stop_status() or RunStatus.COMPLETED
+                    if status != RunStatus.COMPLETED:
+                        error = "run cancelled after the model response completed"
+                    else:
+                        decision = self._ask_stop_hook(status, error, error_kind, turns)
+                        if _stop_hook_blocks(decision):
+                            feedback = _stop_hook_feedback(decision)
+                            if self.max_turns == 0 or turns < self.max_turns:
+                                self._append(({"role": "user", "content": feedback},))
+                                self._emit("stop_hook_reinject", reason=feedback)
+                                self.lifecycle.transition(LifecycleState.PAUSED)
+                                continue
+                            status = RunStatus.STOP_HOOK_PREVENTED
+                            error = feedback
+                            error_kind = "stop_hook_prevented"
+                    if status == RunStatus.COMPLETED:
+                        self._emit("answer", text=_preview(response.text, ANSWER_PREVIEW))
+                else:
+                    status = RunStatus.EMPTY
+                    self._emit("empty_response")
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                try:
+                    self.hooks.call("after_response", self.messages)
+                except Exception as exc:
+                    status, error = RunStatus.RUNTIME_ERROR, f"after-response hook failed: {exc}"[:1000]
+                    self._emit("runtime_error", category="hook", error=error)
+                    if self._journal_error:
+                        status, error = self._persistence_failure()
+                break
+
+            self.lifecycle.transition(LifecycleState.TOOLS_PENDING)
+            self.lifecycle.transition(LifecycleState.TOOLS_RUNNING)
+            calls_seen.extend(calls)
+            invocation_ids.update(call.id for call in calls)
+            for call in calls:
+                self._emit("tool_started", call_id=call.id, name=call.name,
+                           ordinal=call.ordinal,
+                           arguments=_preview_arguments(call.arguments))
+            if self._journal_error:
+                status, error = self._persistence_failure()
+                break
+            if self.journal is not None:
+                try:
+                    self.journal.start_tool_calls(self.run_id, calls)
+                except Exception as exc:
+                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                    status, error = self._persistence_failure()
+                    break
+            results = self._execute_calls(calls)
+            self._tool_seconds += sum(
+                self._tool_timings.get(result.call_id, 0.0) for result in results)
+            self.lifecycle.transition(LifecycleState.RESULTS_COMMITTED)
+            results_seen.extend(results)
+            if self.journal is not None:
+                try:
+                    for result in results:
+                        self.journal.finish_tool_call(self.run_id, result)
+                except Exception as exc:
+                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                    status, error = self._persistence_failure()
+                    break
+            for result in results:
+                self._emit("tool_completed", call_id=result.call_id, name=result.name,
+                           status=result.status, side_effect_unknown=result.side_effect_unknown,
+                           duration_seconds=round(
+                               self._tool_timings.get(result.call_id, 0.0), 3),
+                           output_chars=len(result.output or ""),
+                           output_preview=_preview(result.output,
+                                                   TOOL_OUTPUT_PREVIEW),
+                           error=(result.error or "")[:500],
+                           artifact_uri=result.artifact_uri or "")
+            if self._journal_error:
+                status, error = self._persistence_failure()
+                break
+            try:
+                result_messages = self.model.format_tool_results(results)
+                if any(not isinstance(item, Mapping) for item in result_messages):
+                    raise ProtocolError("tool result adapter must return message objects")
+            except Exception as exc:
+                status, error = RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
+                self._emit("runtime_error", category="protocol", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            if self.journal is not None:
+                try:
+                    self.journal.commit_tool_results(self.session_id, self.run_id,
+                                                     results, result_messages)
+                except Exception as exc:
+                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                    status, error = self._persistence_failure()
+                    break
+            self._append(result_messages)
+            try:
+                self.hooks.call("after_results", self.messages)
+            except Exception as exc:
+                status, error = RunStatus.RUNTIME_ERROR, f"after-results hook failed: {exc}"[:1000]
+                self._emit("runtime_error", category="hook", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            needs_followup = True
+            if any(result.side_effect_unknown for result in results):
+                status = RunStatus.NEEDS_RECONCILIATION
+                error = "one or more tool side effects have an unknown outcome"
+                self._emit("needs_reconciliation", calls=[
+                    result.call_id for result in results if result.side_effect_unknown
+                ])
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            if any(result.status == "approval_required" for result in results):
+                status = RunStatus.WAITING_APPROVAL
+                error = "one or more tool calls require explicit authorization"
+                self._emit("run_waiting_approval", calls=[
+                    result.call_id for result in results if result.status == "approval_required"
+                ])
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            failed_approval_records = [
+                result for result in results
+                if result.status == "not_started"
+                and result.error.startswith("approval request persistence failed:")
+            ]
+            if failed_approval_records:
+                status = RunStatus.PERSISTENCE_ERROR
+                error = failed_approval_records[0].error
+                self._emit("runtime_error", category="approval", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            status = self._stop_status() or RunStatus.COMPLETED
+            if status != RunStatus.COMPLETED:
+                break
+
+        if status == RunStatus.COMPLETED and self.max_turns and turns >= self.max_turns:
+            # A final text response on the last allowed turn is complete; a tool batch needs another model turn.
+            if needs_followup:
+                status = RunStatus.MAX_TURNS
+                error = "model turn limit reached after tools completed"
+                self._emit("turn_limit", limit=self.max_turns)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+        run_seconds = max(0.0, time.monotonic() - run_started_at)
+        cache_read_value = (cache_read_tokens
+                            if cache_read_complete and cache_read_reports
+                            and input_usage_complete else None)
+        cache_hit_rate = (round(cache_read_value / input_tokens, 4)
+                          if cache_read_value is not None and input_tokens > 0
+                          and cache_read_value <= input_tokens else None)
+        self._turn_id = ""
+        self._emit(
+            "run_summary", status=status.value, stop_reason=error,
+            error_kind=error_kind, retryable=retryable, turns=turns,
+            tool_calls=len(calls_seen), request_attempts=request_attempts,
+            input_tokens=input_tokens if input_usage_complete else None,
+            output_tokens=output_tokens if output_usage_complete else None,
+            cache_read_tokens=cache_read_value,
+            cache_hit_rate=cache_hit_rate,
+            usage_complete=input_usage_complete and output_usage_complete,
+            duration_seconds=round(run_seconds, 3),
+            model_seconds=round(model_seconds, 3),
+            tool_seconds=round(self._tool_seconds, 3),
+            model_calls=model_calls,
+            compactions=compaction_count,
+            ttft_seconds_avg=(round(sum(ttft_samples) / len(ttft_samples), 3)
+                              if ttft_samples else None))
+        if journal_started:
+            try:
+                self.journal.finish_run(
+                    self.session_id, self.run_id, status.value,
+                    {"turns": turns, "tool_calls": len(calls_seen), "error": error,
+                     "error_kind": error_kind, "retryable": retryable,
+                     "request_attempts": request_attempts,
+                     "max_request_attempts": self.request_budget.max_attempts,
+                     "max_model_tokens": self.request_budget.max_tokens,
+                     "accounted_model_tokens": (self.request_budget.tokens_used
+                                                 if self.request_budget.max_tokens is not None
+                                                 else None),
+                     "input_tokens": input_tokens if input_usage_complete else None,
+                     "output_tokens": output_tokens if output_usage_complete else None,
+                     "cache_read_tokens": cache_read_value,
+                     "cache_hit_rate": cache_hit_rate,
+                     "usage_complete": input_usage_complete and output_usage_complete,
+                     "duration_seconds": round(run_seconds, 3),
+                     "model_seconds": round(model_seconds, 3),
+                     "tool_seconds": round(self._tool_seconds, 3),
+                     "model_calls": model_calls,
+                     "compactions": compaction_count},
+                )
+            except Exception as exc:
+                status = RunStatus.PERSISTENCE_ERROR
+                error = f"runtime journal failed while finishing: {type(exc).__name__}: {exc}"[:1000]
+        self._close_lifecycle(status)
+        self._run_lifecycle_hooks(status, error, error_kind, turns)
+        return RunResult(
+            status, self.messages, turns, tuple(calls_seen), tuple(results_seen), error,
+            run_id=self.run_id, error_kind=error_kind, retryable=retryable,
+            request_attempts=request_attempts,
+            max_request_attempts=self.request_budget.max_attempts,
+            max_model_tokens=self.request_budget.max_tokens,
+            accounted_model_tokens=(self.request_budget.tokens_used
+                                    if self.request_budget.max_tokens is not None else None),
+            input_tokens=input_tokens if input_usage_complete else None,
+            output_tokens=output_tokens if output_usage_complete else None,
+            usage_complete=input_usage_complete and output_usage_complete,
+        )
+
+    _LIFECYCLE_FAILURE_STATUSES = frozenset({
+        RunStatus.MODEL_ERROR,
+        RunStatus.PROTOCOL_ERROR,
+        RunStatus.PERSISTENCE_ERROR,
+        RunStatus.RUNTIME_ERROR,
+        RunStatus.BUDGET_EXCEEDED,
+        RunStatus.DEADLINE_EXCEEDED,
+        RunStatus.NEEDS_RECONCILIATION,
+        RunStatus.INCOMPLETE,
+        RunStatus.BLOCKED,
+        RunStatus.EMPTY,
+        RunStatus.STOP_HOOK_PREVENTED,
+    })
+
+    def _close_lifecycle(self, status: RunStatus) -> None:
+        target = {
+            RunStatus.COMPLETED: LifecycleState.COMPLETED,
+            RunStatus.WAITING_APPROVAL: LifecycleState.WAITING_APPROVAL,
+            RunStatus.NEEDS_RECONCILIATION: LifecycleState.NEEDS_RECONCILIATION,
+            RunStatus.CANCELLED: LifecycleState.CANCELLED,
+            RunStatus.MAX_TURNS: LifecycleState.PAUSED,
+        }.get(status, LifecycleState.FAILED)
+        self.lifecycle.arrive(target)
+
+    def _ask_stop_hook(self, status: RunStatus, error: str,
+                       error_kind: str, turns: int) -> ToolHookDecision | None:
+        context = LifecycleHookContext(
+            session_id=self.session_id, run_id=self.run_id, phase="stop",
+            status=status.value, reason=error, turns=turns,
+            error_kind=error_kind if status in self._LIFECYCLE_FAILURE_STATUSES else "")
+        try:
+            decision = self.hooks.call("on_stop", context)
+        except (HookTimeoutError, Exception) as exc:
+            self._emit(
+                "lifecycle_hook_error", phase="stop",
+                error=f"{type(exc).__name__}: {exc}"[:1000])
+            return None
+        if decision is None:
+            return None
+        if not isinstance(decision, ToolHookDecision):
+            self._emit("runtime_error", category="hook",
+                       error="on_stop hook must return ToolHookDecision or None")
+            return None
+        return decision
+
+    def _run_lifecycle_hooks(self, status: RunStatus, error: str,
+                             error_kind: str, turns: int) -> None:
+        is_failure = status in self._LIFECYCLE_FAILURE_STATUSES
+        context = LifecycleHookContext(
+            session_id=self.session_id, run_id=self.run_id,
+            phase="failure" if is_failure else "stop",
+            status=status.value, reason=error, turns=turns,
+            error_kind=error_kind if is_failure else "")
+        event = "on_failure" if is_failure else "on_stop"
+        try:
+            self.hooks.call(event, context)
+        except (HookTimeoutError, Exception) as exc:
+            # 观察类钩子失败不能改变运行结果，只记录事件。
+            self._emit(
+                "lifecycle_hook_error",
+                phase=context.phase,
+                error=f"{type(exc).__name__}: {exc}"[:1000])

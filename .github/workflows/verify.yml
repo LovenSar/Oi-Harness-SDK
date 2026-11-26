@@ -1,0 +1,68 @@
+name: Verify source and Docker images
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      docker_acceptance:
+        description: Build full amd64 tool image and run Docker smoke
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: python verify_package.py
+      - run: python deployment/release.py init
+      - run: python deployment/validate.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: offline-validation, path: verification/}
+  test:
+    name: pytest on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - name: Install pytest
+        run: python -m pip install --upgrade pytest
+      - name: Run the test suite
+        run: python -m pytest tests/ evidence_compass/tests brain/tests -q
+  docker:
+    if: github.event_name == 'workflow_dispatch' && inputs.docker_acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          python verify_package.py
+          docker compose --profile build build --pull
+          docker pull python:3.12-slim
+      - run: python deployment/docker_smoke.py
+        env:
+          BINSHAO_DISPOSABLE_TEST_HOST: '1'
+      - run: python -m unittest discover -s brain/tests -p test_ctfy.py -v
+        env:
+          AOVS_TEST_DOCKER: '1'
+          PYTHONPATH: brain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-smoke
+          path: |
+            verification/docker-smoke.log
+            verification/docker-acceptance.json

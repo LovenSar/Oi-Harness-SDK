@@ -1,0 +1,7 @@
+# 10-blockchain-analysis：需要 z3 4.12 / web3 7 的分析工具，装在独立虚拟环境
+z3-solver==4.12.6.0
+web3>=7.10,<8
+eth-abi>=5.0.1,<6
+eth-utils>=5.0,<6
+slither-analyzer>=0.10
+halmos>=0.3

@@ -1,0 +1,5 @@
+# 07-android：APK 解析、加固识别与动态 Hook
+-r 05-reverse.txt
+pyaxmlparser>=0.3
+asn1crypto>=1.5
+pycryptodome>=3.20

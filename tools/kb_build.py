@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Build the local four-category knowledge corpus and SQLite FTS5 index."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import kb_index
+import kb_sources
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--case-root", type=Path,
+                        default=HERE.parent / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
+    parser.add_argument("--out", type=Path, default=HERE.parent / "knowledge_local")
+    parser.add_argument("--attack-full", type=Path, default=None)
+    parser.add_argument("--no-index", action="store_true")
+    args = parser.parse_args()
+
+    case_root = args.case_root
+    if not (case_root / "SlowDatabase_AB").is_dir():
+        raise SystemExit(f"case archive not found: {case_root}")
+    out = args.out
+    corpus = out / "corpus"
+    corpus.mkdir(parents=True, exist_ok=True)
+    attack_full = args.attack_full
+    if attack_full is None:
+        candidate = out / "sources" / "enterprise-attack.json"
+        attack_full = candidate if candidate.exists() else None
+
+    docs = kb_sources.build_all(case_root, HERE.parent, attack_full, out / "sources" / "cve")
+    entries = []
+    for doc in docs:
+        entries.append(kb_sources.write_doc(out, doc))
+    manifest = {"generated_from": str(case_root), "root": str(out),
+                "docs": entries, "counts": {}}
+    for entry in entries:
+        manifest["counts"][entry["category"]] = manifest["counts"].get(entry["category"], 0) + 1
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1),
+                                       encoding="utf-8")
+    print("docs:", manifest["counts"], "total", len(entries))
+
+    if not args.no_index:
+        index_path = out / "index" / "knowledge.sqlite"
+        con = kb_index.connect(index_path)
+        con.executescript("DROP TABLE IF EXISTS chunks; DROP TABLE IF EXISTS docs;")
+        kb_index.create(con)
+        by_id = {doc["id"]: doc for doc in docs}
+        for entry in entries:
+            doc = dict(by_id[entry["id"]])
+            doc["path"] = entry["path"]
+            doc["bytes"] = entry["bytes"]
+            kb_index.insert_doc(con, doc)
+        kb_index.finalize(con)
+        print("index:", index_path, kb_index.stats(con))
+        con.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

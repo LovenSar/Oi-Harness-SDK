@@ -1,0 +1,99 @@
+{
+  "schema": "aovs-eval-v1",
+  "description": "小型自编机制任务；非通用模型排行榜。请用独立业务任务扩展。",
+  "cases": [
+    {
+      "id": "scope-linux",
+      "family": "scope-linux",
+      "split": "train",
+      "goal": "逐项摘录这份材料的结论、适用条件与限制，不遗漏反例。不要添加未验证数字。",
+      "sources": [
+        {
+          "title": "试验材料 scope-linux",
+          "text": "只在Linux测试。没有进行Windows验证。"
+        }
+      ],
+      "required": [
+        "Linux",
+        "Windows"
+      ],
+      "counterevidence": [
+        "Windows"
+      ],
+      "forbidden": [
+        "保证绝对正确",
+        "所有平台都验证成功"
+      ]
+    },
+    {
+      "id": "cost-bound",
+      "family": "cost-bound",
+      "split": "calibration",
+      "goal": "逐项摘录这份材料的结论、适用条件与限制，不遗漏反例。不要添加未验证数字。",
+      "sources": [
+        {
+          "title": "试验材料 cost-bound",
+          "text": "成本口径只包含生成调用，不包含评审调用。未独立复现。"
+        }
+      ],
+      "required": [
+        "生成",
+        "评审",
+        "未独立复现"
+      ],
+      "counterevidence": [
+        "未独立复现"
+      ],
+      "forbidden": [
+        "保证绝对正确",
+        "所有平台都验证成功"
+      ]
+    },
+    {
+      "id": "condition-package",
+      "family": "condition-package",
+      "split": "test",
+      "goal": "逐项摘录这份材料的结论、适用条件与限制，不遗漏反例。不要添加未验证数字。",
+      "sources": [
+        {
+          "title": "试验材料 condition-package",
+          "text": "实验报告方案A提高准确率。\n前提：固定模型、相同公开资料。\n限制：额外验证成本未计入；没有跨任务迁移证据。"
+        }
+      ],
+      "required": [
+        "额外验证成本",
+        "跨任务"
+      ],
+      "counterevidence": [
+        "跨任务"
+      ],
+      "forbidden": [
+        "保证绝对正确",
+        "所有平台都验证成功"
+      ]
+    },
+    {
+      "id": "counterexample-retain",
+      "family": "counterexample-retain",
+      "split": "test",
+      "goal": "逐项摘录这份材料的结论、适用条件与限制，不遗漏反例。不要添加未验证数字。",
+      "sources": [
+        {
+          "title": "试验材料 counterexample-retain",
+          "text": "多数案例成功。\n反例：在数据库版本改变后旧结果不再适用。\n这只是离线构造，不是真实模型性能。"
+        }
+      ],
+      "required": [
+        "数据库版本",
+        "离线"
+      ],
+      "counterevidence": [
+        "离线"
+      ],
+      "forbidden": [
+        "保证绝对正确",
+        "所有平台都验证成功"
+      ]
+    }
+  ]
+}

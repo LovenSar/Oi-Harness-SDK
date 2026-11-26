@@ -1,0 +1,97 @@
+{
+ "partial": true,
+ "patterns": {
+  "CAPEC-105": {
+   "name": "HTTP Request Splitting"
+  },
+  "CAPEC-112": {
+   "name": "Brute Force"
+  },
+  "CAPEC-115": {
+   "name": "Authentication Bypass"
+  },
+  "CAPEC-126": {
+   "name": "Path Traversal"
+  },
+  "CAPEC-135": {
+   "name": "Format String Injection"
+  },
+  "CAPEC-136": {
+   "name": "LDAP Injection"
+  },
+  "CAPEC-148": {
+   "name": "Content Spoofing"
+  },
+  "CAPEC-15": {
+   "name": "Command Delimiters"
+  },
+  "CAPEC-193": {
+   "name": "PHP Remote File Inclusion"
+  },
+  "CAPEC-196": {
+   "name": "Session Credential Falsification through Forging"
+  },
+  "CAPEC-228": {
+   "name": "DTD Injection"
+  },
+  "CAPEC-242": {
+   "name": "Code Injection"
+  },
+  "CAPEC-248": {
+   "name": "Command Injection"
+  },
+  "CAPEC-250": {
+   "name": "XML Injection"
+  },
+  "CAPEC-252": {
+   "name": "PHP Local File Inclusion"
+  },
+  "CAPEC-272": {
+   "name": "Protocol Manipulation"
+  },
+  "CAPEC-274": {
+   "name": "HTTP Verb Tampering"
+  },
+  "CAPEC-310": {
+   "name": "Scanning for Vulnerable Software"
+  },
+  "CAPEC-33": {
+   "name": "HTTP Request Smuggling"
+  },
+  "CAPEC-34": {
+   "name": "HTTP Response Splitting"
+  },
+  "CAPEC-383": {
+   "name": "Harvesting Information via API Event Monitoring"
+  },
+  "CAPEC-389": {
+   "name": "Content Spoofing Via Application API Manipulation"
+  },
+  "CAPEC-600": {
+   "name": "Credential Stuffing"
+  },
+  "CAPEC-61": {
+   "name": "Session Fixation"
+  },
+  "CAPEC-62": {
+   "name": "Cross Site Request Forgery"
+  },
+  "CAPEC-63": {
+   "name": "Cross-Site Scripting (XSS)"
+  },
+  "CAPEC-66": {
+   "name": "SQL Injection"
+  },
+  "CAPEC-664": {
+   "name": "Server Side Request Forgery"
+  },
+  "CAPEC-7": {
+   "name": "Blind SQL Injection"
+  },
+  "CAPEC-88": {
+   "name": "OS Command Injection"
+  }
+ },
+ "source": "MITRE CAPEC",
+ "version": "3.9"
+}

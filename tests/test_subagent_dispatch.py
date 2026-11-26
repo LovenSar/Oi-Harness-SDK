@@ -1,0 +1,156 @@
+"""Same-process sub-agent dispatch and parent budget charge-back."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
+import local_chat
+from agent_runtime.budget import RequestAttemptBudget
+from agent_runtime.contracts import RunResult, RunStatus
+from agent_runtime.storage import SQLiteRuntimeStore
+from agent_runtime.tasks import (ChildRuntime, SubagentDispatcher,
+                                 SubagentRequest, SubtaskKernel)
+from local_chat_fakes import FakeAgent
+
+
+CHILD_TASK = "look at the readme and report"
+
+
+class SubagentAgent(FakeAgent):
+    """A parent that dispatches one child, and a child that answers."""
+
+    def llm(self, messages):
+        self.seen.append(json.dumps(messages, ensure_ascii=False))
+        child = any(message.get("role") == "user"
+                    and message.get("content") == CHILD_TASK
+                    for message in messages)
+        if child:
+            self.last_reasoning = "child reasoning"
+            return "child found the readme", None
+        if any("Tool results:" in str(message.get("content", ""))
+               for message in messages):
+            self.last_reasoning = "parent reasoning"
+            return "the child reported the readme", None
+        self.last_reasoning = "parent reasoning"
+        return json.dumps({"tool": "subagent", "task": CHILD_TASK}), None
+
+    def parse_tool_calls(self, reply):
+        if str(reply).startswith("{"):
+            try:
+                call = json.loads(reply)
+            except json.JSONDecodeError:
+                call = {}
+            return [call] if call.get("tool") else []
+        return []
+
+
+class ParentBudgetChargeBackTests(unittest.TestCase):
+    def test_child_usage_charges_back_to_the_parent_budget(self):
+        parent = RequestAttemptBudget(10, 180)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.derive_budget(requested_tokens=180)
+        kernel.create_child("child", child, depth=1)
+        self.assertEqual(parent.tokens_used, 0)
+
+        child.begin_request()
+        child.reserve_attempt(60)
+        child.settle_request(60, 0)
+
+        self.assertEqual(child.tokens_used, 60)
+        self.assertEqual(parent.tokens_used, 60)
+        self.assertEqual(parent.tokens_remaining, 120)
+
+    def test_a_running_child_keeps_its_ceiling_from_the_parent(self):
+        parent = RequestAttemptBudget(10, 180)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        first = kernel.derive_budget(requested_tokens=180)
+        kernel.create_child("first", first, depth=1)
+
+        first.begin_request()
+        first.reserve_attempt(100)
+        second = kernel.derive_budget(requested_tokens=180)
+
+        # The running child may still spend the whole ceiling it was given,
+        # so the parent cannot hand the same remainder to a second child.
+        self.assertEqual(second.max_tokens, 0)
+
+
+class SubagentDispatcherTests(unittest.TestCase):
+    def test_the_dispatcher_returns_a_receipt_and_citable_refs(self):
+        parent = RequestAttemptBudget(10, 180)
+
+        class FakeChild:
+            def run(self):
+                return RunResult(RunStatus.COMPLETED,
+                                 [{"role": "assistant", "content": "found it"}],
+                                 1, (), (), run_id="child-run")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=FakeChild(), session_id="child-session")
+
+        dispatcher = SubagentDispatcher(parent, build_child=build_child,
+                                       parent_session_id="parent-session")
+        receipt = dispatcher.dispatch(
+            SubagentRequest(task="look around", label="scout"))
+
+        self.assertEqual(receipt.status, "completed")
+        self.assertEqual(receipt.summary, "found it")
+        self.assertEqual(receipt.session_id, "child-session")
+        self.assertEqual(receipt.run_id, "child-run")
+        self.assertEqual(dispatcher.refs, ("subtask:scout:completed",))
+
+    def test_a_failed_child_is_recorded_as_a_failure(self):
+        parent = RequestAttemptBudget(10, 180)
+
+        class FailedChild:
+            def run(self):
+                return RunResult(RunStatus.MODEL_ERROR, [], 0, (), (),
+                                 run_id="child-run")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=FailedChild(), session_id="child-session")
+
+        dispatcher = SubagentDispatcher(parent, build_child=build_child)
+        receipt = dispatcher.dispatch(SubagentRequest(task="look around"))
+
+        self.assertEqual(receipt.status, "model_error")
+        self.assertEqual(dispatcher.refs[0].split(":")[-1], "failed")
+
+
+class LocalChatSubagentTests(unittest.TestCase):
+    def test_the_chat_dispatches_a_child_and_the_checkpoint_cites_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            work.mkdir()
+            store = SQLiteRuntimeStore(root / "runtime.sqlite3")
+            chat = local_chat.Chat(SubagentAgent(), work, None, store=store,
+                                   domain="programming")
+            try:
+                events = chat.run_turn("please dispatch a child")
+                kinds = {event.get("kind") for event in events}
+                self.assertIn("tool", kinds)
+                tools = [event for event in events if event.get("kind") == "tool"]
+                self.assertEqual(tools[0]["name"], "subagent")
+                self.assertIn("child found the readme", tools[0]["output"])
+                page = store.ui_events_after(chat.session_id, 0, limit=500)
+                notes = [str(event.get("text", ""))
+                         for event in page["events"]
+                         if event.get("kind") == "note"]
+                self.assertTrue(any("subagent" in text for text in notes))
+                checkpoint = store.load_latest_checkpoint(chat.session_id)
+                refs = checkpoint["state"]["subtask_refs"]
+                self.assertEqual(len(refs), 1)
+                self.assertTrue(refs[0].startswith(
+                    "subtask:child-"))
+            finally:
+                chat.shutdown()
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

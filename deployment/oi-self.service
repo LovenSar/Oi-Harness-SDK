@@ -1,0 +1,28 @@
+[Unit]
+Description=Oi-CTF-Harness self commander (in-house core, no Claude SDK)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+Conflicts=oi-commander.service
+
+[Service]
+Type=simple
+WorkingDirectory=/app/cases
+EnvironmentFile=/root/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/oi-agent/self
+Environment=CHAMPION_RUNTIME=core
+Environment=PATH=/opt/oi-agent/venv/bin:/opt/oi-agent/runtime/usr/local/bin:/opt/oi-agent/runtime/opt/ctf-tools/jdk-25/bin:/usr/local/bin:/usr/bin:/bin
+Environment=JAVA_HOME=/opt/oi-agent/runtime/opt/ctf-tools/jdk-25
+ExecStart=/opt/oi-agent/venv/bin/python -u /opt/oi-agent/commander_self.py --loop --interval 15
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+MemoryHigh=5G
+MemoryMax=6G
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

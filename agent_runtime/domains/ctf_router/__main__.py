@@ -1,0 +1,353 @@
+"""CLI for the CTF router.
+
+Without a platform base URL and token the command runs in dry-run mode and
+never touches the network. Real mode needs an explicit worker command so the
+production wiring stays a configuration decision rather than a hidden default.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+from collections import Counter
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from agent_runtime.orchestration import MailboxStore
+
+from .board import RouterBoard
+from .commander import Commander, CommanderConfig
+from .contracts import RouterError
+from .ctfy import CtfyPlatformClient
+from .import_session import import_sessions
+from .platform import PlatformClient, PlatformError
+from .scheduler import Scheduler
+from .supervisor import RouterSupervisor
+from .verifier import FlagVerifier
+from .worker import CommandWorker
+
+DEFAULT_DB = "ctf_router.sqlite3"
+DEFAULT_TOKEN_ENV = "BENCHMARK_TOKEN"
+CTFY_TOKEN_ENV = "CTFY_TOKEN"
+API_STYLE_AUTO = "auto"
+API_STYLE_LEGACY = "legacy"
+API_STYLE_CTFY = "ctfy"
+API_STYLES = (API_STYLE_AUTO, API_STYLE_LEGACY, API_STYLE_CTFY)
+CTFY_HOST = "ctfy.io"
+DEFAULT_WORKERS = 5
+DEFAULT_ACTIVE_SLOTS = 3
+DEFAULT_TICK_SECONDS = 2.0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m agent_runtime.domains.ctf_router",
+        description="Route CTF challenges across workers under a configurable "
+                    "active-lease limit.")
+    parser.add_argument(
+        "--db", default=os.environ.get("CTF_ROUTER_DB", DEFAULT_DB),
+        help="SQLite board path (default: %(default)s)")
+    parser.add_argument(
+        "--status", default=os.environ.get("CTF_ROUTER_STATUS", ""),
+        help=("JSON status snapshot for the local web console; default is "
+              "router_status.json beside --db"))
+    parser.add_argument(
+        "--platform-base",
+        default=(os.environ.get("BENCHMARK_BASE_URL")
+                 or os.environ.get("CTFY_PLATFORM_URL") or ""),
+        help="benchmark base URL; missing credentials imply --dry-run")
+    parser.add_argument(
+        "--api-style", choices=API_STYLES, default=API_STYLE_AUTO,
+        help=("platform API variant; auto picks ctfy for a ctfy.io host or "
+              "when --competition-id is set, legacy otherwise "
+              "(default: %(default)s)"))
+    parser.add_argument(
+        "--competition-id",
+        default=os.environ.get("CTFY_COMPETITION_ID", ""),
+        help="ctfy.io competition id (default: CTFY_COMPETITION_ID)")
+    parser.add_argument(
+        "--token-env", default=None,
+        help=("environment variable holding the platform token; defaults to "
+              "CTFY_TOKEN for ctfy and BENCHMARK_TOKEN for legacy"))
+    parser.add_argument(
+        "--list-remote", action="store_true",
+        help=("list remote challenges once and exit; never starts an instance "
+              "or submits a flag"))
+    parser.add_argument(
+        "--only", default=os.environ.get("CTF_ROUTER_ONLY", ""),
+        help=("comma-separated challenge ids to schedule; empty schedules all; "
+              "list-remote also filters to this set"))
+    parser.add_argument(
+        "--seed-session", action="append", default=[],
+        help=("single-agent session directory to import before the first tick; "
+              "may be repeated; only structured facts/dossiers are imported"))
+    parser.add_argument(
+        "--workers", type=int, default=DEFAULT_WORKERS,
+        help=f"worker count, at most 5; 0 uses the default (default: {DEFAULT_WORKERS})")
+    parser.add_argument(
+        "--active-slots", type=int, default=DEFAULT_ACTIVE_SLOTS,
+        help="platform active-instance slots (default: %(default)s)")
+    parser.add_argument(
+        "--tick", type=float, default=DEFAULT_TICK_SECONDS,
+        help="seconds between router ticks (default: %(default)s)")
+    parser.add_argument(
+        "--worker-timeout", type=float, default=None,
+        help=("hard wall-clock seconds per worker; overrides the median-derived "
+              "task budget when set (for example 1800 for hard challenges)"))
+    parser.add_argument(
+        "--budget-scale", type=float, default=1.0,
+        help=("multiply the difficulty budget and stall threshold; use 6 for a "
+              "long-session commander profile (default: %(default)s)"))
+    parser.add_argument(
+        "--commander", action="store_true",
+        help=("ask the model for bounded router advice on continue/extend/"
+              "handoff/park; close and verify stay rule-owned"))
+    parser.add_argument(
+        "--commander-interval", type=float, default=60.0,
+        help="seconds between commander requests (default: %(default)s)")
+    parser.add_argument(
+        "--duration", type=float, default=None,
+        help="stop after this many seconds; default runs until interrupted")
+    parser.add_argument(
+        "--keep-containers", action="store_true",
+        help="leave active platform instances running when the router exits")
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="print local state and exit without any platform request")
+    parser.add_argument(
+        "--work-root", default="work",
+        help="parent directory for per-challenge worker directories")
+    parser.add_argument(
+        "--command", default=os.environ.get("CTF_ROUTER_WORKER_COMMAND", ""),
+        help=("worker command with {work_dir}, {challenge_code}, {worker_id}, "
+              "{intent_id}, and {task_json} placeholders; required in real mode"))
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    style = _resolve_api_style(args)
+    token_env = _resolve_token_env(args, style)
+    competition_id = str(getattr(args, "competition_id", "") or "").strip()
+    if style == API_STYLE_CTFY and not competition_id:
+        _print({
+            "error": "ctfy mode requires --competition-id or CTFY_COMPETITION_ID",
+            "api_style": style,
+        })
+        return 2
+    token = str(os.environ.get(token_env, "") or "").strip()
+    board = None
+    try:
+        if args.list_remote and not args.dry_run:
+            return _run_list_remote(args, token, style, token_env)
+        board = RouterBoard(args.db, lease_limit=args.active_slots)
+        dry_run = bool(args.dry_run or not args.platform_base or not token)
+        if dry_run:
+            _print(_dry_run_summary(board, args, token_present=bool(token),
+                                    token_env=token_env, api_style=style))
+            return 0
+        if not str(args.command or "").strip():
+            _print({
+                "error": "real mode requires --command or CTF_ROUTER_WORKER_COMMAND",
+                "hint": "use --dry-run to inspect local board state without the platform",
+            })
+            return 2
+        _print(_run_router(board, args, token))
+        return 0
+    except KeyboardInterrupt:
+        _print({"stopped": "interrupted"})
+        return 130
+    except (ValueError, OSError, RouterError, PlatformError) as exc:
+        _print({"error": str(exc)[:300]})
+        return 2
+    finally:
+        if board is not None:
+            board.close()
+
+
+def _resolve_api_style(args) -> str:
+    style = str(getattr(args, "api_style", "") or API_STYLE_AUTO).strip().lower()
+    if style in {API_STYLE_LEGACY, API_STYLE_CTFY}:
+        return style
+    if str(getattr(args, "competition_id", "") or "").strip():
+        return API_STYLE_CTFY
+    host = _hostname(getattr(args, "platform_base", ""))
+    if host == CTFY_HOST or host.endswith("." + CTFY_HOST):
+        return API_STYLE_CTFY
+    return API_STYLE_LEGACY
+
+
+def _resolve_token_env(args, style: str) -> str:
+    explicit = str(getattr(args, "token_env", "") or "").strip()
+    if explicit:
+        return explicit
+    return CTFY_TOKEN_ENV if style == API_STYLE_CTFY else DEFAULT_TOKEN_ENV
+
+
+def _hostname(base_url: str) -> str:
+    try:
+        return str(urlsplit(str(base_url or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+class _OnlyChallenges:
+    """Filter a platform client to an explicit challenge set."""
+
+    def __init__(self, inner, codes: set[str]):
+        self._inner = inner
+        self._codes = frozenset(codes)
+
+    def list_challenges(self):
+        return [challenge for challenge in self._inner.list_challenges()
+                if challenge.code in self._codes]
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _only_codes(value: str) -> set[str]:
+    return {item.strip() for item in str(value or "").split(",") if item.strip()}
+
+
+def _effective_workers(args) -> int:
+    workers = int(getattr(args, "workers", 0) or 0)
+    if workers <= 0:
+        return DEFAULT_WORKERS
+    return max(1, min(DEFAULT_WORKERS, workers))
+
+
+def _build_platform(args, token: str):
+    """Build the selected platform client; the token is never logged."""
+    if _resolve_api_style(args) == API_STYLE_CTFY:
+        platform = CtfyPlatformClient(
+            args.platform_base, token,
+            str(getattr(args, "competition_id", "") or "").strip(),
+            timeout=15.0, retry_attempts=2)
+    else:
+        platform = PlatformClient(args.platform_base, token)
+    only = _only_codes(getattr(args, "only", ""))
+    return _OnlyChallenges(platform, only) if only else platform
+
+
+def _run_list_remote(args, token: str, style: str, token_env: str) -> int:
+    if not str(args.platform_base or "").strip() or not token:
+        _print({
+            "error": "list-remote requires a platform base and a token",
+            "api_style": style,
+            "token_env": token_env,
+            "token_present": bool(token),
+        })
+        return 2
+    platform = _build_platform(args, token)
+    challenges = platform.list_challenges()
+    _print({
+        "mode": "list-remote",
+        "api_style": style,
+        "platform_base": platform.base_url,
+        "competition_id": str(getattr(args, "competition_id", "") or "").strip(),
+        "challenges": [
+            {"id": challenge.code, "difficulty": challenge.difficulty,
+             "flag_count": int(challenge.flag_count),
+             "solved": int(challenge.correct_flags),
+             "container_status": challenge.container_status}
+            for challenge in sorted(challenges, key=lambda item: item.code)
+        ],
+    })
+    return 0
+
+
+def _run_router(board: RouterBoard, args, token: str) -> dict:
+    seeded = import_sessions(board, args.seed_session) if args.seed_session else []
+    scheduler = Scheduler(board, lease_limit=args.active_slots,
+                          worker_slots=_effective_workers(args),
+                          budget_scale=args.budget_scale)
+    platform = _build_platform(args, token)
+    verifier = FlagVerifier(board, platform)
+    executor = CommandWorker(args.command, work_root=args.work_root)
+    status_path = (args.status or
+                   str(Path(args.db).with_name("router_status.json")))
+    commander = None
+    if args.commander:
+        config = CommanderConfig.from_env()
+        if config is None:
+            raise ValueError(
+                "commander requires LLM_BASE_URL, LLM_MODEL, and LLM_API_KEY")
+        commander = Commander(config)
+    mailbox = None
+    if str(board.path) != ":memory:":
+        mailbox = MailboxStore(Path(board.path).with_name("mailbox.sqlite3"))
+    try:
+        supervisor = RouterSupervisor(
+            board, scheduler, platform, verifier, executor,
+            tick_seconds=args.tick, max_workers=args.workers,
+            active_slots=args.active_slots, work_root=args.work_root,
+            worker_timeout_seconds=args.worker_timeout,
+            status_path=status_path, keep_alive=True,
+            commander=commander, commander_interval=args.commander_interval,
+            mailbox=mailbox)
+
+        def _request_stop(_signum, _frame):
+            supervisor.stop()
+
+        for name in ("SIGINT", "SIGTERM"):
+            handler = getattr(signal, name, None)
+            if handler is not None:
+                try:
+                    signal.signal(handler, _request_stop)
+                except (OSError, ValueError):
+                    pass
+        try:
+            result = supervisor.run(duration=args.duration)
+        finally:
+            supervisor.shutdown(close_containers=not args.keep_containers)
+    finally:
+        if mailbox is not None:
+            mailbox.close()
+    result["db"] = str(board.path)
+    result["platform"] = platform.base_url
+    result["api_style"] = _resolve_api_style(args)
+    result["worker_slots"] = _effective_workers(args)
+    result["worker_auto_sizing"] = int(getattr(args, "workers", 0) or 0) <= 0
+    result["active_slots"] = args.active_slots
+    result["status_path"] = str(status_path)
+    result["seeded_sessions"] = seeded
+    return result
+
+
+def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
+                     token_env: str, api_style: str) -> dict:
+    challenges = board.list_challenges()
+    by_status = Counter(challenge.status for challenge in challenges)
+    scheduler = Scheduler(board, lease_limit=args.active_slots,
+                          worker_slots=_effective_workers(args),
+                          budget_scale=args.budget_scale)
+    next_candidates = [challenge.code for challenge in
+                       scheduler.next_candidates(limit=args.active_slots)]
+    return {
+        "mode": "dry-run",
+        "reason": "explicit --dry-run" if args.dry_run else "missing platform credentials",
+        "db": str(board.path),
+        "api_style": api_style,
+        "platform_base": args.platform_base,
+        "token_env": token_env,
+        "token_present": token_present,
+        "challenges": len(challenges),
+        "by_status": dict(sorted(by_status.items())),
+        "next_candidates": next_candidates,
+        "worker_slots": _effective_workers(args),
+        "worker_auto_sizing": int(getattr(args, "workers", 0) or 0) <= 0,
+        "active_slots": args.active_slots,
+        "tick_seconds": args.tick,
+        "worker_timeout_seconds": args.worker_timeout,
+        "work_root": str(Path(args.work_root)),
+    }
+
+
+def _print(value: dict) -> None:
+    print(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

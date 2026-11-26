@@ -1,0 +1,10 @@
+# 10-blockchain：链交互、编译器管理与字节码分析（主环境）
+-r 00-base.txt
+web3>=8.0
+eth-abi>=6.0
+eth-utils>=5.3
+eth-typing>=5.0
+py-evm>=0.10
+vyper>=0.4
+solc-select>=1.0
+evmole>=0.6

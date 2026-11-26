@@ -1,0 +1,283 @@
+"""Thread-safe request-attempt and estimated-token admission for one run."""
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+
+class RequestAttemptBudget:
+    """Atomically admit model attempts and conservatively reserve run tokens."""
+
+    def __init__(self, max_attempts: int | None = None,
+                 max_tokens: int | None = None, *,
+                 initial_attempts: int = 0,
+                 initial_tokens_used: int = 0,
+                 on_reserve: Callable[[int, int, int], bool | None] | None = None,
+                 on_settle: Callable[[int], None] | None = None) -> None:
+        if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 0):
+            raise ValueError("max_attempts must be a non-negative integer or None")
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 0):
+            raise ValueError("max_tokens must be a non-negative integer or None")
+        if type(initial_attempts) is not int or initial_attempts < 0:
+            raise ValueError("initial_attempts must be a non-negative integer")
+        if type(initial_tokens_used) is not int or initial_tokens_used < 0:
+            raise ValueError("initial_tokens_used must be a non-negative integer")
+        if on_reserve is not None and not callable(on_reserve):
+            raise TypeError("on_reserve must be callable or None")
+        if on_settle is not None and not callable(on_settle):
+            raise TypeError("on_settle must be callable or None")
+        self.max_attempts = max_attempts
+        self.max_tokens = max_tokens
+        self._attempts_used = initial_attempts
+        self._tokens_used = initial_tokens_used
+        self._tokens_reserved = 0
+        self._request_tokens_reserved = 0
+        self._request_active = False
+        self._last_exhausted_reason = ""
+        self._on_reserve = on_reserve
+        self._on_settle = on_settle
+        self._lock = threading.Lock()
+
+    def begin_request(self) -> None:
+        if self.max_tokens is None:
+            return
+        with self._lock:
+            if self._request_active:
+                raise RuntimeError("a model token reservation is already active")
+            self._request_active = True
+            self._request_tokens_reserved = 0
+
+    def reserve_attempt(self, token_reservation: int = 0) -> bool:
+        if type(token_reservation) is not int or token_reservation < 0:
+            raise ValueError("token_reservation must be a non-negative integer")
+        with self._lock:
+            if self.max_attempts is not None and self._attempts_used >= self.max_attempts:
+                self._last_exhausted_reason = "request_attempts"
+                return False
+            if self.max_tokens is not None and not self._request_active:
+                raise RuntimeError("begin_request must precede token-budget admission")
+            if (self.max_tokens is not None
+                    and self._tokens_used + self._tokens_reserved + token_reservation
+                    > self.max_tokens):
+                self._last_exhausted_reason = "model_tokens"
+                return False
+            self._attempts_used += 1
+            self._last_exhausted_reason = ""
+            if self.max_tokens is not None:
+                self._tokens_reserved += token_reservation
+                if self._request_active:
+                    self._request_tokens_reserved += token_reservation
+            if self._on_reserve is not None:
+                try:
+                    persisted = self._on_reserve(
+                        self._attempts_used, self._tokens_used, self._tokens_reserved)
+                except Exception:
+                    persisted = False
+                if persisted is False:
+                    self._last_exhausted_reason = "persistence"
+                    return False
+            return True
+
+    def settle_request(self, input_tokens: int | None,
+                       output_tokens: int | None) -> int:
+        """Settle actual usage, or charge the reservation when usage is unknown."""
+        if self.max_tokens is None:
+            return 0
+        for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"{name} must be a non-negative integer or None")
+        with self._lock:
+            if not self._request_active:
+                return 0
+            reserved = self._request_tokens_reserved
+            self._tokens_reserved = max(0, self._tokens_reserved - reserved)
+            charged = (input_tokens + output_tokens
+                       if input_tokens is not None and output_tokens is not None else reserved)
+            self._tokens_used += charged
+            self._request_active = False
+            self._request_tokens_reserved = 0
+        if self._on_settle is not None:
+            # A nested budget charges its parent here, so the parent ledger
+            # reflects the whole tree and not only its own requests.
+            self._on_settle(charged)
+        return charged
+
+    def charge_nested_tokens(self, tokens: int) -> int:
+        """Charge tokens a nested budget settled onto this budget."""
+        if type(tokens) is not int or tokens < 0:
+            raise ValueError("tokens must be a non-negative integer")
+        with self._lock:
+            if self.max_tokens is None:
+                return 0
+            self._tokens_used += tokens
+            return self._tokens_used
+
+    @property
+    def attempts_used(self) -> int:
+        with self._lock:
+            return self._attempts_used
+
+    @property
+    def tokens_used(self) -> int:
+        with self._lock:
+            return self._tokens_used
+
+    @property
+    def tokens_reserved(self) -> int:
+        with self._lock:
+            return self._tokens_reserved
+
+    @property
+    def tokens_remaining(self) -> int | None:
+        with self._lock:
+            if self.max_tokens is None:
+                return None
+            return max(0, self.max_tokens - self._tokens_used - self._tokens_reserved)
+
+    @property
+    def exhausted_reason(self) -> str:
+        with self._lock:
+            if self.max_attempts is not None and self._attempts_used >= self.max_attempts:
+                return "request_attempts"
+            if (self.max_tokens is not None
+                    and self._tokens_used + self._tokens_reserved >= self.max_tokens):
+                return "model_tokens"
+            return self._last_exhausted_reason
+
+    @property
+    def exhausted(self) -> bool:
+        return bool(self.exhausted_reason)
+
+    @property
+    def usage_ratio(self) -> float:
+        """请求次数与模型令牌两维占用率的较大者（0..1+），供分级预警只读计算。"""
+        with self._lock:
+            attempt_ratio = (self._attempts_used / self.max_attempts
+                             if self.max_attempts else 0.0)
+            token_ratio = ((self._tokens_used + self._tokens_reserved) / self.max_tokens
+                           if self.max_tokens else 0.0)
+            return max(attempt_ratio, token_ratio)
+
+
+def budget_warn_level(occupancy_percent: float,
+                      thresholds: tuple = (50, 80, 95)) -> str:
+    """D6 成本分级：none/info/warn/limit/hard_stop。纯函数，不改记账。"""
+    low, mid, high = thresholds
+    if occupancy_percent >= 100:
+        return "hard_stop"
+    if occupancy_percent >= high:
+        return "limit"
+    if occupancy_percent >= mid:
+        return "warn"
+    if occupancy_percent >= low:
+        return "info"
+    return "none"
+
+
+class BudgetCheckpointError(ValueError):
+    """A saved run cannot safely continue with its configured model budget."""
+
+
+class CheckpointedRequestBudget:
+    """Restore a run budget and persist reservations before provider attempts."""
+
+    ACCOUNTING_VERSION = 1
+
+    def __init__(self, state, path: Path, max_attempts: int,
+                 max_tokens: int | None) -> None:
+        self.state = state
+        self.path = Path(path)
+        self.error = ""
+        self.max_attempts = max_attempts
+        self.max_tokens = max_tokens
+        if state is None:
+            self.request_budget = RequestAttemptBudget(max_attempts, max_tokens)
+            return
+
+        has_prior_work = bool(state.turn or state.model_calls or state.request_attempts
+                              or state.accounted_model_tokens or state.reserved_model_tokens)
+        version = state.budget_accounting_version
+        if version not in (0, self.ACCOUNTING_VERSION):
+            raise BudgetCheckpointError("unsupported run budget checkpoint version")
+        if version == 0 and has_prior_work:
+            raise BudgetCheckpointError("prior checkpoint has no reliable budget accounting")
+        if version == self.ACCOUNTING_VERSION:
+            saved_attempt_limit = state.budget_max_request_attempts
+            saved_token_limit = state.budget_max_model_tokens
+            if (saved_attempt_limit is None or saved_attempt_limit < 0
+                    or (saved_token_limit is not None and saved_token_limit < 0)):
+                raise BudgetCheckpointError("checkpoint is missing its request-attempt budget")
+            if (saved_token_limit is None and max_tokens is not None and has_prior_work):
+                raise BudgetCheckpointError(
+                    "checkpoint has no token usage for its earlier model calls")
+            self.max_attempts = min(saved_attempt_limit, max_attempts)
+            if saved_token_limit is None:
+                self.max_tokens = max_tokens
+            elif max_tokens is None:
+                self.max_tokens = saved_token_limit
+            else:
+                self.max_tokens = min(saved_token_limit, max_tokens)
+
+        counters = (state.request_attempts, state.accounted_model_tokens,
+                    state.reserved_model_tokens)
+        if any(type(value) is not int or value < 0 for value in counters):
+            raise BudgetCheckpointError("checkpoint contains invalid budget counters")
+        initial_tokens = state.accounted_model_tokens + state.reserved_model_tokens
+        state.runtime = "core"
+        state.budget_accounting_version = self.ACCOUNTING_VERSION
+        state.budget_max_request_attempts = self.max_attempts
+        state.budget_max_model_tokens = self.max_tokens
+        state.accounted_model_tokens = initial_tokens
+        state.reserved_model_tokens = 0
+        self.request_budget = RequestAttemptBudget(
+            self.max_attempts, self.max_tokens,
+            initial_attempts=state.request_attempts,
+            initial_tokens_used=initial_tokens,
+            on_reserve=self._persist_reservation,
+        )
+
+    def _sync_state(self, attempts: int, tokens_used: int,
+                    tokens_reserved: int) -> None:
+        if self.state is None:
+            return
+        self.state.budget_accounting_version = self.ACCOUNTING_VERSION
+        self.state.budget_max_request_attempts = self.max_attempts
+        self.state.budget_max_model_tokens = self.max_tokens
+        self.state.request_attempts = attempts
+        self.state.accounted_model_tokens = tokens_used
+        self.state.reserved_model_tokens = tokens_reserved
+
+    def _write_state(self) -> bool:
+        if self.state is None:
+            return True
+        try:
+            self.state.write(self.path)
+        except Exception as exc:
+            self.error = f"{type(exc).__name__}: {exc}"
+            return False
+        return True
+
+    def _persist_reservation(self, attempts: int, tokens_used: int,
+                             tokens_reserved: int) -> bool:
+        self._sync_state(attempts, tokens_used, tokens_reserved)
+        return self._write_state()
+
+    def checkpoint(self) -> bool:
+        budget = self.request_budget
+        self._sync_state(budget.attempts_used, budget.tokens_used, budget.tokens_reserved)
+        return self._write_state()
+
+    def sync_state(self) -> None:
+        budget = self.request_budget
+        self._sync_state(budget.attempts_used, budget.tokens_used, budget.tokens_reserved)
+
+
+def estimate_request_tokens(messages, max_output_tokens: int) -> int:
+    """Estimate UTF-8 request bytes plus output allowance; not a tokenizer count."""
+    if type(max_output_tokens) is not int or max_output_tokens < 0:
+        raise ValueError("max_output_tokens must be a non-negative integer")
+    encoded = json.dumps(messages, ensure_ascii=False, separators=(",", ":"),
+                         default=str).encode("utf-8")
+    return len(encoded) + 16 + max_output_tokens

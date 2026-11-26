@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "edge.schema.json",
+  "title": "KnowledgeEdge",
+  "description": "共享知识库的有向边记录。与 knowledge_engine.model.Edge 一致。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["src", "dst", "relation"],
+  "properties": {
+    "src": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dst": {
+      "type": "string",
+      "minLength": 1
+    },
+    "relation": {
+      "type": "string",
+      "enum": [
+        "cites",
+        "classified_as",
+        "contradicts",
+        "covers",
+        "derived_from",
+        "detects",
+        "exploits",
+        "implements",
+        "mitigates",
+        "observed_in",
+        "requires",
+        "supports",
+        "used_in",
+        "variant_of"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["deprecated", "inferred", "raw", "refuted", "verified"],
+      "default": "raw"
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.5
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {"type": "object"},
+      "default": []
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    }
+  }
+}

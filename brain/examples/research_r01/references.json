@@ -1,0 +1,182 @@
+[
+  {
+    "id": "S01",
+    "title": "Fundamental Limits of Prompt Compression: A Rate-Distortion Framework for Black-Box Language Models",
+    "date": "2024; arXiv v2 2024-12-11",
+    "url": "https://arxiv.org/html/2407.15504v2",
+    "read_depth": "方法与问题定义选读",
+    "supported_point": "将硬提示压缩写成率失真问题，区分查询已知与未知。",
+    "boundary": "不是任意历史、任意未来任务的通用无损压缩保证；本轮没有复现作者实验。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S02",
+    "title": "Remember the Decision, Not the Description: A Rate-Distortion Framework for Agent Memory",
+    "date": "2026-05-11; arXiv v1",
+    "url": "https://arxiv.org/html/2605.10870v1",
+    "read_depth": "问题定义、实现对应与限制选读",
+    "supported_point": "以压缩后决策损失评价记忆，利用反馈区分不应合并的状态。",
+    "boundary": "理论约束回答时的历史访问；当前查询是旁信息，实施依赖反馈和路由质量；不等于任意研究任务已获保证。按预印本处理。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S03",
+    "title": "What to Keep, What to Forget: A Rate–Distortion View of Memory Compaction in LLMs and Agents",
+    "date": "2026-07-09; arXiv v1",
+    "url": "https://arxiv.org/html/2607.08032v1",
+    "read_depth": "框架、参考实验和限制选读",
+    "supported_point": "把KV、提示、有限状态与Agent记忆压缩放在共同的失真视角，强调反复压缩与可恢复读取。",
+    "boundary": "综述与小规模参考实验；作者明确没有大规模验证。不能把不同预算口径的数值直接拼接。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S04",
+    "title": "Verified Detection and Prevention of Concurrency Anomalies in Multi-Agent Large Language Model Systems",
+    "date": "2026-06-15; arXiv v1",
+    "url": "https://arxiv.org/html/2606.17182v1",
+    "read_depth": "运行模型、假设及原子性边界选读",
+    "supported_point": "分析读—生成—写过程中陈旧生成、因果级联和工具效果顺序等问题。",
+    "boundary": "未运行其TLA+/Verus工件；内部记录的原子提交不等于外部副作用原子性，历史一致性不证明模型语义正确。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S05",
+    "title": "Nonnegative Decomposition of Multivariate Information",
+    "date": "2010-04-14",
+    "url": "https://arxiv.org/abs/1004.2515",
+    "read_depth": "摘要与书目核验",
+    "supported_point": "区分多来源信息的冗余和协同。",
+    "boundary": "本轮XOR枚举是独立的基础构造，不声称复现整篇理论或提出新的协同信息定理。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S06",
+    "title": "Age of Information: An Introduction and Survey",
+    "date": "2020 preprint; 2021 journal",
+    "url": "https://arxiv.org/abs/2007.08564",
+    "read_depth": "定义、队列和采样相关段落选读",
+    "supported_point": "信息新鲜度取决于观测生成时间、传输和排队；最大吞吐不等于最小信息年龄。",
+    "boundary": "AoI不是事实正确性的度量，旧事实也可能仍有效；本轮泊松失效模型是另行声明的简化假设。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S07",
+    "title": "Time, Clocks, and the Ordering of Events in a Distributed System",
+    "date": "1978",
+    "url": "https://lamport.azurewebsites.net/pubs/time-clocks.pdf",
+    "read_depth": "原文偏序定义及第2页图文核查",
+    "supported_point": "happened-before区分因果顺序和墙钟/到达顺序。",
+    "boundary": "逻辑时钟并不保证事实真实，也不让外部服务参与本地事务。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S08",
+    "title": "Keeping CALM: When Distributed Consistency is Easy",
+    "date": "2019 preprint; 2020 CACM",
+    "url": "https://arxiv.org/html/1901.01930",
+    "read_depth": "单调性、汇合性及checkout例子选读",
+    "supported_point": "可单调累积的计算与需要协调的非单调决策应分开设计。",
+    "boundary": "将它迁移到研究系统是设计推论；追加来源记录可汇合，不代表结论正确、最新或可立即发布。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S09",
+    "title": "Roofline: An Insightful Visual Performance Model for Floating-Point Programs and Multicore Architectures",
+    "date": "2008 technical report",
+    "url": "https://www2.eecs.berkeley.edu/Pubs/TechRpts/2008/EECS-2008-134.pdf",
+    "read_depth": "原文模型章节及第3页图文核查",
+    "supported_point": "硬件性能受计算能力、数据搬运与运算强度共同约束。",
+    "boundary": "本轮没有测GPU能耗或带宽；不能把Token数换算成FLOPs、焦耳，不能直接把Roofline用于黑盒API。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S10",
+    "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+    "date": "2022-05-27; v2 2022-06-23",
+    "url": "https://arxiv.org/abs/2205.14135",
+    "read_depth": "摘要与书目核验",
+    "supported_point": "通过分块减少HBM/SRAM数据移动，展示IO优化的价值。",
+    "boundary": "没有进行内核源码审计或GPU复现；不意味着我们可控制远程模型的内部注意力实现。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S11",
+    "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention",
+    "date": "2023-09-12; SOSP 2023",
+    "url": "https://arxiv.org/abs/2309.06180",
+    "read_depth": "摘要与书目核验",
+    "supported_point": "借用分页思想减少KV缓存浪费并支持共享。",
+    "boundary": "服务端缓存优化不等于跨厂商研究记忆或语义无损交接。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S12",
+    "title": "Dual Control and Online Optimal Experimental Design",
+    "date": "2017",
+    "url": "https://epubs.siam.org/doi/10.1137/16M1069936",
+    "read_depth": "作者摘要与出版信息核验",
+    "supported_point": "动作可以同时改善任务表现与系统识别，探测价值要与控制目标联系。",
+    "boundary": "本轮未取得并精读全文；不将其性能界限直接套到LLM。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S13",
+    "title": "Feedback Systems: An Introduction for Scientists and Engineers",
+    "date": "2008",
+    "url": "https://authors.library.caltech.edu/records/yzs24-xsx88",
+    "read_depth": "作者机构摘要与目录性说明核验",
+    "supported_point": "提供状态估计、稳定性、可观测性等控制分析工具。",
+    "boundary": "没有通读全书；没有证明本项目控制器稳定或最优。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S14",
+    "title": "LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory",
+    "date": "2024-10-14; v2 2025-03-04; ICLR 2025",
+    "url": "https://arxiv.org/html/2410.10813v2",
+    "read_depth": "任务定义与记忆设计章节选读",
+    "supported_point": "分开评测信息提取、多会话推理、时间推理、更新与拒答。",
+    "boundary": "聊天记忆不是代码运行/外部写入协议的充分验收集；旧模型成绩不能当成当前模型成绩。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S15",
+    "title": "Recursive Language Models",
+    "date": "v3 2026-05-11",
+    "url": "https://arxiv.org/html/2512.24601v3",
+    "read_depth": "外部上下文机制、限制与负面结果选读",
+    "supported_point": "将长资料当成可访问的外部环境，按需查看、计算与子调用。",
+    "boundary": "额外子调用有成本；论文的后训练分支不纳入本项目冻结权重收益。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S16",
+    "title": "OpenAI API: Compaction",
+    "date": "2026-11-03核对",
+    "url": "https://developers.openai.com/api/docs/guides/compaction",
+    "read_depth": "官方文档有关续接项和不透明数据的段落核对",
+    "supported_point": "压缩项是不透明续接状态，不应解析其内部。",
+    "boundary": "没有依据把它当成可跨提供方迁移的通用研究记录；本轮没有API联调。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S17",
+    "title": "Claude Platform: OpenAI SDK compatibility",
+    "date": "2026-11-03核对",
+    "url": "https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk",
+    "read_depth": "官方能力差异与字段表核对",
+    "supported_point": "兼容层对部分字段有不同或忽略行为，reasoning_effort被列为Ignored。",
+    "boundary": "不能把相同请求格式推定为相同推理配置；本轮没有真实账户验证。",
+    "verified_on": "2026-11-03"
+  },
+  {
+    "id": "S18",
+    "title": "Gemini API: OpenAI compatibility",
+    "date": "2026-11-03核对",
+    "url": "https://ai.google.dev/gemini-api/docs/openai",
+    "read_depth": "官方推理映射及续接说明核对",
+    "supported_point": "兼容接口仍有模型相关的推理映射和thought signatures规则。",
+    "boundary": "应按提供方、端点、模型版本建立能力测试，不声称已支持所有模型。",
+    "verified_on": "2026-11-03"
+  }
+]

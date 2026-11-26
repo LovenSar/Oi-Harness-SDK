@@ -1,0 +1,24 @@
+# 带离线工具链的 Ubuntu 22.04 基础镜像。
+# 构建机需要联网；镜像运行阶段不需要网络。
+#
+#   docker build -f install/Dockerfile.toolkit -t ctf-toolkit:2026.11 .
+#
+# 之后在题目镜像里：
+#   FROM ctf-toolkit:2026.11
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+COPY . /opt/src/ctf-toolkit
+RUN bash /opt/src/ctf-toolkit/install/install.sh
+
+ENV JAVA_HOME=/opt/ctf-tools/jdk-25 \
+    ANDROID_SDK_ROOT=/opt/ctf-tools/android-sdk \
+    ANDROID_HOME=/opt/ctf-tools/android-sdk \
+    WORDLISTS=/opt/wordlists \
+    PATH=/opt/ctf-venv/bin:/opt/ctf-tools/jdk-25/bin:/opt/ctf-tools/ghidra:/opt/ctf-tools/ghidra/support:/opt/ctf-tools/jadx/bin:/opt/ctf-tools/rizin/bin:/opt/ctf-tools/retdec/bin:/opt/ctf-tools/llama.cpp/llama-b12318:/opt/ctf-tools/android-sdk/cmdline-tools/latest/bin:/opt/ctf-tools/android-sdk/platform-tools:/opt/ctf-tools/android-sdk/build-tools/34.0.0:/usr/local/bin:$PATH
+
+WORKDIR /work
+CMD ["bash"]

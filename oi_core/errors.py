@@ -1,0 +1,43 @@
+"""Typed failures shared by model adapters and the runtime engine."""
+from __future__ import annotations
+
+from enum import Enum
+
+
+class ModelErrorKind(str, Enum):
+    AUTHENTICATION = "authentication"
+    RATE_LIMIT = "rate_limit"
+    TIMEOUT = "timeout"
+    CONNECTION = "connection"
+    SERVER = "server"
+    CONTEXT_LIMIT = "context_limit"
+    INVALID_REQUEST = "invalid_request"
+    PROTOCOL = "protocol"
+    INCOMPLETE_RESPONSE = "incomplete_response"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    DEADLINE_EXCEEDED = "deadline_exceeded"
+    UNKNOWN = "unknown"
+
+
+class ModelRequestError(RuntimeError):
+    """A normalized model failure with retry metadata, safe to expose to policy."""
+
+    def __init__(self, message: str, *, kind: ModelErrorKind | str = ModelErrorKind.UNKNOWN,
+                 retryable: bool = False, status_code: int | None = None,
+                 retry_after: float | None = None, request_attempts: int = 1,
+                 input_tokens: int | None = None, output_tokens: int | None = None):
+        super().__init__(message)
+        try:
+            self.kind = ModelErrorKind(kind)
+        except (TypeError, ValueError):
+            self.kind = ModelErrorKind.UNKNOWN
+        self.retryable = bool(retryable)
+        self.status_code = status_code
+        self.retry_after = retry_after
+        if type(request_attempts) is not int or request_attempts < 0:
+            raise ValueError("request_attempts must be a non-negative integer")
+        self.request_attempts = request_attempts
+        for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"{name} must be a non-negative integer")
+            setattr(self, name, value)

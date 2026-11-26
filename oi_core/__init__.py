@@ -1,0 +1,92 @@
+"""oi-core: the provider-neutral execution kernel.
+
+This package holds the parts of the runtime that do not know which domain
+runs on top of them: the turn loop, the model and tool contracts, context
+compaction, permissions, storage, and the event ledger.
+
+Everything a domain contributes arrives through one of two doors:
+
+* a ``DomainAdapter`` that builds a runtime and interprets its result, and
+* ``DomainCapabilities`` that answers the questions the kernel asks while
+  preparing a request.
+
+The kernel imports no domain module.  A domain that needs the kernel to
+retain a value across compaction, read a world-state briefing, or score its
+own notes supplies a callable; it does not get imported into the kernel.
+"""
+from __future__ import annotations
+
+from .artifacts import spill_output
+from .budget import RequestAttemptBudget
+from .capabilities import (
+    DomainCapabilities,
+    capabilities_from_parts,
+    default_capabilities,
+)
+from .contracts import (
+    DomainAdapter,
+    DomainOutcome,
+    ModelRequestContext,
+    ModelResponse,
+    NullRetainedValuePolicy,
+    ProtocolError,
+    RequestStatus,
+    RetainedValuePolicy,
+    RunRequest,
+    RunResult,
+    RunStatus,
+    RuntimeEvent,
+    SessionSpec,
+    ToolCall,
+    ToolHookContext,
+    ToolHookDecision,
+    ToolResult,
+)
+from .context import compact_messages
+from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
+from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
+from .skills import format_skills, select_skills
+from .state import PlanStep, RuntimeState
+from .storage import RuntimeStoreError, SQLiteRuntimeStore
+from .tools import (
+    TOOL_SPECS,
+    ToolEffect,
+    ToolSpec,
+    format_catalog,
+    micro_compactable_tool_names,
+    read_only_tool_names,
+    validate_tool_call,
+)
+from .verifier import (
+    COMPLETION_LABELS,
+    LocalVerifier,
+    ReproductionVerifier,
+    Verifier,
+    VerifierDecision,
+    answer_error,
+    completion_label,
+    normalize_answer,
+    select_verifier,
+    submission_value,
+)
+
+__all__ = [
+    "AgentRuntime", "RuntimeHooks", "ContextualModelAdapter",
+    "ModelRequestContext", "ModelResponse", "ProtocolError", "DomainOutcome",
+    "RunResult", "RunStatus", "RuntimeEvent", "ToolCall", "ToolResult",
+    "ToolHookContext", "ToolHookDecision",
+    "RequestStatus", "RunRequest", "SessionSpec",
+    "RequestAttemptBudget",
+    "PlanStep", "RuntimeState", "compact_messages", "spill_output",
+    "answer_error", "normalize_answer", "submission_value",
+    "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
+    "select_verifier", "completion_label", "COMPLETION_LABELS",
+    "DomainAdapter", "DomainCapabilities", "capabilities_from_parts",
+    "default_capabilities", "RetainedValuePolicy", "NullRetainedValuePolicy",
+    "TOOL_SPECS",
+    "ToolEffect", "ToolSpec", "format_catalog", "validate_tool_call",
+    "micro_compactable_tool_names", "read_only_tool_names",
+    "format_skills", "select_skills",
+    "RuntimeStoreError", "SQLiteRuntimeStore",
+    "ApprovalGrant", "CapabilityPolicy", "PolicyAction", "PolicyDecision",
+]

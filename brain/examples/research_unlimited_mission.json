@@ -1,0 +1,31 @@
+{
+  "goal": "持续研究指定问题，保留原文、条件、反证和未决项；只用授权工具，不自动接受结论。",
+  "policy": {
+    "resource_mode": "research_unlimited",
+    "allow_unlimited_usage": true,
+    "require_max_1m": true,
+    "profiles": [
+      "research-main"
+    ],
+    "reviewer": "research-main",
+    "max_rounds": null,
+    "duration_hours": null,
+    "total_max_calls": null,
+    "total_max_tokens": null,
+    "daily_max_calls": null,
+    "daily_max_tokens": null,
+    "max_estimated_usd": null,
+    "max_network_requests": null,
+    "round_max_tokens": null,
+    "round_max_calls": 64,
+    "round_max_seconds": 14400,
+    "interval_seconds": 5,
+    "allow_live": true,
+    "allow_network": false,
+    "retry_unknown_billing": false,
+    "max_retries": 6,
+    "options": {
+      "search_mode": "off"
+    }
+  }
+}

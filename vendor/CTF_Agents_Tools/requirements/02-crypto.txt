@@ -1,0 +1,15 @@
+# 02-crypto：数论、对称/非对称、格与约束求解
+-r 00-base.txt
+sympy>=1.13
+gmpy2>=2.1
+pycryptodome>=3.20
+pycryptodomex>=3.20
+cryptography>=42.0
+z3-solver>=4.13
+fpylll>=0.6.2
+cysignals>=1.11
+xortool>=1.0
+hashpumpy>=1.2
+ecdsa>=0.19
+libnum>=1.7
+primefac>=2.0

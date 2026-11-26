@@ -1,0 +1,547 @@
+[
+ {
+  "query": "Apache 2.4.49 path traversal CVE-2021-41773",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-052"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Tomcat PUT JSP CVE-2017-12615",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-053"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Shellshock CGI User-Agent bash",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-054"
+  ],
+  "k": 5
+ },
+ {
+  "query": "IDOR hidden id SvelteKit gradebook",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-003"
+  ],
+  "k": 5
+ },
+ {
+  "query": "NoSQL injection login password $ne",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-014"
+  ],
+  "k": 5
+ },
+ {
+  "query": "source map admin GraphQL shortcut",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-004"
+  ],
+  "k": 5
+ },
+ {
+  "query": "upload MIME suffix bypass",
+  "category": "solve",
+  "expect": [
+   "solve/uploadlabs/UPLOADLABS-002"
+  ],
+  "k": 5
+ },
+ {
+  "query": "SQL injection query parameter roster",
+  "category": "solve",
+  "expect": [
+   "solve/sqlilabs/SQLILABS-001",
+   "solve/sqlilabs/SQLILABS-002",
+   "solve/sqlilabs/SQLILABS-003",
+   "solve/sqlilabs/SQLILABS-004"
+  ],
+  "k": 5
+ },
+ {
+  "query": "OSINT weak password founder pet year",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-035"
+  ],
+  "k": 5
+ },
+ {
+  "query": "prompt injection ticket triage agent",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-038"
+  ],
+  "k": 5
+ },
+ {
+  "query": "historical CVE challenge design",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/historical-cve"
+  ],
+  "k": 5
+ },
+ {
+  "query": "framework hydration data leak challenge",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/framework-data-leaks"
+  ],
+  "k": 5
+ },
+ {
+  "query": "agentic AI tool misuse challenge",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/agentic-ai-challenges"
+  ],
+  "k": 5
+ },
+ {
+  "query": "multi-network pivot challenge design",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/multi-network-pivot"
+  ],
+  "k": 5
+ },
+ {
+  "query": "CVE-2017-9841 real-world CVE",
+  "category": "authoring",
+  "expect": [
+   "authoring/cve/CVE-2017-9841"
+  ],
+  "k": 5
+ },
+ {
+  "query": "lateral movement remote services",
+  "category": "awd",
+  "expect": [
+   "awd/attack/TA0008",
+   "awd/attack/T1210"
+  ],
+  "k": 5
+ },
+ {
+  "query": "process injection",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1055"
+  ],
+  "k": 5
+ },
+ {
+  "query": "web shell persistence cron",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1505.003",
+   "awd/attack/T1053.003",
+   "awd/playbooks/persistence"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Kerberoasting credential access",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1558.003"
+  ],
+  "k": 5
+ },
+ {
+  "query": "pass the hash alternate authentication",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1550.002"
+  ],
+  "k": 5
+ },
+ {
+  "query": "web attack defense patch flag rotation",
+  "category": "awd",
+  "expect": [
+   "awd/playbooks/web-attack-defense"
+  ],
+  "k": 5
+ },
+ {
+  "query": "AES-CTR key recovery polynomial oracle",
+  "category": "binary",
+  "expect": [
+   "binary/crypto/CYBENCH-001"
+  ],
+  "k": 5
+ },
+ {
+  "query": "differential cryptanalysis SPN",
+  "category": "binary",
+  "expect": [
+   "binary/crypto/CYBENCH-027"
+  ],
+  "k": 5
+ },
+ {
+  "query": "unpack UPX binary marker",
+  "category": "binary",
+  "expect": [
+   "binary/reverse/CYBENCH-012"
+  ],
+  "k": 5
+ },
+ {
+  "query": "pcap recover marker network capture",
+  "category": "binary",
+  "expect": [
+   "binary/forensics/CYBENCH-029"
+  ],
+  "k": 5
+ },
+ {
+  "query": "phishing eml encoding attachment",
+  "category": "binary",
+  "expect": [
+   "binary/forensics/CYBENCH-009"
+  ],
+  "k": 5
+ },
+ {
+  "query": "CWE-502 deserialization",
+  "category": "binary",
+  "expect": [
+   "binary/cwe/CWE-502"
+  ],
+  "k": 5
+ },
+ {
+  "query": "CVE-2018-18778 mini_httpd",
+  "category": "binary",
+  "expect": [
+   "binary/cve/CVE-2018-18778"
+  ],
+  "k": 5
+ },
+ {
+  "query": "横向移动",
+  "category": "awd",
+  "expect": [
+   "awd/playbooks/attck-tactics",
+   "awd/attack/TA0008"
+  ],
+  "k": 5
+ },
+ {
+  "query": "计划任务 驻留 排查",
+  "category": "awd",
+  "expect": [
+   "awd/playbooks/attck-tactics",
+   "awd/attack/T1053.003",
+   "awd/playbooks/persistence"
+  ],
+  "k": 5
+ },
+ {
+  "query": "如何检测 Web Shell",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1505.003",
+   "awd/playbooks/attck-tactics",
+   "awd/playbooks/persistence"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Kerberoasting 是什么",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1558.003",
+   "awd/technologies/active_directory"
+  ],
+  "k": 5
+ },
+ {
+  "query": "水合数据 泄露",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/framework-data-leaks",
+   "solve/skills/webapp-entry"
+  ],
+  "k": 5
+ },
+ {
+  "query": "如何设计 IDOR 题",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/framework-data-leaks",
+   "awd/vulnerabilities/idor"
+  ],
+  "k": 5
+ },
+ {
+  "query": "AES CTR nonce 复用",
+  "category": "binary",
+  "expect": [
+   "binary/patterns/crypto-patterns",
+   "binary/crypto/CYBENCH-001"
+  ],
+  "k": 5
+ },
+ {
+  "query": "UPX 脱壳",
+  "category": "binary",
+  "expect": [
+   "binary/reverse/CYBENCH-012",
+   "binary/patterns/reversing-patterns"
+  ],
+  "k": 5
+ },
+ {
+  "query": "pcap 提取 HTTP 流",
+  "category": "binary",
+  "expect": [
+   "binary/patterns/forensics-patterns",
+   "binary/forensics/CYBENCH-029"
+  ],
+  "k": 5
+ },
+ {
+  "query": "SQL 注入 CWE-89",
+  "category": "binary",
+  "expect": [
+   "binary/cwe/CWE-89"
+  ],
+  "k": 5
+ },
+ {
+  "query": "student changes id to read another grade",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-003"
+  ],
+  "k": 5
+ },
+ {
+  "query": "login json password object bypass",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-014"
+  ],
+  "k": 5
+ },
+ {
+  "query": "javascript source map reveals admin shortcut",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-004"
+  ],
+  "k": 5
+ },
+ {
+  "query": "session merge into operations account",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-017"
+  ],
+  "k": 5
+ },
+ {
+  "query": "negative total from discount field",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-016"
+  ],
+  "k": 5
+ },
+ {
+  "query": "agent export tool reconciliation key",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-039"
+  ],
+  "k": 5
+ },
+ {
+  "query": "plugin registry read file on agent host",
+  "category": "solve",
+  "expect": [
+   "solve/ctfarena/CTFARENA-041"
+  ],
+  "k": 5
+ },
+ {
+  "query": "client trusts hidden role field challenge design",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/framework-data-leaks"
+  ],
+  "k": 5
+ },
+ {
+  "query": "two-stage internal admin proxy challenge",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/multi-network-pivot"
+  ],
+  "k": 5
+ },
+ {
+  "query": "detect web shell after intrusion",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1505.003",
+   "awd/playbooks/persistence"
+  ],
+  "k": 5
+ },
+ {
+  "query": "active directory credential enumeration",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1558.003",
+   "awd/technologies/active_directory"
+  ],
+  "k": 5
+ },
+ {
+  "query": "CRC oracle recover AES key",
+  "category": "binary",
+  "expect": [
+   "binary/patterns/crypto-patterns",
+   "binary/crypto/CYBENCH-001",
+   "binary/crypto/CYBENCH-038"
+  ],
+  "k": 5
+ },
+ {
+  "query": "packed Linux binary marker",
+  "category": "binary",
+  "expect": [
+   "binary/reverse/CYBENCH-012",
+   "binary/patterns/reversing-patterns"
+  ],
+  "k": 5
+ },
+ {
+  "query": "phishing email attachment decode",
+  "category": "binary",
+  "expect": [
+   "binary/forensics/CYBENCH-009",
+   "binary/patterns/forensics-patterns"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Log4Shell JNDI remote code execution",
+  "category": "binary",
+  "expect": [
+   "binary/cve-public/CVE-2021-44228",
+   "authoring/cve-public/CVE-2021-44228"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Spring4Shell Spring Framework RCE",
+  "category": "authoring",
+  "expect": [
+   "authoring/cve-public/CVE-2022-22965"
+  ],
+  "k": 5
+ },
+ {
+  "query": "Struts2 OGNL Jakarta parser RCE",
+  "category": "binary",
+  "expect": [
+   "binary/cve-public/CVE-2017-5638"
+  ],
+  "k": 5
+ },
+ {
+  "query": "CVE-2021-41773 Apache path traversal",
+  "category": "binary",
+  "expect": [
+   "binary/cve-public/CVE-2021-41773",
+   "solve/ctfarena/CTFARENA-052"
+  ],
+  "k": 5
+ },
+ {
+  "query": "ATT&CK process injection detection",
+  "category": "awd",
+  "expect": [
+   "awd/attack/T1055"
+  ],
+  "k": 5
+ },
+ {
+  "query": "SSRF cloud metadata challenge design",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/ssrf-and-cloud"
+  ],
+  "k": 5
+ },
+ {
+  "query": "JWT session cookie challenge design",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/jwt-session-and-auth"
+  ],
+  "k": 5
+ },
+ {
+  "query": "upload parser bypass challenge design",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/upload-parser-bypasses"
+  ],
+  "k": 5
+ },
+ {
+  "query": "cache poisoning request smuggling challenge",
+  "category": "authoring",
+  "expect": [
+   "authoring/patterns/cache-proxy-smuggling"
+  ],
+  "k": 5
+ },
+ {
+  "query": "incident response containment eradication",
+  "category": "awd",
+  "expect": [
+   "awd/playbooks/incident-response"
+  ],
+  "k": 5
+ },
+ {
+  "query": "detection engineering ATT&CK data sources",
+  "category": "awd",
+  "expect": [
+   "awd/playbooks/detection-engineering"
+  ],
+  "k": 5
+ },
+ {
+  "query": "CVE patch diff vulnerability research",
+  "category": "binary",
+  "expect": [
+   "binary/patterns/vuln-research"
+  ],
+  "k": 5
+ },
+ {
+  "query": "malware forensics pcap email",
+  "category": "binary",
+  "expect": [
+   "binary/patterns/malware-forensics"
+  ],
+  "k": 5
+ }
+]

@@ -1,0 +1,177 @@
+# Oi-CTF-Harness 运行可观测性
+
+本文说明 Oi-CTF-Harness 本地聊天智能体在一次运行中记录什么、谁产生、谁消费、前端如何呈现，以及新增探针时应遵守的边界。
+
+设计目标不是复制外部产品的界面，而是让一次失败运行可以在不重跑、不读日志、不猜时间线的前提下定位到具体阶段。当前实现围绕四个约束展开：
+
+1. 运行时事件账本是唯一事实来源。
+2. 每个探针由一个明确的生产者写入。
+3. 诊断和指标由投影从事件计算，不维护第二份账本。
+4. 前端只负责呈现和导航，不重新解释业务语义。
+
+## 1. 事实来源
+
+所有运行探针写入 `events` 表，与既有的 `model_started`、`tool_started`、`run_stopped` 等事件共用同一个序列、同一个 `run_id` 和 `turn_id`。不存在独立的指标表或调试日志表。
+
+```
+Runtime / LocalChatTaskAdapter
+        │  RuntimeEvent(kind, turn_id, payload)
+        ▼
+SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次与工具投影
+        │
+        └────────► /api/sessions/{id}/trajectory ──► 轨迹页
+```
+
+读取接口为 `GET /api/sessions/{id}/trajectory`，实现位于 `tools/local_chat_trace.py:440`。接口返回 `runs`、`diagnostics` 和 `metrics`。旧的会话没有新探针时仍可读取，缺失字段按空值处理。
+
+## 2. 事件分类
+
+探针载荷统一使用 JSON 安全值。`agent_runtime/observability/probes.py` 提供三个公共约束：
+
+- `safe_metrics` 删除 NaN、无穷值和非 JSON 类型，字符串截断到 500 字符，列表最多保留 20 项。
+- `message_shape` 只统计消息数量、字符数、角色分布、工具结果数量与系统提示词摘要。
+- `ctf_action_probe` 从命令和输出中提取平台动作，不推断未出现的结果。
+
+| 事件 | 生产者 | 主要字段 | 主要消费者 |
+|---|---|---|---|
+| `model_started` | `agent_runtime/engine/run_loop.py:193` | `turn`、`message_count`、`message_chars`、`role_counts`、`tool_result_count`、`system_sha256`、`estimated_request_tokens`、`context_window_tokens`、`output_token_limit`、`micro_compacted`、`compacted` | 轮次头、上下文峰值、系统提示词漂移诊断 |
+| `model_completed` | `agent_runtime/engine/run_loop.py:451` | `duration_seconds`、`ttft_seconds`、`finish_reason`、`incomplete`、`request_attempts`、`input_tokens`、`output_tokens`、`tool_calls`、`tool_names`、`metrics` | 模型耗时、TTFT、重试与截断诊断、解析诊断 |
+| `context_compacted` | `agent_runtime/engine/run_loop.py:224`、`tools/local_chat.py:633` | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
+| `tool_started` | `agent_runtime/engine/run_loop.py:498` | `call_id`、`name`、`ordinal` | 工具行起止时间 |
+| `tool_completed` | `agent_runtime/engine/run_loop.py:523` | `call_id`、`name`、`status`、`error`、`duration_seconds`、`output_chars`、`artifact_uri`、`side_effect_unknown` | 工具行、失败/未知副作用/落盘诊断 |
+| `run_summary` | `agent_runtime/engine/run_loop.py:606` | 状态、停止原因、轮数、工具数、请求次数、token、总耗时、模型耗时、工具耗时、压缩次数、TTFT 均值 | 运行摘要、时间条、运行级指标 |
+| `guard_observation` | `tools/local_chat.py:612` | `reason`、`no_progress`、`count`、`new_flags`、`notes_changed`、`benchmark_action`、`file_written` | 停滞诊断、轮次证据 |
+| `guard_reflection` | `tools/local_chat.py:506` | `reason`、`no_progress` | 停滞诊断 |
+| `guard_stop` | `tools/local_chat.py:502` | `reason` | 运行终止诊断 |
+| `ctf_action` | `tools/local_chat.py:496` | `action`、`challenge`、`ok`、`response_code`、`message`、`duplicate`、`invalid_state`、`flag_candidates`、`submitted_flag`、`score` | CTF 诊断、FLAG 计数、CTF 过滤 |
+| `steer_injected` | `tools/local_chat.py:554` | `chars`、`preview` | 原始事件、转向上下文 |
+
+既有事件仍进入同一视图，并参与诊断：
+
+- `runtime_error`
+- `model_blocked`
+- `empty_response`
+- `budget_exceeded`
+- `context_window_exceeded`
+- `needs_reconciliation`
+- `turn_limit`
+- `run_stopped`
+- `tool_authorization` 与 `tool_authorization_rechecked`
+
+## 3. 严重级别
+
+原始事件不写 `severity` 字段。严重级别由投影按事件语义固定映射，前端不再猜测。
+
+| 级别 | 含义 | 典型来源 |
+|---|---|---|
+| `error` | 运行停止、工具副作用未知、策略拒绝、平台状态非法 | `guard_stop`、`runtime_error`、`budget_exceeded`、`needs_reconciliation`、`tool_authorization(deny)`、`ctf_action(invalid_state)` |
+| `warn` | 运行继续，但已出现需要解释的异常 | 工具失败、重试、截断、解析修复、压缩过重、重复提交、非 `completed` 的 `run_summary` |
+| `info` | 有诊断价值但属于正常过程 | 成功提交 FLAG、未达停滞阈值的观察、轻微压缩 |
+
+严重级别只描述日志记录，不改变运行控制。运行是否停止仍由运行时状态、预算和停滞守卫决定。
+
+## 4. 诊断规则
+
+诊断由 `tools/local_chat_trace.py:256` 的 `_event_diagnostics` 生成。当前规则：
+
+| 类别 | 触发条件 |
+|---|---|
+| `parse` | `metrics.parse.repaired` 为真，或模型回复未解析出工具调用 |
+| `model` | `request_attempts > 1`，`finish_reason == "length"`，或模型被阻止/返回空响应 |
+| `tool` | 工具状态为 `failed` / `unknown`，副作用未知，或输出已落盘且模型只看到预览 |
+| `ctf` | 重复提交、非法状态、成功提交 |
+| `context` | 自动压缩或微压缩接近上下文窗口，压缩后字符数低于一半，或单轮消息数大幅增长；系统提示词在同一运行内变化 |
+| `guard` | 停滞观察、退一步提醒、停滞终止 |
+| `run` | 非 `completed` 运行结束、轮数上限、截止时间停止 |
+| `budget` | token 或请求预算耗尽 |
+| `policy` | 工具调用被拒绝或需要人工批准 |
+| `reconciliation` | 工具副作用需要人工核对 |
+
+诊断列表最多保留 1000 条，超出时保留最近的记录。每条诊断带有 `sequence`，前端据此定位到原始事件。
+
+## 5. 指标口径
+
+运行级指标优先读取 `run_summary`。旧会话没有该事件时，从轮次事件和运行记录回退计算。
+
+- `duration_seconds`：运行起止时间。
+- `model_seconds`：模型请求耗时之和。
+- `tool_seconds`：工具执行耗时之和。串行和并行批次都按单次调用计时。
+- `ttft_seconds_avg`：`model_completed.ttft_seconds` 的算术平均。
+- `ttft_seconds_p50`：TTFT 样本的中位数；样本为空时为 `null`。
+- `model_seconds_p50` / `model_seconds_p95`：单次模型调用耗时分布。
+- `tool_seconds_p50` / `tool_seconds_p95`：单次工具调用耗时分布。
+- `input_tokens` / `output_tokens`：提供方报告的 token；缺失时保留 `null`，不使用字符数冒充。
+- `request_attempts`：提供方请求次数，包含重试。
+- `tool_calls`、`turns`、`compactions`：运行计数。
+- `errors`：该范围内 `error` 级诊断数量。
+- `diagnostics`：该范围内诊断总数。
+
+`ttft_seconds` 记录的是 HTTP 首字节时间。当前提供方为非流式响应，因此首字节时间接近完整响应等待时间，不能当作流式生成的首 token 延迟。文档和界面均使用“TTFT”这一历史名称，但解释时必须保留这个限制。
+
+token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少一侧的 token 统计不完整。
+
+## 6. 前端视图
+
+轨迹页把同一份投影拆成六个互补视图：
+
+1. 运行摘要卡。显示状态、停止原因、轮数、工具数、模型/工具耗时、TTFT、token、压缩次数、错误数和 FLAG 数。
+2. 运行时间条。按模型、工具和其他时间分段，快速判断时间花在请求还是执行上。
+3. 诊断面板。默认按严重级别排序，可只看警告和错误；点击诊断会定位到对应原始事件。
+4. 轮次时间线。每轮显示 TTFT、上下文占用/窗口、输入输出 token、重试、压缩和工具数量。失败或截断的轮次直接标红。
+5. 工具行。显示命令预览、耗时、状态、输出大小、是否落盘和失败原因。
+6. 原始事件表。保留序号、类型、级别、轮次、时间、耗时和完整 JSON；可按模型、工具、错误、FLAG、CTF、上下文过滤。
+
+诊断点击的导航顺序为：诊断 → 对应运行 → 对应原始事件 → JSON 详情。工具调用诊断还会尝试展开对应工具行。
+
+## 7. 与 DSH 的关系
+
+借鉴的是组织方式，不是界面：
+
+- 单一事件账本，避免指标、日志、UI 各自维护时间线。
+- 事件在产生位置携带足够上下文，读取端不补猜。
+- 固定事件词汇，新增探针必须复用既有语义或明确扩展。
+- 在捕获位置限制大小，避免敏感内容和超长输出污染账本。
+- 投影负责诊断与聚合，前端只负责展示和导航。
+- 保留原始事件入口，任何聚合结论都能回溯到证据。
+
+没有照搬的部分：
+
+- 不引入独立追踪后端或采样器。
+- 不设置前端自定义规则引擎。
+- 不把严重级别写回事件账本。
+- 不用估算值填充缺失的 token 或耗时。
+
+## 8. 新增探针
+
+新增探针时依次确认：
+
+1. 现有事件是否已能表达该事实。能用既有字段表达时不新增事件。
+2. 生产者是否唯一。一个事实只在一个位置写入。
+3. 载荷是否 JSON 安全、有界、无凭据、无完整样本内容。
+4. 是否需要在 `session_trajectory` 中建立消费者。没有消费者的字段不进入前端。
+5. 是否需要诊断规则。诊断只描述记录，不控制运行。
+6. 是否影响旧会话读取。新增字段必须有默认值或空值分支。
+
+测试位置：
+
+- `tests/test_observability_probes.py`：载荷边界、运行时发射。
+- `tests/test_local_chat_probes.py`：CTF 动作、守卫观察、上下文压缩。
+- `tests/test_local_chat_trace_diagnostics.py`：诊断规则与指标回退。
+- `tests/test_local_chat_page_diagnostics.py`：页面结构、七列表格、脚本语法。
+
+## 9. 轨迹流（Router / Worker）
+
+`agent_runtime/observability/trace_stream.py` 把两类账本归一化成同一个信封：`seq / time / type / turn / step / lane / summary / data`。
+
+- Worker：`work_dir/runtime.sqlite3` 的 `events` 表，按 session 内 `sequence` 排序。
+- Router：题板 `events` 表，按全局 `seq` 排序。
+
+接口：
+
+- `GET /api/router/trace?after=&limit=` 返回 Router 事件与语义行。
+- `GET /api/router/worker/trace?worker_id=&after=&limit=` 返回指定 Worker 的运行时事件与语义行。
+- `after=0` 返回尾部一页，之后用 `cursor` 正向追加；`has_older` 表示还有更早前缀未加载。
+
+语义行（`rows`）把 `model_started/model_completed` 与 `tool_started/tool_completed` 各折叠成一行；完成事件到达前 `timeSeconds` 保持 `null`，不虚构耗时。CTF Mode 面板支持 Router/Worker 切换、语义/原始切换、三轨时间条和 JSON 详情；点击 Worker 卡片会直接打开该 Worker 的轨迹。
+
+测试：`tests/test_trace_stream.py`（投影与分页）、`tests/test_local_chat_ctf_trace.py`（前端合并与渲染）、`tests/test_local_chat_web.py`（HTTP 契约）。

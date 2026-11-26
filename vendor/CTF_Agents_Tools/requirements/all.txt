@@ -1,0 +1,12 @@
+# 全部方向共用的 Python 依赖（不含体积较大的 08-ai-torch.txt）
+-r 00-base.txt
+-r 01-misc.txt
+-r 02-crypto.txt
+-r 03-web.txt
+-r 04-pwn.txt
+-r 05-reverse.txt
+-r 06-assembly.txt
+-r 07-android.txt
+-r 08-ai.txt
+-r 09-ics.txt
+-r 10-blockchain.txt

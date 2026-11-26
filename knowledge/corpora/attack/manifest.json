@@ -1,0 +1,31 @@
+{
+  "source": "MITRE ATT&CK",
+  "dataset": "Enterprise ATT&CK",
+  "version": "20.0",
+  "retrieved_at": "2026-11-04T10:03:03Z",
+  "url": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json",
+  "versioned_url": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-20.0.json",
+  "file": "enterprise-attack.json",
+  "size_bytes": 55271014,
+  "sha256": "81113ba98afa2928f3dcff62022539f7ce30c315c32e14422f11ff95ce534352",
+  "stix_spec_version": "2.1",
+  "license": {
+    "name": "MITRE ATT&CK Terms of Use",
+    "url": "https://attack.mitre.org/resources/terms-of-use/",
+    "copyright": "Copyright 2015-2026, The MITRE Corporation. MITRE ATT&CK and ATT&CK are registered trademarks of The MITRE Corporation.",
+    "note": "The attack-stix-data repository is distributed under MITRE's ATT&CK Terms of Use; GitHub reports the repository license as Other/NOASSERTION. Attribution to MITRE ATT&CK is required when redistributing derived data."
+  },
+  "citation": "MITRE ATT&CK. Enterprise ATT&CK v20.0. Retrieved 2026-11-04 from https://github.com/mitre-attack/attack-stix-data.",
+  "storage": {
+    "raw_file_present_locally": true,
+    "committed": false,
+    "reason": "Raw STIX bundle exceeds the 10 MB corpus threshold; only this manifest and its SHA256 are versioned. The local copy can be re-downloaded from url and verified against sha256."
+  },
+  "derived": {
+    "taxonomy_file": "knowledge/taxonomy/attack-v20.0.json",
+    "tactics": 15,
+    "techniques": 867,
+    "subtechniques": 497,
+    "deprecated_or_revoked": 161
+  }
+}

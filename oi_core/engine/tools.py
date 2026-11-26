@@ -1,0 +1,410 @@
+"""Shared validation, authorization, scheduling, and result handling for tool calls."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+import json
+import threading
+import time
+from typing import Any, Mapping, Sequence
+
+from ..resources.spill import spill_output
+from ..contracts import ProtocolError, ToolCall, ToolHookContext, ToolHookDecision, ToolResult
+from ..policy import PolicyAction, PolicyDecision, PolicyRequest, arguments_digest
+from ..tools._core import TOOL_SPECS, ToolSpec, resolve_tool_spec, validate_tool_call
+
+
+class _ScopedCancel:
+    """批次内取消句柄。只读范围只观察全局事件，副作用范围同时观察同批兄弟失败。"""
+
+    def __init__(self, parent: threading.Event, sibling: threading.Event | None = None) -> None:
+        self._parent = parent
+        self._sibling = sibling
+
+    def is_set(self) -> bool:
+        return self._parent.is_set() or (
+            self._sibling is not None and self._sibling.is_set())
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if self.is_set():
+            return True
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            step = 0.02
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return self.is_set()
+                step = min(step, remaining)
+            self._parent.wait(step)
+        return True
+
+    def set(self) -> None:
+        # 工具侧请求取消时向上汇到全局事件，并联动同批兄弟，保持旧的全局传播语义。
+        self._parent.set()
+        if self._sibling is not None:
+            self._sibling.set()
+
+
+def _plain_hook_context(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _plain_hook_context(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_hook_context(item) for item in value]
+    return value
+
+
+class ToolExecutionMixin:
+    def _preflight(self, call: ToolCall) -> tuple[ToolResult | None, PolicyDecision | None]:
+        if self._stop_status() is not None:
+            return ToolResult(call.id, call.name, "", "cancelled", "not started"), None
+        spec, canonical = resolve_tool_spec(self.tool_specs, call.name)
+        if spec is None:
+            error = f"Error: unknown tool {call.name!r}"
+            return ToolResult(call.id, call.name, error, "rejected", error), None
+        if canonical != call.name:
+            self._emit("tool_alias", call_id=call.id, requested_name=call.name,
+                       name=canonical)
+            call = replace(call, name=canonical)
+            self._prepared_calls[call.id] = call
+        spec, validation = self._validated_spec(call)
+        if validation:
+            return ToolResult(call.id, call.name, validation, "rejected", validation), None
+        return self._authorize_preflight(call, spec)
+
+    def _preflight_hook(self, call: ToolCall) -> tuple[ToolResult | None, PolicyDecision | None]:
+        call = self._prepared_calls.get(call.id, call)
+        if self._stop_status() is not None:
+            return ToolResult(call.id, call.name, "", "cancelled", "not started"), None
+        spec = self.tool_specs.get(call.name)
+        if spec is None:
+            return ToolResult(call.id, call.name, "", "rejected", "tool disappeared"), None
+        blocked, decision = self._authorize_preflight(
+            call, spec, event_kind="tool_hook_authorization_rechecked",
+        )
+        if blocked is not None:
+            return blocked, decision
+        blocked, hook_decision = self._before_tool_result(call)
+        if blocked is not None:
+            return blocked, None
+        if hook_decision is None or hook_decision.arguments is None:
+            return None, decision
+        call = replace(call, arguments=dict(hook_decision.arguments))
+        spec, validation = self._validated_spec(call)
+        if validation:
+            return ToolResult(call.id, call.name, validation, "rejected", validation), None
+        self._prepared_calls[call.id] = call
+        return self._authorize_preflight(call, spec)
+
+    def _validated_spec(self, call: ToolCall) -> tuple[ToolSpec | None, str | None]:
+        wire_call = {**dict(call.arguments), "tool": call.name}
+        spec = self.tool_specs.get(call.name)
+        if spec is None:
+            return None, f"Error: unknown tool {call.name!r}"
+        if TOOL_SPECS.get(call.name) is spec:
+            return spec, validate_tool_call(wire_call)
+        missing = [key for key in spec.required if key not in call.arguments]
+        if missing:
+            return spec, "Error: missing required fields: " + ", ".join(missing)
+        return spec, None
+
+    def _before_tool_result(self, call: ToolCall
+                            ) -> tuple[ToolResult | None, ToolHookDecision | None]:
+        try:
+            hook_decision = self.hooks.call("before_tool", self._tool_hook_context(call))
+            if not isinstance(hook_decision, ToolHookDecision):
+                raise ProtocolError("before_tool hook must return ToolHookDecision")
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"[:1000]
+            self._emit("tool_hook_error", call_id=call.id, name=call.name,
+                       phase="before_tool", error=error)
+            return ToolResult(call.id, call.name,
+                              "Tool hook failed; tool was not executed",
+                              "not_started", error), None
+        if self._journal_error:
+            return ToolResult(call.id, call.name,
+                              "Tool hook could not be recorded; tool was not executed",
+                              "not_started", self._journal_error), None
+        if not hook_decision.allow:
+            self._emit("tool_hook_blocked", call_id=call.id, name=call.name,
+                       reason=hook_decision.reason[:1000])
+            return ToolResult(call.id, call.name,
+                              "Tool hook blocked the call; tool was not executed",
+                              "rejected", hook_decision.reason), hook_decision
+        if hook_decision.context:
+            rendered = json.dumps(
+                _plain_hook_context(hook_decision.context),
+                ensure_ascii=False, sort_keys=True)
+            self._append(({"role": "user", "content": "[additional context]\n" + rendered},))
+        if self._stop_status() is not None:
+            return ToolResult(call.id, call.name, "", "cancelled", "not started"), hook_decision
+        return None, hook_decision
+
+    def _authorize_preflight(self, call: ToolCall, spec: ToolSpec, *,
+                             event_kind: str = "tool_authorization"
+                             ) -> tuple[ToolResult | None, PolicyDecision | None]:
+        decision, error = self._policy_decision(call, spec)
+        if error:
+            return ToolResult(call.id, call.name, "Error: authorization failed", "rejected",
+                              error), None
+        self._emit_authorization(event_kind, decision)
+        if decision.action == PolicyAction.DENY:
+            return ToolResult(call.id, call.name, "Error: tool not authorized",
+                              "rejected", decision.reason), decision
+        if decision.action == PolicyAction.REQUIRE_APPROVAL:
+            return self._approval_preflight(call, decision), decision
+        if decision.action != PolicyAction.ALLOW:
+            return ToolResult(call.id, call.name, "Error: invalid authorization decision",
+                              "rejected", "tool policy returned an unknown action"), decision
+        if self._journal_error:
+            return ToolResult(call.id, call.name, "Error: authorization could not be recorded",
+                              "not_started", self._journal_error), decision
+        return None, decision
+
+    def _approval_preflight(self, call: ToolCall, decision: PolicyDecision) -> ToolResult:
+        if self.journal is not None:
+            try:
+                self.journal.record_approval_request(
+                    self.session_id, self.run_id, call, decision)
+            except Exception as exc:
+                error = (f"approval request persistence failed: "
+                         f"{type(exc).__name__}: {exc}")[:1000]
+                return ToolResult(
+                    call.id, call.name,
+                    "Approval request could not be stored; tool was not executed",
+                    "not_started", error)
+        return ToolResult(call.id, call.name, "Approval required; tool was not executed",
+                          "approval_required", decision.reason)
+
+    def _tool_hook_context(self, call: ToolCall) -> ToolHookContext:
+        return ToolHookContext(
+            session_id=self.session_id,
+            run_id=self.run_id,
+            workspace=self.workspace,
+            call_id=call.id,
+            tool_name=call.name,
+            arguments=call.arguments,
+            ordinal=call.ordinal,
+        )
+
+    def _policy_decision(self, call: ToolCall, spec: ToolSpec) -> tuple[PolicyDecision | None, str]:
+        try:
+            decision = self.policy.authorize(PolicyRequest(
+                self.session_id, self.run_id, self.workspace, call, spec))
+            if not isinstance(decision, PolicyDecision):
+                raise ProtocolError("tool policy must return PolicyDecision")
+            expected_workspace = self.workspace or str(getattr(self.policy, "workspace", ""))
+            if (decision.call_id != call.id or decision.tool_name != call.name or
+                    decision.arguments_sha256 != arguments_digest(call) or
+                    decision.workspace != expected_workspace):
+                raise ProtocolError("tool policy returned a decision for a different call context")
+            return decision, ""
+        except Exception as exc:
+            return None, f"tool policy failed closed: {type(exc).__name__}: {exc}"[:1000]
+
+    def _emit_authorization(self, kind: str, decision: PolicyDecision) -> None:
+        self._emit(kind, call_id=decision.call_id, name=decision.tool_name,
+                   action=decision.action.value, rule_id=decision.rule_id,
+                   policy_version=decision.policy_version,
+                   arguments_sha256=decision.arguments_sha256,
+                   workspace=decision.workspace,
+                   required_capabilities=list(decision.required_capabilities))
+
+    def _timed_execute_one(self, call: ToolCall,
+                           expected_decision: PolicyDecision) -> ToolResult:
+        started = time.monotonic()
+        try:
+            return self._execute_one(call, expected_decision)
+        finally:
+            self._tool_timings[call.id] = time.monotonic() - started
+
+    def _execute_one(self, call: ToolCall, expected_decision: PolicyDecision) -> ToolResult:
+        call = getattr(self, "_prepared_calls", {}).get(call.id, call)
+        if self._stop_status() is not None:
+            return ToolResult(call.id, call.name, "", "cancelled", "not started")
+        spec = self.tool_specs.get(call.name)
+        decision, error = self._policy_decision(call, spec) if spec is not None else (None, "tool disappeared")
+        if error or decision is None:
+            return ToolResult(call.id, call.name, "Error: authorization failed", "rejected", error)
+        self._emit_authorization("tool_authorization_rechecked", decision)
+        if decision.action == PolicyAction.DENY:
+            return ToolResult(call.id, call.name, "Error: tool not authorized",
+                              "rejected", decision.reason)
+        if decision.action == PolicyAction.REQUIRE_APPROVAL:
+            return ToolResult(call.id, call.name, "Approval required; tool was not executed",
+                              "approval_required", decision.reason)
+        if decision.action != PolicyAction.ALLOW:
+            return ToolResult(call.id, call.name, "Error: invalid authorization decision",
+                              "rejected", "tool policy returned an unknown action")
+        if self._journal_error:
+            return ToolResult(call.id, call.name, "Error: authorization could not be recorded",
+                              "not_started", self._journal_error)
+        if (decision.arguments_sha256 != expected_decision.arguments_sha256 or
+                decision.call_id != expected_decision.call_id or
+                decision.tool_name != expected_decision.tool_name):
+            return ToolResult(call.id, call.name, "Error: authorization context changed",
+                              "rejected", "tool call changed after preflight")
+        try:
+            execute_with_cancel = getattr(self.tools, "execute_with_cancel", None)
+            scope = self._cancel_scope(spec)
+            result = (execute_with_cancel(call, scope)
+                      if callable(execute_with_cancel) else self.tools.execute(call))
+            if isinstance(result, ToolResult):
+                if result.call_id != call.id or result.name != call.name:
+                    raise ProtocolError("tool executor returned a mismatched result")
+                result = self._bound_tool_output(call, result)
+            elif not isinstance(result, str):
+                raise ProtocolError("tool executor must return text or ToolResult")
+            else:
+                result = self._bound_tool_output(call, ToolResult(call.id, call.name, result))
+        except Exception as exc:
+            safe = f"{type(exc).__name__}: {exc}"[:1000]
+            spec = self.tool_specs.get(call.name)
+            effect = getattr(spec.effect, "value", spec.effect) if spec else "unknown"
+            unknown = effect in {"write", "irreversible", "unknown"}
+            result = ToolResult(call.id, call.name, "Error: tool execution failed",
+                                "failed", safe, unknown)
+        try:
+            self.hooks.call("after_tool", self._tool_hook_context(call), result)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"[:1000]
+            self._emit("tool_hook_error", call_id=call.id, name=call.name,
+                       phase="after_tool", error=error)
+        if self._cancels_siblings(spec, result):
+            sibling = getattr(self, "_sibling_cancel", None)
+            if sibling is not None:
+                sibling.set()
+        return result
+
+    def _cancel_scope(self, spec: ToolSpec | None) -> _ScopedCancel:
+        sibling = None if self._can_parallelize(spec) else getattr(self, "_sibling_cancel", None)
+        return _ScopedCancel(self.cancel_event, sibling)
+
+    @staticmethod
+    def _cancels_siblings(spec: ToolSpec | None, result: ToolResult) -> bool:
+        if spec is None or ToolExecutionMixin._can_parallelize(spec):
+            return False
+        return result.status in {"failed", "error"}
+
+    def _bound_tool_output(self, call: ToolCall, result: ToolResult) -> ToolResult:
+        spec = self.tool_specs.get(call.name)
+        limit = spec.max_output_chars if spec is not None else 8000
+        if len(result.output) <= limit:
+            return result
+        if self.workspace:
+            try:
+                preview, path = spill_output(
+                    result.output, Path(self.workspace) / "artifacts", call.name,
+                    self._sequence, limit=limit, artifact_id=call.id,
+                )
+                if path is not None:
+                    return replace(result, output=preview, artifact_uri=str(path))
+            except OSError as exc:
+                spill_error = f"{type(exc).__name__}: {exc}"[:500]
+            else:
+                spill_error = "output spill returned no artifact"
+        else:
+            spill_error = "no workspace is configured for artifact storage"
+        effect = getattr(spec.effect, "value", spec.effect) if spec else "unknown"
+        return replace(
+            result,
+            output=f"{result.output[:limit]}\n[output truncated; artifact storage failed]",
+            status="failed",
+            error=f"tool output could not be stored: {spill_error}",
+            side_effect_unknown=(result.side_effect_unknown or
+                                 effect in {"write", "irreversible", "unknown"}),
+            artifact_uri="",
+        )
+
+    def _execute_batch(self, calls: Sequence[ToolCall],
+                       decisions: Sequence[PolicyDecision],
+                       stream: bool = False) -> list[ToolResult]:
+        # D8 入队签名预留：stream 当前不改变整批执行语义。
+        if len(calls) <= 1:
+            return [self._execute_one(call, decisions[0]) for call in calls]
+        # Preserve the model's declaration order when parallel calls finish out of order.
+        with ThreadPoolExecutor(max_workers=self.max_parallel_tools,
+                                thread_name_prefix="agent-tool") as pool:
+            futures = [pool.submit(self._timed_execute_one, call, decision)
+                       for call, decision in zip(calls, decisions)]
+            return [future.result() for future in futures]
+
+    @staticmethod
+    def _can_parallelize(spec: ToolSpec | None) -> bool:
+        if spec is None:
+            return False
+        if spec.concurrent_safe:
+            # The tool isolates the state of each call, so the batch may run
+            # several of them at once even though the tool has side effects.
+            return True
+        effect = getattr(spec.effect, "value", spec.effect) if spec is not None else "unknown"
+        return bool(spec.read_only and spec.parallel_safe and effect == "read")
+
+    def _batch_waits_for_approval(
+        self, preflight: Sequence[tuple[ToolResult | None, PolicyDecision | None]],
+    ) -> bool:
+        return any(
+            result is not None and (
+                result.status == "approval_required"
+                or (result.status == "not_started" and (
+                    result.error.startswith("approval request persistence failed:")
+                    or bool(self._journal_error)
+                ))
+            )
+            for result, _decision in preflight
+        )
+
+    def _execute_calls(self, calls: Sequence[ToolCall],
+                       stream: bool = False) -> list[ToolResult]:
+        # D8 入队签名预留：stream 当前不改变整批执行语义。
+        self._prepared_calls = {}
+        self._tool_timings = {}
+        self._sibling_cancel = threading.Event()
+        # An approval hold pauses the whole batch before any extension gets control.
+        preflight = [self._preflight(call) for call in calls]
+        if not self._batch_waits_for_approval(preflight):
+            for index, (call, (result, decision)) in enumerate(zip(calls, preflight)):
+                if result is None and decision is not None:
+                    preflight[index] = self._preflight_hook(call)
+                    if self._batch_waits_for_approval((preflight[index],)):
+                        break
+        if self._batch_waits_for_approval(preflight):
+            results = []
+            for call, (result, _decision) in zip(calls, preflight):
+                if result is not None:
+                    results.append(result)
+                    continue
+                results.append(ToolResult(
+                    call.id, call.name, "Not started; another call in this batch needs approval",
+                    "blocked", "batch paused pending approval",
+                ))
+            self._sibling_cancel = None
+            return results
+
+        results: list[ToolResult | None] = [result for result, _decision in preflight]
+        offset = 0
+        while offset < len(calls):
+            if results[offset] is not None:
+                offset += 1
+                continue
+            spec = self.tool_specs.get(calls[offset].name)
+            if self._can_parallelize(spec):
+                end = offset + 1
+                while end < len(calls):
+                    if results[end] is not None:
+                        break
+                    next_spec = self.tool_specs.get(calls[end].name)
+                    if not self._can_parallelize(next_spec):
+                        break
+                    end += 1
+                decisions = [preflight[index][1] for index in range(offset, end)]
+                results[offset:end] = self._execute_batch(calls[offset:end], decisions)
+                offset = end
+            else:
+                results[offset] = self._timed_execute_one(
+                    calls[offset], preflight[offset][1])
+                offset += 1
+        finished = [result for result in results if result is not None]
+        self._sibling_cancel = None
+        return finished

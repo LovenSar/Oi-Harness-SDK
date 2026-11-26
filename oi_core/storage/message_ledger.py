@@ -1,0 +1,346 @@
+"""Message and tool-call ledger for one runtime store."""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Iterable, Mapping
+from uuid import uuid4
+
+from ..storage_common import RuntimeStoreError, encode_json as _json
+
+
+def _basename(path: str) -> str:
+    if not isinstance(path, str) or not path:
+        return ""
+    return path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _invocation_state(result: Any) -> str:
+    if result.side_effect_unknown:
+        return "unknown"
+    if result.status in {"approval_required", "blocked", "rejected", "not_started"}:
+        return "not_started"
+    if result.status == "cancelled" and result.error == "not started":
+        return "not_started"
+    return "executed"
+
+
+
+
+class MessageLedgerMixin:
+    def list_sessions(self, limit: int = 200) -> list[dict[str, Any]]:
+        """List sessions for the read-only session browser, newest first."""
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("session limit must be from 1 to 1000")
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT s.id, s.status, s.created_at, s.updated_at, s.metadata_json, "
+                "(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS message_count, "
+                "(SELECT COUNT(*) FROM runs r WHERE r.session_id=s.id) AS run_count, "
+                "(SELECT i.text FROM session_inputs i WHERE i.session_id=s.id "
+                " ORDER BY i.ordinal DESC LIMIT 1) AS last_input "
+                "FROM sessions s ORDER BY s.updated_at DESC LIMIT ?", (limit,)).fetchall()
+        sessions = []
+        for row in rows:
+            try:
+                metadata = json.loads(row["metadata_json"] or "{}")
+            except (TypeError, ValueError) as exc:
+                raise RuntimeStoreError(
+                    f"session {row['id']} has corrupt metadata") from exc
+            workspace = metadata.get("workspace", "") if isinstance(metadata, dict) else ""
+            sessions.append({
+                "session_id": row["id"], "status": row["status"],
+                "created_at": row["created_at"], "updated_at": row["updated_at"],
+                "workspace": workspace,
+                "workspace_name": _basename(workspace),
+                "message_count": row["message_count"], "run_count": row["run_count"],
+                "last_input": (row["last_input"] or "")[:120],
+            })
+        return sessions
+
+    def get_tool_invocation(self, run_id: str, call_id: str) -> dict[str, Any] | None:
+        """Return one tool invocation with its arguments and result."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT call_id,ordinal,turn_id,name,arguments_json,state,result_json,"
+                "started_at,completed_at FROM tool_invocations "
+                "WHERE run_id=? AND call_id=?", (run_id, call_id)).fetchone()
+        if row is None:
+            return None
+        try:
+            return {"call_id": row["call_id"], "ordinal": row["ordinal"],
+                    "turn_id": row["turn_id"], "name": row["name"],
+                    "arguments": json.loads(row["arguments_json"]),
+                    "state": row["state"],
+                    "result": json.loads(row["result_json"]) if row["result_json"] else None,
+                    "started_at": row["started_at"], "completed_at": row["completed_at"]}
+        except (TypeError, ValueError) as exc:
+            raise RuntimeStoreError(f"tool invocation {call_id} is corrupt") from exc
+
+    def load_messages(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT message_json FROM messages WHERE session_id=? ORDER BY ordinal",
+                (session_id,)).fetchall()
+        try:
+            return [json.loads(row[0]) for row in rows]
+        except (TypeError, ValueError) as exc:
+            raise RuntimeStoreError(f"session {session_id} has corrupt message data") from exc
+
+    def append_messages(self, session_id: str, messages: Iterable[Mapping[str, Any]], *,
+                        run_id: str | None = None, source: str = "runtime") -> None:
+        encoded = [_json(dict(message)) for message in messages]
+        if not encoded:
+            return
+        now = time.time()
+        with self._transaction() as db:
+            session = db.execute("SELECT status FROM sessions WHERE id=?", (session_id,)).fetchone()
+            if session is None:
+                raise RuntimeStoreError(f"unknown session {session_id}")
+            if run_id is None and session["status"] != "idle":
+                raise RuntimeStoreError("cannot append messages while session is not idle")
+            if run_id is not None:
+                self._require_running_run(db, session_id, run_id)
+            ordinal = db.execute("SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
+                                 (session_id,)).fetchone()[0]
+            db.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
+                           [(session_id, ordinal + offset, run_id, source, message, now)
+                            for offset, message in enumerate(encoded)])
+            db.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
+
+    def begin_run(self, session_id: str, run_id: str,
+                  initial_messages: Iterable[Mapping[str, Any]] = (), *,
+                  input_id: str | None = None,
+                  task_id: str = "") -> None:
+        now = time.time()
+        messages = [dict(message) for message in initial_messages]
+        encoded_messages = [_json(message) for message in messages]
+        if not isinstance(task_id, str):
+            raise RuntimeStoreError("run task id must be text")
+        if not self._leases.try_acquire(session_id):
+            raise RuntimeStoreError("session already has an active process owner")
+        try:
+            with self._transaction() as db:
+                row = db.execute("SELECT status FROM sessions WHERE id=?", (session_id,)).fetchone()
+                if row is None:
+                    raise RuntimeStoreError(f"unknown session {session_id}")
+                if row[0] != "idle":
+                    raise RuntimeStoreError(f"session is not ready to run (status={row[0]})")
+                if input_id is not None:
+                    pending = db.execute("""SELECT kind,text,status FROM session_inputs
+                        WHERE input_id=? AND session_id=?""", (input_id, session_id)).fetchone()
+                    if (pending is None or pending["status"] != "pending" or
+                            pending["kind"] not in {"active", "queue"} or
+                            not any(message.get("role") == "user" and
+                                    message.get("content") == pending["text"]
+                                    for message in messages)):
+                        raise RuntimeStoreError("active input is missing or does not match the run")
+                if task_id:
+                    task = db.execute(
+                        "SELECT session_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+                    if task is None or task["session_id"] != session_id:
+                        raise RuntimeStoreError(
+                            "run task does not exist or belongs to another session")
+                db.execute("""INSERT INTO runs
+                    (id, session_id, task_id, status, started_at, ended_at, outcome_json)
+                    VALUES(?, ?, ?, 'running', ?, NULL, NULL)""",
+                           (run_id, session_id, task_id, now))
+                db.execute("UPDATE sessions SET status='running', updated_at=? WHERE id=?",
+                           (now, session_id))
+                ordinal = db.execute(
+                    "SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
+                    (session_id,)).fetchone()[0]
+                db.executemany("INSERT INTO messages VALUES (?, ?, ?, 'user', ?, ?)",
+                               [(session_id, ordinal + i, run_id, value, now)
+                                for i, value in enumerate(encoded_messages)])
+                if input_id is not None:
+                    consumed = db.execute("UPDATE session_inputs SET status='consumed',run_id=?, "
+                                          "updated_at=? WHERE input_id=? AND status='pending'",
+                                          (run_id, now, input_id))
+                    if consumed.rowcount != 1:
+                        raise RuntimeStoreError("active request changed while its run was starting")
+        except Exception:
+            self._leases.release(session_id)
+            raise
+
+    def commit_model_response(self, session_id: str, run_id: str, turn_id: str,
+                              response: Any) -> None:
+        encoded_messages = [_json(dict(item)) for item in response.history_items]
+        calls = response.tool_calls
+        now = time.time()
+        with self._transaction() as db:
+            self._require_running_run(db, session_id, run_id)
+            ordinal = db.execute("SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
+                                 (session_id,)).fetchone()[0]
+            db.executemany("INSERT INTO messages VALUES (?, ?, ?, 'model', ?, ?)",
+                           [(session_id, ordinal + i, run_id, value, now)
+                            for i, value in enumerate(encoded_messages)])
+            call_ordinal = db.execute(
+                "SELECT COALESCE(MAX(ordinal), -1)+1 FROM tool_invocations WHERE run_id=?",
+                (run_id,)).fetchone()[0]
+            db.executemany("""INSERT INTO tool_invocations
+                (run_id, call_id, ordinal, turn_id, name, arguments_json,
+                 domain, domain_operation_id, state)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'prepared')""",
+                           [(run_id, call.id, call_ordinal + index, turn_id, call.name,
+                             _json(dict(call.arguments)), call.domain,
+                             call.domain_operation_id) for index, call in enumerate(calls)])
+            db.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
+
+    def domain_operation_bindings(self, run_id: str) -> list[dict[str, Any]]:
+        """List durable links from shared calls to the domain ledger that owns effects."""
+        with self._lock:
+            run = self._db.execute("SELECT session_id FROM runs WHERE id=?", (run_id,)).fetchone()
+            if run is None:
+                raise RuntimeStoreError(f"unknown run {run_id}")
+            rows = self._db.execute("""SELECT call_id,name,domain,domain_operation_id,state
+                FROM tool_invocations WHERE run_id=? AND domain<>''
+                ORDER BY ordinal,call_id""", (run_id,)).fetchall()
+        return [{"session_id": run["session_id"], "run_id": run_id,
+                 "call_id": row["call_id"], "name": row["name"],
+                 "domain": row["domain"],
+                 "operation_id": row["domain_operation_id"], "state": row["state"]}
+                for row in rows]
+
+    def start_tool_calls(self, run_id: str, calls: Iterable[Any]) -> None:
+        now = time.time()
+        with self._transaction() as db:
+            for call in calls:
+                cursor = db.execute("""UPDATE tool_invocations SET state='running', started_at=?
+                    WHERE run_id=? AND call_id=? AND state='prepared'""",
+                                    (now, run_id, call.id))
+                if cursor.rowcount != 1:
+                    raise RuntimeStoreError(f"tool call {call.id} was not prepared exactly once")
+
+    def finish_tool_call(self, run_id: str, result: Any) -> None:
+        now = time.time()
+        state = _invocation_state(result)
+        payload = _json(result.to_payload())
+        with self._transaction() as db:
+            cursor = db.execute("""UPDATE tool_invocations SET state=?, result_json=?,
+                completed_at=? WHERE run_id=? AND call_id=? AND state IN ('prepared','running')""",
+                                (state, payload, now, run_id, result.call_id))
+            if cursor.rowcount != 1:
+                raise RuntimeStoreError(f"tool result {result.call_id} has no pending invocation")
+            if state in {"executed", "unknown"}:
+                approval_status = "consumed"
+                resumed_run_id = run_id
+            elif result.status == "cancelled" and result.error == "not started":
+                approval_status = "pending"
+                approved_by = None
+                resumed_run_id = run_id
+            elif result.status == "not_started":
+                approval_status = "pending"
+                approved_by = None
+                resumed_run_id = run_id
+            else:
+                approval_status = "invalidated"
+                resumed_run_id = run_id
+            db.execute("""UPDATE approval_requests SET status=?,
+                approved_by=CASE WHEN ?='pending' THEN NULL ELSE approved_by END,
+                resumed_run_id=?,
+                updated_at=? WHERE resumed_run_id=? AND call_id=? AND status='approved'""",
+                       (approval_status, approval_status, resumed_run_id, now, run_id,
+                        result.call_id))
+
+    def commit_tool_results(self, session_id: str, run_id: str, results: Iterable[Any],
+                            messages: Iterable[Mapping[str, Any]]) -> None:
+        results = list(results)
+        encoded_messages = [_json(dict(message)) for message in messages]
+        now = time.time()
+        with self._transaction() as db:
+            self._require_running_run(db, session_id, run_id)
+            for result in results:
+                prior_state = _invocation_state(result)
+                final_state = {
+                    "unknown": "unknown_result_committed",
+                    "not_started": "not_started_result_committed",
+                    "executed": "result_committed",
+                }[prior_state]
+                cursor = db.execute("""UPDATE tool_invocations SET state=?
+                    WHERE run_id=? AND call_id=? AND state=?""",
+                                    (final_state, run_id, result.call_id, prior_state))
+                if cursor.rowcount != 1:
+                    raise RuntimeStoreError(
+                        f"tool result {result.call_id} is not durably recorded")
+            ordinal = db.execute("SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
+                                 (session_id,)).fetchone()[0]
+            db.executemany("INSERT INTO messages VALUES (?, ?, ?, 'tool_result', ?, ?)",
+                           [(session_id, ordinal + i, run_id, value, now)
+                            for i, value in enumerate(encoded_messages)])
+
+    def finish_run(self, session_id: str, run_id: str, status: str,
+                   outcome: Mapping[str, Any]) -> None:
+        now = time.time()
+        with self._transaction() as db:
+            self._require_running_run(db, session_id, run_id)
+            db.execute("""UPDATE approval_requests SET status='pending',approved_by=NULL,
+                resumed_run_id=?,updated_at=? WHERE resumed_run_id=? AND status='approved'
+                AND NOT EXISTS (SELECT 1 FROM tool_invocations i
+                    WHERE i.run_id=? AND i.call_id=approval_requests.call_id
+                    AND i.state IN ('running','executed','unknown','unknown_result_committed'))""",
+                       (run_id, now, run_id, run_id))
+            unresolved = db.execute("""SELECT 1 FROM tool_invocations
+                WHERE run_id=? AND state IN ('running','unknown','unknown_result_committed') LIMIT 1""",
+                                    (run_id,)).fetchone()
+            pending = db.execute("""SELECT 1 FROM tool_invocations
+                WHERE run_id=? AND state IN ('prepared','executed') LIMIT 1""",
+                                 (run_id,)).fetchone()
+            retryable_approval = db.execute("""SELECT 1 FROM approval_requests a
+                JOIN tool_invocations i ON i.run_id=a.resumed_run_id AND i.call_id=a.call_id
+                WHERE a.session_id=? AND a.status='pending' AND i.run_id=?
+                  AND i.state='prepared' LIMIT 1""",
+                                           (session_id, run_id)).fetchone()
+            final_status = ("needs_reconciliation" if unresolved else
+                            "waiting_approval" if pending and retryable_approval else
+                            "interrupted" if pending else status)
+            db.execute("UPDATE runs SET status=?, ended_at=?, outcome_json=? WHERE id=?",
+                       (final_status, now, _json(dict(outcome)), run_id))
+            pending_approval = db.execute("""SELECT 1 FROM approval_requests
+                WHERE session_id=? AND status IN ('pending','approved') LIMIT 1""",
+                                          (session_id,)).fetchone() is not None
+            session_status = ("waiting_approval" if pending_approval and
+                              final_status not in {"needs_reconciliation", "interrupted"}
+                              else final_status if final_status in
+                              {"needs_reconciliation", "interrupted", "waiting_approval"}
+                              else "idle")
+            db.execute("UPDATE sessions SET status=?, updated_at=? WHERE id=?",
+                       (session_status, now, session_id))
+        self._leases.release(session_id)
+
+    def list_runs(self, session_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+                raise RuntimeStoreError(f"unknown session {session_id}")
+            rows = self._db.execute(
+                "SELECT id,status,started_at,ended_at,outcome_json FROM runs "
+                "WHERE session_id=? ORDER BY started_at,id", (session_id,)
+            ).fetchall()
+        try:
+            return [{"run_id": row["id"], "status": row["status"],
+                     "started_at": row["started_at"], "ended_at": row["ended_at"],
+                     "outcome": json.loads(row["outcome_json"])
+                     if row["outcome_json"] else None}
+                    for row in rows]
+        except (TypeError, ValueError) as exc:
+            raise RuntimeStoreError(f"session {session_id} has corrupt run data") from exc
+
+    def list_tool_invocations(self, run_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM tool_invocations WHERE run_id=? ORDER BY ordinal",
+                                    (run_id,)).fetchall()
+        try:
+            return [{"call_id": row["call_id"], "ordinal": row["ordinal"],
+                     "turn_id": row["turn_id"],
+                     "name": row["name"], "arguments": json.loads(row["arguments_json"]),
+                     "state": row["state"],
+                     "result": json.loads(row["result_json"]) if row["result_json"] else None}
+                    for row in rows]
+        except (TypeError, ValueError) as exc:
+            raise RuntimeStoreError(f"run {run_id} has corrupt tool invocation data") from exc
+
+    @staticmethod
+    def _require_running_run(db: sqlite3.Connection, session_id: str, run_id: str) -> None:
+        row = db.execute("SELECT session_id, status FROM runs WHERE id=?", (run_id,)).fetchone()
+        if row is None or row["session_id"] != session_id or row["status"] != "running":
+            raise RuntimeStoreError("runtime journal run is not active")

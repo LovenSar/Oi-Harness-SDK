@@ -1,0 +1,69 @@
+# Oi-Agent 1:1 runtime container.
+#
+# The base image already carries the CTF toolkit, /app/cases, the CTfY Python
+# environment, the Agent SDK and the bundled Claude Code CLI.  This image adds
+# only the Oi-Agent code, prompt, runtime compatibility links, systemd units and
+# the live environment files.  Offline archives and the old 14G runtime copy
+# are deliberately not baked in.
+FROM ctfy-agent:local
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    TZ=Asia/Shanghai \
+    CTFY_WORK_DIR=/ctfy/work \
+    CTFY_KB_INDEX=/app/cases/index/knowledge.sqlite \
+    CTFY_PLAYBOOK=/app/playbook/SKILL.md \
+    PATH=/opt/oi-agent/venv/bin:/opt/oi-agent/runtime/usr/local/bin:/opt/oi-agent/runtime/opt/ctf-tools/jdk-25/bin:/usr/local/bin:/usr/bin:/bin \
+    JAVA_HOME=/opt/oi-agent/runtime/opt/ctf-tools/jdk-25
+
+COPY rootfs/opt/oi-agent/ /opt/oi-agent/
+COPY oi-harness/ /opt/oi-agent/self/
+COPY oi-harness/deployment/oi_self_commander.py /opt/oi-agent/commander_self.py
+COPY oi-harness/deployment/oi-self.service /etc/systemd/system/oi-self.service
+COPY oi-harness/deployment/oi-engine /usr/local/bin/oi-engine
+COPY rootfs/opt/ctfy-agent/ctfy.env /opt/ctfy-agent/ctfy.env
+COPY rootfs/root/.env /root/.env
+COPY rootfs/etc/systemd/system/oi-*.service /etc/systemd/system/
+COPY rootfs/etc/systemd/system/oi-*.timer /etc/systemd/system/
+COPY rootfs/usr/local/bin/oi-container-init /usr/local/bin/oi-container-init
+
+RUN set -eux; \
+    mkdir -p \
+      /opt/oi-agent/runtime/opt \
+      /opt/oi-agent/runtime/usr \
+      /opt/oi-agent/runtime/app \
+      /opt/oi-agent/runtime/work \
+      /opt/oi-agent/commander/claude \
+      /opt/oi-agent/drill/claude \
+      /opt/oi-agent/auto-solver \
+      /opt/oi-agent/quarantine \
+      /opt/oi-agent/backups \
+      /ctfy/work; \
+    ln -sfn /opt/ctf-venv /opt/oi-agent/venv; \
+    ln -sfn /opt/ctf-tools /opt/oi-agent/runtime/opt/ctf-tools; \
+    ln -sfn /opt/ctf-venv /opt/oi-agent/runtime/opt/ctf-venv; \
+    ln -sfn /usr/local /opt/oi-agent/runtime/usr/local; \
+    ln -sfn /usr/lib /opt/oi-agent/runtime/usr/lib; \
+    ln -sfn /app/cases /opt/oi-agent/runtime/app/cases; \
+    ln -sfn /app/playbook /opt/oi-agent/runtime/app/playbook; \
+    ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; \
+    printf "Asia/Shanghai\n" > /etc/timezone; \
+    chmod 600 /root/.env /opt/ctfy-agent/ctfy.env; \
+    chmod +x /opt/oi-agent/oi-tui /opt/oi-agent/commander/prestart_check.py /usr/local/bin/oi-container-init; \
+    chmod 755 /opt/oi-agent/commander_self.py; \
+    chmod 755 /usr/local/bin/oi-engine; \
+    chmod 1777 /ctfy/work; \
+    mkdir -p /etc/systemd/system/multi-user.target.wants /etc/systemd/system/timers.target.wants; \
+    ln -sfn /etc/systemd/system/oi-resource-monitor.service /etc/systemd/system/multi-user.target.wants/oi-resource-monitor.service; \
+    ln -sfn /etc/systemd/system/oi-event-watch.timer /etc/systemd/system/timers.target.wants/oi-event-watch.timer; \
+    ln -sfn /etc/systemd/system/oi-official-switch.timer /etc/systemd/system/timers.target.wants/oi-official-switch.timer; \
+    ln -sfn /etc/systemd/system/oi-prestart-check.timer /etc/systemd/system/timers.target.wants/oi-prestart-check.timer; \
+    ln -sfn /etc/systemd/system/oi-prestart.timer /etc/systemd/system/timers.target.wants/oi-prestart.timer; \
+    test -x /opt/oi-agent/venv/bin/python; \
+    /opt/oi-agent/venv/bin/python -m py_compile /opt/oi-agent/commander.py /opt/oi-agent/commander_self.py /opt/oi-agent/oi_event_gate.py /opt/oi-agent/oi_event_watch.py /opt/oi-agent/platform_client.py /opt/oi-agent/platform_snapshot.py /opt/oi-agent/platform_action.py; \
+    /opt/oi-agent/venv/bin/python -m compileall -q /opt/oi-agent/self/agent_runtime /opt/oi-agent/self/champion_agent.py
+
+WORKDIR /app/cases
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/bin/oi-container-init"]

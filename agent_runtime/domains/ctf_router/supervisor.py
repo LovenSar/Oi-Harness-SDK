@@ -1,0 +1,3203 @@
+"""Router main loop: sync, fill, poll, decide, verify, close, and hand off.
+
+The supervisor is the only component allowed to call platform lifecycle
+endpoints. Ordering rules:
+
+- acquire a lease before ``platform.start``; a failed start releases it;
+- at most ``active_slots`` challenges hold leases; at least
+  ``MIN_RESERVE_WORKERS`` of the ``max_workers`` slots stay in reserve;
+- one challenge has at most one active worker;
+- solved, closed, or parked challenges are closed on the platform and refill
+  in the same tick;
+- workers may report ``stuck`` or ``solved``, but only a router decision and a
+  platform receipt move a challenge to a terminal state.
+
+Every transition is recorded on the board so a restarted router can recover
+leases without repeating start, close, or submit calls.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from collections import Counter
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from . import stagnation
+from .board import RouterBoard
+from .contracts import (
+    ACTION_ASSIGN, ACTION_CLOSE, ACTION_CONTINUE, ACTION_EXTEND, ACTION_HANDOFF,
+    ACTION_PARK, ACTION_VERIFY, BoardError, CHALLENGE_CLOSED, CHALLENGE_LEASED,
+    CHALLENGE_OPEN, CHALLENGE_PARKED, CHALLENGE_SOLVED, DEFAULT_INPUT_TOKEN_BUDGET,
+    DuplicateIntentError, Intent, INTENT_ACTIVE, INTENT_SUPERSEDED,
+    LeaseConflictError, LeaseLimitError, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS,
+    MIN_RESERVE_WORKERS, REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_PROGRESS,
+    REPORT_SOLVED, REPORT_STUCK, RouterDecision, TERMINAL_CHALLENGE_STATUSES,
+    WorkerReport,
+)
+from .commander import (
+    COMMANDER_ACTIONS, Commander, CommanderAdvice, CommanderError,
+)
+from .context import RouterContextCompressor
+from .handoff import HandoffViolation, build_dossier, validate_new_intent
+from .platform import (
+    ERROR_AUTH, ERROR_CAPACITY, ERROR_INVALID_STATE, ERROR_PAUSED,
+    ERROR_RATE_LIMIT, ERROR_TASK_FINISHED, ERROR_UNKNOWN, PlatformError,
+)
+from .scheduler import Scheduler
+from .strategy import ChallengePlan, build_plan
+from .supervisor_support import (
+    NOT_RUNNING_RE, add_artifacts, capacity_limit, challenge_metadata,
+    close_recorded, container_maybe_running, handoff_intent_fields,
+    handoff_recorded, lease_seconds, queue_report_flags, store_report_facts,
+)
+from .verifier import (
+    FLAG_CORRECT_KIND, VERIFY_DUPLICATE, VERIFY_INVALID,
+    VERIFY_PLATFORM_ERROR, VERIFY_TASK_FINISHED, VERIFY_WRONG,
+    FlagVerifier, VerificationResult,
+)
+from .worker import WorkerHandle, WorkerTask, safe_challenge_dir_name
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_TICK_SECONDS = 2.0
+DEFAULT_STARTUP_GRACE_SECONDS = 30.0
+DEFAULT_CAPACITY_BACKOFF_SECONDS = 10.0
+MAX_STORED_REPORTS = 50
+# Phase 1 has no context compactor, so only extreme pressure forces a handoff.
+CONTEXT_HANDOFF_RATIO = 0.95
+# Aim below the historical median without ever handing out a tiny budget.
+MIN_MEDIAN_TARGET_SECONDS = 30
+MEDIAN_TARGET_RATIO = 0.8
+MAX_WORKER_RESTARTS = 3
+# The operator is the human in front of the console; their instruction
+# outranks the commander's own plan.
+OPERATOR_SENDER = "operator"
+MAX_OPERATOR_DIRECTIVES = 5
+MAX_OPERATOR_DIRECTIVE_CHARS = 600
+REAUDIT_TICK_INTERVAL = 10
+# A scout start is keyed by (challenge, worker), not by challenge alone. The
+# old challenge-wide cooldown left reserve workers idle when every open
+# challenge had already been read once, even though another worker could
+# still produce a different lead. Full scout sessions run longer than this,
+# so only rapid restarts are throttled.
+SCOUT_RETRY_SECONDS = 60.0
+SCOUT_ANGLES = (
+    "map the attack surface and enumerate input classes",
+    "inspect attachments and static artifacts for reusable primitives",
+    "match the description against known CTF techniques and cases",
+    "draft a concrete solve path with verification checkpoints",
+    "challenge assumptions and test alternative interpretations",
+)
+# A local flag waiting for submission may reclaim an interactive slot only
+# after that solver has stopped producing progress for this long.
+SUBMISSION_PREEMPT_GRACE_SECONDS = 90.0
+# Competition sessions are separated by short pauses. Probe the next session
+# periodically without counting failed starts against every challenge.
+COMPETITION_PAUSED_RETRY_SECONDS = 60.0
+PARKED_RETRY_SECONDS = 90.0
+START_FAILED_RETRY_SECONDS = 180.0
+MAX_PARKED_RESUMES_PER_AUDIT = 3
+# Container creation runs outside the tick. The future gets a small extra
+# grace beyond the platform client's own start budget so a slow HTTP timeout
+# cannot freeze polling, verification, or status updates.
+PROVISION_TIMEOUT_SECONDS = 90.0
+# An instant fake or cached start may complete before the first tick returns;
+# wait only long enough to preserve that fast path.
+PROVISION_FAST_PATH_SECONDS = 0.05
+# The platform reports a ready instance as available. Some challenges expose
+# no network address (local artifacts, checker-only tasks), so the address is
+# a worker hint and never a readiness condition.
+CONTAINER_READY_STATUSES = frozenset({"available", "running", "started"})
+LOCAL_FIRST_CATEGORIES = frozenset({
+    "reverse", "pwn", "crypto", "forensics", "stego", "misc",
+})
+_REMOTE_HINT_RE = re.compile(
+    r"\b(?:connect|nc\s|listening|service|port|http|https|remote|instance|"
+    r"host|server|vpn|socket|endpoint|url|api|exploit\s+remote)\b",
+    re.IGNORECASE)
+_LOCAL_HINT_RE = re.compile(
+    r"\b(?:attachment|binary|offline|local|download|file|image|executable|"
+    r"disassemble|decompile|source|archive|zip|tar|elf|flag\s+in)\b",
+    re.IGNORECASE)
+_PROMOTE_HINT_RE = re.compile(
+    r"\b(?:connect|nc\s|listening|service|port|remote|instance|vpn|socket|"
+    r"endpoint|url|https?://)\b",
+    re.IGNORECASE)
+_CASE_FLAG_RE = re.compile(r"\b[A-Za-z0-9_]{2,32}\{[^}\n]{4,256}\}")
+
+
+def _redact_case_text(value: str) -> str:
+    """Case cards record method, never a live flag value."""
+    return _CASE_FLAG_RE.sub("[REDACTED]", str(value or ""))
+
+
+class RouterSupervisor:
+    """Single-process control plane for the CTF router."""
+
+    def __init__(self, board: RouterBoard, scheduler: Scheduler, platform: Any,
+                 verifier: FlagVerifier, worker_factory: Any, *,
+                 tick_seconds: float = DEFAULT_TICK_SECONDS,
+                 max_workers: int = MAX_WORKER_SLOTS,
+                 active_slots: int = MAX_ACTIVE_LEASES,
+                 clock=time.time, sleep=time.sleep, work_root: str | Path = "work",
+                 capacity_backoff_seconds: float = DEFAULT_CAPACITY_BACKOFF_SECONDS,
+                 startup_grace_seconds: float = DEFAULT_STARTUP_GRACE_SECONDS,
+                 worker_timeout_seconds: float | None = None,
+                 status_path: str | Path | None = None,
+                 keep_alive: bool = False,
+                 commander: Commander | None = None,
+                 commander_interval: float = 60.0,
+                 mailbox: Any = None,
+                 event_sink=None):
+        max_workers = int(max_workers)
+        active_slots = int(active_slots)
+        if max_workers <= 0:
+            max_workers = MAX_WORKER_SLOTS
+        if not 1 <= max_workers <= MAX_WORKER_SLOTS:
+            raise ValueError(
+                f"max_workers must be between 1 and {MAX_WORKER_SLOTS}")
+        dynamic_workers = False
+        # A single-worker run is a legacy debug mode with no reserve pool.
+        reserve = MIN_RESERVE_WORKERS if max_workers > 1 else 0
+        max_active_slots = max_workers - reserve
+        if not 1 <= active_slots <= max_active_slots:
+            raise ValueError(
+                f"active_slots must be from 1 to {max_active_slots} "
+                f"for {max_workers} workers "
+                f"(at least {MIN_RESERVE_WORKERS} stay in reserve)")
+        if float(tick_seconds) <= 0:
+            raise ValueError("tick_seconds must be positive")
+        self.board, self.scheduler = board, scheduler
+        try:
+            board.reconcile_verified_flags()
+        except Exception:
+            # A read-only or older board must not stop the router.
+            pass
+        self.platform, self.verifier = platform, verifier
+        self._worker_factory = worker_factory
+        self.tick_seconds, self.max_workers = float(tick_seconds), max_workers
+        self.active_slots = active_slots
+        self.dynamic_workers = dynamic_workers
+        self.work_root = Path(work_root)
+        self._clock, self._sleep = clock, sleep
+        self._event_sink = event_sink
+        self._capacity_backoff_seconds = float(capacity_backoff_seconds)
+        self._startup_grace_seconds = float(startup_grace_seconds)
+        self.worker_timeout_seconds = (float(worker_timeout_seconds)
+                                       if worker_timeout_seconds else 0.0)
+        self.status_path = Path(status_path) if status_path else None
+        self.keep_alive = bool(keep_alive)
+        self.commander = commander
+        self.commander_interval = max(0.0, float(commander_interval))
+        self.mailbox = mailbox
+        self._last_commander_at = 0.0
+        # Operator instructions outrank the commander, so they are kept apart
+        # from the worker notes and force an early commander call.
+        self._operator_directives: list[dict[str, Any]] = []
+        self._commander_due = False
+        self._last_decisions: dict[str, tuple[str, str, str, str]] = {}
+        self._started_wall = time.time()
+        # Accumulated active time per worker. It keeps counting across tasks
+        # and pauses only while the worker has no live handle.
+        self._worker_work: dict[str, float] = {}
+        self._worker_work_since: dict[str, float] = {}
+        self._worker_work_flushed_at = 0.0
+        try:
+            self._worker_work = dict(self.board.worker_work_seconds())
+        except Exception:
+            # An older board without the worker_time table must still run.
+            self._worker_work = {}
+        self.worker_ids = [f"worker-{index + 1}" for index in range(self.max_workers)]
+        self.metrics = {
+            "started": 0, "closed": 0, "solved": 0, "handoff": 0, "stagnated": 0,
+            "duplicate_intent": 0, "calls": 0, "input_tokens": 0,
+            "cache_read_tokens": 0, "recovered": 0, "extends": 0,
+            "submits": 0, "context_compressed": 0, "beat_median": 0,
+            "missed_median": 0, "restart_limits": 0,
+            "capacity_probes": 0, "orphans_reaped": 0,
+            "scouts_started": 0, "scout_facts": 0, "reaudits": 0,
+            "start_failures": 0, "resumed": 0,
+            "preempted_for_submission": 0, "submission_starts": 0,
+            "commander_calls": 0, "commander_failures": 0,
+            "commander_decisions": 0, "directives": 0,
+            "operator_directives": 0}
+        self._target_seconds: dict[str, int] = {}
+        self._median_checked: set[str] = set()
+        self._handles: dict[str, WorkerHandle] = {}
+        self._scouts: dict[str, str] = {}
+        self._scouted: set[str] = set()
+        self._scout_started_at: dict[tuple[str, str], float] = {}
+        self._handle_started_tick: dict[str, int] = {}
+        self._reports: dict[str, list[WorkerReport]] = {}
+        self._artifacts: dict[str, set[str]] = {}
+        self._pending: dict[str, list[Any]] = {}
+        self._progress_at: dict[str, float] = {}
+        self._progress_base: dict[str, float] = {}
+        self._progress_units: dict[str, int] = {}
+        self._no_progress: dict[str, int] = {}
+        self._context_tokens: dict[str, int] = {}
+        self._last_report: dict[str, str] = {}
+        self._last_correct: dict[str, int] = {}
+        self._worker_elapsed: dict[str, float] = {}
+        self._worker_failures: dict[str, int] = {}
+        self._start_failures: dict[str, int] = {}
+        self._start_retry_at: dict[str, float] = {}
+        self._parked_at: dict[str, float] = {}
+        self._parked_reason: dict[str, str] = {}
+        self._restart_blocked: dict[str, bool] = {}
+        self._force_fresh: set[str] = set()
+        self._leases_started: dict[str, float] = {}
+        self._fresh_leases: set[str] = set()
+        self._closed_platform: set[str] = set()
+        self._handoff_codes: set[str] = set()
+        self._capacity_until = 0.0
+        self._capacity_failures = 0
+        self._halted_reason = ""
+        self._task_finished = False
+        self._sync_ok = False
+        self._last_reaudit_tick = 0
+        self._stop_requested = False
+        self._finished = False
+        self._ticks = 0
+        self._provisioning: dict[str, Future] = {}
+        self._provision_started: dict[str, float] = {}
+        self._vpn_ready: set[str] = set()
+        self._vpn_tunnels: dict[str, Path] = {}
+        self._vpn_failed: dict[str, str] = {}
+        self._vpn_dns: dict[str, str] = {}
+        self._vpn_config_hash: dict[str, str] = {}
+        self._vpn_setup_budget = 1
+        self._vpn_attempts: dict[str, int] = {}
+        self._dns_cache: dict[tuple[str, str], str] = {}
+        self._local_codes: set[str] = set()
+        # A scout can discover a flag without a live instance. Remember that
+        # challenge so the submission path may start a temporary instance
+        # instead of deferring forever on container_not_ready.
+        self._submission_recovery: set[str] = set()
+        self._submission_leases: dict[str, str] = {}
+        self._local_cache: dict[str, str] = {}
+        self._replay_codes = frozenset(
+            part.strip() for part in
+            os.environ.get("CTF_REPLAY_CODES", "").split(",")
+            if part.strip())
+        self._replay_done = self._replay_completed()
+        self._replay_accepted: dict[str, set[str]] = {}
+        self._replay_reset: set[str] = set()
+        self._claimed_solved: set[str] = set()
+        try:
+            for event in self.board.events(kind="worker_claimed_solved"):
+                claimed = str((event.get("payload") or {}).get(
+                    "challenge_code") or "")
+                if claimed:
+                    self._claimed_solved.add(claimed)
+        except Exception:
+            pass
+        self._plans: dict[str, ChallengePlan] = {}
+        self._phases: dict[str, float] = {}
+        self._phase = "starting"
+        self._phase_started = time.time()
+        self._context_compressor = RouterContextCompressor(self.board)
+        self._dependency_cache: dict[str, tuple[str, ...]] = {}
+        self._worker_updates: list[dict[str, Any]] = []
+
+    # ------------------------------------------------------------------
+    # public loop
+    # ------------------------------------------------------------------
+    def tick(self) -> dict[str, Any]:
+        self._ticks += 1
+        # Tunnel installation and DNS probing are synchronous on Windows.
+        # One setup per tick keeps the heartbeat well inside the watchdog's
+        # stale window even when several instances start together.
+        self._vpn_setup_budget = 1
+        summary = {"tick": self._ticks, "synced": 0, "reports": 0, "verified": 0,
+                   "decisions": 0, "closed": 0, "started": 0, "halted": ""}
+        self._set_phase("sync")
+        summary["synced"] = self.sync_challenges()
+        self._resume_after_finish()
+        self._drain_provisioning()
+        self._set_phase("recover")
+        self._recover()
+        self.reap()
+        self._set_phase("poll")
+        summary["reports"] = self.poll_workers()
+        self._set_phase("verify")
+        summary["verified"] = len(self.verify())
+        self._set_phase("decide")
+        summary["decisions"] = len(self.decide())
+        self._set_phase("close")
+        summary["closed"] = self.close_finished()
+        self._finalize_dead_handles()
+        self._set_phase("fill")
+        if not self._halted_reason and not self._task_finished:
+            summary["started"] = self.fill_slots()
+            # Scouts read descriptions and attachments without a platform
+            # slot, so they must keep running while a capacity backoff blocks
+            # instance starts. fill_slots can return before reaching its old
+            # scout pass; this call is deliberately outside that guard.
+            if self.scheduler.global_allows():
+                summary["started"] += self._fill_scouts()
+        if (self._task_finished or self._board_complete()
+                or not self._has_actionable_challenge()
+                or len(self.board.active_leases()) < self.active_slots):
+            self._reaudit_if_idle()
+        summary["halted"] = self._halted_reason
+        self._flush_worker_work()
+        self._set_phase("tick_done")
+        self._write_status()
+        return summary
+
+    def run(self, duration: float | None = None,
+            max_ticks: int | None = None) -> dict[str, Any]:
+        self._emit("router_started", {
+            "max_workers": self.max_workers, "active_slots": self.active_slots,
+            "tick_seconds": self.tick_seconds})
+        deadline = self._now() + float(duration) if duration is not None else None
+        last: dict[str, Any] = {}
+        while not self._stop_requested and not self._halted_reason:
+            if max_ticks is not None and self._ticks >= int(max_ticks):
+                break
+            if deadline is not None and self._now() >= deadline:
+                break
+            last = self.tick()
+            if deadline is not None and self._now() >= deadline:
+                break
+            if self._sleep is not None:
+                self._sleep(self.tick_seconds)
+        self._finished = True
+        self._set_phase("finished")
+        self._write_status()
+        self._emit("router_stopped", {
+            "ticks": self._ticks, "halted": self._halted_reason,
+            "metrics": dict(self.metrics)})
+        return {"ticks": self._ticks, "halted": self._halted_reason,
+                "metrics": dict(self.metrics), "last": last}
+
+    def stop(self) -> None:
+        self._stop_requested = True
+
+    def shutdown(self, *, close_containers: bool = False) -> None:
+        """Stop workers and release leases; optionally close their containers."""
+        self._stop_requested = True
+        self._finished = True
+        self._set_phase("stopping")
+        codes = {lease.challenge_code for lease in self.board.active_leases()}
+        for worker_id in list(self._handles):
+            self._stop_handle(worker_id, "router_shutdown", release_lease=True)
+        if close_containers:
+            for code in sorted(codes):
+                try:
+                    self.platform.close(code)
+                except PlatformError as exc:
+                    self._handle_platform_error("close", exc, code=code)
+        for path in list(self._vpn_tunnels.values()):
+            try:
+                if os.name == "nt":
+                    executable = (shutil.which("wireguard.exe")
+                                  or r"C:\Program Files\WireGuard\wireguard.exe")
+                    subprocess.run(
+                        [executable, "/uninstalltunnelservice", path.stem],
+                        capture_output=True, timeout=20, check=False)
+                else:
+                    subprocess.run(
+                        ["wg-quick", "down", str(path)],
+                        capture_output=True, timeout=20, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        self._vpn_tunnels.clear()
+        self._emit("router_shutdown", {"close_containers": bool(close_containers)})
+        self._set_phase("stopped")
+        self._write_status()
+
+    # ------------------------------------------------------------------
+    # sync
+    # ------------------------------------------------------------------
+    def sync_challenges(self) -> int:
+        try:
+            remote = self.platform.list_challenges()
+        except PlatformError as exc:
+            self._sync_ok = False
+            self._handle_platform_error("sync", exc)
+            return 0
+        self._sync_ok = True
+        replay_open = self._replay_codes - self._replay_done
+        # A checker challenge may be auto-solved by the platform without a
+        # verifier receipt. If a worker already claimed it, keep the platform
+        # count and close it instead of reopening it forever.
+        claimed_replay = replay_open & self._claimed_solved
+        if claimed_replay:
+            self._replay_done.update(claimed_replay)
+            replay_open -= claimed_replay
+        upsert_items = [
+            replace(item, correct_flags=0)
+            if str(getattr(item, "code", "")) in replay_open else item
+            for item in remote]
+        changed = self.board.upsert_challenges(upsert_items)
+        solved_now = 0
+        for item in remote:
+            local = self.board.get_challenge(item.code)
+            if local is None:
+                continue
+            complete = item.flag_count > 0 and item.correct_flags >= item.flag_count
+            replay_open_code = (local.code in self._replay_codes
+                                and local.code not in self._replay_done)
+            if complete and (local.status not in TERMINAL_CHALLENGE_STATUSES
+                             or replay_open_code):
+                if replay_open_code:
+                    if local.code not in self._replay_reset:
+                        self.board.reset_challenge_progress(
+                            local.code, reason="replay_start")
+                        self._replay_reset.add(local.code)
+                        self._claimed_solved.discard(local.code)
+                        self._emit("challenge_reopened_for_replay", {
+                            "challenge_code": local.code})
+                else:
+                    self.board.set_challenge_status(
+                        local.code, CHALLENGE_SOLVED, reason="platform_listing")
+                    self._stop_workers(local.code, reason="solved_on_platform")
+                    self.metrics["solved"] += 1
+                    solved_now += 1
+            elif (local.status == CHALLENGE_LEASED
+                  and item.container_status == "stopped"):
+                self._release_stale_lease(local.code, "platform_container_stopped")
+        self._reap_orphans(remote)
+        self._emit("challenges_synced", {
+            "remote": len(remote), "changed": changed, "solved": solved_now})
+        return changed
+
+    def _reap_orphans(self, remote: Iterable[Any]) -> int:
+        """Close platform containers that no live lease or worker owns.
+
+        A crashed campaign or an expired lease can leave a container running
+        and consume one of the platform's active slots. ``close_finished`` only
+        handles terminal challenges; this pass handles the remaining orphans.
+        """
+        active = {lease.challenge_code for lease in self.board.active_leases()}
+        # Scouts read local copies and own no instance. Treating them as busy
+        # kept expired containers alive and consumed the team's three slots.
+        busy = {
+            str(getattr(handle, "challenge_code", ""))
+            for handle in self._handles.values()
+            if str(getattr(getattr(handle, "task", None), "mode", ""))
+            != "scout"}
+        reaped = 0
+        for item in remote:
+            code = str(getattr(item, "code", "") or "")
+            if not code or code in active or code in busy:
+                continue
+            local = self.board.get_challenge(code)
+            if local is None or local.status in TERMINAL_CHALLENGE_STATUSES:
+                continue
+            status = str(getattr(item, "container_status", "") or "").lower()
+            if status not in {"available", "running", "started"}:
+                continue
+            try:
+                receipt = self.platform.close(code)
+            except PlatformError as exc:
+                if (exc.category == ERROR_INVALID_STATE
+                        and NOT_RUNNING_RE.search(exc.message)):
+                    receipt = {"closed": True, "already_stopped": True}
+                else:
+                    self._handle_platform_error("close", exc, code=code)
+                    continue
+            self.board.upsert_challenges([replace(
+                item, container_status="stopped", container_addr=None)])
+            self._closed_platform.add(code)
+            self.metrics["orphans_reaped"] += 1
+            reaped += 1
+            self._emit("orphan_reaped", {
+                "challenge_code": code, "container_status": status,
+                "already_stopped": bool(receipt.get("already_stopped"))})
+        return reaped
+
+    def _release_stale_lease(self, challenge_code: str, reason: str) -> bool:
+        lease = self._lease_for(challenge_code)
+        if lease is None:
+            return False
+        started = self._leases_started.get(lease.lease_id)
+        if started is not None and self._now() - started < self._startup_grace_seconds:
+            return False
+        self.board.release_lease(lease.lease_id, reason=reason)
+        self._stop_workers(challenge_code, reason=reason, release_lease=False)
+        # A stopped instance may come back with a different VPN network.
+        # Reinstall and re-resolve on the next start.
+        self._vpn_ready.discard(challenge_code)
+        self._vpn_failed.pop(challenge_code, None)
+        self._vpn_dns.pop(challenge_code, None)
+        self._vpn_config_hash.pop(challenge_code, None)
+        self._vpn_attempts.pop(challenge_code, None)
+        self._emit("lease_released", {"challenge_code": challenge_code,
+                                      "reason": reason})
+        return True
+
+    # ------------------------------------------------------------------
+    # fill
+    # ------------------------------------------------------------------
+    def fill_slots(self) -> int:
+        if self._halted_reason or self._now() < self._capacity_until:
+            return 0
+        if not self.scheduler.global_allows():
+            self._emit("global_budget_exhausted", self.scheduler.global_remaining())
+            return 0
+        limit = min(self.active_slots,
+                    int(getattr(self.scheduler, "lease_limit", self.active_slots)))
+        # An active lease is worth more than a read-only scout, but only when
+        # there is an actual remote candidate. Otherwise a long-lived
+        # multi-flag lease would repeatedly evict the scouts that are helping
+        # with its remaining flags.
+        candidates = self.scheduler.next_candidates(limit=limit)
+        active_candidates = [challenge for challenge in candidates
+                             if not self._local_first_reason(challenge)]
+        needed = min(limit - len(self.board.active_leases()),
+                     len(active_candidates))
+        needed = max(0, needed)
+        while needed > 0 and len(self._free_worker_ids()) < needed:
+            # Reconnaissance is the cheapest work to pause. A local solver
+            # that already has progress or a flag waiting for verification is
+            # protected until it goes quiet.
+            if self._scouts:
+                worker_id = next(iter(self._scouts))
+                self._stop_handle(worker_id, "reclaimed_for_active_slot",
+                                  release_lease=False)
+                continue
+            local = self._preemptible_local_worker()
+            if local is not None:
+                self._stop_handle(local, "reclaimed_for_active_slot",
+                                  release_lease=False)
+                continue
+            break
+        local_codes = self._local_candidate_codes()
+        excluded = set(local_codes)
+        # A live solve handle owns its challenge even if its lease has just
+        # expired; reap stops the handle first, and this guard keeps a second
+        # solver from starting on the same challenge in the same pass.
+        excluded.update(
+            str(getattr(handle, "challenge_code", ""))
+            for handle in self._handles.values()
+            if bool(getattr(handle, "alive", False))
+            and str(getattr(getattr(handle, "task", None), "mode", "")) != "scout")
+        now = self._now()
+        excluded.update(code for code, retry_at in self._start_retry_at.items()
+                        if retry_at > now)
+        started = 0
+        for worker_id in self._free_worker_ids():
+            if len(self.board.active_leases()) >= limit:
+                break
+            try:
+                decision = self.scheduler.assign(
+                    worker_id, exclude=excluded)
+            except LeaseLimitError:
+                break
+            except (LeaseConflictError, DuplicateIntentError, BoardError) as exc:
+                self._emit("assign_failed", {"worker_id": worker_id,
+                                             "reason": str(exc)[:300]})
+                continue
+            if decision is None:
+                break
+            if decision.action != ACTION_ASSIGN:
+                continue
+            code = decision.challenge_code
+            if self._restart_blocked.pop(code, False):
+                self._park(code, "worker_restart_limit")
+                continue
+            # A scout may still be reading this queued challenge. The solver
+            # now owns the resource; hand over and let the solver proceed.
+            for scout_worker, scout_code in list(self._scouts.items()):
+                if scout_code == code:
+                    self._stop_handle(scout_worker, "solver_took_over",
+                                      release_lease=False)
+            challenge = self.board.get_challenge(code)
+            lease = self._lease_for(code)
+            if lease is not None:
+                self._leases_started[lease.lease_id] = self._now()
+                self._fresh_leases.add(lease.lease_id)
+            if challenge is None:
+                if lease is not None:
+                    self.board.release_lease(lease.lease_id, reason="unknown_challenge")
+                continue
+            self._target_for(code)
+            try:
+                ready = self._ensure_container(challenge)
+            except PlatformError as exc:
+                if lease is not None:
+                    self.board.release_lease(
+                        lease.lease_id, reason=f"start_failed:{exc.category}")
+                self._handle_platform_error("start", exc, code=code)
+                break
+            if not ready:
+                # The lease stays with this worker while the platform starts
+                # the instance in the background; another free worker can
+                # still take a different challenge in this same tick.
+                continue
+            challenge = self.board.get_challenge(code) or challenge
+            challenge = self._ensure_vpn(challenge)
+            if self._vpn_pending(challenge):
+                continue
+            intent = self._ensure_intent(challenge, worker_id)
+            if intent is None:
+                if lease is not None:
+                    self.board.release_lease(lease.lease_id, reason="intent_failed")
+                continue
+            self._download_attachments(challenge)
+            # Re-dispatching a challenge that already has a journal resumes
+            # the same session instead of archiving it. The worker keeps its
+            # notes, ledger, and runtime history, which is the long-session
+            # path; a first assignment still starts fresh.
+            prior = self._has_prior_context(code)
+            fresh = code in self._force_fresh or not prior
+            if self._start_handle(self._worker_task(
+                    challenge, worker_id, intent,
+                    fresh=fresh, resume=not fresh)) is None:
+                if lease is not None:
+                    self.board.release_lease(lease.lease_id,
+                                             reason="worker_start_failed")
+                continue
+            if lease is not None:
+                self._fresh_leases.discard(lease.lease_id)
+            self.metrics["started"] += 1
+            started += 1
+        started += self._fill_local_solvers(local_codes)
+        return started
+
+    def _ensure_container(self, challenge) -> bool:
+        """Return True when the instance is ready, False while it is pending.
+
+        ``platform.start`` is executed by a daemon thread so a slow platform
+        cannot freeze polling, verification, or the status heartbeat. Only
+        this thread mutates the board; the worker thread returns a receipt.
+        """
+        if self._container_ready(challenge):
+            return True
+        code = str(challenge.code)
+        future = self._provisioning.get(code)
+        if future is None:
+            future = Future()
+            self._provisioning[code] = future
+            self._provision_started[code] = self._now()
+            self._set_phase(f"provision:{code}")
+            self._emit("platform_provisioning", {
+                "challenge_code": code,
+                "container_status": challenge.container_status})
+            thread = threading.Thread(
+                target=self._run_provision, args=(code, future),
+                name=f"ctf-provision-{safe_challenge_dir_name(code)}",
+                daemon=True)
+            thread.start()
+        try:
+            receipt = future.result(timeout=PROVISION_FAST_PATH_SECONDS)
+        except FutureTimeout:
+            started = self._provision_started.get(code, self._now())
+            if self._now() - started < PROVISION_TIMEOUT_SECONDS:
+                return False
+            self._provisioning.pop(code, None)
+            self._provision_started.pop(code, None)
+            raise PlatformError(
+                f"instance start for {code} did not complete within "
+                f"{int(PROVISION_TIMEOUT_SECONDS)}s",
+                category=ERROR_INVALID_STATE, retryable=True)
+        except Exception as exc:
+            self._provisioning.pop(code, None)
+            self._provision_started.pop(code, None)
+            if isinstance(exc, PlatformError):
+                raise
+            raise PlatformError(
+                f"instance start failed: {str(exc)[:240]}",
+                category=ERROR_UNKNOWN) from exc
+        self._provisioning.pop(code, None)
+        self._provision_started.pop(code, None)
+        if not isinstance(receipt, Mapping):
+            raise PlatformError("instance start returned no receipt",
+                                category=ERROR_UNKNOWN)
+        addr = (receipt.get("container_addr") or receipt.get("address")
+                or challenge.container_addr)
+        status = str(receipt.get("container_status") or "available").strip().lower()
+        self.board.upsert_challenges([replace(
+            challenge, container_status=status or "available", container_addr=addr)])
+        self._start_failures.pop(code, None)
+        self._start_retry_at.pop(code, None)
+        self._capacity_failures = 0
+        self._emit("platform_started", {
+            "challenge_code": code, "container_status": status})
+        self._set_phase("fill")
+        return True
+
+    @staticmethod
+    def _vpn_dns_server(config: str) -> str:
+        match = re.search(r"^\s*DNS\s*=\s*([^,\n]+)", config, re.MULTILINE)
+        return match.group(1).strip() if match else ""
+
+    def _resolve_vpn_host(self, host: str, server: str) -> str:
+        """Resolve one challenge host through its tunnel's private DNS.
+
+        Windows keeps using the physical interface's DNS for ``.internal``
+        names even after a WireGuard tunnel is installed, so the host name
+        must be resolved explicitly and replaced with the tunnel IP before
+        it is handed to a worker.
+        """
+        key = (host, server)
+        if key in self._dns_cache:
+            return self._dns_cache[key]
+        command = ["nslookup"]
+        if os.name == "nt":
+            command += ["-timeout=2", "-retry=1"]
+        command += [host, server]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=10,
+                check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        text = result.stdout or ""
+        for address in reversed(re.findall(
+                r"Address(?:es)?:\s*([0-9a-fA-F:.]+)", text)):
+            if address != server and re.fullmatch(
+                    r"\d{1,3}(?:\.\d{1,3}){3}", address):
+                self._dns_cache[key] = address
+                return address
+        return ""
+
+    @staticmethod
+    def _contains_hostname(value: Any) -> bool:
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for item in values:
+            text = str(item or "")
+            match = re.match(r"^(?:nc\s+)?([^:\s]+)(?::\d+|\s+\d+)$", text)
+            host = match.group(1) if match else text.split()[0] if text else ""
+            if host and not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+                return True
+        return False
+
+    def _rewrite_wireguard_endpoint(self, config: str) -> str:
+        """Resolve the peer endpoint before handing the config to WireGuard.
+
+        The local resolver occasionally cannot resolve ``node*.tpctf.ctfy.run``
+        while a public resolver can. WireGuard refuses to start the tunnel
+        service when its endpoint name does not resolve, so replace the host
+        with an IP when possible.
+        """
+        match = re.search(r"^Endpoint\s*=\s*([^:\s]+):(\d+)\s*$",
+                          config, re.MULTILINE)
+        if match is None:
+            return config
+        host, port = match.group(1), match.group(2)
+        if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+            return config
+        address = self._resolve_vpn_host(host, "1.1.1.1")
+        if not address:
+            return config
+        return (config[:match.start()]
+                + f"Endpoint = {address}:{port}"
+                + config[match.end():])
+
+    def _resolve_vpn_address(self, value: Any, server: str) -> Any:
+        if isinstance(value, (list, tuple)):
+            return [self._resolve_vpn_address(item, server) for item in value]
+        text = str(value or "")
+        if not text:
+            return value
+        match = re.match(r"^(nc\s+)(\S+)(\s+\d+)$", text)
+        if match:
+            host = self._resolve_vpn_host(match.group(2), server)
+            return (f"{match.group(1)}{host or match.group(2)}"
+                    f"{match.group(3)}")
+        match = re.match(r"^([^:\s]+):(\d+)$", text)
+        if match:
+            host = self._resolve_vpn_host(match.group(1), server)
+            return f"{host or match.group(1)}:{match.group(2)}"
+        return value
+
+    def _ensure_vpn(self, challenge):
+        """Install the tunnel and return a challenge with tunnel-resolved hosts."""
+        code = str(getattr(challenge, "code", ""))
+        if (not code or code in self._vpn_failed
+                or self._local_first_reason(challenge)):
+            return challenge
+        getter = getattr(self.platform, "vpn_config", None)
+        if not callable(getter):
+            return challenge
+        config: str | None = None
+        if code in self._vpn_ready:
+            # A later platform listing restores the original .internal host.
+            # Reapply the cached resolver result so every worker gets the IP.
+            server = self._vpn_dns.get(code, "")
+            resolved = (self._resolve_vpn_address(
+                challenge.container_addr, server) if server
+                else challenge.container_addr)
+            if resolved != challenge.container_addr:
+                updated = replace(challenge, container_addr=resolved)
+                self.board.upsert_challenges([updated])
+                self._emit("vpn_address_resolved", {
+                    "challenge_code": code,
+                    "container_addr": resolved})
+                return updated
+            # The instance may have been recreated with a new VPN network
+            # while the challenge kept the same code. Compare the live
+            # config before trusting the old tunnel.
+            if self._vpn_setup_budget <= 0:
+                return challenge
+            try:
+                config = str(getter(code) or "")
+            except Exception:
+                return challenge
+            config = self._rewrite_wireguard_endpoint(config)
+            config_hash = hashlib.sha256(
+                config.encode("utf-8")).hexdigest()[:8]
+            if config_hash == self._vpn_config_hash.get(code):
+                return challenge
+            self._vpn_ready.discard(code)
+            self._vpn_dns.pop(code, None)
+            self._vpn_attempts.pop(code, None)
+        if config is None:
+            if self._vpn_setup_budget <= 0:
+                return challenge
+            try:
+                config = str(getter(code) or "")
+            except Exception as exc:
+                self._vpn_failed[code] = str(exc)[:200]
+                self._emit("vpn_setup_failed", {
+                    "challenge_code": code, "reason": str(exc)[:200]})
+                return challenge
+        self._vpn_setup_budget -= 1
+        if "[Interface]" not in config or "[Peer]" not in config:
+            self._vpn_failed[code] = "platform returned no WireGuard config"
+            self._emit("vpn_setup_failed", {
+                "challenge_code": code,
+                "reason": "platform returned no WireGuard config"})
+            return challenge
+        config = self._rewrite_wireguard_endpoint(config)
+        digest = hashlib.sha256(config.encode("utf-8")).hexdigest()[:8]
+        name = ("vpn-" + safe_challenge_dir_name(code)[:32] + "-" + digest)
+        path = Path(self.work_root) / "vpn" / f"{name}.conf"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(config, encoding="utf-8")
+        except OSError as exc:
+            self._vpn_failed[code] = str(exc)[:200]
+            self._emit("vpn_setup_failed", {
+                "challenge_code": code, "reason": str(exc)[:200]})
+            return challenge
+        if os.name == "nt":
+            executable = (shutil.which("wireguard.exe")
+                          or r"C:\Program Files\WireGuard\wireguard.exe")
+            command = [executable, "/installtunnelservice", str(path)]
+        else:
+            command = ["wg-quick", "up", str(path)]
+        detail = ""
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=20, check=False)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "").strip()[:200]
+        except (OSError, subprocess.SubprocessError) as exc:
+            detail = str(exc)[:200]
+        server = self._vpn_dns_server(config)
+        original = challenge.container_addr
+        resolved = (self._resolve_vpn_address(original, server)
+                    if server else original)
+        needs_dns = bool(server) and self._contains_hostname(original)
+        if needs_dns and resolved == original:
+            # The tunnel service may still be coming up when the install
+            # command returns. Keep the worker parked and retry with the next
+            # tick's setup budget instead of handing it an unresolvable host.
+            attempts = self._vpn_attempts.get(code, 0) + 1
+            self._vpn_attempts[code] = attempts
+            denied = detail and any(
+                marker in detail.lower()
+                for marker in ("access is denied", "permission", "拒绝访问"))
+            if attempts >= 3 or denied:
+                self._vpn_failed[code] = detail or "vpn dns resolution failed"
+                self._emit("vpn_setup_failed", {
+                    "challenge_code": code,
+                    "reason": detail or "vpn dns resolution failed"})
+            return challenge
+        if detail and resolved == original:
+            self._vpn_failed[code] = detail or "vpn setup failed"
+            self._emit("vpn_setup_failed", {
+                "challenge_code": code, "reason": detail or "vpn setup failed"})
+            return challenge
+        updated = challenge
+        if resolved != original:
+            updated = replace(challenge, container_addr=resolved)
+            self.board.upsert_challenges([updated])
+            self._emit("vpn_address_resolved", {
+                "challenge_code": code,
+                "container_addr": resolved})
+        self._vpn_ready.add(code)
+        self._vpn_dns[code] = server
+        self._vpn_config_hash[code] = digest
+        self._vpn_tunnels[code] = path
+        self._emit("vpn_ready", {"challenge_code": code, "tunnel": name})
+        return updated
+
+    def _vpn_pending(self, challenge) -> bool:
+        """True when a worker must wait for this challenge's tunnel setup."""
+        code = str(getattr(challenge, "code", "") or "")
+        if (not code or code in self._vpn_ready or code in self._vpn_failed
+                or self._local_first_reason(challenge)):
+            return False
+        return callable(getattr(self.platform, "vpn_config", None))
+
+    def _run_provision(self, code: str, future: Future) -> None:
+        try:
+            receipt = self.platform.start(code)
+        except Exception as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(receipt)
+
+    def _drain_provisioning(self) -> None:
+        """Drop completed futures already covered by a live worker."""
+        for code, future in list(self._provisioning.items()):
+            if not future.done():
+                continue
+            if (self._handle_for_challenge(code) is None
+                    and self._lease_for(code) is not None):
+                continue  # _recover will consume the receipt this tick
+            self._provisioning.pop(code, None)
+            self._provision_started.pop(code, None)
+
+    def _ensure_intent(self, challenge, worker_id: str) -> Intent | None:
+        for intent in self.board.active_intents(challenge.code):
+            if intent.worker_id == worker_id:
+                return intent
+            self.board.touch_intent(intent.intent_id, status=INTENT_SUPERSEDED)
+        attempt = len(self.board.intents(challenge.code)) + 1
+        plan = self._plan_for(challenge)
+        return self._create_intent(
+            challenge, worker_id,
+            hypothesis=plan.mission(attempt),
+            technique=plan.technique_for(attempt),
+            prefix=f"{plan.technique}:{challenge.code}:{attempt}")
+
+    def _create_intent(self, challenge, worker_id: str, *, hypothesis: str,
+                       technique: str, prefix: str) -> Intent | None:
+        signature = prefix
+        for attempt in range(1, 6):
+            try:
+                return self.board.create_intent(Intent(
+                    intent_id="", challenge_code=challenge.code, worker_id=worker_id,
+                    hypothesis=hypothesis, technique=technique, signature=signature))
+            except DuplicateIntentError:
+                signature = f"{prefix}:{attempt + 1}"
+            except BoardError as exc:
+                self._emit("intent_failed", {
+                    "challenge_code": challenge.code, "reason": str(exc)[:300]})
+                return None
+        return None
+
+    def _free_worker_ids(self) -> list[str]:
+        busy = {lease.worker_id for lease in self.board.active_leases()}
+        busy.update(self._handles)
+        return [worker_id for worker_id in self.worker_ids if worker_id not in busy]
+
+    def _ensure_worker_ids(self, count: int) -> None:
+        while len(self.worker_ids) < max(1, int(count)):
+            self.worker_ids.append(f"worker-{len(self.worker_ids) + 1}")
+
+    def _preemptible_local_worker(self) -> str | None:
+        """Return a quiet local solver, never one with a pending claim."""
+        now = self._now()
+        for worker_id, handle in self._handles.items():
+            if str(getattr(getattr(handle, "task", None), "mode", "")) != "local":
+                continue
+            code = str(getattr(handle, "challenge_code", ""))
+            if (self._pending.get(code)
+                    or self._submission_leases.get(code)
+                    or self._last_report.get(code) == REPORT_PROGRESS):
+                continue
+            if now - self._progress_at.get(code, now) < 30.0:
+                continue
+            return worker_id
+        return None
+
+    def _preemptible_solver(self) -> str | None:
+        """Return the least productive interactive solver for submission.
+
+        Only workers that still hold an active lease can free a platform
+        slot. A worker with a pending flag, a submission lease, or a recent
+        progress report is protected. Among the rest, the one with the most
+        consecutive no-progress reports and the longest quiet period goes
+        first.
+        """
+        now = self._now()
+        leased = {lease.worker_id: lease for lease in self.board.active_leases()}
+        candidates: list[tuple[int, float, str]] = []
+        for worker_id, handle in self._handles.items():
+            task = getattr(handle, "task", None)
+            if str(getattr(task, "mode", "")) != "solve":
+                continue
+            if worker_id not in leased:
+                continue
+            code = str(getattr(handle, "challenge_code", ""))
+            if (self._pending.get(code)
+                    or self._submission_leases.get(code)
+                    or self._last_report.get(code) == REPORT_PROGRESS):
+                continue
+            quiet = now - self._progress_at.get(code, now)
+            if quiet < SUBMISSION_PREEMPT_GRACE_SECONDS:
+                continue
+            candidates.append(
+                (int(self._no_progress.get(code, 0)), quiet, worker_id))
+        if not candidates:
+            return None
+        return max(candidates)[2]
+
+    def _preempt_solver_for_submission(self, worker_id: str,
+                                       submission_code: str) -> bool:
+        """Close one quiet interactive instance and free its lease.
+
+        The container is closed before the lease is released so a platform
+        capacity limit actually sees the slot become available. If the close
+        fails, the solver keeps running and the submission stays deferred.
+        """
+        handle = self._handles.get(worker_id)
+        if handle is None:
+            return False
+        code = str(getattr(handle, "challenge_code", ""))
+        challenge = self.board.get_challenge(code)
+        if challenge is None:
+            return False
+        if container_maybe_running(challenge):
+            try:
+                receipt = self.platform.close(code)
+            except PlatformError as exc:
+                if (exc.category == ERROR_INVALID_STATE
+                        and NOT_RUNNING_RE.search(exc.message)):
+                    receipt = {"closed": True, "already_stopped": True}
+                else:
+                    self._handle_platform_error("close", exc, code=code)
+                    return False
+            self.board.upsert_challenges([replace(
+                challenge, container_status="stopped", container_addr=None)])
+            self._emit("platform_close", {
+                "challenge_code": code, "ok": True,
+                "status": challenge.status,
+                "already_stopped": bool(receipt.get("already_stopped")),
+                "reason": "submission_preemption"})
+        self._stop_handle(worker_id, "reclaimed_for_submission",
+                          release_lease=True)
+        self.metrics["preempted_for_submission"] = (
+            self.metrics.get("preempted_for_submission", 0) + 1)
+        self._emit("submission_preempted", {
+            "challenge_code": code, "worker_id": worker_id,
+            "submission_challenge": submission_code,
+            "quiet_seconds": round(
+                self._now() - self._progress_at.get(code, self._now()), 1),
+            "no_progress_reports": int(self._no_progress.get(code, 0))})
+        return True
+
+    def _local_candidate_codes(self) -> set[str]:
+        codes: set[str] = set()
+        for challenge in self.scheduler.next_candidates():
+            if challenge.status in TERMINAL_CHALLENGE_STATUSES:
+                continue
+            if self._local_first_reason(challenge):
+                codes.add(challenge.code)
+        return codes
+
+    def _fill_local_solvers(self, codes: Iterable[str]) -> int:
+        """Run attachment-only work without consuming a platform slot."""
+        started = 0
+        for code in sorted(codes):
+            free = self._free_worker_ids()
+            if not free:
+                break
+            challenge = self.board.get_challenge(code)
+            if (challenge is None
+                    or challenge.status in TERMINAL_CHALLENGE_STATUSES
+                    or challenge.status == CHALLENGE_PARKED
+                    or self._handle_for_challenge(code) is not None):
+                continue
+            worker_id = free[0]
+            if not self._start_local_solver(challenge, worker_id):
+                continue
+            started += 1
+            self.metrics["started"] += 1
+        return started
+
+    def _start_local_solver(self, challenge, worker_id: str) -> bool:
+        code = str(challenge.code)
+        budget = self.scheduler.budget_for(challenge)
+        if self.board.get_budget(code) is None:
+            self.board.set_budget(code, max_seconds=budget)
+        attempt = len(self.board.intents(code)) + 1
+        plan = self._plan_for(challenge)
+        intent = self._create_intent(
+            challenge, worker_id,
+            hypothesis=plan.mission(attempt),
+            technique=plan.technique_for(attempt),
+            prefix=f"{plan.technique}:{code}:{attempt}")
+        if intent is None:
+            return False
+        work_dir = self.work_root / safe_challenge_dir_name(code)
+        self._download_attachments(challenge, work_dir=work_dir)
+        prior = self._has_prior_context(code)
+        fresh = code in self._force_fresh or not prior
+        task = self._worker_task(
+            challenge, worker_id, intent, fresh=fresh, resume=not fresh,
+            mode="local", work_dir=work_dir, budget_seconds=budget)
+        if self._start_handle(task) is None:
+            return False
+        self._local_codes.add(code)
+        self._emit("local_solver_started", {
+            "challenge_code": code, "worker_id": worker_id,
+            "reason": self._local_first_reason(challenge),
+            "budget_seconds": budget})
+        return True
+
+    def _scout_targets(self, *, prefer_local: bool = False
+                       ) -> list[tuple[Any, bool]]:
+        """Return challenges a scout may read, in allocation order.
+
+        Open, unleased challenges come first in scheduler order. Parked
+        challenges are still unsolved and a scout reads them without a
+        platform slot, so they remain available while the router waits out a
+        capacity or start failure. A leased challenge is included only when
+        it has multiple flags, because extra scouts can work on the remaining
+        flags alongside the solver without competing for its lease. When the
+        platform is paused or out of capacity, offline challenges sort first
+        because scouts can make real progress on them without an instance.
+        """
+        targets: list[tuple[Any, bool]] = []
+        seen: set[str] = set()
+        solver_codes = {
+            str(getattr(handle, "challenge_code", ""))
+            for handle in self._handles.values()
+            if str(getattr(getattr(handle, "task", None), "mode", ""))
+            not in {"scout"}}
+
+        def add(challenge, leased: bool = False) -> None:
+            code = str(getattr(challenge, "code", "") or "")
+            if not code or code in seen:
+                return
+            if challenge.status in TERMINAL_CHALLENGE_STATUSES:
+                return
+            flags = int(getattr(challenge, "flag_count", 0) or 0)
+            correct = int(getattr(challenge, "correct_flags", 0) or 0)
+            if flags > 0 and correct >= flags:
+                return
+            if leased and flags <= 1:
+                return
+            if code in solver_codes and not leased:
+                return
+            targets.append((challenge, leased))
+            seen.add(code)
+
+        for challenge in self.scheduler.next_candidates():
+            add(challenge)
+        for challenge in self.board.list_challenges():
+            if challenge.status == CHALLENGE_PARKED:
+                add(challenge)
+        leased_codes = {lease.challenge_code
+                        for lease in self.board.active_leases()}
+        for challenge in self.board.list_challenges():
+            if challenge.code in leased_codes:
+                add(challenge, leased=True)
+        if prefer_local:
+            targets.sort(key=lambda item: (
+                0 if self._local_first_reason(item[0]) else 1))
+        return targets
+
+    def _fill_scouts(self) -> int:
+        """Keep every spare worker reading an unsolved challenge.
+
+        Each target first gets one scout. A leased multi-flag challenge gets
+        up to three scouts for its remaining flags. If more workers are free
+        than there are unleased targets, the surplus workers take extra
+        angles on those same targets instead of staying idle. A scout never
+        acquires a lease or starts a container; it reads the description and
+        attachments from its own work dir and reports evidence to the board.
+        """
+        started = 0
+        now = self._now()
+        free = self._free_worker_ids()
+        if not free:
+            return 0
+        prefer_local = now < self._capacity_until
+        targets = self._scout_targets(prefer_local=prefer_local)
+        if not targets:
+            return 0
+        active_counts = Counter(self._scouts.values())
+        planned: list[tuple[Any, bool, int]] = []
+        planned_counts: Counter[str] = Counter()
+
+        def plan(challenge, leased: bool) -> None:
+            code = str(challenge.code)
+            planned.append((challenge, leased, planned_counts[code]))
+            planned_counts[code] += 1
+
+        for challenge, leased in targets:
+            if not leased:
+                plan(challenge, False)
+                continue
+            remaining = max(1, int(challenge.flag_count)
+                            - int(challenge.correct_flags))
+            wanted = min(remaining, 3)
+            while active_counts[challenge.code] + planned_counts[challenge.code] < wanted:
+                plan(challenge, True)
+        unleased = [challenge for challenge, leased in targets if not leased]
+        if prefer_local:
+            offline = [challenge for challenge in unleased
+                       if self._local_first_reason(challenge)]
+            if offline:
+                unleased = offline
+        if unleased:
+            index = 0
+            while len(planned) < len(free):
+                plan(unleased[index % len(unleased)], False)
+                index += 1
+        for challenge, leased, angle_index in planned:
+            free = self._free_worker_ids()
+            if not free:
+                break
+            worker_id = next(
+                (candidate for candidate in free
+                 if now - self._scout_started_at.get(
+                     (challenge.code, candidate), 0.0) >= SCOUT_RETRY_SECONDS),
+                None)
+            if worker_id is None:
+                continue
+            work_dir = (self.work_root / "scouts"
+                        / safe_challenge_dir_name(challenge.code) / worker_id)
+            self._download_attachments(challenge, work_dir=work_dir)
+            remaining = max(1, int(challenge.flag_count)
+                            - int(challenge.correct_flags))
+            angle = SCOUT_ANGLES[angle_index % len(SCOUT_ANGLES)]
+            hypothesis = (
+                f"read-only reconnaissance for the remaining {remaining} "
+                f"flag(s); {angle}" if leased else
+                f"read-only reconnaissance; {angle}")
+            intent = Intent(
+                intent_id=f"scout:{worker_id}:{challenge.code}",
+                challenge_code=challenge.code, worker_id=worker_id,
+                hypothesis=hypothesis,
+                technique="scout", signature=f"scout:{challenge.code}:{worker_id}")
+            task = self._worker_task(
+                challenge, worker_id, intent, fresh=True, mode="scout",
+                work_dir=work_dir, budget_seconds=min(
+                    300, self.scheduler.budget_for(challenge)))
+            if self._start_handle(task) is None:
+                continue
+            self._scouted.add(challenge.code)
+            self._scout_started_at[(challenge.code, worker_id)] = now
+            self._scouts[worker_id] = challenge.code
+            self.metrics["scouts_started"] += 1
+            started += 1
+            self._emit("scout_started", {
+                "challenge_code": challenge.code, "worker_id": worker_id,
+                "difficulty": challenge.difficulty,
+                "flag_count": challenge.flag_count,
+                "remaining_flags": remaining, "leased": leased,
+                "angle": angle, "work_dir": str(work_dir)})
+        return started
+
+    def _worker_task(self, challenge, worker_id: str, intent: Intent, *,
+                     fresh: bool, resume: bool = False,
+                     dossier: Mapping[str, Any] | None = None,
+                     mode: str = "solve",
+                     work_dir: str | Path | None = None,
+                     budget_seconds: int | None = None) -> WorkerTask:
+        budget = self.board.get_budget(challenge.code)
+        if budget_seconds is not None:
+            seconds = int(budget_seconds)
+        elif mode in {"scout", "local"}:
+            seconds = int(budget.max_seconds if budget is not None
+                          else self.scheduler.budget_for(challenge))
+        else:
+            # A solve run has no wall-clock cap. The worker must stay on the
+            # same challenge until it is solved or its context is exhausted.
+            seconds = 0
+        if mode not in {"scout", "local"}:
+            # Fetch the median target for post-solve scoring only. Capping
+            # the run at a few dozen seconds left no room for a real attempt.
+            self._target_for(challenge.code)
+        return WorkerTask(
+            worker_id=worker_id, challenge_code=challenge.code,
+            intent_id=intent.intent_id,
+            work_dir=(Path(work_dir) if work_dir is not None else
+                      self.work_root / safe_challenge_dir_name(challenge.code)),
+            container_addr=(None if mode in {"scout", "local"}
+                            else challenge.container_addr),
+            budget_seconds=int(seconds),
+            hypothesis=intent.hypothesis, technique=intent.technique,
+            dossier=dossier,
+            challenge=challenge_metadata(self.platform, challenge),
+            fresh=fresh, resume=resume, mode=mode,
+            timeout_seconds=int(self.worker_timeout_seconds),
+            # A scout shares the challenge mailbox id with the solver; letting
+            # both poll would consume each other's directives.
+            mailbox=(None if mode == "scout"
+                     else self._mailbox_descriptor(challenge.code)))
+
+    def _local_first_reason(self, challenge) -> str:
+        """Return a reason when a challenge can be solved without a live slot.
+
+        Reverse, pwn, crypto, forensics, and misc work often ships an
+        attachment. If the description does not point at a remote service,
+        the worker can solve locally and the router can leave the active
+        platform slot for a web challenge. Any remote hint keeps the
+        challenge interactive and therefore lease-bound.
+        """
+        code = str(getattr(challenge, "code", "") or "")
+        if code in self._local_cache:
+            return self._local_cache[code]
+        metadata: Mapping[str, Any] = {}
+        getter = getattr(self.platform, "challenge_metadata", None)
+        if callable(getter):
+            try:
+                value = getter(code)
+                if isinstance(value, Mapping):
+                    metadata = value
+            except Exception:
+                metadata = {}
+        if bool(metadata.get("is_qa_only")):
+            # Q&A-only challenges have no instance at all. Their description
+            # often contains the word "instance" in a negation, so the flag is
+            # more reliable than text hints.
+            self._local_cache[code] = "qa_only_no_instance"
+            return "qa_only_no_instance"
+        category = str(metadata.get("category")
+                       or getattr(challenge, "category", "") or "").strip().lower()
+        if category not in LOCAL_FIRST_CATEGORIES:
+            self._local_cache[code] = ""
+            return ""
+        tags = metadata.get("tags") or getattr(challenge, "tags", ()) or ()
+        text = " ".join(str(part or "") for part in (
+            getattr(challenge, "name", ""), getattr(challenge, "description", ""),
+            metadata.get("name"), metadata.get("description"),
+            " ".join(str(item) for item in tags
+                     if isinstance(item, (str, int, float))),
+        ))
+        attachments = metadata.get("attachments")
+        has_attachment = isinstance(attachments, list) and bool(attachments)
+        if _REMOTE_HINT_RE.search(text):
+            reason = ""
+        elif has_attachment or _LOCAL_HINT_RE.search(text):
+            reason = "local_attachment_no_remote_service"
+        else:
+            reason = ""
+        self._local_cache[code] = reason
+        return reason
+
+    def _plan_for(self, challenge) -> ChallengePlan:
+        code = str(challenge.code)
+        cached = self._plans.get(code)
+        if cached is not None:
+            return cached
+        metadata: Mapping[str, Any] = {}
+        getter = getattr(self.platform, "challenge_metadata", None)
+        if callable(getter):
+            try:
+                value = getter(code)
+                if isinstance(value, Mapping):
+                    metadata = value
+            except Exception:
+                metadata = {}
+        local_reason = self._local_first_reason(challenge)
+        plan = build_plan(
+            code,
+            category=str(metadata.get("category") or ""),
+            mode="local" if local_reason else "interactive",
+            flag_count=int(getattr(challenge, "flag_count", 1) or 1),
+            description=str(metadata.get("description")
+                            or getattr(challenge, "description", "") or ""))
+        self._plans[code] = plan
+        return plan
+
+    def _schedule_info(self, challenge) -> dict[str, Any]:
+        local = self._local_first_reason(challenge)
+        plan = self._plan_for(challenge)
+        if local:
+            return {"mode": "local", "preemptible": True, "reason": local,
+                    "technique": plan.technique_for(1),
+                    "mission": plan.objective}
+        metadata: Mapping[str, Any] = {}
+        getter = getattr(self.platform, "challenge_metadata", None)
+        if callable(getter):
+            try:
+                value = getter(challenge.code)
+                if isinstance(value, Mapping):
+                    metadata = value
+            except Exception:
+                metadata = {}
+        category = str(metadata.get("category") or "").strip().lower()
+        if category in LOCAL_FIRST_CATEGORIES:
+            reason = "remote_interaction_requires_slot"
+        elif category == "web":
+            reason = "continuous_web_interaction"
+        else:
+            reason = ""
+        return {"mode": "interactive", "preemptible": False,
+                "reason": reason, "technique": plan.technique_for(1),
+                "mission": plan.objective}
+
+    def _local_handle_for(self, challenge_code: str):
+        handle = self._handle_for_challenge(challenge_code)
+        if handle is not None and str(getattr(
+                getattr(handle, "task", None), "mode", "")) == "local":
+            return handle
+        return None
+
+    def _target_for(self, challenge_code: str) -> int | None:
+        """Median-derived task budget, fetched once per challenge."""
+        code = str(challenge_code or "").strip()
+        if not code:
+            return None
+        if code in self._target_seconds:
+            return self._target_seconds[code]
+        if code in self._median_checked:
+            return None
+        getter = getattr(self.platform, "median_solve_seconds", None)
+        if not callable(getter):
+            self._median_checked.add(code)
+            return None
+        self._median_checked.add(code)
+        try:
+            median = getter(code)
+        except PlatformError as exc:
+            self._emit("median_failed", {
+                "challenge_code": code, "category": exc.category,
+                "reason": str(exc)[:300]})
+            return None
+        except Exception as exc:
+            self._emit("median_failed", {"challenge_code": code,
+                                         "reason": str(exc)[:300]})
+            return None
+        if median is None:
+            return None
+        try:
+            value = float(median)
+        except (TypeError, ValueError):
+            return None
+        if value <= 0:
+            return None
+        target = max(MIN_MEDIAN_TARGET_SECONDS,
+                     int(value * MEDIAN_TARGET_RATIO))
+        self._target_seconds[code] = target
+        self._emit("median_target", {
+            "challenge_code": code, "median_solve_seconds": value,
+            "target_seconds": target})
+        return target
+
+    def _download_attachments(self, challenge,
+                              work_dir: str | Path | None = None) -> None:
+        """Best-effort attachment fetch; a failure never blocks the worker."""
+        downloader = getattr(self.platform, "download_attachments", None)
+        if not callable(downloader):
+            return
+        code = challenge.code
+        work_dir = (Path(work_dir) if work_dir is not None else
+                    self.work_root / safe_challenge_dir_name(code))
+        try:
+            work_dir.mkdir(parents=True, exist_ok=True)
+            files = downloader(
+                code, work_dir,
+                instance_id=self._instance_id_for(challenge) or None)
+        except Exception as exc:
+            self._emit("attachment_download_failed", {
+                "challenge_code": code, "reason": str(exc)[:300]})
+            return
+        try:
+            count = len(files)
+        except TypeError:
+            count = 0
+        self._emit("attachments_downloaded", {
+            "challenge_code": code, "files": count})
+
+    def _instance_id_for(self, challenge) -> str:
+        getter = getattr(self.platform, "challenge_metadata", None)
+        if not callable(getter):
+            return ""
+        try:
+            raw = getter(challenge.code)
+        except Exception:
+            return ""
+        if not isinstance(raw, Mapping):
+            return ""
+        return str(raw.get("instance_id") or "").strip()
+
+    def _start_handle(self, task: WorkerTask) -> WorkerHandle | None:
+        try:
+            factory = self._worker_factory
+            handle = (factory.start(task) if hasattr(factory, "start")
+                      else factory(task))
+        except Exception as exc:
+            self._emit("worker_start_failed", {
+                "challenge_code": task.challenge_code, "worker_id": task.worker_id,
+                "reason": str(exc)[:300]})
+            return None
+        if not hasattr(handle, "poll") or not hasattr(handle, "stop"):
+            self._emit("worker_start_failed", {
+                "challenge_code": task.challenge_code, "worker_id": task.worker_id,
+                "reason": "invalid worker handle"})
+            return None
+        self._handles[task.worker_id] = handle
+        self._force_fresh.discard(task.challenge_code)
+        self._handle_started_tick[task.worker_id] = self._ticks
+        self._worker_elapsed[task.worker_id] = 0.0
+        now = self._now()
+        self._worker_work_since.setdefault(task.worker_id, now)
+        self._progress_at[task.challenge_code] = now
+        self._progress_base.setdefault(task.challenge_code, now)
+        self._no_progress[task.challenge_code] = 0
+        self._last_report.pop(task.challenge_code, None)
+        # A replacement has a fresh conversation. Keeping the previous
+        # worker's cumulative usage here makes the next decision see immediate
+        # context pressure and hands off again on every tick.
+        self._context_tokens[task.challenge_code] = 0
+        self._emit("worker_started", {
+            "challenge_code": task.challenge_code, "worker_id": task.worker_id,
+            "intent_id": task.intent_id, "resume": task.resume,
+            "budget_seconds": task.budget_seconds, "mode": task.mode,
+            "fresh": task.fresh, "hypothesis": task.hypothesis[:1200],
+            "technique": task.technique[:200], "work_dir": str(task.work_dir)})
+        return handle
+
+    # ------------------------------------------------------------------
+    # poll
+    # ------------------------------------------------------------------
+    def poll_workers(self) -> int:
+        count = 0
+        for worker_id, handle in list(self._handles.items()):
+            code = str(getattr(handle, "challenge_code", ""))
+            try:
+                report = handle.poll()
+            except Exception as exc:
+                self._emit("worker_poll_failed", {
+                    "challenge_code": code, "worker_id": worker_id,
+                    "reason": str(exc)[:300]})
+                self._finalize_handle(worker_id, reason="poll_error")
+                continue
+            if report is None:
+                tokens = int(getattr(handle, "context_tokens", 0) or 0)
+                if tokens > 0:
+                    self._context_tokens[code] = tokens
+                continue
+            self._ingest_report(handle, report)
+            count += 1
+        return count
+
+    def _ingest_report(self, handle: WorkerHandle, report: WorkerReport) -> None:
+        code = str(getattr(handle, "challenge_code", ""))
+        worker_id = str(getattr(handle, "worker_id", ""))
+        if report.challenge_code and report.challenge_code != code:
+            self._emit("worker_report_rejected", {
+                "challenge_code": code, "worker_id": worker_id,
+                "reported_challenge": report.challenge_code})
+            return
+        task = getattr(handle, "task", None)
+        intent_id = report.intent_id or getattr(task, "intent_id", "") or ""
+        report = replace(report, worker_id=worker_id, challenge_code=code,
+                         intent_id=intent_id)
+        stored = self._reports.setdefault(code, [])
+        stored.append(report)
+        del stored[:-MAX_STORED_REPORTS]
+        if report.status == REPORT_ERROR:
+            detail = " ".join((str(report.output_summary or ""),
+                               str(report.next_hypothesis or "")))
+            if "runtime_journal" in detail or "runtime_state" in detail:
+                # A broken checkpoint cannot be resumed; the next worker must
+                # archive it and start a fresh CTF journal.
+                self._force_fresh.add(code)
+        new_facts = store_report_facts(self.board, code, worker_id, intent_id,
+                                       report, self._emit)
+        pending = self._pending.setdefault(code, [])
+        new_flags = queue_report_flags(pending, report)
+        if new_flags and worker_id in self._scouts:
+            self._submission_recovery.add(code)
+        if not pending:
+            self._pending.pop(code, None)
+        add_artifacts(self._artifacts.setdefault(code, set()), report)
+        now = self._now()
+        if new_facts or new_flags:
+            self._progress_at[code] = now
+            self._no_progress[code] = 0
+            self._progress_units[code] = self._progress_units.get(code, 0) + 1
+        else:
+            self._no_progress[code] = self._no_progress.get(code, 0) + 1
+        if (report.status in {REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_STUCK}
+                or (report.status == REPORT_SOLVED
+                    and not report.flags and not new_facts)):
+            failures = self._worker_failures.get(code, 0) + 1
+            self._worker_failures[code] = failures
+            if failures >= MAX_WORKER_RESTARTS:
+                self._restart_blocked[code] = True
+                self.metrics["restart_limits"] += 1
+                self._emit("worker_restart_limit", {
+                    "challenge_code": code, "worker_id": worker_id,
+                    "failures": failures,
+                    "reason": report.output_summary[:300]})
+        if intent_id and not intent_id.startswith("scout:"):
+            self.board.touch_intent(intent_id, progress=bool(new_facts or new_flags))
+        if worker_id in self._scouts:
+            self.metrics["scout_facts"] += new_facts
+        if report.context_tokens > 0:
+            self._context_tokens[code] = report.context_tokens
+        self._last_report[code] = report.status
+        self.metrics["calls"] += len(report.commands)
+        self.metrics["input_tokens"] += max(0, report.context_tokens)
+        previous_elapsed = self._worker_elapsed.get(worker_id, 0.0)
+        elapsed = max(0.0, float(report.elapsed_seconds) - previous_elapsed)
+        self._worker_elapsed[worker_id] = max(previous_elapsed,
+                                               float(report.elapsed_seconds))
+        self._record_worker_usage(code, worker_id, intent_id, report,
+                                  seconds=elapsed)
+        self._emit("worker_report", {
+            "challenge_code": code, "worker_id": worker_id, "intent_id": intent_id,
+            "status": report.status, "new_facts": new_facts,
+            "new_flags": new_flags, "context_tokens": report.context_tokens,
+            "commands": len(report.commands), "summary": report.output_summary[:300]})
+        if report.status == REPORT_SOLVED or report.flags:
+            self._claimed_solved.add(code)
+            self._emit("worker_claimed_solved", {
+                "challenge_code": code, "worker_id": worker_id,
+                "flags": len(report.flags)})
+        self._promote_local_if_remote(handle, report)
+
+    def _promote_local_if_remote(self, handle, report: WorkerReport) -> None:
+        """Let a local worker request a live slot when its evidence says so."""
+        task = getattr(handle, "task", None)
+        if str(getattr(task, "mode", "")) != "local" or report.flags:
+            return
+        code = str(getattr(handle, "challenge_code", ""))
+        texts = [report.output_summary, report.next_hypothesis]
+        texts.extend(str(fact.statement or "") for fact in report.facts)
+        if not _PROMOTE_HINT_RE.search(" ".join(texts)):
+            return
+        self._local_cache[code] = ""
+        self._local_codes.discard(code)
+        worker_id = str(getattr(handle, "worker_id", ""))
+        self._stop_handle(worker_id, "local_needs_remote_environment",
+                          release_lease=False)
+        self._emit("local_promoted", {
+            "challenge_code": code, "worker_id": worker_id,
+            "reason": "worker evidence names a remote service"})
+
+    def _record_worker_usage(self, code: str, worker_id: str, intent_id: str,
+                             report: WorkerReport, *, seconds: float = 0.0) -> None:
+        if (report.context_tokens <= 0 and not report.commands
+                and seconds <= 0):
+            return
+        try:
+            self.board.record_usage(
+                code, seconds=seconds, tool_calls=len(report.commands),
+                input_tokens=max(0, report.context_tokens),
+                usage_id=f"report:{worker_id}:{intent_id}:{len(self._reports[code])}")
+        except BoardError as exc:
+            self._emit("usage_failed", {"challenge_code": code,
+                                        "reason": str(exc)[:200]})
+
+    # ------------------------------------------------------------------
+    # verify
+    # ------------------------------------------------------------------
+    def verify(self, codes: Iterable[str] | None = None) -> list[VerificationResult]:
+        allowed = {str(code) for code in codes} if codes is not None else None
+        results: list[VerificationResult] = []
+        for code, pending in list(self._pending.items()):
+            if allowed is not None and code not in allowed:
+                continue
+            challenge = self.board.get_challenge(code)
+            if challenge is None or challenge.status in TERMINAL_CHALLENGE_STATUSES:
+                self._pending.pop(code, None)
+                self._release_submission_lease(code)
+                continue
+            if not self._prepare_submission(code):
+                self._pending[code] = pending
+                continue
+            remaining = []
+            handle = self._handle_for_challenge(code)
+            worker_id = getattr(handle, "worker_id", "") if handle else ""
+            for candidate in list(pending):
+                result = self.verifier.submit(
+                    code, candidate, worker_artifacts=self._artifacts.get(code, ()),
+                    worker_id=worker_id)
+                results.append(result)
+                if result.accepted and code in self._replay_codes:
+                    question_id = str(result.question_id or "flag")
+                    accepted = self._replay_accepted.setdefault(code, set())
+                    accepted.add(question_id)
+                    current = self.board.get_challenge(code)
+                    if (current is not None
+                            and len(accepted) >= max(1, int(current.flag_count or 1))):
+                        self._replay_done.add(code)
+                if result.accepted:
+                    if result.status != VERIFY_DUPLICATE:
+                        self.metrics["submits"] += 1
+                    self._worker_failures[code] = 0
+                    self._restart_blocked.pop(code, None)
+                    self._record_median_result(code, result)
+                    if result.solved:
+                        self.metrics["solved"] += 1
+                        self._local_codes.discard(code)
+                        self._submission_recovery.discard(code)
+                        self._archive_solved_case(code)
+                        self._stop_workers(code, reason="solved_by_receipt")
+                        self._emit("router_decision", RouterDecision(
+                            action=ACTION_CLOSE, challenge_code=code,
+                            worker_id=worker_id,
+                            reason="platform_receipt").to_dict())
+                elif result.status == VERIFY_TASK_FINISHED:
+                    self._halt("task_finished", result.reason)
+                elif result.status == VERIFY_PLATFORM_ERROR and result.retryable:
+                    remaining.append(candidate)
+                else:
+                    self._penalize_rejected_flag(code, worker_id, result)
+                    self._emit("flag_invalid", {
+                        "challenge_code": code, "question_id": result.question_id,
+                        "reason": result.reason[:300]})
+            if remaining:
+                self._pending[code] = remaining
+            else:
+                self._pending.pop(code, None)
+                self._submission_recovery.discard(code)
+                self._release_submission_lease(code)
+        if self._replay_codes:
+            self._replay_done.update(self._replay_completed())
+        return results
+
+    def _penalize_rejected_flag(self, challenge_code: str, worker_id: str,
+                                result: VerificationResult) -> None:
+        """Stop a worker that keeps producing rejected flag values."""
+        if result.status not in {VERIFY_WRONG, VERIFY_INVALID}:
+            return
+        failures = self._worker_failures.get(challenge_code, 0) + 1
+        self._worker_failures[challenge_code] = failures
+        self._emit("flag_attempt_rejected", {
+            "challenge_code": challenge_code, "worker_id": worker_id,
+            "question_id": result.question_id, "reason": result.reason[:300],
+            "failures": failures})
+        if failures < MAX_WORKER_RESTARTS:
+            return
+        self._restart_blocked[challenge_code] = True
+        self.metrics["restart_limits"] += 1
+        self._pending.pop(challenge_code, None)
+        self._release_submission_lease(challenge_code)
+        self._stop_workers(challenge_code, reason="flag_attempts_exhausted",
+                           release_lease=True)
+        self._emit("worker_restart_limit", {
+            "challenge_code": challenge_code, "worker_id": worker_id,
+            "failures": failures, "reason": "rejected_flag_values"})
+
+    def _prepare_submission(self, challenge_code: str) -> bool:
+        """Borrow a platform slot only when a local flag is ready to submit."""
+        code = str(challenge_code or "")
+        challenge = self.board.get_challenge(code)
+        if challenge is None:
+            return True
+        if self._container_ready(challenge):
+            return True
+        if self._local_first_reason(challenge) == "qa_only_no_instance":
+            # The QA endpoint has no instance and consumes no platform slot.
+            return True
+        if self._now() < self._capacity_until:
+            # The platform is paused or out of capacity. Starting an
+            # instance now only fails and releases the submission lease
+            # every tick; keep the flag pending and retry after the backoff.
+            self._emit("submission_deferred", {
+                "challenge_code": code, "reason": "platform_backoff"})
+            return False
+        if code not in self._local_codes and code not in self._submission_recovery:
+            # A pending candidate must not be sent to an expired or stopped
+            # instance. The recovery path will provision it again. A scout
+            # flag is added to _submission_recovery because it never had an
+            # instance; it still needs a temporary one for submission.
+            self._emit("submission_deferred", {
+                "challenge_code": code, "reason": "container_not_ready"})
+            return False
+        worker_id = ""
+        handle = self._local_handle_for(code)
+        if handle is not None:
+            worker_id = str(getattr(handle, "worker_id", ""))
+        if not worker_id:
+            intents = self.board.active_intents(code)
+            worker_id = intents[0].worker_id if intents else "router-submit"
+        lease_id = self._submission_leases.get(code)
+        started_submission = False
+        if not lease_id:
+            if len(self.board.active_leases()) >= self.active_slots:
+                # A local/offline flag may reclaim a lagging interactive
+                # solver. A flag found while reading a web challenge is less
+                # certain, so wait for a free slot instead of evicting work.
+                victim = (self._preemptible_solver()
+                          if self._local_first_reason(challenge) else None)
+                if (victim is None
+                        or not self._preempt_solver_for_submission(victim, code)):
+                    self._emit("submission_deferred", {
+                        "challenge_code": code, "reason": "no_active_slot"})
+                    return False
+            try:
+                lease = self.board.acquire_lease(
+                    code, worker_id,
+                    ttl_seconds=lease_seconds(self.scheduler, challenge))
+            except (LeaseLimitError, LeaseConflictError, BoardError) as exc:
+                self._emit("submission_deferred", {
+                    "challenge_code": code, "reason": str(exc)[:200]})
+                return False
+            self._submission_leases[code] = lease.lease_id
+            self._leases_started[lease.lease_id] = self._now()
+            started_submission = True
+            self._emit("submission_slot_acquired", {
+                "challenge_code": code, "worker_id": worker_id,
+                "lease_id": lease.lease_id})
+        try:
+            ready = self._ensure_container(challenge)
+        except PlatformError as exc:
+            self._release_submission_lease(code)
+            self._handle_platform_error("start", exc, code=code)
+            return False
+        if started_submission:
+            self.metrics["submission_starts"] += 1
+        return ready
+
+    def _release_submission_lease(self, challenge_code: str) -> None:
+        lease_id = self._submission_leases.pop(str(challenge_code), "")
+        if not lease_id:
+            return
+        try:
+            self.board.release_lease(lease_id, reason="submission_slot_released")
+        except BoardError:
+            pass
+        self._leases_started.pop(lease_id, None)
+
+    def _record_median_result(self, challenge_code: str,
+                              result: VerificationResult) -> None:
+        """Compare one accepted solve time against the stored median target."""
+        code = str(challenge_code or "").strip()
+        target = self._target_seconds.get(code)
+        if target is None:
+            return
+        receipt = result.receipt or {}
+        if not hasattr(receipt, "get") or "solve_time_s" not in receipt:
+            return
+        try:
+            solve_time = float(receipt.get("solve_time_s"))
+        except (TypeError, ValueError):
+            return
+        if solve_time <= 0:
+            return
+        beat = solve_time <= target
+        self._emit("median_result", {
+            "challenge_code": code, "solve_time_s": solve_time,
+            "target_seconds": target, "beat_median": beat})
+        self.metrics["beat_median" if beat else "missed_median"] += 1
+
+    # ------------------------------------------------------------------
+    # decide
+    # ------------------------------------------------------------------
+    def decide(self) -> list[RouterDecision]:
+        self._drain_worker_messages()
+        codes = {lease.challenge_code for lease in self.board.active_leases()}
+        codes.update(
+            handle.challenge_code for worker_id, handle in self._handles.items()
+            if worker_id not in self._scouts)
+        rule_decisions: dict[str, RouterDecision] = {}
+        signals_by_code: dict[str, stagnation.StagnationSignals] = {}
+        for code in sorted(codes):
+            challenge = self.board.get_challenge(code)
+            if challenge is None or challenge.status in TERMINAL_CHALLENGE_STATUSES:
+                continue
+            signals = self._signals(challenge)
+            signals_by_code[code] = signals
+            rule_decisions[code] = stagnation.evaluate(signals)
+
+        sources = {code: "rules" for code in rule_decisions}
+        advice = self._commander_advice(rule_decisions, signals_by_code)
+        if advice is not None:
+            for code, decision in self._merge_commander_advice(
+                    advice, rule_decisions, signals_by_code).items():
+                rule_decisions[code] = decision
+                sources[code] = "model"
+
+        for code in list(self._last_decisions):
+            if code not in rule_decisions:
+                del self._last_decisions[code]
+        decisions: list[RouterDecision] = []
+        for code in sorted(rule_decisions):
+            decision = rule_decisions[code]
+            signals = signals_by_code[code]
+            decisions.append(decision)
+            payload = decision.to_dict()
+            payload["source"] = sources[code]
+            # An unchanged continue is the tick's default no-op. Recording it
+            # every couple of seconds buries the transitions that matter.
+            fingerprint = (decision.action, decision.reason, sources[code],
+                           decision.worker_id)
+            if self._last_decisions.get(code) != fingerprint:
+                self._last_decisions[code] = fingerprint
+                self._emit("router_decision", payload)
+            if signals.duplicate_intent:
+                self.metrics["duplicate_intent"] += 1
+            if decision.action == ACTION_CONTINUE:
+                if decision.reason == "context_pressure_compress":
+                    context = self._context_compressor.compress_challenge(
+                        code, self._reports.get(code, ()))
+                    self.metrics["context_compressed"] += 1
+                    self._emit("context_compressed", {
+                        "challenge_code": code,
+                        "context_ratio": signals.context_ratio,
+                        "facts": len(context.facts),
+                        "ruled_out": len(context.ruled_out),
+                        "commands": len(context.commands),
+                        "open_questions": len(context.open_questions),
+                        "summary_chars": len(context.summary),
+                        "dropped": dict(context.dropped)})
+                if sources[code] == "model":
+                    self._post_directive(code, decision, signals)
+                continue
+            if decision.action == ACTION_VERIFY:
+                self.verify([code])
+            elif decision.action == ACTION_EXTEND:
+                extended = self.scheduler.extend_budget(code, signals.progress_rate)
+                if extended:
+                    self.metrics["extends"] += 1
+                    if sources[code] == "model":
+                        self._post_directive(code, decision, signals)
+            elif decision.action == ACTION_HANDOFF:
+                handle = self._handle_for_challenge(code)
+                mode = str(getattr(getattr(handle, "task", None), "mode", ""))
+                if handle is not None and mode == "local":
+                    # A local solver holds no lease, so replacing it does not
+                    # free a platform slot. Handing off on every quiet report
+                    # restarts the same long turn from scratch.
+                    self._emit("handoff_skipped", {
+                        "challenge_code": code, "reason": "local_mode",
+                        "worker_id": getattr(handle, "worker_id", "")})
+                    continue
+                if "stagnat" in decision.reason:
+                    self.metrics["stagnated"] += 1
+                self.handoff(code, reason=decision.reason)
+            elif decision.action == ACTION_PARK:
+                self._park(code, decision.reason)
+            elif decision.action == ACTION_CLOSE:
+                self._close_solved(code, decision.reason)
+        return decisions
+
+    def _drain_worker_messages(self) -> None:
+        """Move worker progress notes from the mailbox into the router trace."""
+        if self.mailbox is None:
+            return
+        try:
+            page = self.mailbox.take("router", limit=25)
+        except Exception as exc:  # a broken mailbox must not stop the tick
+            self._emit("router_worker_message_failed",
+                       {"error": str(exc)[:200]})
+            return
+        for message in page.get("messages", ()):
+            payload = message.get("payload")
+            if not isinstance(payload, Mapping):
+                continue
+            text = str(payload.get("text") or "")[:400]
+            if self._is_operator_directive(message, payload):
+                self._record_operator_directive(message, text)
+                continue
+            update = {
+                "seq": message.get("seq"),
+                "sender": str(message.get("sender") or ""),
+                "challenge_code": str(payload.get("challenge_code") or ""),
+                "worker_id": str(payload.get("worker_id") or ""),
+                "turn": payload.get("turn"),
+                "tool_calls": payload.get("tool_calls"),
+                "status": str(payload.get("status") or ""),
+                "text": text,
+                "message": text[:160],
+            }
+            self._worker_updates.append(update)
+            del self._worker_updates[:-40]
+            self._emit("router_worker_message", update)
+
+    @staticmethod
+    def _is_operator_directive(message: Mapping[str, Any],
+                               payload: Mapping[str, Any]) -> bool:
+        """Report whether a mailbox message is an instruction from the operator."""
+        if str(payload.get("operator_directive") or "").strip():
+            return True
+        return str(message.get("sender") or "") == OPERATOR_SENDER
+
+    def _record_operator_directive(self, message: Mapping[str, Any],
+                                   text: str) -> None:
+        """Keep an operator instruction and make the commander think again.
+
+        The operator outranks the commander, so a new instruction must not
+        wait for the next commander interval: the next tick asks the model
+        again with the instruction in the brief.
+        """
+        directive = {
+            "seq": message.get("seq"),
+            "text": text[:MAX_OPERATOR_DIRECTIVE_CHARS],
+            "at": self._now(),
+        }
+        self._operator_directives.append(directive)
+        del self._operator_directives[:-MAX_OPERATOR_DIRECTIVES]
+        self._commander_due = True
+        self.metrics["operator_directives"] += 1
+        self._emit("router_operator_directive", dict(directive))
+
+    def _commander_advice(
+            self, rules: Mapping[str, RouterDecision],
+            signals_by_code: Mapping[str, stagnation.StagnationSignals],
+    ) -> CommanderAdvice | None:
+        """Ask the commander model at most once per interval; keep rules on failure."""
+        if self.commander is None or not rules:
+            return None
+        now = self._now()
+        if now - self._last_commander_at < self.commander_interval and not self._commander_due:
+            return None
+        self._last_commander_at = now
+        self._commander_due = False
+        brief = self._commander_brief(rules, signals_by_code)
+        model = str(getattr(getattr(self.commander, "config", None),
+                            "model", "") or "")
+        prompt = ""
+        prompt_method = getattr(self.commander, "system_prompt", None)
+        if callable(prompt_method):
+            try:
+                prompt = str(prompt_method())[:4000]
+            except Exception:
+                prompt = ""
+        self._emit("commander_requested", {
+            "tick": self._ticks, "model": model,
+            "challenge_codes": sorted(rules), "brief": brief,
+            "system_prompt": prompt})
+        # The model call can take up to its own 60s timeout. Publish the tick
+        # so the watchdog sees a live heartbeat before that blocking call.
+        self._write_status()
+        started = time.monotonic()
+        try:
+            advice = self.commander.advise(brief)
+        except CommanderError as exc:
+            self.metrics["commander_failures"] += 1
+            self._emit("router_commander_failed", {
+                "error": str(exc)[:300],
+                "duration_seconds": round(time.monotonic() - started, 3)})
+            return None
+        self.metrics["commander_calls"] += 1
+        self._emit("router_commander", {
+            "model": advice.model or model,
+            "thought": advice.thought[:1200],
+            "decisions": [dict(item) for item in advice.decisions][:8],
+            "reasoning": advice.reasoning[:8000],
+            "content": advice.content[:8000],
+            "duration_seconds": (
+                advice.duration_seconds if advice.duration_seconds is not None
+                else round(time.monotonic() - started, 3)),
+            "usage": dict(advice.usage or {}),
+        })
+        return advice
+
+    def _commander_brief(
+            self, rules: Mapping[str, RouterDecision],
+            signals_by_code: Mapping[str, stagnation.StagnationSignals],
+    ) -> dict[str, Any]:
+        """Bound the situation report so one tick cannot grow the prompt."""
+        challenges = []
+        for code in sorted(signals_by_code):
+            challenge = self.board.get_challenge(code)
+            if challenge is None:
+                continue
+            signals = signals_by_code[code]
+            budget = self.board.get_budget(code)
+            reports = self._reports.get(code, ())
+            last = reports[-1] if reports else None
+            metadata = challenge_metadata(self.platform, challenge)
+            raw_solves = metadata.get(
+                "solves_count", metadata.get("solve_count"))
+            try:
+                platform_solves = int(raw_solves)
+            except (TypeError, ValueError):
+                platform_solves = None
+            challenges.append({
+                "code": code,
+                "difficulty": challenge.difficulty,
+                "points": challenge.points,
+                "flags": f"{challenge.correct_flags}/{challenge.flag_count}",
+                "platform_solves": platform_solves,
+                "status": challenge.status,
+                "rule": {"action": rules[code].action,
+                         "reason": rules[code].reason[:200]},
+                "worker_id": signals.worker_id,
+                "seconds_since_progress": round(signals.seconds_since_progress, 1),
+                "no_progress_calls": signals.consecutive_no_progress_calls,
+                "duplicate_intent": signals.duplicate_intent,
+                "context_ratio": round(signals.context_ratio, 3),
+                "progress_rate": round(signals.progress_rate, 4),
+                "pending_flags": signals.pending_flags,
+                "budget_seconds": budget.max_seconds if budget else None,
+                "budget_used": budget.used_seconds if budget else None,
+                "extensions": budget.extensions if budget else 0,
+                "last_report": last.status if last else "",
+                "last_summary": str(
+                    getattr(last, "output_summary", "") or "")[:200],
+            })
+        workers = []
+        for worker_id, handle in self._handles.items():
+            task = getattr(handle, "task", None)
+            workers.append({
+                "worker_id": worker_id,
+                "challenge_code": str(getattr(handle, "challenge_code", "") or ""),
+                "alive": bool(getattr(handle, "alive", False)),
+                "mode": str(getattr(task, "mode", "") or ""),
+                "context_tokens": int(getattr(handle, "context_tokens", 0) or 0),
+            })
+        counts = Counter(
+            challenge.status for challenge in self.board.list_challenges())
+        return {
+            "elapsed_seconds": round(self._now() - self._started_wall, 1),
+            "active_slots": self.active_slots,
+            "max_workers": self.max_workers,
+            "board": dict(counts),
+            "queue": [item.code for item in self.scheduler.next_candidates(limit=20)],
+            "challenges": challenges[:20],
+            "workers": workers[:self.max_workers],
+            "worker_messages": self._worker_updates[-10:],
+            "operator_directives": self._operator_directives[-3:],
+        }
+
+    def _merge_commander_advice(
+            self, advice: CommanderAdvice,
+            rules: Mapping[str, RouterDecision],
+            signals_by_code: Mapping[str, stagnation.StagnationSignals],
+    ) -> dict[str, RouterDecision]:
+        """Accept only decisions the rule engine is allowed to delegate."""
+        updated: dict[str, RouterDecision] = {}
+        accepted: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        for item in advice.decisions:
+            code = str(item.get("challenge_code") or "")
+            action = str(item.get("action") or "")
+            rule = rules.get(code)
+            if rule is None:
+                rejected.append({**dict(item), "reason_rejected": "unknown_challenge"})
+                continue
+            if rule.action in (ACTION_CLOSE, ACTION_VERIFY):
+                rejected.append({**dict(item), "reason_rejected": "rule_owned"})
+                continue
+            if action not in COMMANDER_ACTIONS:
+                rejected.append({**dict(item), "reason_rejected": "unknown_action"})
+                continue
+            if action == ACTION_EXTEND:
+                signals = signals_by_code.get(code)
+                if signals is None or not self.scheduler.can_extend(
+                        code, signals.progress_rate):
+                    rejected.append({**dict(item), "reason_rejected": "extend_not_allowed"})
+                    continue
+            updated[code] = RouterDecision(
+                action=action, challenge_code=code, worker_id=rule.worker_id,
+                reason=(str(item.get("reason") or "")[:300] or "commander"))
+            accepted.append({"challenge_code": code, "action": action,
+                             "reason": updated[code].reason})
+        self.metrics["commander_decisions"] += len(accepted)
+        self._emit("router_commander_merge", {
+            "accepted": accepted[:8], "rejected": rejected[:8],
+        })
+        return updated
+
+    def _post_directive(self, challenge_code: str, decision: RouterDecision,
+                        signals: stagnation.StagnationSignals) -> None:
+        """Deliver a model decision to whichever worker holds the challenge."""
+        if self.mailbox is None:
+            return
+        worker_id = (decision.worker_id
+                     or getattr(signals, "worker_id", "") or "")
+        try:
+            record = self.mailbox.post(
+                challenge_code, sender="router", kind="directive",
+                payload={"action": decision.action,
+                         "reason": decision.reason[:300],
+                         "challenge_code": challenge_code,
+                         "worker_id": worker_id, "tick": self._ticks})
+        except Exception as exc:  # a broken mailbox must not stop the tick
+            self._emit("router_directive_failed", {
+                "challenge_code": challenge_code, "error": str(exc)[:200]})
+            return
+        self.metrics["directives"] += 1
+        self._emit("router_directive", {
+            "challenge_code": challenge_code, "worker_id": worker_id,
+            "action": decision.action, "reason": decision.reason[:200],
+            "mailbox_seq": record.get("seq") if isinstance(record, Mapping) else None})
+
+    def _mailbox_descriptor(self, challenge_code: str) -> dict[str, str] | None:
+        """Name the mailbox a worker for this challenge should poll."""
+        if self.mailbox is None:
+            return None
+        raw = str(getattr(self.mailbox, "path", "") or "")
+        if not raw or raw == ":memory:":
+            return None
+        return {"path": str(Path(raw).expanduser().resolve()),
+                "id": str(challenge_code)}
+
+    def _signals(self, challenge) -> stagnation.StagnationSignals:
+        now = self._now()
+        lease = self._lease_for(challenge.code)
+        budget = self.board.get_budget(challenge.code)
+        intents = self.board.intents(challenge.code)
+        active = [intent for intent in intents if intent.status == INTENT_ACTIVE]
+        intent = active[0] if active else (intents[-1] if intents else None)
+        signature = intent.signature if intent is not None else ""
+        baseline = self._progress_at.get(challenge.code)
+        if baseline is None:
+            baseline = self._progress_base.get(challenge.code, now)
+        elapsed = max(0.0, now - baseline)
+        progress_rate = (self._progress_units.get(challenge.code, 0)
+                         / max(1.0, now - self._progress_base.get(
+                             challenge.code, now)))
+        context_tokens = self._context_tokens.get(challenge.code, 0)
+        max_tokens = (budget.max_input_tokens if budget is not None
+                      else DEFAULT_INPUT_TOKEN_BUDGET)
+        context_ratio = (context_tokens / max_tokens) if max_tokens else 0.0
+        solved = (challenge.status == CHALLENGE_SOLVED
+                  or (challenge.flag_count > 0
+                      and challenge.correct_flags >= challenge.flag_count))
+        previous = self._last_correct.get(challenge.code, challenge.correct_flags)
+        self._last_correct[challenge.code] = challenge.correct_flags
+        duplicate = bool(signature) and any(
+            item.intent_id != getattr(intent, "intent_id", "")
+            and item.signature == signature for item in active)
+        stuck = self._last_report.get(challenge.code) == REPORT_STUCK
+        return stagnation.StagnationSignals(
+            challenge_code=challenge.code,
+            worker_id=lease.worker_id if lease else (
+                intent.worker_id if intent else ""),
+            difficulty=challenge.difficulty, flag_count=challenge.flag_count,
+            seconds_since_progress=elapsed,
+            consecutive_no_progress_calls=self._no_progress.get(challenge.code, 0),
+            repeated_signature_count=sum(
+                1 for item in intents if item.signature == signature)
+            if signature else 0,
+            duplicate_intent=duplicate, context_ratio=context_ratio,
+            compression_failed=context_ratio >= CONTEXT_HANDOFF_RATIO,
+            score_delta=float(challenge.correct_flags - previous),
+            already_handoff=self._handoff_recorded(challenge.code), solved=solved,
+            pending_flags=len(self._pending.get(challenge.code, [])),
+            progress_rate=progress_rate,
+            budget_extensions=budget.extensions if budget is not None else 0,
+            worker_reported_stuck=stuck, stuck=stuck,
+            threshold_seconds=(budget.max_seconds if budget is not None else None))
+
+    # ------------------------------------------------------------------
+    # handoff
+    # ------------------------------------------------------------------
+    def handoff(self, challenge_code: str, *, reason: str = "") -> bool:
+        code = str(challenge_code or "").strip()
+        challenge = self.board.get_challenge(code)
+        if challenge is None or challenge.status in TERMINAL_CHALLENGE_STATUSES:
+            return False
+        self._worker_failures.pop(code, None)
+        self._restart_blocked.pop(code, None)
+        lease = self._lease_for(code)
+        old_worker = lease.worker_id if lease is not None else ""
+        old_handle = self._handles.get(old_worker)
+        if old_handle is None:
+            for worker_id, handle in self._handles.items():
+                if str(getattr(handle, "challenge_code", "")) == code:
+                    old_worker, old_handle = worker_id, handle
+                    break
+        try:
+            dossier = build_dossier(
+                self.board, code,
+                reports=list(self._reports.get(code, [])),
+                compressor=self._context_compressor)
+        except HandoffViolation as exc:
+            self._emit("handoff_failed", {"challenge_code": code,
+                                          "reason": str(exc)[:300]})
+            return False
+        # Validate the replacement before touching the running worker.
+        new_worker = self._next_free_worker(
+            exclude={old_worker} if old_worker else None)
+        if new_worker is None:
+            self._emit("handoff_deferred", {"challenge_code": code,
+                                            "reason": "no free worker slot"})
+            return False
+        number = len(self.board.intents(code)) + 1
+        hypothesis, signature = handoff_intent_fields(dossier, number)
+        technique = f"alternate-{number}"
+        try:
+            validate_new_intent(dossier, signature, technique=technique,
+                                hypothesis=hypothesis)
+        except HandoffViolation as exc:
+            self._emit("handoff_failed", {"challenge_code": code,
+                                          "reason": str(exc)[:300]})
+            return False
+        if old_handle is not None or old_worker:
+            self._stop_handle(old_worker, f"handoff: {reason}", release_lease=False)
+        for intent in self.board.active_intents(code):
+            self.board.touch_intent(intent.intent_id, status=INTENT_SUPERSEDED)
+        if lease is not None:
+            self.board.release_lease(lease.lease_id, reason=f"handoff: {reason}")
+            self._leases_started.pop(lease.lease_id, None)
+        intent = self._create_intent(
+            challenge, new_worker, hypothesis=hypothesis, technique=technique,
+            prefix=signature)
+        if intent is None:
+            return False
+        try:
+            new_lease = self.board.acquire_lease(
+                code, new_worker,
+                ttl_seconds=lease_seconds(self.scheduler, challenge))
+        except (LeaseLimitError, LeaseConflictError, BoardError) as exc:
+            self._emit("handoff_deferred", {"challenge_code": code,
+                                            "reason": str(exc)[:200]})
+            return False
+        self._leases_started[new_lease.lease_id] = self._now()
+        self.board.emit_event("challenge_reassigned", {
+            "challenge_code": code, "worker_id": new_worker,
+            "lease_id": new_lease.lease_id, "reason": reason})
+        fresh = (code in self._force_fresh
+                 or not self._has_prior_context(code))
+        if self._start_handle(self._worker_task(
+                challenge, new_worker, intent, fresh=fresh, resume=not fresh,
+                dossier=dossier.to_dict())) is None:
+            self.board.release_lease(new_lease.lease_id,
+                                     reason="handoff_worker_start_failed")
+            return False
+        self.metrics["handoff"] += 1
+        self._handoff_codes.add(code)
+        self._emit("handoff", {
+            "challenge_code": code, "from_worker": old_worker,
+            "to_worker": new_worker, "signature": signature, "reason": reason,
+            "confirmed": len(dossier.confirmed_facts),
+            "avoid_repeating": list(dossier.avoid_repeating)})
+        return True
+
+    # ------------------------------------------------------------------
+    # close / park
+    # ------------------------------------------------------------------
+    def close_finished(self) -> int:
+        closed = 0
+        for challenge in self.board.list_challenges():
+            if challenge.status not in {
+                    CHALLENGE_SOLVED, CHALLENGE_CLOSED, CHALLENGE_PARKED}:
+                continue
+            if challenge.status == CHALLENGE_SOLVED:
+                # A challenge can be solved on the platform by a replay or
+                # another actor; archive it here as well so the knowledge
+                # base does not depend on which local path observed the win.
+                self._archive_solved_case(challenge.code)
+            running = container_maybe_running(challenge)
+            if ((challenge.code in self._closed_platform
+                 or self._close_recorded(challenge.code)) and not running):
+                self._closed_platform.add(challenge.code)
+                continue
+            if not running:
+                self._closed_platform.add(challenge.code)
+                continue
+            try:
+                receipt = self.platform.close(challenge.code)
+            except PlatformError as exc:
+                if (exc.category == ERROR_INVALID_STATE
+                        and NOT_RUNNING_RE.search(exc.message)):
+                    receipt = {"closed": True, "already_stopped": True}
+                else:
+                    self._handle_platform_error("close", exc, code=challenge.code)
+                    continue
+            self.board.upsert_challenges([replace(
+                challenge, container_status="stopped", container_addr=None)])
+            self._closed_platform.add(challenge.code)
+            self.metrics["closed"] += 1
+            closed += 1
+            self._emit("platform_close", {
+                "challenge_code": challenge.code, "ok": True,
+                "status": challenge.status,
+                "already_stopped": bool(receipt.get("already_stopped"))})
+        return closed
+
+    def _close_solved(self, challenge_code: str, reason: str) -> None:
+        challenge = self.board.get_challenge(challenge_code)
+        if challenge is None:
+            return
+        if challenge.status != CHALLENGE_SOLVED:
+            self.board.set_challenge_status(challenge_code, CHALLENGE_SOLVED,
+                                            reason=reason)
+        self._archive_solved_case(challenge_code)
+        self._stop_workers(challenge_code, reason="solved")
+        self._pending.pop(challenge_code, None)
+        self._submission_recovery.discard(challenge_code)
+
+    def _archive_solved_case(self, challenge_code: str) -> None:
+        """Write or refresh a reusable case card, without copying flag values."""
+        challenge = self.board.get_challenge(challenge_code)
+        if challenge is None:
+            return
+        configured = os.environ.get("CTFY_KB_DIR", "").strip()
+        if not configured:
+            return
+        root = Path(configured).expanduser()
+        if not root.is_absolute():
+            # main.py resolves this path, but the local console starts the
+            # router directly, so a relative value must still anchor at the
+            # repository root. Tests use an absolute tmp path; skip a
+            # relative value under pytest so a test run never edits knowledge/.
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                return
+            root = (_REPO_ROOT / root).resolve()
+        target = root / "ctf_cases" / f"{safe_challenge_dir_name(challenge_code)}.md"
+        facts = []
+        try:
+            facts = list(self.board.facts(challenge_code))
+        except BoardError:
+            facts = []
+        reports = list(self._reports.get(challenge_code, ()))
+        if target.exists():
+            try:
+                existing = target.read_text(encoding="utf-8")
+            except OSError:
+                return
+            marker = re.search(
+                r"router auto-archive \((\d+) reports\)", existing)
+            # Preserve manually written cards and do not replace a richer
+            # archive with the empty report list of a fresh router process.
+            if marker is None or len(reports) <= int(marker.group(1)):
+                return
+        lines = [
+            f"# {challenge.code}",
+            "",
+            f"- difficulty: {challenge.difficulty}",
+            f"- points: {challenge.points}",
+            f"- flags: {challenge.correct_flags}/{challenge.flag_count}",
+            f"- source: router auto-archive ({len(reports)} reports)",
+            "",
+            "## Description",
+            _redact_case_text(challenge.description or "(none)")[:1600],
+            "",
+            "## Confirmed facts",
+        ]
+        for fact in facts[:40]:
+            statement = _redact_case_text(str(getattr(fact, "statement", "")))
+            lines.append(f"- [{getattr(fact, 'kind', 'fact')}] {statement[:500]}")
+        if not facts:
+            lines.append("- (none recorded)")
+        lines += ["", "## Reports"]
+        for report in reports[-6:]:
+            lines.append(
+                f"- {report.status}: "
+                f"{_redact_case_text(str(report.output_summary or ''))[:500]}")
+            if report.next_hypothesis:
+                lines.append(
+                    "  next: "
+                    + _redact_case_text(str(report.next_hypothesis))[:300])
+        if not reports:
+            lines.append("- (none recorded)")
+        lines += ["", f"_archived_at: {time.strftime('%Y-%m-%dT%H:%M:%S')}_", ""]
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(target.name + ".tmp")
+            temporary.write_text("\n".join(lines), encoding="utf-8")
+            temporary.replace(target)
+        except OSError as exc:
+            self._emit("case_archive_failed", {
+                "challenge_code": challenge_code, "error": str(exc)[:200]})
+            return
+        self._emit("case_archived", {
+            "challenge_code": challenge_code, "path": str(target),
+            "facts": len(facts)})
+
+    def _park(self, challenge_code: str, reason: str) -> None:
+        challenge = self.board.get_challenge(challenge_code)
+        if challenge is None or challenge.status in TERMINAL_CHALLENGE_STATUSES:
+            return
+        lease = self._lease_for(challenge_code)
+        self._stop_workers(challenge_code, reason=f"park: {reason}",
+                           release_lease=False)
+        if lease is not None:
+            self.board.release_lease(lease.lease_id, reason=f"park: {reason}")
+        self.board.set_challenge_status(challenge_code, CHALLENGE_PARKED,
+                                        reason=reason)
+        self._parked_at[challenge_code] = self._now()
+        self._parked_reason[challenge_code] = str(reason)
+        self._local_codes.discard(challenge_code)
+        self._submission_recovery.discard(challenge_code)
+        self._release_submission_lease(challenge_code)
+        self._pending.pop(challenge_code, None)
+        self._start_failures.pop(challenge_code, None)
+        self._start_retry_at.pop(challenge_code, None)
+        self._worker_failures.pop(challenge_code, None)
+        self._restart_blocked.pop(challenge_code, None)
+        self._emit("challenge_parked", {"challenge_code": challenge_code,
+                                        "reason": reason})
+
+    def _close_recorded(self, challenge_code: str) -> bool:
+        return close_recorded(self.board.events(kind="platform_close"),
+                              challenge_code)
+
+    def _handoff_recorded(self, challenge_code: str) -> bool:
+        if challenge_code in self._handoff_codes:
+            return True
+        if not handoff_recorded(self.board.events(kind="handoff"),
+                                challenge_code):
+            return False
+        self._handoff_codes.add(challenge_code)
+        return True
+
+    # ------------------------------------------------------------------
+    # reap / recovery
+    # ------------------------------------------------------------------
+    def reap(self) -> None:
+        by_code = {lease.challenge_code: lease for lease in self.board.active_leases()}
+        for worker_id, handle in list(self._handles.items()):
+            code = str(getattr(handle, "challenge_code", ""))
+            challenge = self.board.get_challenge(code)
+            if (challenge is None
+                    or challenge.status in TERMINAL_CHALLENGE_STATUSES
+                    or challenge.status == CHALLENGE_PARKED):
+                self._stop_handle(worker_id, "challenge_terminal",
+                                  release_lease=True)
+                continue
+            mode = str(getattr(getattr(handle, "task", None), "mode", ""))
+            if worker_id in self._scouts or mode == "local":
+                # Scouts and local solvers hold no lease; they are allowed to
+                # run while an interactive solver owns the active slot.
+                continue
+            lease = by_code.get(code)
+            authority_lost = (lease is None or lease.worker_id != worker_id)
+            if authority_lost and bool(getattr(handle, "alive", False)):
+                # Stop live duplicate work, but let a dead handle be polled:
+                # its result file may hold the last flag or evidence.
+                self._stop_handle(
+                    worker_id, "lease_missing" if lease is None
+                    else "lease_reassigned", release_lease=False)
+        if len(self._handles) > self.max_workers:
+            for worker_id in list(self._handles)[self.max_workers:]:
+                self._stop_handle(worker_id, "worker_slot_limit",
+                                  release_lease=True)
+
+    def _finalize_dead_handles(self) -> None:
+        for worker_id, handle in list(self._handles.items()):
+            if bool(getattr(handle, "alive", True)):
+                continue
+            if self._handle_started_tick.get(worker_id) == self._ticks:
+                # Started after this tick's poll; read its result next tick.
+                continue
+            challenge = self.board.get_challenge(handle.challenge_code)
+            keep_session = (challenge is not None
+                            and challenge.status == CHALLENGE_OPEN
+                            and self._has_prior_context(handle.challenge_code))
+            self._stop_handle(worker_id, "worker_exited",
+                              release_lease=not keep_session)
+
+    def _finalize_handle(self, worker_id: str, *, reason: str) -> None:
+        self._stop_handle(worker_id, reason, release_lease=True)
+
+    def _has_prior_context(self, challenge_code: str) -> bool:
+        """True when a challenge already has durable evidence to resume."""
+        code = str(challenge_code or "")
+        for report in self._reports.get(code, ()):
+            if (report.status != REPORT_ERROR
+                    and (report.facts or report.flags or report.commands)):
+                return True
+        try:
+            return bool(self.board.facts(code))
+        except Exception:
+            return False
+
+    def _stop_handle(self, worker_id: str, reason: str, *,
+                     release_lease: bool) -> None:
+        if not worker_id:
+            return
+        self._pause_worker_work(worker_id)
+        handle = self._handles.pop(worker_id, None)
+        self._scouts.pop(worker_id, None)
+        self._handle_started_tick.pop(worker_id, None)
+        self._worker_elapsed.pop(worker_id, None)
+        code = str(getattr(handle, "challenge_code", "")) if handle else ""
+        if handle is not None:
+            try:
+                handle.stop(reason)
+            except Exception:
+                pass
+            if bool(getattr(handle, "alive", False)):
+                try:
+                    handle.kill()
+                except Exception:
+                    pass
+            self._emit("worker_stopped", {
+                "challenge_code": code, "worker_id": worker_id,
+                "reason": reason})
+        if release_lease and code:
+            lease = self._lease_for(code)
+            if lease is not None and lease.worker_id == worker_id:
+                self.board.release_lease(lease.lease_id, reason=reason)
+                self._leases_started.pop(lease.lease_id, None)
+
+    def _stop_workers(self, challenge_code: str, *, reason: str,
+                      release_lease: bool = True) -> None:
+        for worker_id, handle in list(self._handles.items()):
+            if str(getattr(handle, "challenge_code", "")) == challenge_code:
+                self._stop_handle(worker_id, reason, release_lease=release_lease)
+
+    def _pause_worker_work(self, worker_id: str) -> None:
+        """Freeze one worker's active clock when its handle stops."""
+        started = self._worker_work_since.pop(worker_id, None)
+        if started is None:
+            return
+        elapsed = max(0.0, self._now() - started)
+        if elapsed <= 0:
+            return
+        total = self._worker_work.get(worker_id, 0.0) + elapsed
+        self._worker_work[worker_id] = total
+        self._persist_worker_work(worker_id, total)
+
+    def _persist_worker_work(self, worker_id: str, seconds: float) -> None:
+        try:
+            self.board.set_worker_work_seconds(worker_id, seconds)
+        except Exception:
+            # Telemetry must never interrupt dispatch.
+            pass
+
+    def _flush_worker_work(self) -> None:
+        """Checkpoint running totals so a restart loses at most half a minute."""
+        now = self._now()
+        if now - self._worker_work_flushed_at < 30.0:
+            return
+        self._worker_work_flushed_at = now
+        for worker_id, started in list(self._worker_work_since.items()):
+            total = self._worker_work.get(worker_id, 0.0) + max(0.0, now - started)
+            self._persist_worker_work(worker_id, total)
+
+    def _worker_work_total(self, worker_id: str) -> float:
+        total = self._worker_work.get(worker_id, 0.0)
+        started = self._worker_work_since.get(worker_id)
+        if started is not None:
+            total += max(0.0, self._now() - started)
+        return total
+
+    def _recover(self) -> None:
+        """Adopt board leases after a restart without repeating platform calls."""
+        if self._now() < self._capacity_until:
+            return
+        recovered = 0
+        for lease in self.board.active_leases():
+            code = lease.challenge_code
+            if lease.lease_id in set(self._submission_leases.values()):
+                # Verification borrows a slot without assigning solver work.
+                continue
+            if any(str(getattr(handle, "challenge_code", "")) == code
+                   for handle in self._handles.values()):
+                continue
+            challenge = self.board.get_challenge(code)
+            if (challenge is None
+                    or challenge.status in TERMINAL_CHALLENGE_STATUSES
+                    or challenge.status == CHALLENGE_PARKED):
+                self.board.release_lease(lease.lease_id, reason="recovery_terminal")
+                continue
+            if self._start_retry_at.get(code, 0.0) > self._now():
+                continue
+            if not self._container_ready(challenge):
+                # A restarted router loses the old provisioning thread. Start
+                # a fresh one and keep the lease; releasing it here would
+                # throw away the worker's assignment on every restart.
+                try:
+                    ready = self._ensure_container(challenge)
+                except PlatformError as exc:
+                    self.board.release_lease(
+                        lease.lease_id,
+                        reason=f"recovery_start_failed:{exc.category}")
+                    self._handle_platform_error("start", exc, code=code)
+                    self._emit("recovery_released", {
+                        "challenge_code": code,
+                        "reason": f"start_failed:{exc.category}"})
+                    continue
+                if not ready:
+                    continue  # the background start will continue next tick
+                challenge = self.board.get_challenge(code) or challenge
+            challenge = self._ensure_vpn(challenge)
+            if self._vpn_pending(challenge):
+                continue
+            # A lease created by this process is a fresh assignment whose
+            # container was still starting. A lease from the durable board
+            # after a restart resumes the existing work instead.
+            fresh = (lease.lease_id in self._fresh_leases
+                     or code in self._force_fresh)
+            intents = self.board.active_intents(code)
+            intent = next((item for item in intents
+                           if item.worker_id == lease.worker_id), None)
+            if intent is None:
+                # An intent belongs to the worker that created it. Reusing
+                # another worker's intent makes reports and status point at
+                # the wrong owner, so supersede stale intents and create one
+                # for the worker that actually holds the lease.
+                for item in intents:
+                    self.board.touch_intent(item.intent_id,
+                                            status=INTENT_SUPERSEDED)
+                attempt = len(self.board.intents(code)) + 1
+                if fresh:
+                    plan = self._plan_for(challenge)
+                    hypothesis = plan.mission(attempt)
+                    technique = plan.technique_for(attempt)
+                    prefix = f"{plan.technique}:{code}:{attempt}"
+                else:
+                    hypothesis = "resume work from the board state"
+                    technique = "resume"
+                    prefix = f"resume:{code}"
+                intent = self._create_intent(
+                    challenge, lease.worker_id, hypothesis=hypothesis,
+                    technique=technique, prefix=prefix)
+            if intent is None:
+                self.board.release_lease(lease.lease_id, reason="recovery_no_intent")
+                continue
+            task = self._worker_task(challenge, lease.worker_id, intent,
+                                     fresh=fresh, resume=not fresh)
+            if self._start_handle(task) is None:
+                self.board.release_lease(lease.lease_id,
+                                         reason="recovery_worker_failed")
+                continue
+            self._leases_started[lease.lease_id] = self._now()
+            self._fresh_leases.discard(lease.lease_id)
+            recovered += 1
+            self._emit("recovered_lease", {
+                "challenge_code": code, "worker_id": lease.worker_id,
+                "container_status": challenge.container_status})
+        if recovered:
+            self.metrics["recovered"] += recovered
+
+    # ------------------------------------------------------------------
+    # helpers
+    # ------------------------------------------------------------------
+    def _dependencies_for(self, code: str) -> tuple[str, ...]:
+        if code in self._dependency_cache:
+            return self._dependency_cache[code]
+        getter = getattr(self.platform, "challenge_metadata", None)
+        if not callable(getter):
+            self._dependency_cache[code] = ()
+            return ()
+        try:
+            raw = getter(code)
+        except Exception:
+            self._dependency_cache[code] = ()
+            return ()
+        if not isinstance(raw, Mapping):
+            self._dependency_cache[code] = ()
+            return ()
+        value: Any = None
+        for key in ("prerequisites", "prereqs", "depends_on", "requires",
+                    "dependencies", "unlock_after"):
+            if raw.get(key) not in (None, "", [], {}):
+                value = raw.get(key)
+                break
+        if isinstance(value, str):
+            items = [item.strip() for item in value.split(",")]
+        elif isinstance(value, (list, tuple, set)):
+            items = [str(item).strip() for item in value]
+        else:
+            items = []
+        dependencies = tuple(dict.fromkeys(item for item in items if item and item != code))
+        self._dependency_cache[code] = dependencies
+        return dependencies
+
+    def _worker_summary(self, handle, challenge, lease) -> dict[str, Any]:
+        """A compact, router-owned brief for one worker and challenge."""
+        task = getattr(handle, "task", None)
+        metadata = getattr(task, "challenge", None) or {}
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        reports = self._reports.get(challenge.code, [])
+        facts = []
+        try:
+            facts = self.board.facts(challenge.code)
+        except Exception:
+            pass
+        commands = []
+        for report in reports[-8:]:
+            commands.extend(report.commands[-8:])
+        tools = []
+        for command in commands:
+            token = str(command).strip().split(maxsplit=1)[0].lower()
+            if token and token not in tools:
+                tools.append(token)
+        return {
+            "challenge_code": challenge.code,
+            "name": str(metadata.get("name") or ""),
+            "category": str(metadata.get("category") or ""),
+            "description": str(metadata.get("description")
+                               or challenge.description or "")[:2000],
+            "scenario": str(metadata.get("description")
+                            or challenge.description or "")[:600],
+            "difficulty": challenge.difficulty,
+            "points": int(challenge.points),
+            "flag_count": int(challenge.flag_count),
+            "correct_flags": int(challenge.correct_flags),
+            "status": challenge.status,
+            "worker_id": str(getattr(handle, "worker_id", "")),
+            "mode": str(getattr(task, "mode", "solve")),
+            "intent_id": str(getattr(task, "intent_id", "")),
+            "hypothesis": str(getattr(task, "hypothesis", ""))[:600],
+            "technique": str(getattr(task, "technique", ""))[:200],
+            "attempts": len(reports),
+            "tool_calls": sum(len(report.commands) for report in reports),
+            "tools": tools[:20],
+            "commands": commands[-10:],
+            "facts": [fact.statement[:500] for fact in facts[-8:]],
+            "last_summary": reports[-1].output_summary[:800] if reports else "",
+            "work_dir": str(getattr(task, "work_dir", "")),
+            "lease_id": lease.lease_id if lease is not None else "",
+        }
+
+    def status_snapshot(self) -> dict[str, Any]:
+        """A JSON-safe, read-only view for the local web console."""
+        try:
+            challenges = self.board.list_challenges()
+            leases = self.board.active_leases()
+        except Exception:
+            challenges, leases = [], []
+        counts = Counter(challenge.status for challenge in challenges)
+        leased = {lease.challenge_code for lease in leases}
+        workers = []
+        for worker_id in self.worker_ids:
+            handle = self._handles.get(worker_id)
+            lease = next((item for item in leases if item.worker_id == worker_id), None)
+            process = getattr(handle, "process", None)
+            mode = str(getattr(getattr(handle, "task", None), "mode", "solve"))
+            challenge = self.board.get_challenge(
+                (lease.challenge_code if lease else
+                 str(getattr(handle, "challenge_code", ""))))
+            alive = bool(getattr(handle, "alive", False)) if handle else False
+            workers.append({
+                "worker_id": worker_id,
+                "state": ("exited" if handle is not None and not alive
+                          else "scouting" if worker_id in self._scouts
+                          else "local" if mode == "local"
+                          else "running" if handle is not None
+                          else "starting" if lease is not None else "reserve"),
+                "mode": (mode if handle is not None
+                         else "solve" if lease is not None else "reserve"),
+                "alive": bool(getattr(handle, "alive", False)) if handle else False,
+                "pid": getattr(process, "pid", None) if process else None,
+                "challenge_code": (lease.challenge_code if lease else
+                                   str(getattr(handle, "challenge_code", ""))),
+                "intent_id": str(getattr(getattr(handle, "task", None), "intent_id", "")),
+                "work_dir": str(getattr(getattr(handle, "task", None), "work_dir", "")),
+                "elapsed_seconds": round(max(0.0, self._now() - self._leases_started.get(
+                    lease.lease_id, self._now())) if lease else 0.0, 3),
+                "work_seconds": round(self._worker_work_total(worker_id), 3),
+                "context_tokens": int(getattr(handle, "context_tokens", 0) or 0),
+                "summary": (self._worker_summary(handle, challenge, lease)
+                            if handle is not None and challenge is not None else {}),
+            })
+        return {
+            "schema": 1,
+            "pid": os.getpid(),
+            "started_at": time.strftime(
+                "%Y-%m-%dT%H:%M:%S", time.localtime(self._started_wall)),
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "updated_ts": time.time(),
+            "uptime_seconds": round(max(0.0, time.time() - self._started_wall), 3),
+            "tick": self._ticks,
+            "halted": self._halted_reason,
+            "task_finished": self._task_finished,
+            "keep_alive": self.keep_alive,
+            "stopped": bool(self._stop_requested or self._finished),
+            "phase": self._phase,
+            "phase_seconds": round(max(0.0, time.time() - self._phase_started), 3),
+            "provisioning": [{
+                "challenge_code": code,
+                "age_seconds": round(max(
+                    0.0, time.time() - self._provision_started.get(code, 0.0)), 3),
+                "done": bool(future.done()),
+            } for code, future in self._provisioning.items()],
+            "active_slots": self.active_slots,
+            "max_workers": self.max_workers,
+            "dynamic_workers": self.dynamic_workers,
+            "active_workers": len(self._handles),
+            "scouts": len(self._scouts),
+            "active_leases": len(leases),
+            "worker_timeout_seconds": self.worker_timeout_seconds,
+            "db": str(getattr(self.board, "path", "")),
+            "status_path": str(self.status_path or ""),
+            "metrics": dict(self.metrics),
+            "counts": dict(sorted(counts.items())),
+            "queue": [challenge.code for challenge in challenges
+                      if challenge.status == "open"
+                      and challenge.code not in leased],
+            "workers": workers,
+            "leases": [{
+                "lease_id": lease.lease_id,
+                "challenge_code": lease.challenge_code,
+                "worker_id": lease.worker_id,
+                "acquired_at": lease.acquired_at,
+                "expires_at": lease.expires_at,
+                "status": lease.status,
+            } for lease in leases],
+            "challenges": [{
+                "code": challenge.code,
+                "difficulty": challenge.difficulty,
+                "points": challenge.points,
+                "flag_count": challenge.flag_count,
+                "correct_flags": challenge.correct_flags,
+                "status": challenge.status,
+                "container_status": challenge.container_status,
+                "container_addr": challenge.container_addr,
+                "assigned_worker": challenge.assigned_worker,
+                "lease_id": challenge.lease_id,
+                "prerequisites": list(self._dependencies_for(challenge.code)),
+                "scheduling": self._schedule_info(challenge),
+            } for challenge in challenges],
+            "dependencies": [{
+                "challenge": challenge.code,
+                "requires": list(self._dependencies_for(challenge.code)),
+            } for challenge in challenges
+                if self._dependencies_for(challenge.code)],
+        }
+
+    def _write_status(self) -> None:
+        if self.status_path is None:
+            return
+        try:
+            self.status_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.status_path.with_name(self.status_path.name + ".tmp")
+            temporary.write_text(
+                json.dumps(self.status_snapshot(), ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            temporary.replace(self.status_path)
+        except OSError:
+            # The console is observability; it must never stop the router.
+            return
+
+    def _set_phase(self, phase: str) -> None:
+        name = str(phase or "unknown")
+        now = time.time()
+        if name != self._phase:
+            self._phases[name] = self._phases.get(name, 0.0)
+            self._phase = name
+            self._phase_started = now
+
+    def _now(self) -> float:
+        return float(self._clock())
+
+    def _lease_for(self, challenge_code: str):
+        for lease in self.board.active_leases():
+            if lease.challenge_code == challenge_code:
+                return lease
+        return None
+
+    def _handle_for_challenge(self, challenge_code: str):
+        for handle in self._handles.values():
+            if str(getattr(handle, "challenge_code", "")) == challenge_code:
+                return handle
+        return None
+
+    def _replay_completed(self) -> set[str]:
+        done: set[str] = set()
+        for code in self._replay_codes:
+            challenge = self.board.get_challenge(code)
+            if challenge is None:
+                continue
+            facts = [fact for fact in self.board.facts(code)
+                     if fact.kind == FLAG_CORRECT_KIND]
+            if len(facts) >= max(1, int(challenge.flag_count or 1)):
+                done.add(code)
+        return done
+
+    @staticmethod
+    def _container_ready(challenge) -> bool:
+        status = str(getattr(challenge, "container_status", "") or "").lower()
+        return status in CONTAINER_READY_STATUSES
+
+    def _next_free_worker(self, exclude: set[str] | None = None) -> str | None:
+        excluded = exclude or set()
+        free = [worker_id for worker_id in self._free_worker_ids()
+                if worker_id not in excluded]
+        if free:
+            return free[0]
+        # A stalled solver must get a replacement even when every spare worker
+        # is scouting or solving a local attachment. Pause reconnaissance
+        # first; only a quiet local solver is a safe second choice.
+        for worker_id in list(self._scouts):
+            if worker_id in excluded:
+                continue
+            self._stop_handle(worker_id, "reclaimed_for_handoff",
+                              release_lease=False)
+            return worker_id
+        local = self._preemptible_local_worker()
+        if local is not None and local not in excluded:
+            self._stop_handle(local, "reclaimed_for_handoff",
+                              release_lease=False)
+            return local
+        return None
+
+    def _emit(self, kind: str, payload: Mapping[str, Any] | None = None) -> int:
+        data = dict(payload or {})
+        seq = self.board.emit_event(kind, data)
+        if self._event_sink is not None:
+            try:
+                self._event_sink(kind, data)
+            except Exception:
+                pass
+        return seq
+
+    def _handle_platform_error(self, stage: str, exc: PlatformError, *,
+                               code: str = "") -> None:
+        payload = {"stage": stage, "category": exc.category,
+                   "status_code": exc.status_code, "retryable": exc.retryable,
+                   "reason": str(exc)[:300]}
+        if code:
+            payload["challenge_code"] = code
+        kind = {"start": "platform_start_failed",
+                "close": "platform_close_failed"}.get(stage, "platform_error")
+        self._emit(kind, payload)
+        if exc.category == ERROR_PAUSED:
+            # Between competition sessions every instance call is rejected.
+            # Keep the board and scouts alive, but do not burn a start
+            # attempt or park a challenge because of the clock.
+            retry_at = self._now() + COMPETITION_PAUSED_RETRY_SECONDS
+            self._capacity_until = max(self._capacity_until, retry_at)
+            self._emit("competition_paused", {
+                "retry_in_seconds": COMPETITION_PAUSED_RETRY_SECONDS})
+            return
+        if exc.category == ERROR_CAPACITY:
+            self._apply_capacity_limit(exc.message)
+        if (stage == "start" and code
+                and exc.category not in {ERROR_AUTH, ERROR_TASK_FINISHED}):
+            failures = self._start_failures.get(code, 0) + 1
+            self._start_failures[code] = failures
+            self.metrics["start_failures"] += 1
+            delay = self._capacity_backoff_seconds * min(2 ** (failures - 1), 4)
+            self._start_retry_at[code] = self._now() + delay
+            if exc.category in {ERROR_CAPACITY, ERROR_RATE_LIMIT}:
+                # Capacity is team-wide. Escalate on repeated busy replies
+                # instead of probing a new challenge every base interval and
+                # repeatedly evicting the scouts that are doing useful work.
+                self._capacity_failures += 1
+                global_delay = self._capacity_backoff_seconds * min(
+                    2 ** (self._capacity_failures - 1), 6)
+                self._capacity_until = max(
+                    self._capacity_until,
+                    self._now() + max(delay, global_delay))
+            limit = (MAX_WORKER_RESTARTS * 2 if exc.retryable
+                     else MAX_WORKER_RESTARTS)
+            if failures >= limit:
+                self._park(code, f"start_failed:{exc.category}")
+        if (stage == "start" and code and exc.category == ERROR_AUTH
+                and self._sync_ok):
+            # Reading the challenge list succeeded, so the token is valid.
+            # A 403 here is challenge-specific (static or already closed);
+            # skip that challenge instead of halting the whole fleet.
+            failures = self._start_failures.get(code, 0) + 1
+            self._start_failures[code] = failures
+            self.metrics["start_failures"] += 1
+            self._start_retry_at[code] = (
+                self._now() + self._capacity_backoff_seconds)
+            if failures >= MAX_WORKER_RESTARTS:
+                self._park(code, "start_forbidden")
+            return
+        if exc.category == ERROR_TASK_FINISHED:
+            self._halt("task_finished", str(exc))
+        elif exc.category == ERROR_AUTH:
+            self._halt("auth", str(exc))
+
+    def _apply_capacity_limit(self, message: str) -> None:
+        """Clamp configured slots to the platform's reported active limit."""
+        limit = capacity_limit(message)
+        if limit is None or limit >= self.active_slots:
+            return
+        previous = self.active_slots
+        self.active_slots = limit
+        if hasattr(self.scheduler, "lease_limit"):
+            self.scheduler.lease_limit = min(
+                int(getattr(self.scheduler, "lease_limit", limit)), limit)
+        if hasattr(self.board, "lease_limit"):
+            self.board.lease_limit = min(
+                int(getattr(self.board, "lease_limit", limit)), limit)
+        self.metrics["capacity_probes"] += 1
+        self._emit("capacity_probed", {
+            "previous_active_slots": previous, "active_slots": limit,
+            "reason": str(message)[:300]})
+
+    def _resume_after_finish(self) -> None:
+        """A new platform listing can reopen work after the task-end signal."""
+        if not self._task_finished or not self._sync_ok:
+            return
+        if not any(challenge.status not in TERMINAL_CHALLENGE_STATUSES
+                   for challenge in self.board.list_challenges()):
+            return
+        self._task_finished = False
+        self._emit("task_resumed", {
+            "reason": "platform_listing_has_open_challenges",
+            "open": sum(1 for challenge in self.board.list_challenges()
+                        if challenge.status not in TERMINAL_CHALLENGE_STATUSES)})
+
+    def _board_complete(self) -> bool:
+        challenges = self.board.list_challenges()
+        return bool(challenges) and all(
+            item.status in TERMINAL_CHALLENGE_STATUSES for item in challenges)
+
+    def _has_actionable_challenge(self) -> bool:
+        return any(
+            item.status not in TERMINAL_CHALLENGE_STATUSES
+            and item.status != CHALLENGE_PARKED
+            for item in self.board.list_challenges())
+
+    def _reaudit_if_idle(self) -> None:
+        """Keep the governor alive and periodically consolidate a finished board."""
+        if self._ticks - self._last_reaudit_tick < REAUDIT_TICK_INTERVAL:
+            return
+        self._last_reaudit_tick = self._ticks
+        challenges = self.board.list_challenges()
+        now = self._now()
+        resumed = 0
+        for challenge in challenges:
+            if resumed >= MAX_PARKED_RESUMES_PER_AUDIT:
+                break
+            if challenge.status != CHALLENGE_PARKED:
+                continue
+            if (challenge.flag_count > 0
+                    and challenge.correct_flags >= challenge.flag_count):
+                continue
+            parked_at = self._parked_at.get(challenge.code, 0.0)
+            reason = self._parked_reason.get(challenge.code, "")
+            cooldown = (START_FAILED_RETRY_SECONDS
+                        if reason.startswith("start_failed:")
+                        else PARKED_RETRY_SECONDS)
+            if parked_at and now - parked_at < cooldown:
+                continue
+            self.board.set_challenge_status(
+                challenge.code, CHALLENGE_OPEN, reason="reaudit_resume")
+            self._parked_at.pop(challenge.code, None)
+            self._parked_reason.pop(challenge.code, None)
+            self._worker_failures.pop(challenge.code, None)
+            self._restart_blocked.pop(challenge.code, None)
+            self._start_failures.pop(challenge.code, None)
+            self._start_retry_at.pop(challenge.code, None)
+            self._local_codes.discard(challenge.code)
+            resumed += 1
+            self.metrics["resumed"] += 1
+            self._emit("challenge_resumed", {
+                "challenge_code": challenge.code,
+                "reason": "reaudit_after_park", "previous": reason})
+        self.metrics["reaudits"] += 1
+        self._emit("board_reaudit", {
+            "challenges": len(challenges),
+            "solved": sum(1 for item in challenges if item.status == CHALLENGE_SOLVED),
+            "facts": sum(len(self.board.facts(item.code)) for item in challenges),
+            "resumed": resumed,
+            "open": sum(1 for item in challenges
+                        if item.status not in TERMINAL_CHALLENGE_STATUSES)})
+
+    def _halt(self, reason: str, detail: str = "") -> None:
+        if self._halted_reason:
+            return
+        if reason == "task_finished" and self.keep_alive:
+            # The platform run ended, not the governor. Stop paid work, keep
+            # syncing, and resume automatically if new challenges appear.
+            if self._task_finished:
+                return
+            self._task_finished = True
+            self._stop_all_workers("task_finished")
+            self._emit("task_finished", {
+                "reason": reason, "detail": detail[:300],
+                "router_kept_alive": True})
+            return
+        self._halted_reason = reason
+        self._emit("task_finished" if reason == "task_finished" else "router_halted",
+                   {"reason": reason, "detail": detail[:300]})
+
+    def _stop_all_workers(self, reason: str) -> None:
+        for worker_id in list(self._handles):
+            self._stop_handle(worker_id, reason, release_lease=True)
+
+
+__all__ = ["RouterSupervisor", "DEFAULT_TICK_SECONDS"]

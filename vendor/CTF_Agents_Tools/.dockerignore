@@ -1,0 +1,6 @@
+_build/stale
+_build/*.json
+**/__pycache__
+**/*.pyc
+.git
+.gitignore

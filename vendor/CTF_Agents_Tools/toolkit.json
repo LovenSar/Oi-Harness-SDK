@@ -1,0 +1,1407 @@
+{
+  "schema": 1,
+  "target": "Ubuntu 22.04 x86_64 (glibc 2.35)",
+  "generated_by": "_build/build_manifest.py",
+  "entries": [
+    {
+      "category": "00-base",
+      "name": "uv",
+      "version": "0.13.7",
+      "file": "packages/uv-x86_64-unknown-linux-musl.tar.gz",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-musl.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/uv",
+      "note": "静态 musl 构建，解压即用"
+    },
+    {
+      "category": "00-base",
+      "name": "ripgrep",
+      "version": "15.2.0",
+      "file": "packages/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz",
+      "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/rg",
+      "note": "静态 musl 构建"
+    },
+    {
+      "category": "00-base",
+      "name": "fd",
+      "version": "10.5.2",
+      "file": "packages/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz",
+      "url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/fd",
+      "note": "静态 musl 构建"
+    },
+    {
+      "category": "00-base",
+      "name": "fzf",
+      "version": "0.75.0",
+      "file": "packages/fzf-0.75.0-linux_amd64.tar.gz",
+      "url": "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/fzf",
+      "note": "单二进制"
+    },
+    {
+      "category": "00-base",
+      "name": "jq",
+      "version": "1.8.2",
+      "file": "packages/jq-linux-amd64",
+      "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
+      "kind": "bin",
+      "install": "/usr/local/bin/jq",
+      "note": "静态单二进制"
+    },
+    {
+      "category": "00-base",
+      "name": "yq",
+      "version": "4.54.3",
+      "file": "packages/yq_linux_amd64.tar.gz",
+      "url": "https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/yq",
+      "note": "单二进制"
+    },
+    {
+      "category": "00-base",
+      "name": "7-Zip",
+      "version": "26.06",
+      "file": "packages/7z2606-linux-x64.tar.xz",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz",
+      "kind": "tar.xz",
+      "install": "/opt/7zip + /usr/local/bin/7zz",
+      "note": "官方 Linux 命令行版"
+    },
+    {
+      "category": "00-base",
+      "name": "CyberChef",
+      "version": "11.5.0",
+      "file": "packages/CyberChef_8cd426dd4f40f1423912d5fad91b578a86a65112.zip",
+      "url": "https://github.com/GCHQ/CyberChef/releases/download/v11.5.0/CyberChef_8cd426dd4f40f1423912d5fad91b578a86a65112.zip",
+      "kind": "zip",
+      "install": "/opt/cyberchef",
+      "note": "离线静态网页，解压后 index.html 直接打开"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-rockyou",
+      "version": "SecLists",
+      "file": "wordlists/passwords/rockyou.txt.tar.gz",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Leaked-Databases/rockyou.txt.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/wordlists/passwords/",
+      "note": "rockyou 字典，解压后约 139 MB"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-10k-most-common",
+      "version": "SecLists",
+      "file": "wordlists/passwords/10k-most-common.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "最常见的 1 万口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-top-passwords",
+      "version": "SecLists",
+      "file": "wordlists/passwords/top-passwords-shortlist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/top-passwords-shortlist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "极短口令名单，适合快速试错"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-500-worst",
+      "version": "SecLists",
+      "file": "wordlists/passwords/500-worst-passwords.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/500-worst-passwords.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "500 个最差口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-passwords",
+      "version": "SecLists",
+      "file": "wordlists/passwords/default-passwords.csv",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/default-passwords.csv",
+      "kind": "csv",
+      "install": "/opt/wordlists/passwords/",
+      "note": "设备与中间件默认口令总表"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-ssh",
+      "version": "SecLists",
+      "file": "wordlists/passwords/ssh-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/ssh-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "SSH 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-ftp",
+      "version": "SecLists",
+      "file": "wordlists/passwords/ftp-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/ftp-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "FTP 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-mssql",
+      "version": "SecLists",
+      "file": "wordlists/passwords/mssql-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/mssql-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "MSSQL 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-mysql",
+      "version": "SecLists",
+      "file": "wordlists/passwords/mysql-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/mysql-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "MySQL 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-postgres",
+      "version": "SecLists",
+      "file": "wordlists/passwords/postgres-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/postgres-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "PostgreSQL 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-tomcat",
+      "version": "SecLists",
+      "file": "wordlists/passwords/tomcat-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/tomcat-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "Tomcat 管理后台默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-oracle",
+      "version": "SecLists",
+      "file": "wordlists/passwords/oracle-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/oracle-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "Oracle 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-telnet",
+      "version": "SecLists",
+      "file": "wordlists/passwords/telnet-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/telnet-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "Telnet 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-default-vnc",
+      "version": "SecLists",
+      "file": "wordlists/passwords/vnc-betterdefaultpasslist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Default-Credentials/vnc-betterdefaultpasslist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/passwords/",
+      "note": "VNC 默认口令"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-top-usernames",
+      "version": "SecLists",
+      "file": "wordlists/usernames/top-usernames-shortlist.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Usernames/top-usernames-shortlist.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/usernames/",
+      "note": "常见用户名短名单"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-cirt-usernames",
+      "version": "SecLists",
+      "file": "wordlists/usernames/cirt-default-usernames.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Usernames/cirt-default-usernames.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/usernames/",
+      "note": "CIRT 默认用户名"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-names",
+      "version": "SecLists",
+      "file": "wordlists/usernames/names.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Usernames/Names/names.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/usernames/",
+      "note": "常见人名，社工与用户名枚举"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-web-common",
+      "version": "SecLists",
+      "file": "wordlists/web/common.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "Web 目录常见路径"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-raft-medium-dirs",
+      "version": "SecLists",
+      "file": "wordlists/web/raft-medium-directories.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-medium-directories.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "raft 中字典，目录爆破主力"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-raft-medium-files",
+      "version": "SecLists",
+      "file": "wordlists/web/raft-medium-files.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-medium-files.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "raft 文件名枚举"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-raft-small-dirs",
+      "version": "SecLists",
+      "file": "wordlists/web/raft-small-directories.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-small-directories.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "raft 小字典，快速扫描"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-raft-small-words",
+      "version": "SecLists",
+      "file": "wordlists/web/raft-small-words.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/raft-small-words.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "raft 小词表"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-quickhits",
+      "version": "SecLists",
+      "file": "wordlists/web/quickhits.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/quickhits.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "高命中的备份/配置文件路径"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-big",
+      "version": "SecLists",
+      "file": "wordlists/web/big.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/big.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "通用大字典"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-burp-params",
+      "version": "SecLists",
+      "file": "wordlists/web/burp-parameter-names.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/burp-parameter-names.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "Burp 参数名，配合 Arjun/ffuf"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-dirbuster-medium",
+      "version": "dirbuster",
+      "file": "wordlists/web/directory-list-2.3-medium.txt",
+      "url": "https://raw.githubusercontent.com/daviddias/node-dirbuster/master/lists/directory-list-2.3-medium.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "DirBuster 2.3 中字典"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-dirbuster-small",
+      "version": "dirbuster",
+      "file": "wordlists/web/directory-list-2.3-small.txt",
+      "url": "https://raw.githubusercontent.com/daviddias/node-dirbuster/master/lists/directory-list-2.3-small.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "DirBuster 2.3 小字典"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-bo0om-fuzz",
+      "version": "bo0oM/fuzz.txt",
+      "file": "wordlists/web/fuzz.txt",
+      "url": "https://raw.githubusercontent.com/bo0oM/fuzz.txt/master/fuzz.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "社区维护的敏感文件/目录清单"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-api-endpoints",
+      "version": "SecLists",
+      "file": "wordlists/web/api-endpoints.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/api/api-endpoints.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/web/",
+      "note": "常见 API 端点"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-subdomains-5000",
+      "version": "SecLists",
+      "file": "wordlists/dns/subdomains-top1million-5000.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/subdomains-top1million-5000.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/dns/",
+      "note": "前 5000 子域名"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-subdomains-20000",
+      "version": "SecLists",
+      "file": "wordlists/dns/subdomains-top1million-20000.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/subdomains-top1million-20000.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/dns/",
+      "note": "前 20000 子域名"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-subdomains-110000",
+      "version": "SecLists",
+      "file": "wordlists/dns/subdomains-top1million-110000.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/subdomains-top1million-110000.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/dns/",
+      "note": "前 110000 子域名"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-dns-jhaddix",
+      "version": "SecLists",
+      "file": "wordlists/dns/dns-Jhaddix.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/DNS/dns-Jhaddix.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/dns/",
+      "note": "Jhaddix DNS 大字典"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-sqli-generic",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/SQLi-Generic.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/Databases/SQLi/Generic-SQLi.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "通用 SQL 注入 payload"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-xss-jhaddix",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/XSS-Jhaddix.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/XSS/robot-friendly/XSS-Jhaddix.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "XSS payload 集"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-lfi-jhaddix",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/LFI-Jhaddix.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/LFI/LFI-Jhaddix.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "路径穿越与 LFI payload"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-command-injection",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/command-injection-commix.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/command-injection-commix.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "命令注入 payload"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-xxe",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/XXE-Fuzzing.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/XXE-Fuzzing.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "XXE payload"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-http-methods",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/http-request-methods.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/http-request-methods.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "HTTP 方法枚举"
+    },
+    {
+      "category": "00-base",
+      "name": "wordlist-special-chars",
+      "version": "SecLists",
+      "file": "wordlists/fuzzing/special-chars.txt",
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/special-chars.txt",
+      "kind": "txt",
+      "install": "/opt/wordlists/fuzzing/",
+      "note": "特殊字符集"
+    },
+    {
+      "category": "01-misc",
+      "name": "stegseek",
+      "version": "0.6",
+      "file": "packages/stegseek_0.6-1.deb",
+      "url": "https://github.com/RickdeJager/stegseek/releases/download/v0.6/stegseek_0.6-1.deb",
+      "kind": "deb",
+      "install": "dpkg -i",
+      "note": "steghide 字典爆破，Debian 包"
+    },
+    {
+      "category": "01-misc",
+      "name": "oletools",
+      "version": "0.60.2",
+      "file": "packages/oletools-0.60.2-py2.py3-none-any.whl",
+      "url": "https://github.com/decalage2/oletools/releases/download/v0.60.2/oletools-0.60.2-py2.py3-none-any.whl",
+      "kind": "wheel",
+      "install": "pip install",
+      "note": "Office 宏与加密分析"
+    },
+    {
+      "category": "01-misc",
+      "name": "unblob",
+      "version": "26.6.4",
+      "file": "packages/unblob-26.6.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "url": "https://github.com/onekey-sec/unblob/releases/download/26.6.4/unblob-26.6.4-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "kind": "wheel",
+      "install": "pip install",
+      "note": "复杂嵌套镜像解包"
+    },
+    {
+      "category": "01-misc",
+      "name": "volatility3",
+      "version": "2.28.2",
+      "file": "packages/volatility3-2.28.2-py3-none-any.whl",
+      "url": "https://github.com/volatilityfoundation/volatility3/releases/download/v2.28.2/volatility3-2.28.2-py3-none-any.whl",
+      "kind": "wheel",
+      "install": "pip install",
+      "note": "内存取证；Windows 符号包需另行预下载"
+    },
+    {
+      "category": "01-misc",
+      "name": "openstego",
+      "version": "0.8.6",
+      "file": "packages/openstego_0.8.6-1_all.deb",
+      "url": "https://github.com/syvaidya/openstego/releases/download/openstego-0.8.6/openstego_0.8.6-1_all.deb",
+      "kind": "deb",
+      "install": "dpkg -i",
+      "note": "LSB 水印提取"
+    },
+    {
+      "category": "01-misc",
+      "name": "iostruct-gem",
+      "version": "0.7.0",
+      "file": "packages/iostruct-0.7.0.gem",
+      "url": "https://rubygems.org/downloads/iostruct-0.7.0.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "zpng/zsteg 的依赖"
+    },
+    {
+      "category": "01-misc",
+      "name": "prime-gem",
+      "version": "0.1.4",
+      "file": "packages/prime-0.1.4.gem",
+      "url": "https://rubygems.org/downloads/prime-0.1.4.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "zsteg 的依赖"
+    },
+    {
+      "category": "01-misc",
+      "name": "rainbow-gem",
+      "version": "3.1.1",
+      "file": "packages/rainbow-3.1.1.gem",
+      "url": "https://rubygems.org/downloads/rainbow-3.1.1.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "zpng 的依赖"
+    },
+    {
+      "category": "01-misc",
+      "name": "zpng-gem",
+      "version": "0.4.6",
+      "file": "packages/zpng-0.4.6.gem",
+      "url": "https://rubygems.org/downloads/zpng-0.4.6.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "zsteg 的依赖"
+    },
+    {
+      "category": "01-misc",
+      "name": "zsteg",
+      "version": "0.2.14",
+      "file": "packages/zsteg-0.2.14.gem",
+      "url": "https://rubygems.org/downloads/zsteg-0.2.14.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "PNG/BMP LSB 隐写扫描"
+    },
+    {
+      "category": "01-misc",
+      "name": "StegSolve",
+      "version": "1.4",
+      "file": "packages/StegSolve-1.4.jar",
+      "url": "https://github.com/Giotino/stegsolve/releases/download/v1.4/StegSolve-1.4.jar",
+      "kind": "jar",
+      "install": "java -jar",
+      "note": "位平面与通道查看"
+    },
+    {
+      "category": "01-misc",
+      "name": "peepdf",
+      "version": "master",
+      "file": "packages/peepdf-master.tar.gz",
+      "url": "https://github.com/jesparza/peepdf/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "解压后 pip install -e .",
+      "note": "PDF 对象流分析"
+    },
+    {
+      "category": "01-misc",
+      "name": "binwalk-source",
+      "version": "3.1.0",
+      "file": "packages/binwalk-v3.1.0.tar.gz",
+      "url": "https://github.com/ReFirmLabs/binwalk/archive/refs/tags/v3.1.0.tar.gz",
+      "kind": "tar.gz",
+      "install": "源码；镜像内优先 apt install binwalk",
+      "note": "v3 Rust 版源码，离线编译需 cargo vendor"
+    },
+    {
+      "category": "02-crypto",
+      "name": "yafu",
+      "version": "3.1.9",
+      "file": "packages/yafu-linux-generic",
+      "url": "https://github.com/bbuhrow/yafu/releases/download/v3.1.9/yafu-linux-generic",
+      "kind": "bin",
+      "install": "/opt/yafu/yafu",
+      "note": "通用 x86-64 构建，不依赖 AVX512"
+    },
+    {
+      "category": "02-crypto",
+      "name": "hashcat",
+      "version": "8.0.0",
+      "file": "packages/hashcat-8.0.0.7z",
+      "url": "https://github.com/hashcat/hashcat/releases/download/v8.0.0/hashcat-8.0.0.7z",
+      "kind": "7z",
+      "install": "/opt/hashcat",
+      "note": "含 Linux 二进制；CPU 模式可用"
+    },
+    {
+      "category": "02-crypto",
+      "name": "RsaCtfTool",
+      "version": "master",
+      "file": "packages/RsaCtfTool-master.tar.gz",
+      "url": "https://github.com/RsaCtfTool/RsaCtfTool/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "解压后 pip install",
+      "note": "RSA 攻击面枚举"
+    },
+    {
+      "category": "02-crypto",
+      "name": "crypto-attacks",
+      "version": "master",
+      "file": "packages/crypto-attacks-master.tar.gz",
+      "url": "https://github.com/jvdsn/crypto-attacks/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/crypto-attacks",
+      "note": "格、Coppersmith、ECDSA 攻击脚本集"
+    },
+    {
+      "category": "02-crypto",
+      "name": "PadBuster",
+      "version": "master",
+      "file": "packages/PadBuster-master.tar.gz",
+      "url": "https://github.com/AonCyberLabs/PadBuster/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/PadBuster",
+      "note": "Padding Oracle 自动化"
+    },
+    {
+      "category": "02-crypto",
+      "name": "john-jumbo-source",
+      "version": "1.9.0-jumbo-1",
+      "file": "packages/john-1.9.0-jumbo-1.tar.gz",
+      "url": "https://www.openwall.com/john/k/john-1.9.0-jumbo-1.tar.gz",
+      "kind": "tar.gz",
+      "install": "源码编译；镜像内优先 apt install john",
+      "note": "CPU 侧格式支持最全"
+    },
+    {
+      "category": "03-web",
+      "name": "Hydra",
+      "version": "9.2",
+      "file": "packages/hydra_9.2-1ubuntu1_amd64.deb",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/universe/h/hydra/hydra_9.2-1ubuntu1_amd64.deb",
+      "kind": "deb",
+      "install": "dpkg -i + apt -f install",
+      "note": "Ubuntu 22.04 官方二进制包"
+    },
+    {
+      "category": "03-web",
+      "name": "Hydra-source",
+      "version": "9.7",
+      "file": "packages/thc-hydra-v9.7.tar.gz",
+      "url": "https://github.com/vanhauser-thc/thc-hydra/archive/refs/tags/v9.7.tar.gz",
+      "kind": "tar.gz",
+      "install": "./configure && make",
+      "note": "新版源码；离线编译需 libssl-dev 等"
+    },
+    {
+      "category": "03-web",
+      "name": "sqlmap",
+      "version": "1.10",
+      "file": "packages/sqlmap-1.10.tar.gz",
+      "url": "https://github.com/sqlmapproject/sqlmap/archive/refs/tags/1.10.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/sqlmap",
+      "note": "SQL 注入自动化"
+    },
+    {
+      "category": "03-web",
+      "name": "ffuf",
+      "version": "2.3.0",
+      "file": "packages/ffuf_2.3.0_linux_amd64.tar.gz",
+      "url": "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/ffuf",
+      "note": "目录与参数爆破"
+    },
+    {
+      "category": "03-web",
+      "name": "feroxbuster",
+      "version": "2.13.1",
+      "file": "packages/x86_64-linux-feroxbuster.tar.gz",
+      "url": "https://github.com/epi052/feroxbuster/releases/download/v2.13.1/x86_64-linux-feroxbuster.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/feroxbuster",
+      "note": "递归内容发现"
+    },
+    {
+      "category": "03-web",
+      "name": "gobuster",
+      "version": "3.8.2",
+      "file": "packages/gobuster_Linux_x86_64.tar.gz",
+      "url": "https://github.com/OJ/gobuster/releases/download/v3.8.2/gobuster_Linux_x86_64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/gobuster",
+      "note": "目录/DNS/VHost 爆破"
+    },
+    {
+      "category": "03-web",
+      "name": "nuclei",
+      "version": "3.11.1",
+      "file": "packages/nuclei_3.11.1_linux_amd64.zip",
+      "url": "https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip",
+      "kind": "zip",
+      "install": "/usr/local/bin/nuclei",
+      "note": "模板化漏洞验证"
+    },
+    {
+      "category": "03-web",
+      "name": "nuclei-templates",
+      "version": "10.5.2",
+      "file": "packages/nuclei-templates-v10.5.2.tar.gz",
+      "url": "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v10.5.2.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/nuclei-templates",
+      "note": "模板快照，nuclei -t 指向此目录"
+    },
+    {
+      "category": "03-web",
+      "name": "WhatWeb",
+      "version": "0.6.4",
+      "file": "packages/WhatWeb-v0.6.4.tar.gz",
+      "url": "https://github.com/urbanadventurer/WhatWeb/archive/refs/tags/v0.6.4.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/whatweb-src/WhatWeb-0.6.4",
+      "note": "Web 指纹识别"
+    },
+    {
+      "category": "03-web",
+      "name": "nikto",
+      "version": "2.6.1",
+      "file": "packages/nikto-2.6.1.tar.gz",
+      "url": "https://github.com/sullo/nikto/archive/refs/tags/2.6.1.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/nikto-src/nikto-2.6.1",
+      "note": "Web 服务器扫描"
+    },
+    {
+      "category": "03-web",
+      "name": "jwt_tool",
+      "version": "2.3.0",
+      "file": "packages/jwt_tool-v2.3.0.tar.gz",
+      "url": "https://github.com/ticarpi/jwt_tool/archive/refs/tags/v2.3.0.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/jwt_tool-src/jwt_tool-2.3.0",
+      "note": "JWT 篡改与爆破"
+    },
+    {
+      "category": "03-web",
+      "name": "ysoserial",
+      "version": "0.0.6",
+      "file": "packages/ysoserial-all.jar",
+      "url": "https://github.com/frohoff/ysoserial/releases/download/v0.0.6/ysoserial-all.jar",
+      "kind": "jar",
+      "install": "java -jar",
+      "note": "Java 反序列化 payload"
+    },
+    {
+      "category": "03-web",
+      "name": "phpggc",
+      "version": "master",
+      "file": "packages/phpggc-master.tar.gz",
+      "url": "https://github.com/ambionics/phpggc/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/phpggc-src/phpggc-master",
+      "note": "PHP 反序列化链"
+    },
+    {
+      "category": "03-web",
+      "name": "marshalsec",
+      "version": "master",
+      "file": "packages/marshalsec-master.tar.gz",
+      "url": "https://github.com/mbechler/marshalsec/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "mvn package（需 Maven 本地仓）",
+      "note": "JNDI/LDAP 注入服务端"
+    },
+    {
+      "category": "03-web",
+      "name": "commix",
+      "version": "4.1",
+      "file": "packages/commix-v4.1.tar.gz",
+      "url": "https://github.com/commixproject/commix/archive/refs/tags/v4.1.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/commix-src/commix-4.1",
+      "note": "命令注入自动化"
+    },
+    {
+      "category": "03-web",
+      "name": "SSRFmap",
+      "version": "master",
+      "file": "packages/SSRFmap-master.tar.gz",
+      "url": "https://github.com/swisskyrepo/SSRFmap/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/SSRFmap-src/SSRFmap-master",
+      "note": "SSRF 探测"
+    },
+    {
+      "category": "03-web",
+      "name": "Gopherus",
+      "version": "master",
+      "file": "packages/Gopherus-master.tar.gz",
+      "url": "https://github.com/tarunkant/Gopherus/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/Gopherus-src/Gopherus-master",
+      "note": "gopher 协议利用"
+    },
+    {
+      "category": "03-web",
+      "name": "XSStrike",
+      "version": "3.1.6",
+      "file": "packages/XSStrike-3.1.6.tar.gz",
+      "url": "https://github.com/s0md3v/XSStrike/archive/refs/tags/3.1.6.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/XSStrike-src/XSStrike-3.1.6",
+      "note": "XSS 扫描与验证"
+    },
+    {
+      "category": "03-web",
+      "name": "dalfox",
+      "version": "3.3.0",
+      "file": "packages/dalfox-v3.3.0-linux-x86_64.tar.gz",
+      "url": "https://github.com/hahwul/dalfox/releases/download/v3.3.0/dalfox-v3.3.0-linux-x86_64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/dalfox",
+      "note": "XSS 扫描器"
+    },
+    {
+      "category": "03-web",
+      "name": "Arjun",
+      "version": "2.2.7",
+      "file": "packages/Arjun-2.2.7.tar.gz",
+      "url": "https://github.com/s0md3v/Arjun/archive/refs/tags/2.2.7.tar.gz",
+      "kind": "tar.gz",
+      "install": "pip install",
+      "note": "隐藏参数发现"
+    },
+    {
+      "category": "03-web",
+      "name": "NoSQLMap",
+      "version": "0.5",
+      "file": "packages/NoSQLMap-0.5.tar.gz",
+      "url": "https://github.com/codingo/NoSQLMap/archive/refs/tags/0.5.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/NoSQLMap-src/NoSQLMap-0.5",
+      "note": "NoSQL 注入"
+    },
+    {
+      "category": "03-web",
+      "name": "git-dumper",
+      "version": "1.0.9",
+      "file": "packages/git-dumper-1.0.9.tar.gz",
+      "url": "https://github.com/arthaud/git-dumper/archive/refs/tags/1.0.9.tar.gz",
+      "kind": "tar.gz",
+      "install": "pip install",
+      "note": "泄露 .git 还原"
+    },
+    {
+      "category": "03-web",
+      "name": "dvcs-ripper",
+      "version": "master",
+      "file": "packages/dvcs-ripper-master.tar.gz",
+      "url": "https://github.com/kost/dvcs-ripper/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/dvcs-ripper",
+      "note": "SVN/Hg 等泄露还原"
+    },
+    {
+      "category": "03-web",
+      "name": "flask-unsign",
+      "version": "master",
+      "file": "packages/Flask-Unsign-master.tar.gz",
+      "url": "https://github.com/Paradoxis/Flask-Unsign/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "pip install",
+      "note": "Flask session 解密与伪造"
+    },
+    {
+      "category": "03-web",
+      "name": "chisel",
+      "version": "1.12.0",
+      "file": "packages/chisel_1.12.0_linux_amd64.gz",
+      "url": "https://github.com/jpillora/chisel/releases/download/v1.12.0/chisel_1.12.0_linux_amd64.gz",
+      "kind": "gz",
+      "install": "/usr/local/bin/chisel",
+      "note": "HTTP 隧道"
+    },
+    {
+      "category": "03-web",
+      "name": "ligolo-ng-proxy",
+      "version": "0.9.2",
+      "file": "packages/ligolo-ng_proxy_0.9.2_linux_amd64.tar.gz",
+      "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_proxy_0.9.2_linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/ligolo-proxy",
+      "note": "内网隧道服务端"
+    },
+    {
+      "category": "03-web",
+      "name": "ligolo-ng-agent",
+      "version": "0.9.2",
+      "file": "packages/ligolo-ng_agent_0.9.2_linux_amd64.tar.gz",
+      "url": "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.2/ligolo-ng_agent_0.9.2_linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/ctf-tools/ligolo-agent",
+      "note": "内网隧道 agent"
+    },
+    {
+      "category": "03-web",
+      "name": "proxychains-ng",
+      "version": "4.17",
+      "file": "packages/proxychains-ng-4.17.tar.xz",
+      "url": "https://github.com/rofl0r/proxychains-ng/releases/download/v4.17/proxychains-ng-4.17.tar.xz",
+      "kind": "tar.xz",
+      "install": "源码编译；镜像内优先 apt install proxychains4",
+      "note": "代理链"
+    },
+    {
+      "category": "03-web",
+      "name": "dirsearch",
+      "version": "0.5.0",
+      "file": "packages/dirsearch-v0.5.0.tar.gz",
+      "url": "https://github.com/maurosoria/dirsearch/archive/refs/tags/v0.5.0.tar.gz",
+      "kind": "tar.gz",
+      "install": "pip install -r requirements.txt",
+      "note": "目录爆破"
+    },
+    {
+      "category": "04-pwn",
+      "name": "pwninit",
+      "version": "3.3.3",
+      "file": "packages/pwninit",
+      "url": "https://github.com/io12/pwninit/releases/download/3.3.3/pwninit",
+      "kind": "bin",
+      "install": "/usr/local/bin/pwninit",
+      "note": "自动配 libc/ld 与 patch"
+    },
+    {
+      "category": "04-pwn",
+      "name": "pwndbg",
+      "version": "2026.10.28",
+      "file": "packages/pwndbg_2026.10.28_amd64.deb",
+      "url": "https://github.com/pwndbg/pwndbg/releases/download/2026.10.28/pwndbg_2026.10.28_amd64.deb",
+      "kind": "deb",
+      "install": "dpkg -i",
+      "note": "含依赖的 GDB 插件包"
+    },
+    {
+      "category": "04-pwn",
+      "name": "GEF",
+      "version": "2026.01",
+      "file": "packages/gef-2026.01.tar.gz",
+      "url": "https://github.com/hugsy/gef/archive/refs/tags/2026.01.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/gef",
+      "note": "GDB 增强脚本"
+    },
+    {
+      "category": "04-pwn",
+      "name": "peda",
+      "version": "1.2",
+      "file": "packages/peda-v1.2.tar.gz",
+      "url": "https://github.com/longld/peda/archive/refs/tags/v1.2.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/peda",
+      "note": "老牌 GDB 插件"
+    },
+    {
+      "category": "04-pwn",
+      "name": "bindata-gem",
+      "version": "3.0.1",
+      "file": "packages/bindata-3.0.1.gem",
+      "url": "https://rubygems.org/downloads/bindata-3.0.1.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "elftools 的传递依赖"
+    },
+    {
+      "category": "04-pwn",
+      "name": "elftools-gem",
+      "version": "2.2.0",
+      "file": "packages/elftools-2.2.0.gem",
+      "url": "https://rubygems.org/downloads/elftools-2.2.0.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "one_gadget 的依赖"
+    },
+    {
+      "category": "04-pwn",
+      "name": "racc-gem",
+      "version": "1.8.1",
+      "file": "packages/racc-1.8.1.gem",
+      "url": "https://rubygems.org/downloads/racc-1.8.1.gem",
+      "kind": "gem",
+      "install": "本地 gem 安装",
+      "note": "seccomp-tools 的依赖"
+    },
+    {
+      "category": "04-pwn",
+      "name": "one_gadget",
+      "version": "2.1.1",
+      "file": "packages/one_gadget-2.1.1.gem",
+      "url": "https://rubygems.org/downloads/one_gadget-2.1.1.gem",
+      "kind": "gem",
+      "install": "gem install --local",
+      "note": "libc 一发 getshell 偏移"
+    },
+    {
+      "category": "04-pwn",
+      "name": "seccomp-tools",
+      "version": "1.7.1",
+      "file": "packages/seccomp-tools-1.7.1.gem",
+      "url": "https://rubygems.org/downloads/seccomp-tools-1.7.1.gem",
+      "kind": "gem",
+      "install": "gem install --local（需 ruby-dev）",
+      "note": "查看 seccomp 放行系统调用"
+    },
+    {
+      "category": "04-pwn",
+      "name": "checksec",
+      "version": "master",
+      "file": "packages/checksec",
+      "url": "https://raw.githubusercontent.com/slimm609/checksec.sh/master/checksec",
+      "kind": "script",
+      "install": "/usr/local/bin/checksec",
+      "note": "ELF 安全属性检查"
+    },
+    {
+      "category": "05-reverse",
+      "name": "Ghidra",
+      "version": "12.2",
+      "file": "packages/ghidra_12.2_PUBLIC_20261016.zip",
+      "url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip",
+      "kind": "zip",
+      "install": "/opt/ghidra",
+      "note": "NSA 反编译器，含 analyzeHeadless"
+    },
+    {
+      "category": "05-reverse",
+      "name": "Temurin-JDK",
+      "version": "25",
+      "file": "packages/OpenJDK25U-jdk_x64_linux_hotspot.tar.gz",
+      "url": "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse",
+      "kind": "tar.gz",
+      "install": "/opt/jdk-25",
+      "note": "Ghidra 12.2 要求 JDK 25；jadx/apktool 也可用"
+    },
+    {
+      "category": "05-reverse",
+      "name": "jadx",
+      "version": "1.5.6",
+      "file": "packages/jadx-1.5.6.zip",
+      "url": "https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip",
+      "kind": "zip",
+      "install": "/opt/jadx",
+      "note": "dex 反编译到 Java"
+    },
+    {
+      "category": "05-reverse",
+      "name": "radare2",
+      "version": "6.2.6",
+      "file": "packages/radare2_6.2.6_amd64.deb",
+      "url": "https://github.com/radareorg/radare2/releases/download/6.2.6/radare2_6.2.6_amd64.deb",
+      "kind": "deb",
+      "install": "dpkg -i",
+      "note": "命令行反汇编与批量分析"
+    },
+    {
+      "category": "05-reverse",
+      "name": "rizin",
+      "version": "0.9.1",
+      "file": "packages/rizin-v0.9.1-static-x86_64.tar.xz",
+      "url": "https://github.com/rizinorg/rizin/releases/download/v0.9.1/rizin-v0.9.1-static-x86_64.tar.xz",
+      "kind": "tar.xz",
+      "install": "/opt/rizin",
+      "note": "静态构建，rz-bin/rz-asm 可直接跑"
+    },
+    {
+      "category": "05-reverse",
+      "name": "UPX",
+      "version": "5.3.0",
+      "file": "packages/upx-5.3.0-amd64_linux.tar.xz",
+      "url": "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-amd64_linux.tar.xz",
+      "kind": "tar.xz",
+      "install": "/usr/local/bin/upx",
+      "note": "脱壳第一层"
+    },
+    {
+      "category": "05-reverse",
+      "name": "capa",
+      "version": "10.0.0",
+      "file": "packages/capa-v10.0.0-linux.zip",
+      "url": "https://github.com/mandiant/capa/releases/download/v10.0.0/capa-v10.0.0-linux.zip",
+      "kind": "zip",
+      "install": "/opt/capa",
+      "note": "能力识别"
+    },
+    {
+      "category": "05-reverse",
+      "name": "FLOSS",
+      "version": "3.2.0",
+      "file": "packages/floss-v3.2.0-linux.zip",
+      "url": "https://github.com/mandiant/flare-floss/releases/download/v3.2.0/floss-v3.2.0-linux.zip",
+      "kind": "zip",
+      "install": "/opt/floss",
+      "note": "混淆字符串还原"
+    },
+    {
+      "category": "05-reverse",
+      "name": "RetDec",
+      "version": "5.0",
+      "file": "packages/RetDec-v5.0-Linux-Release.tar.xz",
+      "url": "https://github.com/avast/retdec/releases/download/v5.0/RetDec-v5.0-Linux-Release.tar.xz",
+      "kind": "tar.xz",
+      "install": "/opt/retdec",
+      "note": "反编译到 C，作为 Ghidra 补充"
+    },
+    {
+      "category": "05-reverse",
+      "name": "JD-GUI",
+      "version": "1.6.6",
+      "file": "packages/jd-gui-1.6.6.jar",
+      "url": "https://github.com/java-decompiler/jd-gui/releases/download/v1.6.6/jd-gui-1.6.6.jar",
+      "kind": "jar",
+      "install": "java -jar",
+      "note": "单个 class 快速查看"
+    },
+    {
+      "category": "05-reverse",
+      "name": "CFR",
+      "version": "0.152",
+      "file": "packages/cfr-0.152.jar",
+      "url": "https://github.com/leibnitz27/cfr/releases/download/0.152/cfr-0.152.jar",
+      "kind": "jar",
+      "install": "java -jar",
+      "note": "Java 反编译补充"
+    },
+    {
+      "category": "05-reverse",
+      "name": "Procyon",
+      "version": "0.6.0",
+      "file": "packages/procyon-decompiler-0.6.0.jar",
+      "url": "https://github.com/mstrobel/procyon/releases/download/v0.6.0/procyon-decompiler-0.6.0.jar",
+      "kind": "jar",
+      "install": "java -jar",
+      "note": "Java 反编译补充"
+    },
+    {
+      "category": "05-reverse",
+      "name": "ILSpy",
+      "version": "11.2",
+      "file": "packages/ILSpy_linux-x64_11.2.0.10050.zip",
+      "url": "https://github.com/icsharpcode/ILSpy/releases/download/v11.2/ILSpy_linux-x64_11.2.0.10050.zip",
+      "kind": "zip",
+      "install": "/opt/ilspy",
+      "note": ".NET 反编译命令行"
+    },
+    {
+      "category": "05-reverse",
+      "name": "pyinstxtractor",
+      "version": "master",
+      "file": "packages/pyinstxtractor.py",
+      "url": "https://raw.githubusercontent.com/extremecoders-re/pyinstxtractor/master/pyinstxtractor.py",
+      "kind": "script",
+      "install": "python3 pyinstxtractor.py",
+      "note": "PyInstaller 包还原"
+    },
+    {
+      "category": "07-android",
+      "name": "Android-platform-tools",
+      "version": "latest",
+      "file": "packages/platform-tools-latest-linux.zip",
+      "url": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip",
+      "kind": "zip",
+      "install": "/opt/android-sdk/platform-tools",
+      "note": "adb/fastboot"
+    },
+    {
+      "category": "07-android",
+      "name": "Android-build-tools",
+      "version": "34.0.0",
+      "file": "packages/build-tools_r34-linux.zip",
+      "url": "https://dl.google.com/android/repository/build-tools_r34-linux.zip",
+      "kind": "zip",
+      "install": "/opt/android-sdk/build-tools/34.0.0",
+      "note": "aapt2/apksigner/zipalign"
+    },
+    {
+      "category": "07-android",
+      "name": "Android-cmdline-tools",
+      "version": "11076708",
+      "file": "packages/commandlinetools-linux-11076708_latest.zip",
+      "url": "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip",
+      "kind": "zip",
+      "install": "/opt/android-sdk/cmdline-tools/latest",
+      "note": "sdkmanager/avdmanager"
+    },
+    {
+      "category": "07-android",
+      "name": "apktool",
+      "version": "3.0.3",
+      "file": "packages/apktool_3.0.3.jar",
+      "url": "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar",
+      "kind": "jar",
+      "install": "/usr/local/bin/apktool（包装脚本）",
+      "note": "资源解码与重打包"
+    },
+    {
+      "category": "07-android",
+      "name": "dex2jar",
+      "version": "2.4",
+      "file": "packages/dex-tools-v2.4.zip",
+      "url": "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip",
+      "kind": "zip",
+      "install": "/opt/dex2jar",
+      "note": "dex 转 jar"
+    },
+    {
+      "category": "07-android",
+      "name": "frida-server-android-arm64",
+      "version": "17.26.2",
+      "file": "packages/frida-server-17.26.2-android-arm64.xz",
+      "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-android-arm64.xz",
+      "kind": "xz",
+      "install": "/opt/frida/android-arm64/frida-server",
+      "note": "真机 arm64"
+    },
+    {
+      "category": "07-android",
+      "name": "frida-server-android-x86_64",
+      "version": "17.26.2",
+      "file": "packages/frida-server-17.26.2-android-x86_64.xz",
+      "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-android-x86_64.xz",
+      "kind": "xz",
+      "install": "/opt/frida/android-x86_64/frida-server",
+      "note": "模拟器 x86_64"
+    },
+    {
+      "category": "07-android",
+      "name": "frida-server-linux-x86_64",
+      "version": "17.26.2",
+      "file": "packages/frida-server-17.26.2-linux-x86_64.xz",
+      "url": "https://github.com/frida/frida/releases/download/17.26.2/frida-server-17.26.2-linux-x86_64.xz",
+      "kind": "xz",
+      "install": "/opt/frida/linux-x86_64/frida-server",
+      "note": "Linux 本地动态插桩"
+    },
+    {
+      "category": "07-android",
+      "name": "scrcpy",
+      "version": "5.0.1",
+      "file": "packages/scrcpy-linux-x86_64-v5.0.1.tar.gz",
+      "url": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-linux-x86_64-v5.0.1.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/scrcpy",
+      "note": "安卓画面投屏（需要显示环境）"
+    },
+    {
+      "category": "08-ai",
+      "name": "llama.cpp",
+      "version": "b12318",
+      "file": "packages/llama-b12318-bin-ubuntu-x64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12318/llama-b12318-bin-ubuntu-x64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/llama.cpp",
+      "note": "CPU 版 llama-cli/llama-server"
+    },
+    {
+      "category": "09-ics",
+      "name": "mbpoll",
+      "version": "1.5.4",
+      "file": "packages/mbpoll_1.5.4_amd64.deb",
+      "url": "https://github.com/epsilonrt/mbpoll/releases/download/v1.5.4/mbpoll_1.5.4_amd64.deb",
+      "kind": "deb",
+      "install": "dpkg -i",
+      "note": "Modbus 命令行读写"
+    },
+    {
+      "category": "09-ics",
+      "name": "libiec61850",
+      "version": "1.6.2.1",
+      "file": "packages/libiec61850-v1.6.2.1.tar.gz",
+      "url": "https://github.com/mz-automation/libiec61850/archive/refs/tags/v1.6.2.1.tar.gz",
+      "kind": "tar.gz",
+      "install": "cmake 编译",
+      "note": "IEC 61850/GOOSE 协议栈"
+    },
+    {
+      "category": "09-ics",
+      "name": "OpenPLC",
+      "version": "master",
+      "file": "packages/OpenPLC_v3-master.tar.gz",
+      "url": "https://github.com/thiagoralves/OpenPLC_v3/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "Docker 或源码安装",
+      "note": "软 PLC 靶场"
+    },
+    {
+      "category": "09-ics",
+      "name": "ISF",
+      "version": "master",
+      "file": "packages/isf-master.tar.gz",
+      "url": "https://github.com/w3h/isf/archive/refs/heads/master.tar.gz",
+      "kind": "tar.gz",
+      "install": "/opt/isf",
+      "note": "工控漏洞利用框架"
+    },
+    {
+      "category": "10-blockchain",
+      "name": "Foundry",
+      "version": "1.9.0",
+      "file": "packages/foundry_v1.9.0_linux_amd64.tar.gz",
+      "url": "https://github.com/foundry-rs/foundry/releases/download/v1.9.0/foundry_v1.9.0_linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin（forge/cast/anvil/chisel）",
+      "note": "合约编译、测试、本地链"
+    },
+    {
+      "category": "10-blockchain",
+      "name": "solc",
+      "version": "0.8.38",
+      "file": "packages/solc-static-linux",
+      "url": "https://github.com/ethereum/solidity/releases/download/v0.8.38/solc-static-linux",
+      "kind": "bin",
+      "install": "/usr/local/bin/solc",
+      "note": "最新稳定编译器"
+    },
+    {
+      "category": "10-blockchain",
+      "name": "Echidna",
+      "version": "2.4.0",
+      "file": "packages/echidna-2.4.0-x86_64-linux.tar.gz",
+      "url": "https://github.com/crytic/echidna/releases/download/v2.4.0/echidna-2.4.0-x86_64-linux.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/echidna",
+      "note": "属性 fuzz"
+    },
+    {
+      "category": "10-blockchain",
+      "name": "Medusa",
+      "version": "1.5.1",
+      "file": "packages/medusa-linux-x64.tar.gz",
+      "url": "https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/medusa",
+      "note": "EVM 模糊测试"
+    },
+    {
+      "category": "10-blockchain",
+      "name": "ityfuzz",
+      "version": "nightly",
+      "file": "packages/ityfuzz_nightly_linux_amd64.tar.gz",
+      "url": "https://github.com/fuzzland/ityfuzz/releases/download/nightly-35b7f08962fdd0c2e02df7ef8a43164913d514d9/ityfuzz_nightly_linux_amd64.tar.gz",
+      "kind": "tar.gz",
+      "install": "/usr/local/bin/ityfuzz",
+      "note": "链上状态 fuzz"
+    },
+    {
+      "category": "10-blockchain",
+      "name": "heimdall-rs",
+      "version": "0.9.3",
+      "file": "packages/heimdall-linux-amd64",
+      "url": "https://github.com/Jon-Becker/heimdall-rs/releases/download/0.9.3/heimdall-linux-amd64",
+      "kind": "bin",
+      "install": "/usr/local/bin/heimdall",
+      "note": "EVM 字节码反编译"
+    }
+  ]
+}

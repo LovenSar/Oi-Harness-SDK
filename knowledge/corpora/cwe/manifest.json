@@ -1,0 +1,20 @@
+{
+  "source": "MITRE CWE",
+  "dataset": "Common Weakness Enumeration",
+  "version": "5.0",
+  "retrieved_at": "2026-11-04T10:04:02.524182+00:00",
+  "url": "https://cwe.mitre.org/data/xml/cwec_latest.xml.zip",
+  "file": "cwe-latest.zip",
+  "size_bytes": 2119263,
+  "sha256": "bcda44c9abf61ff977f50c3c6649eea5a97a7b0626b0396c2c3ec4bfb973a3dc",
+  "license": {
+    "name": "MITRE CWE Terms of Use",
+    "url": "https://cwe.mitre.org/about/termsofuse.html",
+    "note": "MITRE taxonomy data is free to use with attribution; see the linked terms of use."
+  },
+  "usage": "Used to verify weakness IDs and names for knowledge/taxonomy/cwe.json (curated subset, 46 of 984 weaknesses).",
+  "storage": {
+    "committed": false,
+    "reason": "Retained locally as a verification snapshot; if committed, it is below the 10 MB corpus threshold."
+  }
+}

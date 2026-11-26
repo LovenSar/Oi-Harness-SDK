@@ -1,0 +1,651 @@
+"""CTF 运行级 adapter 测试：一次 TaskDriver 驱动整个多轮。
+
+用 mock LLM（不耗真模型），验证 driver 拥有长生命周期 task，
+中间轮提交 running、终轮提交最终状态，planner 走旁路轮。
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from agent_runtime.contracts import ToolCall
+from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter, pending_flag_reminder
+from agent_runtime.task_driver import TaskDriver
+from agent_runtime.storage import SQLiteRuntimeStore
+from test_champion_agent import agent, setup_env
+
+
+class MCPFailureClassificationTests(unittest.TestCase):
+    """A rejected MCP call is a known failure, not an uncertain side effect."""
+
+    def _classify(self, text):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value, spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        call = ToolCall("call-1", "mcp", {"name": "get_instance", "arguments": {}})
+        return adapter._classify(call, text)
+
+    def test_rejected_tool_call_keeps_the_run_moving(self):
+        for text in (
+            "Error: MCP tool failed: Error calling tool 'get_instance': instance_not_found",
+            "Error: MCP call failed: Error calling tool 'get_instance': instance_not_found",
+            "Error: MCP tool failed: unknown tool: get_instances",
+        ):
+            with self.subTest(text=text):
+                result = self._classify(text)
+                self.assertEqual(result.status, "failed")
+                self.assertFalse(result.side_effect_unknown)
+
+    def test_transport_failure_still_needs_reconciliation(self):
+        result = self._classify("Error: MCP call failed: MCP session invalidated: timed out")
+        self.assertTrue(result.side_effect_unknown)
+
+
+class RecordAnswerPublishTests(unittest.TestCase):
+    def test_text_answer_is_published_to_the_router(self):
+        captured = {}
+
+        def publish_candidate(question_id, answer, evidence="",
+                              allow_text=False):
+            captured.update(question_id=question_id, answer=answer,
+                            allow_text=allow_text)
+            return True
+
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value,
+            submission_text=lambda call: call.get("answer", ""),
+            publish_candidate=publish_candidate,
+            worker_mode=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.task = {"questions": [{"id": "gate_field"}]}
+        adapter.work_dir = None
+        adapter.browser_state = {}
+        adapter.deadline = None
+
+        output = adapter._run_record_answer(None, {
+            "tool": "record_answer", "question_id": "gate_field",
+            "answer": "requires"})
+
+        self.assertIn("Recorded answer", output)
+        self.assertEqual(captured, {"question_id": "gate_field",
+                                    "answer": "requires",
+                                    "allow_text": True})
+
+
+class ReadOnlyTimeoutClassificationTests(unittest.TestCase):
+    """A slow grep is not an uncertain write side effect."""
+
+    def _classify(self, name, arguments, text):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value, spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        return adapter._classify(ToolCall("call-1", name, arguments), text)
+
+    def test_read_only_search_timeout_keeps_the_run_moving(self):
+        result = self._classify(
+            "bash", {"command": "grep -rl flag /e/WorkSpace"},
+            "[TIMEOUT 60s]")
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.side_effect_unknown)
+
+    def test_read_only_batch_timeout_keeps_the_run_moving(self):
+        result = self._classify(
+            "bash_batch",
+            {"commands": [{"command": "ls -la"}, {"command": "cat notes.md"}]},
+            "[TIMEOUT 60s]")
+        self.assertFalse(result.side_effect_unknown)
+
+    def test_mutating_timeout_still_needs_reconciliation(self):
+        for name, arguments in (
+            ("bash", {"command": "rm -rf /tmp/x"}),
+            ("bash", {"command": "grep flag /e/WorkSpace > out"}),
+            ("bash", {"command": "sed -i s/a/b/ notes.md"}),
+            ("bash_batch", {"commands": [{"command": "ls"}, {"command": "rm -f x"}]}),
+        ):
+            with self.subTest(arguments=arguments):
+                result = self._classify(name, arguments, "[TIMEOUT 60s]")
+                self.assertTrue(result.side_effect_unknown)
+
+
+class SendMessageClassificationTests(unittest.TestCase):
+    """A rejected message never reached the mailbox, so it has no side effect."""
+
+    def _classify(self, text):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value, spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        call = ToolCall("call-1", "send_message", {"to": "router", "text": "hi"})
+        return adapter._classify(call, text)
+
+    def test_rejected_message_keeps_the_run_moving(self):
+        for text in (
+            "Error: no agent mailbox is configured for this run",
+            "Error: this run reached its send_message limit",
+            "Error: message text exceeds 800 characters.",
+        ):
+            with self.subTest(text=text):
+                result = self._classify(text)
+                self.assertEqual(result.status, "failed")
+                self.assertFalse(result.side_effect_unknown)
+
+
+class BashStartFailureClassificationTests(unittest.TestCase):
+    """A bash process that never started has no side effect to reconcile."""
+
+    def _classify(self, text):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value, spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        call = ToolCall("call-1", "bash", {"command": "echo hi"})
+        return adapter._classify(call, text)
+
+    def test_start_failure_keeps_the_run_moving(self):
+        result = self._classify("Error: [not started] [WinError 5] Access is denied.")
+        self.assertEqual(result.status, "not_started")
+        self.assertFalse(result.side_effect_unknown)
+
+    def test_failure_after_start_still_needs_reconciliation(self):
+        result = self._classify("Error: connection reset by peer")
+        self.assertEqual(result.status, "failed")
+        self.assertTrue(result.side_effect_unknown)
+
+
+class PendingFlagReminderTests(unittest.TestCase):
+    def test_newest_observed_flag_is_reported_with_the_unanswered_question(self):
+        messages = [
+            {"role": "user", "content": "Result: FLAG{oldvalue}"},
+            {"role": "assistant", "content": "still looking"},
+            {"role": "user", "content": "Result: FLAG{cad5f52c4863291f}"},
+        ]
+
+        reminder = pending_flag_reminder(
+            messages, [{"id": "flag"}], [], set())
+
+        self.assertIn("FLAG{cad5f52c4863291f}", reminder)
+        self.assertIn("question_id='flag'", reminder)
+
+    def test_solved_question_or_submitted_value_does_not_remind(self):
+        messages = [{"role": "user", "content": "Result: FLAG{cad5f52c}"}]
+
+        self.assertIsNone(pending_flag_reminder(
+            messages, [{"id": "flag"}], ["flag"], set()))
+        self.assertIsNone(pending_flag_reminder(
+            messages, [{"id": "flag"}], [], {"FLAG{cad5f52c}"}))
+
+    def test_search_patterns_are_not_reported(self):
+        messages = [{"role": "user", "content": "grep -oE 'FLAG{[^}]+}'"}]
+
+        self.assertIsNone(pending_flag_reminder(
+            messages, [{"id": "flag"}], [], set()))
+
+
+class BrowserFailureClassificationTests(unittest.TestCase):
+    """A failed local navigation did not reach the target, so the run can continue."""
+
+    def _classify(self, action, text):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value, spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        call = ToolCall("call-1", "browser", {"action": action, "url": "file:///flag"})
+        return adapter._classify(call, text)
+
+    def test_failed_navigation_keeps_the_run_moving(self):
+        result = self._classify(
+            "navigate",
+            'Browser error: Page.goto: net::ERR_FILE_NOT_FOUND at file:///flag')
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.side_effect_unknown)
+
+    def test_failed_click_still_needs_reconciliation(self):
+        result = self._classify(
+            "click", "Browser error: Page.click: Target page, context or browser has closed")
+        self.assertTrue(result.side_effect_unknown)
+
+
+class CTFRunAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.root = setup_env(self)
+        agent._exhausted_questions.clear()
+        agent._attempt_counts.clear()
+
+    def tearDown(self):
+        agent.WORK_DIR = self.old_work
+        agent.RESULT_PATH = self.old_work / "result.json"
+        agent.BLACKBOARD = self.old_work / "blackboard.json"
+        agent._tool_history.clear()
+        agent._exhausted_questions.clear()
+        agent._attempt_counts.clear()
+        self.tmp.cleanup()
+
+    def _core_env(self):
+        return patch.dict(os.environ, {
+            "CHAMPION_RUNTIME": "core",
+            "CORTEX_AGENT_URL": "", "CORTEX_AGENT_TOKEN": "",
+        }, clear=False)
+
+    def test_driver_runs_whole_ctf_run_to_completed(self):
+        script = iter([
+            '{"tool": "bash", "command": "cat attachments/flag.txt", "timeout": 10}'
+            "\n[TRIAL] authentication-jwt assigned=uct reward=0.5",
+            '{"tool": "submit_flag", "flag": "FLAG{uct_wins_2026}", "question_id": "flag"}',
+            "DONE",
+        ])
+
+        def mock_llm(messages, max_tokens=None, timeout=None, cancel_event=None,
+                     attempt_guard=None, **kwargs):
+            self.assertTrue(attempt_guard())
+            return next(script), None
+
+        with self._core_env(), \
+                patch.object(agent, "MAX_TURNS", 3), \
+                patch.object(agent, "llm", mock_llm), \
+                patch.object(agent, "submit_flag",
+                             return_value="✅ CORRECT — {\"correct\": true}"), \
+                patch.object(agent, "run_bash",
+                             return_value="FLAG{uct_wins_2026}\n"):
+            task = agent.read_task()
+            seed = agent.load_seed()
+            bb = agent.load_bb()
+            state = agent.RuntimeState(
+                challenge_id=str(task["challenge"]["id"]))
+            state.plan = agent.initial_plan(task)
+            messages = [{"role": "system",
+                         "content": agent.build_system_prompt(task, seed, bb)}]
+            started = agent.time.monotonic()
+            adapter = agent.build_ctf_run_adapter(
+                task, state, messages, started, cancel_event=threading.Event())
+            outcome = TaskDriver(adapter.journal.store, adapter).run()
+            result = adapter.ctf_result()
+
+        self.assertEqual(outcome["status"], "completed")
+        self.assertEqual(result["stop_reason"], "done")
+        self.assertEqual(result["solved"], ["flag"])
+        self.assertTrue(result["fully_solved"])
+        self.assertEqual(result["model_calls"], 2)
+
+        store = SQLiteRuntimeStore(self.root / "runtime.sqlite3")
+        try:
+            task_record = store.task_by_request(
+                adapter.session_id, adapter.request_id)
+            self.assertEqual(task_record["status"], "completed")
+            self.assertEqual(task_record["generation"], 1)
+            self.assertEqual(len(store.list_task_runs(task_record["task_id"])), 2)
+        finally:
+            store.close()
+
+    def test_existing_nonterminal_task_resumes_and_stale_status_is_kept(self):
+        with self._core_env():
+            task = agent.read_task()
+            seed = agent.load_seed()
+            bb = agent.load_bb()
+            state = agent.RuntimeState(challenge_id=str(task["challenge"]["id"]))
+            state.plan = agent.initial_plan(task)
+            adapter = agent.build_ctf_run_adapter(
+                task, state, [{"role": "system", "content": "test"}],
+                agent.time.monotonic(), cancel_event=threading.Event())
+            adapter.journal.store.create_task(
+                adapter.session_id, adapter.task_id, adapter.request_id,
+                adapter.task_budget(), status="running")
+            seen = {}
+
+            class RecordingDriver:
+                def __init__(self, store, wrapped):
+                    self.store = store
+                    self.wrapped = wrapped
+
+                def run(self, *, resume=False):
+                    seen["resume"] = resume
+                    return {"status": "needs_reconciliation",
+                            "reason": "stale_generation"}
+
+            with patch.object(agent, "TaskDriver", RecordingDriver):
+                result = agent._drive_ctf_task(adapter)
+
+        self.assertTrue(seen["resume"])
+        self.assertEqual(result["stop_reason"], "needs_reconciliation")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TrialPolicyTests(unittest.TestCase):
+    def _adapter(self, techniques):
+        import re
+        from agent_runtime.domains import ctf_strategy
+        from agent_runtime.state import RuntimeState
+
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.bb = {"hints": []}
+        adapter.techniques = techniques
+        adapter.current_tech = None
+        adapter.current_assigned = None
+        adapter._turn_index = 1
+        adapter.commands_tried = []
+        adapter.answers = {}
+        adapter.solved = []
+        adapter.tool_calls_made = 0
+        adapter.state = RuntimeState()
+        adapter.turn_artifacts = {}
+        adapter.active_run_id = {"value": "run-1"}
+        adapter.blackboard = SimpleNamespace(
+            data=adapter.bb, save=lambda: None,
+            as_dict=lambda: adapter.bb)
+        adapter.messages = []
+        adapter.model_calls = 1
+        adapter._conn_fail_streak = 0
+        adapter._liveness_warned = False
+        adapter._stagnant_streak = 0
+        adapter._no_action_streak = 0
+        adapter.services = SimpleNamespace(
+            harvest=lambda _bb, _out: None,
+            log=lambda _message: None,
+            redact=lambda text: text,
+            worker_mode=None,
+            trial_re=re.compile(r"\[TRIAL\]\s+(\w+)"),
+            signal=lambda _before, _output, _tool: 0.5,
+            pick_technique=ctf_strategy.pick_technique,
+            record_trial=lambda bb, pattern, assigned, reward, worked="":
+                ctf_strategy.record_trial(bb, pattern, assigned, reward, worked),
+        )
+        return adapter, SimpleNamespace
+
+    def test_uct_policy_records_a_trial_when_techniques_are_enabled(self):
+        adapter, namespace = self._adapter([{"pattern": "sqli", "confidence": 0.9}])
+        call = namespace(name="bash", arguments={"command": "sqlmap"}, id="call-1")
+        result = namespace(output="injectable", status="ok",
+                           side_effect_unknown=False)
+        adapter._process_results([call], [result], "plain answer")
+        self.assertEqual(adapter.bb["trials"]["sqli"]["n"], 1)
+        self.assertEqual(adapter.bb["trials"]["sqli"]["reward"], 0.5)
+
+    def test_disabled_policy_does_not_invent_a_trial(self):
+        adapter, namespace = self._adapter([])
+        call = namespace(name="bash", arguments={"command": "id"}, id="call-2")
+        result = namespace(output="uid=0", status="ok",
+                           side_effect_unknown=False)
+        adapter._process_results([call], [result], "plain answer")
+        self.assertEqual(adapter.bb.get("trials", {}), {})
+
+    def test_positive_signal_marks_state_progress(self):
+        adapter, namespace = self._adapter([])
+        adapter.state.turn = 3
+        adapter.state.plan = agent.initial_plan(
+            {"challenge": {"name": "Demo", "tags": ["jwt"]}})
+        call = namespace(name="bash", arguments={"command": "id"}, id="call-p")
+        result = namespace(output="200 OK injectable", status="ok",
+                           side_effect_unknown=False)
+        adapter._process_results([call], [result], "plain answer")
+        self.assertEqual(adapter.state.last_progress_turn, 3)
+        self.assertEqual(adapter.state.plan[0].status, "done")
+
+    def test_zero_signal_does_not_advance_progress(self):
+        adapter, namespace = self._adapter([])
+        adapter.services.signal = lambda _before, _output, _tool: 0.0
+        adapter.state.turn = 3
+        adapter.state.plan = agent.initial_plan(
+            {"challenge": {"name": "Demo", "tags": ["jwt"]}})
+        before = adapter.state.last_progress_turn
+        call = namespace(name="bash", arguments={"command": "id"}, id="call-q")
+        result = namespace(output="hello", status="ok",
+                           side_effect_unknown=False)
+        adapter._process_results([call], [result], "plain answer")
+        self.assertEqual(adapter.state.last_progress_turn, before)
+        self.assertNotEqual(adapter.state.plan[0].status, "done")
+
+
+class LocalEventStreamTests(unittest.TestCase):
+    def test_local_directive_reaches_the_next_turn_and_is_consumed(self):
+        import tempfile
+        from pathlib import Path
+
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter._mailbox = None
+        adapter.messages = []
+        adapter.state = None
+        with tempfile.TemporaryDirectory() as temporary:
+            work_dir = Path(temporary)
+            (work_dir / "directives.txt").write_text(
+                "do not touch the production host\n", encoding="utf-8")
+            adapter.work_dir = work_dir
+            adapter.services = SimpleNamespace(log=lambda _message: None)
+            adapter._inject_directives()
+            self.assertIn("do not touch the production host",
+                          adapter.messages[0]["content"])
+            adapter._inject_directives()
+            self.assertEqual(len(adapter.messages), 1)
+
+    def test_local_update_is_written_to_the_event_stream(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter._mailbox = None
+        adapter._last_update_at = 0.0
+        adapter._update_interval = 0.0
+        adapter.turns_used = 4
+        adapter.tool_calls_made = 3
+        with tempfile.TemporaryDirectory() as temporary:
+            work_dir = Path(temporary)
+            adapter.work_dir = work_dir
+            adapter.services = SimpleNamespace(log=lambda _message: None)
+            adapter._post_update("done", "completed", ())
+            lines = (work_dir / "runtime_events.jsonl").read_text(
+                encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        event = json.loads(lines[0])
+        self.assertEqual(event["turn"], 4)
+        self.assertEqual(event["status"], "completed")
+
+
+class StagnationCheckpointTests(unittest.TestCase):
+    def _adapter(self, tmp_path):
+        import time
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.messages = []
+        adapter.state = None
+        adapter.bb = {"findings": [], "credentials": [], "hints": [],
+                      "failed_paths": []}
+        adapter.model_calls = 1
+        adapter._conn_fail_streak = 0
+        adapter._liveness_warned = False
+        adapter._stagnant_streak = 0
+        adapter._no_action_streak = 0
+        adapter.blackboard = SimpleNamespace(
+            data=adapter.bb, save=lambda: None, as_dict=lambda: adapter.bb)
+        adapter.answers = {}
+        adapter.solved = []
+        adapter.commands_tried = []
+        adapter.work_dir = tmp_path
+        adapter.started = time.monotonic() - 601
+        adapter._checkpoint_seconds = 600
+        adapter._checkpoint_interval = 300
+        adapter._next_checkpoint = 600
+        adapter._checkpoint_count = 0
+        adapter._checkpoint_signature = adapter._progress_signature()
+        return adapter
+
+    def test_checkpoint_classifies_stagnation_and_advances(self, tmp_path=None):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter = self._adapter(Path(temporary))
+            adapter._inject_stagnation_checkpoint()
+            self.assertEqual(len(adapter.messages), 1)
+            self.assertIn("STAGNANT", adapter.messages[0]["content"])
+            self.assertEqual(adapter._next_checkpoint, 900)
+
+            adapter._inject_stagnation_checkpoint()
+            self.assertEqual(len(adapter.messages), 1)
+
+    def test_checkpoint_reports_progress_when_evidence_changes(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter = self._adapter(Path(temporary))
+            adapter.bb["findings"].append({"value": "new"})
+            adapter._inject_stagnation_checkpoint()
+            self.assertIn("PROGRESS", adapter.messages[0]["content"])
+
+
+class LocalRecordAnswerTests(unittest.TestCase):
+    """record_answer shares adjudication, answers and solved with submit_flag."""
+
+    def _adapter(self, workdir, *, worker=False, expected=True):
+        import tempfile  # noqa: F401  (kept local for fixture symmetry)
+        from unittest.mock import Mock
+
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        captured = {}
+
+        def publish_candidate(question_id, answer, evidence="",
+                              allow_text=False):
+            captured["published"] = (question_id, answer)
+            return True
+
+        adapter.bb = {"hints": [], "findings": [], "credentials": [],
+                      "failed_paths": []}
+        adapter.blackboard = SimpleNamespace(
+            data=adapter.bb,
+            save=lambda: captured.__setitem__("saved", adapter.bb),
+            as_dict=lambda: adapter.bb)
+        adapter.messages = []
+        adapter.model_calls = 1
+        adapter._conn_fail_streak = 0
+        adapter._liveness_warned = False
+        adapter._stagnant_streak = 0
+        adapter._no_action_streak = 0
+        adapter.services = SimpleNamespace(
+            redact=lambda value: value,
+            submission_text=lambda call: call.get("answer", ""),
+            log=lambda _message: None,
+            publish_candidate=publish_candidate,
+            worker_mode=(lambda: True) if worker else None,
+            trial_re=agent.TRIAL_RE,
+            signal=lambda _before, _output, _tool: 0.0,
+            harvest=lambda _bb, _out: None,
+            record_trial=lambda *_a, **_k: None,
+            pick_technique=lambda *_a, **_k: None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.work_dir = workdir
+        question = {"id": "flag", "answer_type": "flag"}
+        if expected:
+            question["expected_answer"] = "FLAG{local_2026}"
+        adapter.task = {"questions": [question]}
+        adapter.answers = {}
+        adapter.solved = []
+        adapter.state = Mock()
+        adapter.state.pending_reconciliation = []
+        adapter.turn_artifacts = {}
+        adapter.active_run_id = {"value": "run"}
+        adapter._turn_index = 1
+        adapter.techniques = []
+        adapter.current_tech = None
+        adapter.current_assigned = None
+        adapter.commands_tried = []
+        adapter._recorded = {}
+        adapter._submitted_values = set()
+        adapter.tool_calls_made = 0
+        adapter.browser_state = {}
+        adapter.deadline = None
+        return adapter, captured
+
+    def _run_record(self, adapter, answer):
+        from agent_runtime.contracts import ToolResult
+        arguments = {"question_id": "flag", "answer": answer}
+        output = adapter._run_record_answer(None, {"tool": "record_answer",
+                                                    **arguments})
+        call = ToolCall("c1", "record_answer", arguments)
+        adapter._process_results(
+            [call], [ToolResult("c1", "record_answer", output)], "")
+        return output
+
+    def test_local_acceptance_writes_answers_and_solved(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter, _captured = self._adapter(Path(temporary))
+            output = self._run_record(adapter, "FLAG{local_2026}")
+            self.assertTrue(output.startswith("✅ CORRECT (local verifier)"))
+            self.assertNotIn("Router", output)
+            self.assertEqual(adapter.answers, {"flag": "FLAG{local_2026}"})
+            self.assertEqual(adapter.solved, ["flag"])
+
+    def test_local_rejection_keeps_answers_empty(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter, _captured = self._adapter(Path(temporary))
+            output = self._run_record(adapter, "FLAG{wrong}")
+            self.assertTrue(output.startswith("Error:"))
+            self.assertEqual(adapter.answers, {})
+            self.assertEqual(adapter.solved, [])
+
+    def test_worker_record_completes_answers_without_local_solved(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter, captured = self._adapter(Path(temporary), worker=True,
+                                              expected=False)
+            output = self._run_record(adapter, "requires")
+            self.assertIn("Router verifies", output)
+            self.assertEqual(captured["published"], ("flag", "requires"))
+            self.assertEqual(adapter.answers, {"flag": "requires"})
+            self.assertEqual(adapter.solved, [])
+            self.assertTrue(adapter._worker_answers_complete())
+
+
+class TurnCompletionMappingTests(unittest.TestCase):
+    """DONE is accepted for any verifier-confirmed solve, not only receipts."""
+
+    def _adapter(self, solved):
+        from types import SimpleNamespace
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(format_reminder="format")
+        adapter.task = {"questions": [{"id": "flag"}]}
+        adapter.solved = solved
+        adapter.messages = []
+        adapter.model = SimpleNamespace(invalid_batch=False)
+        adapter._stop_decision = lambda reason: ("stop", reason)
+        adapter._advance = lambda: None
+        return adapter
+
+    def _result(self):
+        from types import SimpleNamespace
+        from agent_runtime.contracts import RunStatus
+        return SimpleNamespace(status=RunStatus.COMPLETED, tool_calls=[],
+                               retryable=None, error="", error_kind="")
+
+    def test_local_verifier_solve_maps_done_to_completion(self):
+        adapter = self._adapter(["flag"])
+        self.assertEqual(adapter._map_turn_status(self._result(), "DONE"),
+                         ("stop", "done"))
+
+    def test_unsolved_done_keeps_running_without_platform_wording(self):
+        adapter = self._adapter([])
+        decision = adapter._map_turn_status(self._result(), "DONE")
+        self.assertFalse(decision.stop)
+        self.assertEqual(decision.reason, "done_pending")
+        self.assertIn("verifier-confirmed", adapter.messages[-1]["content"])
+        self.assertNotIn("platform-confirmed", adapter.messages[-1]["content"])
