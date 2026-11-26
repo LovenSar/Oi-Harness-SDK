@@ -259,6 +259,10 @@ class ArchiveMixin:
         行，其归档旧副本会被一并删掉，属于数据丢失。修法：只收集本次成功回填行的主键，
         按主键精确删除归档副本；被跳过行的归档副本原样保留。返回值口径不变（实际恢复
         行数）。
+        确定性：读取按自然主键排序（messages: session_id, ordinal；events:
+        session_id, sequence；tool_invocations: run_id, call_id）。``limit`` 窗口成员
+        必须由确定性排序决定；否则同一 limit 在不同存储布局（rowid/页顺序）下可能恢复
+        不同行，跳过与回填结果不可复现。
         """
         if table not in _ARCHIVE_SPECS:
             raise ValueError(f"unknown archive table: {table}")
@@ -267,16 +271,17 @@ class ArchiveMixin:
             raise ValueError("limit must be a positive integer")
         restored = 0
         restored_keys: list[list[Any]] = []
+        pk = ["session_id", "ordinal"] if spec["hot"] == "messages" else (
+            ["session_id", "sequence"] if spec["hot"] == "events"
+            else ["run_id", "call_id"])
         with self._transaction() as db:
             cols = spec["columns"]
-            sql = f"SELECT {', '.join(cols)} FROM {spec['archive']}"
+            sql = (f"SELECT {', '.join(cols)} FROM {spec['archive']} "
+                   f"ORDER BY {', '.join(pk)}")
             if limit is not None:
                 sql += f" LIMIT {int(limit)}"
             rows = db.execute(sql).fetchall()
             placeholders = ", ".join("?" for _ in cols)
-            pk = ["session_id", "ordinal"] if spec["hot"] == "messages" else (
-                ["session_id", "sequence"] if spec["hot"] == "events"
-                else ["run_id", "call_id"])
             for row in rows:
                 exists = db.execute(
                     f"SELECT 1 FROM {spec['hot']} WHERE " +

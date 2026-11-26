@@ -323,3 +323,17 @@ def test_restore_limit_with_overlap_keeps_skipped_and_outside_rows(tmp_path):
     hot_ordinals = {row[1] for row in _all_rows(store, "messages")}
     assert hot_ordinals == {0, 1, 5}
     store.close()
+
+    # 确定性排序：另一相同布局的新库，LIMIT=2 窗口仍取主键最小的 ordinal 0、1，
+    # 归档剩余 2、3、4；窗口成员不依赖 rowid/存储布局。
+    other = _seed_store(tmp_path / "other.sqlite3", history=["m1", "m2", "m3", "m4"])
+    other.save_checkpoint("s1", "r1", {
+        "message_position": _count(other, "messages"),
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        "budget": {},
+    })
+    other.archive_cold_data("s1", before_ordinal=5, dry_run=False)
+    assert other.restore_archive("messages", limit=2) == 2
+    assert {row[1] for row in _all_rows(other, "messages_archive")} == {2, 3, 4}
+    assert {row[1] for row in _all_rows(other, "messages")} == {0, 1, 5}
+    other.close()
