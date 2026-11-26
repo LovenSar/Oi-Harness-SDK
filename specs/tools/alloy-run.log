@@ -1,0 +1,7 @@
+00. check messageOneCopy           0       UNSAT
+01. check messageNoLoss            0       UNSAT
+02. check messagePkNotShared       0       UNSAT
+03. check checkpointPositionWithinHot     0       UNSAT
+04. check invocationPkNotShared     0       UNSAT
+05. check unfinishedNotArchived     0       UNSAT
+06. check checkpointReferenceResolves     0       UNSAT

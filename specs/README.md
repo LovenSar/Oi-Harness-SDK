@@ -1,0 +1,195 @@
+# specs 形式化模型说明
+
+本目录为 Oi-CTF-Harness 内核补的两个轻量形式化模型，只覆盖与领域无关的运行时契约：
+
+1. **TLA+**：run 生命周期 × 崩溃点 × 恢复流程（`RunRecovery.tla` / `.cfg`）。
+2. **Alloy**：运行账本热表 / 归档表之间的引用完整性（`LedgerIntegrity.als`）。
+
+两个模型均不覆盖高效性：没有计时断言、没有性能阈值。模型依据仓库内真实实现抽取，对应代码：
+
+- `oi_core/storage/recovery.py`（`recover_interrupted`：`running` 调用 → `unknown`，`prepared` 调用 → `not_started`；恢复落点 `needs_reconciliation` / `waiting_approval` / `interrupted`）。
+- `oi_core/storage/_core.py`（各热表 / 归档表结构与主键）。
+- `oi_core/storage/archive.py`（先写归档表、计数核对通过后再删热表；未完成调用不进归档表）。
+
+## 一、环境与工具获取
+
+### 本机 Java
+
+- 默认 PATH：`java 1.8.0_503`（`C:\Program Files\Java\jre1.8.0_503`）。
+- 另有 JDK 21：`C:\Users\user\jdk21\bin\java.exe`（Temurin 21.0.10）。
+- PATH 里没有 `tla` / `tlc` / `alloy` 命令，仓库内也没有现成的 TLC / Alloy jar，以下载方式获取，放在 `specs\tools\`。
+
+### 下载的 jar（均为本地工具，不入 git）
+
+| 文件 | 绝对路径 | 大小 | 来源 | 入库策略 |
+|---|---|---|---|---|
+| TLC 工具包 | `C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar` | 2,274,532 B（约 2.17 MiB） | GitHub `tlaplus/tlaplus` v1.7.4 release 资产 `tla2tools.jar` | 不提交 git |
+| Alloy 发行包 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar` | 21,064,917 B（约 20.1 MiB） | Maven Central `org.alloytools:org.alloytools.alloy.dist:6.2.0` | 不提交 git（>10MB 二进制） |
+
+补充事实：
+
+- TLC 不在 Maven Central（`org.tlaplus` 无制品），只从 GitHub releases 取得。
+- Alloy 6.2.0 的 bundle 清单声明 `osgi.ee = JavaSE 17`，在 Java 1.8 下无法加载，必须用上面的 JDK 21 启动。
+- 仓库 `.gitignore` 当前没有覆盖 `specs/tools/`；本次任务未修改 `.gitignore`，也未执行 `git add` / `git commit`。是否补忽略规则由主编排统一处理。
+
+## 二、模型 1：TLA+ RunRecovery
+
+### 文件
+
+- `C:\work\Oi-CTF-Harness\specs\RunRecovery.tla`
+- `C:\work\Oi-CTF-Harness\specs\RunRecovery.cfg`
+
+### 验证的命题
+
+**任意中断点都能恢复到合法状态。**
+
+建模要素：
+
+- run 状态 ∈ `{running, completed, waiting_approval, needs_reconciliation, interrupted}`。
+- 调用状态 ∈ `{prepared, running, executed, unknown, unknown_result_committed, not_started}`（`not_started` 是 recover 对 `prepared` 调用的落点）。
+- 状态变量：调用账 `calls`、崩溃标记 `crashed`、审批等待 `pendingApproval`、checkpoint 存在性 `checkpointExists`、`messagePosition`（已落盘条数口径）、`persistedMessages`（热表已落盘条数）、预算计数 `budgetUsed`、已判为 unknown 且尚未对账的调用集合 `recoveredUnknown`。
+- 动作：`Begin`、`Prepare`、`Start`、`Finish`、`HoldForApproval`、`GrantApproval`、`PersistMessage`、`SaveCheckpoint`、`Crash`（任意点可发生）、`Recover`、`Resume`、`ReconcilePresent`、`ReconcileAbsent`、`Complete`。
+
+配置里的有界常量（有限状态枚举所需）：
+
+- `CallIds = {c1, c2}`
+- `BUDGET_LIMIT = 3`
+- `MSG_LIMIT = 3`
+
+### 检查的不变量与时序性质
+
+| 编号 | 名称 | 命题 |
+|---|---|---|
+| Inv 1 | `InvNoCompletedWithUnknown` | 存在 unknown / 未决调用时，运行不得宣称 `completed` |
+| Inv 2 | `InvPositionBound` | `messagePosition` ≤ 热表已落盘条数 |
+| Inv 3 | `InvRunStatusAllowed` | 任何可达状态下 run 状态都落在允许集合内 |
+| Inv 4 | `InvRecoveredUnknownNotReplayed` | 仍在 `recoveredUnknown` 中的调用不得被当成已完成重放 |
+| 时序 | `PositionMonotonic` | `messagePosition` 单调不降 |
+
+### 运行命令（PowerShell 7，在 `specs\` 目录下）
+
+```powershell
+cd C:\work\Oi-CTF-Harness\specs
+java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg -nowarning RunRecovery.tla
+```
+
+TLC 用默认 PATH 的 Java 1.8 即可运行。
+
+### 实跑结论：机器验证（TLC 实跑通过）
+
+已用 TLC 实跑，原始日志：`C:\work\Oi-CTF-Harness\specs\tools\tlc-run.log`。关键输出：
+
+```
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Finished computing initial states: 1 distinct state generated at 2026-11-26 14:56:58.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 4.6E-14
+1976 states generated, 631 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 15.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 3).
+Finished in 01s at (2026-11-26 14:56:58)
+```
+
+- 状态数：生成 1976，不同状态 631，队列剩余 0。
+- 搜索深度：15。
+- 结果：4 条不变量 + 时序性质 `PositionMonotonic` 均未被违反，TLC 退出码 0。
+- 指纹碰撞概率估计 4.6E-14。
+
+### 结论来源与边界
+
+- 结论为 **TLC 机器验证**，不是手工推演。
+- 验证范围是上述有限抽象与有界常量之内：2 个调用槽、预算上界 3、消息上界 3。它不证明真实实现的所有代码路径，也不替代单元测试。
+- 因为 TLC 实跑成功，**未创建** `RunRecovery.manual-enum.md`（该文件仅在工具跑不成时要求提供）。
+
+### 建模中 TLC 反推修正的两点（如实记录）
+
+1. 初版 `Begin` 把 `messagePosition` / `persistedMessages` 重置为 0，TLC 在第 4 个状态违反 `PositionMonotonic`。按真实会话口径修正：消息账本跨 run 累积，`Begin` 只重置调用与预算，位置计数保留。
+2. 初版消息落盘条数无界，TLC 状态空间不收敛；补 `MSG_LIMIT` 上界后完成枚举。
+
+## 三、模型 2：Alloy LedgerIntegrity
+
+### 文件
+
+- `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als`
+
+### 验证的命题
+
+账本六张表之间的引用完整性：
+
+- `messages` ↔ `messages_archive`：每条逻辑消息要么在热表要么在归档表，不同时存在、不丢失（归档先写后删）。
+- `events` ↔ `events_archive`：同上，主键（`session_id, sequence`）不重复共享。
+- `tool_invocations` ↔ `tool_invocations_archive`：主键（`run_id, call_id`）不重复共享；未完成调用只存在于热表。
+- `checkpoints`：`message_position` ≤ 热表已落盘条数；只存调用 id 引用，且该 id 在调用账（热表或归档冷副本）中可解析。
+
+### 运行命令（PowerShell 7，在 `specs\` 目录下）
+
+```powershell
+cd C:\work\Oi-CTF-Harness\specs
+& "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
+```
+
+必须用 JDK 21；默认 Java 1.8 加载不了该 jar。
+
+### 实跑结论：机器验证（Alloy 实跑，7 条 check 全部 UNSAT）
+
+原始日志：`C:\work\Oi-CTF-Harness\specs\tools\alloy-run.log`；结构化回执：`C:\work\Oi-CTF-Harness\specs\tools\alloy-ledger-receipt.json`（solver `sat4j`，scope 5，int bitwidth 4）。
+
+```
+00. check messageOneCopy           0       UNSAT
+01. check messageNoLoss            0       UNSAT
+02. check messagePkNotShared       0       UNSAT
+03. check checkpointPositionWithinHot     0       UNSAT
+04. check invocationPkNotShared     0       UNSAT
+05. check unfinishedNotArchived     0       UNSAT
+06. check checkpointReferenceResolves     0       UNSAT
+```
+
+- UNSAT 含义：在 scope 5（每个 sig 至多 5 个原子）内，求解器没有找到违反对应断言的实例。
+- 这是有界范围内的机器求解结果，不是对无限规模的普遍性证明。
+
+### 阴性对照（验证求解器确实能报反例）
+
+为排除“求解器静默通过”的可能，另写了一条没有事实支撑、显然可被违反的断言：`tools\probe2.als`（“所有 A 的 f 都大于 5”）。运行结果：
+
+```
+00. check allAboveFive             0    1/1     SAT
+```
+
+- 求解器找到反例：`A$2`（`f` 未约束到 >5），明细见 `tools\probe2-solution.md` 与 `tools\probe2-receipt.json`，日志见 `tools\alloy-probe2.log`。
+- 对照结论：工具链在存在反例时会报 SAT，真实模型的 7 条 UNSAT 不是工具失效造成的。
+
+### 结论来源与边界
+
+- 结论为 **Alloy 机器求解**，不是手工推演。
+- 因为 Alloy 实跑成功，**未创建** `LedgerIntegrity.manual-counterexample.md`（该文件仅在工具跑不成时要求提供）。
+- 模型把行主键抽象为原子标识，没有建模 SQL 外键级联、事务锁与 D3 结果应用标记这些归档前置条件；这些在 `archive.py` 代码层保证，不在本模型内。
+
+## 四、模型未覆盖的内容（遗留项）
+
+1. **并发与崩溃交错**：TLA+ 模型以单会话、单 run 为粒度；跨进程会话租约（`_leases.try_acquire`）、事务边界与崩溃恢复的交错未单独枚举。
+2. **归档前置条件**：事件 / 调用归档要求所属 run 已有 D3 结果应用标记；Alloy 模型只表达归档表与热表的引用关系，未复现该准入谓词。
+3. **非 running 状态下崩溃**：`recovery.py` 只捞 `status='running'` 的陈旧 run；模型里 `Crash` 可在任意点发生，但 `Recover` 入口要求 run 仍为 `running`，`waiting_approval` / `needs_reconciliation` 状态下进程死亡的路径未单独建模。
+4. **领域与平台特质**：flag 形状、平台提交端点、回执语义等刻意不进模型；模型保持领域无关。
+5. **其他形式化手段**：本次只使用 TLC（时序错）与 Alloy（关系错）；未引入 Hypothesis / TLA+ 之外的模型检验器，也未做 Dafny 算法正确性证明。
+
+## 五、目录与文件清单
+
+| 路径 | 职责 | 结论来源 |
+|---|---|---|
+| `C:\work\Oi-CTF-Harness\specs\RunRecovery.tla` | TLA+ 生命周期 / 崩溃 / 恢复模型 | TLC 实跑通过 |
+| `C:\work\Oi-CTF-Harness\specs\RunRecovery.cfg` | TLC 常量赋值、不变量与时序性质清单 | 随模型实跑 |
+| `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 实跑，7 check UNSAT |
+| `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
+| `C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar` | TLC 工具包（本地，不入 git） | — |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar` | Alloy 发行包（本地，不入 git，>10MB） | — |
+| `C:\work\Oi-CTF-Harness\specs\tools\tlc-run.log` | TLC 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-run.log` | Alloy 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-ledger-receipt.json` | Alloy 结构化回执（sat4j / scope 5 / bitwidth 4） | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\probe2.als` | Alloy 阴性对照模型 | 工具链自检 |
+| `C:\work\Oi-CTF-Harness\specs\tools\probe2-receipt.json` | 阴性对照结构化回执（SAT） | 工具链自检证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\probe2-solution.md` | 阴性对照反例明细 | 工具链自检证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-probe2.log` | 阴性对照原始输出 | 工具链自检证据 |
+
+备注：Alloy CLI 每次运行会在 spec 旁边生成以模块名命名的回执目录（如 `LedgerIntegrity\`、`probe2\`）；本次已把其中证据文件归拢到 `tools\`，可再生的状态缓存与空目录未保留。

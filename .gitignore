@@ -80,3 +80,6 @@ vendor/*.deb
 # Delivery packaging output; build_source_package.py writes this into the
 # destination folder, never back into the source tree.
 /DELIVERY.json
+
+# Formal-model tool jars: kept locally for reproduction, never committed.
+/specs/tools/*.jar
