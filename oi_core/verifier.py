@@ -22,17 +22,29 @@ def question_for(task: dict, question_id: str) -> dict | None:
 
 
 def task_defines_questions(task: Mapping[str, Any]) -> bool:
-    """任务是否携带可绑定的问题定义。
-
-    平台型题目（TSecBench 的列表接口）只给 unique_code、flag_count，不返回
-    questions；答案按题目整体提交，没有可绑定的 question_id。空列表、None
-    与不含 id 的脏条目都视为没有定义。
-    """
+    """任务是否携带可绑定的问题定义（本地评测用，不面向任何平台）。"""
     questions = task.get("questions") if isinstance(task, Mapping) else None
     if not isinstance(questions, list):
         return False
     return any(isinstance(item, Mapping) and str(item.get("id") or "").strip()
                for item in questions)
+
+
+def answer_error(task: dict, question_id: str, answer, *,
+                 placeholder_check: Callable[[str], bool] | None = None,
+                 placeholder_message: str = "Error: placeholder answer rejected.",
+                 ) -> str | None:
+    """提交前的通用形状校验：只判非空与占位值。
+
+    题目绑定（question_id 是否存在于 task）与选项集校验属于具体平台的作答
+    契约，通用内核不再推断：平台没有统一的 questions 模型，由模型按平台文档
+    自行对齐。``task`` 与 ``question_id`` 保留为兼容签名，不参与判断。
+    """
+    if not isinstance(answer, str) or not answer.strip():
+        return "Error: answer must be non-empty text"
+    if placeholder_check is not None and placeholder_check(answer):
+        return placeholder_message
+    return None
 
 
 def _multi_values(answer) -> list[str]:
@@ -62,23 +74,14 @@ def _multi_values(answer) -> list[str]:
 
 
 def normalize_answer(task: dict, question_id: str, answer):
-    """Return the value the platform expects, or the input unchanged."""
-    question = question_for(task, question_id)
-    if not isinstance(question, dict):
-        return answer
-    mode = str(question.get("mode") or "")
-    choices = question.get("choices")
-    if mode != "multi_select" and not isinstance(answer, (list, tuple)):
-        return answer.strip() if isinstance(answer, str) else answer
-    if not isinstance(choices, list) or not choices:
-        return answer
-    canonical = {str(choice).lower(): str(choice) for choice in choices}
-    selected = []
-    for value in _multi_values(answer):
-        chosen = canonical.get(value.lower())
-        if chosen is not None and chosen not in selected:
-            selected.append(chosen)
-    return selected
+    """Return the answer as plain text.
+
+    选择项归一（choices / multi_select）属于具体平台或在题目定义里的作答
+    契约，通用内核不再代为推断；适配层若需要，自行实现。
+    """
+    if isinstance(answer, str):
+        return answer.strip()
+    return answer
 
 
 SUBMISSION_KEYS = ("flag", "answer", "answers", "value", "text")
@@ -98,50 +101,6 @@ def submission_value(call: Mapping[str, Any]) -> str | list[str]:
             if items:
                 return items
     return ""
-
-
-def answer_error(task: dict, question_id: str, answer, *,
-                 placeholder_check: Callable[[str], bool] | None = None,
-                 placeholder_message: str = "Error: placeholder answer rejected.",
-                 ) -> str | None:
-    """Validate one answer against the question it answers.
-
-    ``placeholder_check`` is the domain's own test for a value that looks like
-    an answer but is not one — a sample flag, a template id.  The kernel does
-    not know what a placeholder looks like in any domain.
-    """
-    question = question_for(task, question_id)
-    if not isinstance(question, dict):
-        if not task_defines_questions(task):
-            # 无问题定义的题目：答案归属整道题，只做通用形状与占位值校验。
-            if not isinstance(answer, str) or not answer.strip():
-                return "Error: answer must be non-empty text"
-            if placeholder_check is not None and placeholder_check(answer):
-                return placeholder_message
-            return None
-        return f"Error: question_id {question_id!r} is not in the task."
-    mode = str(question.get("mode") or "")
-    choices = question.get("choices")
-    if mode == "multi_select" or isinstance(answer, (list, tuple)):
-        if not isinstance(choices, list) or not choices:
-            return "Error: multi-select question has no choices to validate against."
-        selected = _multi_values(answer)
-        if not selected:
-            return ("Error: multi-select answer must be a non-empty list of "
-                    f"choices from {choices}.")
-        known = {str(choice).lower() for choice in choices}
-        unknown = [value for value in selected if value.lower() not in known]
-        if unknown:
-            return (f"Error: {question_id!r} expects a list of choices from {choices}; "
-                    f"got unknown values {unknown}.")
-        return None
-    if not isinstance(answer, str) or not answer.strip():
-        return "Error: answer must be non-empty text"
-    if isinstance(choices, list) and choices and answer not in choices:
-        return f"Error: {question_id!r} expects one of {choices}; got {answer!r}."
-    if placeholder_check is not None and placeholder_check(answer):
-        return placeholder_message
-    return None
 
 
 DECISION_STATUSES = frozenset({
@@ -326,15 +285,20 @@ class ReproductionVerifier:
                                 reason="reproduction output differs from the expected output")
 
 
-VERIFIER_KINDS = frozenset({"platform", "local", "reproduction"})
+VERIFIER_KINDS = frozenset({"local", "reproduction"})
 
 
-def select_verifier(task: Mapping[str, Any], *, platform_available: bool,
+def select_verifier(task: Mapping[str, Any], *, platform_available: bool = False,
                     platform_factory=None, work_dir: Path | str | None = None,
                     reproduction_runner=None,
                     reproduction_timeout: float = 60.0
                     ) -> tuple[Any | None, str]:
-    """Pick one verifier, or return None with the explicit blocking reason."""
+    """Pick one local verifier, or return None with the blocking reason.
+
+    平台回执校验不属于通用内核：平台提交与回执字段由模型在运行时自行适配，
+    底座不提供 platform verifier。``platform_available`` / ``platform_factory``
+    保留为兼容参数，不参与选择。
+    """
     if not isinstance(task, Mapping):
         return None, "task is not an object"
     explicit = str(task.get("verifier") or "").strip().lower()
@@ -347,12 +311,6 @@ def select_verifier(task: Mapping[str, Any], *, platform_available: bool,
         for item in questions if item.get("id"))
     reproduce_possible = any(isinstance(item.get("reproduce"), Mapping)
                              for item in questions)
-    require_platform = bool(task.get("require_platform_receipt"))
-    if explicit == "platform" or (not explicit and require_platform):
-        if not platform_available or platform_factory is None:
-            return None, ("platform receipt is required but no platform submission "
-                          "is available")
-        return platform_factory(task), ""
     if explicit == "local" or (not explicit and local_possible):
         if not local_possible:
             return None, "local verifier selected but the task has no local expected answer"

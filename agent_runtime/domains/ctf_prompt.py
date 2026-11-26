@@ -150,7 +150,7 @@ def _instance_lines(task: Mapping[str, Any], workspace: Path, work: str,
         lines.append(f"Full launch status is in {work}/instance_status.json.")
     lines.append("Record candidate answers with record_answer; the Router "
                  "verifies and submits them." if worker else
-                 "Submit answers with submit_flag;")
+                 "Submit answers through the platform's documented endpoint;")
     return lines
 
 
@@ -184,26 +184,12 @@ def _questions_lines(task: Mapping[str, Any], worker: bool) -> list[str]:
     return [
         "", "**Questions**: " + "; ".join(_question_line(q) for q in questions),
         "",
-        "## Answer Contract",
-        ("The Questions list above is authoritative. Call record_answer with "
-         "the exact question_id; the Router verifies and submits it."
-         if worker else
-         "The Questions list above is authoritative. Call submit_flag with the exact question_id."),
-        "If a question lists choices, answer with exactly one listed choice, copied exactly.",
-        ("If a question is marked multi_select, pass every applicable choice as "
-         "a JSON array in record_answer" if worker else
-         "If a question is marked multi_select, pass every applicable choice as a "
-         "JSON array in submit_flag") +
-        ", for example \"flag\": [\"ssrf\", \"lfi\"].",
-        "A non-flag question takes the short text its prompt asks for, not a flag.",
-        "For a free-text taxonomy question, derive a short answer from the tags "
-        "(cwe_89 -> CWE-89; attack_t1190 -> T1190).",
-        "Never submit a flag as the answer to a non-flag question.",
-        "Record a concrete flag with record_answer as soon as it appears; do not keep analyzing after the candidate is recorded.",
-        "Each run is graded independently. A question marked team-already-answered "
-        "still needs its own submission in this run.",
-        "If submission is blocked or attempts are exhausted, call record_answer with the "
-        "exact question_id; the platform grades result.json when the run ends.",
+        "## Answer handling",
+        ("Record each concrete answer with record_answer as soon as it appears; "
+         "the Router submits it." if worker else
+         "Submit through the platform's own endpoint as its documentation "
+         "describes; the harness does not submit for you."),
+        "Never answer with a placeholder flag.",
     ]
 
 
@@ -271,13 +257,16 @@ def _tool_names(worker: bool) -> str:
         return ('"bash"|"bash_batch"|"read_file"|"read_files"|"write_file"|"record_answer"|'
                 '"kb_search"|"read_case_dossier"|"browser"|"oob"|"send_message"')
     return ('"bash"|"bash_batch"|"read_file"|"read_files"|"write_file"|'
-            '"submit_flag"|"record_answer"|"kb_search"|"read_case_dossier"|'
-            '"browser"|"oob"|"mcp"|"fleet_status"|"send_message"|'
-            '"configure_platform"')
+            '"record_answer"|"kb_search"|"read_case_dossier"|'
+            '"browser"|"oob"|"mcp"|"fleet_status"|"send_message"')
 
 
 def platform_tool_lines(deps: PromptDeps) -> list[str]:
-    """Commander-only platform announcements; empty in worker mode."""
+    """Commander-only fleet announcements; empty in worker mode.
+
+    平台配置与提交不由底座提供：端点、凭据与字段都是运行时契约，模型按任务
+    书给出的平台文档自行适配。
+    """
     if deps.worker:
         return []
     return [
@@ -285,11 +274,6 @@ def platform_tool_lines(deps: PromptDeps) -> list[str]:
         'active slots, workers, queued challenges, and open/leased '
         'challenges. Use it before deciding which worker or challenge '
         'needs a message.',
-        'configure_platform: {"tool":"configure_platform",'
-        '"competition":"https://host/competitions/<id>"} points this '
-        'console at a competition and starts the Router. Use it when '
-        'the operator gives a competition link. The platform token '
-        'stays in the console configuration; never ask for it.',
     ]
 
 
@@ -350,8 +334,9 @@ def rules_lines() -> list[str]:
         "verified; submit it on the next call. Reproduce only a flag you derived or inferred, "
         "or when the platform rejects the first submission. "
         "For a non-flag question, submit one short derived answer. Never brute-force submissions.",
-        "5. If submit_flag reports attempts_remaining=0, stop submitting that question and call record_answer.",
-        "6. All questions CORRECT → reply exactly: DONE",
+        "5. If the platform answers with a hard rejection or a spent attempt "
+        "budget, stop submitting that answer and record it with record_answer.",
+        "6. Only when the platform has accepted every answer, reply exactly: DONE",
         "7. On LOOP warning or a repeated result, switch technique completely; never re-run the same probe.",
         "8. When the case card is thin or an approach stalls, call kb_search before long blind enumeration; "
         "use read_case_dossier for the current challenge. Verify retrieved claims against the target.",

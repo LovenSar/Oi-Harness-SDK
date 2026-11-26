@@ -40,10 +40,8 @@ try:
     from agent_runtime.gateway_headers import gateway_session_headers
     from agent_runtime.errors import ModelRequestError
     from agent_runtime.file_versions import FileVersionManager, resolve_workspace_path
-    from adapters.ctf.provider import (CTFModelAdapter, CTFToolExecutor,
-                                       receipt_is_correct)
-    from agent_runtime.domains.ctf_submission import (
-        SubmissionState, post_submission, submission_receipt_text)
+    from adapters.ctf.provider import CTFModelAdapter, CTFToolExecutor
+    from agent_runtime.domains.ctf_submission import SubmissionState
     from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter
     from agent_runtime.domains.ctf_blackboard import Blackboard
     from agent_runtime.domains.ctf_context import (
@@ -56,16 +54,12 @@ try:
     from agent_runtime.domains.ctf_tools import browser as _ctf_tools_browser
     from agent_runtime.domains.ctf_tools import knowledge as _ctf_tools_knowledge
     from agent_runtime.domains.ctf_platform import (
-        MessageBudget, PlatformClient, available_platform_tools,
-        read_platform_config,
+        MessageBudget, available_platform_tools,
         case_card_tags as _platform_case_card_tags,
-        configure_platform as _platform_configure_platform,
-        enrich_task as _platform_enrich_task,
         is_reverse_challenge as _platform_is_reverse_challenge,
         read_task as _platform_read_task,
         render_fleet_status as _platform_fleet_status,
         send_agent_message as _platform_send_message,
-        submit_flag as _platform_submit_flag,
         task_with_tags as _platform_task_with_tags)
     from agent_runtime.task_driver import TaskDriver
     from agent_runtime.domains.ctf_journal import (CTFJournalError, CTFRunJournal,
@@ -134,12 +128,11 @@ except ImportError:  # degraded image or an incomplete local install
     _ctf_tools_browser = None
     _ctf_tools_knowledge = None
     _ctf_tools_registry = None
-    MessageBudget = PlatformClient = available_platform_tools = None
-    read_platform_config = None
-    _platform_case_card_tags = _platform_configure_platform = None
-    _platform_enrich_task = _platform_is_reverse_challenge = None
+    MessageBudget = available_platform_tools = None
+    _platform_case_card_tags = None
+    _platform_is_reverse_challenge = None
     _platform_read_task = _platform_fleet_status = _platform_send_message = None
-    _platform_submit_flag = _platform_task_with_tags = None
+    _platform_task_with_tags = None
     read_only_tool_names = None
     TaskDriver = None
     DEFAULT_CTF_RUN_TIMEOUT_SECONDS = 7 * 60 * 60
@@ -166,9 +159,8 @@ except ImportError:  # degraded image or an incomplete local install
     TOOL_SPECS = {}
     registry_validate = None
     verified_answer_error = is_placeholder_flag = normalize_answer = None
-    submission_value = receipt_is_correct = None
+    submission_value = None
     SubmissionState = None
-    post_submission = submission_receipt_text = None
     MAX_MESSAGE_CHARS = 800
     MESSAGE_KINDS = frozenset({"note", "question", "answer"})
     deliver_agent_message = None
@@ -467,12 +459,13 @@ def read_task():
 
 
 def enrich_task(task):
-    """Merge the platform's current question state into task.json."""
-    if _platform_enrich_task is None:
-        return task
-    return _platform_enrich_task(
-        task, transport=request_json, environ=os.environ,
-        atomic_json=atomic_json, work_dir=WORK_DIR)
+    """平台题目状态补齐已下沉到模型：底座不再代为拉取平台实例字段。
+
+    平台字段（choices、作答次数、解锁状态）属于具体平台的运行时契约，模型
+    按任务书给出的平台文档与凭据自行获取并自适应。此函数保留为透传垫片，
+    使既有调用点无需改动。
+    """
+    return task
 
 
 # ── signal()：确定性进展评估（§3.3——不信 LLM 自评）────────────────────────
@@ -800,28 +793,18 @@ def cancellation_stop_reason():
 
 
 def _platform_client():
-    """装配一个平台客户端；传输沿用模块层 ``request_json`` 既有 patch 点。"""
-    if read_platform_config is None or PlatformClient is None:
-        return None
-    config = read_platform_config(os.environ)
-    if config is None:
-        return None
-    return PlatformClient(config, transport=request_json, redact=redact)
+    """平台客户端已移除：平台端点与凭据契约属于运行时，由模型自行适配。"""
+    return None
 
 
 def ctfy_api(method, path, body=None, timeout=30):
-    client = _platform_client()
-    if client is None:
-        return {"error": "no_platform", "not_started": True}
-    return client.api(method, path, body=body, timeout=timeout)
+    """底座不再代为请求平台接口；模型用 bash(curl) 自行调用。"""
+    return {"error": "no_platform", "not_started": True}
 
 
 def list_submissions(challenge_id, *, limit=100, offset=0):
-    """Read the authenticated team submission history for explicit reconciliation."""
-    client = _platform_client()
-    if client is None:
-        return {"error": "no_platform", "not_started": True}
-    return client.list_submissions(challenge_id, limit=limit, offset=offset)
+    """平台提交历史属于平台运行时契约，底座不再代为读取。"""
+    return {"error": "no_platform", "not_started": True}
 
 
 
@@ -934,18 +917,26 @@ def answer_shape_error(task, qid, answer):
 
 
 def submit_flag(flag, question_id="", *, cancel_event=None, deadline=None):
+    """平台提交不由底座建模：不同平台接口与字段各异，无法穷举兼容。
+
+    这里只做与平台无关的最小校验（非空、非占位值），然后把调用权交回模型：
+    按任务书给出的平台接口文档与凭据，自行用 bash(curl) 提交并依据返回码
+    自适应。回执是唯一判据。
+    """
     task = read_task()
-    if _platform_submit_flag is None:
-        return ("Error: submission is unavailable because the agent runtime "
-                "is not installed.")
-    iid = os.environ.get("CTFY_EVAL_TARGET_INSTANCE", task.get("target_instance", ""))
-    return _platform_submit_flag(
-        flag, question_id, task=task, post=ctfy_api,
-        state=_submission_state(), worker=worker_mode(),
-        answer_shape_error=answer_shape_error, normalize=normalize_answer,
-        receipt_text=submission_receipt_text, instance_id=iid,
-        max_retry_delay=LLM_MAX_RETRY_DELAY, post_submit=post_submission,
-        cancel_event=cancel_event, deadline=deadline)
+    error = answer_shape_error(task, question_id or "flag", flag)
+    if error:
+        return error
+    code = str((task.get("challenge") or {}).get("id") or "")
+    docs = os.environ.get("CTF_PLATFORM_DOC") or "/app/docs/flow.md"
+    token_env = os.environ.get("CTF_PLATFORM_TOKEN_ENV") or "BENCHMARK_TOKEN"
+    base_env = os.environ.get("CTF_PLATFORM_BASE_ENV") or "BENCHMARK_BASE_URL"
+    return (
+        "Error: the harness does not model platform submission. "
+        f"Submit it yourself: read {docs}, then POST the submit endpoint with "
+        f"unique_code={code!r} and this flag, authenticating with ${token_env} "
+        f"against ${base_env}. Treat the HTTP status and body as the verdict."
+    )
 
 
 def close_browser(browser_state=None):
@@ -1140,11 +1131,10 @@ def fleet_status() -> str:
 
 
 def configure_platform(tool_call) -> str:
-    """Point the local console at a competition and start the router."""
-    if _platform_configure_platform is None:
-        return ("Error: platform configuration is only available in the local "
-                "console.")
-    return _platform_configure_platform(tool_call, worker=worker_mode())
+    """平台配置已下沉：竞赛端点与凭据由任务书/环境提供，模型自行适配。"""
+    return ("Error: platform configuration is not a harness concern. "
+            "Read the platform doc and use the credentials provided in the "
+            "environment; drive the platform yourself.")
 
 
 def _question_line(question) -> str:
@@ -1379,10 +1369,6 @@ def _tool_fleet_status(_ctx, call, *, cancel_event=None, deadline=None):
     return fleet_status()
 
 
-def _tool_configure_platform(_ctx, call, *, cancel_event=None, deadline=None):
-    return configure_platform(call)
-
-
 _TOOL_HANDLERS = {
     "bash": _tool_bash,
     "bash_batch": _tool_bash_batch,
@@ -1396,12 +1382,10 @@ _TOOL_HANDLERS = {
     "read_case_dossier": _tool_read_case_dossier,
     "send_message": _tool_send_message,
     "fleet_status": _tool_fleet_status,
-    "configure_platform": _tool_configure_platform,
 }
 
 # 这些工具依赖平台/邮箱/路由状态；按运行环境条件注册（D40/D49）。
-_PLATFORM_TOOL_NAMES = frozenset(
-    {"send_message", "fleet_status", "configure_platform"})
+_PLATFORM_TOOL_NAMES = frozenset({"send_message", "fleet_status"})
 
 
 def _build_tool_registry() -> dict:

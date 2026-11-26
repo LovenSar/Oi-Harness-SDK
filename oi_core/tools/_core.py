@@ -98,12 +98,6 @@ TOOL_SPECS = {
     "fleet_status": ToolSpec("fleet_status", (), read_only=True,
                              parallel_safe=True, effect=ToolEffect.READ,
                              retry_safe=True, capabilities=("fleet.read",)),
-    # Points the local console at a competition and starts the router. The
-    # credential stays out of the model context: only the competition and
-    # the platform base travel through this call.
-    "configure_platform": ToolSpec("configure_platform", ("competition",),
-                                   effect=ToolEffect.WRITE,
-                                   capabilities=("filesystem.write",)),
 }
 BROWSER_FIELDS = {
     "navigate": ("url",),

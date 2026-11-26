@@ -5,7 +5,7 @@
 ## 一、分层
 
 - **`oi_core/`**：唯一执行内核。轮次循环、模型与工具契约、上下文压缩、权限、存储、事件账本。
-- **`adapters/`**：领域适配器。`adapters/ctf/` 存放 CTF 的判题、探针、平台客户端与能力装配。
+- **`adapters/`**：领域适配器。`adapters/ctf/` 存放 CTF 的判题、探针与能力装配；平台提交等运行时特质不在其中（见下）。
 - **`agent_runtime/`**：兼容层，只做 re-export。新实现不得写入该目录。
 - **`brain/aovs/`**、`tools/`：其他入口与实验工作台，同样只能通过内核契约接入。
 
@@ -18,6 +18,14 @@
 3. 判据：删掉某个领域的全部内容后，内核仍应完整可用。做不到，说明这段逻辑放错了层。
 
 新增领域 = 新增一个 adapter 包。只有对所有领域都成立的需求才改内核。
+
+### 领域逻辑与平台特质的边界
+
+- **领域相关的，只做领域相关的**：CTF 的 flag 形状、占位值识别、探针、判题纪律属于领域，放进 `adapters/ctf/`，允许固化。
+- **平台特质不得固化在代码里**：具体平台的提交端点、请求体字段、回执语义（correct/status/429/attempts_remaining）、题目问答结构（question_id/choices/multi_select）、平台实例接口都属于运行时契约。每个平台都不一样，不可能穷举兼容；底座和 adapter 都不得替平台推理。
+- 正确做法：把平台文档路径与凭据环境变量交给模型，让它用 bash(curl) 自行调用平台接口，按真实 HTTP 状态与响应体自适应。代码只做与平台无关的最小校验（非空、占位值）。
+- 判据：换一个新平台，不改任何代码就能跑。做不到，说明有平台特质被固化了，删掉。
+- Router 只保留容器生命周期（list/start/close）与编排；提交与评分回执一律交还模型，题目完成态从平台列表同步，不由本地提交回执推断。
 
 ## 二、改动前先读
 
@@ -67,7 +75,7 @@
 超过 1000 行保留单文件的原因：
 
 - `agent_runtime/domains/ctf_router/supervisor.py`（3,203 行）：Router 的 sync/fill/poll/decide/verify/handoff/reap、median 目标、Worker 重启上限、提交槽借用共享同一组 tick 顺序与内存状态，拆分会把单一状态机拆散。无状态 helper 已在 `supervisor_support.py`，进程存活恢复在 `watchdog.py`。
-- `champion_agent.py`（1,797 行）：CTF 唯一运行入口与 CLI、adapter 与平台客户端装配、检查点恢复。模型、工具、提示词、结果、限额实现已迁入 `agent_runtime/`，本文件只剩装配与委托。
+- `champion_agent.py`（1,797 行）：CTF 唯一运行入口与 CLI、adapter 装配、检查点恢复。模型、工具、提示词、结果、限额实现已迁入 `agent_runtime/`，本文件只剩装配与委托。
 - `gateway.py`（1,390 行）：HTTP 路由、作业状态机、AOVS 事务收割、容器生命周期共同持有作业锁与运行目录边界。
 - `agent_runtime/domains/ctf_run_adapter.py`（1,308 行）：CTF `TaskAdapter` 唯一实现，装配、恢复、执行器、工具分类、停滞检查点共享同一组状态。
 

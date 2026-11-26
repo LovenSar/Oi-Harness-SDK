@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from oi_core.verifier import answer_error, normalize_answer, select_verifier
 from adapters.ctf.verifier import is_placeholder_flag
-from .ctf import receipt_is_correct
+from .ctf import CTFModelAdapter  # noqa: F401  (compat re-export surface)
 
 _RATE_LIMIT = re.compile(r"(?:HTTP Error 429\b|\b429\s+Too Many Requests\b)", re.IGNORECASE)
 
@@ -90,17 +90,13 @@ class SubmissionState:
         self.exhausted.clear()
 
     def restore(self, task: Mapping[str, Any], invocations: Sequence[Mapping[str, Any]]) -> None:
-        """Rebuild per-question rejection caps from the durable tool ledger."""
+        """Rebuild per-question rejection caps from the durable tool ledger.
+
+        平台侧作答预算（attempts_remaining）属于平台运行时字段，底座不再读取；
+        这里只依据本地 ledger 里出现过的拒绝结果计数。
+        """
         self.reset()
-        questions = task.get("questions", [])
-        if not isinstance(questions, list):
-            questions = []
-        self.exhausted.update(
-            str(question.get("id")) for question in questions
-            if isinstance(question, Mapping) and question.get("id")
-            and question.get("attempts_remaining") == 0)
-        default_question = next((str(question.get("id")) for question in questions
-                                 if isinstance(question, Mapping) and question.get("id")), "flag")
+        default_question = "flag"
         for invocation in invocations:
             if invocation.get("name") != "submit_flag":
                 continue
@@ -114,69 +110,16 @@ class SubmissionState:
             self.record_rejection(question_id)
 
 
-def post_submission(post, *, instance_id: str, question_id: str, answer: Any,
-                    cancel_event=None, deadline: float | None = None,
-                    timeout: float = 30, attempts: int = 3,
-                    retry_base_delay: float = 4.0,
-                    max_retry_delay: float | None = None,
-                    sleep=time.sleep, monotonic=time.monotonic) -> dict:
-    """POST one answer with bounded 429 retries; never retry an unknown outcome."""
-    response: dict = {}
-    for attempt in range(attempts):
-        if cancel_event is not None and cancel_event.is_set():
-            return {"error": "submission not started because the run was cancelled.",
-                    "not_started": True}
-        if deadline is not None:
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                return {"error": "submission not started because the run deadline expired.",
-                        "not_started": True}
-            timeout = min(timeout, remaining)
-        response = post("POST", "/api/v1/submissions",
-                        {"instance_id": instance_id, "question_id": question_id,
-                         "answer": answer}, timeout=timeout)
-        rate_limited = is_rate_limited(response)
-        if rate_limited and attempt < attempts - 1:
-            retry_after = (response.get("retry_after")
-                           if isinstance(response, Mapping) else None)
-            if (type(retry_after) in (int, float) and max_retry_delay is not None
-                    and retry_after > max_retry_delay):
-                break
-            delay = (retry_after if type(retry_after) in (int, float) and retry_after >= 0
-                     else retry_base_delay * (attempt + 1))
-            if deadline is not None:
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    break
-                delay = min(delay, remaining)
-            if cancel_event is not None:
-                if cancel_event.wait(delay):
-                    break
-            elif delay > 0:
-                sleep(delay)
-            continue
-        break
-    return response
+def post_submission(*_args, **_kwargs) -> dict:
+    """平台提交不由底座发起：端点、字段与凭据由模型按平台文档适配。"""
+    return {"error": "the harness does not post platform submissions.",
+            "not_started": True}
 
 
-def submission_receipt_text(receipt: Any, question_id: str,
-                            state: SubmissionState) -> str:
-    """Format the tool text and update the per-run counters."""
-    ok = receipt_is_correct(receipt)
-    if isinstance(receipt, Mapping) and receipt.get("error"):
-        detail = json.dumps(receipt, ensure_ascii=False)[:200]
-        if receipt.get("not_started"):
-            return f"Error: submission not started — {detail}"
-        if is_rate_limited(receipt):
-            return f"Error: submission rejected by rate limit — {detail}"
-        return f"Error: submission outcome unknown — {detail}"
-    if not ok and isinstance(receipt, Mapping):
-        if receipt.get("attempts_remaining") == 0:
-            state.mark_exhausted(question_id)
-        if "error" not in receipt and state.record_rejection(question_id):
-            return (f"❌ WRONG — {state.max_rejections} rejected attempts for "
-                    f"{question_id!r}; stop submitting. Record the best answer in result.json.")
-    return f"{'✅ CORRECT' if ok else '❌ WRONG'} — {json.dumps(receipt, ensure_ascii=False)[:200]}"
+def submission_receipt_text(*_args, **_kwargs) -> str:
+    """底座不再解释平台回执；模型自行读取 HTTP 状态与响应体。"""
+    return ("Error: the harness does not interpret platform receipts. "
+            "Submit through the platform endpoint and read its response yourself.")
 
 
 def adjudicate_answer(task: Mapping[str, Any], question_id: str, answer: Any, *,
@@ -211,5 +154,5 @@ def record_answer_text(question_id: str, decision, *, worker_mode: bool) -> str:
                 "recorded; no platform submission is required.")
     if worker_mode:
         return (f"Recorded answer for {question_id!r}; "
-                "the Router verifies and submits it now.")
+                "it is kept in result.json for this run.")
     return f"Recorded answer for {question_id!r}."

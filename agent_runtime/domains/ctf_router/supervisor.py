@@ -61,8 +61,8 @@ from .supervisor_support import (
 )
 from .verifier import (
     FLAG_CORRECT_KIND, VERIFY_DUPLICATE, VERIFY_INVALID,
-    VERIFY_PLATFORM_ERROR, VERIFY_TASK_FINISHED, VERIFY_WRONG,
-    FlagVerifier, VerificationResult,
+    VERIFY_PLATFORM_ERROR, VERIFY_TASK_FINISHED, VERIFY_UNCONFIRMED,
+    VERIFY_WRONG, FlagVerifier, VerificationResult,
 )
 from .worker import WorkerHandle, WorkerTask, safe_challenge_dir_name
 
@@ -1745,6 +1745,13 @@ class RouterSupervisor:
                             reason="platform_receipt").to_dict())
                 elif result.status == VERIFY_TASK_FINISHED:
                     self._halt("task_finished", result.reason)
+                elif result.status == VERIFY_UNCONFIRMED:
+                    # 提交由 worker 自己完成；router 只记录候选，不惩罚、不重试。
+                    self._worker_failures[code] = 0
+                    self._emit("flag_candidate_recorded", {
+                        "challenge_code": code,
+                        "question_id": result.question_id,
+                        "note": "worker submits it on the platform itself"})
                 elif result.status == VERIFY_PLATFORM_ERROR and result.retryable:
                     remaining.append(candidate)
                 else:

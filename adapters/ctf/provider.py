@@ -14,55 +14,6 @@ from oi_core.verifier import VerifierDecision
 from .verifier import iter_flag_candidates
 
 
-def receipt_is_correct(response: Any) -> bool:
-    """Interpret the CTF platform submission receipt, not the model's claim."""
-    return bool(isinstance(response, Mapping) and (
-        response.get("correct") is True
-        or response.get("status") in {"correct", "already_solved"}))
-
-
-def platform_decision(response: Any, question_id: str,
-                      evidence_refs: Sequence[str] = ()) -> VerifierDecision:
-    """Map a platform submission receipt onto one verifier decision."""
-    refs = tuple(evidence_refs) + (f"platform-receipt:{question_id}",)
-    if not isinstance(response, Mapping):
-        return VerifierDecision(
-            "needs_review",
-            reason="platform returned no submission receipt")
-    if response.get("not_started"):
-        return VerifierDecision(
-            "not_evaluated",
-            reason=str(response.get("error") or "submission did not start"))
-    if receipt_is_correct(response):
-        return VerifierDecision("accepted", authority="host_receipt",
-                                evidence_refs=refs)
-    error = response.get("error")
-    if error:
-        status = response.get("status_code", response.get("status"))
-        if status == 429 or str(status) == "429" or "429" in str(error):
-            return VerifierDecision("needs_review", reason=str(error)[:200])
-        return VerifierDecision(
-            "needs_review",
-            reason=f"submission outcome unknown: {str(error)[:200]}")
-    return VerifierDecision("rejected", authority="host_receipt",
-                            evidence_refs=refs,
-                            reason=f"platform rejected the answer for {question_id!r}")
-
-
-class PlatformVerifier:
-    """Wrap a platform submit callable; retries and transport stay in it."""
-
-    def __init__(self, submit):
-        if not callable(submit):
-            raise ValueError("platform verifier requires a submit callable")
-        self._submit = submit
-
-    def verify(self, question_id: str, answer: Any, *,
-               evidence_refs: Sequence[str] = ()) -> VerifierDecision:
-        response = self._submit(question_id, answer)
-        return platform_decision(response, question_id, evidence_refs)
-
-
 class CTFModelAdapter:
     """Normalize CTF JSON/DSML calls into complete, correlated tool batches."""
 
@@ -273,8 +224,9 @@ class CTFModelAdapter:
                         candidates.append(value)
             if candidates:
                 content += ("\n\nFlag candidate in this result: " + ", ".join(candidates[:3]) +
-                            ". If it answers a question, call submit_flag with the exact "
-                            "question_id now instead of continuing exploration.")
+                            ". If it looks like the target's flag, verify it and submit "
+                            "it through the platform's own endpoint as your flow doc "
+                            "describes; the harness does not submit for you.")
         return ({"role": "user", "content": content + "\n\nNext tool call?"},)
 
 

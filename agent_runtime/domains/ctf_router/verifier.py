@@ -40,6 +40,7 @@ VERIFY_WRONG = "wrong"
 VERIFY_INVALID = "invalid"
 VERIFY_PLATFORM_ERROR = "platform_error"
 VERIFY_TASK_FINISHED = "task_finished"
+VERIFY_UNCONFIRMED = "unconfirmed"
 
 ACCEPTED_STATUSES = frozenset({VERIFY_CORRECT, VERIFY_DUPLICATE})
 
@@ -95,7 +96,7 @@ class FlagVerifier:
         value = str(raw_value or "").strip()
         question_id = str(raw_question or "flag").strip() or "flag"
         previous = self.board.flag_attempt_status(code, question_id, value)
-        if previous in {"wrong", "invalid", "duplicate"}:
+        if previous in {"wrong", "invalid", "duplicate", "recorded"}:
             self.board.emit_event("flag_attempt_skipped", {
                 "challenge_code": code, "question_id": question_id,
                 "reason": f"already_{previous}"})
@@ -124,6 +125,7 @@ class FlagVerifier:
             VERIFY_WRONG: "wrong",
             VERIFY_INVALID: "invalid",
             VERIFY_PLATFORM_ERROR: "error",
+            VERIFY_UNCONFIRMED: "recorded",
         }.get(result.status)
         if status is not None:
             self.board.record_flag_attempt(
@@ -182,36 +184,19 @@ class FlagVerifier:
                                 flag=flag, question_id=question_id,
                                 candidate=candidate, challenge=challenge)
 
-        try:
-            receipt = self.platform.submit(code, flag, question_id=question_id)
-        except PlatformError as exc:
-            return self._platform_failure(code, flag, question_id, exc,
-                                         candidate, challenge)
-        if str(receipt.get("code") or "").strip().lower() == "duplicate":
-            return self._duplicate_result(
-                code, challenge, candidate, flag, question_id, receipt)
-        correct = (receipt.get("correct") is True
-                   or receipt.get("status") in {"correct", "already_solved"})
-        if not correct:
-            self.board.emit_event("flag_rejected", {
-                "challenge_code": code, "question_id": question_id,
-                "reason": "platform_rejected",
-                "matched_flag_index": receipt.get("matched_flag_index"),
-            })
-            return self._result(VERIFY_WRONG, code, "platform rejected the flag",
-                                flag=flag, question_id=question_id,
-                                candidate=candidate, challenge=challenge,
-                                receipt=receipt)
-
-        updated, solved = self._record_correct(
-            challenge, fact_id=_fact_id(code, question_id), flag=flag,
-            question_id=question_id, evidence_ref=str(candidate.evidence_ref or ""),
-            worker_id=worker_id or candidate.source_call_id or "router",
-            receipt=receipt)
-        return self._result(VERIFY_CORRECT, code, "platform confirmed the flag",
+        # 平台提交不由 router 代劳：每个平台的接口与字段不同，worker 自己按
+        # 平台文档提交。router 只把 candidate 记进本地 ledger，题目的完成态
+        # 由 sync_challenges() 从平台列表同步。
+        worker_note = worker_id or candidate.source_call_id or "router"
+        self.board.emit_event("flag_candidate_recorded", {
+            "challenge_code": code, "question_id": question_id,
+            "flag": flag, "worker_id": worker_note,
+            "note": "the worker submits it through the platform endpoint itself",
+        })
+        return self._result(VERIFY_UNCONFIRMED, code,
+                            "candidate recorded; submission is the worker's own",
                             flag=flag, question_id=question_id,
-                            candidate=candidate, challenge=updated,
-                            solved=solved, receipt=receipt)
+                            candidate=candidate, challenge=challenge)
 
     # ------------------------------------------------------------------
     # validation
@@ -258,125 +243,6 @@ class FlagVerifier:
     def _flag_facts(self, challenge_code: str) -> list[Fact]:
         return [fact for fact in self.board.facts(challenge_code)
                 if fact.kind == FLAG_CORRECT_KIND]
-
-    # ------------------------------------------------------------------
-    # board updates
-    # ------------------------------------------------------------------
-    def _record_correct(self, challenge, *, fact_id: str, flag: str,
-                        question_id: str, evidence_ref: str, worker_id: str,
-                        receipt: Mapping[str, Any]) -> tuple[Any, bool]:
-        existing = self._flag_facts(challenge.code)
-        already = any(fact.statement == flag for fact in existing)
-        if not already:
-            self.board.add_fact(Fact(
-                fact_id=fact_id, challenge_code=challenge.code,
-                kind=FLAG_CORRECT_KIND, statement=flag,
-                evidence_ref=evidence_ref, source_worker=worker_id,
-                confidence=1.0))
-            existing = self._flag_facts(challenge.code)
-
-        receipt_correct = _count(receipt.get("correct_flag_count"))
-        receipt_total = _count(receipt.get("total_flag_count"))
-        total = max(int(challenge.flag_count), receipt_total)
-        target = max(int(challenge.correct_flags), len(existing), receipt_correct)
-        target = min(target, total) if total > 0 else target
-        updated = challenge
-        if target != challenge.correct_flags or receipt_total != challenge.flag_count:
-            updated = replace(challenge, correct_flags=target,
-                              flag_count=total or challenge.flag_count)
-            self.board.upsert_challenges([updated])
-        solved = total > 0 and target >= total
-        if solved and updated.status != CHALLENGE_SOLVED:
-            updated = self.board.set_challenge_status(
-                challenge.code, CHALLENGE_SOLVED,
-                reason="platform_receipt")
-        self.board.emit_event("flag_verified", {
-            "challenge_code": challenge.code, "question_id": question_id,
-            "correct_flags": target, "flag_count": total,
-            "duplicate": already, "solved": solved,
-            # The platform receipt is the completion evidence; keep it queryable.
-            "receipt": dict(receipt or {}),
-        })
-        return updated, solved
-
-    def _duplicate_result(self, code: str, challenge, candidate: FlagCandidate,
-                          flag: str, question_id: str,
-                          receipt: Mapping[str, Any]) -> VerificationResult:
-        """A duplicate receipt never proves this flag was correct.
-
-        It only says the platform saw the value before. Do not write a flag
-        fact or increment the local count from that response alone. Re-read
-        the platform challenge state instead; if its authoritative count is
-        higher than ours, reconcile the count without inventing a fact.
-        """
-        updated, solved, reconciled = self._reconcile_duplicate(
-            challenge, question_id)
-        self.board.emit_event("flag_duplicate", {
-            "challenge_code": code, "question_id": question_id,
-            "local_correct_flags": int(challenge.correct_flags),
-            "correct_flags": int(updated.correct_flags),
-            "reconciled": reconciled, "solved": solved,
-            "fact_written": False,
-        })
-        return self._result(
-            VERIFY_DUPLICATE, code,
-            "platform reported a duplicate; no local flag fact was written",
-            flag=flag, question_id=question_id, candidate=candidate,
-            challenge=updated, solved=solved, receipt=receipt)
-
-    def _reconcile_duplicate(self, challenge, question_id: str):
-        """Adopt a higher platform count after a duplicate receipt."""
-        try:
-            remote_items = self.platform.list_challenges()
-        except PlatformError as exc:
-            self.board.emit_event("flag_duplicate_reconcile_failed", {
-                "challenge_code": challenge.code,
-                "category": exc.category, "reason": str(exc)[:300]})
-            return challenge, False, False
-        remote = next(
-            (item for item in remote_items
-             if str(getattr(item, "code", "")) == challenge.code), None)
-        if remote is None or int(remote.correct_flags) <= int(
-                challenge.correct_flags):
-            return challenge, False, False
-        total = max(int(challenge.flag_count), int(remote.flag_count))
-        updated = replace(challenge, flag_count=total,
-                          correct_flags=min(int(remote.correct_flags), total))
-        self.board.upsert_challenges([updated])
-        solved = total > 0 and updated.correct_flags >= total
-        if solved and updated.status != CHALLENGE_SOLVED:
-            updated = self.board.set_challenge_status(
-                challenge.code, CHALLENGE_SOLVED,
-                reason="platform_duplicate_reconciliation")
-        self.board.emit_event("flag_duplicate_reconciled", {
-            "challenge_code": challenge.code, "question_id": question_id,
-            "local_before": int(challenge.correct_flags),
-            "platform_correct_flags": int(remote.correct_flags),
-            "correct_flags": int(updated.correct_flags), "flag_count": total,
-            "solved": solved, "fact_written": False,
-        })
-        return updated, solved, True
-
-    def _platform_failure(self, code: str, flag: str, question_id: str,
-                          exc: PlatformError, candidate: FlagCandidate,
-                          challenge) -> VerificationResult:
-        if exc.category == ERROR_DUPLICATE:
-            return self._duplicate_result(
-                code, challenge, candidate, flag, question_id, {})
-        self.board.emit_event("flag_submit_failed", {
-            "challenge_code": code, "question_id": question_id,
-            "category": exc.category, "retryable": exc.retryable,
-            "reason": str(exc)[:300],
-        })
-        if exc.category == ERROR_TASK_FINISHED:
-            return self._result(VERIFY_TASK_FINISHED, code,
-                                "platform task has finished",
-                                flag=flag, question_id=question_id,
-                                candidate=candidate, challenge=challenge)
-        return self._result(VERIFY_PLATFORM_ERROR, code, str(exc),
-                            flag=flag, question_id=question_id,
-                            candidate=candidate, challenge=challenge,
-                            retryable=exc.retryable)
 
     @staticmethod
     def _result(status: str, code: str, reason: str, *,

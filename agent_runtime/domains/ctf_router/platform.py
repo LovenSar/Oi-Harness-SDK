@@ -1,13 +1,13 @@
 """Benchmark platform client for the CTF router.
 
-The router is the only control plane that may list, start, close, or submit.
-Workers never receive the platform token. The client speaks the
-``/openapi/v1/challenges`` contract:
+The router is the only control plane that may list, start, or close challenges
+(container lifecycle). It never submits: submission endpoints, bodies, and
+receipts differ per platform, so the model adapts to them at run time. The
+client speaks the ``/openapi/v1/challenges`` contract:
 
 - ``GET  /openapi/v1/challenges``
 - ``POST /openapi/v1/challenges/start?unique_code=...``
 - ``POST /openapi/v1/challenges/close?unique_code=...``
-- ``POST /openapi/v1/challenges/submit`` with a JSON body.
 
 The token travels only in the ``BENCHMARK_TOKEN`` request header. It is never
 placed in a URL, an exception message, an event payload, or ``repr``.
@@ -155,12 +155,8 @@ class PlatformClient:
                            timeout=max(self.timeout, 60.0))
         return value if isinstance(value, Mapping) else {}
 
-    def submit(self, challenge_code: str, flag: str,
-               question_id: str = "") -> Mapping[str, Any]:
-        body = {"unique_code": _code(challenge_code), "flag": str(flag)}
-        value = self._call("POST", "/openapi/v1/challenges/submit",
-                           body=body, timeout=self.timeout)
-        return value if isinstance(value, Mapping) else {}
+    # 平台提交（POST /openapi/v1/challenges/submit）不由底座实现：提交接口、
+    # 字段与回执语义因平台而异，由模型在运行时按平台文档自行调用。
 
     # ------------------------------------------------------------------
     # transport

@@ -17,7 +17,6 @@ from .skills import format_skills, select_skills
 from .state import PlanStep, RuntimeState
 from .storage import RuntimeStoreError, SQLiteRuntimeStore
 from .tools import TOOL_SPECS, ToolEffect, ToolSpec, format_catalog, validate_tool_call
-from .domains.ctf import receipt_is_correct
 from .verifier import (LocalVerifier, ReproductionVerifier, Verifier,
                        VerifierDecision, answer_error, completion_label,
                        COMPLETION_LABELS,
@@ -34,7 +33,6 @@ __all__ = ["AgentRuntime", "RuntimeHooks", "ContextualModelAdapter", "ModelReque
            "answer_error", "is_placeholder_flag", "normalize_answer", "submission_value",
            "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
            "select_verifier", "completion_label", "COMPLETION_LABELS",
-           "receipt_is_correct",
            "TOOL_SPECS",
            "ToolEffect", "ToolSpec", "format_catalog", "validate_tool_call", "format_skills",
            "select_skills", "RuntimeStoreError", "SQLiteRuntimeStore"]
