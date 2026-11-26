@@ -4,12 +4,14 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import math
+import os
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 
 from ..capabilities import DomainCapabilities, default_capabilities
+from ..model_capabilities import ModelCapabilities
 from ..contracts import (
     ModelResponse,
     ModelRequestContext,
@@ -65,6 +67,18 @@ def _default_uuid_factory() -> str:
     return uuid4().hex
 
 
+def _env_int(name: str, default: int) -> int:
+    """Read a positive-ish int from ``name``; blank/unset falls back to default.
+
+    Kept parity with the old module-level constant parsing: a present but
+    non-numeric value still raises ValueError rather than being guessed.
+    """
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return int(raw)
+
+
 class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
     """Drive complete model/tool turns while keeping domain effects injected."""
 
@@ -103,7 +117,17 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         fallback_model: ModelAdapter | None = None,
         fallback_threshold: int = 3,
         capabilities: DomainCapabilities | None = None,
+        model_capabilities: ModelCapabilities | None = None,
+        max_output_continuations: int = 2,
+        micro_compact_min_chars: int | None = None,
+        micro_compact_keep_recent: int | None = None,
+        micro_compact_idle_secs: int | None = None,
     ) -> None:
+        """Assemble the runtime: model/tools/context plus injectable tunables.
+
+        输入各适配器与配置，无返回；前置为模型/工具满足对应协议。易误解点：
+        ``capabilities`` 是领域能力钩子，``model_capabilities`` 才是上游模型能力契约。
+        """
         if not isinstance(task_id, str):
             raise TypeError("task_id must be a string")
         if capabilities is None:
@@ -180,6 +204,25 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 raise ValueError("model token limits require a request token estimator")
         if max_parallel_tools < 1:
             raise ValueError("max_parallel_tools must be positive")
+        # Micro-compact thresholds fall back to the same environment variables
+        # the old module-level constants read; an explicit injection wins and is
+        # validated below. A blank/empty env var behaves like an unset one.
+        if micro_compact_min_chars is None:
+            micro_compact_min_chars = _env_int("CHAMPION_MICRO_COMPACT_MIN_CHARS", 200_000)
+        if micro_compact_keep_recent is None:
+            micro_compact_keep_recent = _env_int("CHAMPION_MICRO_COMPACT_KEEP_RECENT", 8)
+        if micro_compact_idle_secs is None:
+            micro_compact_idle_secs = _env_int("CHAMPION_MICRO_COMPACT_IDLE_SECS", 300)
+        for name, value in (
+            ("max_output_continuations", max_output_continuations),
+            ("micro_compact_min_chars", micro_compact_min_chars),
+            ("micro_compact_keep_recent", micro_compact_keep_recent),
+            ("micro_compact_idle_secs", micro_compact_idle_secs),
+        ):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if model_capabilities is not None and not isinstance(model_capabilities, ModelCapabilities):
+            raise TypeError("model_capabilities must be a ModelCapabilities or None")
         for name, callback in (
                 ("uuid_factory", uuid_factory),
                 ("micro_compact", micro_compact),
@@ -206,6 +249,13 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._fallback_model = fallback_model
         self._fallback_threshold = max(1, int(fallback_threshold))
         self._runtime_conn_streak = 0
+        # Injected tunables: continuation budget and micro-compact thresholds
+        # are per-run so they can be ablated without editing module globals.
+        self._model_capabilities = model_capabilities
+        self._max_output_continuations = max_output_continuations
+        self._micro_compact_min_chars = micro_compact_min_chars
+        self._micro_compact_keep_recent = micro_compact_keep_recent
+        self._micro_compact_idle_secs = micro_compact_idle_secs
         self._turn_id = ""
         self.max_turns = max_turns
         self.request_budget = budget

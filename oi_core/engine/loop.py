@@ -31,15 +31,11 @@ from .hooks import (
 )
 from ..observability.probes import message_shape, safe_metrics
 from .adapters import _estimate_request_tokens
+from .control import ControlEvent, ControlState, ControlDecision, NextAction, decide_next
 from .intent import ResponseIntent, classify_response
 
 MODEL_TEXT_PREVIEW = 4000
 MODEL_REASONING_PREVIEW = 4000
-# 轻量压缩触发阈值（字符）与保留最近工具结果数。小上下文不清空旧工具结果，
-# 避免"失忆"并保留前缀缓存；体量超阈值才清，超窗仍由全量压缩兜底。
-MICRO_COMPACT_MIN_CHARS = int(os.environ.get("CHAMPION_MICRO_COMPACT_MIN_CHARS", "200000"))
-MICRO_COMPACT_KEEP_RECENT = int(os.environ.get("CHAMPION_MICRO_COMPACT_KEEP_RECENT", "8"))
-MICRO_COMPACT_IDLE_SECS = int(os.environ.get("CHAMPION_MICRO_COMPACT_IDLE_SECS", "300"))
 
 
 def _emit_budget_warn(runtime) -> None:
@@ -77,7 +73,7 @@ def _runtime_monotonic(runtime) -> float:
 
 
 def _micro_idle_expired(runtime) -> bool:
-    """B7：距上次助手消息超过空闲阈值（提示缓存过期）才触发；首轮/时钟异常不触发。"""
+    """B7：距上次助手消息超过注入的空闲阈值（提示缓存过期）才触发；首轮/时钟异常不触发。"""
     last = getattr(runtime, "_last_assistant_at", None)
     if last is None:
         return False
@@ -90,12 +86,11 @@ def _micro_idle_expired(runtime) -> bool:
     else:
         now = time.monotonic()
     try:
-        return (now - last) >= MICRO_COMPACT_IDLE_SECS
+        return (now - last) >= getattr(runtime, "_micro_compact_idle_secs", 300)
     except Exception:
         return False
 # 供应商原始截断标记。length / max_tokens 表示输出限额截断，可续作。
 _OUTPUT_TRUNCATION_REASONS = frozenset({"length", "max_tokens"})
-_MAX_OUTPUT_CONTINUATIONS = 2
 _OUTPUT_CONTINUATION_PROMPT = (
     "上一段输出在断点处被截断。请从断点继续，不要重复已输出内容。"
 )
@@ -178,6 +173,15 @@ class RunLoopMixin:
             self._emit(
                 "runtime_error", category="hook",
                 error=f"{type(exc).__name__}: {exc}"[:1000])
+
+    def _decide(self, event: ControlEvent, **facts: Any) -> ControlDecision:
+        """采集事实交 control 纯决策表；不发事件、不改状态。输入事件+分支事实，输出 ControlDecision；
+        前置 journal/deadline/cancel/budget 已可读；reason 仅兜底，异常串与记录文案由 loop 逐字保留。"""
+        state = ControlState(journal_error=self._journal_error,
+            deadline_reached=self._stop_status() is RunStatus.DEADLINE_EXCEEDED,
+            cancelled=self.cancel_event.is_set(), budget_exhausted=self.request_budget.exhausted,
+            budget_reason=self.request_budget.exhausted_reason or "", **facts)
+        return decide_next(event, state)
 
     def run(self) -> RunResult:
         timer = (schedule_deadline_cancellation(self.cancel_event, self.deadline)
@@ -334,10 +338,10 @@ class RunLoopMixin:
             # 轻量压缩按体量触发：历史小于阈值时保留全部工具结果（防失忆、
             # 保前缀缓存），超过阈值才清空旧工具结果内容。
             micro_compacted = False
-            if (original_shape["message_chars"] >= MICRO_COMPACT_MIN_CHARS
+            if (original_shape["message_chars"] >= self._micro_compact_min_chars
                     or _micro_idle_expired(self)):
                 request_messages, micro_compacted = self._micro_compact(
-                    request_messages, keep_recent=MICRO_COMPACT_KEEP_RECENT)
+                    request_messages, keep_recent=self._micro_compact_keep_recent)
             context_output_limit = None
             compacted = micro_compacted
             context_event_payload = None
@@ -482,9 +486,9 @@ class RunLoopMixin:
                                        if tracks_request_budget else None)
                     response = contextual_complete(
                         request_messages,
-                        ModelRequestContext(self.cancel_event,
-                                            reserve_attempt if tracks_request_budget else None,
-                                            self.deadline, request_output_tokens),
+                        ModelRequestContext(self.cancel_event, reserve_attempt if tracks_request_budget else None,
+                            self.deadline, request_output_tokens,
+                            capabilities=getattr(self, "_model_capabilities", None)),
                     )
                 else:
                     if not self.request_budget.reserve_attempt():
@@ -508,7 +512,8 @@ class RunLoopMixin:
                 attempts = (self.request_budget.attempts_used - attempts_before
                             if tracks_request_budget else 1)
                 record_usage(attempts, None, None)
-                status, error = RunStatus.PROTOCOL_ERROR, str(exc)
+                decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+                status, error = decision.status or RunStatus.PROTOCOL_ERROR, str(exc)
                 error_kind = "protocol"
                 retryable = False
                 self._emit("runtime_error", category="protocol", error=error,
@@ -521,7 +526,11 @@ class RunLoopMixin:
                     settle_model_tokens(exc.input_tokens, exc.output_tokens)
                     finish_model_call()
                     failure = self._compaction_failure(exc)
-                    if failure["stopped_status"] != RunStatus.BUDGET_EXCEEDED:
+                    decision = self._decide(
+                        ControlEvent.MODEL_CONTEXT_LIMIT,
+                        compaction_circuit_open=failure["stopped_status"] == RunStatus.BUDGET_EXCEEDED,
+                        targeted_recovery_used=self._overflow_recovery.targeted_recoveries > 0)
+                    if decision.action is NextAction.COMPACT_RETRY:
                         try:
                             self._overflow_recovery.begin_targeted_recovery()
                         except CompactionError:
@@ -544,28 +553,27 @@ class RunLoopMixin:
                 } and exc.input_tokens is None and exc.output_tokens is None):
                     record_usage(attempts, exc.input_tokens, exc.output_tokens)
                 stopped = self._stop_status()
-                status = (stopped if stopped is not None else
-                          RunStatus.BUDGET_EXCEEDED
-                          if exc.kind == ModelErrorKind.BUDGET_EXCEEDED else RunStatus.MODEL_ERROR)
                 error = str(exc)[:1000]
                 error_kind = exc.kind.value
                 retryable = exc.retryable
-                # D5：连续连接/超时失败计数；达阈值且配置了 fallback 则运行期切换并继续，
-                # 复用同一 budget/deadline/usage；未配置 fallback 维持原 break 行为。
-                if exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION):
-                    self._runtime_conn_streak += 1
-                else:
-                    self._runtime_conn_streak = 0
-                if (self._fallback_model is not None and stopped is None
-                        and exc.kind in (ModelErrorKind.TIMEOUT,
-                                         ModelErrorKind.CONNECTION)):
-                    if self._runtime_conn_streak >= self._fallback_threshold:
-                        self.model = self._fallback_model
-                        self._runtime_conn_streak = 0
-                        self._emit("model_fallback", reason="connection_failures",
-                                   threshold=self._fallback_threshold,
-                                   error_kind=error_kind)
+                is_connection = exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION)
+                # D5：连续连接/超时失败计数；是否切 fallback、是否重试由 control 决策表给出。
+                self._runtime_conn_streak = self._runtime_conn_streak + 1 if is_connection else 0
+                decision = self._decide(
+                    ControlEvent.MODEL_CONNECTION_FAILURE if is_connection else ControlEvent.MODEL_OTHER_ERROR,
+                    connection_streak=self._runtime_conn_streak,
+                    fallback_threshold=self._fallback_threshold,
+                    fallback_available=self._fallback_model is not None)
+                if decision.action is NextAction.SWITCH_FALLBACK:
+                    self.model, self._runtime_conn_streak = self._fallback_model, 0
+                    self._emit("model_fallback", reason="connection_failures",
+                               threshold=self._fallback_threshold, error_kind=error_kind)
                     continue
+                if decision.action is NextAction.RETRY:
+                    continue
+                status = stopped or (RunStatus.BUDGET_EXCEEDED
+                    if exc.kind == ModelErrorKind.BUDGET_EXCEEDED
+                    else decision.status or RunStatus.MODEL_ERROR)
                 if stopped is not None:
                     self._emit("run_stopped", reason=status.value, phase="model",
                                error_kind=error_kind, error=error,
@@ -601,7 +609,8 @@ class RunLoopMixin:
                     self._emit("run_stopped", reason=status.value, phase="model",
                                duration_seconds=round(elapsed, 3))
                 else:
-                    status, error = RunStatus.MODEL_ERROR, f"{type(exc).__name__}: {exc}"[:1000]
+                    decision = self._decide(ControlEvent.MODEL_OTHER_ERROR)
+                    status, error = decision.status or RunStatus.MODEL_ERROR, f"{type(exc).__name__}: {exc}"[:1000]
                     error_kind = "unknown"
                     retryable = False
                     self._emit("runtime_error", category="model", error=error,
@@ -627,7 +636,8 @@ class RunLoopMixin:
             intent = classify_response(
                 response, duplicate_call_ids=frozenset(duplicate))
             if intent.kind is ResponseIntent.PROTOCOL_DUPLICATE_CALL:
-                status, error = RunStatus.PROTOCOL_ERROR, intent.reason
+                decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+                status, error = decision.status or RunStatus.PROTOCOL_ERROR, intent.reason
                 self._emit("runtime_error", category="protocol", error=error)
                 results_seen.extend(
                     ToolResult(call.id, call.name,
@@ -639,7 +649,8 @@ class RunLoopMixin:
                     status, error = self._persistence_failure()
                 break
             if intent.kind is ResponseIntent.PROTOCOL_MISSING_HISTORY:
-                status, error = RunStatus.PROTOCOL_ERROR, intent.reason
+                decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+                status, error = decision.status or RunStatus.PROTOCOL_ERROR, intent.reason
                 self._emit("runtime_error", category="protocol", error=error)
                 if self._journal_error:
                     status, error = self._persistence_failure()
@@ -667,7 +678,7 @@ class RunLoopMixin:
                                output_limit=raised)
                     self.lifecycle.transition(LifecycleState.PAUSED)
                     continue
-            will_continue = truncated and continuation_count < _MAX_OUTPUT_CONTINUATIONS
+            will_continue = truncated and continuation_count < self._max_output_continuations
             if self.journal is not None:
                 try:
                     self.journal.commit_model_response(self.session_id, self.run_id,
@@ -799,7 +810,8 @@ class RunLoopMixin:
                 if any(not isinstance(item, Mapping) for item in result_messages):
                     raise ProtocolError("tool result adapter must return message objects")
             except Exception as exc:
-                status, error = RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
+                decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+                status, error = decision.status or RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
                 self._emit("runtime_error", category="protocol", error=error)
                 if self._journal_error:
                     status, error = self._persistence_failure()
@@ -822,33 +834,28 @@ class RunLoopMixin:
                     status, error = self._persistence_failure()
                 break
             needs_followup = True
-            if any(result.side_effect_unknown for result in results):
-                status = RunStatus.NEEDS_RECONCILIATION
-                error = "one or more tool side effects have an unknown outcome"
-                self._emit("needs_reconciliation", calls=[
-                    result.call_id for result in results if result.side_effect_unknown
-                ])
+            unknown_ids = [r.call_id for r in results if r.side_effect_unknown]
+            approval_ids = [r.call_id for r in results if r.status == "approval_required"]
+            failed_approval_records = [r for r in results if r.status == "not_started"
+                and r.error.startswith("approval request persistence failed:")]
+            decision = self._decide(ControlEvent.TOOLS_COMPLETED,
+                side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
+                approval_persist_failed=bool(failed_approval_records))
+            if decision.status is RunStatus.NEEDS_RECONCILIATION:
+                status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
+                self._emit("needs_reconciliation", calls=unknown_ids)
                 if self._journal_error:
                     status, error = self._persistence_failure()
                 break
-            if any(result.status == "approval_required" for result in results):
-                status = RunStatus.WAITING_APPROVAL
-                error = "one or more tool calls require explicit authorization"
-                self._emit("run_waiting_approval", calls=[
-                    result.call_id for result in results if result.status == "approval_required"
-                ])
-                if self._journal_error:
-                    status, error = self._persistence_failure()
-                break
-            failed_approval_records = [
-                result for result in results
-                if result.status == "not_started"
-                and result.error.startswith("approval request persistence failed:")
-            ]
-            if failed_approval_records:
-                status = RunStatus.PERSISTENCE_ERROR
-                error = failed_approval_records[0].error
+            if decision.status is RunStatus.PERSISTENCE_ERROR:
+                status, error = RunStatus.PERSISTENCE_ERROR, failed_approval_records[0].error
                 self._emit("runtime_error", category="approval", error=error)
+                if self._journal_error:
+                    status, error = self._persistence_failure()
+                break
+            if decision.status is RunStatus.WAITING_APPROVAL:
+                status, error = RunStatus.WAITING_APPROVAL, "one or more tool calls require explicit authorization"
+                self._emit("run_waiting_approval", calls=approval_ids)
                 if self._journal_error:
                     status, error = self._persistence_failure()
                 break
@@ -856,11 +863,14 @@ class RunLoopMixin:
             if status != RunStatus.COMPLETED:
                 break
 
-        if status == RunStatus.COMPLETED and self.max_turns and turns >= self.max_turns:
+        if status == RunStatus.COMPLETED:
             # A final text response on the last allowed turn is complete; a tool batch needs another model turn.
-            if needs_followup:
+            decision = self._decide(
+                ControlEvent.TURN_LIMIT,
+                turn=turns, max_turns=self.max_turns, needs_followup=needs_followup)
+            if decision.status is RunStatus.MAX_TURNS:
                 status = RunStatus.MAX_TURNS
-                error = "model turn limit reached after tools completed"
+                error = decision.reason or "model turn limit reached after tools completed"
                 self._emit("turn_limit", limit=self.max_turns)
                 if self._journal_error:
                     status, error = self._persistence_failure()

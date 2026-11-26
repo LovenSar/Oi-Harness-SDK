@@ -1,0 +1,110 @@
+"""ModelCapabilities contract atoms: source priority, assumed trace, degradation.
+
+Pure resolver tests: no network, no urllib, no real catalog call. Malformed or
+missing input degrades to the next source; an assumed fallback must stay
+traceable through ``assumed_fields`` and the optional ``on_assumed`` callback.
+"""
+from __future__ import annotations
+
+from oi_core.model_capabilities import (
+    CapabilitySource,
+    ModelCapabilities,
+    capabilities_from_catalog,
+    catalog_entry,
+    resolve_model_capabilities,
+)
+
+
+def test_declared_wins_over_catalog():
+    """显式配置压过目录：同一字段取 explicit 值，source=declared。"""
+    cap = resolve_model_capabilities(
+        explicit={"context_window_tokens": 128000},
+        catalog={"context_window_tokens": 64000},
+    )
+    assert cap.context_window_tokens == 128000
+    assert cap.source is CapabilitySource.DECLARED
+
+
+def test_catalog_wins_over_probed():
+    """无显式配置时目录压过运行时探测，source=catalog。"""
+    cap = resolve_model_capabilities(
+        catalog={"context_window_tokens": 64000},
+        probe={"context_window_tokens": 32000},
+    )
+    assert cap.context_window_tokens == 64000
+    assert cap.source is CapabilitySource.CATALOG
+
+
+def test_probed_wins_over_assumed():
+    """无显式/目录时探测值生效，source=probed。"""
+    cap = resolve_model_capabilities(probe={"max_output_tokens": 4096})
+    assert cap.max_output_tokens == 4096
+    assert cap.source is CapabilitySource.PROBED
+
+
+def test_assumed_fallback_is_traced():
+    """全缺省回落类型默认值：source=assumed，字段留痕且回调被调用。"""
+    seen: list[tuple[CapabilitySource, tuple[str, ...]]] = []
+    cap = resolve_model_capabilities(on_assumed=lambda s, f: seen.append((s, f)))
+    assert cap.source is CapabilitySource.ASSUMED
+    assert "context_window_tokens" in cap.assumed_fields
+    assert "supports_tools" in cap.assumed_fields
+    assert seen == [(CapabilitySource.ASSUMED, cap.assumed_fields)]
+
+
+def test_partial_declared_leaves_rest_assumed():
+    """显式只覆盖部分字段；其余回落 assumed 并记录，已覆盖字段不留痕。"""
+    cap = resolve_model_capabilities(
+        explicit={"context_window_tokens": 128000, "supports_tools": True})
+    assert cap.source is CapabilitySource.DECLARED
+    assert "context_window_tokens" not in cap.assumed_fields
+    assert "supports_tools" not in cap.assumed_fields
+    assert "max_output_tokens" in cap.assumed_fields
+    assert cap.supports_tools is True
+
+
+def test_bad_values_degrade_to_next_source():
+    """坏数值/非布尔/非标 modalities 被丢弃，向下一档回落而不是猜值。"""
+    cap = resolve_model_capabilities(
+        catalog={"context_window_tokens": "abc", "supports_tools": "yes",
+                 "parallel_tool_calls": 1, "input_modalities": "text"},
+        probe={"context_window_tokens": 32000, "supports_tools": False})
+    assert cap.context_window_tokens == 32000
+    assert cap.supports_tools is False
+    assert cap.parallel_tool_calls is False
+    assert cap.input_modalities == frozenset()
+
+
+def test_catalog_entry_handles_malformed_payload():
+    """目录响应缺 data、非序列、模型不存在时返回 None，不抛异常。"""
+    assert catalog_entry({"data": [{"id": "m1"}]}, "m1")["id"] == "m1"
+    assert catalog_entry({"data": []}, "m1") is None
+    assert catalog_entry("not-a-body", "m1") is None
+    assert catalog_entry(None, "m1") is None
+    assert catalog_entry({"data": {"id": "m1"}}, "m1") is None
+
+
+def test_capabilities_from_catalog_maps_known_keys():
+    """目录条目把 context/output/modalities 白名单字段映射到能力快照。"""
+    item = {
+        "id": "m1",
+        "limit": {"context": 128000, "max_output_tokens": 4096},
+        "modalities": ["text", "image"],
+    }
+    extracted = capabilities_from_catalog(item)
+    assert extracted["context_window_tokens"] == 128000
+    assert extracted["max_output_tokens"] == 4096
+    assert extracted["input_modalities"] == frozenset({"text", "image"})
+
+
+def test_capabilities_from_catalog_empty_on_bad_item():
+    """坏条目或缺字段返回空映射，交由解析器降级。"""
+    assert capabilities_from_catalog(None) == {}
+    assert capabilities_from_catalog({"limit": {"context": -5}}) == {}
+    assert capabilities_from_catalog({"modalities": 123}) == {}
+
+
+def test_source_enum_has_four_ranks():
+    """source 取值只能是 declared/catalog/probed/assumed 四档。"""
+    assert {s.value for s in CapabilitySource} == {"declared", "catalog", "probed", "assumed"}
+    assert isinstance(resolve_model_capabilities(), ModelCapabilities)

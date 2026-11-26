@@ -9,6 +9,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 
+from .model_capabilities import ModelCapabilities
+
 
 class ProtocolError(ValueError):
     """A model response cannot safely be represented as runtime messages."""
@@ -463,6 +465,10 @@ class ModelRequestContext:
     reserve_attempt: Callable[[], bool] | None
     deadline: float | None = None
     max_output_tokens: int | None = None
+    # Structured upstream capabilities; None keeps the legacy request path
+    # unchanged. Appended at the end so existing positional construction
+    # (cancel_event, reserve_attempt, deadline, max_output_tokens) is stable.
+    capabilities: ModelCapabilities | None = None
 
     def __post_init__(self) -> None:
         if self.reserve_attempt is not None and not callable(self.reserve_attempt):
@@ -474,6 +480,8 @@ class ModelRequestContext:
         if (self.max_output_tokens is not None
                 and (type(self.max_output_tokens) is not int or self.max_output_tokens < 1)):
             raise ProtocolError("max_output_tokens must be a positive integer or None")
+        if self.capabilities is not None and not isinstance(self.capabilities, ModelCapabilities):
+            raise ProtocolError("capabilities must be a ModelCapabilities or None")
 
 
 def _finite_timestamp(value: int | float) -> bool:

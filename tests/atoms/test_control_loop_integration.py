@@ -1,0 +1,231 @@
+"""C-group integration atoms: control decisions executed by the loop.
+
+These tests drive a real AgentRuntime with fakes only: no network, no disk,
+no real clock. They lock the observable contract after control was wired in:
+event kinds, payload keys, and verbatim messages must match the pre-change
+behavior; conflict resolution must come from ``decide_next`` rather than an
+inline branch.
+"""
+from __future__ import annotations
+
+from fake_kit import FakeModel, FakeTool, MemoryJournal, assistant, tool_call
+
+from oi_core.contracts import (
+    ModelResponse,
+    ProtocolError,
+    RunStatus,
+    ToolCall,
+)
+from oi_core.engine.control import ControlEvent
+from oi_core.engine.loop import _micro_idle_expired
+from oi_core.engine.runtime import AgentRuntime
+from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
+from oi_core.policy._core import (
+    PolicyAction,
+    PolicyDecision,
+    PolicyRequest,
+    arguments_digest,
+)
+from oi_core.tools._core import ToolEffect, ToolSpec
+
+
+class _Policy:
+    """Fixed-action policy that shapes a valid PolicyDecision for the call."""
+
+    version = "v1"
+
+    def __init__(self, action: PolicyAction) -> None:
+        self.action = action
+
+    def authorize(self, request: PolicyRequest) -> PolicyDecision:
+        call = request.call
+        return PolicyDecision(
+            self.action, "v1", "test-rule",
+            arguments_sha256=arguments_digest(call),
+            workspace=request.workspace, call_id=call.id, tool_name=call.name,
+        )
+
+
+_PROBE = ToolSpec("probe", (), effect=ToolEffect.WRITE)
+
+
+def _build(model, *, tools=None, journal=None, policy=None, specs=None, **kwargs):
+    """Assemble a runtime bound to one user turn; defaults mirror FakeTool."""
+    return AgentRuntime(
+        model=model,
+        tools=tools or FakeTool(),
+        messages=[{"role": "user", "content": "hi"}],
+        journal=journal,
+        policy=policy or _Policy(PolicyAction.ALLOW),
+        tool_specs=specs or {"probe": _PROBE},
+        max_turns=kwargs.pop("max_turns", 1),
+        **kwargs,
+    )
+
+
+def _events(journal: MemoryJournal) -> list[tuple[str, dict]]:
+    return [(event.kind, dict(event.payload)) for event in journal.events]
+
+
+def _tool_response(call_id: str = "c1", name: str = "probe") -> ModelResponse:
+    return ModelResponse(
+        text="go",
+        tool_calls=(ToolCall(id=call_id, name=name, arguments={"q": "x"}),),
+        history_items=({"role": "assistant", "content": "go"},),
+    )
+
+
+# ── 终止分支对照：事件 kind、payload 键与文案逐字兼容 ──────────────────────
+
+
+def test_protocol_error_keeps_event_and_message():
+    """协议错误：终态 PROTOCOL_ERROR，runtime_error(protocol)，文案为异常串。"""
+    journal = MemoryJournal()
+    model = FakeModel([ProtocolError("bad proto")])
+
+    result = _build(model, journal=journal).run()
+
+    assert result.status is RunStatus.PROTOCOL_ERROR
+    proto = [payload for kind, payload in _events(journal) if kind == "runtime_error"]
+    assert proto and proto[0]["category"] == "protocol"
+    assert proto[0]["error"] == "bad proto"
+
+
+def test_other_model_error_keeps_event():
+    """其它模型错误：终态 MODEL_ERROR，runtime_error(model)，错误串保留。"""
+    journal = MemoryJournal()
+    model = FakeModel([ModelRequestError("boom", kind=ModelErrorKind.SERVER)])
+
+    result = _build(model, journal=journal).run()
+
+    assert result.status is RunStatus.MODEL_ERROR
+    model_events = [payload for kind, payload in _events(journal) if kind == "runtime_error"]
+    assert model_events and model_events[0]["category"] == "model"
+    assert "boom" in model_events[0]["error"]
+
+
+def test_turn_limit_emits_verbatim_message():
+    """轮次上限：MAX_TURNS + turn_limit 事件，文案逐字保留。"""
+    journal = MemoryJournal()
+    model = FakeModel([_tool_response()])
+
+    result = _build(model, journal=journal, max_turns=1).run()
+
+    assert result.status is RunStatus.MAX_TURNS
+    limit = [payload for kind, payload in _events(journal) if kind == "turn_limit"]
+    assert limit and limit[0]["limit"] == 1
+    assert result.error == "model turn limit reached after tools completed"
+
+
+def test_approval_required_waits_with_calls():
+    """待审批：WAITING_APPROVAL，run_waiting_approval 事件带 calls，文案逐字。"""
+    journal = MemoryJournal()
+    model = FakeModel([_tool_response()])
+
+    result = _build(model, journal=journal, policy=_Policy(PolicyAction.REQUIRE_APPROVAL)).run()
+
+    assert result.status is RunStatus.WAITING_APPROVAL
+    waiting = [payload for kind, payload in _events(journal) if kind == "run_waiting_approval"]
+    assert waiting and waiting[0]["calls"] == ["c1"]
+    assert result.error == "one or more tool calls require explicit authorization"
+
+
+def test_unknown_side_effect_reconciles():
+    """未知副作用：NEEDS_RECONCILIATION，needs_reconciliation 事件带 calls。"""
+    journal = MemoryJournal()
+    tools = FakeTool({"probe": RuntimeError("write failed")})
+    model = FakeModel([_tool_response()])
+
+    result = _build(model, tools=tools, journal=journal).run()
+
+    assert result.status is RunStatus.NEEDS_RECONCILIATION
+    recon = [payload for kind, payload in _events(journal) if kind == "needs_reconciliation"]
+    assert recon and recon[0]["calls"] == ["c1"]
+    assert result.error == "one or more tool side effects have an unknown outcome"
+
+
+# ── 冲突胜出：审批写入失败压过待审批，决策来自 decide_next ─────────────────
+
+
+def test_persist_failed_outranks_approval_required():
+    """同一批既待审批又写入失败：control 判 PERSISTENCE_ERROR（旧内联会先 WAITING_APPROVAL）。"""
+    runtime = _build(FakeModel([assistant("done")]))
+    decision = runtime._decide(
+        ControlEvent.TOOLS_COMPLETED,
+        approval_required=True, approval_persist_failed=True)
+
+    assert decision.status is RunStatus.PERSISTENCE_ERROR
+    assert decision.action.value == "stop"
+
+
+# ── fallback 切换：达阈值切到备用模型并发 model_fallback 事件 ─────────────
+
+
+def test_connection_failure_switches_fallback_at_threshold():
+    """连接失败达阈值切 fallback；model_fallback 事件带 threshold 与 error_kind。"""
+    journal = MemoryJournal()
+    primary = FakeModel([
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+    ])
+    backup = FakeModel([assistant("recovered")])
+
+    result = _build(primary, journal=journal, fallback_model=backup,
+                    fallback_threshold=2, max_turns=5).run()
+
+    fallback_events = [payload for kind, payload in _events(journal) if kind == "model_fallback"]
+    assert fallback_events and fallback_events[0]["threshold"] == 2
+    assert fallback_events[0]["reason"] == "connection_failures"
+    assert backup.complete_calls + backup.context_calls >= 1
+    assert result.status is RunStatus.COMPLETED
+
+
+# ── 能力接线：注入的 ModelCapabilities 进入请求上下文 ───────────────────────
+
+
+def test_capabilities_flow_into_request_context():
+    """注入能力快照后，ModelRequestContext.capabilities 携带同一快照；缺省为 None。"""
+    capabilities = ModelCapabilities(
+        context_window_tokens=128000, supports_tools=True,
+        source=CapabilitySource.DECLARED)
+    model = FakeModel([assistant("done")])
+
+    runtime = _build(model, model_capabilities=capabilities, context_window_tokens=128000)
+    result = runtime.run()
+
+    assert result.status is RunStatus.COMPLETED
+    context = model.requests[0]["context"]
+    assert context.capabilities is capabilities
+
+    plain = FakeModel([assistant("done")])
+    _build(plain, context_window_tokens=128000).run()
+    assert plain.requests[0]["context"].capabilities is None
+
+
+# ── 常量参数化：注入非默认值生效，缺省保持旧行为 ──────────────────────────
+
+
+def test_continuation_limit_is_injectable():
+    """续写次数上限可注入；缺省为 2。"""
+    one = _build(FakeModel([assistant("done")]), max_output_continuations=1)
+    assert one._max_output_continuations == 1
+    default = _build(FakeModel([assistant("done")]))
+    assert default._max_output_continuations == 2
+
+
+def test_micro_compact_thresholds_are_injectable():
+    """micro compact 字符阈值/保留数/空闲秒可注入；实例属性随注入值变化。"""
+    runtime = _build(
+        FakeModel([assistant("done")]),
+        micro_compact_min_chars=1234, micro_compact_keep_recent=3,
+        micro_compact_idle_secs=7)
+    assert runtime._micro_compact_min_chars == 1234
+    assert runtime._micro_compact_keep_recent == 3
+    assert runtime._micro_compact_idle_secs == 7
+
+
+def test_micro_idle_uses_injected_idle_secs():
+    """空闲判定读注入的 idle 秒；首轮无时间戳不触发。"""
+    runtime = _build(FakeModel([assistant("done")]), micro_compact_idle_secs=1)
+    assert _micro_idle_expired(runtime) is False
