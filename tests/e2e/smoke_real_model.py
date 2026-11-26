@@ -710,7 +710,7 @@ def run_once(run_index: int, root_dir: Path) -> dict[str, Any]:
 
 def main() -> int:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    root_dir = REPO_ROOT / "_temp" / f"smoke-v5-{timestamp}"
+    root_dir = REPO_ROOT / "_temp" / f"smoke-v6-{timestamp}"
     root_dir.mkdir(parents=True, exist_ok=True)
 
     runs: list[dict[str, Any]] = []
