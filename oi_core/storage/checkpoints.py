@@ -253,12 +253,10 @@ class CheckpointMixin:
         前置：session 标识为非空字符串；不存在的 session 按无快照处理返回 None。
         易误解点：checkpoint 内的 id 列表只作提示，状态结论以两张调用/审批账为准；
         本方法只读不写，不改既有结果校验链；不固化任何领域或平台字段。
+        实现顺序与 E2 契约一致：先按两张账反查未决调用与待审批（结论不依赖快照行），
+        再读 latest checkpoint 取 turn/预算/position 提示；账本查询在前，快照读取在后。
         """
-        latest = self.latest_checkpoint_for_resume(session_id)
-        if latest is None:
-            return None
-        state = latest["state"]
-
+        # ② 先跑权威账本校验链：未决调用与待审批一律反查调用账/审批账。
         query_pending = getattr(self, "list_pending_invocations", None)
         if callable(query_pending):
             unfinished = [
@@ -270,6 +268,12 @@ class CheckpointMixin:
             # 兼容旧桩：无按状态查方法时，未决清单留空，状态决策只依赖审批账。
             unfinished = []
         pending_approvals = self._pending_approvals_for_resume(session_id)
+
+        # ③ 再读 latest checkpoint，只作 turn/budget/position 冗余提示。
+        latest = self.latest_checkpoint_for_resume(session_id)
+        if latest is None:
+            return None
+        state = latest["state"]
 
         if unfinished:
             status = "needs_reconciliation"

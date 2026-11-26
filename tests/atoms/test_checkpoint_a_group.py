@@ -307,6 +307,26 @@ def test_resume_plan_pending_approval_blocks_waiting_approval(path):
         store.close()
 
 
+def test_resume_plan_ignores_checkpoint_id_lists_when_ledger_clean(path):
+    """E2-③：checkpoint 的 id 列表只是提示；调用账/审批账干净时，plan 不据快照列阻塞项。"""
+    store = SQLiteRuntimeStore(path)
+    store.create_session("s1", {})
+    store.begin_run("s1", "r1", [{"role": "user", "content": "hi"}])
+    store.save_checkpoint("s1", "r1", {
+        "turn": 1, "budget": {},
+        "unfinished_calls": ["ghost-call"], "pending_approvals": ["ghost-approval"],
+        "subtask_refs": [],
+    })
+    plan = store.build_resume_plan("s1")
+    try:
+        assert plan is not None
+        assert plan["status"] == "resumable"
+        assert plan["unfinished_calls"] == []
+        assert plan["pending_approvals"] == []
+    finally:
+        store.close()
+
+
 def test_unfinished_call_derived_from_invocations_not_checkpoint(path):
     """E2-③：prepared 调用重启后推导为 not_started，依据是 tool_invocations 状态机。"""
     store = SQLiteRuntimeStore(path)
