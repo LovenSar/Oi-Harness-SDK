@@ -11,15 +11,18 @@ import math
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from ..budget import CheckpointedRequestBudget
 from ..context import OverflowRecovery
+from ..note_memory import ledger_weights, read_note_summary
 from ..plan_mode import apply_saved_plan_phase
 from ..contracts import RunStatus, ToolCall, ToolResult
 from ..orchestration import MailboxError, MailboxStore
 from ..task_driver import TaskAdapter, TurnDecision
 from ..tools import shell_exit_code
+from adapters.ctf import ctf_capabilities
 from adapters.ctf.verifier import iter_flag_candidates
 from .ctf import CTFToolExecutor
 from .ctf_blackboard import ENV_KEY, mark_explored, unexplored_leads
@@ -69,6 +72,31 @@ def _positive_float_env(name: str, default: float = 0.0) -> float:
 
 def _worker_mode(checker: Any) -> bool:
     return bool(checker()) if callable(checker) else False
+
+
+def _world_state_briefing(workspace: str) -> str:
+    """Render the durable blackboard as a bounded lead briefing."""
+    try:
+        from .ctf_blackboard import render_briefing
+        data = json.loads((Path(workspace) / "blackboard.json").read_text(encoding="utf-8"))
+        return render_briefing(data)
+    except Exception:
+        return ""
+
+
+def _ctf_domain_capabilities():
+    """Bind the CTF hooks the kernel asks for while preparing a request.
+
+    Without this binding the kernel falls back to empty capabilities, so the
+    notes, ledger weights, blackboard briefing, and flag retention would all
+    silently stop reaching the model.
+    """
+    return ctf_capabilities(
+        ledger_weights=lambda workspace: ledger_weights(
+            workspace, extract_values=iter_flag_candidates),
+        note_summary=read_note_summary,
+        world_state=_world_state_briefing,
+    )
 
 
 def harvest_flag_candidate(task: Any, answers: dict,
@@ -540,7 +568,8 @@ class CTFRunAdapter(TaskAdapter):
             workspace=str(self.work_dir.resolve()), cancel_event=self.cancel_event,
             deadline=self.deadline, session_id=self.session_id,
             journal=self.journal.store, start_messages=start_messages,
-            task_id=self.task_id, overflow_recovery=self.overflow_recovery)
+            task_id=self.task_id, overflow_recovery=self.overflow_recovery,
+            capabilities=_ctf_domain_capabilities())
 
     def _stop_decision(self, reason: str) -> TurnDecision:
         self.stop_reason = reason

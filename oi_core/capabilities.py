@@ -110,9 +110,16 @@ class DomainCapabilities:
             found = self.value_extractor(text)
         except Exception:
             return []
-        if not isinstance(found, (list, tuple, set, frozenset)):
+        # A domain extractor is usually a generator; materialise it instead of
+        # demanding a concrete container, and reject the shapes that would make
+        # iteration meaningless (a bare string, bytes, or a mapping).
+        if isinstance(found, (str, bytes, Mapping)):
             return []
-        return [str(item) for item in found if str(item or "").strip()]
+        try:
+            items = list(found)
+        except TypeError:
+            return []
+        return [str(item) for item in items if str(item or "").strip()]
 
     def retained(self) -> RetainedValuePolicy:
         """Read the policy that keeps a domain value alive across compaction."""

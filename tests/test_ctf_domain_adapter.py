@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from agent_runtime.domains.ctf import CTFModelAdapter, CTFToolExecutor
 from agent_runtime.domains.ctf import PlatformVerifier, platform_decision
@@ -288,6 +290,26 @@ class PlatformVerifierTests(unittest.TestCase):
     def test_platform_verifier_rejects_a_missing_submit_callable(self):
         with self.assertRaisesRegex(ValueError, "submit callable"):
             PlatformVerifier(None)
+
+    def test_the_ctf_run_hands_domain_capabilities_to_the_kernel(self):
+        """An unbound door degrades to empty notes, weights, and flag retention."""
+        from agent_runtime.domains.ctf_run_adapter import _ctf_domain_capabilities
+
+        capabilities = _ctf_domain_capabilities()
+        self.assertEqual(type(capabilities.retained()).__name__,
+                         "FlagRetainedValuePolicy")
+        # The extractor is a generator; the kernel must still score its values.
+        self.assertEqual(capabilities.values("found FLAG{abc12345}"),
+                         ["FLAG{abc12345}"])
+
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "notes.md").write_text(
+                "- target is 10.0.0.7\n", encoding="utf-8")
+            Path(root, "ledger.md").write_text(
+                "12:00:00 | bash | completed | values=- | cmd=curl | "
+                "out=FLAG{deadbeef99}\n", encoding="utf-8")
+            self.assertIn("10.0.0.7", capabilities.summary(root))
+            self.assertIn("FLAG{deadbeef99}", capabilities.weights(root))
 
 
 if __name__ == "__main__":
