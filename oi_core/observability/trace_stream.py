@@ -361,9 +361,12 @@ def runtime_trace_tree(events: Iterable[Mapping[str, Any]],
 def runtime_trace_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Fold normalized runtime events into measurable semantic rows.
 
-    A model request/response pair and a tool call/result pair each become one
-    row.  Rows never invent a duration: ``timeSeconds`` stays ``None`` until
-    the closing event records one.
+    职责：把同一次模型请求/响应、同一工具调用/结果各折成一条可度量行。
+    输入契约：events 为归一化事件 Mapping 序列；条目本身不是 Mapping（None、
+    整数等脏数据）时，按 probes.message_shape 同一口径跳过，不读取其字段。
+    跳过规则：循环开头先判 Mapping，非 Mapping 直接 continue，不参与配对、
+    不占用行号；行号只发给成功折叠的行。易误解点：时长绝不臆造，
+    ``timeSeconds`` 在闭合事件记录前保持 ``None``。
     """
     rows: list[dict[str, Any]] = []
     by_call: dict[str, dict[str, Any]] = {}
@@ -378,6 +381,8 @@ def runtime_trace_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, An
         return row
 
     for event in events:
+        if not isinstance(event, Mapping):
+            continue
         kind = str(event.get("kind") or "")
         payload = event.get("data") if isinstance(event.get("data"), Mapping) else {}
         at = event.get("time") or 0.0
@@ -578,9 +583,20 @@ def router_trace_page(db_path: str | Path, after: Any = 0,
 
 
 def router_trace_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One semantic row per router decision, with its payload retained."""
+    """One semantic row per router decision, with its payload retained.
+
+    职责：每条 router 事件折成一行并保留载荷。输入契约：events 为事件
+    Mapping 序列；条目本身不是 Mapping（None、整数等脏数据）时，按
+    probes.message_shape 同一口径跳过。跳过规则：循环开头先判 Mapping，
+    非 Mapping 直接 continue；行号只发给成行的事件，被跳过的脏条目不消耗
+    序号，有效事件的 index 仍从 1 连续编号。
+    """
     rows: list[dict[str, Any]] = []
-    for index, event in enumerate(events, 1):
+    index = 0
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        index += 1
         payload = event.get("data") if isinstance(event.get("data"), Mapping) else {}
         row_kind = str(event.get("rowKind") or "event")
         rows.append({
