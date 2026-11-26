@@ -51,7 +51,10 @@ class CommanderConfig(GenericCommanderConfig):
 
     @classmethod
     def from_env(cls) -> GenericCommanderConfig | None:
-        return GenericCommanderConfig.from_env(prefix="CTF_COMMANDER")
+        # 指挥官优先走独立的主/备端点，避免与 worker 共用 MiniMax 配额被 429。
+        return GenericCommanderConfig.from_env(
+            prefix="CTF_COMMANDER",
+            fallbacks=("LLM_PRIMARY", "LLM_FALLBACK", "LLM", "OPENAI"))
 
 
 class Commander(GenericCommander):

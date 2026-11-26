@@ -126,7 +126,10 @@ def test_ctf_commander_role_fixes_the_resource_policy():
 def test_commander_config_requires_a_key_and_clamps_limits(monkeypatch):
     for name in ("CTF_COMMANDER_BASE_URL", "CTF_COMMANDER_API_KEY",
                  "CTF_COMMANDER_MODEL", "LLM_BASE_URL", "LLM_API_KEY",
-                 "LLM_MODEL", "OPENAI_BASE_URL", "OPENAI_API_KEY"):
+                 "LLM_MODEL", "OPENAI_BASE_URL", "OPENAI_API_KEY",
+                 "LLM_PRIMARY_BASE_URL", "LLM_PRIMARY_API_KEY",
+                 "LLM_PRIMARY_MODEL", "LLM_FALLBACK_BASE_URL",
+                 "LLM_FALLBACK_API_KEY", "LLM_FALLBACK_MODEL"):
         monkeypatch.delenv(name, raising=False)
     assert CommanderConfig.from_env() is None
     monkeypatch.setenv("LLM_BASE_URL", "https://gateway.example/v1")
@@ -137,6 +140,11 @@ def test_commander_config_requires_a_key_and_clamps_limits(monkeypatch):
     assert config is not None
     assert config.model == "model"
     assert config.timeout == 300.0
+    # 独立主端点优先于 worker 共用的 LLM，避免指挥官被 worker 配额 429。
+    monkeypatch.setenv("LLM_PRIMARY_BASE_URL", "https://primary.example/v1")
+    monkeypatch.setenv("LLM_PRIMARY_API_KEY", "pkey")
+    monkeypatch.setenv("LLM_PRIMARY_MODEL", "primary-model")
+    assert CommanderConfig.from_env().model == "primary-model"
 
 
 def test_model_advice_replaces_a_rule_continue_and_records_its_source(board):
