@@ -128,6 +128,64 @@ def test_optimize_records_deterministic_metrics(tmp_path):
     store.close()
 
 
+def test_restore_keeps_archive_copy_of_rows_already_present_in_hot_messages(tmp_path):
+    """任务2：messages 部分行热表已存在时跳过回填，归档副本保留；只清本次恢复的 N-M 行。"""
+    store = _seed_store(tmp_path / "r.sqlite3", history=["m1", "m2", "m3", "m4"])
+    store.save_checkpoint("s1", "r1", {
+        "message_position": _count(store, "messages"),
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        "budget": {},
+    })
+    plan = store.archive_cold_data("s1", before_ordinal=3, dry_run=False)
+    archived = plan["archived"]["messages"]
+    assert archived >= 2
+
+    archive_rows = _all_rows(store, "messages_archive")
+    assert len(archive_rows) == archived
+    # 模拟热表已存在其中 1 行：把第一条归档副本按同主键直接插回热表。
+    overlap = archive_rows[0]
+    with store._lock:
+        store._db.execute(
+            "INSERT INTO messages (session_id, ordinal, run_id, source, "
+            "message_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", overlap[:6])
+
+    restored = store.restore_archive("messages")
+    # N=archived，M=1 跳过；返回 N-M，归档表只留被跳过的那 1 行。
+    assert restored == archived - 1
+    assert _count(store, "messages_archive") == 1
+    remaining = _all_rows(store, "messages_archive")
+    assert tuple(remaining[0][:6]) == tuple(overlap[:6])
+    store.close()
+
+
+def test_restore_keeps_archive_copy_of_rows_already_present_in_hot_events(tmp_path):
+    """任务2：events 部分重叠时跳过行归档副本保留；已恢复行按主键清出归档表。"""
+    store = _seed_store(tmp_path / "r.sqlite3")
+    invocation = store.get_tool_invocation("r1", "c1")
+    result_hash = CTFRunJournal._result_sha256(invocation["result"])
+    store.append_run_event(
+        "s1", "r1", CTFRunJournal.RESULTS_APPLIED_EVENT,
+        {"call_ids": ["c1"], "result_sha256": {"c1": result_hash}})
+    store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
+
+    plan = store.archive_cold_data("s1", kinds=["events"], dry_run=False)
+    assert plan["archived"]["events"] == 1
+    archive_rows = _all_rows(store, "events_archive")
+    assert len(archive_rows) == 1
+    # 热表已存在同主键事件：把归档副本插回热表，restore 应跳过它。
+    overlap = archive_rows[0]
+    with store._lock:
+        store._db.execute(
+            "INSERT INTO events (session_id, sequence, event_id, run_id, turn_id, "
+            "kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            overlap[:8])
+
+    restored = store.restore_archive("events")
+    assert restored == 0
+    assert _count(store, "events_archive") == 1
+    store.close()
+
+
 def test_archive_and_restore_events_roundtrip(tmp_path):
     store = _seed_store(tmp_path / "r.sqlite3")
     invocation = store.get_tool_invocation("r1", "c1")

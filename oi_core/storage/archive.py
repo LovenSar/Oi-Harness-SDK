@@ -254,6 +254,11 @@ class ArchiveMixin:
 
         输入归档表所属 kind；``limit`` 限制本次恢复条数。已存在于热表的同主键行跳过，
         不覆盖。返回实际恢复行数。易误解点：恢复只回填归档副本，不改写任何结果状态。
+
+        原缺陷：事务末尾无条件 ``DELETE FROM <archive>``，热表已存在而同主键被跳过的
+        行，其归档旧副本会被一并删掉，属于数据丢失。修法：只收集本次成功回填行的主键，
+        按主键精确删除归档副本；被跳过行的归档副本原样保留。返回值口径不变（实际恢复
+        行数）。
         """
         if table not in _ARCHIVE_SPECS:
             raise ValueError(f"unknown archive table: {table}")
@@ -261,6 +266,7 @@ class ArchiveMixin:
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("limit must be a positive integer")
         restored = 0
+        restored_keys: list[list[Any]] = []
         with self._transaction() as db:
             cols = spec["columns"]
             sql = f"SELECT {', '.join(cols)} FROM {spec['archive']}"
@@ -281,7 +287,11 @@ class ArchiveMixin:
                                f"VALUES ({placeholders})",
                                tuple(row[c] for c in cols))
                     restored += 1
-            db.execute(f"DELETE FROM {spec['archive']}")
+                    restored_keys.append([row[c] for c in pk])
+            # 只清本次已成功回填的行；跳过行的归档副本保留在归档表中。
+            for key in restored_keys:
+                db.execute(f"DELETE FROM {spec['archive']} WHERE " +
+                           " AND ".join(f"{c}=?" for c in pk), key)
         return restored
 
     def optimize_store(self, *, analyze: bool = False) -> dict[str, Any]:
