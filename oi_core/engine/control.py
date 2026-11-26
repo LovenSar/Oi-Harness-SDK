@@ -58,12 +58,16 @@ class ControlState:
     turn: int = 0
     max_turns: int = 0
     needs_followup: bool = False
+    # Whether the model request was rejected for exhausting its own budget
+    # (token/attempt limit carried on the model error). Facts only; the loop
+    # fills it, the decision table maps it to the BUDGET_EXCEEDED terminal.
+    model_budget_exhausted: bool = False
     # Whether a connection/timeout failure may be retried at all. Answers the
     # question "is there still an untried model to fall back to?"; the loop
     # fills it from fallback availability and whether the fallback was used.
-    # Default True preserves the existing retry semantics when the loop does
-    # not supply a value.
-    retry_permitted: bool = True
+    # Default False: a caller that does not supply a value must not land in an
+    # unbounded retry loop; the loop explicitly passes True on a viable path.
+    retry_permitted: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +136,12 @@ def decide_next(event: ControlEvent, state: ControlState) -> ControlDecision:
         return ControlDecision(NextAction.RETRY)
 
     if event is ControlEvent.MODEL_OTHER_ERROR:
+        # Budget exhaustion carried on a model error is a budget terminal, not a
+        # generic model error. Reason reuses the budget reason wording, never the
+        # raw model error string.
+        if state.model_budget_exhausted:
+            return ControlDecision(NextAction.STOP, RunStatus.BUDGET_EXCEEDED,
+                                   state.budget_reason or "model_requests")
         return ControlDecision(NextAction.STOP, RunStatus.MODEL_ERROR)
 
     return ControlDecision(NextAction.CONTINUE)

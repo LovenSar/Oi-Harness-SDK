@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import unittest
-from unittest import mock
 
 from agent_runtime.contracts import ModelResponse
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.engine import run_loop as _run_loop
 from agent_runtime.policy import AllowAllPolicy
 
 
@@ -42,11 +40,11 @@ class MicroIdleTests(unittest.TestCase):
         events = []
         rt = AgentRuntime(_Model(), _Tools(), _messages(),
                           policy=AllowAllPolicy(), max_turns=1,
-                          hooks=RuntimeHooks(on_event=events.append))
+                          hooks=RuntimeHooks(on_event=events.append),
+                          micro_compact_idle_secs=10)
         rt._clock = clock
         rt._last_assistant_at = last_at
-        with mock.patch.object(_run_loop, "MICRO_COMPACT_IDLE_SECS", 10):
-            rt.run()
+        rt.run()
         return [e for e in events if e.kind == "context_compacted"]
 
     def test_idle_expired_triggers_micro_even_below_volume(self):

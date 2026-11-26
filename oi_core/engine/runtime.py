@@ -214,13 +214,14 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if micro_compact_idle_secs is None:
             micro_compact_idle_secs = _env_int("CHAMPION_MICRO_COMPACT_IDLE_SECS", 300)
         for name, value in (
-            ("max_output_continuations", max_output_continuations),
             ("micro_compact_min_chars", micro_compact_min_chars),
             ("micro_compact_keep_recent", micro_compact_keep_recent),
             ("micro_compact_idle_secs", micro_compact_idle_secs),
         ):
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        if type(max_output_continuations) is not int or max_output_continuations < 0:
+            raise ValueError("max_output_continuations must be a non-negative integer")
         if model_capabilities is not None and not isinstance(model_capabilities, ModelCapabilities):
             raise TypeError("model_capabilities must be a ModelCapabilities or None")
         for name, callback in (

@@ -56,6 +56,15 @@ def test_other_model_error_stops():
     assert decide_next(ControlEvent.MODEL_OTHER_ERROR, state()).status is RunStatus.MODEL_ERROR
 
 
+def test_other_model_error_budget_exhausted_stops_budget():
+    """模型错误携带预算耗尽事实时归 BUDGET_EXCEEDED，reason 用预算文案。"""
+    decision = decide_next(ControlEvent.MODEL_OTHER_ERROR,
+                           state(model_budget_exhausted=True, budget_reason="model_tokens"))
+    assert decision.action is NextAction.STOP
+    assert decision.status is RunStatus.BUDGET_EXCEEDED
+    assert decision.reason == "model_tokens"
+
+
 def test_context_limit_compacts_before_circuit_opens():
     assert decide_next(ControlEvent.MODEL_CONTEXT_LIMIT, state()).action is NextAction.COMPACT_RETRY
 
@@ -74,21 +83,15 @@ def test_context_limit_with_open_circuit_stops_budget():
 
 def test_connection_failure_retries_below_threshold():
     assert decide_next(ControlEvent.MODEL_CONNECTION_FAILURE,
-                       state(connection_streak=2, fallback_threshold=3)).action is NextAction.RETRY
+                       state(connection_streak=2, fallback_threshold=3,
+                             fallback_available=True, retry_permitted=True)).action is NextAction.RETRY
 
 
 def test_connection_failure_switches_fallback_at_threshold():
     decision = decide_next(ControlEvent.MODEL_CONNECTION_FAILURE,
                            state(connection_streak=3, fallback_threshold=3,
-                                 fallback_available=True))
+                                 fallback_available=True, retry_permitted=True))
     assert decision.action is NextAction.SWITCH_FALLBACK
-
-
-def test_connection_failure_without_fallback_keeps_retrying():
-    decision = decide_next(ControlEvent.MODEL_CONNECTION_FAILURE,
-                           state(connection_streak=5, fallback_threshold=3,
-                                 fallback_available=False))
-    assert decision.action is NextAction.RETRY
 
 
 def test_connection_failure_stops_when_retry_not_permitted():

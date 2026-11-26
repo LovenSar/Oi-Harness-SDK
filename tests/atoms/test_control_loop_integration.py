@@ -243,23 +243,72 @@ def test_capabilities_flow_into_request_context():
 # ── 常量参数化：注入非默认值生效，缺省保持旧行为 ──────────────────────────
 
 
-def test_continuation_limit_is_injectable():
-    """续写次数上限可注入；缺省为 2。"""
-    one = _build(FakeModel([assistant("done")]), max_output_continuations=1)
-    assert one._max_output_continuations == 1
-    default = _build(FakeModel([assistant("done")]))
-    assert default._max_output_continuations == 2
+def _truncated(text="partial"):
+    """A model response cut off by the output limit (finish_reason=length)."""
+    return ModelResponse(text=text, finish_reason="length",
+                         history_items=({"role": "assistant", "content": text},))
 
 
-def test_micro_compact_thresholds_are_injectable():
-    """micro compact 字符阈值/保留数/空闲秒可注入；实例属性随注入值变化。"""
-    runtime = _build(
-        FakeModel([assistant("done")]),
-        micro_compact_min_chars=1234, micro_compact_keep_recent=3,
-        micro_compact_idle_secs=7)
-    assert runtime._micro_compact_min_chars == 1234
-    assert runtime._micro_compact_keep_recent == 3
-    assert runtime._micro_compact_idle_secs == 7
+class _PlainScriptModel:
+    """Scripted model without a context-aware adapter; skips output-limit escalation."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.complete_calls = 0
+
+    def complete(self, messages):
+        self.complete_calls += 1
+        return self.script.pop(0)
+
+    @staticmethod
+    def format_tool_results(results):
+        return ({"role": "user", "content": "ok"},)
+
+
+def test_continuation_zero_does_not_resend_after_truncation():
+    """max_output_continuations=0：首轮截断后真的不再续写（只调一次模型）。"""
+    journal = MemoryJournal()
+    model = _PlainScriptModel([_truncated()])
+    runtime = _build(model, journal=journal, max_turns=2, max_output_continuations=0)
+    runtime.run()
+    assert model.complete_calls == 1
+    continuations = [e for e in journal.events
+                     if e.kind == "output_truncated" and e.payload.get("stage") == "continuation"]
+    assert continuations == []
+
+
+def test_continuation_one_resends_only_once():
+    """max_output_continuations=1：截断后续写一次，第二次截断不再续。"""
+    journal = MemoryJournal()
+    model = _PlainScriptModel([_truncated("first"), _truncated("second")])
+    runtime = _build(model, journal=journal, max_turns=2, max_output_continuations=1)
+    runtime.run()
+    assert model.complete_calls == 2
+    continuations = [e for e in journal.events
+                     if e.kind == "output_truncated" and e.payload.get("stage") == "continuation"]
+    assert len(continuations) == 1
+    assert continuations[0].payload["continuation"] == 1
+
+
+def test_micro_compact_fires_with_injected_small_char_threshold():
+    """注入极小字符阈值与保留数时，micro compact 真的触发并清空旧工具结果。"""
+    messages = [{"role": "system", "content": "s"},
+                {"role": "user", "content": "task"}]
+    for index in range(4):
+        messages.append({"role": "assistant",
+                         "content": f'{{"tool":"bash","command":"c{index}"}}'})
+        messages.append({"role": "tool", "tool_call_id": f"c{index}",
+                         "content": f"result-{index}-" + ("x" * 100)})
+    journal = MemoryJournal()
+    runtime = AgentRuntime(
+        model=FakeModel([assistant("done")]), tools=FakeTool(), messages=messages,
+        journal=journal, policy=_Policy(PolicyAction.ALLOW),
+        tool_specs={"probe": _PROBE}, max_turns=1,
+        micro_compact_min_chars=1, micro_compact_keep_recent=2)
+    runtime.run()
+    compacted = [e for e in journal.events if e.kind == "context_compacted"]
+    assert compacted and compacted[0].payload["trigger"] == "micro"
+    assert compacted[0].payload["micro_compacted"] is True
 
 
 def test_micro_idle_uses_injected_idle_secs():

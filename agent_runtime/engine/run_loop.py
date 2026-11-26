@@ -7,15 +7,11 @@ from __future__ import annotations
 
 from oi_core.engine.loop import (
     ANSWER_PREVIEW,
-    MICRO_COMPACT_IDLE_SECS,
-    MICRO_COMPACT_KEEP_RECENT,
-    MICRO_COMPACT_MIN_CHARS,
     MODEL_REASONING_PREVIEW,
     MODEL_TEXT_PREVIEW,
     RunLoopMixin,
     TOOL_ARGUMENT_PREVIEW,
     TOOL_OUTPUT_PREVIEW,
-    _MAX_OUTPUT_CONTINUATIONS,
     _OUTPUT_CONTINUATION_PROMPT,
     _OUTPUT_TRUNCATION_REASONS,
     _emit_budget_warn,
@@ -32,15 +28,11 @@ from oi_core.engine.loop import (
 
 __all__ = [
     "ANSWER_PREVIEW",
-    "MICRO_COMPACT_IDLE_SECS",
-    "MICRO_COMPACT_KEEP_RECENT",
-    "MICRO_COMPACT_MIN_CHARS",
     "MODEL_REASONING_PREVIEW",
     "MODEL_TEXT_PREVIEW",
     "RunLoopMixin",
     "TOOL_ARGUMENT_PREVIEW",
     "TOOL_OUTPUT_PREVIEW",
-    "_MAX_OUTPUT_CONTINUATIONS",
     "_OUTPUT_CONTINUATION_PROMPT",
     "_OUTPUT_TRUNCATION_REASONS",
     "_emit_budget_warn",

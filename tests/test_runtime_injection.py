@@ -6,7 +6,6 @@ import unittest
 
 from agent_runtime.contracts import ModelResponse, RunStatus
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from oi_core.engine import loop as run_loop_module
 from agent_runtime.policy import AllowAllPolicy
 
 
@@ -80,21 +79,17 @@ class RuntimeInjectionTests(unittest.TestCase):
             seen.append(("fit", len(messages)))
             return list(messages), False, None
 
-        old = run_loop_module.MICRO_COMPACT_MIN_CHARS
-        run_loop_module.MICRO_COMPACT_MIN_CHARS = 1
-        try:
-            result = AgentRuntime(
-                _Model(), _Tools(), [{"role": "user", "content": "task"}],
-                policy=AllowAllPolicy(), context_window_tokens=5000,
-                micro_compact=micro, auto_compact=auto, compact_to_fit=fit,
-            ).run()
-        finally:
-            run_loop_module.MICRO_COMPACT_MIN_CHARS = old
+        result = AgentRuntime(
+            _Model(), _Tools(), [{"role": "user", "content": "task"}],
+            policy=AllowAllPolicy(), context_window_tokens=5000,
+            micro_compact=micro, auto_compact=auto, compact_to_fit=fit,
+            micro_compact_min_chars=1, micro_compact_keep_recent=8,
+        ).run()
         self.assertEqual(result.status, RunStatus.COMPLETED)
         kinds = [item[0] for item in seen]
         self.assertEqual(kinds, ["micro", "auto", "fit"])
         self.assertGreaterEqual(seen[0][1], 1)
-        self.assertEqual(seen[0][2], run_loop_module.MICRO_COMPACT_KEEP_RECENT)
+        self.assertEqual(seen[0][2], 8)
 
 
 if __name__ == "__main__":

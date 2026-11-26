@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import unittest
-from unittest import mock
 
 from agent_runtime.contracts import ModelResponse, ToolCall
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from oi_core.engine import loop as _run_loop
 from agent_runtime.legacy import LegacyModelAdapter
 from agent_runtime.observability.probes import (benchmark_command_action,
                                                 ctf_action_probe, message_shape,
@@ -176,14 +174,13 @@ class RuntimeProbeEmissionTests(unittest.TestCase):
                              "content": f"result-{index}-" + ("x" * 100)})
         expected_count = len(messages)
         events = []
-        # 默认阈值(200000/keep8)下小消息不触发 micro； lowering 以行使探针路径。
-        with mock.patch.object(_run_loop, "MICRO_COMPACT_MIN_CHARS", 0), \
-                mock.patch.object(_run_loop, "MICRO_COMPACT_KEEP_RECENT", 4):
-            AgentRuntime(
-                _Model(_response(text="done")), _Tools(), messages,
-                policy=AllowAllPolicy(), max_turns=2,
-                hooks=RuntimeHooks(on_event=events.append),
-            ).run()
+        # 默认阈值(200000/keep8)下小消息不触发 micro；注入极小字符阈值与保留数以行使探针路径。
+        AgentRuntime(
+            _Model(_response(text="done")), _Tools(), messages,
+            policy=AllowAllPolicy(), max_turns=2,
+            hooks=RuntimeHooks(on_event=events.append),
+            micro_compact_min_chars=1, micro_compact_keep_recent=4,
+        ).run()
 
         event = next(item for item in events if item.kind == "context_compacted")
         self.assertEqual(event.payload["trigger"], "micro")

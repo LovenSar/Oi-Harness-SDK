@@ -577,7 +577,8 @@ class RunLoopMixin:
                     connection_streak=self._runtime_conn_streak,
                     fallback_threshold=self._fallback_threshold,
                     fallback_available=self._fallback_model is not None,
-                    retry_permitted=retry_permitted)
+                    retry_permitted=retry_permitted,
+                    model_budget_exhausted=(exc.kind == ModelErrorKind.BUDGET_EXCEEDED))
                 if decision.action is NextAction.SWITCH_FALLBACK:
                     self.model, self._runtime_conn_streak = self._fallback_model, 0
                     self._fallback_used = True
@@ -586,9 +587,9 @@ class RunLoopMixin:
                     continue
                 if decision.action is NextAction.RETRY:
                     continue
-                status = stopped or (RunStatus.BUDGET_EXCEEDED
-                    if exc.kind == ModelErrorKind.BUDGET_EXCEEDED
-                    else decision.status or RunStatus.MODEL_ERROR)
+                # 终态归类由 control 决策表给出；loop 只传事实，不再按错误 kind
+                # 覆盖 status。事件 kind 选择仍按最终 status，保持既有文案。
+                status = stopped or decision.status or RunStatus.MODEL_ERROR
                 if stopped is not None:
                     self._emit("run_stopped", reason=status.value, phase="model",
                                error_kind=error_kind, error=error,
