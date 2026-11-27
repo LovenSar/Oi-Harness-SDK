@@ -21,8 +21,9 @@ class MicroCompactTests(unittest.TestCase):
             {"role": "user", "content": "Result:\n" + old + "\n\n" + recent},
             {"role": "assistant", "content": "DONE"},
         ]
-        result, changed = micro_compact_messages(messages, keep_recent=1)
+        result, changed, meta = micro_compact_messages(messages, keep_recent=1)
         self.assertTrue(changed)
+        self.assertEqual(meta["estimate_source"], "chars_proxy")
         content = result[1]["content"]
         self.assertIn(MICRO_COMPACT_CLEARED, content)
         self.assertIn("call_id=c1", content)
@@ -34,7 +35,7 @@ class MicroCompactTests(unittest.TestCase):
             {"role": "tool", "tool_call_id": "c1", "content": "a" * 400},
             {"role": "tool", "tool_call_id": "c2", "content": "b" * 400},
         ]
-        result, changed = micro_compact_messages(messages, keep_recent=1)
+        result, changed, meta = micro_compact_messages(messages, keep_recent=1)
         self.assertTrue(changed)
         # 长结果清空后保留头部摘录（1eba69f 引入），不再等于纯 cleared。
         self.assertTrue(result[0]["content"].startswith(MICRO_COMPACT_CLEARED))
@@ -46,7 +47,7 @@ class MicroCompactTests(unittest.TestCase):
     def test_side_effect_tool_is_not_compacted(self):
         block = _ctf_result_block("c1", "submit_flag", "accepted")
         messages = [{"role": "user", "content": "Result:\n" + block}]
-        result, changed = micro_compact_messages(messages, keep_recent=1)
+        result, changed, meta = micro_compact_messages(messages, keep_recent=1)
         self.assertFalse(changed)
         self.assertEqual(result, messages)
 
@@ -57,7 +58,7 @@ class MicroCompactTests(unittest.TestCase):
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "Result:\n" + old + "\n\n" + recent},
         ]
-        result, changed = micro_compact_messages(messages, keep_recent=1)
+        result, changed, meta = micro_compact_messages(messages, keep_recent=1)
         self.assertTrue(changed)
         self.assertEqual(len(result), len(messages))
         self.assertIn("call_id=c1", result[1]["content"])
@@ -68,7 +69,7 @@ class MicroCompactTests(unittest.TestCase):
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": "hello"},
         ]
-        result, changed = micro_compact_messages(messages)
+        result, changed, meta = micro_compact_messages(messages)
         self.assertFalse(changed)
         self.assertEqual(result, messages)
 

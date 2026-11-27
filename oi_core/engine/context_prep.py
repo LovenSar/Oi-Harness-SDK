@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import Any, Mapping
 
 from ..context._core import (
     CONTEXT_WINDOW_BLOCKING_RATIO,
@@ -28,17 +28,31 @@ class ContextPrepMixin:
         weights = self._capabilities.weights(self.workspace)
         extract_values = self._capabilities.values
         self._observe_compact("before_compact", request_messages, "auto", estimate_input)
-        request_messages, auto_compacted, auto_provenance = self._auto_compact(
-            request_messages,
-            estimate_input_tokens=estimate_input,
-            context_window_tokens=self.compact_budget_tokens,
-            compact_ratio=self.auto_compact_ratio,
-            summary_chars=summary_chars,
-            weights=weights,
-            retained=retained,
-            extract_values=extract_values,
-            should_cancel=cancelled,
-        )
+        # C4：rapid refill 护栏——上一轮刚 auto 压缩过，本轮抑制 auto 折叠，
+        # 避免连续两轮把历史挤进摘要；overflow(to_fit) 路径不受此护栏约束。
+        if getattr(self, "_auto_compacted_last_turn", False):
+            auto_compacted = False
+            auto_provenance = None
+            self._emit(
+                "auto_compact_suppressed",
+                reason="rapid_refill_guard:auto_compacted_on_previous_turn",
+                previous_turn_auto_compacted=True,
+            )
+        else:
+            request_messages, auto_compacted, auto_provenance = self._auto_compact(
+                request_messages,
+                estimate_input_tokens=estimate_input,
+                context_window_tokens=self.compact_budget_tokens,
+                compact_ratio=self.auto_compact_ratio,
+                summary_chars=summary_chars,
+                weights=weights,
+                retained=retained,
+                extract_values=extract_values,
+                should_cancel=cancelled,
+                provider_input_tokens=getattr(self, "_last_provider_input_tokens", None),
+            )
+        # 记录本趟 auto 结果，供下一轮护栏判定；overflow 与 micro 不算 auto。
+        self._auto_compacted_last_turn = bool(auto_compacted)
         request_messages, compacted, compact_provenance = self._compact_to_fit(
             request_messages,
             lambda candidate, minimum: _estimate_request_tokens(
@@ -162,6 +176,8 @@ class ContextPrepMixin:
                       "pursue leads not yet acted on):\n" + briefing)
         result = list(messages)
         for index, message in enumerate(result):
+            if not isinstance(message, Mapping):
+                continue
             if message.get("role") not in {"system", "developer"}:
                 continue
             content = str(message.get("content") or "")
@@ -172,6 +188,22 @@ class ContextPrepMixin:
                 "content": content + "\n\n" + block,
             }
             return result
+        # V-03：没有 system/developer 承载消息时，优先在队首插入一条
+        # developer 消息承载摘要；结构异常无法插入时发 note_summary_skipped
+        # 事件并带回原因，两条路径都留有可观测信号。原有 system 路径不变。
+        if any(not isinstance(item, Mapping) for item in result):
+            self._emit(
+                "note_summary_skipped",
+                reason="message list contains a non-object entry; "
+                       "developer summary slot unavailable")
+            return messages
+        try:
+            result.insert(0, {"role": "developer", "content": block})
+        except Exception as exc:
+            self._emit(
+                "note_summary_skipped",
+                reason=f"developer message insert failed: {type(exc).__name__}: {exc}"[:500])
+            return messages
         return result
 
     def _compaction_failure(self, exc: Exception) -> dict[str, Any]:

@@ -7,7 +7,11 @@ import os
 import time
 from typing import Any, Mapping, Sequence
 from ..budget import RequestAttemptBudget, budget_warn_level
-from ..context import CompactionError, MICRO_COMPACT_CLEARED
+from ..context import (
+    CompactionError,
+    MICRO_COMPACT_CLEARED,
+    provider_input_tokens,
+)
 from ..contracts import (
     ModelRequestContext,
     ModelResponse,
@@ -343,10 +347,20 @@ class RunLoopMixin:
             # 轻量压缩按体量触发：历史小于阈值时保留全部工具结果（防失忆、
             # 保前缀缓存），超过阈值才清空旧工具结果内容。
             micro_compacted = False
+            micro_meta: dict[str, Any] | None = None
             if (original_shape["message_chars"] >= self._micro_compact_min_chars
                     or _micro_idle_expired(self)):
-                request_messages, micro_compacted = self._micro_compact(
-                    request_messages, keep_recent=self._micro_compact_keep_recent)
+                micro_kwargs: dict[str, Any] = {
+                    "keep_recent": self._micro_compact_keep_recent}
+                if getattr(self, "_micro_compact_is_default", False):
+                    micro_kwargs["estimate_tokens"] = (
+                        lambda candidate: _estimate_request_tokens(
+                            self.model, candidate, 0))
+                micro_result = self._micro_compact(request_messages, **micro_kwargs)
+                request_messages = micro_result[0]
+                micro_compacted = bool(micro_result[1])
+                if len(micro_result) > 2:
+                    micro_meta = micro_result[2]
             context_output_limit = None
             compacted = micro_compacted
             context_event_payload = None
@@ -402,7 +416,7 @@ class RunLoopMixin:
                                     if type(output_limit_probe) is int else None),
                 micro_compacted=micro_compacted,
                 compacted=compacted)
-            if micro_compacted or context_event_payload is not None:
+            if micro_compacted or context_event_payload is not None or micro_meta is not None:
                 compaction_payload = dict(context_event_payload or {})
                 compaction_payload.setdefault(
                     "trigger", "auto" if context_event_payload is not None
@@ -421,6 +435,16 @@ class RunLoopMixin:
                     "cleared_tool_results", cleared_results)
                 compaction_payload.setdefault(
                     "context_window_tokens", self.context_window_tokens)
+                if isinstance(micro_meta, Mapping):
+                    compaction_payload.setdefault(
+                        "micro_net_saved_tokens", micro_meta.get("net_saved_tokens"))
+                    compaction_payload.setdefault(
+                        "micro_net_saved_chars", micro_meta.get("net_saved_chars"))
+                    compaction_payload.setdefault(
+                        "micro_saved_threshold_tokens",
+                        micro_meta.get("threshold_tokens"))
+                    compaction_payload.setdefault(
+                        "micro_rolled_back", bool(micro_meta.get("rolled_back")))
                 self._emit("context_compacted", **compaction_payload)
                 compaction_count += 1
                 # C2：把带折叠区间的压缩摘要落盘为 summary 消息；失败不中断 run。
@@ -643,6 +667,8 @@ class RunLoopMixin:
                         if tracks_request_budget else response.request_attempts)
             record_usage(attempts, response.input_tokens, response.output_tokens)
             record_cache_usage(response)
+            # C1：留存本轮 provider 真实输入用量，供下一轮压缩触发尺子优先采用。
+            self._last_provider_input_tokens = provider_input_tokens(response)
             _emit_budget_warn(self)
             self._last_assistant_at = _runtime_monotonic(self)
             self._runtime_conn_streak = 0

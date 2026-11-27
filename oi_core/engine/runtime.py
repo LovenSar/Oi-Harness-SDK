@@ -239,6 +239,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 raise TypeError(f"{name} must be callable or None")
         self._uuid_factory = uuid_factory or _default_uuid_factory
         self._micro_compact = micro_compact or micro_compact_messages
+        # 只有默认实现接受 token 估算器；注入的自定义回调保持原调用签名。
+        self._micro_compact_is_default = micro_compact is None
         self._auto_compact = auto_compact or maybe_auto_compact_messages
         self._compact_to_fit = compact_to_fit or compact_messages_to_fit
         self.model = model
@@ -263,6 +265,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._micro_compact_min_chars = micro_compact_min_chars
         self._micro_compact_keep_recent = micro_compact_keep_recent
         self._micro_compact_idle_secs = micro_compact_idle_secs
+        # C1：上一轮 provider 返回的真实输入用量；None 表示本轮触发尺子只能
+        # 退回本地估算。C4：上一轮是否发生过 auto 压缩，供 rapid refill 护栏。
+        self._last_provider_input_tokens: int | None = None
+        self._auto_compacted_last_turn = False
         self._turn_id = ""
         self.max_turns = max_turns
         self.request_budget = budget

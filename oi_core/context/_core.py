@@ -16,6 +16,7 @@ from copy import deepcopy
 import hashlib
 import os
 import re
+from typing import Any
 
 from ..contracts import NullRetainedValuePolicy, RetainedValuePolicy
 from ..note_memory import line_weight
@@ -39,6 +40,20 @@ MICRO_COMPACT_CLEARED = "[Old tool result content cleared]"
 # 避免模型"失忆"后重复探测；体量仍有界（每条 <= 该字符数）。
 MICRO_COMPACT_EXCERPT_CHARS = 300
 
+# C3：micro 压缩净省 token 不足该阈值时整批回滚。256 是一条工具结果摘录
+# （MICRO_COMPACT_EXCERPT_CHARS=300 字符量级）的折算下限；省得比这个还少，
+# 清空旧结果只会丢掉细节、拿不到体量收益，不如保留原样。
+MICRO_COMPACT_MIN_SAVED_TOKENS = 256
+
+# C2：单次折叠目标线系数。触发仍按 compact_ratio，每趟折叠朝触发线的 0.6
+# 压；压完复评仍高于触发线才继续下一趟，避免一次挤太狠。
+TARGET_RATIO_FACTOR = 0.6
+# C2：单轮内 auto 压缩重复折叠的趟数上限。摘要被反复挤压会逐级丢失领域
+# 关键值，3 趟后仍压不到触发线就交还 overflow(to_fit) 路径处理，不再硬折。
+MAX_AUTO_COMPACT_PASSES = 3
+# 逐趟收紧的保留近期消息数，与 compact_messages_to_fit 的梯度一致。
+_PASS_KEEP_RECENT = (12, 8, 4, 2, 1)
+
 # 上限：一次压缩最多保留多少个领域关键值。超出部分按发现顺序截断。
 MAX_RETAINED_VALUES = 8
 
@@ -54,6 +69,34 @@ def _policy_or_default(
         raise TypeError(
             "retained value policy must provide extract, render, and reminder")
     return policy
+
+
+def provider_input_tokens(response: Any) -> int | None:
+    """C1：从 provider 响应解析真实输入用量；不可得时返回 None。
+
+    优先 ``ModelResponse.input_tokens``；其次 ``metrics`` 里
+    ``baseTokenCount + incrementalTokenCount`` 合计。任一来源缺失、类型非法
+    或为负都视为不可得，调用方退回本地估算并标注 ``token_source=estimate``。
+    """
+    value = getattr(response, "input_tokens", None)
+    if type(value) is int and value >= 0:
+        return value
+    metrics = getattr(response, "metrics", None)
+    if isinstance(metrics, Mapping):
+        base = metrics.get("baseTokenCount")
+        incremental = metrics.get("incrementalTokenCount")
+        if (type(base) is int and type(incremental) is int
+                and base >= 0 and incremental >= 0):
+            return base + incremental
+    return None
+
+
+def _message_chars(messages: Sequence[Mapping]) -> int:
+    total = 0
+    for message in messages:
+        if isinstance(message, Mapping):
+            total += len(str(message.get("content") or ""))
+    return total
 
 
 def _cleared_with_excerpt(body: str) -> str:
@@ -256,15 +299,31 @@ def _compact_embedded_content(content: str, clear_ids: set[str]) -> tuple[str, b
     return rebuilt, touched
 
 
-def micro_compact_messages(messages: Sequence[Mapping], keep_recent: int = 4
-                           ) -> tuple[list[dict], bool]:
-    """轻量压缩：只清空旧工具结果内容，不做整段总结，保留调用/结果对应。"""
+def micro_compact_messages(
+    messages: Sequence[Mapping],
+    keep_recent: int = 4,
+    *,
+    estimate_tokens: Callable[[Sequence[Mapping]], int] | None = None,
+    min_saved_tokens: int = MICRO_COMPACT_MIN_SAVED_TOKENS,
+) -> tuple[list[dict], bool, dict[str, int | bool | str]]:
+    """轻量压缩：只清空旧工具结果内容，不做整段总结，保留调用/结果对应。
+
+    C3：接入 token 估算器时，压缩后净省 token 不足 ``min_saved_tokens`` 整批
+    回滚（消息恢复原样），``changed=False``，第三个返回值记录本次实际净省
+    （可为负）与是否回滚。未接估算器时字符→token 折算不可靠，不做回滚判定，
+    净省字符数仅作观测记录。
+    """
     if type(keep_recent) is not int or keep_recent < 1:
         raise ValueError("keep_recent must be a positive integer")
+    if (type(min_saved_tokens) is not int or min_saved_tokens < 0):
+        raise ValueError("min_saved_tokens must be a non-negative integer")
     candidate = deepcopy(list(messages))
     compactable = _collect_compactable(candidate)
     if len(compactable) <= keep_recent:
-        return candidate, False
+        return candidate, False, {
+            "net_saved_tokens": 0, "net_saved_chars": 0,
+            "threshold_tokens": min_saved_tokens, "rolled_back": False,
+            "estimate_source": "none"}
     clear = compactable[:-keep_recent]
     clear_ids = {item[2] for item in clear}
     openai_indices = {item[0] for item in clear if item[1] == "openai"}
@@ -284,8 +343,36 @@ def micro_compact_messages(messages: Sequence[Mapping], keep_recent: int = 4
             candidate[index]["content"] = new_content
             changed = True
     if not changed:
-        return list(messages), False
-    return candidate, True
+        return list(messages), False, {
+            "net_saved_tokens": 0, "net_saved_chars": 0,
+            "threshold_tokens": min_saved_tokens, "rolled_back": False,
+            "estimate_source": "none"}
+
+    net_chars = _message_chars(list(messages)) - _message_chars(candidate)
+    net_tokens = net_chars // 4
+    estimate_source = "chars_proxy"
+    if callable(estimate_tokens):
+        try:
+            before_tokens = estimate_tokens(list(messages))
+            after_tokens = estimate_tokens(candidate)
+            if (type(before_tokens) is int and type(after_tokens) is int
+                    and before_tokens >= 0 and after_tokens >= 0):
+                net_tokens = before_tokens - after_tokens
+                estimate_source = "estimator"
+        except Exception:
+            estimate_source = "chars_proxy"
+
+    meta: dict[str, int | bool | str] = {
+        "net_saved_tokens": net_tokens,
+        "net_saved_chars": net_chars,
+        "threshold_tokens": min_saved_tokens,
+        "rolled_back": False,
+        "estimate_source": estimate_source,
+    }
+    if estimate_source == "estimator" and net_tokens < min_saved_tokens:
+        # 收益不足以补偿丢失的细节，整批回滚到原始消息。
+        return deepcopy(list(messages)), False, {**meta, "rolled_back": True}
+    return candidate, True, meta
 
 
 def compact_messages(messages: list[dict], max_messages: int = 20,
@@ -531,12 +618,19 @@ def maybe_auto_compact_messages(
     retained: RetainedValuePolicy | None = None,
     extract_values: Callable[[str], Sequence[str]] | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    provider_input_tokens: int | None = None,
 ) -> tuple[list[dict], bool, dict[str, int | str | float] | None]:
     """Proactively compact history once it fills compact_ratio of the window.
 
     Runs before the model call so compaction triggers at 80% instead of waiting
     for an overflow. It reuses the deterministic compact_messages, so no extra
     model call is made; the returned provenance records the trigger and source.
+
+    C1：触发尺子优先用 provider 上一轮返回的真实输入用量
+    (``provider_input_tokens``)，没有才退回本地估算；``token_source`` 标明
+    尺子来源。C2：触发线仍按 ``compact_ratio``，单趟折叠目标为
+    ``compact_ratio * TARGET_RATIO_FACTOR``；压完复评仍高于触发线则继续折，
+    直到低于触发线或命中 ``MAX_AUTO_COMPACT_PASSES`` 趟数上限。
     """
     if not callable(estimate_input_tokens):
         raise TypeError("estimate_input_tokens must be callable")
@@ -550,43 +644,95 @@ def maybe_auto_compact_messages(
     if should_cancel is not None and should_cancel():
         raise CompactionError("run cancelled during context compaction")
     candidate = deepcopy(list(messages))
-    try:
-        input_estimate = estimate_input_tokens(candidate)
-    except Exception as exc:
-        raise CompactionError(
-            f"input token estimation failed: {type(exc).__name__}: {exc}",
-            cause=exc) from exc
-    if type(input_estimate) is not int or input_estimate < 0:
-        raise CompactionError("token estimator must return a non-negative integer")
+    original_candidate = candidate
+
+    # C1：provider 真实用量优先；缺失/非法时退回本地估算并标注来源。
+    if type(provider_input_tokens) is int and provider_input_tokens >= 0:
+        trigger_tokens = provider_input_tokens
+        token_source = "provider"
+    else:
+        try:
+            trigger_tokens = estimate_input_tokens(candidate)
+        except Exception as exc:
+            raise CompactionError(
+                f"input token estimation failed: {type(exc).__name__}: {exc}",
+                cause=exc) from exc
+        if type(trigger_tokens) is not int or trigger_tokens < 0:
+            raise CompactionError("token estimator must return a non-negative integer")
+        token_source = "estimate"
+
     threshold = int(context_window_tokens * compact_ratio)
-    if input_estimate < threshold:
+    target_threshold = int(context_window_tokens * compact_ratio * TARGET_RATIO_FACTOR)
+    if trigger_tokens < threshold:
         return candidate, False, None
 
-    try:
-        compacted, summary = compact_messages(
-            candidate, max_messages=0, keep_recent=keep_recent,
-            summary_chars=summary_chars, weights=weights, retained=retained,
-            extract_values=extract_values)
-    except Exception as exc:
-        raise CompactionError(
-            f"history compaction failed: {type(exc).__name__}: {exc}",
-            cause=exc) from exc
-    if compacted == candidate or not summary:
-        # The deterministic pass cannot fold anything further; leave the
-        # overflow path to handle it instead of emitting a hollow event.
+    # C2：首趟用调用方给的 keep_recent，后续趟按梯度收紧；总趟数受上限约束。
+    keep_recent_chain = [keep_recent] + [
+        recent for recent in _PASS_KEEP_RECENT if recent < keep_recent]
+    keep_recent_chain = keep_recent_chain[:MAX_AUTO_COMPACT_PASSES]
+
+    summary = ""
+    fold_passes = 0
+    hit_pass_limit = False
+    for pass_index, pass_keep_recent in enumerate(keep_recent_chain):
+        if should_cancel is not None and should_cancel():
+            raise CompactionError("run cancelled during context compaction")
+        try:
+            compacted, summary_text = compact_messages(
+                candidate, max_messages=0, keep_recent=pass_keep_recent,
+                summary_chars=summary_chars, weights=weights, retained=retained,
+                extract_values=extract_values)
+        except Exception as exc:
+            raise CompactionError(
+                f"history compaction failed: {type(exc).__name__}: {exc}",
+                cause=exc) from exc
+        if compacted == candidate or not summary_text:
+            # The deterministic pass cannot fold anything further; leave the
+            # overflow path to handle it instead of emitting a hollow event.
+            break
+        candidate = compacted
+        summary = summary_text
+        fold_passes += 1
+
+        # 折叠后历史已变，provider 旧计数不再对应；复评尺子只能用本地估算。
+        try:
+            current = estimate_input_tokens(candidate)
+        except Exception as exc:
+            raise CompactionError(
+                f"input token estimation failed: {type(exc).__name__}: {exc}",
+                cause=exc) from exc
+        if type(current) is not int or current < 0:
+            raise CompactionError("token estimator must return a non-negative integer")
+        if current < threshold:
+            break
+        if fold_passes >= MAX_AUTO_COMPACT_PASSES:
+            hit_pass_limit = True
+            break
+
+    if fold_passes == 0:
         return candidate, False, None
 
-    surviving_ids = {id(item) for item in compacted}
-    folded = [index for index, original in enumerate(candidate)
+    surviving_ids = {id(item) for item in candidate}
+    folded = [index for index, original in enumerate(original_candidate)
               if id(original) not in surviving_ids]
-    provenance = {
+    provenance: dict[str, int | str | float | bool] = {
         "auto_compact_ratio": compact_ratio,
-        "trigger_estimated_tokens": input_estimate,
+        "target_ratio": compact_ratio * TARGET_RATIO_FACTOR,
+        "token_source": token_source,
+        "trigger_tokens": trigger_tokens,
+        "trigger_estimated_tokens": trigger_tokens,
         "trigger_threshold_tokens": threshold,
+        "target_threshold_tokens": target_threshold,
+        "fold_passes": fold_passes,
+        "pass_limit": MAX_AUTO_COMPACT_PASSES,
+        "hit_pass_limit": hit_pass_limit,
+        "pass_limit_reason": (
+            "auto 压缩单轮最多折叠 MAX_AUTO_COMPACT_PASSES 趟，"
+            "避免摘要被反复挤压丢失领域关键值；超限后交还 overflow 路径"),
         "compaction_source": "auto_compact",
         "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
     }
     if folded:
         provenance["folded_ordinal_start"] = min(folded)
         provenance["folded_ordinal_end"] = max(folded)
-    return compacted, True, provenance
+    return candidate, True, provenance
