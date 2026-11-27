@@ -260,8 +260,55 @@ def _safe_cutoff(messages: list[dict], cutoff: int) -> int:
             return min(cutoff, len(messages))
 
 
-def _collect_compactable(messages: list[dict]) -> list[tuple]:
-    """按出现顺序收集可压缩结果：(消息索引, 形态, call_id, name)。"""
+def _tail_token_cutoff(
+    rest: list[dict],
+    budget: int,
+    estimate_tokens: Callable[[Sequence[Mapping]], int] | None,
+) -> int:
+    """Token 预算切点：从尾部往前累加估算 token，超预算即停，至少留 1 条。
+
+    职责：token 模式下按"原文尾部预算"确定折叠前缀长度。
+    契约：估算器可调用时先对 rest 整体只估算一次，scale =
+    total_tokens / max(1, total_chars)；不可调用/抛异常/返回非法时
+    scale=0.25（chars//4 代理）。
+    前置条件：budget 为正整数；rest 可为空。
+    易误解点：禁止逐条调用估算器（O(n²)）；scale 是整体折算比，单条成本=
+    字符数×scale；返回切点后仍由调用方过 ``_safe_cutoff`` 对齐 call/result 组。
+    """
+    total_chars = _message_chars(rest)
+    scale = 0.25
+    if callable(estimate_tokens):
+        try:
+            total_tokens = estimate_tokens(rest)
+            if type(total_tokens) is int and total_tokens >= 0:
+                scale = total_tokens / max(1, total_chars)
+        except Exception:
+            scale = 0.25
+    kept = 0
+    used = 0.0
+    for message in reversed(rest):
+        cost = _message_chars([message]) * scale
+        if kept >= 1 and used + cost > budget:
+            break
+        kept += 1
+        used += cost
+    return max(0, len(rest) - kept)
+
+
+def _collect_compactable(
+    messages: list[dict],
+    tool_allowlist: Sequence[str] | None = None,
+) -> list[tuple]:
+    """按出现顺序收集可压缩结果：(消息索引, 形态, call_id, name)。
+
+    职责：筛出旧工具结果供 micro 压缩清空。
+    契约：``tool_allowlist`` 为 None 时不按工具名过滤（现状不变）；非 None 时
+    只有 name 命中白名单的结果才可清空，name 为 None（未知工具）视为不命中。
+    前置条件：候选结果仍必须先过既有 ``MICRO_COMPACTABLE_TOOLS`` 门槛。
+    易误解点：白名单是"可清空"的收紧条件，不替代 MICRO 门槛；openai 形态下
+    name 为 None 在旧路径可压缩，给出白名单后即被排除。
+    """
+    allow = None if tool_allowlist is None else frozenset(tool_allowlist)
     found = []
     for index, message in enumerate(messages):
         if not isinstance(message, dict):
@@ -270,13 +317,15 @@ def _collect_compactable(messages: list[dict]) -> list[tuple]:
         if role == "tool" and isinstance(message.get("tool_call_id"), str):
             name = message.get("name")
             if name is None or name in MICRO_COMPACTABLE_TOOLS:
-                found.append((index, "openai", message["tool_call_id"], name))
+                if allow is None or (name is not None and name in allow):
+                    found.append((index, "openai", message["tool_call_id"], name))
             continue
         if role == "user" and isinstance(message.get("content"), str):
             for match in TOOL_RESULT_HEADER.finditer(message["content"]):
                 call_id, name = match.group(1), match.group(2)
                 if name in MICRO_COMPACTABLE_TOOLS:
-                    found.append((index, "embedded", call_id, name))
+                    if allow is None or name in allow:
+                        found.append((index, "embedded", call_id, name))
     return found
 
 
@@ -305,8 +354,16 @@ def micro_compact_messages(
     *,
     estimate_tokens: Callable[[Sequence[Mapping]], int] | None = None,
     min_saved_tokens: int = MICRO_COMPACT_MIN_SAVED_TOKENS,
-) -> tuple[list[dict], bool, dict[str, int | bool | str]]:
+    tool_allowlist: Sequence[str] | None = None,
+) -> tuple[list[dict], bool, dict[str, int | bool | str | float | None | tuple[str, ...]]]:
     """轻量压缩：只清空旧工具结果内容，不做整段总结，保留调用/结果对应。
+
+    职责：在不做整段总结的前提下清空旧工具结果内容，保留调用/结果对应。
+    契约：``tool_allowlist`` 为 None 时不按工具名过滤（现状不变）；非 None 时
+    仅白名单内工具的结果可被清空，name 为 None 视为不命中。
+    前置条件：``keep_recent`` 为正整数，``min_saved_tokens`` 为非负整数。
+    易误解点：默认路径 meta 键集合保持不变，仅在给出白名单时追加观测字段；
+    白名单不替代 ``MICRO_COMPACTABLE_TOOLS`` 既有门槛。
 
     C3：接入 token 估算器时，压缩后净省 token 不足 ``min_saved_tokens`` 整批
     回滚（消息恢复原样），``changed=False``，第三个返回值记录本次实际净省
@@ -317,13 +374,17 @@ def micro_compact_messages(
         raise ValueError("keep_recent must be a positive integer")
     if (type(min_saved_tokens) is not int or min_saved_tokens < 0):
         raise ValueError("min_saved_tokens must be a non-negative integer")
+    allow_tuple = None if tool_allowlist is None else tuple(tool_allowlist)
     candidate = deepcopy(list(messages))
-    compactable = _collect_compactable(candidate)
+    compactable = _collect_compactable(candidate, tool_allowlist)
     if len(compactable) <= keep_recent:
-        return candidate, False, {
+        meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
             "net_saved_tokens": 0, "net_saved_chars": 0,
             "threshold_tokens": min_saved_tokens, "rolled_back": False,
             "estimate_source": "none"}
+        if allow_tuple is not None:
+            meta["tool_allowlist"] = allow_tuple
+        return candidate, False, meta
     clear = compactable[:-keep_recent]
     clear_ids = {item[2] for item in clear}
     openai_indices = {item[0] for item in clear if item[1] == "openai"}
@@ -343,10 +404,13 @@ def micro_compact_messages(
             candidate[index]["content"] = new_content
             changed = True
     if not changed:
-        return list(messages), False, {
+        meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
             "net_saved_tokens": 0, "net_saved_chars": 0,
             "threshold_tokens": min_saved_tokens, "rolled_back": False,
             "estimate_source": "none"}
+        if allow_tuple is not None:
+            meta["tool_allowlist"] = allow_tuple
+        return list(messages), False, meta
 
     net_chars = _message_chars(list(messages)) - _message_chars(candidate)
     net_tokens = net_chars // 4
@@ -362,13 +426,15 @@ def micro_compact_messages(
         except Exception:
             estimate_source = "chars_proxy"
 
-    meta: dict[str, int | bool | str] = {
+    meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
         "net_saved_tokens": net_tokens,
         "net_saved_chars": net_chars,
         "threshold_tokens": min_saved_tokens,
         "rolled_back": False,
         "estimate_source": estimate_source,
     }
+    if allow_tuple is not None:
+        meta["tool_allowlist"] = allow_tuple
     if estimate_source == "estimator" and net_tokens < min_saved_tokens:
         # 收益不足以补偿丢失的细节，整批回滚到原始消息。
         return deepcopy(list(messages)), False, {**meta, "rolled_back": True}
@@ -381,7 +447,21 @@ def compact_messages(messages: list[dict], max_messages: int = 20,
                      weights: Mapping[str, int] | None = None,
                      retained: RetainedValuePolicy | None = None,
                      extract_values: Callable[[str], Sequence[str]] | None = None,
+                     *,
+                     keep_recent_tokens: int | None = None,
+                     estimate_tokens: Callable[[Sequence[Mapping]], int] | None = None,
                      ) -> tuple[list[dict], str]:
+    """把早期历史折进一条预算内摘要，保留前缀指令、原始请求与尾部原文。
+
+    职责：确定性折叠一轮历史，产出 ``(compacted, summary)``；不触发模型调用。
+    契约：``keep_recent_tokens`` 为 None 时完全走既有按条数 ``keep_recent``
+    路径，返回消息逐字节不变；为非 None 正整数时按"原文尾部 token 预算"从
+    rest 尾部往前累加折算，超预算即停，至少保留 1 条。
+    前置条件：``summary_chars`` 不低于 ``MIN_SUMMARY_CHARS``；token 预算由
+    上层按 keep_recent/min_tokens 合并后传入，本函数不做二次合并。
+    易误解点：token 模式只改切点，protected 前缀与 summary 文本生成路径不变；
+    估算器对 rest 整体只调用一次，禁止逐条估算；切点仍过 ``_safe_cutoff``。
+    """
     policy = _policy_or_default(retained)
     if summary_chars is None:
         # Compatibility default for callers that have no request window.  The
@@ -390,6 +470,9 @@ def compact_messages(messages: list[dict], max_messages: int = 20,
     if type(summary_chars) is not int or summary_chars < MIN_SUMMARY_CHARS:
         raise ValueError(
             f"summary_chars must be an integer of at least {MIN_SUMMARY_CHARS}")
+    if keep_recent_tokens is not None and (
+            type(keep_recent_tokens) is not int or keep_recent_tokens < 1):
+        raise ValueError("keep_recent_tokens must be None or a positive integer")
     if len(messages) <= max_messages or len(messages) < 2:
         return messages, ""
 
@@ -428,7 +511,10 @@ def compact_messages(messages: list[dict], max_messages: int = 20,
             old_summary = content
             break
 
-    cutoff = max(0, len(rest) - max(1, keep_recent))
+    if keep_recent_tokens is None:
+        cutoff = max(0, len(rest) - max(1, keep_recent))
+    else:
+        cutoff = _tail_token_cutoff(rest, keep_recent_tokens, estimate_tokens)
     cutoff = _safe_cutoff(rest, cutoff)
     if cutoff == 0 and old_summary:
         return messages, ""
@@ -619,8 +705,20 @@ def maybe_auto_compact_messages(
     extract_values: Callable[[str], Sequence[str]] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     provider_input_tokens: int | None = None,
-) -> tuple[list[dict], bool, dict[str, int | str | float] | None]:
+    keep_recent_tokens: int | None = None,
+) -> tuple[list[dict], bool, dict[str, int | str | float | bool | None] | None]:
     """Proactively compact history once it fills compact_ratio of the window.
+
+    职责：模型调用前按窗口占用主动折叠历史，复用确定性 compact_messages，
+    不触发额外模型调用；provenance 记录触发尺子、来源与保留口径。
+    契约：``keep_recent_tokens`` 为 None 时走既有按条数梯度保留；为非 None
+    正整数时 keep 链退化为单元素 ``[keep_recent_tokens]``，不再走 12→8→4→2→1
+    梯度，``MAX_AUTO_COMPACT_PASSES`` 仍是硬上限。
+    前置条件：``estimate_input_tokens`` 可调用；``context_window_tokens`` 为正
+    整数；``compact_ratio`` 落在 (0,1]；``keep_recent`` 为正整数。
+    易误解点：token 模式下估算器透传给 compact_messages 做整体一次估算；
+    provenance 的 ``kept_message_count`` 是 summary 消息之后原样保留的条数，
+    ``keep_recent_tokens`` 可记录为 None。
 
     Runs before the model call so compaction triggers at 80% instead of waiting
     for an overflow. It reuses the deterministic compact_messages, so no extra
@@ -640,6 +738,9 @@ def maybe_auto_compact_messages(
         raise ValueError("compact_ratio must be within (0, 1]")
     if type(keep_recent) is not int or keep_recent < 1:
         raise ValueError("keep_recent must be a positive integer")
+    if keep_recent_tokens is not None and (
+            type(keep_recent_tokens) is not int or keep_recent_tokens < 1):
+        raise ValueError("keep_recent_tokens must be None or a positive integer")
 
     if should_cancel is not None and should_cancel():
         raise CompactionError("run cancelled during context compaction")
@@ -667,9 +768,14 @@ def maybe_auto_compact_messages(
         return candidate, False, None
 
     # C2：首趟用调用方给的 keep_recent，后续趟按梯度收紧；总趟数受上限约束。
-    keep_recent_chain = [keep_recent] + [
-        recent for recent in _PASS_KEEP_RECENT if recent < keep_recent]
-    keep_recent_chain = keep_recent_chain[:MAX_AUTO_COMPACT_PASSES]
+    # token 模式：keep 链退化为单元素 [keep_recent_tokens]，不再走条数梯度；
+    # MAX_AUTO_COMPACT_PASSES 仍是硬上限。
+    if keep_recent_tokens is None:
+        keep_recent_chain = [keep_recent] + [
+            recent for recent in _PASS_KEEP_RECENT if recent < keep_recent]
+        keep_recent_chain = keep_recent_chain[:MAX_AUTO_COMPACT_PASSES]
+    else:
+        keep_recent_chain = [keep_recent_tokens]
 
     summary = ""
     fold_passes = 0
@@ -678,10 +784,18 @@ def maybe_auto_compact_messages(
         if should_cancel is not None and should_cancel():
             raise CompactionError("run cancelled during context compaction")
         try:
-            compacted, summary_text = compact_messages(
-                candidate, max_messages=0, keep_recent=pass_keep_recent,
-                summary_chars=summary_chars, weights=weights, retained=retained,
-                extract_values=extract_values)
+            if keep_recent_tokens is None:
+                compacted, summary_text = compact_messages(
+                    candidate, max_messages=0, keep_recent=pass_keep_recent,
+                    summary_chars=summary_chars, weights=weights, retained=retained,
+                    extract_values=extract_values)
+            else:
+                compacted, summary_text = compact_messages(
+                    candidate, max_messages=0, keep_recent=keep_recent,
+                    keep_recent_tokens=pass_keep_recent,
+                    estimate_tokens=estimate_input_tokens,
+                    summary_chars=summary_chars, weights=weights, retained=retained,
+                    extract_values=extract_values)
         except Exception as exc:
             raise CompactionError(
                 f"history compaction failed: {type(exc).__name__}: {exc}",
@@ -715,7 +829,15 @@ def maybe_auto_compact_messages(
     surviving_ids = {id(item) for item in candidate}
     folded = [index for index, original in enumerate(original_candidate)
               if id(original) not in surviving_ids]
-    provenance: dict[str, int | str | float | bool] = {
+    summary_index = next(
+        (index for index, item in enumerate(candidate)
+         if isinstance(item, dict)
+         and str(item.get("content") or "").startswith(SUMMARY_PREFIX)),
+        -1)
+    # summary 消息之后原样保留的条数；未定位到摘要时记 0。
+    kept_message_count = (
+        len(candidate) - summary_index - 1 if summary_index >= 0 else 0)
+    provenance: dict[str, int | str | float | bool | None] = {
         "auto_compact_ratio": compact_ratio,
         "target_ratio": compact_ratio * TARGET_RATIO_FACTOR,
         "token_source": token_source,
@@ -731,6 +853,8 @@ def maybe_auto_compact_messages(
             "避免摘要被反复挤压丢失领域关键值；超限后交还 overflow 路径"),
         "compaction_source": "auto_compact",
         "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+        "keep_recent_tokens": keep_recent_tokens,
+        "kept_message_count": kept_message_count,
     }
     if folded:
         provenance["folded_ordinal_start"] = min(folded)

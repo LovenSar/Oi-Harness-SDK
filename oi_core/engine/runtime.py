@@ -126,11 +126,19 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         micro_compact_idle_secs: int | None = None,
         micro_compact_window_ratio: float | None = None,
         event_batch_size: int = 1,
+        compact_keep_recent_tokens: int | None = None,
+        compact_keep_min_tokens: int = 10_000,
+        micro_compact_tool_allowlist: Sequence[str] | None = None,
+        micro_compact_min_saved_tokens: int = 256,
+        auto_compact_max_consecutive_failures: int = 3,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
         输入各适配器与配置，无返回；前置为模型/工具满足对应协议。易误解点：
         ``capabilities`` 是领域能力钩子，``model_capabilities`` 才是上游模型能力契约。
+        尾部保留 token 两值、micro 白名单/净省门槛、auto 熔断阈值与失败 streak
+        均为本层只落地原始值：有效预算合并、过滤判定与计数消费由 context_prep
+        / loop 完成，runtime 不预先算合并预算、也不复用 OverflowRecovery 熔断。
         """
         if not isinstance(task_id, str):
             raise TypeError("task_id must be a string")
@@ -233,6 +241,39 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             raise ValueError("micro_compact_window_ratio must be within (0, 1] or None")
         if type(max_output_continuations) is not int or max_output_continuations < 0:
             raise ValueError("max_output_continuations must be a non-negative integer")
+        # 压缩尾部保留旋钮：keep_recent_tokens 为 None 时退回既有按条数 keep_recent
+        # 路径；runtime 只存原始两值，合并后的有效预算由 context_prep 计算，本层
+        # 不做合并、也不预算 max。前置：类型为 int 且为正整数（bool 不算 int）。
+        if (compact_keep_recent_tokens is not None
+                and (type(compact_keep_recent_tokens) is not int
+                     or compact_keep_recent_tokens < 1)):
+            raise ValueError(
+                "compact_keep_recent_tokens must be a positive integer or None")
+        if type(compact_keep_min_tokens) is not int or compact_keep_min_tokens < 1:
+            raise ValueError("compact_keep_min_tokens must be a positive integer")
+        # 工具名白名单：None 不按工具名过滤（现状不变）；给定时必须是非 str 的
+        # Sequence[str]，元素非法抛 TypeError；落地为不可变 tuple，供内置 micro
+        # 回调消费。易误解点：str 本身是 Sequence，必须先显式排除，不能只判
+        # Sequence 成员。
+        if micro_compact_tool_allowlist is not None:
+            if (isinstance(micro_compact_tool_allowlist, str)
+                    or not isinstance(micro_compact_tool_allowlist, Sequence)):
+                raise TypeError(
+                    "micro_compact_tool_allowlist must be a Sequence[str] or None")
+            for tool_name in micro_compact_tool_allowlist:
+                if not isinstance(tool_name, str):
+                    raise TypeError(
+                        "micro_compact_tool_allowlist entries must be strings")
+        if (type(micro_compact_min_saved_tokens) is not int
+                or micro_compact_min_saved_tokens < 0):
+            raise ValueError(
+                "micro_compact_min_saved_tokens must be a non-negative integer")
+        # 熔断判定为 streak >= 上限；上限必须为正整数，取 0 会让熔断第一轮就
+        # 永久打开、静默停掉 auto 压缩，与默认 3 的用法不自洽。
+        if (type(auto_compact_max_consecutive_failures) is not int
+                or auto_compact_max_consecutive_failures < 1):
+            raise ValueError(
+                "auto_compact_max_consecutive_failures must be a positive integer")
         if model_capabilities is not None and not isinstance(model_capabilities, ModelCapabilities):
             raise TypeError("model_capabilities must be a ModelCapabilities or None")
         for name, callback in (
@@ -278,10 +319,25 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._micro_compact_min_tokens = None
         self._micro_compact_keep_recent = micro_compact_keep_recent
         self._micro_compact_idle_secs = micro_compact_idle_secs
+        # 净省 token 门槛与工具名白名单：白名单 None 表示不过滤，落地为
+        # None 或不可变 tuple[str, ...]；自定义注入回调由 loop 侧按签名透传。
+        self._micro_compact_min_saved_tokens = micro_compact_min_saved_tokens
+        self._micro_compact_tool_allowlist = (
+            tuple(micro_compact_tool_allowlist)
+            if micro_compact_tool_allowlist is not None else None)
         # C1：上一轮 provider 返回的真实输入用量；None 表示本轮触发尺子只能
         # 退回本地估算。C4：上一轮是否发生过 auto 压缩，供 rapid refill 护栏。
         self._last_provider_input_tokens: int | None = None
         self._auto_compacted_last_turn = False
+        # 尾部保留 token 原始两值原样落地，有效预算由 context_prep 合并计算；
+        # keep_recent_tokens 为 None 时沿用既有按条数 keep_recent 路径，行为不变。
+        self._compact_keep_recent_tokens = compact_keep_recent_tokens
+        self._compact_keep_min_tokens = compact_keep_min_tokens
+        # auto 压缩连续失败计数：runtime 只负责阈值落地与 streak 初值 0，
+        # 计数增减与熔断消费由 context_prep / loop 完成；与 OverflowRecovery
+        # 熔断类互不复用、互不改写。
+        self._auto_compact_max_consecutive_failures = auto_compact_max_consecutive_failures
+        self._auto_compact_failure_streak = 0
         self._turn_id = ""
         self.max_turns = max_turns
         self.request_budget = budget

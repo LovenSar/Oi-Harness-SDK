@@ -15,6 +15,7 @@ from ..budget import (
 from ..context import (
     CompactionError,
     MICRO_COMPACT_CLEARED,
+    MICRO_COMPACT_MIN_SAVED_TOKENS,
     provider_input_tokens,
 )
 from ..contracts import (
@@ -379,6 +380,23 @@ class RunLoopMixin:
                     micro_kwargs["estimate_tokens"] = (
                         lambda candidate: _estimate_request_tokens(
                             self.model, candidate, 0))
+                    # 职责：仅内置 micro_compact_messages 接受这两个新旋钮。
+                    # 契约：tool_allowlist 为 None 表示不按工具名过滤，此时不塞
+                    # 该键以保持旧调用签名；min_saved_tokens 由 runtime 注入，
+                    # 默认 256 与模块常量一致，默认路径行为不变。
+                    # 前置条件：上面 _micro_compact_is_default 已判为真。
+                    # 易误解点：注入自定义 micro_compact 时不传这两个键，避免
+                    # 破坏其签名兼容；净省不足整批回滚由内置实现消费估算器与
+                    # min_saved_tokens 完成，本层只负责透传。
+                    # 属性由 runtime 注入；getattr 兜底与文件内既有 micro 阈值
+                    # 读取风格一致，旧构造或属性暂缺时退化为内置默认，不炸循环。
+                    tool_allowlist = getattr(
+                        self, "_micro_compact_tool_allowlist", None)
+                    if tool_allowlist is not None:
+                        micro_kwargs["tool_allowlist"] = tool_allowlist
+                    micro_kwargs["min_saved_tokens"] = getattr(
+                        self, "_micro_compact_min_saved_tokens",
+                        MICRO_COMPACT_MIN_SAVED_TOKENS)
                 micro_result = self._micro_compact(request_messages, **micro_kwargs)
                 request_messages = micro_result[0]
                 micro_compacted = bool(micro_result[1])
