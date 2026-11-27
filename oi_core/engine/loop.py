@@ -15,7 +15,6 @@ from ..budget import (
 from ..context import (
     CompactionError,
     MICRO_COMPACT_CLEARED,
-    MICRO_COMPACT_MIN_SAVED_TOKENS,
     provider_input_tokens,
 )
 from ..contracts import (
@@ -376,27 +375,29 @@ class RunLoopMixin:
                     or _micro_idle_expired(self)):
                 micro_kwargs: dict[str, Any] = {
                     "keep_recent": self._micro_compact_keep_recent}
-                if getattr(self, "_micro_compact_is_default", False):
+                # 前置条件：该属性由 runtime 注入（runtime.py:289，布尔）。
+                # 显式访问：属性改名/缺失直接 AttributeError，不再静默兜底
+                # 为 False，避免新旋钮永不被透传、功能静默失效。
+                if self._micro_compact_is_default:
                     micro_kwargs["estimate_tokens"] = (
                         lambda candidate: _estimate_request_tokens(
                             self.model, candidate, 0))
                     # 职责：仅内置 micro_compact_messages 接受这两个新旋钮。
                     # 契约：tool_allowlist 为 None 表示不按工具名过滤，此时不塞
-                    # 该键以保持旧调用签名；min_saved_tokens 由 runtime 注入，
-                    # 默认 256 与模块常量一致，默认路径行为不变。
-                    # 前置条件：上面 _micro_compact_is_default 已判为真。
+                    # 该键以保持旧调用签名（None 是合法取值，不是兜底）；
+                    # min_saved_tokens 由 runtime 注入，非负整数，默认 256。
+                    # 前置条件：上面 _micro_compact_is_default 已判为真；两个
+                    # 属性由 runtime 注入（runtime.py:324、325-327），一定存在。
                     # 易误解点：注入自定义 micro_compact 时不传这两个键，避免
                     # 破坏其签名兼容；净省不足整批回滚由内置实现消费估算器与
                     # min_saved_tokens 完成，本层只负责透传。
-                    # 属性由 runtime 注入；getattr 兜底与文件内既有 micro 阈值
-                    # 读取风格一致，旧构造或属性暂缺时退化为内置默认，不炸循环。
-                    tool_allowlist = getattr(
-                        self, "_micro_compact_tool_allowlist", None)
+                    # 显式访问：属性改名/缺失直接 AttributeError，不再静默退化
+                    # 成模块默认值；None 仅对 tool_allowlist 保留不塞键语义。
+                    tool_allowlist = self._micro_compact_tool_allowlist
                     if tool_allowlist is not None:
                         micro_kwargs["tool_allowlist"] = tool_allowlist
-                    micro_kwargs["min_saved_tokens"] = getattr(
-                        self, "_micro_compact_min_saved_tokens",
-                        MICRO_COMPACT_MIN_SAVED_TOKENS)
+                    micro_kwargs["min_saved_tokens"] = (
+                        self._micro_compact_min_saved_tokens)
                 micro_result = self._micro_compact(request_messages, **micro_kwargs)
                 request_messages = micro_result[0]
                 micro_compacted = bool(micro_result[1])
