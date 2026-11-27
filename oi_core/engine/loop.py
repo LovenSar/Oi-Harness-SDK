@@ -406,6 +406,11 @@ class RunLoopMixin:
                     break
                 request_messages = prepared["messages"]
                 compacted = prepared["compacted"]
+                # 压缩结果必须回写会话历史。只改本次请求副本的话，下一轮又从
+                # 原始历史重建，越线后还会被 rapid-refill 护栏抑制 auto，
+                # 表现为「压过一次就再也压不动」并直接撞端点上下文上限。
+                if compacted:
+                    self.messages = [dict(item) for item in request_messages]
                 context_output_limit = prepared["output_limit"]
                 context_event_payload = prepared["event"]
             request_shape = message_shape(request_messages)
