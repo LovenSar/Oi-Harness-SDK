@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from enum import Enum
-from typing import Mapping
+from typing import Any, Mapping
 
 
 class ToolEffect(str, Enum):
@@ -73,31 +73,11 @@ TOOL_SPECS = {
                     network=True, effect=ToolEffect.READ, retry_safe=True,
                     capabilities=("network.oob",),
                     micro_compactable=True),
-    "kb_search": ToolSpec("kb_search", ("query",), ("category", "limit"),
-                          read_only=True, parallel_safe=True, effect=ToolEffect.READ,
-                          retry_safe=True, capabilities=("knowledge.read",),
-                          micro_compactable=True),
-    "read_case_dossier": ToolSpec("read_case_dossier", ("challenge_id",),
-                                  read_only=True, parallel_safe=True,
-                                  effect=ToolEffect.READ, retry_safe=True,
-                                  capabilities=("knowledge.read",),
-                                  micro_compactable=True),
-    "submit_flag": ToolSpec("submit_flag", (), ("question_id", "unique_code",
-                                                "flag", "answer", "value", "text"),
-                           network=True, effect=ToolEffect.IRREVERSIBLE,
-                           capabilities=("platform.submit",)),
-    "record_answer": ToolSpec("record_answer", (), ("question_id", "unique_code",
-                                                    "flag", "answer", "value", "text"),
-                              effect=ToolEffect.WRITE, retry_safe=True,
-                              capabilities=("answer.record",)),
     "mcp": ToolSpec("mcp", ("name",), ("arguments",), network=True,
                     capabilities=("mcp.invoke",)),
     "send_message": ToolSpec("send_message", ("to", "text"), ("kind",),
                              effect=ToolEffect.WRITE,
                              capabilities=("mailbox.send",)),
-    "fleet_status": ToolSpec("fleet_status", (), read_only=True,
-                             parallel_safe=True, effect=ToolEffect.READ,
-                             retry_safe=True, capabilities=("fleet.read",)),
 }
 BROWSER_FIELDS = {
     "navigate": ("url",),
@@ -141,18 +121,6 @@ def normalized_paths(value):
     return value if isinstance(value, list) else []
 
 
-def answer_text(call: dict):
-    for key in ("flag", "answer", "answers", "value", "text"):
-        value = call.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        if isinstance(value, (list, tuple)) and any(
-                isinstance(item, str) and item.strip() for item in value):
-            return [item.strip() for item in value
-                    if isinstance(item, str) and item.strip()]
-    return ""
-
-
 def validate_tool_call(call: dict) -> str | None:
     if not isinstance(call, dict):
         return "Error: tool call must be an object"
@@ -184,11 +152,6 @@ def validate_tool_call(call: dict) -> str | None:
                 return ("Error: expected_sha256 is required; use 'missing' for a new "
                         "file or the SHA-256 from the read_file version marker")
             return f"Error: {key} must be text"
-    if tool in ("submit_flag", "record_answer"):
-        if not answer_text(call):
-            return f"Error: {tool} needs flag/answer text"
-        if "question_id" in call and not isinstance(call.get("question_id"), str):
-            return "Error: question_id must be text"
     if tool == "write_file" and "expected_sha256" in call:
         expected = call["expected_sha256"]
         if (not isinstance(expected, str) or
@@ -230,22 +193,6 @@ def validate_tool_call(call: dict) -> str | None:
         max_chars = call.get("max_chars", 12000)
         if type(max_chars) is not int or not 1 <= max_chars <= 100000:
             return "Error: max_chars must be an integer from 1 to 100000"
-    if tool == "kb_search":
-        query = call.get("query")
-        if not isinstance(query, str) or not query.strip():
-            return "Error: kb_search needs a non-empty query"
-        category = call.get("category", "auto")
-        if category not in ("auto", "solve", "authoring", "awd", "binary", ""):
-            return "Error: category must be solve, authoring, awd, binary or auto"
-        limit = call.get("limit")
-        if "limit" in call and not (
-                (isinstance(limit, int) and not isinstance(limit, bool))
-                or (isinstance(limit, str) and limit.strip().isdigit())):
-            return "Error: limit must be an integer"
-    if tool == "read_case_dossier":
-        challenge_id = call.get("challenge_id")
-        if not isinstance(challenge_id, str) or not challenge_id.strip():
-            return "Error: challenge_id must be text"
     if tool == "browser":
         action = call.get("action", "navigate")
         if not isinstance(action, str):
@@ -259,6 +206,30 @@ def validate_tool_call(call: dict) -> str | None:
     if tool == "mcp" and "arguments" in call and not isinstance(
             call.get("arguments"), (dict, str)):
         return "Error: mcp arguments must be an object"
+    return None
+
+
+def validate_spec_call(spec: ToolSpec, call: Mapping[str, Any]) -> str | None:
+    """对任意注册的 ToolSpec 做与工具名无关的通用形状校验。
+
+    内置工具的专属语义（超时范围、枚举取值、列表长度等）由
+    :func:`validate_tool_call` 按工具名分支处理；领域注入的自定义规格没有
+    专属分支，preflight 在这里就把必填缺失、多余字段与必填类型不符拦下，
+    避免非法形状流入执行层。optional 字段的类型由工具自身实现解释，通用
+    层不臆断。
+    """
+    if not isinstance(call, Mapping):
+        return "Error: tool call must be an object"
+    missing = [key for key in spec.required if key not in call]
+    if missing:
+        return "Error: missing required fields: " + ", ".join(missing)
+    allowed = {"tool", *spec.required, *spec.optional}
+    unexpected = sorted(set(call) - allowed)
+    if unexpected:
+        return f"Error: unexpected argument(s) for {spec.name}: {', '.join(unexpected)}"
+    for key in spec.required:
+        if not isinstance(call.get(key), str):
+            return f"Error: {key} must be text"
     return None
 
 

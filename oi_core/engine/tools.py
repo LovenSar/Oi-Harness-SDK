@@ -12,7 +12,13 @@ from typing import Any, Mapping, Sequence
 from ..resources.spill import spill_output
 from ..contracts import ProtocolError, ToolCall, ToolHookContext, ToolHookDecision, ToolResult
 from ..policy import PolicyAction, PolicyDecision, PolicyRequest, arguments_digest
-from ..tools._core import TOOL_SPECS, ToolSpec, resolve_tool_spec, validate_tool_call
+from ..tools._core import (
+    TOOL_SPECS,
+    ToolSpec,
+    resolve_tool_spec,
+    validate_spec_call,
+    validate_tool_call,
+)
 
 
 class _ScopedCancel:
@@ -104,10 +110,7 @@ class ToolExecutionMixin:
             return None, f"Error: unknown tool {call.name!r}"
         if TOOL_SPECS.get(call.name) is spec:
             return spec, validate_tool_call(wire_call)
-        missing = [key for key in spec.required if key not in call.arguments]
-        if missing:
-            return spec, "Error: missing required fields: " + ", ".join(missing)
-        return spec, None
+        return spec, validate_spec_call(spec, wire_call)
 
     def _before_tool_result(self, call: ToolCall
                             ) -> tuple[ToolResult | None, ToolHookDecision | None]:

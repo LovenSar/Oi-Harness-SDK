@@ -183,6 +183,22 @@ def test_preflight_checks_required_fields_for_custom_spec():
     assert "missing required fields: b" in result.error
 
 
+def test_preflight_rejects_unknown_argument_for_custom_spec():
+    host = _Host(specs={"t": ToolSpec("t", ("path",), optional=("limit",))})
+    result, _ = host._preflight(
+        _call(name="t", arguments={"path": "x", "admin": True}))
+    assert result.status == "rejected"
+    assert "unexpected argument(s) for t: admin" in result.error
+
+
+def test_preflight_rejects_wrong_required_type_for_custom_spec():
+    host = _Host(specs={"t": ToolSpec("t", ("path",), optional=("limit",))})
+    result, _ = host._preflight(
+        _call(name="t", arguments={"path": ["wrong-type"]}))
+    assert result.status == "rejected"
+    assert "path must be text" in result.error
+
+
 def test_preflight_allow_returns_decision_only():
     host = _Host()
     result, decision = host._preflight(_call())

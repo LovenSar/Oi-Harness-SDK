@@ -6,8 +6,6 @@ shapes belong in an adapter; this module only knows the contract.
 """
 from __future__ import annotations
 
-import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
@@ -47,60 +45,15 @@ def answer_error(task: dict, question_id: str, answer, *,
     return None
 
 
-def _multi_values(answer) -> list[str]:
-    if isinstance(answer, (list, tuple)):
-        values = [str(item) for item in answer]
-    elif isinstance(answer, str):
-        text = answer.strip()
-        if text.startswith("["):
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, list):
-                values = [str(item) for item in parsed]
-            else:
-                values = re.split(r"[,;|]", text)
-        else:
-            values = re.split(r"[,;|]", text)
-    else:
-        return []
-    cleaned = []
-    for value in values:
-        cleaned_value = value.strip().strip("[]\"'").strip()
-        if cleaned_value:
-            cleaned.append(cleaned_value)
-    return cleaned
-
-
 def normalize_answer(task: dict, question_id: str, answer):
     """Return the answer as plain text.
 
-    选择项归一（choices / multi_select）属于具体平台或在题目定义里的作答
-    契约，通用内核不再代为推断；适配层若需要，自行实现。
+    选择项归一与多值答案比较属于具体领域的作答契约，通用内核不代为推断；
+    适配层若需要，自行实现。
     """
     if isinstance(answer, str):
         return answer.strip()
     return answer
-
-
-SUBMISSION_KEYS = ("flag", "answer", "answers", "value", "text")
-
-
-def submission_value(call: Mapping[str, Any]) -> str | list[str]:
-    """Accept the answer under any of the names the model tends to use."""
-    if not isinstance(call, Mapping):
-        return ""
-    for key in SUBMISSION_KEYS:
-        value = call.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        if isinstance(value, (list, tuple)):
-            items = [item.strip() for item in value
-                     if isinstance(item, str) and item.strip()]
-            if items:
-                return items
-    return ""
 
 
 DECISION_STATUSES = frozenset({
@@ -177,11 +130,8 @@ def _local_expected(task: Mapping[str, Any], question_id: str,
 
 def _answers_match(task: Mapping[str, Any], question_id: str,
                    expected: Any, answer: Any) -> bool:
-    question = question_for(dict(task), question_id) or {}
-    mode = str(question.get("mode") or "")
-    if mode == "multi_select" or isinstance(answer, (list, tuple)):
-        return sorted(_multi_values(expected)) == sorted(_multi_values(answer))
-    if isinstance(expected, (list, tuple)):
+    """内核只做标量文本比较；多值/选择项形状由领域适配层解释。"""
+    if isinstance(expected, (list, tuple)) or isinstance(answer, (list, tuple)):
         return False
     expected_text = str(expected).strip()
     answer_text = answer.strip() if isinstance(answer, str) else str(answer)

@@ -14,10 +14,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from adapters.ctf.tools import merged_tool_specs
 from agent_runtime.domains.ctf_context import CTFToolContext, RunLimits
 from agent_runtime.domains.ctf_tools import ToolBinding, build, missing_specs
 from agent_runtime.domains.ctf_tools import browser as ctf_browser
 from agent_runtime.tools import TOOL_SPECS, read_only_tool_names
+
+SPECS = merged_tool_specs(TOOL_SPECS)
 
 
 def _make_ctx(work_dir: Path, registry: dict | None = None) -> CTFToolContext:
@@ -42,8 +45,8 @@ def _make_ctx(work_dir: Path, registry: dict | None = None) -> CTFToolContext:
             llm_retries=2,
         ),
         services=services,
-        tool_specs=TOOL_SPECS,
-        read_only_tools=read_only_tool_names(),
+        tool_specs=SPECS,
+        read_only_tools=read_only_tool_names(SPECS),
         registry=registry or {},
         tool_history=[],
     )
@@ -104,7 +107,7 @@ class ToolRegistryDispatchTests(unittest.TestCase):
         self.assertIsNone(self.registry.get("no_such_tool"))
 
     def test_missing_specs_lists_unbound_tools(self) -> None:
-        missing = missing_specs(self.registry, TOOL_SPECS)
+        missing = missing_specs(self.registry, SPECS)
         self.assertNotIn("bash", missing)
         self.assertNotIn("read_file", missing)
         # 提交类与平台配置工具由装配层/adapter 后续绑定，本阶段不在默认绑定内。

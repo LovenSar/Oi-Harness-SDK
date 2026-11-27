@@ -6,7 +6,7 @@ compaction, permissions, storage, and the event ledger.
 
 Everything a domain contributes arrives through one of two doors:
 
-* a ``DomainAdapter`` that builds a runtime and interprets its result, and
+* a ``TaskAdapter`` that builds a runtime and interprets its result, and
 * ``DomainCapabilities`` that answers the questions the kernel asks while
   preparing a request.
 
@@ -24,7 +24,6 @@ from .capabilities import (
     default_capabilities,
 )
 from .contracts import (
-    DomainAdapter,
     DomainOutcome,
     ModelRequestContext,
     ModelResponse,
@@ -42,6 +41,7 @@ from .contracts import (
     ToolHookDecision,
     ToolResult,
 )
+from .task_driver import TaskAdapter, TaskDriver, TurnDecision
 from .context import compact_messages
 from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
 from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
@@ -67,7 +67,6 @@ from .verifier import (
     completion_label,
     normalize_answer,
     select_verifier,
-    submission_value,
 )
 
 __all__ = [
@@ -78,10 +77,11 @@ __all__ = [
     "RequestStatus", "RunRequest", "SessionSpec",
     "RequestAttemptBudget",
     "PlanStep", "RuntimeState", "compact_messages", "spill_output",
-    "answer_error", "normalize_answer", "submission_value",
+    "answer_error", "normalize_answer",
     "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
     "select_verifier", "completion_label", "COMPLETION_LABELS",
-    "DomainAdapter", "DomainCapabilities", "capabilities_from_parts",
+    "TaskAdapter", "TaskDriver", "TurnDecision",
+    "DomainCapabilities", "capabilities_from_parts",
     "default_capabilities", "RetainedValuePolicy", "NullRetainedValuePolicy",
     "TOOL_SPECS",
     "ToolEffect", "ToolSpec", "format_catalog", "validate_tool_call",

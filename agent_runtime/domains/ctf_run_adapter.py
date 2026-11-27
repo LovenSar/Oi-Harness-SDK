@@ -670,6 +670,7 @@ class CTFRunAdapter(TaskAdapter):
             workspace=str(self.work_dir.resolve()), cancel_event=self.cancel_event,
             deadline=self.deadline, session_id=self.session_id,
             journal=self.journal.store, start_messages=start_messages,
+            tool_specs=self.tool_specs,
             task_id=self.task_id, overflow_recovery=self.overflow_recovery,
             capabilities=_ctf_domain_capabilities())
 

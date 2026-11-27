@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from ...tools import TOOL_SPECS
+from adapters.ctf.tools import CTF_TOOL_SPECS
 
 
 @dataclass(frozen=True)
@@ -50,10 +51,10 @@ def default_bindings() -> dict[str, ToolBinding]:
         "oob": ToolBinding(spec=TOOL_SPECS["oob"], run=browser.oob_tool),
         "mcp": ToolBinding(spec=TOOL_SPECS["mcp"], run=browser.mcp_tool,
                            classify=browser.mcp_classify),
-        "kb_search": ToolBinding(spec=TOOL_SPECS["kb_search"],
+        "kb_search": ToolBinding(spec=CTF_TOOL_SPECS["kb_search"],
                                  run=knowledge.kb_search_tool),
         "read_case_dossier": ToolBinding(
-            spec=TOOL_SPECS["read_case_dossier"],
+            spec=CTF_TOOL_SPECS["read_case_dossier"],
             run=knowledge.read_case_dossier_tool),
     }
 

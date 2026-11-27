@@ -104,10 +104,13 @@ try:
     from agent_runtime.state import RuntimeState
     from agent_runtime.tools import TOOL_SPECS, read_only_tool_names
     from agent_runtime.tools import validate_tool_call as registry_validate
+    from adapters.ctf.tools import CTF_TOOL_SPECS, validate_ctf_call
     from agent_runtime.verifier import answer_error as verified_answer_error
     from agent_runtime.verifier import normalize_answer, submission_value
     from adapters.ctf.verifier import is_placeholder_flag
     from agent_runtime.storage_common import RuntimeStoreError
+    # 内核通用表叠加 CTF 域内表；域内规格由 adapter 装配点注入运行时。
+    TOOL_SPECS = {**TOOL_SPECS, **CTF_TOOL_SPECS}
 except ImportError:  # degraded image or an incomplete local install
     spill_output = compact_messages = format_plan = initial_plan = should_replan = None
     append_tool_line = None
@@ -157,7 +160,9 @@ except ImportError:  # degraded image or an incomplete local install
     FileVersionManager = None
     resolve_workspace_path = None
     TOOL_SPECS = {}
+    CTF_TOOL_SPECS = {}
     registry_validate = None
+    validate_ctf_call = None
     verified_answer_error = is_placeholder_flag = normalize_answer = None
     submission_value = None
     SubmissionState = None
@@ -1012,8 +1017,11 @@ READ_ONLY_TOOLS = read_only_tool_names() if read_only_tool_names else frozenset(
 
 
 def tool_call_error(call):
-    # 参数校验规则统一走 agent_runtime.tools.validate_tool_call。
-    return registry_validate(call)
+    # 内核通用工具走内核校验；未命中的域内工具转交 CTF 适配器校验。
+    error = registry_validate(call)
+    if error and "unknown tool" in error and validate_ctf_call is not None:
+        error = validate_ctf_call(call)
+    return error
 
 
 TRIAL_RE = re.compile(r'\[TRIAL\]\s+(\S+)\s+assigned=(uct|model)\s+reward=([012](?:\.5)?)')

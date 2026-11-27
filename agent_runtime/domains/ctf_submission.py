@@ -12,8 +12,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from oi_core.verifier import answer_error, normalize_answer, select_verifier
-from adapters.ctf.verifier import is_placeholder_flag
+from oi_core.verifier import LocalVerifier, answer_error, select_verifier
+from adapters.ctf.verifier import (
+    CtfLocalVerifier,
+    is_placeholder_flag,
+    normalize_ctf_answer,
+)
 from .ctf import CTFModelAdapter  # noqa: F401  (compat re-export surface)
 
 _RATE_LIMIT = re.compile(r"(?:HTTP Error 429\b|\b429\s+Too Many Requests\b)", re.IGNORECASE)
@@ -132,7 +136,7 @@ def adjudicate_answer(task: Mapping[str, Any], question_id: str, answer: Any, *,
                             "obtain the target's real flag.")
     if error:
         return answer, None, error
-    normalized = normalize_answer(dict(task), question_id, answer)
+    normalized = normalize_ctf_answer(dict(task), question_id, answer)
     if verifier is None:
         return normalized, None, None
     decision = verifier.verify(question_id, normalized)
@@ -142,9 +146,15 @@ def adjudicate_answer(task: Mapping[str, Any], question_id: str, answer: Any, *,
 
 
 def local_answer_verifier(task: Mapping[str, Any], work_dir=None):
-    """Select a local/reproduction verifier only; never call the platform here."""
+    """Select a local/reproduction verifier only; never call the platform here.
+
+    内核本地判题器只做标量比较；CTF 多选答案需要集合比较，这里把本地
+    结果换成 CTF 判题器，reproduction 判题器保持内核实现。
+    """
     verifier, _reason = select_verifier(task, platform_available=False,
                                         work_dir=work_dir)
+    if isinstance(verifier, LocalVerifier) and not isinstance(verifier, CtfLocalVerifier):
+        return CtfLocalVerifier(task, work_dir=work_dir)
     return verifier
 
 

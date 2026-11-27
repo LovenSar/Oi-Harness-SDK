@@ -3,12 +3,22 @@
 The kernel treats a flag like any other domain value: something the domain
 knows how to find and how to render.  This module holds the CTF-specific
 patterns and the policy that keeps a found flag alive across compaction.
+
+多选答案的拆分、归一与集合比较，以及提交参数里的答案别名取值，都属于
+CTF 作答契约；通用内核只做标量文本比较，这些形状解释集中在本模块。
 """
 from __future__ import annotations
 
 import json
 import re
 from typing import Any, Mapping, Sequence
+
+from oi_core.verifier import (
+    LocalVerifier,
+    VerifierDecision,
+    _local_expected,
+    question_for,
+)
 
 FLAG_SHAPE = re.compile(
     r"(?:FLAG|flag|CTF|ctf|HTB|htb)\{([^}]{1,200})\}")
@@ -111,6 +121,94 @@ def prompt_snapshot(task: Mapping[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)[:6000]
 
 
+SUBMISSION_KEYS = ("flag", "answer", "answers", "value", "text")
+
+
+def submission_value(call: Mapping[str, Any]) -> str | list[str]:
+    """取提交类工具参数里的答案文本；兼容文本与字符串列表两种形状。"""
+    if not isinstance(call, Mapping):
+        return ""
+    for key in SUBMISSION_KEYS:
+        value = call.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, (list, tuple)):
+            items = [item.strip() for item in value
+                     if isinstance(item, str) and item.strip()]
+            if items:
+                return items
+    return ""
+
+
+def multi_values(answer: Any) -> list[str]:
+    """把多选答案（列表、JSON 列表串或分隔符串）拆成清洗后的字符串列表。"""
+    if isinstance(answer, (list, tuple)):
+        values = [str(item) for item in answer]
+    elif isinstance(answer, str):
+        text = answer.strip()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                values = [str(item) for item in parsed]
+            else:
+                values = re.split(r"[,;|]", text)
+        else:
+            values = re.split(r"[,;|]", text)
+    else:
+        return []
+    cleaned = []
+    for value in values:
+        cleaned_value = value.strip().strip("[]\"'").strip()
+        if cleaned_value:
+            cleaned.append(cleaned_value)
+    return cleaned
+
+
+def normalize_ctf_answer(task: Mapping[str, Any], question_id: str, answer: Any):
+    """多选答案按选项名小写归一为列表；单选与 flag 答案保持去空白文本。"""
+    question = question_for(dict(task), question_id) or {}
+    mode = str(question.get("mode") or "")
+    if mode == "multi_select":
+        return [value.lower() for value in multi_values(answer)]
+    if isinstance(answer, str):
+        return answer.strip()
+    return answer
+
+
+def ctf_answers_match(task: Mapping[str, Any], question_id: str,
+                      expected: Any, answer: Any) -> bool:
+    """多选/列表答案按集合比较；其余走标量文本比较。"""
+    question = question_for(dict(task), question_id) or {}
+    if (str(question.get("mode") or "") == "multi_select"
+            or isinstance(expected, (list, tuple))
+            or isinstance(answer, (list, tuple))):
+        return sorted(multi_values(expected)) == sorted(multi_values(answer))
+    expected_text = str(expected).strip()
+    answer_text = answer.strip() if isinstance(answer, str) else str(answer)
+    return expected_text == answer_text
+
+
+class CtfLocalVerifier(LocalVerifier):
+    """CTF 本地判题：多选答案按集合比较，其余委托内核标量比较。"""
+
+    def verify(self, question_id: str, answer: Any, *,
+               evidence_refs: Sequence[str] = ()) -> VerifierDecision:
+        expected = _local_expected(self.task, question_id, self.work_dir)
+        if expected is None:
+            return VerifierDecision(
+                "not_evaluated",
+                reason=f"no local expected answer for question {question_id!r}")
+        refs = tuple(evidence_refs) + (f"local-expected:{question_id}",)
+        if ctf_answers_match(self.task, question_id, expected, answer):
+            return VerifierDecision("accepted", evidence_refs=refs)
+        return VerifierDecision(
+            "rejected", evidence_refs=refs,
+            reason=f"answer for {question_id!r} does not match the local expected value")
+
+
 __all__ = [
     "FLAG_BODY_SHAPE",
     "FLAG_CANDIDATE_PREFIX",
@@ -120,7 +218,13 @@ __all__ = [
     "MAX_FLAG_CANDIDATES",
     "NOTES_REMINDER",
     "PLACEHOLDER_VALUES",
+    "SUBMISSION_KEYS",
+    "CtfLocalVerifier",
+    "ctf_answers_match",
     "is_placeholder_flag",
     "iter_flag_candidates",
+    "multi_values",
+    "normalize_ctf_answer",
     "prompt_snapshot",
+    "submission_value",
 ]

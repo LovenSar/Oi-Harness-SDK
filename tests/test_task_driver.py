@@ -8,7 +8,7 @@ from agent_runtime.contracts import ModelResponse, RunStatus, RunResult, ToolCal
 from agent_runtime.policy import CapabilityPolicy, PolicyRequest
 from agent_runtime.storage import SQLiteRuntimeStore
 from agent_runtime.task_driver import TaskAdapter, TaskDriver, TurnDecision
-from agent_runtime.tools import TOOL_SPECS
+from adapters.ctf.tools import CTF_TOOL_SPECS
 
 
 class FakeRuntime:
@@ -296,7 +296,7 @@ class TaskDriverTests(unittest.TestCase):
         policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
                                   workspace="C:/work", version="policy-7")
         decision = policy.authorize(PolicyRequest(
-            "s1", "r1", "C:/work", call, TOOL_SPECS[call.name]))
+            "s1", "r1", "C:/work", call, CTF_TOOL_SPECS[call.name]))
         self.store.record_approval_request("s1", "r1", call, decision)
         approval_result = ToolResult(
             "c1", "submit_flag", "Approval required; tool was not executed",
@@ -320,6 +320,48 @@ class TaskDriverTests(unittest.TestCase):
         self.assertEqual(outcome["status"], "waiting_approval")
         self.assertEqual(adapter.runtimes, [])
         self.assertEqual(outcome["resume_plan"]["status"], "waiting_approval")
+
+
+class ProtocolConvergenceTests(unittest.TestCase):
+    """V-02：DomainAdapter 并入 TaskAdapter，公开面只保留一套协议。"""
+
+    def test_public_face_exports_task_adapter(self):
+        import oi_core
+        from oi_core import TaskAdapter, TaskDriver, TurnDecision
+        self.assertIs(oi_core.TaskAdapter, TaskAdapter)
+        self.assertTrue(issubclass(FakeAdapter, TaskAdapter))
+        self.assertIsNotNone(TaskDriver)
+        self.assertIsNotNone(TurnDecision)
+
+    def test_domain_adapter_protocol_is_gone(self):
+        import oi_core
+        import oi_core.contracts as contracts
+        self.assertFalse(hasattr(oi_core, "DomainAdapter"))
+        self.assertFalse(hasattr(contracts, "DomainAdapter"))
+
+    def test_task_adapter_declares_driver_members(self):
+        members = ("task_budget", "task_deadline", "build_runtime",
+                   "handle_result", "handle_skip", "on_cancelled",
+                   "on_stale_generation", "subtask_refs")
+        for member in members:
+            self.assertTrue(hasattr(TaskAdapter, member), member)
+
+
+class DeadlineSemanticsTests(unittest.TestCase):
+    """R-02：契约层声明 deadline 为协作式取消，不改变实现语义。"""
+
+    def test_contract_declares_cooperative_deadline(self):
+        from oi_core import contracts
+        self.assertIs(contracts.deadline_is_cooperative, True)
+        self.assertIs(contracts.deadline_hard, False)
+
+    def test_adapter_reads_same_declaration(self):
+        self.assertIs(TaskAdapter.deadline_is_cooperative, True)
+        self.assertIs(TaskAdapter.deadline_hard, False)
+
+    def test_subclass_inherits_declaration(self):
+        self.assertIs(FakeAdapter.deadline_is_cooperative, True)
+        self.assertIs(FakeAdapter.deadline_hard, False)
 
 
 if __name__ == "__main__":

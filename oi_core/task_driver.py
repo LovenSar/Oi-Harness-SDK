@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, ClassVar, Mapping
+
+from .contracts import deadline_hard, deadline_is_cooperative
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,11 @@ class TurnDecision:
 
 class TaskAdapter:
     """Domain contract. Methods raise ``NotImplementedError`` if not overridden."""
+
+    # 期限语义声明（只读）：协作式取消，不抢占进行中的模型调用；取值来自内核
+    # 契约常量，声明本身不改变 deadline 的实现语义。
+    deadline_is_cooperative: ClassVar[bool] = deadline_is_cooperative
+    deadline_hard: ClassVar[bool] = deadline_hard
 
     session_id: str
     task_id: str

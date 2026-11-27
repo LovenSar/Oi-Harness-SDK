@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from oi_core.contracts import (
     Checkpoint,
-    DomainAdapter,
     DomainOutcome,
     Lifecycle,
     LifecycleState,
@@ -36,7 +35,6 @@ from oi_core.contracts import (
 
 __all__ = [
     "Checkpoint",
-    "DomainAdapter",
     "DomainOutcome",
     "Lifecycle",
     "LifecycleState",

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import math
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Final, Mapping, Protocol, Sequence
 from uuid import uuid4
 
 from .model_capabilities import ModelCapabilities
@@ -14,6 +14,13 @@ from .model_capabilities import ModelCapabilities
 
 class ProtocolError(ValueError):
     """A model response cannot safely be represented as runtime messages."""
+
+
+# 运行期限是协作式取消：内核只在轮次边界与请求/工具协作点检查 deadline，
+# 不会抢占进行中的模型调用。这两个声明只把既有语义类型化，不改变实现；
+# ``deadline_hard`` 恒为 False，未来若引入可抢占期限再调整对应取值。
+deadline_is_cooperative: Final[bool] = True
+deadline_hard: Final[bool] = False
 
 
 class RunStatus(str, Enum):
@@ -649,17 +656,6 @@ class Checkpoint:
                 raise ProtocolError(f"checkpoint {name} must be a tuple of strings")
         if not isinstance(self.budget, Mapping):
             raise ProtocolError("checkpoint budget must be an object")
-
-
-class DomainAdapter(Protocol):
-    """Domain object that builds one runtime and interprets its result."""
-
-    def task_budget(self) -> Mapping[str, Any]: ...
-
-    def build_runtime(self, *, cancel_event: Any = None,
-                      resume_plan: Any = None) -> Any: ...
-
-    def handle_result(self, result: Any) -> Any: ...
 
 
 class RetainedValuePolicy(Protocol):
