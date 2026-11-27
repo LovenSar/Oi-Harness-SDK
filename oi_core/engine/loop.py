@@ -81,6 +81,24 @@ def _runtime_monotonic(runtime) -> float:
     return time.monotonic()
 
 
+def _micro_over_threshold(runtime, messages) -> bool:
+    """轻量压缩是否已达体量阈值。
+
+    职责：给了窗口比例时用已校准的 token 估算比对，否则退回字符阈值。
+    契约：任何估算异常都退化到字符判断，不得阻断主循环。
+    易误解点：token 阈值是进程级校准出来的，估算偏小时会晚触发，不会早触发。
+    """
+    min_tokens = getattr(runtime, "_micro_compact_min_tokens", None)
+    if min_tokens is not None:
+        try:
+            estimate = _estimate_request_tokens(runtime.model, messages, 0)
+            return estimate >= min_tokens
+        except Exception:
+            pass  # 估算失败退化为字符口径，保持旧行为
+    return (message_shape(messages)["message_chars"]
+            >= getattr(runtime, "_micro_compact_min_chars", 200_000))
+
+
 def _micro_idle_expired(runtime) -> bool:
     """B7：距上次助手消息超过注入的空闲阈值（提示缓存过期）才触发；首轮/时钟异常不触发。"""
     last = getattr(runtime, "_last_assistant_at", None)
@@ -353,7 +371,7 @@ class RunLoopMixin:
             # 保前缀缓存），超过阈值才清空旧工具结果内容。
             micro_compacted = False
             micro_meta: dict[str, Any] | None = None
-            if (original_shape["message_chars"] >= self._micro_compact_min_chars
+            if (_micro_over_threshold(self, request_messages)
                     or _micro_idle_expired(self)):
                 micro_kwargs: dict[str, Any] = {
                     "keep_recent": self._micro_compact_keep_recent}
@@ -426,6 +444,8 @@ class RunLoopMixin:
                 compaction_payload.setdefault(
                     "trigger", "auto" if context_event_payload is not None
                     else "micro")
+                # 上面的默认只覆盖「有 event 就 auto」的历史口径；真实层级由
+                # context_prep 写进 event.trigger，micro 不会再被洗成 auto。
                 compaction_payload.setdefault(
                     "micro_compacted", micro_compacted)
                 compaction_payload.setdefault(

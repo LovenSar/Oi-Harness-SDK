@@ -124,6 +124,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         micro_compact_min_chars: int | None = None,
         micro_compact_keep_recent: int | None = None,
         micro_compact_idle_secs: int | None = None,
+        micro_compact_window_ratio: float | None = None,
         event_batch_size: int = 1,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
@@ -226,6 +227,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         ):
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
+        if (micro_compact_window_ratio is not None
+                and (type(micro_compact_window_ratio) not in {int, float}
+                     or not 0 < micro_compact_window_ratio <= 1)):
+            raise ValueError("micro_compact_window_ratio must be within (0, 1] or None")
         if type(max_output_continuations) is not int or max_output_continuations < 0:
             raise ValueError("max_output_continuations must be a non-negative integer")
         if model_capabilities is not None and not isinstance(model_capabilities, ModelCapabilities):
@@ -263,6 +268,14 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._model_capabilities = model_capabilities
         self._max_output_continuations = max_output_continuations
         self._micro_compact_min_chars = micro_compact_min_chars
+        # 按窗口比例触发轻量压缩：窗口存在且给了比例时，阈值换成 token 预算，
+        # 与 auto 触发共用同一把已校准的尺子，只是提前到更低的占比。
+        if (micro_compact_window_ratio is not None
+                and context_window_tokens is not None):
+            self._micro_compact_min_tokens: int | None = int(
+                context_window_tokens * micro_compact_window_ratio)
+        else:
+            self._micro_compact_min_tokens = None
         self._micro_compact_keep_recent = micro_compact_keep_recent
         self._micro_compact_idle_secs = micro_compact_idle_secs
         # C1：上一轮 provider 返回的真实输入用量；None 表示本轮触发尺子只能

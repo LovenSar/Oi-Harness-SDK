@@ -78,9 +78,13 @@ class ContextPrepMixin:
                 compact_provenance["summary_sha256"] = hashlib.sha256(
                     final_summary.encode("utf-8")).hexdigest()
         if auto_compacted or compacted:
+            # 标注要跟实际生效的层级一致：只有 auto 折叠才记 auto，
+            # 纯微压缩记 micro，其余走 overflow，否则事后统计会把 micro 洗成 auto。
+            compact_trigger = (
+                "auto" if auto_compacted
+                else ("micro" if micro_compacted else "overflow"))
             self._observe_compact(
-                "after_compact", request_messages,
-                "auto" if auto_compacted else "overflow", estimate_input)
+                "after_compact", request_messages, compact_trigger, estimate_input)
         context_output_limit, context_estimate = _context_output_limit(
             self.model, request_messages, self.context_window_tokens,
         )
@@ -93,6 +97,7 @@ class ContextPrepMixin:
                 "original_message_count": len(self.messages),
                 "compacted_message_count": len(request_messages),
                 "history_replaced": False,
+                "trigger": compact_trigger,
             }
             if compact_provenance is not None:
                 event.update(compact_provenance)
