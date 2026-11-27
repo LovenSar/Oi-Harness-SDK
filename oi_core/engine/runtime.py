@@ -96,6 +96,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         max_request_attempts: int | None = None,
         max_model_tokens: int | None = None,
         context_window_tokens: int | None = None,
+        compact_budget_tokens: int | None = None,
         request_budget: RequestAttemptBudget | None = None,
         max_parallel_tools: int = 4,
         cancel_event: threading.Event | None = None,
@@ -185,6 +186,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if (context_window_tokens is not None and
                 (type(context_window_tokens) is not int or context_window_tokens < 1)):
             raise ValueError("context_window_tokens must be a positive integer or None")
+        if (compact_budget_tokens is not None and
+                (type(compact_budget_tokens) is not int or compact_budget_tokens < 1)):
+            raise ValueError("compact_budget_tokens must be a positive integer or None")
         if type(auto_compact_ratio) not in {int, float} or not 0 < auto_compact_ratio <= 1:
             raise ValueError("auto_compact_ratio must be within (0, 1]")
         if request_budget is not None and not isinstance(request_budget, RequestAttemptBudget):
@@ -263,6 +267,13 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.max_turns = max_turns
         self.request_budget = budget
         self.context_window_tokens = context_window_tokens
+        # 压缩预算可以和物理窗口不同：物理窗口决定输出上限与硬阻塞，
+        # 压缩预算决定什么时候开始折叠。真实模型窗口动辄 1M，按窗口比例
+        # 触发压缩等于永不触发，成本会失控；预算默认回落到物理窗口，
+        # 显式给定时只影响 auto/to_fit 的触发点。
+        self.compact_budget_tokens = (
+            compact_budget_tokens
+            if compact_budget_tokens is not None else context_window_tokens)
         self.auto_compact_ratio = auto_compact_ratio
         if overflow_recovery is None:
             overflow_recovery = OverflowRecovery()

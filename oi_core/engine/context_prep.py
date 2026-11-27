@@ -31,7 +31,7 @@ class ContextPrepMixin:
         request_messages, auto_compacted, auto_provenance = self._auto_compact(
             request_messages,
             estimate_input_tokens=estimate_input,
-            context_window_tokens=self.context_window_tokens,
+            context_window_tokens=self.compact_budget_tokens,
             compact_ratio=self.auto_compact_ratio,
             summary_chars=summary_chars,
             weights=weights,
@@ -42,7 +42,7 @@ class ContextPrepMixin:
         request_messages, compacted, compact_provenance = self._compact_to_fit(
             request_messages,
             lambda candidate, minimum: _estimate_request_tokens(
-                self.model, candidate, minimum) <= self.context_window_tokens,
+                self.model, candidate, minimum) <= self.compact_budget_tokens,
             summary_chars=summary_chars,
             weights=weights,
             retained=retained,
@@ -232,7 +232,7 @@ class ContextPrepMixin:
         if type(estimated) is not int or estimated < 0:
             return None
         try:
-            return context_window_grade(estimated, self.context_window_tokens)
+            return context_window_grade(estimated, self.compact_budget_tokens)
         except (TypeError, ValueError):
             return None
 
@@ -246,6 +246,7 @@ class ContextPrepMixin:
             grade=grade,
             estimated_input_tokens=estimated,
             context_window_tokens=self.context_window_tokens,
+            compact_budget_tokens=self.compact_budget_tokens,
             warning_ratio=CONTEXT_WINDOW_WARNING_RATIO,
             blocking_ratio=CONTEXT_WINDOW_BLOCKING_RATIO,
             provenance="context_window_grade",
