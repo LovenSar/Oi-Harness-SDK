@@ -280,9 +280,15 @@ def test_history_not_mutated_by_estimate_or_assembly():
         model=FakeModel([assistant("done")]), tools=FakeTool(),
         messages=[dict(m) for m in initial], context_window_tokens=128000,
     )
-    rt.run()
-    assert rt.messages[:len(initial)] == snapshot
-    # 确定性计数器可读（次数 + 字节量），不依赖 wall time。
-    stats = adapters.get_deepcopy_stats()
-    assert stats["calls"] >= 1
-    assert stats["bytes"] >= 0
+    adapters.enable_deepcopy_stats()
+    adapters.reset_deepcopy_stats()
+    try:
+        rt.run()
+        assert rt.messages[:len(initial)] == snapshot
+        # 确定性计数器可读（次数 + 字节量），不依赖 wall time。
+        stats = adapters.get_deepcopy_stats()
+        assert stats["calls"] >= 1
+        assert stats["bytes"] >= 0
+    finally:
+        adapters.disable_deepcopy_stats()
+        adapters.reset_deepcopy_stats()

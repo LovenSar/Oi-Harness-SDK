@@ -1,6 +1,7 @@
 """生命周期钩子契约：结构化输入输出、超时约束，钩子不携带授权。"""
 from __future__ import annotations
 
+import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -9,6 +10,16 @@ HOOK_SOURCES = ("user", "project", "local", "plugin", "builtin", "session")
 HOOK_SOURCE_RANK = {name: index for index, name in enumerate(HOOK_SOURCES)}
 
 VALID_PHASES = frozenset({"stop", "failure"})
+
+# 共享钩子线程池的并发上限；同时也是后台遗留（僵尸）钩子任务的计数上限。
+# 口径：僵尸钩子 = 超时判定时已在执行、future.cancel() 未能取消的任务；
+# 任务结束（正常返回、抛异常或超时后跑完）即从计数中扣除。计数只用于可观测，
+# 不阻塞调用方，也不阻止新钩子提交。
+MAX_TIMED_OUT_HOOKS = 8
+
+_executor_lock = threading.Lock()
+_shared_executor: ThreadPoolExecutor | None = None
+_zombie_hook_count = 0
 
 
 class HookTimeoutError(RuntimeError):
@@ -125,15 +136,44 @@ class HookRegistration:
             raise TypeError("hook must be callable")
 
 
+def _get_shared_executor() -> ThreadPoolExecutor:
+    """懒加载的共享钩子线程池；全进程复用同一个实例。"""
+    global _shared_executor
+    if _shared_executor is None:
+        with _executor_lock:
+            if _shared_executor is None:
+                _shared_executor = ThreadPoolExecutor(
+                    max_workers=MAX_TIMED_OUT_HOOKS)
+    return _shared_executor
+
+
+def get_zombie_hook_count() -> int:
+    """返回已超时但仍在后台执行的钩子任务数（口径见模块常量注释）。"""
+    return _zombie_hook_count
+
+
+def _release_zombie(_future: object) -> None:
+    global _zombie_hook_count
+    with _executor_lock:
+        if _zombie_hook_count > 0:
+            _zombie_hook_count -= 1
+
+
 def invoke_hook_with_timeout(hook, *, timeout_seconds: float):
-    """在独立线程运行钩子，超时强制放弃，避免钩子挂住主流程。"""
+    """在共享线程池运行钩子；超时立即放弃并抛出，不在退出路径上等待后台任务。"""
+    global _zombie_hook_count
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(hook)
-        try:
-            return future.result(timeout=timeout_seconds)
-        except FutureTimeout:
-            future.cancel()
-            raise HookTimeoutError(
-                f"hook exceeded {timeout_seconds}s timeout")
+    executor = _get_shared_executor()
+    future = executor.submit(hook)
+    try:
+        return future.result(timeout=timeout_seconds)
+    except FutureTimeout:
+        # 已入队尚未开始的任务可直接取消；已在运行的取消不掉，记为僵尸任务，
+        # 由完成回调在其结束后扣除。共享池不 shutdown，后续钩子继续复用。
+        if not future.cancel():
+            with _executor_lock:
+                _zombie_hook_count += 1
+            future.add_done_callback(_release_zombie)
+        raise HookTimeoutError(
+            f"hook exceeded {timeout_seconds}s timeout")

@@ -8,8 +8,22 @@ import threading
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 # 确定性 deepcopy 统计（次数 + 序列化字节量），供测试度量，不用 wall time。
-# 默认累计；测试可 reset_deepcopy_stats() 归零。生产路径不读取本统计。
+# 默认关闭：生产热路径不整份拷贝、不为字节统计做 json.dumps，也不计入计数器。
+# 测试显式调用 enable_deepcopy_stats() 后，统计能力与口径保持不变。
 _deepcopy_stats: dict[str, int] = {"calls": 0, "bytes": 0}
+_deepcopy_stats_enabled: bool = False
+
+
+def enable_deepcopy_stats() -> None:
+    """显式开启 deepcopy 统计（测试专用；生产路径默认关闭）。"""
+    global _deepcopy_stats_enabled
+    _deepcopy_stats_enabled = True
+
+
+def disable_deepcopy_stats() -> None:
+    """关闭 deepcopy 统计，恢复生产快速路径。"""
+    global _deepcopy_stats_enabled
+    _deepcopy_stats_enabled = False
 
 
 def reset_deepcopy_stats() -> None:
@@ -24,6 +38,9 @@ def get_deepcopy_stats() -> dict[str, int]:
 
 
 def _tracked_deepcopy(obj: Any) -> Any:
+    if not _deepcopy_stats_enabled:
+        # 快速路径：不拷贝、不序列化、不计入；对象按原样交给估算器。
+        return obj
     result = _copy_deepcopy(obj)
     _deepcopy_stats["calls"] += 1
     try:
@@ -102,12 +119,11 @@ class RuntimeJournal(Protocol):
 
 def _estimate_request_tokens(model: Any, messages: Sequence[Mapping[str, Any]],
                              output_tokens: int) -> int:
-    """Return the adapter's request estimate computed on an isolated copy.
+    """Return the adapter's request estimate.
 
-    The deepcopy is deliberate: adapters may normalize or mutate the messages
-    they receive, and the runtime history must stay untouched. A missing
-    estimator is a contract violation, so it surfaces as ProtocolError rather
-    than an AttributeError that the loop would classify as unknown.
+    热路径只传浅列表，不整份 deepcopy、不做字节序列化统计；隔离拷贝只在测试
+    显式开启统计时由 ``_tracked_deepcopy`` 执行。估算器缺失是契约违约，按
+    ProtocolError 暴露，避免被 loop 归类为未知错误。
     """
     estimator = getattr(model, "estimate_request_tokens", None)
     if not callable(estimator):
@@ -158,26 +174,32 @@ def _context_output_limit(model: Any, messages: Sequence[Mapping[str, Any]],
     return low, _estimate_on_snapshot(model, snapshot, low)
 
 
+def _noop_hook(*_args: Any) -> None:
+    """默认空操作钩子：快速路径直接返回，不进共享线程池。"""
+    return None
+
+
+def _allow_all_hook(_context: Any) -> ToolHookDecision:
+    """默认放行钩子：不拦截、不改写参数。"""
+    return ToolHookDecision(True)
+
+
 @dataclass
 class RuntimeHooks:
-    before_model: Callable[[list[dict[str, Any]]], None] = lambda _messages: None
-    on_event: Callable[[RuntimeEvent], None] = lambda _event: None
-    on_response: Callable[[ModelResponse], None] = lambda _response: None
-    after_response: Callable[[list[dict[str, Any]]], None] = lambda _messages: None
-    after_results: Callable[[list[dict[str, Any]]], None] = lambda _messages: None
+    before_model: Callable[[list[dict[str, Any]]], None] = _noop_hook
+    on_event: Callable[[RuntimeEvent], None] = _noop_hook
+    on_response: Callable[[ModelResponse], None] = _noop_hook
+    after_response: Callable[[list[dict[str, Any]]], None] = _noop_hook
+    after_results: Callable[[list[dict[str, Any]]], None] = _noop_hook
     history_lock: threading.RLock | None = None
-    before_tool: Callable[[ToolHookContext], ToolHookDecision] = (
-        lambda _context: ToolHookDecision(True)
-    )
-    after_tool: Callable[[ToolHookContext, ToolResult], None] = (
-        lambda _context, _result: None
-    )
-    on_stop: Callable[[LifecycleHookContext], ToolHookDecision | None] = lambda _context: None
-    on_failure: Callable[[LifecycleHookContext], None] = lambda _context: None
-    on_session_start: Callable[[SessionStartHookContext], None] = lambda _context: None
-    on_user_submit: Callable[[UserPromptHookContext], None] = lambda _context: None
-    before_compact: Callable[[CompactHookContext], None] = lambda _context: None
-    after_compact: Callable[[CompactHookContext], None] = lambda _context: None
+    before_tool: Callable[[ToolHookContext], ToolHookDecision] = _allow_all_hook
+    after_tool: Callable[[ToolHookContext, ToolResult], None] = _noop_hook
+    on_stop: Callable[[LifecycleHookContext], ToolHookDecision | None] = _noop_hook
+    on_failure: Callable[[LifecycleHookContext], None] = _noop_hook
+    on_session_start: Callable[[SessionStartHookContext], None] = _noop_hook
+    on_user_submit: Callable[[UserPromptHookContext], None] = _noop_hook
+    before_compact: Callable[[CompactHookContext], None] = _noop_hook
+    after_compact: Callable[[CompactHookContext], None] = _noop_hook
     hook_timeout_seconds: float = 2.0
 
     _EVENTS = (
@@ -215,6 +237,11 @@ class RuntimeHooks:
         merged: ToolHookDecision | None = None
         first_error: Exception | None = None
         for registration in self._ordered(event):
+            hook = registration.hook
+            if hook is _noop_hook:
+                continue
+            if event in self._DECISION_EVENTS and hook is _allow_all_hook:
+                continue
             try:
                 result = invoke_hook_with_timeout(
                     lambda registration=registration: registration.hook(*args),
