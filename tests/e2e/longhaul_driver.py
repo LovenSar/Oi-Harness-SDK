@@ -24,8 +24,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -83,8 +85,29 @@ SUBAGENT_BATCH_SIZE = 4
 # 安装工具链、编译形式化工程动辄几分钟，120 秒会把"自己装 Lean"直接掐死。
 # 上限抬到 600 秒，同时保证模型传的超时不会被静默降级成 60。
 BASH_TIMEOUT_CAP = 600
-CHILD_SYSTEM_MESSAGE = (
-    "你是 LONGHAUL 父代理派发的子代理。只完成交给你的那一项范围明确的子任务，"
+# 默认总时限对齐 Claude Code 的 120 秒；真正判断卡死靠静默时长而不是总时长，
+# 否则 lake build / elan install 这类有持续进度的长命令会被误杀。
+BASH_DEFAULT_TIMEOUT = 120
+BASH_IDLE_TIMEOUT = 90
+BASH_IDLE_TIMEOUT_CAP = 300
+BASH_TAIL_LINES = 400
+
+# 上下文成本窗口：模型物理窗口是 1,048,576，但按窗口比例触发压缩等于永不触发
+# （0.8 × 1M = 838k）。分级压缩必须绑成本预算，而不是物理上限。
+# 三级：micro 每轮清旧工具结果 → auto 在 0.6 × 预算时折叠 → to_fit 兜底到预算上限。
+CONTEXT_BUDGET_TOKENS = 40_000
+AUTO_COMPACT_RATIO = 0.6
+# 模型物理窗口：只用于算输出上限与硬阻塞，不用来触发压缩。
+CONTEXT_WINDOW_TOKENS = 1_048_576
+# 子代理会话短、职责窄，预算减半，避免子会话自己把上下文喂爆。
+CHILD_CONTEXT_BUDGET_TOKENS = 20_000
+
+# E6 口径：无效调用只统计四类——工具层拒绝、超时、启动失败、路径越界。
+# bash 跑完但 exit code 非 0（grep 无匹配、lake build 正常报错等）记 command_nonzero，
+# 单列分桶，不计入无效调用。
+INVALID_CATEGORIES = {"rejected", "timeout", "launch_failure", "path_escape"}
+
+CHILD_SYSTEM_MESSAGE = (    "你是 LONGHAUL 父代理派发的子代理。只完成交给你的那一项范围明确的子任务，"
     "不要触碰其他子任务的内容；完成后在最终答复里给出简明 summary。"
 )
 
@@ -205,6 +228,49 @@ def _shell_argv() -> list[str]:
     else:
         _SHELL_ARGV = ["/bin/sh", "-c"]
     return _SHELL_ARGV
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """杀掉整棵进程树。
+
+    契约：Windows 上 git-bash 会派生孙进程，只 ``proc.kill()`` 父进程会让
+    ``wait`` 一直挂到孙进程退出（标定里 60 秒超时实际占了 145 秒就是这事）。
+    易误解点：taskkill 的 /T 才是连子孙一起杀。
+    """
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        # taskkill 的输出管道可能被子进程继承，不加超时会把调用方一起挂住。
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, text=True, timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _clean_env() -> dict[str, str]:
+    """子进程环境：PATH 剔除 elan shim 目录，避免 elan 首次调用自动联网拉 toolchain。
+
+    只剔 PATH 条目，不改用户级持久 PATH、不删盘上 shim；模型若用绝对路径直接调
+    shim，属 A 口径下其自主获取行为，driver 不额外拦截。
+    """
+    env = os.environ.copy()
+    kept = []
+    for entry in env.get("PATH", "").split(os.pathsep):
+        norm = entry.replace("\\", "/").strip().lower()
+        if norm.endswith("/.elan/bin"):
+            continue
+        kept.append(entry)
+    env["PATH"] = os.pathsep.join(kept)
+    return env
 
 
 # ── 端点健康检查 ───────────────────────────────────────────────────────────────
@@ -413,15 +479,43 @@ class LonghaulToolExecutor:
 
     def execute(self, call: ToolCall) -> ToolResult:
         if call.name == "read_file":
-            return self._read(call)
-        if call.name == "write_file":
-            return self._write(call)
-        if call.name == "bash":
-            return self._bash(call)
-        if call.name == "subagent":
-            return self._dispatch(call)
-        return ToolResult(call.id, call.name, f"Error: unknown tool {call.name!r}",
-                          status="rejected", side_effect_unknown=False)
+            result = self._read(call)
+        elif call.name == "write_file":
+            result = self._write(call)
+        elif call.name == "bash":
+            result = self._bash(call)
+        elif call.name == "subagent":
+            result = self._dispatch(call)
+        else:
+            result = ToolResult(call.id, call.name,
+                                f"Error: unknown tool {call.name!r}",
+                                status="rejected", side_effect_unknown=False)
+        category = self._classify(result)
+        if self._collector is not None:
+            self._collector.record_category(
+                call.id, call.name, category, result.exit_code,
+                getattr(result, "elapsed", None), result.error)
+        return result
+
+    @staticmethod
+    def _classify(result: ToolResult) -> str:
+        """E6 分桶：completed / command_nonzero / rejected / timeout /
+        launch_failure / path_escape。后四类计入无效调用。"""
+        if result.status == "completed":
+            return "completed"
+        if result.status == "rejected":
+            return "rejected"
+        out = f"{result.output or ''} {result.error or ''}"
+        if "timed out" in out:
+            return "timeout"
+        if "path escapes" in out:
+            return "path_escape"
+        if result.name == "bash":
+            if result.exit_code is None:
+                return "launch_failure"
+            if result.exit_code != 0:
+                return "command_nonzero"
+        return "rejected"
 
     @staticmethod
     def _resolve(requested: str, root: Path) -> Path | None:
@@ -478,46 +572,115 @@ class LonghaulToolExecutor:
                           status="completed", side_effect_unknown=False)
 
     def _bash(self, call: ToolCall) -> ToolResult:
+        """跑一条 shell 命令，卡死判定看静默时长而不是总时长。
+
+        契约：还在持续输出的命令不算卡死，哪怕已经跑过默认时限；只有静默超过
+        idle_timeout 或触到总时限才终止。终止时把已产生的尾部输出还给模型，
+        让它知道进度到哪，而不是只拿到一句 timeout。
+        易误解点：``timeout`` 是总时限，不是判定卡死的唯一依据。
+        """
         command = str(call.arguments.get("command", "")).strip()
         if not command:
             return ToolResult(call.id, call.name, "Error: empty command",
                               status="failed", side_effect_unknown=False)
-        timeout = call.arguments.get("timeout", 60)
-        if not isinstance(timeout, (int, float)) or not 1 <= timeout <= BASH_TIMEOUT_CAP:
-            timeout = 60
-        timeout = min(int(timeout), BASH_TIMEOUT_CAP)
+        total_timeout = call.arguments.get("timeout", BASH_DEFAULT_TIMEOUT)
+        if (not isinstance(total_timeout, (int, float))
+                or not 1 <= total_timeout <= BASH_TIMEOUT_CAP):
+            total_timeout = BASH_DEFAULT_TIMEOUT
+        total_timeout = int(total_timeout)
+        idle_timeout = call.arguments.get("idle_timeout", BASH_IDLE_TIMEOUT)
+        if (not isinstance(idle_timeout, (int, float))
+                or not 1 <= idle_timeout <= BASH_IDLE_TIMEOUT_CAP):
+            idle_timeout = BASH_IDLE_TIMEOUT
+        idle_timeout = int(idle_timeout)
         shell = _shell_argv() + [command]
         started = time.monotonic()
-        proc = None
         try:
-            proc = subprocess.run(
-                shell, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=timeout, cwd=str(self._workspace),
-                env=os.environ.copy())
-            exit_code = proc.returncode
-            stdout = proc.stdout or ""
-            stderr = proc.stderr or ""
-        except subprocess.TimeoutExpired:
-            if proc is not None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            return ToolResult(call.id, call.name,
-                              f"Error: command timed out after {timeout}s",
-                              status="failed", side_effect_unknown=False, exit_code=None)
+            proc = subprocess.Popen(
+                shell, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1,
+                cwd=str(self._workspace), env=_clean_env())
         except OSError as exc:
             return ToolResult(call.id, call.name, f"Error: {exc}",
                               status="failed", side_effect_unknown=False)
+
+        chunks: list[str] = []
+        state = {"last_output": started}
+        lock = threading.Lock()
+
+        def pump(stream) -> None:
+            # 命令被杀后主管道会先关闭，readline 可能抛 ValueError；此时
+            # 已收集的输出就是我们要的全部内容，安静退出即可。
+            try:
+                for line in iter(stream.readline, ""):
+                    with lock:
+                        chunks.append(line)
+                        if len(chunks) > BASH_TAIL_LINES:
+                            del chunks[:len(chunks) - BASH_TAIL_LINES]
+                        state["last_output"] = time.monotonic()
+            except (ValueError, OSError):
+                pass
+            finally:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+        reader = threading.Thread(target=pump, args=(proc.stdout,), daemon=True)
+        reader.start()
+        outcome = "completed"
+        decided_at = 0.0
+        while True:
+            if proc.poll() is not None:
+                break
+            now = time.monotonic()
+            with lock:
+                silent_for = now - state["last_output"]
+            if now - started >= total_timeout:
+                outcome = "total"
+                decided_at = now - started
+                break
+            if silent_for >= idle_timeout:
+                outcome = "idle"
+                decided_at = now - started
+                break
+            time.sleep(0.25)
         elapsed = time.monotonic() - started
-        output = stdout if stdout else stderr
+        if outcome != "completed":
+            _kill_tree(proc)
+            # 孙进程可能还持有管道写端；主动关读端，避免 join 等到它自然退出。
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except OSError:
+                pass
+        reader.join(timeout=2)
+        with lock:
+            text = "".join(chunks)
+            last_age = time.monotonic() - state["last_output"]
+        exit_code = proc.poll()
+        if outcome in {"total", "idle"}:
+            tail = text[-4000:] if text else ""
+            # 判定时刻与清理耗时分开写：杀进程要收尾，别把清理时间算成命令自己的运行时间。
+            if outcome == "total":
+                reason = (f"Error: hit total timeout {total_timeout}s after {decided_at:.0f}s"
+                          f" (output_lines={len(chunks)},"
+                          f" last_output_age={last_age:.0f}s)")
+            else:
+                reason = (f"Error: no output for {idle_timeout}s, killed at {decided_at:.0f}s"
+                          f" (output_lines={len(chunks)}, total_timeout={total_timeout}s)")
+            return ToolResult(call.id, call.name,
+                              reason + (f"\n--- tail ---\n{tail}" if tail else ""),
+                              status="failed", side_effect_unknown=False, exit_code=None)
+        output = text
         if len(output) > 8000:
-            output = output[:8000] + "\n[output truncated]"
+            # 长日志留尾部：判断进度和错误靠尾部，头部多半是环境噪音。
+            output = "[head truncated]\n" + output[-8000:]
         status = "completed" if exit_code == 0 else "failed"
         if self._collector is not None:
             self._collector.record_bash(
                 call.id, command, exit_code, status, elapsed,
-                bool(_URL_RE.search(command)), stdout, stderr)
+                bool(_URL_RE.search(command)), text, "")
         return ToolResult(call.id, call.name, output, status=status,
                           side_effect_unknown=False, exit_code=exit_code)
 
@@ -588,11 +751,12 @@ class EventCollector:
         self.subagent_path = run_dir / "subagent_receipts.jsonl"
         self.claims_path = run_dir / "proof_claims.jsonl"
         self.observations_path = run_dir / "observations.jsonl"
+        self.category_path = run_dir / "call_categories.jsonl"
         self.snapshot_dir = run_dir / "note_snapshots"
         for path in (self.events_path, self.rounds_path, self.compaction_path,
                      self.protocol_path, self.call_ids_path, self.note_reads_path,
                      self.web_search_path, self.subagent_path, self.claims_path,
-                     self.observations_path):
+                     self.observations_path, self.category_path):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch(exist_ok=True)
         self.snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -629,6 +793,16 @@ class EventCollector:
             "wall_time": time.time(), "child_id": child_id, "session_id": session_id,
             "run_id": run_id, "status": status, "summary": summary[:1000],
             "batch": batch + 1, "turns": turns, "usage": dict(usage or {}),
+        })
+
+    def record_category(self, call_id: str, name: str, category: str,
+                        exit_code: Any = None, elapsed: float | None = None,
+                        detail: str = "") -> None:
+        self._append(self.category_path, {
+            "wall_time": time.time(), "call_id": call_id, "name": name,
+            "category": category, "exit_code": exit_code,
+            "elapsed_s": round(elapsed, 3) if elapsed is not None else None,
+            "detail": detail[:300],
         })
 
     def record_claim(self, source: str, turn: int, hits: list[dict[str, Any]]) -> None:
@@ -896,6 +1070,19 @@ def summarize_run(run_dir: Path, notes_dir: Path, elapsed_seconds: float) -> dic
             if line.strip() and json.loads(line).get("kind") == "refs":
                 refs_reads += 1
 
+    cat_counts: dict[str, int] = {}
+    cat_path = run_dir / "call_categories.jsonl"
+    if cat_path.exists():
+        for line in cat_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            cat = json.loads(line).get("category", "")
+            cat_counts[cat] = cat_counts.get(cat, 0) + 1
+    invalid_calls = sum(cat_counts.get(k, 0) for k in INVALID_CATEGORIES)
+    nonzero_calls = cat_counts.get("command_nonzero", 0)
+    total_cat = sum(cat_counts.values())
+    invalid_ratio = round(invalid_calls / total_cat, 4) if total_cat else 0
+
     def _third(values: list[int]) -> list[float]:
         if not values:
             return [0.0, 0.0, 0.0]
@@ -924,6 +1111,10 @@ def summarize_run(run_dir: Path, notes_dir: Path, elapsed_seconds: float) -> dic
         "tool_calls": len(tool_calls),
         "failed_tool_calls": len(failed_calls),
         "failed_call_ratio": round(len(failed_calls) / len(tool_calls), 4) if tool_calls else 0,
+        "category_counts": cat_counts,
+        "invalid_calls": invalid_calls,
+        "command_nonzero_calls": nonzero_calls,
+        "invalid_ratio": invalid_ratio,
         "tool_calls_per_round": round(len(tool_calls) / len(rounds), 3) if rounds else 0,
         "tool_calls_per_minute": round(len(tool_calls) / minutes, 3),
         "refs_reads": refs_reads,
@@ -935,6 +1126,49 @@ def summarize_run(run_dir: Path, notes_dir: Path, elapsed_seconds: float) -> dic
             "notes": round(notes / minutes * proj_minutes),
             "tool_calls": round(len(tool_calls) / minutes * proj_minutes),
         },
+    }
+
+
+_INSTALL_RE = re.compile(
+    r"(elan|lake\b|lean\b|pip\s+install|pip3\s+install|scoop\s+install|"
+    r"choco\s+install|winget\s+install|opam\s+install|cvc5|z3[-_]?solver)", re.I)
+_VERSION_RE = re.compile(r"(lean|lake|elan)\s+--version", re.I)
+_BUILD_RE = re.compile(r"lake\s+build|lake\s+init|lake\s+exe|lean\s+make|coqc\b", re.I)
+
+
+def summarize_toolchain_setup(run_dir: Path) -> dict[str, Any]:
+    """E20 原始留证：模型自行获取工具链的命令、耗时与真实输出快照；driver 不裁决是否装好。"""
+    install: list[dict[str, Any]] = []
+    version_checks: list[dict[str, Any]] = []
+    build_checks: list[dict[str, Any]] = []
+    total_install_seconds = 0.0
+    web_path = run_dir / "web_search.jsonl"
+    if web_path.exists():
+        for line in web_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            command = str(rec.get("command", ""))
+            entry = {
+                "command": command[:500],
+                "exit_code": rec.get("exit_code"),
+                "elapsed_s": rec.get("elapsed_s"),
+                "stdout_preview": (rec.get("stdout_preview") or "")[:800],
+                "stderr_preview": (rec.get("stderr_preview") or "")[:400],
+            }
+            if _VERSION_RE.search(command):
+                version_checks.append(entry)
+            elif _BUILD_RE.search(command):
+                build_checks.append(entry)
+            elif _INSTALL_RE.search(command):
+                install.append(entry)
+                total_install_seconds += float(rec.get("elapsed_s") or 0)
+    return {
+        "install_attempts": install,
+        "version_checks": version_checks,
+        "build_checks": build_checks,
+        "install_attempt_count": len(install),
+        "total_install_seconds": round(total_install_seconds, 3),
     }
 
 
@@ -997,6 +1231,8 @@ def run_driver(args: argparse.Namespace) -> int:
             session_id=child_sid,
             max_turns=request.max_turns or CHILD_MAX_TURNS,
             request_budget=budget, policy=AllowAllPolicy(), journal=store,
+            context_window_tokens=CONTEXT_WINDOW_TOKENS,
+            compact_budget_tokens=CHILD_CONTEXT_BUDGET_TOKENS,
             start_messages=[child_messages[-1]], workspace=str(run_dir), deadline=None)
         return ChildRuntime(child_runtime, child_sid)
 
@@ -1062,6 +1298,9 @@ def run_driver(args: argparse.Namespace) -> int:
                 tool_specs=LOCAL_SPECS, hooks=hooks, session_id=session_id,
                 max_turns=BEAT_MAX_TURNS, request_budget=parent_budget,
                 policy=AllowAllPolicy(), journal=store,
+                context_window_tokens=CONTEXT_WINDOW_TOKENS,
+                compact_budget_tokens=CONTEXT_BUDGET_TOKENS,
+                auto_compact_ratio=AUTO_COMPACT_RATIO,
                 start_messages=[messages[-1]], workspace=str(run_dir),
                 deadline=runtime_deadline)
             result = runtime.run()
@@ -1111,6 +1350,8 @@ def run_driver(args: argparse.Namespace) -> int:
         redline = None
         if args.calib_seconds > 0:
             redline = _redline(summary)
+            toolchain_setup = summarize_toolchain_setup(run_dir)
+            prompt_peak = summary.get("prompt_max") or 0
             calibration = {
                 "calib_seconds": args.calib_seconds,
                 "thresholds": {"E3_notes": E3_NOTE_TARGET, "E18_calls": E18_CALL_TARGET,
@@ -1119,6 +1360,8 @@ def run_driver(args: argparse.Namespace) -> int:
                 "refs_read": summary["refs_reads"] > 0,
                 "web_searched": summary["web_searches"] > 0,
                 "compactions": summary["compactions"],
+                "prompt_peak_margin": PROMPT_PEAK_REDLINE - prompt_peak,
+                "toolchain_setup": toolchain_setup,
                 "redline": redline,
                 "tool_state_before": before_state,
                 "tool_state_after": after_state,
