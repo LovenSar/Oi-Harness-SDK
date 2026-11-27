@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import statistics
 import threading
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -287,10 +289,76 @@ class CheckpointedRequestBudget:
         self._sync_state(budget.attempts_used, budget.tokens_used, budget.tokens_reserved)
 
 
-def estimate_request_tokens(messages, max_output_tokens: int) -> int:
-    """Estimate UTF-8 request bytes plus output allowance; not a tokenizer count."""
-    if type(max_output_tokens) is not int or max_output_tokens < 0:
-        raise ValueError("max_output_tokens must be a non-negative integer")
+_TOKEN_RATIO_MIN = 0.05
+_TOKEN_RATIO_MAX = 2.0
+_TOKEN_RATIO_SAMPLES = 8
+_BYTES_PER_TOKEN_FALLBACK = 3
+
+_ratio_samples: deque[float] = deque(maxlen=_TOKEN_RATIO_SAMPLES)
+_ratio_lock = threading.Lock()
+
+
+def payload_utf8_bytes(messages) -> int:
+    """请求体的 UTF-8 字节数，与 estimate 同口径；不含 tools schema。
+
+    前置：``messages`` 可被 json 序列化。易误解点：这个数字是字节量，不是
+    token 量；它只用于和 provider 真实用量配对，推导换算比例。
+    """
     encoded = json.dumps(messages, ensure_ascii=False, separators=(",", ":"),
                          default=str).encode("utf-8")
-    return len(encoded) + 16 + max_output_tokens
+    return len(encoded) + 16
+
+
+def record_provider_tokens(payload_bytes: int, provider_tokens: int) -> bool:
+    """用一次 provider 真实回执校准 bytes→token 的换算比例。
+
+    职责：把 (请求体字节, 服务端 prompt_tokens) 换算成样本比例并保留中位数。
+    契约：非法或越界样本返回 False 且不入池；正常样本返回 True。
+    前置：调用方拿到的 provider_tokens 必须是本轮请求的输入用量，不能是累计值。
+    易误解点：这是进程级样本池，同一进程内多个 runtime 共享；比例取中位数是
+    为了抗单次异常（如网关把缓存命中算进或漏算）。
+    """
+    if type(payload_bytes) is not int or payload_bytes <= 0:
+        return False
+    if type(provider_tokens) is not int or provider_tokens < 0:
+        return False
+    ratio = provider_tokens / payload_bytes
+    if not _TOKEN_RATIO_MIN <= ratio <= _TOKEN_RATIO_MAX:
+        return False
+    with _ratio_lock:
+        _ratio_samples.append(ratio)
+    return True
+
+
+def token_ratio() -> float | None:
+    """当前校准比例；样本池为空时返回 None。"""
+    with _ratio_lock:
+        if not _ratio_samples:
+            return None
+        return statistics.median(_ratio_samples)
+
+
+def reset_token_ratio() -> None:
+    """清空校准样本；测试用，生产路径不应调用。"""
+    with _ratio_lock:
+        _ratio_samples.clear()
+
+
+def estimate_request_tokens(messages, max_output_tokens: int) -> int:
+    """Estimate request tokens, preferring the calibrated bytes→token ratio.
+
+    职责：给出本轮请求的输入 token 估算加输出预留。
+    契约：有校准样本时按 ``字节 × 中位比例`` 计；无样本时按 ``字节 // 3`` 兜底，
+    宁可略高估也不把字节数直接当 token 数（中文材料会被放大约 3 倍）。
+    前置：``max_output_tokens`` 为非负整数。
+    易误解点：兜底值仍是估算，不是 tokenizer 计数；调用方需自己标注来源。
+    """
+    if type(max_output_tokens) is not int or max_output_tokens < 0:
+        raise ValueError("max_output_tokens must be a non-negative integer")
+    payload_bytes = payload_utf8_bytes(messages)
+    ratio = token_ratio()
+    if ratio is None:
+        tokens = max(1, payload_bytes // _BYTES_PER_TOKEN_FALLBACK)
+    else:
+        tokens = max(1, int(payload_bytes * ratio))
+    return tokens + max_output_tokens

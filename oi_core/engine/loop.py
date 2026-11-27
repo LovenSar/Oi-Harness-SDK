@@ -6,7 +6,12 @@ import json
 import os
 import time
 from typing import Any, Mapping, Sequence
-from ..budget import RequestAttemptBudget, budget_warn_level
+from ..budget import (
+    RequestAttemptBudget,
+    budget_warn_level,
+    payload_utf8_bytes,
+    record_provider_tokens,
+)
 from ..context import (
     CompactionError,
     MICRO_COMPACT_CLEARED,
@@ -669,6 +674,11 @@ class RunLoopMixin:
             record_cache_usage(response)
             # C1：留存本轮 provider 真实输入用量，供下一轮压缩触发尺子优先采用。
             self._last_provider_input_tokens = provider_input_tokens(response)
+            # 尺子校准：把本轮实际请求字节与真实输入用量配对，供后续估算复用。
+            if self._last_provider_input_tokens is not None:
+                record_provider_tokens(
+                    payload_utf8_bytes(request_messages),
+                    self._last_provider_input_tokens)
             _emit_budget_warn(self)
             self._last_assistant_at = _runtime_monotonic(self)
             self._runtime_conn_streak = 0

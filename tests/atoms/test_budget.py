@@ -6,7 +6,13 @@ import time
 
 import pytest
 
-from oi_core.budget import RequestAttemptBudget, budget_warn_level, estimate_request_tokens
+from oi_core.budget import (
+    RequestAttemptBudget,
+    budget_warn_level,
+    estimate_request_tokens,
+    payload_utf8_bytes,
+    reset_token_ratio,
+)
 
 
 def test_attempt_budget_admits_exactly_max():
@@ -109,8 +115,13 @@ def test_budget_operations_are_cheap():
     assert elapsed < 2.0
 
 
-def test_json_estimate_is_bytes_plus_output():
+def test_json_estimate_adds_output_allowance():
+    """估算以 payload 字节为底、叠加输出预留；不得把字节数直接当 token。"""
+    reset_token_ratio()
     messages = [{"role": "user", "content": "hi"}]
-    assert estimate_request_tokens(messages, 4) > 16 + 4
+    estimate = estimate_request_tokens(messages, 4)
+    payload = payload_utf8_bytes(messages)
+    assert estimate == max(1, payload // 3) + 4
+    assert estimate < payload + 4
     with pytest.raises(ValueError):
         estimate_request_tokens(messages, -1)
