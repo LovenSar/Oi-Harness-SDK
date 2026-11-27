@@ -29,11 +29,12 @@ class ContextPrepMixin:
         extract_values = self._capabilities.values
         self._observe_compact("before_compact", request_messages, "auto", estimate_input)
         # 职责：auto 调用前的两道前置闸门，顺序固定为先熔断、后 rapid-refill。
-        # 契约：连续失败计数与阈值由 runtime 落地（streak 初值 0，默认上限 3），
-        # 本层只负责读、增、归零与事件发射；属性在旧构造/注入桩上暂缺时用
-        # getattr 兜底，风格与本层既有 _last_provider_input_tokens 读取一致。
-        auto_streak = getattr(self, "_auto_compact_failure_streak", 0)
-        auto_limit = getattr(self, "_auto_compact_max_consecutive_failures", 3)
+        # 契约：连续失败计数、累计总数与阈值由 runtime 落地（streak/total 初值 0，
+        # 默认上限 3），本层只负责读、增、归零与事件发射。这三个属性是本链路
+        # 必有的运行期状态，显式访问；命名漂移直接抛 AttributeError，不再用
+        # getattr 静默降级成默认值。
+        auto_streak = self._auto_compact_failure_streak
+        auto_limit = self._auto_compact_max_consecutive_failures
         if auto_streak >= auto_limit:
             # 熔断打开：跳过 auto 调用，本趟降级走下方 to_fit/overflow 路径；
             # 事件名与 payload 键按共享契约固定，不另造。熔断期间计数不自增。
@@ -44,6 +45,7 @@ class ContextPrepMixin:
                 reason="circuit_open",
                 failures=auto_streak,
                 limit=auto_limit,
+                total_failures=self._auto_compact_failure_total,
             )
         # C4：rapid refill 护栏——上一轮刚 auto 压缩过，本轮抑制 auto 折叠，
         # 避免连续两轮把历史挤进摘要；overflow(to_fit) 路径不受此护栏约束。
@@ -54,18 +56,20 @@ class ContextPrepMixin:
                 "auto_compact_suppressed",
                 reason="rapid_refill_guard:auto_compacted_on_previous_turn",
                 previous_turn_auto_compacted=True,
+                total_failures=self._auto_compact_failure_total,
             )
         else:
             # 职责：合并尾部保留 token 预算。契约：recent 为 None 表示不启用
             # token 预算，整段不传该关键字，旧按条数 keep_recent 路径行为不变；
             # 非 None 时有效预算 = max(recent, min)。预算只以关键字传入；自定义
             # 注入实现不吃该参数时，由下方 try/except 兜底为失败降级，不炸循环。
-            recent_tokens = getattr(self, "_compact_keep_recent_tokens", None)
+            recent_tokens = self._compact_keep_recent_tokens
             if recent_tokens is None:
+                # recent_tokens is None 表示未启用 token 尾部预算，这是合法业务
+                # 判断（保留）；属性本身由 runtime 显式落地，缺失即 AttributeError。
                 keep_recent_tokens: int | None = None
             else:
-                min_tokens = getattr(
-                    self, "_compact_keep_min_tokens", recent_tokens)
+                min_tokens = self._compact_keep_min_tokens
                 keep_recent_tokens = max(recent_tokens, min_tokens)
             auto_kwargs: dict[str, Any] = {
                 "estimate_input_tokens": estimate_input,
@@ -89,25 +93,32 @@ class ContextPrepMixin:
                 # 交外层 _prepare_context_window 的取消分支处理，不计失败、不降级。
                 if self._stop_status() is not None:
                     raise
-                # 非取消失败：吞掉异常，本趟按未压缩处理，继续走 to_fit/overflow；
-                # streak+1 并发失败事件，达到上限再补一条熔断打开事件。
-                # 有意设计：该失败只计入本层 _auto_compact_failure_streak，不再
-                # 上抛外层通用 except，因此不进既有 OverflowRecovery 的失败计数
-                # 与 targeted recovery 收口；两条熔断链路刻意分离。后果：auto
-                # 反复崩溃时 run 不因它停跑，而是每轮降级走 to_fit/overflow 路径。
+                # 非取消失败语义（定论，与事件字段一致）：吞掉异常，本趟按未压缩
+                # 处理，继续走 to_fit/overflow 降级路径；run 不因此停跑。连续
+                # 失败 streak+1，生命周期累计 total+1，发 auto_compact_failed；
+                # streak 达上限再补一条 auto_compact_circuit_open。total 只增
+                # 不减、成功不归零，仅新建 Runtime（新 run）复位 0。
+                # 链路边界：该失败只计入本链路 streak/total，不上抛外层通用
+                # except，因此不进 OverflowRecovery.record_failure 计数、不触发
+                # 其 targeted recovery 收口；OverflowRecovery 只统计逃出本方法
+                # 的压缩异常。两条熔断链路刻意分离、互不复用、互不改写。
                 auto_streak += 1
                 self._auto_compact_failure_streak = auto_streak
+                self._auto_compact_failure_total += 1
+                total_failures = self._auto_compact_failure_total
                 self._emit(
                     "auto_compact_failed",
                     error_kind=type(exc).__name__,
                     streak=auto_streak,
                     limit=auto_limit,
+                    total_failures=total_failures,
                 )
                 if auto_streak >= auto_limit:
                     self._emit(
                         "auto_compact_circuit_open",
                         failures=auto_streak,
                         limit=auto_limit,
+                        total_failures=total_failures,
                     )
                 auto_compacted = False
                 auto_provenance = None

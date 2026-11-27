@@ -333,11 +333,19 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         # keep_recent_tokens 为 None 时沿用既有按条数 keep_recent 路径，行为不变。
         self._compact_keep_recent_tokens = compact_keep_recent_tokens
         self._compact_keep_min_tokens = compact_keep_min_tokens
-        # auto 压缩连续失败计数：runtime 只负责阈值落地与 streak 初值 0，
-        # 计数增减与熔断消费由 context_prep / loop 完成；与 OverflowRecovery
-        # 熔断类互不复用、互不改写。
+        # auto 压缩失败计数（本链路自管，与 OverflowRecovery 熔断互不复用、
+        # 互不改写）：
+        #   - _auto_compact_failure_streak：连续失败次数，成功一次归零，达阈值
+        #     触发本层熔断；runtime 只落地阈值与初值 0，增减/消费在 context_prep。
+        #   - _auto_compact_failure_total：本实例生命周期内非取消失败的累计总数，
+        #     只增不减、成功不归零，仅新建 Runtime（新 run）时复位 0；用于可观测
+        #     总量，避免连续多轮静默降级时运维只看到逐轮事件、看不出失败规模。
+        # 两条熔断链路边界：OverflowRecovery.consecutive_failures 只统计逃出
+        # _fit_context_window 的压缩异常（外层通用 except 路径）；auto 的非取消
+        # 失败在 context_prep 内吞掉，不进那条路，两者互不读写对方计数。
         self._auto_compact_max_consecutive_failures = auto_compact_max_consecutive_failures
         self._auto_compact_failure_streak = 0
+        self._auto_compact_failure_total = 0
         self._turn_id = ""
         self.max_turns = max_turns
         self.request_budget = budget
