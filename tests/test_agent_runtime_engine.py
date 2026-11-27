@@ -19,6 +19,11 @@ from agent_runtime.approval_resume import ApprovalResumer
 from agent_runtime.policy import AllowAllPolicy, CapabilityPolicy
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 from agent_runtime.tools import TOOL_SPECS, ToolEffect, ToolSpec
+from adapters.ctf.tools import merged_tool_specs
+
+# 内核通用表叠加 CTF 域内表；这些用例直接调用 submit_flag/kb_search，
+# 需要在运行时规格表里能解析到对应声明。
+SPECS = merged_tool_specs(TOOL_SPECS)
 
 
 class ScriptedModel:
@@ -732,7 +737,8 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         )
         tools = RecordingTools(execute)
         messages = [{"role": "system", "content": "rules"}]
-        result = run_with_allow_all(model, tools, messages, max_parallel_tools=2).run()
+        result = run_with_allow_all(model, tools, messages, max_parallel_tools=2,
+                                    tool_specs=SPECS).run()
 
         self.assertEqual(result.status, RunStatus.COMPLETED)
         self.assertCountEqual(seen, ["read_file", "kb_search"])
@@ -985,6 +991,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 result = AgentRuntime(
                     model, tools, [], policy=policy, workspace="C:/work", session_id="s1",
                     journal=store, hooks=RuntimeHooks(on_event=events.append),
+                    tool_specs=SPECS,
                 ).run()
                 approvals = store.list_approval_requests(result.run_id)
                 self.assertEqual(result.status, RunStatus.WAITING_APPROVAL)
@@ -998,7 +1005,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 changed_runtime = AgentRuntime(
                     ScriptedModel(response(text="must not call model")), RecordingTools(),
                     store.load_messages("s1"), policy=changed_policy, workspace="C:/work",
-                    session_id="s1", journal=store,
+                    session_id="s1", journal=store, tool_specs=SPECS,
                 )
                 with self.assertRaisesRegex(RuntimeStoreError, "active policy"):
                     ApprovalResumer(changed_runtime).resume(result.run_id, "submit-1", "reviewer")
@@ -1008,6 +1015,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 resumed_runtime = AgentRuntime(
                     resumed_model, resumed_tools, store.load_messages("s1"),
                     policy=policy, workspace="C:/work", session_id="s1", journal=store,
+                    tool_specs=SPECS,
                 )
                 resumed = ApprovalResumer(resumed_runtime).resume(
                     result.run_id, "submit-1", "reviewer")
@@ -1049,13 +1057,13 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                     ScriptedModel(response(call("submit-1", "submit_flag",
                                                  flag="FLAG{candidate}"))),
                     RecordingTools(), [], policy=policy, workspace="C:/work",
-                    session_id="s1", journal=store,
+                    session_id="s1", journal=store, tool_specs=SPECS,
                 ).run()
                 revoked = CapabilityPolicy({"filesystem.read"}, workspace="C:/work", version="7")
                 resumed_runtime = AgentRuntime(
                     ScriptedModel(response(text="must not call model")), RecordingTools(),
                     store.load_messages("s1"), policy=revoked, workspace="C:/work",
-                    session_id="s1", journal=store,
+                    session_id="s1", journal=store, tool_specs=SPECS,
                 )
                 with self.assertRaisesRegex(RuntimeStoreError, "no longer authorizes"):
                     ApprovalResumer(resumed_runtime).resume(paused.run_id, "submit-1", "reviewer")
@@ -1092,13 +1100,13 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                     ScriptedModel(response(call("submit-1", "submit_flag",
                                                  flag="FLAG{candidate}"))),
                     RecordingTools(), [], policy=policy, workspace="C:/work",
-                    session_id="s1", journal=store,
+                    session_id="s1", journal=store, tool_specs=SPECS,
                 ).run()
                 tools = WaitingTools()
                 resumed_runtime = AgentRuntime(
                     ContextModel(), tools, store.load_messages("s1"),
                     policy=policy, workspace="C:/work", session_id="s1", journal=store,
-                    deadline=time.monotonic() + 0.03,
+                    deadline=time.monotonic() + 0.03, tool_specs=SPECS,
                 )
 
                 resumed = ApprovalResumer(resumed_runtime).resume(

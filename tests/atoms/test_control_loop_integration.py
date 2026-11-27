@@ -47,7 +47,7 @@ class _Policy:
         )
 
 
-_PROBE = ToolSpec("probe", (), effect=ToolEffect.WRITE)
+_PROBE = ToolSpec("probe", (), ("q",), effect=ToolEffect.WRITE)
 
 
 def _build(model, *, tools=None, journal=None, policy=None, specs=None, **kwargs):
@@ -298,7 +298,7 @@ def test_micro_compact_fires_with_injected_small_char_threshold():
         messages.append({"role": "assistant",
                          "content": f'{{"tool":"bash","command":"c{index}"}}'})
         messages.append({"role": "tool", "tool_call_id": f"c{index}",
-                         "content": f"result-{index}-" + ("x" * 100)})
+                         "content": f"result-{index}-" + ("x" * 1400)})
     journal = MemoryJournal()
     runtime = AgentRuntime(
         model=FakeModel([assistant("done")]), tools=FakeTool(), messages=messages,

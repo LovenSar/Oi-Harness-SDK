@@ -12,12 +12,13 @@ from oi_core.contracts import ModelResponse, RunStatus, ToolCall, ToolResult
 from oi_core.policy import (CapabilityPolicy, PolicyAction, PolicyDecision,
                             PolicyRequest, arguments_digest)
 from oi_core.storage import SQLiteRuntimeStore
-from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
+from oi_core.tools import ToolEffect, ToolSpec
+from adapters.ctf.tools import CTF_TOOL_SPECS
 
 from fake_kit import FakeModel, FakeTool, MemoryJournal, assistant, tool_call
 
 
-_PROBE = ToolSpec("probe", (), effect=ToolEffect.WRITE)
+_PROBE = ToolSpec("probe", (), ("q",), effect=ToolEffect.WRITE)
 
 
 @pytest.fixture
@@ -285,7 +286,7 @@ def test_resume_plan_pending_approval_blocks_waiting_approval(path):
     policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
                               workspace="C:/work", version="policy-7")
     decision = policy.authorize(PolicyRequest(
-        "s1", "r1", "C:/work", call, TOOL_SPECS[call.name]))
+        "s1", "r1", "C:/work", call, CTF_TOOL_SPECS[call.name]))
     store.record_approval_request("s1", "r1", call, decision)
     approval_result = ToolResult(
         "c1", "submit_flag", "Approval required; tool was not executed",
