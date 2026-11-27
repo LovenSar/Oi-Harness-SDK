@@ -12,6 +12,7 @@ import pytest
 from oi_core.context import (
     MICRO_COMPACT_CLEARED,
     MICRO_COMPACT_MIN_SAVED_TOKENS,
+    _core,
     compact_messages,
     maybe_auto_compact_messages,
     micro_compact_messages,
@@ -402,6 +403,8 @@ def test_cancel_state_exception_propagates_without_counting_failure():
     assert calls == [1]
     assert not [e for e in journal.events if e.kind == "auto_compact_failed"]
     assert runtime._auto_compact_failure_streak == 0
+    # 取消态异常不计失败，累计总数同样不动。
+    assert runtime._auto_compact_failure_total == 0
 
 
 # ---------- Runtime 接线：新旋钮透传到默认回调（纯函数覆盖不到） ----------
@@ -474,3 +477,289 @@ def test_runtime_without_new_keeps_legacy_callback_kwargs():
     assert "tool_allowlist" not in micro_seen[0]
     # min_saved_tokens 是默认 micro 始终透传的键，缺省取模块常量，行为不变。
     assert micro_seen[0]["min_saved_tokens"] == MICRO_COMPACT_MIN_SAVED_TOKENS
+
+
+# ---------- 盲区补测：单趟证明、参数校验、签名守护、熔断优先级、成功复位 ----------
+
+
+def _construct_runtime(**overrides):
+    """构造最小可用 Runtime；参数非法时在校验阶段即抛异常，不触发模型调用。"""
+    journal = MemoryJournal()
+    return AgentRuntime(
+        model=FakeModel([assistant()]),
+        tools=FakeTool(),
+        messages=[{"role": "user", "content": "task"}],
+        journal=journal,
+        context_window_tokens=100,
+        **overrides,
+    )
+
+
+def test_token_mode_single_pass_vs_count_mode_gradient_chain(monkeypatch):
+    """token 模式 keep 链退化为单元素：压完仍超触发线也只调一趟 compact_messages；
+    同一语料在按条数模式（keep_recent_tokens=None）下梯度链会重复折叠多趟。
+    既有断言只看 fold_passes，区分不了单趟与错误保留梯度链；这里用调用计数区分。
+    """
+    messages = [{"role": "user", "content": f"m{i} " + "x" * 20}
+                for i in range(25)]
+    original_compact = _core.compact_messages
+
+    def _run(keep_recent_tokens):
+        calls: list[int] = []
+
+        def spy(candidate, *args, **kwargs):
+            calls.append(len(candidate))
+            return original_compact(candidate, *args, **kwargs)
+
+        monkeypatch.setattr(_core, "compact_messages", spy)
+        _, compacted, provenance = maybe_auto_compact_messages(
+            messages,
+            estimate_input_tokens=lambda _candidate: 200,
+            context_window_tokens=100,
+            compact_ratio=0.8,
+            summary_chars=300,
+            keep_recent_tokens=keep_recent_tokens,
+        )
+        return calls, compacted, provenance
+
+    token_calls, token_compacted, token_provenance = _run(20)
+    count_calls, count_compacted, count_provenance = _run(None)
+
+    # 触发阈值 int(100*0.8)=80；估算器固定返回 200，折叠后复评仍高于触发线。
+    assert token_provenance["trigger_threshold_tokens"] == 80
+    assert token_provenance["trigger_tokens"] == 200
+
+    # 实测调用次数：token 模式 1 次；条数模式梯度链 3 次（命中趟数上限）。
+    assert token_compacted is True
+    assert len(token_calls) == 1
+    assert token_provenance["fold_passes"] == 1
+
+    assert count_compacted is True
+    assert len(count_calls) > 1
+    assert len(count_calls) == count_provenance["fold_passes"]
+    assert count_provenance["hit_pass_limit"] is True
+
+
+def test_runtime_rejects_invalid_keep_recent_tokens():
+    # bool 不算 int；0 与负数低于正整数下限。
+    with pytest.raises(ValueError):
+        _construct_runtime(compact_keep_recent_tokens=True)
+    with pytest.raises(ValueError):
+        _construct_runtime(compact_keep_recent_tokens=0)
+    with pytest.raises(ValueError):
+        _construct_runtime(compact_keep_recent_tokens=-3)
+    # 合法边界：None（退回按条数路径）与正整数 1。
+    _construct_runtime(compact_keep_recent_tokens=None)
+    _construct_runtime(compact_keep_recent_tokens=1)
+
+
+def test_runtime_rejects_invalid_keep_min_tokens():
+    with pytest.raises(ValueError):
+        _construct_runtime(compact_keep_min_tokens=0)
+    with pytest.raises(ValueError):
+        _construct_runtime(compact_keep_min_tokens=False)
+    with pytest.raises(ValueError):
+        _construct_runtime(compact_keep_min_tokens=-1)
+    # 合法边界：1。
+    _construct_runtime(compact_keep_min_tokens=1)
+
+
+def test_runtime_rejects_invalid_tool_allowlist():
+    # str 本身是 Sequence，必须先显式排除，不能只判 Sequence 成员。
+    with pytest.raises(TypeError):
+        _construct_runtime(micro_compact_tool_allowlist="read_file")
+    # 含非 str 元素的序列抛 TypeError。
+    with pytest.raises(TypeError):
+        _construct_runtime(micro_compact_tool_allowlist=["read_file", 1])
+    with pytest.raises(TypeError):
+        _construct_runtime(micro_compact_tool_allowlist=(3, 4))
+    # 合法边界：None 与字符串序列。
+    _construct_runtime(micro_compact_tool_allowlist=None)
+    _construct_runtime(micro_compact_tool_allowlist=["read_file"])
+
+
+def test_runtime_rejects_invalid_min_saved_tokens():
+    with pytest.raises(ValueError):
+        _construct_runtime(micro_compact_min_saved_tokens=-1)
+    with pytest.raises(ValueError):
+        _construct_runtime(micro_compact_min_saved_tokens=True)
+    # 合法边界：0（净省门槛允许为 0）与默认 256。
+    _construct_runtime(micro_compact_min_saved_tokens=0)
+    _construct_runtime(micro_compact_min_saved_tokens=256)
+
+
+def test_runtime_rejects_invalid_max_consecutive_failures():
+    # 上限取 0 会让熔断第一轮就永久打开，必须拒绝；bool 不算 int。
+    with pytest.raises(ValueError):
+        _construct_runtime(auto_compact_max_consecutive_failures=0)
+    with pytest.raises(ValueError):
+        _construct_runtime(auto_compact_max_consecutive_failures=False)
+    with pytest.raises(ValueError):
+        _construct_runtime(auto_compact_max_consecutive_failures=-2)
+    # 合法边界：1。
+    _construct_runtime(auto_compact_max_consecutive_failures=1)
+
+
+def test_custom_callbacks_keep_legacy_keyword_signature():
+    """注入的自定义 micro/auto 回调保持旧签名：新旋钮只透传给内置实现。"""
+    micro_seen: list[dict] = []
+    auto_seen: list[dict] = []
+
+    def legacy_micro(messages, keep_recent=4, **kwargs):
+        micro_seen.append(kwargs)
+        return list(messages), False, {}
+
+    def legacy_auto(messages, **kwargs):
+        auto_seen.append(kwargs)
+        return list(messages), False, None
+
+    # 即便给 micro 配了白名单与净省门槛，自定义 micro 也不应收到对应新键。
+    micro_journal = MemoryJournal()
+    micro_runtime = AgentRuntime(
+        model=FakeModel([assistant()]),
+        tools=FakeTool(),
+        messages=_wiring_history(30, 4000),
+        journal=micro_journal,
+        context_window_tokens=100,
+        micro_compact_min_chars=1,
+        micro_compact=legacy_micro,
+        micro_compact_tool_allowlist=["read_file"],
+        micro_compact_min_saved_tokens=300,
+    )
+    micro_runtime.run()
+
+    assert len(micro_seen) == 1
+    micro_kwargs = micro_seen[0]
+    assert "tool_allowlist" not in micro_kwargs
+    assert "min_saved_tokens" not in micro_kwargs
+    assert "estimate_tokens" not in micro_kwargs
+
+    # 未配置 compact_keep_recent_tokens 时，自定义 auto 不收 keep_recent_tokens。
+    auto_journal = MemoryJournal()
+    auto_runtime = AgentRuntime(
+        model=FakeModel([assistant()]),
+        tools=FakeTool(),
+        messages=_wiring_history(30, 4000),
+        journal=auto_journal,
+        context_window_tokens=100,
+        auto_compact=legacy_auto,
+    )
+    auto_runtime.run()
+
+    assert len(auto_seen) == 1
+    assert "keep_recent_tokens" not in auto_seen[0]
+
+
+def test_circuit_open_outranks_rapid_refill_guard():
+    """熔断与 rapid-refill 护栏同时成立时，熔断在前：只发 circuit_open 跳过事件，
+    不发 suppressed，auto 回调根本不被调用。"""
+    attempts: list[int] = []
+
+    def auto(_messages, **_kwargs):
+        attempts.append(1)
+        raise RuntimeError("should not be reached")
+
+    runtime, journal = _build_runtime(auto_compact=auto, limit=2)
+    # 连续失败 streak 顶到上限，同时置上一轮刚压缩过的护栏标志。
+    runtime._auto_compact_failure_streak = 2
+    runtime._auto_compacted_last_turn = True
+
+    runtime._fit_context_window([{"role": "user", "content": "task"}], False)
+
+    assert attempts == []
+    skipped = [e for e in journal.events if e.kind == "auto_compact_skipped"]
+    suppressed = [e for e in journal.events if e.kind == "auto_compact_suppressed"]
+    assert len(skipped) == 1
+    assert skipped[0].payload["reason"] == "circuit_open"
+    assert suppressed == []
+    # 熔断期间累计总数持平不增。
+    assert skipped[0].payload["total_failures"] == runtime._auto_compact_failure_total
+
+
+def test_success_resets_streak_and_auto_recovers_after_guard():
+    """成功一趟 streak 归零；成功当轮置 rapid-refill 标志，下一趟被护栏抑制且不计
+    失败；再下一趟 auto 重新被尝试，streak 从 0 起算。"""
+    mode = {"state": "fail"}
+    attempts: list[int] = []
+
+    def auto(messages, **_kwargs):
+        attempts.append(1)
+        if mode["state"] == "fail":
+            raise RuntimeError("auto compact exploded")
+        return list(messages), True, {"fold_passes": 1}
+
+    runtime, journal = _build_runtime(auto_compact=auto, limit=3)
+    task = [{"role": "user", "content": "task"}]
+
+    # 段一：一次失败，streak=1、total=1。
+    runtime._fit_context_window(task, False)
+    assert runtime._auto_compact_failure_streak == 1
+    assert runtime._auto_compact_failure_total == 1
+
+    # 段二：成功当轮 streak 归零，并置 rapid-refill 标志。
+    mode["state"] = "ok"
+    runtime._fit_context_window(task, False)
+    assert runtime._auto_compact_failure_streak == 0
+    assert runtime._auto_compacted_last_turn is True
+
+    # 段三：下一趟被护栏抑制，auto 不被调用、不计失败，total 不增。
+    runtime._fit_context_window(task, False)
+    suppressed = [e for e in journal.events if e.kind == "auto_compact_suppressed"]
+    assert len(suppressed) == 1
+    assert runtime._auto_compact_failure_streak == 0
+    assert runtime._auto_compact_failure_total == 1
+    assert runtime._auto_compacted_last_turn is False
+
+    # 段四：再下一趟 auto 重新被尝试，streak 从 0 起算，total 跨轮累计到 2。
+    mode["state"] = "fail"
+    runtime._fit_context_window(task, False)
+    assert len(attempts) == 3
+    assert runtime._auto_compact_failure_streak == 1
+    assert runtime._auto_compact_failure_total == 2
+
+
+def test_total_failures_accumulates_then_flat_during_circuit():
+    """失败跨轮累计递增；熔断打开后跳过轮的 total_failures 与熔断事件持平，不自增。"""
+    attempts: list[int] = []
+
+    def failing_auto(_messages, **_kwargs):
+        attempts.append(1)
+        raise RuntimeError("boom")
+
+    runtime, journal = _build_runtime(auto_compact=failing_auto, limit=2)
+    task = [{"role": "user", "content": "task"}]
+
+    # 两趟失败达限，第三趟起熔断跳过。
+    runtime._fit_context_window(task, False)
+    runtime._fit_context_window(task, False)
+    runtime._fit_context_window(task, False)
+
+    failed = [e.payload for e in journal.events if e.kind == "auto_compact_failed"]
+    opened = [e.payload for e in journal.events
+              if e.kind == "auto_compact_circuit_open"]
+    skipped = [e.payload for e in journal.events if e.kind == "auto_compact_skipped"]
+
+    assert [p["total_failures"] for p in failed] == [1, 2]
+    assert len(opened) == 1
+    assert opened[0]["total_failures"] == 2
+    assert len(skipped) == 1
+    # 熔断跳过轮总数持平在 2，不随跳过轮次增长。
+    assert skipped[0]["total_failures"] == 2
+    assert runtime._auto_compact_failure_total == 2
+
+
+def test_new_runtime_resets_failure_streak_and_total():
+    """total 只在本实例内累计；新建 Runtime（新 run）把 streak 与 total 都复位为 0，
+    不继承旧实例的失败计数。"""
+    first_calls: list[int] = []
+    first, _ = _build_runtime(auto_compact=_failing_auto(first_calls), limit=3)
+    task = [{"role": "user", "content": "task"}]
+
+    first._fit_context_window(task, False)
+    assert first._auto_compact_failure_streak == 1
+    assert first._auto_compact_failure_total == 1
+
+    # 同参数新建实例：连续失败计数与累计总数都从 0 起算。
+    second, _ = _build_runtime(auto_compact=_failing_auto([]), limit=3)
+    assert second._auto_compact_failure_streak == 0
+    assert second._auto_compact_failure_total == 0
