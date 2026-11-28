@@ -6,7 +6,10 @@ wall time 阈值。存储用真实 SQLite（tmp_path），不打桩事务边界�
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from uuid import uuid4
 
 import pytest
 
@@ -163,6 +166,25 @@ def test_store_batch_events_contiguous(tmp_path):
 
 
 # ── B1/B2：事件批量、序列连续、关键直写与失败降级 ──────────────────────────────
+
+
+def test_concurrent_event_sequence_is_unique_without_journal():
+    events = []
+    barrier = threading.Barrier(4)
+    runtime = AgentRuntime(FakeModel([assistant()]), FakeTool(), [],
+                           hooks=RuntimeHooks(on_event=events.append))
+
+    def event_id():
+        barrier.wait(timeout=3)
+        return str(uuid4())
+
+    runtime._uuid_factory = event_id
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(runtime.emit_event, "fixture_event", index=i) for i in range(4)]
+        for future in futures:
+            future.result()
+
+    assert sorted(event.sequence for event in events) == [1, 2, 3, 4]
 
 
 def test_default_batch_size_writes_one_per_event():

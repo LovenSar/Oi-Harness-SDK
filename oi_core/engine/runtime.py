@@ -374,6 +374,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.policy = policy if policy is not None else CapabilityPolicy(frozenset())
         self.workspace = workspace
         self._sequence = 0
+        # 并发 emit 时 sequence 必须唯一：读-改-写不是原子操作，四个线程同时
+        # 自增会拿到同一个值（实测全部变成 4）。分配在锁内完成，只保护自增，
+        # 落盘与钩子仍在锁外执行，避免把 IO 带进临界区。
+        self._sequence_lock = threading.Lock()
         self._journal_error = ""
         if type(event_batch_size) is not int or event_batch_size < 1:
             raise ValueError("event_batch_size must be a positive integer")
@@ -401,7 +405,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         或显式 flush 时落库，``on_event`` 对这类事件变为「本轮末可见」。非关键落盘
         失败只累加 ``_dropped_events``，不污染 ``_journal_error``。
         """
-        self._sequence += 1
+        with self._sequence_lock:
+            self._sequence += 1
+            event_sequence = self._sequence
         payload.setdefault("trace_id", getattr(self, "trace_id", None))
         payload.setdefault("parent_run_id", getattr(self, "parent_run_id", None))
         event = RuntimeEvent(
@@ -409,7 +415,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             session_id=self.session_id,
             run_id=self.run_id,
             turn_id=self._turn_id,
-            sequence=self._sequence,
+            sequence=event_sequence,
             kind=kind,
             payload=payload,
         )
