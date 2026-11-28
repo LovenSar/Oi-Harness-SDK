@@ -100,11 +100,17 @@ def _message_chars(messages: Sequence[Mapping]) -> int:
 
 
 def _cleared_with_excerpt(body: str) -> str:
-    text = (body or "").strip()
-    # 短结果直接清空：保留摘录反而不缩反胀，破坏压缩收益与探针判定。
+    excerpt_prefix = MICRO_COMPACT_CLEARED + "\n[excerpt] "
+    if body == MICRO_COMPACT_CLEARED or (
+        body.startswith(excerpt_prefix)
+        and len(body) <= len(excerpt_prefix) + MICRO_COMPACT_EXCERPT_CHARS
+    ):
+        return body
+    text = body.strip()
+    # 短结果直接清空，避免新增摘录反而扩大体积。
     if len(text) <= MICRO_COMPACT_EXCERPT_CHARS:
         return MICRO_COMPACT_CLEARED
-    return MICRO_COMPACT_CLEARED + "\n[excerpt] " + text[:MICRO_COMPACT_EXCERPT_CHARS]
+    return excerpt_prefix + text[:MICRO_COMPACT_EXCERPT_CHARS]
 MICRO_COMPACTABLE_TOOLS = micro_compactable_tool_names()
 
 
@@ -338,13 +344,17 @@ def _compact_embedded_content(content: str, clear_ids: set[str]) -> tuple[str, b
     for i, match in enumerate(matches):
         next_start = matches[i + 1].start() if i + 1 < len(matches) else len(content)
         if match.group(1) in clear_ids:
-            rebuilt += match.group(0) + "\n" + _cleared_with_excerpt(
-                content[match.end():next_start])
+            body = content[match.end():next_start].removeprefix("\n")
             if i + 1 < len(matches):
-                rebuilt += "\n\n"
-            touched = True
-        else:
-            rebuilt += content[match.start():next_start]
+                body = body.removesuffix("\n\n")
+            replacement = _cleared_with_excerpt(body)
+            if replacement != body:
+                rebuilt += match.group(0) + "\n" + replacement
+                if i + 1 < len(matches):
+                    rebuilt += "\n\n"
+                touched = True
+                continue
+        rebuilt += content[match.start():next_start]
     return rebuilt, touched
 
 
@@ -391,11 +401,12 @@ def micro_compact_messages(
     embedded_indices = {item[0] for item in clear if item[1] == "embedded"}
     changed = False
     for index in openai_indices:
-        candidate[index] = dict(candidate[index])
         old = candidate[index].get("content")
-        candidate[index]["content"] = _cleared_with_excerpt(
-            old if isinstance(old, str) else "")
-        changed = True
+        body = old if isinstance(old, str) else ""
+        replacement = _cleared_with_excerpt(body)
+        if replacement != body:
+            candidate[index]["content"] = replacement
+            changed = True
     for index in embedded_indices:
         new_content, touched = _compact_embedded_content(
             candidate[index]["content"], clear_ids)

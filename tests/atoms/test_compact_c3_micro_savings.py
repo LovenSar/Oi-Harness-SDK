@@ -7,7 +7,11 @@
 """
 from __future__ import annotations
 
-from oi_core.context import MICRO_COMPACT_MIN_SAVED_TOKENS, micro_compact_messages
+import pytest
+
+from oi_core.context import (
+    MICRO_COMPACT_CLEARED, MICRO_COMPACT_MIN_SAVED_TOKENS, micro_compact_messages,
+)
 
 
 def _tool_messages(old: str, recent: str):
@@ -66,3 +70,41 @@ def test_no_compactable_history_reports_zero_saving():
     assert changed is False
     assert meta["rolled_back"] is False
     assert meta["net_saved_tokens"] == 0
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_repeated_micro_compaction_keeps_the_original_excerpt(embedded):
+    old = "a" * 299 + " " + "z" * 900
+    recent = " keep\r\nthis recent body\t "
+    messages = _tool_messages(old, recent)
+    if embedded:
+        messages = [{"role": "user", "content": (
+            f"[tool_result call_id=c1 name=read_file status=ok]\n{old}\n\n"
+            f"[tool_result call_id=c2 name=read_file status=ok]\n{recent}")}]
+
+    once, changed, _ = micro_compact_messages(messages, keep_recent=1)
+    twice, changed_again, meta = micro_compact_messages(once, keep_recent=1)
+
+    assert changed is True
+    assert once[0]["content"].count(MICRO_COMPACT_CLEARED) == 1
+    assert f"[excerpt] {old[:300]}" in once[0]["content"]
+    assert any(recent in item["content"] for item in once)
+    assert twice == once
+    assert changed_again is False
+    assert meta["net_saved_chars"] == 0
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_padded_clear_marker_is_still_compactable(embedded):
+    padded = " " * 4096 + MICRO_COMPACT_CLEARED + " " * 4096
+    messages = _tool_messages(padded, "recent")
+    if embedded:
+        messages = [{"role": "user", "content": (
+            f"[tool_result call_id=c1 name=read_file status=ok]\n{padded}\n\n"
+            "[tool_result call_id=c2 name=read_file status=ok]\nrecent")}]
+
+    compacted, changed, meta = micro_compact_messages(messages, keep_recent=1)
+
+    assert changed is True
+    assert meta["net_saved_chars"] >= 8192
+    assert MICRO_COMPACT_CLEARED in compacted[0]["content"]
