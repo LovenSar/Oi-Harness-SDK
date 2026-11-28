@@ -121,6 +121,24 @@ def test_invocations_archive_only_committed_with_marker(tmp_path):
     store.close()
 
 
+def test_invocations_archive_only_moves_requested_session(tmp_path):
+    path = tmp_path / "r.sqlite3"
+    _seed_store(path, session="s1", run="r1").close()
+    store = _seed_store(path, session="s2", run="r2")
+    try:
+        for run_id in ("r1", "r2"):
+            store.upsert_domain_results_marker(run_id, 1, _digest(store, run_id))
+        kinds = ["tool_invocations"]
+        plan = store.archive_cold_data("s1", kinds=kinds, dry_run=True)
+        assert plan["plans"]["tool_invocations"]["candidate"] == 1
+        actual = store.archive_cold_data("s1", kinds=kinds, dry_run=False)
+        assert actual["archived"]["tool_invocations"] == 1
+        assert [row[:2] for row in _all_rows(store, "tool_invocations")] == [("r2", "c1")]
+        assert [row[:2] for row in _all_rows(store, "tool_invocations_archive")] == [("r1", "c1")]
+    finally:
+        store.close()
+
+
 def test_optimize_records_deterministic_metrics(tmp_path):
     store = _seed_store(tmp_path / "r.sqlite3")
     metrics = store.optimize_store()

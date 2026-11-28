@@ -180,6 +180,8 @@ class ArchiveMixin:
                 clauses.append("created_at < ?")
                 params.append(before_time)
         else:
+            clauses.append("hot.run_id IN (SELECT id FROM runs WHERE session_id=?)")
+            params.append(session_id)
             clauses.append("state IN (%s)" % ",".join("?" for _ in _APPLIED_STATES))
             params.extend(sorted(_APPLIED_STATES))
             clauses.append(marker_join)
