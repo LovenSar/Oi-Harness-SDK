@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from agent_runtime.domains.ctf import CTFModelAdapter, CTFToolExecutor
-from agent_runtime.domains.ctf import PlatformVerifier, platform_decision
 from agent_runtime.domains.ctf_run_adapter import harvest_flag_candidate
 from agent_runtime.domains.ctf_tools import ToolBinding
 from agent_runtime.contracts import (ModelRequestContext, ModelResponse, RunStatus,
@@ -185,7 +184,8 @@ class CTFDomainAdapterTests(unittest.TestCase):
         ])
         content = messages[0]["content"]
         self.assertIn("Flag candidate in this result: FLAG{cad5f52c}", content)
-        self.assertIn("submit_flag", content)
+        # 平台特质已裁撤：提示必须交还模型自行提交，不得出现本地 submit 工具。
+        self.assertIn("does not submit for you", content)
 
     def test_placeholder_flags_and_submit_results_do_not_add_a_hint(self):
         placeholder = CTFModelAdapter.format_tool_results([
@@ -250,47 +250,7 @@ class CTFDomainAdapterTests(unittest.TestCase):
         self.assertEqual(received, [({"tool": "bash", "command": "sleep 30"}, cancel_event)])
 
 
-class PlatformVerifierTests(unittest.TestCase):
-    def test_receipts_map_to_the_four_outcomes(self):
-        accepted = PlatformVerifier(lambda _qid, _answer: {"correct": True}).verify(
-            "flag", "FLAG{x}")
-        self.assertEqual(accepted.status, "accepted")
-        self.assertEqual(accepted.authority, "host_receipt")
-        self.assertEqual(accepted.evidence_refs, ("platform-receipt:flag",))
-
-        rejected = PlatformVerifier(
-            lambda _qid, _answer: {"correct": False, "status": "wrong"}).verify(
-                "flag", "FLAG{other}")
-        self.assertEqual(rejected.status, "rejected")
-        self.assertEqual(rejected.authority, "host_receipt")
-
-        throttled = PlatformVerifier(lambda _qid, _answer: {
-            "error": "HTTP Error 429: Too Many Requests",
-            "status_code": 429}).verify("flag", "FLAG{x}")
-        self.assertEqual(throttled.status, "needs_review")
-        self.assertIn("429", throttled.reason)
-
-        unknown = PlatformVerifier(lambda _qid, _answer: {
-            "error": "connection reset"}).verify("flag", "FLAG{x}")
-        self.assertEqual(unknown.status, "needs_review")
-        self.assertIn("outcome unknown", unknown.reason)
-
-        missing = PlatformVerifier(lambda _qid, _answer: None).verify(
-            "flag", "FLAG{x}")
-        self.assertEqual(missing.status, "needs_review")
-        self.assertIn("no submission receipt", missing.reason)
-
-    def test_not_started_submissions_are_not_counted_as_evidence(self):
-        decision = PlatformVerifier(lambda _qid, _answer: {
-            "error": "submission not started", "not_started": True}).verify(
-                "flag", "FLAG{x}")
-        self.assertEqual(decision.status, "not_evaluated")
-        self.assertEqual(decision.evidence_refs, ())
-
-    def test_platform_verifier_rejects_a_missing_submit_callable(self):
-        with self.assertRaisesRegex(ValueError, "submit callable"):
-            PlatformVerifier(None)
-
+class CTFDomainCapabilitiesTests(unittest.TestCase):
     def test_the_ctf_run_hands_domain_capabilities_to_the_kernel(self):
         """An unbound door degrades to empty notes, weights, and flag retention."""
         from agent_runtime.domains.ctf_run_adapter import _ctf_domain_capabilities

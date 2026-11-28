@@ -21,7 +21,6 @@ from agent_runtime.tools import TOOL_SPECS, format_catalog, validate_tool_call
 from types import SimpleNamespace
 
 from agent_runtime.contracts import DomainOutcome, ProtocolError
-from agent_runtime.domains.ctf import receipt_is_correct
 from agent_runtime.verifier import (LocalVerifier, ReproductionVerifier,
                                     VerifierDecision, answer_error,
                                     is_placeholder_flag, iter_flag_candidates,
@@ -424,10 +423,12 @@ class SkillTests(unittest.TestCase):
 class ToolRegistryTests(unittest.TestCase):
     def test_known_tools_and_metadata(self):
         for name in ("bash", "read_file", "write_file", "browser", "oob",
-                     "kb_search", "read_case_dossier", "submit_flag", "record_answer",
-                     "mcp", "send_message", "fleet_status"):
+                     "mcp", "send_message"):
             self.assertIn(name, TOOL_SPECS)
-        self.assertTrue(TOOL_SPECS["kb_search"].read_only)
+        # 守护：CTF 专用工具必须留在 adapters/ctf，不得回流内核注册表。
+        for name in ("kb_search", "read_case_dossier", "submit_flag",
+                     "record_answer", "fleet_status"):
+            self.assertNotIn(name, TOOL_SPECS)
         self.assertTrue(TOOL_SPECS["read_file"].parallel_safe)
         self.assertFalse(TOOL_SPECS["bash"].parallel_safe)
         self.assertIn("read-only", format_catalog())
@@ -439,14 +440,6 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertIn("unknown tool", validate_tool_call({"tool": "nope"}))
         self.assertIn("unknown browser action",
                       validate_tool_call({"tool": "browser", "action": "wat"}))
-        self.assertIn("category", validate_tool_call({"tool": "kb_search",
-                                                      "query": "x", "category": "bad"}))
-        self.assertIsNone(validate_tool_call({"tool": "kb_search",
-                                              "query": "x", "limit": "3"}))
-        self.assertIn("limit", validate_tool_call({"tool": "kb_search",
-                                                   "query": "x", "limit": "many"}))
-        self.assertIn("needs flag/answer",
-                      validate_tool_call({"tool": "submit_flag"}))
         self.assertIn("arguments", validate_tool_call({"tool": "mcp", "name": "get_me",
                                                         "arguments": 5}))
         self.assertIsNone(validate_tool_call({"tool": "mcp", "name": "get_me",
@@ -457,11 +450,7 @@ class ToolRegistryTests(unittest.TestCase):
                                                 "text": "hi"}))
         self.assertIsNone(validate_tool_call({"tool": "send_message",
                                               "to": "router", "text": "hi"}))
-        self.assertIsNone(validate_tool_call({"tool": "fleet_status"}))
         self.assertIsNone(validate_tool_call({"tool": "read_file", "path": "a"}))
-        self.assertIsNone(validate_tool_call({"tool": "submit_flag",
-                                              "question_id": "technique",
-                                              "answer": ["ssrf", "lfi"]}))
 
         self.assertIn("expected_sha256", validate_tool_call({
             "tool": "write_file", "path": "a", "content": "new"}))
@@ -503,16 +492,6 @@ class VerifierTests(unittest.TestCase):
             "HTB{truncated_decoy_without_close\nHTB{real_value}"))
         self.assertEqual(values, ["HTB{real_value}"])
 
-    def test_answer_error_checks_choices_and_placeholder(self):
-        task = {"questions": [{"id": "q1", "choices": ["a", "b"]},
-                              {"id": "flag", "prompt": "flag"}]}
-        self.assertIn("expects one of", answer_error(task, "q1", "c"))
-        self.assertIsNone(answer_error(task, "q1", "a"))
-        self.assertIn("placeholder", answer_error(
-            task, "flag", "FLAG{flag}",
-            placeholder_check=is_placeholder_flag))
-        self.assertIn("not in the task", answer_error(task, "other", "x"))
-
     def test_answer_error_accepts_whole_task_answers_when_questions_are_absent(self):
         # TSecBench 列表接口不返回 questions：答案按整题提交，不应被
         # question_id 绑定校验拦掉，但空值与占位 flag 仍要拒。
@@ -526,17 +505,6 @@ class VerifierTests(unittest.TestCase):
                     task, "flag", "FLAG{flag}",
                     placeholder_check=is_placeholder_flag))
 
-    def test_multi_select_answers_accept_lists_and_normalize_choice_names(self):
-        task = {"questions": [{"id": "technique", "mode": "multi_select",
-                               "choices": ["ssrf", "lfi", "xss"]}]}
-        self.assertIsNone(answer_error(task, "technique", ["ssrf", "lfi"]))
-        self.assertIsNone(answer_error(task, "technique", "ssrf,lfi"))
-        self.assertIsNone(answer_error(task, "technique", '["ssrf", "lfi"]'))
-        self.assertIn("unknown", answer_error(task, "technique", ["ssrf", "nope"]))
-        self.assertIn("non-empty", answer_error(task, "technique", []))
-        self.assertEqual(normalize_answer(task, "technique", '["SSRF", "lfi"]'),
-                         ["ssrf", "lfi"])
-
     def test_submission_value_accepts_aliases_and_normalizes_items(self):
         self.assertEqual(submission_value({"answer": "a01"}), "a01")
         self.assertEqual(submission_value({"flag": "  FLAG{x}  "}), "FLAG{x}")
@@ -546,13 +514,6 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(submission_value({"value": None}), "")
         self.assertEqual(submission_value({}), "")
         self.assertEqual(submission_value(None), "")
-
-    def test_receipt_is_correct_requires_a_boolean_or_status(self):
-        self.assertTrue(receipt_is_correct({"correct": True}))
-        self.assertTrue(receipt_is_correct({"status": "already_solved"}))
-        self.assertFalse(receipt_is_correct({"correct": "true"}))
-        self.assertFalse(receipt_is_correct(None))
-
 
 class VerifierImplementationTests(unittest.TestCase):
     def test_local_verifier_accepts_and_rejects_the_declared_answer(self):
@@ -588,16 +549,6 @@ class VerifierImplementationTests(unittest.TestCase):
                              "accepted")
             self.assertEqual(verifier.verify("two", "FLAG{only_first}").status,
                              "not_evaluated")
-
-    def test_local_verifier_compares_multi_select_as_a_set(self):
-        task = {"questions": [{"id": "technique", "mode": "multi_select",
-                               "choices": ["ssrf", "lfi"],
-                               "expected_answer": ["ssrf", "lfi"]}]}
-        verifier = LocalVerifier(task)
-        self.assertEqual(verifier.verify("technique", ["lfi", "ssrf"]).status,
-                         "accepted")
-        self.assertEqual(verifier.verify("technique", ["ssrf"]).status,
-                         "rejected")
 
     def test_reproduction_verifier_uses_explicit_timeout_encoding_and_cwd(self):
         task = {"questions": [{"id": "proof", "reproduce": {
@@ -636,19 +587,18 @@ class VerifierImplementationTests(unittest.TestCase):
         self.assertEqual(bad.status, "rejected")
         self.assertIn("code 3", bad.reason)
 
-    def test_selection_requires_an_explicit_platform_or_local_choice(self):
+    def test_selection_ignores_platform_hints_and_needs_a_local_spec(self):
+        # 平台回执校验已移出内核：platform_available/platform_factory 仅为
+        # 兼容参数，不参与选择；无本地期望答案时必须返回 None 并给出原因。
         platform_task = {"questions": [{"id": "flag"}],
                          "require_platform_receipt": True}
-        verifier, reason = select_verifier(platform_task, platform_available=False)
-        self.assertIsNone(verifier)
-        self.assertIn("platform receipt is required", reason)
-
         marker = object()
-        verifier, reason = select_verifier(
-            platform_task, platform_available=True,
-            platform_factory=lambda _task: marker)
-        self.assertEqual(verifier, marker)
-        self.assertEqual(reason, "")
+        for available in (False, True):
+            verifier, reason = select_verifier(
+                platform_task, platform_available=available,
+                platform_factory=lambda _task: marker)
+            self.assertIsNone(verifier)
+            self.assertIn("no verifier is configured", reason)
 
         local_task = {"questions": [{"id": "flag", "expected_answer": "FLAG{x}"}]}
         verifier, reason = select_verifier(local_task, platform_available=True)
