@@ -337,7 +337,7 @@ def _library_snapshot(store: SQLiteRuntimeStore, session_id: str) -> dict[str, A
     return {
         "turn": state.get("turn"),
         "position": state.get("message_position"),
-        "messages": _completed_rounds(store, session_id),
+        "messages": len(store.load_messages(session_id)),
         "tokens_used": (state.get("budget") or {}).get("tokens_used"),
         "session_status": session["status"] if session else None,
     }
@@ -682,7 +682,7 @@ def run_driver(args: argparse.Namespace) -> int:
             "session_id": args.session_id,
             "turn": completed,
             "session_status": final_session["status"],
-            "messages": _completed_rounds(store, args.session_id),
+            "messages": len(store.load_messages(args.session_id)),
             "tokens_used": final_state.get("budget", {}).get("tokens_used"),
             "tx_counts": journal.tx_counts(),
             "timestamp": time.time(),

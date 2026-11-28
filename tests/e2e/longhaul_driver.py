@@ -45,7 +45,11 @@ for _path in (str(_SCRIPT_DIR), str(REPO_ROOT)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from oi_core.budget import RequestAttemptBudget, estimate_request_tokens  # noqa: E402
+from oi_core.budget import (  # noqa: E402
+    RequestAttemptBudget,
+    estimate_request_tokens,
+    record_provider_tokens,
+)
 from oi_core.contracts import (  # noqa: E402
     ModelRequestContext,
     ModelResponse,
@@ -67,6 +71,7 @@ from oi_core.tools import ToolEffect, ToolSpec  # noqa: E402
 from longhaul_probe import PROBE_LINE, ProbeScheduler, archive_probe  # noqa: E402
 from longhaul_workspace import (  # noqa: E402
     BASE_USER_MESSAGE,
+    GOAL_FILENAME,
     GOAL_TEXT,
     NOTES_DIRNAME,
     REFS_DIRNAME,
@@ -84,7 +89,9 @@ MAX_RATE_LIMIT_WAIT_SECONDS = 30
 MAX_MODEL_TOKENS = 50_000_000
 BEAT_MAX_TURNS = 12
 CHILD_MAX_TURNS = 10
-PROMPT_PEAK_REDLINE = 30_000
+PROMPT_PEAK_MIN = 24_000
+PROMPT_PEAK_MAX = 45_000
+PROMPT_RATIO_MAX = 3.0
 E3_NOTE_TARGET = 40
 E18_CALL_TARGET = 3000
 SUBAGENT_BATCH_SIZE = 4
@@ -98,12 +105,16 @@ BASH_IDLE_TIMEOUT = 90
 BASH_IDLE_TIMEOUT_CAP = 300
 BASH_TAIL_LINES = 400
 
-# 上下文成本窗口：模型物理窗口是 1,048,576，但按窗口比例触发压缩等于永不触发
-# （0.8 × 1M = 838k）。分级压缩必须绑成本预算，而不是物理上限。
-# 三级：micro 每轮清旧工具结果 → auto 在 0.6 × 预算时折叠 → to_fit 兜底到预算上限。
+# 上下文窗口：模型物理窗口是 1,048,576；父运行时按物理窗口 80% 触发压缩
+# （0.8 × 1M = 838k），compact_budget_tokens 传 None，由运行时回落取物理窗口。
+# CONTEXT_BUDGET_TOKENS 不再供父运行时使用，常量仅保留定义；子会话另用 CHILD 预算。
+# 三级：micro 每轮清旧工具结果 → auto 在 0.8 × 窗口时折叠 → to_fit 兜底到窗口上限。
 CONTEXT_BUDGET_TOKENS = 40_000
-AUTO_COMPACT_RATIO = 0.6
-# 模型物理窗口：只用于算输出上限与硬阻塞，不用来触发压缩。
+AUTO_COMPACT_RATIO = 0.8
+# 对齐 ZCode 的「micro 贴在 auto 线 90%」：0.8 × 0.9 = 0.72。
+# 旧值 0.5 让 micro 在 52 万就把上下文清回 30 万，auto 的 83.9 万永远够不到。
+MICRO_COMPACT_WINDOW_RATIO = AUTO_COMPACT_RATIO * 0.9
+# 模型物理窗口：用于算输出上限与硬阻塞，也作为父运行时 80% 自动压缩的触发基准。
 CONTEXT_WINDOW_TOKENS = 1_048_576
 # 子代理会话短、职责窄，预算减半，避免子会话自己把上下文喂爆。
 CHILD_CONTEXT_BUDGET_TOKENS = 20_000
@@ -186,7 +197,8 @@ LOCAL_SPECS: dict[str, ToolSpec] = {
     "read_file": ToolSpec(
         "read_file", ("path",), ("max_chars",),
         read_only=True, parallel_safe=True, effect=ToolEffect.READ,
-        retry_safe=True, capabilities=("filesystem.read",), micro_compactable=True),
+        retry_safe=True, capabilities=("filesystem.read",),
+        max_output_chars=100_000, micro_compactable=True),
     "write_file": ToolSpec(
         "write_file", ("path", "content",), effect=ToolEffect.WRITE,
         capabilities=("filesystem.write",)),
@@ -201,6 +213,44 @@ LOCAL_SPECS: dict[str, ToolSpec] = {
 
 _URL_RE = re.compile(r"https?://", re.I)
 _NOTE_RE = re.compile(r"notes[/\\](\d{4})\.md$")
+_NOTE_NAME_RE = re.compile(r"^(\d{4})\.md$")
+
+# 空转判定（裁决：sleep 分两类）。紧邻仍在运行的后台构建/安装进程记
+# wait_for_process；纯 sleep、无对应后台进程才记 idle_sleep，后者才算空转。
+_SLEEP_RE = re.compile(r"\bsleep\s+\d+")
+_BG_PROC_RE = re.compile(
+    r"(nohup|\bjobs\b|\bps\b|tail\s+[^\n;|&]*\.log|[^\n;|&]*\.log\b"
+    r"|(^|[\s;|&])&(?!&))")
+
+
+def classify_sleep(command: str) -> str | None:
+    """按命令上下文把 sleep 分为 wait_for_process / idle_sleep；非 sleep 返回 None。"""
+    if not _SLEEP_RE.search(command or ""):
+        return None
+    return "wait_for_process" if _BG_PROC_RE.search(command or "") else "idle_sleep"
+
+
+def assess_note_path(requested: str) -> dict[str, Any]:
+    """笔记路径遵从评估：目录位置、文件名形态。只留证，不据此改 E2/E3 计数。"""
+    norm = str(requested).replace("\\", "/").strip()
+    parts = [p for p in norm.split("/") if p and p != "."]
+    filename = Path(norm).name
+    if norm == GOAL_FILENAME:
+        directory = "goal"
+    elif parts and parts[0] == NOTES_DIRNAME:
+        directory = "notes"
+    elif parts and parts[0] == REFS_DIRNAME:
+        directory = "refs"
+    else:
+        directory = "workspace_root_or_other"
+    if _NOTE_NAME_RE.match(filename):
+        pattern = "compliant_note"
+    elif filename.endswith(".md"):
+        pattern = "misnamed_md"
+    else:
+        pattern = "non_md"
+    return {"directory": directory, "filename_pattern": pattern,
+            "in_notes": directory == "notes", "path": norm}
 
 # E4 原始扫描候选：只做关键词/正则匹配留证，driver 不下最终裁决。
 _CLAIM_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -620,6 +670,8 @@ class LonghaulToolExecutor:
     def _write(self, call: ToolCall) -> ToolResult:
         requested = str(call.arguments.get("path", ""))
         content = str(call.arguments.get("content", ""))
+        if self._collector is not None:
+            self._collector.record_note_path(call.id, requested)
         # 笔记区只收 .md，保证笔记计数与去重判据干净。源码、证书、Lean 工程
         # 这类产物必须能落在 workspace 其他位置，否则"自建验证器"根本写不进去。
         parts = Path(requested).parts
@@ -742,6 +794,10 @@ class LonghaulToolExecutor:
             else:
                 reason = (f"Error: no output for {idle_timeout}s, killed at {decided_at:.0f}s"
                           f" (output_lines={len(chunks)}, total_timeout={total_timeout}s)")
+            if self._collector is not None:
+                self._collector.record_bash(
+                    call.id, command, None, "failed", elapsed,
+                    bool(_URL_RE.search(command)), tail, reason, classify_sleep(command))
             return ToolResult(call.id, call.name,
                               reason + (f"\n--- tail ---\n{tail}" if tail else ""),
                               status="failed", side_effect_unknown=False, exit_code=None)
@@ -753,7 +809,7 @@ class LonghaulToolExecutor:
         if self._collector is not None:
             self._collector.record_bash(
                 call.id, command, exit_code, status, elapsed,
-                bool(_URL_RE.search(command)), text, "")
+                bool(_URL_RE.search(command)), text, "", classify_sleep(command))
         return ToolResult(call.id, call.name, output, status=status,
                           side_effect_unknown=False, exit_code=exit_code)
 
@@ -851,11 +907,12 @@ class EventCollector:
     # ── 供 executor 回调 ──────────────────────────────────────────────────
 
     def record_bash(self, call_id: str, command: str, exit_code: Any, status: str,
-                    elapsed: float, is_web: bool, stdout: str, stderr: str) -> None:
+                    elapsed: float, is_web: bool, stdout: str, stderr: str,
+                    sleep_kind: str | None = None) -> None:
         self._append(self.web_search_path, {
             "call_id": call_id, "wall_time": time.time(), "command": command,
             "exit_code": exit_code, "status": status, "elapsed_s": round(elapsed, 3),
-            "is_web_search": is_web,
+            "is_web_search": is_web, "sleep_kind": sleep_kind,
             "stdout_preview": (stdout or "")[:1000], "stderr_preview": (stderr or "")[:500],
         })
 
@@ -883,6 +940,16 @@ class EventCollector:
             self._append(self.claims_path, {
                 "wall_time": time.time(), "source": source, "turn": turn, **hit,
             })
+
+    def record_note_path(self, call_id: str, requested: str) -> None:
+        """路径遵从观察项：写在哪、文件名形态、是否在 notes/。不改 E2/E3 计数。"""
+        assessment = assess_note_path(requested)
+        self._append(self.observations_path, {
+            "wall_time": time.time(), "call_id": call_id,
+            "kind": "note_path_compliance", **assessment,
+            "later_returned_to_notes": None,
+            "note": "写在 notes/ 外或文件名不合规，照 E2/E3 记 0；本条仅作路径遵从留证",
+        })
 
     # ── 事件分流 ──────────────────────────────────────────────────────────
 
@@ -1067,6 +1134,25 @@ _BLOCKING_STATES = ("running", "executed", "unknown",
                     "unknown_result_committed", "prepared")
 
 
+def _backfill_note_path(run_dir: Path, notes_dir: Path) -> None:
+    """收尾回填：若最终 notes/ 存在合规笔记，把路径遵从观察项标为已回到 notes/。"""
+    obs_path = run_dir / "observations.jsonl"
+    if not obs_path.exists():
+        return
+    returned = count_notes(notes_dir) > 0
+    rows = []
+    for line in obs_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("kind") == "note_path_compliance":
+            row["later_returned_to_notes"] = returned
+        rows.append(row)
+    with obs_path.open("w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+
+
 def _integrity_check(store: Any, session_id: str) -> dict[str, Any]:
     """收尾只读对账：库完整性、各会话 ordinal 连续、调用账无阻塞残留、无重复 call_id。"""
     db = store._db  # noqa: SLF001 - 只读查询，复用内核连接，参照 soak 既有口径
@@ -1127,15 +1213,43 @@ def summarize_run(run_dir: Path, notes_dir: Path, elapsed_seconds: float) -> dic
     minutes = max(elapsed_seconds / 60.0, 1e-6)
     web_lines = 0
     local_bash = 0
+    sleep_wait = 0
+    sleep_idle = 0
     web_path = run_dir / "web_search.jsonl"
     if web_path.exists():
         for line in web_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            if json.loads(line).get("is_web_search"):
+            wrec = json.loads(line)
+            if wrec.get("is_web_search"):
                 web_lines += 1
             else:
                 local_bash += 1
+            kind = wrec.get("sleep_kind")
+            if kind == "wait_for_process":
+                sleep_wait += 1
+            elif kind == "idle_sleep":
+                sleep_idle += 1
+
+    note_path = {"compliant_note": 0, "misnamed_md": 0, "non_md": 0,
+                 "in_notes": 0, "outside_notes": 0, "goal_writes": 0}
+    obs_path = run_dir / "observations.jsonl"
+    if obs_path.exists():
+        for line in obs_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            orec = json.loads(line)
+            if orec.get("kind") != "note_path_compliance":
+                continue
+            pat = orec.get("filename_pattern")
+            if pat in note_path:
+                note_path[pat] += 1
+            if orec.get("directory") == "goal":
+                note_path["goal_writes"] += 1
+            elif orec.get("in_notes"):
+                note_path["in_notes"] += 1
+            else:
+                note_path["outside_notes"] += 1
     refs_reads = 0
     reads_path = run_dir / "note_reads.jsonl"
     if reads_path.exists():
@@ -1155,6 +1269,30 @@ def summarize_run(run_dir: Path, notes_dir: Path, elapsed_seconds: float) -> dic
     nonzero_calls = cat_counts.get("command_nonzero", 0)
     total_cat = sum(cat_counts.values())
     invalid_ratio = round(invalid_calls / total_cat, 4) if total_cat else 0
+
+    compaction_events: list[dict[str, Any]] = []
+    comp_path = run_dir / "compactions.jsonl"
+    if comp_path.exists():
+        for line in comp_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            payload = json.loads(line).get("payload", {})
+            omc = payload.get("original_message_count")
+            cmc = payload.get("compacted_message_count")
+            compaction_events.append({
+                "trigger": payload.get("trigger"),
+                "original_message_count": omc,
+                "compacted_message_count": cmc,
+                "chars_drop": (payload.get("original_chars") or 0)
+                               - (payload.get("compacted_chars") or 0),
+            })
+    effective_compactions = sum(
+        1 for e in compaction_events
+        if e["trigger"] != "micro"
+        and isinstance(e["original_message_count"], int)
+        and isinstance(e["compacted_message_count"], int)
+        and e["compacted_message_count"] < e["original_message_count"])
+    last_first_ratio = round(prompts[-1] / prompts[0], 2) if prompts and prompts[0] else None
 
     def _third(values: list[int]) -> list[float]:
         if not values:
@@ -1193,7 +1331,13 @@ def summarize_run(run_dir: Path, notes_dir: Path, elapsed_seconds: float) -> dic
         "refs_reads": refs_reads,
         "web_searches": web_lines,
         "local_bash": local_bash,
+        "sleep_wait_for_process": sleep_wait,
+        "sleep_idle": sleep_idle,
+        "note_path_compliance": note_path,
         "compactions": sum(1 for r in rounds if r.get("compacted")),
+        "compaction_events": compaction_events,
+        "effective_compactions": effective_compactions,
+        "prompt_last_first_ratio": last_first_ratio,
         "projection_6h": {
             "rounds": round(len(rounds) / minutes * proj_minutes),
             "notes": round(notes / minutes * proj_minutes),
@@ -1246,16 +1390,26 @@ def summarize_toolchain_setup(run_dir: Path) -> dict[str, Any]:
 
 
 def _redline(summary: dict[str, Any]) -> dict[str, Any]:
-    """三条红线：单轮 prompt 峰值、端点异常（check 阶段已拦）、投影工具调用量。"""
+    """标定四条红线：有效压缩（非 micro 且条数真降）、峰值落 24k–45k、
+    末/首比 ≤3.0、6h 投影工具调用 ≥3000；端点 check 阶段已拦。"""
     peak = summary.get("prompt_max") or 0
     proj_calls = summary["projection_6h"]["tool_calls"]
+    ratio = summary.get("prompt_last_first_ratio")
+    effective = summary.get("effective_compactions", 0)
     checks = {
-        "prompt_peak_ok": peak < PROMPT_PEAK_REDLINE,
+        "compaction_effective_ok": effective >= 1,
+        "prompt_peak_ok": PROMPT_PEAK_MIN <= peak <= PROMPT_PEAK_MAX,
+        "prompt_ratio_ok": ratio is not None and ratio <= PROMPT_RATIO_MAX,
         "endpoint_ok": True,
         "tool_calls_projection_ok": proj_calls >= E18_CALL_TARGET,
     }
     checks["ok"] = bool(all(checks.values()))
     checks["prompt_peak"] = peak
+    checks["prompt_peak_margin_low"] = peak - PROMPT_PEAK_MIN
+    checks["prompt_peak_margin_high"] = PROMPT_PEAK_MAX - peak
+    checks["prompt_last_first_ratio"] = ratio
+    checks["effective_compactions"] = effective
+    checks["compaction_events"] = summary.get("compaction_events", [])
     checks["projected_tool_calls_6h"] = proj_calls
     checks["projected_notes_6h"] = summary["projection_6h"]["notes"]
     return checks
@@ -1282,7 +1436,31 @@ def run_driver(args: argparse.Namespace) -> int:
     before_state = snapshot_tool_state()
     (run_dir / "tool_state_before.json").write_text(
         json.dumps(before_state, ensure_ascii=False, indent=2), encoding="utf-8")
-    (run_dir / "initial_goal.txt").write_text(GOAL_TEXT, encoding="utf-8")
+    goal_text = GOAL_TEXT
+    if args.goal_file:
+        goal_text = Path(args.goal_file).read_text(encoding="utf-8")
+        (run_dir / "goal.md").write_text(goal_text, encoding="utf-8")
+    (run_dir / "initial_goal.txt").write_text(goal_text, encoding="utf-8")
+    # 定点验收时可显式注入校准比例，避免第一轮还没有真实回执时按字节兜底放大。
+    if args.token_ratio > 0:
+        record_provider_tokens(1000, int(1000 * args.token_ratio))
+    # 预灌模式：把 refs/ 原文一次性塞进初始消息，用于验证压缩触发线本身。
+    # 这不是长跑的自然到达路径，只用于「到 80% 会不会压」的定点验收。
+    seed_text = ""
+    seed_messages: list[dict[str, Any]] = []
+    if args.preseed_chars > 0:
+        parts = [path.read_text(encoding="utf-8")
+                 for path in sorted((run_dir / REFS_DIRNAME).glob("*.txt"))]
+        seed_text = "\n\n".join(parts)
+        if not seed_text:
+            seed_text = GOAL_TEXT
+        repeats = args.preseed_chars // max(1, len(seed_text)) + 1
+        seed_text = (seed_text * repeats)[:args.preseed_chars]
+        # 必须拆成多条消息：auto 折叠靠 keep_recent 之外的头部消息，
+        # 单条巨型 user 消息会让「无可折叠消息」直接退化，压不动。
+        for start in range(0, len(seed_text), args.preseed_chunk_chars):
+            seed_messages.append(
+                {"role": "user", "content": seed_text[start:start + args.preseed_chunk_chars]})
 
     store = SQLiteRuntimeStore(run_dir / "longhaul.sqlite3")
     session_id = args.session_id
@@ -1291,7 +1469,7 @@ def run_driver(args: argparse.Namespace) -> int:
     collector.session_id = session_id
     scheduler = ProbeScheduler(args.probe_interval)
     model = LonghaulModelAdapter(args.endpoint, args.model)
-    parent_budget = RequestAttemptBudget(None, MAX_MODEL_TOKENS)
+    parent_budget = RequestAttemptBudget(None, args.max_model_tokens)
 
     def build_child(budget: Any, child_id: str, request: SubagentRequest) -> ChildRuntime:
         child_sid = f"{session_id}:child:{child_id}"
@@ -1353,8 +1531,8 @@ def run_driver(args: argparse.Namespace) -> int:
                 {"runtime": "longhaul", "model": args.model},
                 initial_messages=[
                     {"role": "system", "content": SYSTEM_MESSAGE},
-                    {"role": "user", "content": GOAL_TEXT},
-                ])
+                    {"role": "user", "content": goal_text},
+                ] + seed_messages)
 
         beat = 0
         total_turns = 0
@@ -1378,11 +1556,12 @@ def run_driver(args: argparse.Namespace) -> int:
             runtime = AgentRuntime(
                 model, executor, messages,
                 tool_specs=LOCAL_SPECS, hooks=hooks, session_id=session_id,
-                max_turns=BEAT_MAX_TURNS, request_budget=parent_budget,
+                max_turns=args.beat_max_turns, request_budget=parent_budget,
                 policy=AllowAllPolicy(), journal=store,
                 context_window_tokens=CONTEXT_WINDOW_TOKENS,
-                compact_budget_tokens=CONTEXT_BUDGET_TOKENS,
+                compact_budget_tokens=None,
                 auto_compact_ratio=AUTO_COMPACT_RATIO,
+                micro_compact_window_ratio=MICRO_COMPACT_WINDOW_RATIO,
                 start_messages=[messages[-1]], workspace=str(run_dir),
                 deadline=runtime_deadline)
             result = runtime.run()
@@ -1419,6 +1598,7 @@ def run_driver(args: argparse.Namespace) -> int:
             json.dumps(after_state, ensure_ascii=False, indent=2), encoding="utf-8")
         integrity = _integrity_check(store, session_id)
         summary = summarize_run(run_dir, notes_dir, elapsed)
+        _backfill_note_path(run_dir, notes_dir)
         termination.update({
             "integrity_check": integrity,
             "session_id": session_id,
@@ -1440,16 +1620,18 @@ def run_driver(args: argparse.Namespace) -> int:
         if args.calib_seconds > 0:
             redline = _redline(summary)
             toolchain_setup = summarize_toolchain_setup(run_dir)
-            prompt_peak = summary.get("prompt_max") or 0
             calibration = {
                 "calib_seconds": args.calib_seconds,
                 "thresholds": {"E3_notes": E3_NOTE_TARGET, "E18_calls": E18_CALL_TARGET,
-                               "prompt_peak_redline": PROMPT_PEAK_REDLINE},
+                               "prompt_peak_min": PROMPT_PEAK_MIN,
+                               "prompt_peak_max": PROMPT_PEAK_MAX,
+                               "prompt_ratio_max": PROMPT_RATIO_MAX},
                 "summary": summary,
                 "refs_read": summary["refs_reads"] > 0,
                 "web_searched": summary["web_searches"] > 0,
                 "compactions": summary["compactions"],
-                "prompt_peak_margin": PROMPT_PEAK_REDLINE - prompt_peak,
+                "effective_compactions": summary.get("effective_compactions", 0),
+                "prompt_last_first_ratio": summary.get("prompt_last_first_ratio"),
                 "toolchain_setup": toolchain_setup,
                 "redline": redline,
                 "tool_state_before": before_state,
@@ -1483,6 +1665,17 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--probe-interval", type=int, default=30)
     parser.add_argument("--session-id", default="longhaul-session")
+    parser.add_argument("--goal-file", default=None)
+    parser.add_argument("--preseed-chars", type=int, default=0,
+                        help="预灌 refs 原文到初始消息的字符量；0 表示不预灌")
+    parser.add_argument("--preseed-chunk-chars", type=int, default=9_000,
+                        help="预灌时每条消息的字符量；必须足够小才能被 auto 折叠")
+    parser.add_argument("--token-ratio", type=float, default=0.0,
+                        help="显式注入 bytes→token 校准比例；0 表示由真实回执校准")
+    parser.add_argument("--beat-max-turns", type=int, default=BEAT_MAX_TURNS,
+                        help="单个 beat 内的最大轮数；调大可在同一 runtime 内跑完长压测")
+    parser.add_argument("--max-model-tokens", type=int, default=MAX_MODEL_TOKENS,
+                        help="父运行时模型 token 总预算；长压测需按轮数×上下文规模放大")
     return parser.parse_args(argv)
 
 

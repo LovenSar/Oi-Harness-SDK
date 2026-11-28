@@ -14,6 +14,7 @@ from oi_core.context import (
     MICRO_COMPACT_MIN_SAVED_TOKENS,
     _core,
     compact_messages,
+    compact_messages_to_fit,
     maybe_auto_compact_messages,
     micro_compact_messages,
 )
@@ -89,6 +90,39 @@ def test_keep_recent_tokens_keeps_tail_by_token_budget():
     assert len(small_tail) < len(medium_tail) < len(legacy_tail)
     # 被折叠的早期历史不再以原文形式出现在结果里。
     assert all(item not in small for item in messages[2:-1])
+
+
+def _latest_tool_batch(*output_chars):
+    ids = [f"tail-{index}" for index in range(len(output_chars))]
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": cid} for cid in ids]},
+        *[{"role": "tool", "tool_call_id": cid, "content": "x" * chars}
+          for cid, chars in zip(ids, output_chars)],
+    ]
+
+
+def test_tail_token_budget_preserves_latest_complete_tool_batch():
+    batch = _latest_tool_batch(800)
+    messages = _history_messages(4) + batch
+
+    compacted, _ = compact_messages(messages, max_messages=0, keep_recent_tokens=64)
+
+    assert _tail_after_summary(compacted) == batch
+
+
+@pytest.mark.parametrize("window,kept", [(400, True), (182, False)])
+def test_overflow_fallback_only_folds_latest_tool_batch_if_needed(window, kept):
+    batch = _latest_tool_batch(380, 380)
+    messages = _history_messages(12, 300) + [{"role": "user", "content": "p" * 1600}] + batch
+
+    def fits(candidate, output_tokens):
+        return sum(len(item.get("content") or "") // 4 + 6 for item in candidate) + output_tokens <= window
+
+    compacted, changed, _ = compact_messages_to_fit(messages, fits, summary_chars=128)
+
+    assert changed is True
+    assert fits(compacted, 1)
+    assert [item for item in compacted if item in batch] == (batch if kept else [])
 
 
 def test_tail_token_budget_calls_estimator_once_on_rest():

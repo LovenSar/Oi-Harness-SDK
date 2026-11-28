@@ -235,8 +235,8 @@ def _result_ids(message: dict) -> set[str]:
     return ids
 
 
-def _safe_cutoff(messages: list[dict], cutoff: int) -> int:
-    """Move history compaction boundaries past complete tool call/result groups."""
+def _safe_cutoff(messages: list[dict], cutoff: int, *, retain_tail_group: bool = False) -> int:
+    """Keep call/result groups whole and optionally retain the latest complete group."""
     groups = []
     for start, message in enumerate(messages):
         pending = _call_ids(message)
@@ -259,7 +259,8 @@ def _safe_cutoff(messages: list[dict], cutoff: int) -> int:
         moved = False
         for start, end, complete in groups:
             if start < cutoff <= end:
-                cutoff = end + 1 if complete else start
+                is_tail = end == len(messages) - 1
+                cutoff = start if not complete or (retain_tail_group and is_tail) else end + 1
                 moved = True
                 break
         if not moved:
@@ -461,13 +462,15 @@ def compact_messages(messages: list[dict], max_messages: int = 20,
                      *,
                      keep_recent_tokens: int | None = None,
                      estimate_tokens: Callable[[Sequence[Mapping]], int] | None = None,
+                     retain_tail_group: bool = False,
                      ) -> tuple[list[dict], str]:
     """把早期历史折进一条预算内摘要，保留前缀指令、原始请求与尾部原文。
 
     职责：确定性折叠一轮历史，产出 ``(compacted, summary)``；不触发模型调用。
     契约：``keep_recent_tokens`` 为 None 时完全走既有按条数 ``keep_recent``
     路径，返回消息逐字节不变；为非 None 正整数时按"原文尾部 token 预算"从
-    rest 尾部往前累加折算，超预算即停，至少保留 1 条。
+    rest 尾部往前累加折算，超预算即停，至少保留 1 条。token 模式保留末尾完整
+    工具批次，按条数模式可由 retain_tail_group 启用该策略。
     前置条件：``summary_chars`` 不低于 ``MIN_SUMMARY_CHARS``；token 预算由
     上层按 keep_recent/min_tokens 合并后传入，本函数不做二次合并。
     易误解点：token 模式只改切点，protected 前缀与 summary 文本生成路径不变；
@@ -526,7 +529,10 @@ def compact_messages(messages: list[dict], max_messages: int = 20,
         cutoff = max(0, len(rest) - max(1, keep_recent))
     else:
         cutoff = _tail_token_cutoff(rest, keep_recent_tokens, estimate_tokens)
-    cutoff = _safe_cutoff(rest, cutoff)
+    cutoff = _safe_cutoff(
+        rest, cutoff,
+        retain_tail_group=retain_tail_group or keep_recent_tokens is not None,
+    )
     if cutoff == 0 and old_summary:
         return messages, ""
     dropped = [message for message in rest[:cutoff]
@@ -620,7 +626,7 @@ def compact_messages_to_fit(
         compacted, summary_text = compact_messages(
             candidate, max_messages=0, keep_recent=keep_recent,
             summary_chars=summary_chars, weights=weights, retained=retained,
-            extract_values=extract_values,
+            extract_values=extract_values, retain_tail_group=keep_recent > 1,
         )
         if compacted != candidate:
             candidate = compacted

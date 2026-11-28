@@ -320,6 +320,10 @@ def _reset_distribution_by_point(crash_log: list[dict[str, Any]]) -> dict[str, A
                     "观测复位调用次数应为 0"}
 
 
+def _snapshot(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _recovery_status_sequence(crash_log: list[dict[str, Any]]) -> dict[str, Any]:
     """每次崩溃恢复后的会话状态序列与 needs_reconciliation 残留计数。
 
@@ -331,8 +335,8 @@ def _recovery_status_sequence(crash_log: list[dict[str, Any]]) -> dict[str, Any]
     residual = 0
     resumable = 0
     for c in crash_log:
-        immediate = c.get("after_restart_immediate") or {}
-        final = c.get("final_snapshot") or {}
+        immediate = _snapshot(c.get("after_restart_immediate"))
+        final = _snapshot(c.get("final_snapshot"))
         status_immediate = immediate.get("session_status")
         status_final = final.get("session_status")
         if status_immediate == "needs_reconciliation":
@@ -474,7 +478,7 @@ def _checkpoint_rows(con: sqlite3.Connection, session_id: str) -> list[dict[str,
 def collect_evidence(run_dir: Path, session_id: str, db_name: str,
                      plan: list[dict[str, Any]], crash_log: list[dict[str, Any]],
                      elapsed_seconds: float, per_round_ms: float | None,
-                     tx_per_round: float | None,
+                     last_worker_journal_calls: int | None,
                      expected_turns: int) -> dict[str, Any]:
     db_path = run_dir / db_name
     store = SQLiteRuntimeStore(db_path)
@@ -507,6 +511,14 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
                 if isinstance(r["state"].get("message_position"), int)
                 and r["state"]["message_position"] > message_count
             ]
+            for crash in crash_log:
+                for phase in ("snapshot_before", "after_restart_immediate"):
+                    snapshot = _snapshot(crash.get(phase))
+                    position, count = snapshot.get("position"), snapshot.get("messages")
+                    if (type(position) is not int or type(count) is not int
+                            or not 0 <= position <= count):
+                        c5_violations.append({"crash_index": crash["index"], "phase": phase,
+                                              "position": position, "messages": count})
             # C6：position 跨重启单调不减
             positions = [r["state"].get("message_position", 0) for r in cp_rows]
             c6_violations = [
@@ -645,26 +657,29 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
         evidence["recovery_reclassification"] = _detect_reclassification(
             events, invocation_index)
         evidence["recovery_status"] = _recovery_status_sequence(crash_log)
-        evidence["C4"] = [
-            {"index": c["index"], "point": c["point"],
+        evidence["C4"] = []
+        for c in crash_log:
+            before = _snapshot(c.get("snapshot_before"))
+            turn_before, turn_after = before.get("turn"), c.get("turn_after")
+            evidence["C4"].append({
+             "index": c["index"], "point": c["point"],
              "planned_round": c.get("planned_round"),
              "fired_at_round": c.get("fired_at_round"),
              "delay_rounds": c.get("delay_rounds"),
-             "turn_before": c["snapshot_before"].get("turn"),
-             "position_before": c["snapshot_before"].get("position"),
-             "tokens_before": c["snapshot_before"].get("tokens_used"),
+             "turn_before": turn_before,
+             "position_before": before.get("position"),
+             "tokens_before": before.get("tokens_used"),
              "after_restart_immediate": c.get("after_restart_immediate"),
              "final_snapshot": c.get("final_snapshot"),
              "reset": _reset_brief(c.get("reset")),
              "delta_immediate": (
-                 None if c.get("turn_after") is None or
-                 c["snapshot_before"].get("turn") is None
-                 else c["turn_after"] - c["snapshot_before"].get("turn")),
+                 turn_after - turn_before
+                 if type(turn_after) is int and type(turn_before) is int else None),
              "note": "after_restart_immediate 为重启后、再推进前的库内快照；"
-                     "final_snapshot 为结束终态，仅旁证"}
-            for c in crash_log
-        ]
-        evidence["C5"] = {"message_count": message_count, "violations": c5_violations}
+                     "final_snapshot 为结束终态，仅旁证"})
+        evidence["C5"] = {"message_count": message_count,
+                          "crash_boundary_samples": 2 * len(crash_log),
+                          "violations": c5_violations}
         evidence["C6"] = {"positions": positions, "violations": c6_violations}
         evidence["C7"] = {"prepared_residual": len(prepared),
                           "prepared_call_ids": [v["call_id"] for v in prepared]}
@@ -712,7 +727,7 @@ def collect_evidence(run_dir: Path, session_id: str, db_name: str,
             "elapsed_seconds": round(elapsed_seconds, 3),
             "completed_turns": final_checkpoint.get("turn"),
             "per_round_ms": round(per_round_ms, 3) if per_round_ms else None,
-            "tx_per_round": round(tx_per_round, 3) if tx_per_round else None,
+            "last_worker_journal_calls": last_worker_journal_calls,
         }
     finally:
         store.close()
@@ -762,7 +777,7 @@ def estimate_soak(per_round_ms: float, restart_seconds: float | None,
     round_seconds = per_round_ms / 1000 * rounds
     if restart_seconds is None:
         return {
-            "method": "per-round wall time measured in no-crash run; "
+            "method": "observed wall time per round; "
                       "restart overhead has no measured sample and is not "
                       "guessed from a fixed fallback",
             "per_round_ms": round(per_round_ms, 3),
@@ -777,8 +792,8 @@ def estimate_soak(per_round_ms: float, restart_seconds: float | None,
     restart_seconds_total = restart_seconds * crashes
     total = round_seconds + restart_seconds_total
     return {
-        "method": "per-round wall time measured in no-crash run; "
-                  "restart overhead measured per cold start; "
+        "method": "per-round wall time excludes measured restart intervals; "
+                  "mean restart duration is measured per cold start; "
                   "total = per_round_ms/1000*rounds + restart_seconds*crashes",
         "per_round_ms": round(per_round_ms, 3),
         "rounds": rounds,
@@ -964,18 +979,18 @@ def run(argv: Sequence[str] | None = None) -> int:
     # 单轮耗时：done.json 的 turn 与总 wall time
     done_path = run_dir / "done.json"
     per_round_ms: float | None = None
-    tx_per_round: float | None = None
+    last_worker_journal_calls: int | None = None
     completed_turns = 0
     if done_path.exists():
         done = json.loads(done_path.read_text(encoding="utf-8"))
         completed_turns = int(done.get("turn") or 0)
         if completed_turns > 0:
             per_round_ms = elapsed * 1000 / completed_turns
-            tx_total = sum((done.get("tx_counts") or {}).values())
-            tx_per_round = tx_total / completed_turns
+        if "tx_counts" in done:
+            last_worker_journal_calls = sum(done["tx_counts"].values())
 
     evidence = collect_evidence(run_dir, args.session_id, args.db_name, plan,
-                                crash_log, elapsed, per_round_ms, tx_per_round,
+                                crash_log, elapsed, per_round_ms, last_worker_journal_calls,
                                 args.rounds)
     evidence["meta"]["blocked_reason"] = blocked_reason or None
     evidence["meta"]["restart_count"] = restart_count
@@ -987,9 +1002,11 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     latencies = [c["restart_latency_seconds"] for c in crash_log
                  if c["restart_latency_seconds"] is not None]
-    restart_seconds = (sum(latencies) / len(latencies)) if latencies else None
+    measured_restart_seconds = sum(latencies)
+    restart_seconds = measured_restart_seconds / len(latencies) if latencies else None
     evidence["estimate"] = estimate_soak(
-        per_round_ms or 0.0, restart_seconds) if per_round_ms is not None else None
+        (elapsed - measured_restart_seconds) * 1000 / completed_turns,
+        restart_seconds) if completed_turns > 0 else None
 
     (run_dir / "evidence.json").write_text(
         json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
