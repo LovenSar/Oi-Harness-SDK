@@ -62,6 +62,8 @@ def _plain_hook_context(value: Any) -> Any:
 
 
 class ToolExecutionMixin:
+    _batch_cancel: threading.Event | None = None
+
     def _preflight(self, call: ToolCall) -> tuple[ToolResult | None, PolicyDecision | None]:
         if self._stop_status() is not None:
             return ToolResult(call.id, call.name, "", "cancelled", "not started"), None
@@ -91,6 +93,8 @@ class ToolExecutionMixin:
         )
         if blocked is not None:
             return blocked, decision
+        if self._stop_status() is not None or self.cancel_event.is_set():
+            return ToolResult(call.id, call.name, "", "cancelled", "not started"), decision
         blocked, hook_decision = self._before_tool_result(call)
         if blocked is not None:
             return blocked, None
@@ -118,6 +122,10 @@ class ToolExecutionMixin:
             hook_decision = self.hooks.call("before_tool", self._tool_hook_context(call))
             if not isinstance(hook_decision, ToolHookDecision):
                 raise ProtocolError("before_tool hook must return ToolHookDecision")
+            rendered = ""
+            if hook_decision.allow and hook_decision.context:
+                rendered = json.dumps(_plain_hook_context(hook_decision.context),
+                                      ensure_ascii=False, sort_keys=True)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"[:1000]
             self._emit("tool_hook_error", call_id=call.id, name=call.name,
@@ -135,22 +143,22 @@ class ToolExecutionMixin:
             return ToolResult(call.id, call.name,
                               "Tool hook blocked the call; tool was not executed",
                               "rejected", hook_decision.reason), hook_decision
-        if hook_decision.context:
-            rendered = json.dumps(
-                _plain_hook_context(hook_decision.context),
-                ensure_ascii=False, sort_keys=True)
+        if rendered:
             self._append(({"role": "user", "content": "[additional context]\n" + rendered},))
         if self._stop_status() is not None:
             return ToolResult(call.id, call.name, "", "cancelled", "not started"), hook_decision
         return None, hook_decision
 
     def _authorize_preflight(self, call: ToolCall, spec: ToolSpec, *,
-                             event_kind: str = "tool_authorization"
+                             event_kind: str = "tool_authorization",
+                             batch_cancel: threading.Event | None = None,
                              ) -> tuple[ToolResult | None, PolicyDecision | None]:
         decision, error = self._policy_decision(call, spec)
         if error:
             return ToolResult(call.id, call.name, "Error: authorization failed", "rejected",
                               error), None
+        if batch_cancel is not None and decision.action == PolicyAction.REQUIRE_APPROVAL:
+            batch_cancel.set()
         self._emit_authorization(event_kind, decision)
         if decision.action == PolicyAction.DENY:
             return ToolResult(call.id, call.name, "Error: tool not authorized",
@@ -224,25 +232,22 @@ class ToolExecutionMixin:
 
     def _execute_one(self, call: ToolCall, expected_decision: PolicyDecision) -> ToolResult:
         call = getattr(self, "_prepared_calls", {}).get(call.id, call)
-        if self._stop_status() is not None:
-            return ToolResult(call.id, call.name, "", "cancelled", "not started")
         spec = self.tool_specs.get(call.name)
-        decision, error = self._policy_decision(call, spec) if spec is not None else (None, "tool disappeared")
-        if error or decision is None:
-            return ToolResult(call.id, call.name, "Error: authorization failed", "rejected", error)
-        self._emit_authorization("tool_authorization_rechecked", decision)
-        if decision.action == PolicyAction.DENY:
-            return ToolResult(call.id, call.name, "Error: tool not authorized",
-                              "rejected", decision.reason)
-        if decision.action == PolicyAction.REQUIRE_APPROVAL:
-            return ToolResult(call.id, call.name, "Approval required; tool was not executed",
-                              "approval_required", decision.reason)
-        if decision.action != PolicyAction.ALLOW:
-            return ToolResult(call.id, call.name, "Error: invalid authorization decision",
-                              "rejected", "tool policy returned an unknown action")
-        if self._journal_error:
-            return ToolResult(call.id, call.name, "Error: authorization could not be recorded",
-                              "not_started", self._journal_error)
+        scope = self._cancel_scope(spec)
+        batch_cancel = self._batch_cancel
+
+        def cancelled() -> bool:
+            return (self._stop_status() is not None or scope.is_set()
+                    or (batch_cancel is not None and batch_cancel.is_set()))
+
+        if cancelled():
+            return ToolResult(call.id, call.name, "", "cancelled", "not started")
+        if spec is None:
+            return ToolResult(call.id, call.name, "Error: authorization failed", "rejected", "tool disappeared")
+        blocked, decision = self._authorize_preflight(
+            call, spec, event_kind="tool_authorization_rechecked", batch_cancel=batch_cancel)
+        if blocked is not None:
+            return blocked
         if (decision.arguments_sha256 != expected_decision.arguments_sha256 or
                 decision.call_id != expected_decision.call_id or
                 decision.tool_name != expected_decision.tool_name):
@@ -250,12 +255,15 @@ class ToolExecutionMixin:
                               "rejected", "tool call changed after preflight")
         try:
             execute_with_cancel = getattr(self.tools, "execute_with_cancel", None)
-            scope = self._cancel_scope(spec)
+            if cancelled():
+                return ToolResult(call.id, call.name, "", "cancelled", "not started")
             result = (execute_with_cancel(call, scope)
                       if callable(execute_with_cancel) else self.tools.execute(call))
             if isinstance(result, ToolResult):
                 if result.call_id != call.id or result.name != call.name:
                     raise ProtocolError("tool executor returned a mismatched result")
+                if batch_cancel is not None and result.side_effect_unknown:
+                    batch_cancel.set()
                 result = self._bound_tool_output(call, result)
             elif not isinstance(result, str):
                 raise ProtocolError("tool executor must return text or ToolResult")
@@ -268,6 +276,8 @@ class ToolExecutionMixin:
             unknown = effect in {"write", "irreversible", "unknown"}
             result = ToolResult(call.id, call.name, "Error: tool execution failed",
                                 "failed", safe, unknown)
+        if batch_cancel is not None and result.side_effect_unknown:
+            batch_cancel.set()
         try:
             self.hooks.call("after_tool", self._tool_hook_context(call), result)
         except Exception as exc:
@@ -338,7 +348,7 @@ class ToolExecutionMixin:
                        stream: bool = False) -> list[ToolResult]:
         # D8 入队签名预留：stream 当前不改变整批执行语义。
         if len(calls) <= 1:
-            return [self._execute_one(call, decisions[0]) for call in calls]
+            return [self._timed_execute_one(call, decisions[0]) for call in calls]
         # Preserve the model's declaration order when parallel calls finish out of order.
         with ThreadPoolExecutor(max_workers=self.max_parallel_tools,
                                 thread_name_prefix="agent-tool") as pool:
@@ -398,6 +408,7 @@ class ToolExecutionMixin:
             self._sibling_cancel = None
             return results
 
+        self._batch_cancel = threading.Event()
         results: list[ToolResult | None] = [result for result, _decision in preflight]
         offset = 0
         while offset < len(calls):
@@ -423,4 +434,5 @@ class ToolExecutionMixin:
                 offset += 1
         finished = [result for result in results if result is not None]
         self._sibling_cancel = None
+        self._batch_cancel = None
         return finished

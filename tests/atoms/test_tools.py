@@ -597,6 +597,161 @@ def test_execute_calls_empty_batch():
 # ── 高效 ────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("persist_fails", [False, True])
+def test_late_approval_is_recorded_and_stops_remaining_calls(persist_fails):
+    checks = 0
+
+    class Policy(_FixedPolicy):
+        def authorize(self, request):
+            nonlocal checks
+            if request.call.id == "c1":
+                checks += 1
+                if checks == 3:
+                    return _decision(PolicyAction.REQUIRE_APPROVAL, request.call,
+                                     request.workspace)
+            return super().authorize(request)
+
+    spec = ToolSpec("counter", effect=ToolEffect.WRITE)
+    journal = _Journal(fail=persist_fails)
+    host = _Host(specs={spec.name: spec}, policy=Policy(), journal=journal)
+    results = host._execute_calls([_call("c1", spec.name, {}), _call("c2", spec.name, {})])
+
+    assert host.tools.calls == []
+    assert results[1].status == "cancelled" and results[1].error == "not started"
+    if persist_fails:
+        assert results[0].status == "not_started"
+        assert results[0].error.startswith("approval request persistence failed:")
+    else:
+        assert results[0].status == "approval_required"
+        assert journal.requests == [("c1", PolicyAction.REQUIRE_APPROVAL)]
+
+
+@pytest.mark.parametrize("concurrent_safe", [False, True])
+def test_unknown_result_stops_queued_calls(concurrent_safe):
+    spec = ToolSpec("counter", effect=ToolEffect.WRITE, concurrent_safe=concurrent_safe)
+    tools = _Tools(lambda call: ToolResult(
+        call.id, call.name, "unconfirmed", status="completed", side_effect_unknown=True))
+    host = _Host(specs={spec.name: spec}, tools=tools, max_parallel=1)
+
+    results = host._execute_calls([_call("c1", spec.name, {}), _call("c2", spec.name, {})])
+
+    assert [call.id for call in tools.calls] == ["c1"]
+    assert results[0].side_effect_unknown
+    assert results[1].status == "cancelled" and results[1].error == "not started"
+
+
+def test_late_approval_stops_parallel_peer_before_approval_record_is_written():
+    recorder_entered = threading.Event()
+    peer_finished = threading.Event()
+    checks = {"c1": 0, "c2": 0}
+
+    class Journal(_Journal):
+        def record_approval_request(self, *args):
+            recorder_entered.set()
+            assert peer_finished.wait(3)
+            super().record_approval_request(*args)
+
+    class Policy(_FixedPolicy):
+        def authorize(self, request):
+            call = request.call
+            checks[call.id] += 1
+            if checks[call.id] == 3:
+                if call.id == "c1":
+                    return _decision(PolicyAction.REQUIRE_APPROVAL, call, request.workspace)
+                assert recorder_entered.wait(3)
+            return super().authorize(request)
+
+    class Host(_Host):
+        def _timed_execute_one(self, call, decision):
+            result = super()._timed_execute_one(call, decision)
+            if call.id == "c2":
+                peer_finished.set()
+            return result
+
+    spec = ToolSpec("counter", effect=ToolEffect.WRITE, concurrent_safe=True)
+    journal = Journal()
+    host = Host(specs={spec.name: spec}, policy=Policy(), journal=journal, max_parallel=2)
+    results = host._execute_calls([_call("c1", spec.name, {}), _call("c2", spec.name, {})])
+
+    assert host.tools.calls == []
+    assert [result.status for result in results] == ["approval_required", "cancelled"]
+    assert journal.requests == [("c1", PolicyAction.REQUIRE_APPROVAL)]
+
+
+def test_cancellation_in_final_authorization_prevents_dispatch():
+    checks = 0
+
+    class Policy(_FixedPolicy):
+        def authorize(self, request):
+            nonlocal checks
+            checks += 1
+            if checks == 3:
+                host.cancel_event.set()
+            return super().authorize(request)
+
+    host = _Host(policy=Policy())
+    result, = host._execute_calls([_call()])
+
+    assert host.tools.calls == []
+    assert result.status == "cancelled" and result.error == "not started"
+
+
+def test_unknown_result_stops_parallel_peer_before_output_is_bounded():
+    bounding_result = threading.Event()
+    peer_finished = threading.Event()
+    checks = {"c1": 0, "c2": 0}
+
+    class Policy(_FixedPolicy):
+        def authorize(self, request):
+            call = request.call
+            checks[call.id] += 1
+            if call.id == "c2" and checks[call.id] == 3:
+                assert bounding_result.wait(3)
+            return super().authorize(request)
+
+    class Host(_Host):
+        def _bound_tool_output(self, call, result):
+            if call.id == "c1":
+                bounding_result.set()
+                assert peer_finished.wait(3)
+            return super()._bound_tool_output(call, result)
+
+        def _timed_execute_one(self, call, decision):
+            result = super()._timed_execute_one(call, decision)
+            if call.id == "c2":
+                peer_finished.set()
+            return result
+
+    spec = ToolSpec("counter", effect=ToolEffect.WRITE, concurrent_safe=True)
+    tools = _Tools(lambda call: ToolResult(
+        call.id, call.name, "unconfirmed", side_effect_unknown=call.id == "c1"))
+    host = Host(specs={spec.name: spec}, policy=Policy(), tools=tools, max_parallel=2)
+    results = host._execute_calls([_call("c1", spec.name, {}), _call("c2", spec.name, {})])
+
+    assert [call.id for call in tools.calls] == ["c1"]
+    assert results[0].side_effect_unknown
+    assert results[1].status == "cancelled" and results[1].error == "not started"
+
+
+def test_unserializable_hook_context_fails_closed():
+    host = _Host(hooks=_Hooks(lambda *_: ToolHookDecision(allow=True, context={"bad": {1}})))
+
+    result, = host._execute_calls([_call()])
+
+    assert result.status == "not_started"
+    assert host.tools.calls == []
+    assert any(kind == "tool_hook_error" for kind, _ in host.events)
+
+
+def test_single_parallel_safe_call_is_timed():
+    host = _Host()
+
+    result, = host._execute_calls([_call()])
+
+    assert result.status == "completed"
+    assert result.call_id in host._tool_timings
+
+
 def test_parallel_reads_overlap():
     def worker(call):
         time.sleep(0.05)
