@@ -14,7 +14,12 @@ from agent_runtime.contracts import (ModelResponse, ProtocolError, RunRequest,
 from agent_runtime.policy import CapabilityPolicy, PolicyRequest
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 from agent_runtime.storage_common import RequestIdConflict
-from agent_runtime.tools import TOOL_SPECS
+from oi_core.tools import ToolEffect, ToolSpec
+
+
+APPROVAL_TOOL = ToolSpec("write_sample", required=("entry",),
+                         capabilities=("sample.write",), effect=ToolEffect.WRITE)
+APPROVAL_ARGS = {"entry": "candidate"}
 
 
 def _per_user_data_root(root: Path) -> dict[str, str]:
@@ -61,17 +66,17 @@ class RuntimeStorageTests(unittest.TestCase):
     def _create_waiting_approval(self):
         self.store.create_session("s1", {})
         self.store.begin_run("s1", "r1")
-        call = ToolCall("c1", "submit_flag", {"flag": "FLAG{candidate}"})
+        call = ToolCall("c1", APPROVAL_TOOL.name, APPROVAL_ARGS)
         response = ModelResponse(tool_calls=(call,),
                                  history_items=({"role": "assistant", "tool_call_id": "c1"},))
         self.store.commit_model_response("s1", "r1", "t1", response)
         self.store.start_tool_calls("r1", [call])
-        policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
+        policy = CapabilityPolicy(set(), approval_required=set(APPROVAL_TOOL.capabilities),
                                   workspace="C:/work", version="policy-7")
         decision = policy.authorize(PolicyRequest(
-            "s1", "r1", "C:/work", call, TOOL_SPECS[call.name]))
+            "s1", "r1", "C:/work", call, APPROVAL_TOOL))
         self.store.record_approval_request("s1", "r1", call, decision)
-        result = ToolResult("c1", "submit_flag", "Approval required; tool was not executed",
+        result = ToolResult("c1", APPROVAL_TOOL.name, "Approval required; tool was not executed",
                             "approval_required", "explicit approval required")
         self.store.finish_tool_call("r1", result)
         self.store.commit_tool_results("s1", "r1", [result],
@@ -329,10 +334,10 @@ class RuntimeStorageTests(unittest.TestCase):
         approvals = self.store.list_approval_requests("r1")
         self.assertEqual(len(approvals), 1)
         self.assertEqual(approvals[0]["call_id"], "c1")
-        self.assertEqual(approvals[0]["arguments"], {"flag": "FLAG{candidate}"})
+        self.assertEqual(approvals[0]["arguments"], APPROVAL_ARGS)
         self.assertEqual(approvals[0]["workspace"], "C:/work")
         self.assertEqual(approvals[0]["policy_version"], "policy-7")
-        self.assertEqual(approvals[0]["required_capabilities"], ["platform.submit"])
+        self.assertEqual(approvals[0]["required_capabilities"], list(APPROVAL_TOOL.capabilities))
         self.assertEqual(approvals[0]["status"], "pending")
         self.assertEqual(approvals[0]["invocation_state"], "not_started_result_committed")
         with self.assertRaisesRegex(RuntimeStoreError, "waiting_approval"):
@@ -341,16 +346,16 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_approval_record_rejects_a_decision_for_different_arguments(self):
         self.store.create_session("s1", {})
         self.store.begin_run("s1", "r1")
-        call = ToolCall("c1", "submit_flag", {"flag": "FLAG{candidate}"})
+        call = ToolCall("c1", APPROVAL_TOOL.name, APPROVAL_ARGS)
         response = ModelResponse(tool_calls=(call,),
                                  history_items=({"role": "assistant", "tool_call_id": "c1"},))
         self.store.commit_model_response("s1", "r1", "t1", response)
         self.store.start_tool_calls("r1", [call])
-        policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
+        policy = CapabilityPolicy(set(), approval_required=set(APPROVAL_TOOL.capabilities),
                                   workspace="C:/work", version="policy-7")
-        other_call = ToolCall("c1", "submit_flag", {"flag": "FLAG{different}"})
+        other_call = ToolCall("c1", APPROVAL_TOOL.name, {"entry": "different"})
         decision = policy.authorize(PolicyRequest(
-            "s1", "r1", "C:/work", other_call, TOOL_SPECS[call.name]))
+            "s1", "r1", "C:/work", other_call, APPROVAL_TOOL))
         with self.assertRaisesRegex(RuntimeStoreError, "does not match the tool invocation"):
             self.store.record_approval_request("s1", "r1", call, decision)
         self.assertEqual(self.store.list_approval_requests("r1"), [])
@@ -448,7 +453,7 @@ class RuntimeStorageTests(unittest.TestCase):
 
     def test_reconciliation_records_user_evidence_and_unblocks_only_after_all_unknown_calls(self):
         calls = [ToolCall("c1", "bash", {"command": "submit"}),
-                 ToolCall("c2", "submit_flag", {"flag": "FLAG{candidate}"})]
+                 ToolCall("c2", APPROVAL_TOOL.name, APPROVAL_ARGS)]
         self._unknown_tool_run(calls)
 
         pending = self.store.list_reconciliation_operations("s1")
