@@ -38,6 +38,13 @@ from .ctf_tools import browser as _ctf_browser
 # token answer only burns wall-clock time and output tokens on text that is
 # discarded.  Three short steps plus the required observables fit in 1400
 # tokens; the prompt asks for under 1200 characters.
+
+# 生产装配的压缩参数：与长跑驱动验证过的取值一致，避免「配置只在驱动里成立」。
+# micro 线贴到 auto 的 90%（窗口 1,048,576 × 0.72 = 754,974），auto 线仍为 0.8；
+# 尾部保留 40k token，micro 只清可回捞工具的旧输出，其余消息留给 auto 决策。
+MICRO_COMPACT_WINDOW_RATIO = 0.72
+COMPACT_KEEP_RECENT_TOKENS = 40_000
+MICRO_COMPACT_TOOL_ALLOWLIST = ("read_file", "read_files", "bash", "bash_batch")
 PLANNER_OUTPUT_TOKENS = 1400
 
 
@@ -672,7 +679,10 @@ class CTFRunAdapter(TaskAdapter):
             journal=self.journal.store, start_messages=start_messages,
             tool_specs=self.tool_specs,
             task_id=self.task_id, overflow_recovery=self.overflow_recovery,
-            capabilities=_ctf_domain_capabilities())
+            capabilities=_ctf_domain_capabilities(),
+            micro_compact_window_ratio=MICRO_COMPACT_WINDOW_RATIO,
+            compact_keep_recent_tokens=COMPACT_KEEP_RECENT_TOKENS,
+            micro_compact_tool_allowlist=MICRO_COMPACT_TOOL_ALLOWLIST)
 
     def _stop_decision(self, reason: str) -> TurnDecision:
         self.stop_reason = reason
