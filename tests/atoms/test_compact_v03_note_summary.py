@@ -6,7 +6,12 @@
 """
 from __future__ import annotations
 
+import pytest
+
+from fake_kit import FakeModel, FakeTool, MemoryJournal, assistant
 from oi_core.capabilities import DomainCapabilities
+from oi_core.contracts import ModelResponse, RunStatus
+from oi_core.engine import AgentRuntime
 from oi_core.engine.context_prep import ContextPrepMixin
 
 
@@ -52,3 +57,34 @@ def test_skips_with_event_when_entries_are_not_objects():
     assert result == original
     assert len(events) == 1
     assert events[0]["reason"]
+
+
+@pytest.mark.parametrize("with_system", [True, False])
+def test_compaction_refreshes_request_notes_without_changing_history(with_system):
+    history = [{"role": "user", "content": "original request"}]
+    if with_system:
+        history.insert(0, {"role": "system", "content": "original instructions"})
+    history.extend({"role": "assistant" if index % 2 == 0 else "user",
+                    "content": f"turn-{index}-" + "x" * 220}
+                   for index in range(30))
+    model = FakeModel([
+        ModelResponse(text="partial", finish_reason="length",
+                      history_items=({"role": "assistant", "content": "partial"},)),
+        assistant("final"),
+    ])
+    notes = iter(("note_version_1", "note_version_2"))
+    journal = MemoryJournal()
+    runtime = AgentRuntime(
+        model, FakeTool(), history, journal=journal, context_window_tokens=1000,
+        capabilities=DomainCapabilities(note_summary=lambda _ws: next(notes)),
+        compact_keep_recent_tokens=80, compact_keep_min_tokens=1,
+    )
+
+    assert runtime.run().status is RunStatus.COMPLETED
+    assert any(event.kind == "context_compacted" for event in journal.events)
+    for index, request in enumerate(model.requests, start=1):
+        assert f"note_version_{index}" in request["messages"][0]["content"]
+    assert len(model.requests) == 2
+    assert runtime.messages[0] == history[0]
+    assert all("[PERSISTED NOTES]" not in item.get("content", "")
+               for item in runtime.messages)

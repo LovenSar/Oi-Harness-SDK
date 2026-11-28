@@ -429,7 +429,8 @@ class RunLoopMixin:
                 # 原始历史重建，越线后还会被 rapid-refill 护栏抑制 auto，
                 # 表现为「压过一次就再也压不动」并直接撞端点上下文上限。
                 if compacted:
-                    self.messages = [dict(item) for item in request_messages]
+                    # Notes and world-state views belong to the current request only.
+                    self.messages = [dict(item) for item in prepared["history_messages"]]
                 context_output_limit = prepared["output_limit"]
                 context_event_payload = prepared["event"]
             request_shape = message_shape(request_messages)

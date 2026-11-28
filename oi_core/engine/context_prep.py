@@ -129,7 +129,7 @@ class ContextPrepMixin:
                 self._auto_compact_failure_streak = 0
         # 记录本趟 auto 结果，供下一轮护栏判定；overflow 与 micro 不算 auto。
         self._auto_compacted_last_turn = bool(auto_compacted)
-        request_messages, compacted, compact_provenance = self._compact_to_fit(
+        history_messages, compacted, compact_provenance = self._compact_to_fit(
             request_messages,
             lambda candidate, minimum: _estimate_request_tokens(
                 self.model, candidate, minimum) <= self.compact_budget_tokens,
@@ -139,7 +139,7 @@ class ContextPrepMixin:
             extract_values=extract_values,
             should_cancel=cancelled,
         )
-        request_messages = self._inject_note_summary(request_messages)
+        request_messages = self._inject_note_summary(history_messages)
         compacted = compacted or auto_compacted or micro_compacted
         if auto_provenance is not None:
             compact_provenance = {**(compact_provenance or {}), **auto_provenance}
@@ -180,6 +180,7 @@ class ContextPrepMixin:
         self._observe_window_grade(request_messages)
         return {
             "messages": request_messages,
+            "history_messages": history_messages,
             "compacted": compacted,
             "output_limit": context_output_limit,
             "estimate": context_estimate,
