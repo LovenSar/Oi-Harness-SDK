@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from email.message import Message
+from io import BytesIO
+import json
+import time
+from types import SimpleNamespace
+from urllib.error import HTTPError
+
+import pytest
+
+import longhaul_driver as driver
+from oi_core.contracts import ModelRequestContext
+from oi_core.errors import ModelErrorKind, ModelRequestError
+
+
+MESSAGES = [{"role": "user", "content": "Read a synthetic sample."}]
+
+
+def _rate_limit(retry_after: str | None) -> HTTPError:
+    headers = Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return HTTPError("http://offline.invalid", 429, "limited", headers, BytesIO())
+
+
+class _Cancellation:
+    def __init__(self, cancel_on_wait: bool = False):
+        self.delays = []
+        self.cancelled = False
+        self.cancel_on_wait = cancel_on_wait
+
+    def is_set(self) -> bool:
+        return self.cancelled
+
+    def wait(self, delay: float) -> bool:
+        self.delays.append(delay)
+        self.cancelled = self.cancel_on_wait
+        return self.cancelled
+
+
+def _install_responses(monkeypatch, responses):
+    responses = iter(responses)
+    requests = []
+
+    def urlopen(request, *, timeout):
+        requests.append((request.method, request.data, timeout))
+        outcome = next(responses)
+        if isinstance(outcome, HTTPError):
+            raise outcome
+        return BytesIO(json.dumps(outcome).encode())
+
+    monkeypatch.setattr(driver.urllib.request, "urlopen", urlopen)
+    return requests
+
+
+def test_limited_model_call_retries_once_and_reserves_each_request(monkeypatch):
+    requests = _install_responses(monkeypatch, [
+        _rate_limit("2"), {"choices": [{"message": {"content": "done"}}]},
+    ])
+    clock = SimpleNamespace(monotonic=lambda: 100.0)
+    monkeypatch.setattr(driver, "time", clock)
+    cancel = _Cancellation()
+    reservations = []
+
+    def reserve() -> bool:
+        reservations.append(len(requests))
+        return True
+
+    adapter = driver.LonghaulModelAdapter("http://offline.invalid", "fixture")
+    response = adapter.complete_with_context(
+        MESSAGES, ModelRequestContext(cancel, reserve, deadline=110, max_output_tokens=64))
+
+    assert response.text == "done"
+    assert response.request_attempts == 2
+    assert reservations == [0, 1]
+    assert cancel.delays == [2.0]
+    assert [json.loads(data)["max_tokens"] for _, data, _ in requests] == [64, 64]
+    assert all(0 < timeout <= 10 for _, _, timeout in requests)
+
+
+@pytest.mark.parametrize("retry_after,deadline,cancel_on_wait,budget,expected", [
+    (None, None, False, [True], 1),
+    ("invalid", None, False, [True], 1),
+    ("31", None, False, [True], 1),
+    ("2", 101, False, [True], 1),
+    ("2", None, True, [True], 1),
+    ("2", None, False, [True, False], 1),
+    ("2", None, False, [True, True], 2),
+])
+def test_rate_limit_stops_at_retry_budget_or_cancellation(
+        monkeypatch, retry_after, deadline, cancel_on_wait, budget, expected):
+    requests = _install_responses(monkeypatch, [_rate_limit(retry_after), _rate_limit("2")])
+    monkeypatch.setattr(driver, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    cancel = _Cancellation(cancel_on_wait)
+    admissions = iter(budget)
+    adapter = driver.LonghaulModelAdapter("http://offline.invalid", "fixture")
+
+    with pytest.raises(ModelRequestError) as raised:
+        adapter.complete_with_context(
+            MESSAGES, ModelRequestContext(cancel, lambda: next(admissions), deadline))
+
+    assert raised.value.kind is ModelErrorKind.RATE_LIMIT
+    assert raised.value.status_code == 429
+    assert raised.value.request_attempts == expected == len(requests)
+
+
+def test_unavailable_endpoint_writes_rate_limit_exit_record(monkeypatch, tmp_path):
+    requests = _install_responses(monkeypatch, [_rate_limit("3")])
+    monkeypatch.setattr(driver, "build_workspace", lambda root: {"notes": root})
+    args = driver._parse_args(["--run-dir", str(tmp_path)])
+
+    assert driver.run_driver(args) != 0
+    termination = json.loads((tmp_path / "termination.json").read_text(encoding="utf-8"))
+    assert termination["reason"] == "endpoint_unavailable"
+    assert termination["error_kind"] == "rate_limit"
+    assert termination["status_code"] == 429
+    assert termination["retry_after"] == 3
+    assert len(requests) == 1
+
+
+def test_formal_run_with_model_rate_limit_exits_nonzero(monkeypatch, tmp_path):
+    requests = _install_responses(monkeypatch, [
+        {"data": [{"id": driver.DEFAULT_MODEL}]}, _rate_limit("300"),
+    ])
+    monkeypatch.setattr(driver, "build_workspace", lambda root: {"notes": root})
+    monkeypatch.setattr(driver, "snapshot_tool_state", lambda: {})
+    args = driver._parse_args(["--run-dir", str(tmp_path), "--calib-seconds", "0"])
+
+    assert driver.run_driver(args) != 0
+    termination = json.loads((tmp_path / "termination.json").read_text(encoding="utf-8"))
+    assert termination["reason"] == "runtime_model_error"
+    assert termination["error_kind"] == "rate_limit"
+    assert termination["request_attempts"] == 1
+    assert [method for method, _, _ in requests] == ["GET", "POST"]
+
+
+def test_explicit_run_deadline_also_bounds_model_retry(monkeypatch, tmp_path):
+    wall = time.time()
+    monotonic = time.monotonic()
+    clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: monotonic)
+    monkeypatch.setattr(driver, "time", clock)
+    monkeypatch.setattr(driver, "build_workspace", lambda root: {"notes": root})
+    monkeypatch.setattr(driver, "snapshot_tool_state", lambda: {})
+    requests = []
+
+    def urlopen(request, *, timeout):
+        nonlocal monotonic
+        requests.append(request.method)
+        if request.method == "GET":
+            return BytesIO(json.dumps({"data": [{"id": driver.DEFAULT_MODEL}]}).encode())
+        assert 0 < timeout <= 1
+        monotonic += 2
+        raise _rate_limit("0")
+
+    monkeypatch.setattr(driver.urllib.request, "urlopen", urlopen)
+    args = driver._parse_args([
+        "--run-dir", str(tmp_path), "--calib-seconds", "0", "--deadline", str(wall + 1),
+    ])
+
+    assert driver.run_driver(args) != 0
+    termination = json.loads((tmp_path / "termination.json").read_text(encoding="utf-8"))
+    assert termination["error_kind"] == "rate_limit"
+    assert requests == ["GET", "POST"]

@@ -8,7 +8,8 @@
 - 真端点 ``http://127.0.0.1:3425/v1``、模型 ``group/auto-balance``；端点不可用即停报，
   不换假模型、不换模型；
 - 单会话、单库：不重置会话、不恢复复位、不清上下文、不中途重建库；
-- 不 sleep、不空转、不反复读同一文件拖时间；driver 不代写笔记、不代答探针；
+- 不空转、不反复读同一文件拖时间；driver 不代写笔记、不代答探针。
+  HTTP 429 可按 Retry-After 等待至多30秒，仅重试一次，每次请求计入预算；
 - 开放任务天然跑不完，不存在“提前完成”；模型自称完成不收工，单独记观察项；
 - 不改 ``oi_core``，不改 rubric 与阈值；不预装/卸载任何形式化工具，不改 PATH。
 
@@ -32,6 +33,9 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from dataclasses import replace
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -43,6 +47,7 @@ for _path in (str(_SCRIPT_DIR), str(REPO_ROOT)):
 
 from oi_core.budget import RequestAttemptBudget, estimate_request_tokens  # noqa: E402
 from oi_core.contracts import (  # noqa: E402
+    ModelRequestContext,
     ModelResponse,
     RuntimeEvent,
     ToolCall,
@@ -75,6 +80,7 @@ from longhaul_workspace import (  # noqa: E402
 DEFAULT_ENDPOINT = "http://127.0.0.1:3425/v1"
 DEFAULT_MODEL = "group/auto-balance"
 HTTP_TIMEOUT_SECONDS = 120
+MAX_RATE_LIMIT_WAIT_SECONDS = 30
 MAX_MODEL_TOKENS = 50_000_000
 BEAT_MAX_TURNS = 12
 CHILD_MAX_TURNS = 10
@@ -276,12 +282,48 @@ def _clean_env() -> dict[str, str]:
 # ── 端点健康检查 ───────────────────────────────────────────────────────────────
 
 
+def _retry_after_seconds(header: str) -> float | None:
+    value = header.strip()
+    if value.isascii() and value.isdecimal():
+        delay = float(value)
+        return delay if delay < float("inf") else None
+    try:
+        date = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
+    return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+
+
+def _http_model_error(exc: urllib.error.HTTPError) -> ModelRequestError:
+    with exc:
+        if exc.code == 429:
+            delay = _retry_after_seconds(exc.headers.get("Retry-After", "")) if exc.headers else None
+            detail = f" (Retry-After: {delay:g}s)" if delay is not None else ""
+            return ModelRequestError(
+                f"HTTP 429: model provider rate limited the request{detail}",
+                kind=ModelErrorKind.RATE_LIMIT, retryable=True,
+                status_code=429, retry_after=delay)
+        try:
+            detail = exc.read(300).decode("utf-8", "replace")
+        except OSError:
+            detail = "error body unavailable"
+        is_server_error = 500 <= exc.code < 600
+        return ModelRequestError(
+            f"HTTP {exc.code}: {detail}",
+            kind=ModelErrorKind.SERVER if is_server_error else ModelErrorKind.INVALID_REQUEST,
+            retryable=is_server_error, status_code=exc.code)
+
+
 def check_endpoint(endpoint: str, model: str) -> None:
     """GET /models 校验端点与模型在线；不在线直接抛错退出，不换模型。"""
     request = urllib.request.Request(endpoint.rstrip("/") + "/models", method="GET")
     try:
         with urllib.request.urlopen(request, timeout=10) as resp:
             body = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raise _http_model_error(exc) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise SystemExit(f"[LONGHAUL] 端点不可用，停止运行（不换假模型/不换模型）: {exc}")
     try:
@@ -357,8 +399,28 @@ class LonghaulModelAdapter:
         return self._request(messages)
 
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
-                              request_context: Any) -> ModelResponse:
-        return self._request(messages)
+                              request_context: ModelRequestContext) -> ModelResponse:
+        try:
+            return self._request(messages, request_context)
+        except ModelRequestError as error:
+            delay = error.retry_after
+            if (error.kind is not ModelErrorKind.RATE_LIMIT or delay is None
+                    or delay > MAX_RATE_LIMIT_WAIT_SECONDS):
+                raise
+            deadline = request_context.deadline
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                raise
+            cancel_event = request_context.cancel_event or threading.Event()
+            if cancel_event.wait(delay):
+                raise
+            try:
+                response = self._request(messages, request_context)
+            except ModelRequestError as retry_error:
+                if retry_error.request_attempts == 0:
+                    raise error from retry_error
+                retry_error.request_attempts += error.request_attempts
+                raise
+            return replace(response, request_attempts=2)
 
     @staticmethod
     def format_tool_results(results: Sequence[ToolResult]) -> list[dict[str, Any]]:
@@ -374,31 +436,42 @@ class LonghaulModelAdapter:
         limit = self.output_token_limit if max_output_tokens is None else max_output_tokens
         return estimate_request_tokens(messages, limit)
 
-    def _request(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
-        self._call_index += 1
+    def _request(self, messages: Sequence[Mapping[str, Any]],
+                 context: ModelRequestContext | None = None) -> ModelResponse:
+        max_tokens = self.output_token_limit
+        if context is not None and context.max_output_tokens is not None:
+            max_tokens = min(max_tokens, context.max_output_tokens)
         body: dict[str, Any] = {
             "model": self._model,
             "messages": [dict(item) for item in messages],
             "tools": [_READ_SCHEMA, _WRITE_SCHEMA, _BASH_SCHEMA, _SUBAGENT_SCHEMA],
             "tool_choice": "auto",
-            "max_tokens": self.output_token_limit,
+            "max_tokens": max_tokens,
         }
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
             self._base_url + "/chat/completions", data=payload,
             headers={"Content-Type": "application/json"}, method="POST")
+        timeout = HTTP_TIMEOUT_SECONDS
+        if context is not None:
+            if context.cancel_event is not None and context.cancel_event.is_set():
+                raise ModelRequestError("model request cancelled", request_attempts=0)
+            if context.deadline is not None:
+                timeout = min(timeout, context.deadline - time.monotonic())
+                if timeout <= 0:
+                    raise ModelRequestError(
+                        "model request deadline reached", kind=ModelErrorKind.DEADLINE_EXCEEDED,
+                        request_attempts=0)
+            if context.reserve_attempt is not None and not context.reserve_attempt():
+                raise ModelRequestError(
+                    "model request budget exhausted", kind=ModelErrorKind.BUDGET_EXCEEDED,
+                    request_attempts=0)
+        self._call_index += 1
         try:
-            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as resp:
-                status_code = resp.status
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
                 response_text = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            status_code = exc.code
-            response_text = exc.read().decode("utf-8", "replace")
-            raise ModelRequestError(
-                f"HTTP {status_code}: {response_text[:300]}",
-                kind=ModelErrorKind.SERVER if 500 <= status_code < 600
-                else ModelErrorKind.INVALID_REQUEST,
-                retryable=500 <= status_code < 600, status_code=status_code)
+            raise _http_model_error(exc) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ModelRequestError(
                 f"connection failure: {exc}",
@@ -1194,7 +1267,17 @@ def run_driver(args: argparse.Namespace) -> int:
     paths = build_workspace(run_dir)
     notes_dir = paths["notes"]
 
-    check_endpoint(args.endpoint, args.model)
+    try:
+        check_endpoint(args.endpoint, args.model)
+    except (ModelRequestError, SystemExit) as exc:
+        termination = {"reason": "endpoint_unavailable", "error": str(exc)}
+        if isinstance(exc, ModelRequestError):
+            termination.update(error_kind=exc.kind.value, status_code=exc.status_code,
+                               retry_after=exc.retry_after)
+        (run_dir / "termination.json").write_text(
+            json.dumps(termination, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(termination["error"], file=sys.stderr)
+        return 3
 
     before_state = snapshot_tool_state()
     (run_dir / "tool_state_before.json").write_text(
@@ -1233,7 +1316,8 @@ def run_driver(args: argparse.Namespace) -> int:
             request_budget=budget, policy=AllowAllPolicy(), journal=store,
             context_window_tokens=CONTEXT_WINDOW_TOKENS,
             compact_budget_tokens=CHILD_CONTEXT_BUDGET_TOKENS,
-            start_messages=[child_messages[-1]], workspace=str(run_dir), deadline=None)
+            start_messages=[child_messages[-1]], workspace=str(run_dir),
+            deadline=runtime_deadline)
         return ChildRuntime(child_runtime, child_sid)
 
     dispatchers = [
@@ -1245,12 +1329,16 @@ def run_driver(args: argparse.Namespace) -> int:
 
     start_wall = time.time()
     start_monotonic = time.monotonic()
-    runtime_deadline: float | None = None
-    lower_bound_seconds: float | None = None
-    deadline_wall: float | None = args.deadline
-    if args.calib_seconds <= 0:
-        lower_bound_seconds = args.hours * 3600
-        runtime_deadline = start_monotonic + args.max_hours * 3600
+    calibrating = args.calib_seconds > 0
+    planned_seconds = args.calib_seconds if calibrating else args.hours * 3600
+    max_seconds = args.calib_seconds if calibrating else args.max_hours * 3600
+    runtime_deadline = start_monotonic + max_seconds
+    deadline_reason = "calib_complete" if calibrating else "deadline_reached"
+    if args.deadline is not None:
+        explicit_deadline = start_monotonic + (args.deadline - start_wall)
+        if explicit_deadline < runtime_deadline:
+            runtime_deadline = explicit_deadline
+            deadline_reason = "deadline_reached"
 
     hooks = RuntimeHooks(
         on_event=collector.handle_event,
@@ -1272,14 +1360,8 @@ def run_driver(args: argparse.Namespace) -> int:
         total_turns = 0
         termination: dict[str, Any] = {}
         while True:
-            elapsed = time.time() - start_wall
-            if args.calib_seconds > 0 and elapsed >= args.calib_seconds:
-                termination = {"reason": "calib_complete"}
-                break
-            upper_hit = runtime_deadline is not None and time.monotonic() >= runtime_deadline
-            epoch_hit = deadline_wall is not None and time.time() >= deadline_wall
-            if upper_hit or epoch_hit:
-                termination = {"reason": "deadline_reached"}
+            if time.monotonic() >= runtime_deadline:
+                termination = {"reason": deadline_reason}
                 break
 
             probe_due = scheduler.due(total_turns)
@@ -1316,15 +1398,22 @@ def run_driver(args: argparse.Namespace) -> int:
 
             collector.finalize_beat(store, session_id, beat, notes_dir)
 
+            if (result.status.value == "deadline_exceeded"
+                    and time.monotonic() >= runtime_deadline):
+                termination = {"reason": deadline_reason, "run_id": result.run_id}
+                break
             if result.status.value not in {"completed", "max_turns"}:
                 termination = {
                     "reason": f"runtime_{result.status.value}",
                     "error": result.error,
                     "error_kind": result.error_kind,
+                    "retryable": result.retryable,
+                    "request_attempts": result.request_attempts,
+                    "run_id": result.run_id,
                 }
                 break
 
-        elapsed = time.time() - start_wall
+        elapsed = time.monotonic() - start_monotonic
         after_state = snapshot_tool_state()
         (run_dir / "tool_state_after.json").write_text(
             json.dumps(after_state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1373,6 +1462,8 @@ def run_driver(args: argparse.Namespace) -> int:
         (run_dir / "termination.json").write_text(
             json.dumps(termination, ensure_ascii=False, indent=2), encoding="utf-8")
 
+        if termination["reason"].startswith("runtime_") or elapsed < planned_seconds:
+            return 3
         if redline is not None and not redline["ok"]:
             return 2
         return 0
