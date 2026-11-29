@@ -194,7 +194,10 @@ class RuntimeHooks:
     history_lock: threading.RLock | None = None
     before_tool: Callable[[ToolHookContext], ToolHookDecision] = _allow_all_hook
     after_tool: Callable[[ToolHookContext, ToolResult], None] = _noop_hook
-    on_stop: Callable[[LifecycleHookContext], ToolHookDecision | None] = _noop_hook
+    # 停止前询问：可返回决策阻止本轮结束；返回 None 表示放行。
+    before_stop: Callable[[LifecycleHookContext], ToolHookDecision | None] = _noop_hook
+    # 已停止通知：观察类，返回值被忽略。
+    on_stop: Callable[[LifecycleHookContext], None] = _noop_hook
     on_failure: Callable[[LifecycleHookContext], None] = _noop_hook
     on_session_start: Callable[[SessionStartHookContext], None] = _noop_hook
     on_user_submit: Callable[[UserPromptHookContext], None] = _noop_hook
@@ -204,10 +207,10 @@ class RuntimeHooks:
 
     _EVENTS = (
         "before_model", "on_event", "on_response", "after_response", "after_results",
-        "before_tool", "after_tool", "on_stop", "on_failure",
+        "before_tool", "after_tool", "before_stop", "on_stop", "on_failure",
         "on_session_start", "on_user_submit", "before_compact", "after_compact",
     )
-    _DECISION_EVENTS = frozenset({"before_tool", "on_stop"})
+    _DECISION_EVENTS = frozenset({"before_tool", "before_stop"})
 
     def __post_init__(self) -> None:
         chains: dict[str, list[HookRegistration]] = {}
@@ -252,18 +255,18 @@ class RuntimeHooks:
                 continue
             if event not in self._DECISION_EVENTS:
                 continue
-            if event == "on_stop" and result is None:
+            if event == "before_stop" and result is None:
                 continue
             if not isinstance(result, ToolHookDecision):
                 if first_error is None:
                     first_error = ProtocolError(
                         f"{event} hook must return ToolHookDecision"
-                        + (" or None" if event == "on_stop" else ""))
+                        + (" or None" if event == "before_stop" else ""))
                 continue
             merged = _merge_hook_decision(merged, result)
         if event == "before_tool" and first_error is not None and (merged is None or merged.allow):
             raise first_error
-        if event != "before_tool" and first_error is not None and not (event == "on_stop" and merged is not None and not merged.allow):
+        if event != "before_tool" and first_error is not None and not (event == "before_stop" and merged is not None and not merged.allow):
             raise first_error
         if event == "before_tool" and merged is None:
             return ToolHookDecision(True)

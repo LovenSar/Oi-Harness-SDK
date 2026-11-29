@@ -281,8 +281,6 @@ class RunLoopMixin:
         # 失败/截断类 continue 的终态兜底：若下一轮没开始（轮次用尽），
         # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
         pending_terminal: tuple[RunStatus, str, str] | None = None
-        # 文本完成时已经询问过 stop 钩子；收尾不再对同一条链重复调用。
-        stop_hook_asked = False
 
         def _unfinished_ids() -> list[str]:
             """未完成调用 id：本轮已见调用减去已有结果的调用（只传 id，A2）。"""
@@ -874,7 +872,6 @@ class RunLoopMixin:
                     if status != RunStatus.COMPLETED:
                         error = "run cancelled after the model response completed"
                     else:
-                        stop_hook_asked = True
                         decision = self._ask_stop_hook(status, error, error_kind, turns)
                         if _stop_hook_blocks(decision):
                             feedback = _stop_hook_feedback(decision)
@@ -1072,8 +1069,7 @@ class RunLoopMixin:
                 status = RunStatus.PERSISTENCE_ERROR
                 error = f"runtime journal failed while finishing: {type(exc).__name__}: {exc}"[:1000]
         self._close_lifecycle(status)
-        self._run_lifecycle_hooks(status, error, error_kind, turns,
-                                  skip_on_stop=stop_hook_asked)
+        self._run_lifecycle_hooks(status, error, error_kind, turns)
         return RunResult(
             status, self.messages, turns, tuple(calls_seen), tuple(results_seen), error,
             run_id=self.run_id, error_kind=error_kind, retryable=retryable,
@@ -1118,7 +1114,7 @@ class RunLoopMixin:
             status=status.value, reason=error, turns=turns,
             error_kind=error_kind if status in self._LIFECYCLE_FAILURE_STATUSES else "")
         try:
-            decision = self.hooks.call("on_stop", context)
+            decision = self.hooks.call("before_stop", context)
         except Exception as exc:
             self._emit(
                 "lifecycle_hook_error", phase="stop",
@@ -1128,17 +1124,13 @@ class RunLoopMixin:
             return None
         if not isinstance(decision, ToolHookDecision):
             self._emit("runtime_error", category="hook",
-                       error="on_stop hook must return ToolHookDecision or None")
+                       error="before_stop hook must return ToolHookDecision or None")
             return None
         return decision
 
     def _run_lifecycle_hooks(self, status: RunStatus, error: str,
-                             error_kind: str, turns: int, *,
-                             skip_on_stop: bool = False) -> None:
+                             error_kind: str, turns: int) -> None:
         is_failure = status in self._LIFECYCLE_FAILURE_STATUSES
-        if skip_on_stop and status is RunStatus.COMPLETED:
-            # 完成路径的 on_stop 已在 _ask_stop_hook 里询问过，不再重复通知。
-            return
         context = LifecycleHookContext(
             session_id=self.session_id, run_id=self.run_id,
             phase="failure" if is_failure else "stop",

@@ -88,10 +88,10 @@ class HookDecisionTests(unittest.TestCase):
         model = _Model(_response(text="partial answer"), _response(text="final answer"))
         result = AgentRuntime(
             model, _Tools(), messages, policy=AllowAllPolicy(),
-            hooks=RuntimeHooks(on_stop=on_stop),
+            hooks=RuntimeHooks(before_stop=on_stop),
         ).run()
         self.assertEqual(result.status, RunStatus.COMPLETED)
-        # 每轮文本完成询问一次；收尾不再对已询问过的 COMPLETED 重复通知。
+        # 每轮文本完成经 before_stop 询问一次；收尾 on_stop 是独立通知事件。
         self.assertEqual(seen["calls"], 2)
         self.assertEqual(len(model.requests), 2)
         self.assertTrue(any("add the missing check" in str(item.get("content"))
@@ -99,14 +99,13 @@ class HookDecisionTests(unittest.TestCase):
         self.assertEqual(messages[0]["content"], "original task")
 
     def test_cancelled_run_still_notifies_on_stop(self):
-        """skip_on_stop 只跳过已询问过的 COMPLETED，取消终态仍需通知。"""
+        """on_stop 是通知事件；取消终态不需要经过 before_stop 询问。"""
         cancel = threading.Event()
         cancel.set()
         seen = []
 
         def on_stop(context):
             seen.append((context.phase, context.status))
-            return ToolHookDecision(True)
 
         result = AgentRuntime(
             _Model(_response(text="done")), _Tools(),
@@ -126,11 +125,33 @@ class HookDecisionTests(unittest.TestCase):
         result = AgentRuntime(
             _Model(_response(text="partial answer")), _Tools(), messages,
             policy=AllowAllPolicy(), max_turns=1,
-            hooks=RuntimeHooks(on_stop=on_stop),
+            hooks=RuntimeHooks(before_stop=on_stop),
         ).run()
         self.assertEqual(result.status, RunStatus.STOP_HOOK_PREVENTED)
         self.assertEqual(result.status.value, "stop_hook_prevented")
         self.assertIn("cannot stop yet", result.error)
+
+    def test_before_stop_asks_and_on_stop_notifies(self):
+        """一次完成运行：before_stop 询问一次，on_stop 通知一次，事件职责分离。"""
+        asked = []
+        notified = []
+
+        def before_stop(context):
+            asked.append((context.phase, context.status))
+            return ToolHookDecision(True)
+
+        def on_stop(context):
+            notified.append((context.phase, context.status))
+
+        result = AgentRuntime(
+            _Model(_response(text="done")), _Tools(),
+            [{"role": "user", "content": "task"}],
+            policy=AllowAllPolicy(),
+            hooks=RuntimeHooks(before_stop=before_stop, on_stop=on_stop),
+        ).run()
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(asked, [("stop", "completed")])
+        self.assertEqual(notified, [("stop", "completed")])
 
     def test_hook_context_does_not_grant_capability(self):
         def before_tool(_context):
