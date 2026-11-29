@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from .budget import estimate_request_tokens
@@ -32,6 +32,78 @@ def _compact_history_call(call: ToolCall) -> str:
         text = json.dumps({"tool": call.name, "arguments_omitted": True},
                           ensure_ascii=False)
     return text
+
+
+def _supports_parameter(parameters: Iterable[inspect.Parameter], name: str) -> bool:
+    return any(parameter.name == name
+               or parameter.kind == inspect.Parameter.VAR_KEYWORD
+               for parameter in parameters)
+
+
+def _supported_parameters(llm: Any) -> tuple[bool, bool, bool, bool]:
+    try:
+        parameters = tuple(inspect.signature(llm).parameters.values())
+    except (TypeError, ValueError):
+        return (False, False, False, False)
+    return (
+        _supports_parameter(parameters, "attempt_guard"),
+        _supports_parameter(parameters, "cancel_event"),
+        _supports_parameter(parameters, "deadline"),
+        _supports_parameter(parameters, "max_tokens"),
+    )
+
+
+def _require_supported(supported: bool, message: str) -> None:
+    if not supported:
+        raise ModelRequestError(message, kind="invalid_request", request_attempts=0)
+
+
+def _needs_parameter_probe(cancel_event: Any, probe: "_AttemptGuardProbe | None",
+                           deadline: float | None,
+                           max_output_tokens: int | None) -> bool:
+    return (cancel_event is not None or probe is not None
+            or deadline is not None or max_output_tokens is not None)
+
+
+def _cancel_requested(cancel_event: Any) -> bool:
+    return (cancel_event is not None
+            and callable(getattr(cancel_event, "is_set", None))
+            and cancel_event.is_set())
+
+
+def _normalize_tool_call(call: Any, ordinal: int) -> ToolCall:
+    if not isinstance(call, dict):
+        raise ProtocolError("legacy tool call must be an object")
+    value = dict(call)
+    name = value.pop("tool", None)
+    primary_id = value.pop("tool_call_id", None)
+    alternate_id = value.pop("id", None)
+    call_id = primary_id if primary_id not in (None, "") else alternate_id
+    if call_id is None:
+        call_id = uuid4().hex
+    elif not isinstance(call_id, str) or not call_id.strip():
+        raise ProtocolError("legacy tool call id must be a non-empty string")
+    if not isinstance(name, str) or not name.strip():
+        raise ProtocolError("legacy tool call has no tool name")
+    return ToolCall(id=call_id, name=name, arguments=value,
+                    ordinal=ordinal, native=call)
+
+
+class _AttemptGuardProbe:
+    """Track provider attempts admitted through a legacy guard callback."""
+
+    def __init__(self, guard: Callable[[], bool]) -> None:
+        self._guard = guard
+        self.called = False
+        self.admitted = False
+        self.denied = False
+
+    def reserve(self) -> bool:
+        self.called = True
+        admitted = self._guard()
+        self.admitted = self.admitted or admitted
+        self.denied = self.denied or not admitted
+        return admitted
 
 
 class LegacyModelAdapter:
@@ -78,120 +150,97 @@ class LegacyModelAdapter:
         begin_usage = getattr(self.agent, "begin_model_usage", None)
         if callable(begin_usage):
             begin_usage()
-        kwargs = {}
-        supports_attempt_guard = supports_cancel = supports_deadline = False
-        supports_max_tokens = False
-        if (cancel_event is not None or attempt_guard is not None or deadline is not None
-                or max_output_tokens is not None):
-            try:
-                parameters = tuple(inspect.signature(llm).parameters.values())
-                supports_attempt_guard = any(parameter.name == "attempt_guard" or
-                                              parameter.kind == inspect.Parameter.VAR_KEYWORD
-                                              for parameter in parameters)
-                supports_cancel = any(parameter.name == "cancel_event" or
-                                      parameter.kind == inspect.Parameter.VAR_KEYWORD
-                                      for parameter in parameters)
-                supports_deadline = any(parameter.name == "deadline" or
-                                        parameter.kind == inspect.Parameter.VAR_KEYWORD
-                                        for parameter in parameters)
-                supports_max_tokens = any(parameter.name == "max_tokens" or
-                                          parameter.kind == inspect.Parameter.VAR_KEYWORD
-                                          for parameter in parameters)
-            except (TypeError, ValueError):
-                pass
-        if cancel_event is not None and supports_cancel:
+        probe = _AttemptGuardProbe(attempt_guard) if attempt_guard is not None else None
+        kwargs = self._request_kwargs(
+            llm, cancel_event, probe, deadline, max_output_tokens)
+        reply, error = llm(list(messages), **kwargs)
+        cancelled = _cancel_requested(cancel_event)
+        self._check_attempt_guard(probe, cancelled)
+        usage = self._usage_snapshot()
+        self._raise_model_error(error, usage)
+        if not isinstance(reply, str):
+            raise ProtocolError("legacy model reply must be text")
+        normalized = self._normalize_calls(self._parse_calls(reply))
+        return self._build_response(reply, normalized, usage)
+
+    def _request_kwargs(self, llm: Any, cancel_event: Any,
+                        probe: _AttemptGuardProbe | None,
+                        deadline: float | None,
+                        max_output_tokens: int | None) -> dict[str, Any]:
+        if not _needs_parameter_probe(
+                cancel_event, probe, deadline, max_output_tokens):
+            return {}
+        attempt_ok, cancel_ok, deadline_ok, max_tokens_ok = _supported_parameters(llm)
+        kwargs: dict[str, Any] = {}
+        if cancel_event is not None and cancel_ok:
             kwargs["cancel_event"] = cancel_event
         if deadline is not None:
-            if not supports_deadline:
-                raise ModelRequestError(
-                    "legacy model adapter does not expose run deadline handling",
-                    kind="invalid_request", request_attempts=0,
-                )
+            _require_supported(
+                deadline_ok,
+                "legacy model adapter does not expose run deadline handling")
             kwargs["deadline"] = deadline
         if max_output_tokens is not None:
-            if not supports_max_tokens:
-                raise ModelRequestError(
-                    "legacy model adapter does not expose an output-token limit",
-                    kind="invalid_request", request_attempts=0,
-                )
+            _require_supported(
+                max_tokens_ok,
+                "legacy model adapter does not expose an output-token limit")
             kwargs["max_tokens"] = max_output_tokens
-        if attempt_guard is not None:
-            if supports_attempt_guard:
-                guard_called = False
-                guard_admitted = False
-                guard_denied = False
+        if probe is not None:
+            _require_supported(
+                attempt_ok,
+                "legacy model adapter does not expose per-attempt budget admission")
+            kwargs["attempt_guard"] = probe.reserve
+        return kwargs
 
-                def reserve_attempt() -> bool:
-                    nonlocal guard_called, guard_admitted, guard_denied
-                    guard_called = True
-                    admitted = attempt_guard()
-                    guard_admitted = guard_admitted or admitted
-                    guard_denied = guard_denied or not admitted
-                    return admitted
-
-                kwargs["attempt_guard"] = reserve_attempt
-            else:
-                raise ModelRequestError(
-                    "legacy model adapter does not expose per-attempt budget admission",
-                    kind="invalid_request", request_attempts=0,
-                )
-        reply, error = llm(list(messages), **kwargs)
-        cancelled = (cancel_event is not None and callable(getattr(cancel_event, "is_set", None))
-                    and cancel_event.is_set())
-        if attempt_guard is not None and guard_denied:
+    @staticmethod
+    def _check_attempt_guard(probe: _AttemptGuardProbe | None,
+                             cancelled: bool) -> None:
+        if probe is None:
+            return
+        if probe.denied:
             raise ModelRequestError("model request budget exhausted",
                                     kind="budget_exceeded", request_attempts=0)
-        if attempt_guard is not None and not guard_called and not cancelled:
+        if not probe.called and not cancelled:
             raise ModelRequestError(
                 "legacy model did not reserve a provider attempt",
                 kind="invalid_request", request_attempts=0,
             )
-        if attempt_guard is not None and not guard_admitted and not cancelled:
+        if not probe.admitted and not cancelled:
             raise ModelRequestError("model request attempt budget exhausted",
                                     kind="budget_exceeded", request_attempts=0)
-        usage = self._usage_snapshot()
-        if error:
-            kind = getattr(error, "kind", None)
-            if kind:
-                raise ModelRequestError(
-                    str(error), kind=kind, retryable=getattr(error, "retryable", False),
-                    status_code=getattr(error, "status_code", None),
-                    retry_after=getattr(error, "retry_after", None),
-                    request_attempts=max(1, usage.get("request_attempts",
-                                                       getattr(error, "request_attempts", 1))),
-                    input_tokens=usage.get("input_tokens", getattr(error, "input_tokens", None)),
-                    output_tokens=usage.get("output_tokens", getattr(error, "output_tokens", None)),
-                )
-            raise RuntimeError(str(error))
-        if not isinstance(reply, str):
-            raise ProtocolError("legacy model reply must be text")
 
+    def _parse_calls(self, reply: str) -> Any:
         parser = getattr(self.agent, "parse_tool_calls", None)
         calls = parser(reply) if parser else []
-        if not calls:
-            parser = getattr(self.agent, "parse_tool_call", None)
-            single = parser(reply) if parser else None
-            calls = [single] if single else []
+        if calls:
+            return calls
+        parser = getattr(self.agent, "parse_tool_call", None)
+        single = parser(reply) if parser else None
+        return [single] if single else []
 
-        normalized = []
-        for ordinal, call in enumerate(calls):
-            if not isinstance(call, dict):
-                raise ProtocolError("legacy tool call must be an object")
-            value = dict(call)
-            name = value.pop("tool", None)
-            primary_id = value.pop("tool_call_id", None)
-            alternate_id = value.pop("id", None)
-            call_id = primary_id if primary_id not in (None, "") else alternate_id
-            if call_id is None:
-                call_id = uuid4().hex
-            elif not isinstance(call_id, str) or not call_id.strip():
-                raise ProtocolError("legacy tool call id must be a non-empty string")
-            if not isinstance(name, str) or not name.strip():
-                raise ProtocolError("legacy tool call has no tool name")
-            normalized.append(ToolCall(
-                id=call_id, name=name, arguments=value, ordinal=ordinal, native=call,
-            ))
+    @staticmethod
+    def _normalize_calls(calls: Any) -> list[ToolCall]:
+        return [_normalize_tool_call(call, ordinal)
+                for ordinal, call in enumerate(calls)]
 
+    @staticmethod
+    def _raise_model_error(error: Any, usage: Mapping[str, Any]) -> None:
+        if not error:
+            return
+        kind = getattr(error, "kind", None)
+        if kind:
+            raise ModelRequestError(
+                str(error), kind=kind, retryable=getattr(error, "retryable", False),
+                status_code=getattr(error, "status_code", None),
+                retry_after=getattr(error, "retry_after", None),
+                request_attempts=max(1, usage.get("request_attempts",
+                                                   getattr(error, "request_attempts", 1))),
+                input_tokens=usage.get("input_tokens", getattr(error, "input_tokens", None)),
+                output_tokens=usage.get("output_tokens", getattr(error, "output_tokens", None)),
+            )
+        raise RuntimeError(str(error))
+
+    def _build_response(self, reply: str, normalized: Sequence[ToolCall],
+                        usage: Mapping[str, Any]) -> ModelResponse:
         history_items = tuple(
             {"role": "assistant", "content": _compact_history_call(call)}
             for call in normalized) or (

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, NamedTuple
 
 DEFAULT_LIMIT = 300
 MAX_LIMIT = 1000
@@ -164,69 +164,135 @@ def _seconds(value: Any) -> float | None:
     return round(max(0.0, seconds), 3)
 
 
+def _summary_model_started(_kind: str, payload: Mapping[str, Any]) -> str:
+    return (f"模型请求 · {payload.get('message_count') or 0} 条消息"
+            f" · ~{payload.get('estimated_request_tokens') or '?'} tokens")
+
+
+def _summary_model_completed(_kind: str, payload: Mapping[str, Any]) -> str:
+    parts = [f"模型回复 · {payload.get('input_tokens') or 0} → "
+             f"{payload.get('output_tokens') or 0} tokens"
+             f" · {payload.get('finish_reason') or 'completed'}"]
+    if payload.get("reasoning"):
+        parts.append("思考 " + _preview(payload.get("reasoning"), 80))
+    elif payload.get("text"):
+        parts.append(_preview(payload.get("text"), 80))
+    return " · ".join(parts)
+
+
+def _summary_tool_started(_kind: str, payload: Mapping[str, Any]) -> str:
+    name = str(payload.get("name") or "tool")
+    arguments = str(payload.get("arguments") or "")
+    return f"{name} · {arguments}" if arguments else name
+
+
+def _summary_tool_completed(_kind: str, payload: Mapping[str, Any]) -> str:
+    name = str(payload.get("name") or "tool")
+    status = str(payload.get("status") or "completed")
+    parts = [name, status]
+    arguments = str(payload.get("arguments") or "")
+    if arguments:
+        parts.append(_preview(arguments, 80))
+    preview = str(payload.get("output_preview") or "")
+    if preview:
+        parts.append(_preview(preview, 80))
+    return " · ".join(parts)
+
+
+def _summary_context_compacted(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"上下文压缩 · {payload.get('trigger') or 'auto'}"
+
+
+def _summary_run_started(_kind: str, _payload: Mapping[str, Any]) -> str:
+    return "运行开始"
+
+
+def _summary_run_finished(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"运行结束 · {payload.get('status') or 'finished'}"
+
+
+def _summary_session_reset(_kind: str, _payload: Mapping[str, Any]) -> str:
+    return "会话复位 · interrupted → idle"
+
+
+def _summary_run_summary(_kind: str, payload: Mapping[str, Any]) -> str:
+    return (f"运行结束 · "
+            f"{payload.get('status') or payload.get('stop_reason') or 'summary'}")
+
+
+def _summary_run_stopped(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"运行停止 · {payload.get('reason') or 'stopped'}"
+
+
+def _summary_answer(_kind: str, payload: Mapping[str, Any]) -> str:
+    return _preview(payload.get("text"), 160)
+
+
+def _summary_ctf_action(_kind: str, payload: Mapping[str, Any]) -> str:
+    return (f"{payload.get('action') or 'action'} "
+            f"{payload.get('challenge') or ''}").strip()
+
+
+def _summary_guard(kind: str, payload: Mapping[str, Any]) -> str:
+    return _preview(payload.get("reason") or payload.get("message")
+                    or payload.get("notes") or kind, 160)
+
+
+def _summary_steer(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"中途引导 · {payload.get('chars') or 0} 字符"
+
+
+def _summary_authorization(_kind: str, payload: Mapping[str, Any]) -> str:
+    return (f"授权 {payload.get('action') or 'decision'}"
+            f" · {payload.get('name') or payload.get('call_id') or ''}").strip()
+
+
+def _summary_subagent_started(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"子智能体 · {payload.get('name') or payload.get('agent_id') or ''}".strip()
+
+
+def _summary_subagent_completed(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"子智能体结束 · {payload.get('status') or 'completed'}"
+
+
+def _summary_turn_limit(_kind: str, payload: Mapping[str, Any]) -> str:
+    return f"轮次上限 · {payload.get('limit') or ''}".strip()
+
+
+def _summary_error(kind: str, payload: Mapping[str, Any]) -> str:
+    return _preview(payload.get("error") or payload.get("reason") or kind, 160)
+
+
+_SUMMARY_BUILDERS = {
+    "model_started": _summary_model_started,
+    "model_completed": _summary_model_completed,
+    "tool_started": _summary_tool_started,
+    "tool_completed": _summary_tool_completed,
+    "context_compacted": _summary_context_compacted,
+    "run_started": _summary_run_started,
+    "run_finished": _summary_run_finished,
+    "session_reset": _summary_session_reset,
+    "run_summary": _summary_run_summary,
+    "run_stopped": _summary_run_stopped,
+    "answer": _summary_answer,
+    "ctf_action": _summary_ctf_action,
+    "guard_observation": _summary_guard,
+    "guard_reflection": _summary_guard,
+    "steer_injected": _summary_steer,
+    "tool_authorization": _summary_authorization,
+    "tool_authorization_rechecked": _summary_authorization,
+    "subagent_started": _summary_subagent_started,
+    "subagent_completed": _summary_subagent_completed,
+    "turn_limit": _summary_turn_limit,
+}
+
+
 def _runtime_summary(kind: str, payload: Mapping[str, Any]) -> str:
-    if kind == "model_started":
-        return (f"模型请求 · {payload.get('message_count') or 0} 条消息"
-                f" · ~{payload.get('estimated_request_tokens') or '?'} tokens")
-    if kind == "model_completed":
-        parts = [f"模型回复 · {payload.get('input_tokens') or 0} → "
-                 f"{payload.get('output_tokens') or 0} tokens"
-                 f" · {payload.get('finish_reason') or 'completed'}"]
-        if payload.get("reasoning"):
-            parts.append("思考 " + _preview(payload.get("reasoning"), 80))
-        elif payload.get("text"):
-            parts.append(_preview(payload.get("text"), 80))
-        return " · ".join(parts)
-    if kind == "tool_started":
-        name = str(payload.get("name") or "tool")
-        arguments = str(payload.get("arguments") or "")
-        return f"{name} · {arguments}" if arguments else name
-    if kind == "tool_completed":
-        name = str(payload.get("name") or "tool")
-        status = str(payload.get("status") or "completed")
-        parts = [name, status]
-        arguments = str(payload.get("arguments") or "")
-        if arguments:
-            parts.append(_preview(arguments, 80))
-        preview = str(payload.get("output_preview") or "")
-        if preview:
-            parts.append(_preview(preview, 80))
-        return " · ".join(parts)
-    if kind == "context_compacted":
-        return f"上下文压缩 · {payload.get('trigger') or 'auto'}"
-    if kind == "run_started":
-        return "运行开始"
-    if kind == "run_finished":
-        return f"运行结束 · {payload.get('status') or 'finished'}"
-    if kind == "session_reset":
-        return "会话复位 · interrupted → idle"
-    if kind == "run_summary":
-        return f"运行结束 · {payload.get('status') or payload.get('stop_reason') or 'summary'}"
-    if kind == "run_stopped":
-        return f"运行停止 · {payload.get('reason') or 'stopped'}"
-    if kind == "answer":
-        return _preview(payload.get("text"), 160)
-    if kind == "ctf_action":
-        return (f"{payload.get('action') or 'action'} "
-                f"{payload.get('challenge') or ''}").strip()
-    if kind in {"guard_observation", "guard_reflection"}:
-        return _preview(payload.get("reason") or payload.get("message")
-                        or payload.get("notes") or kind, 160)
-    if kind == "steer_injected":
-        return f"中途引导 · {payload.get('chars') or 0} 字符"
-    if kind in {"tool_authorization", "tool_authorization_rechecked"}:
-        return (f"授权 {payload.get('action') or 'decision'}"
-                f" · {payload.get('name') or payload.get('call_id') or ''}").strip()
-    if kind == "subagent_started":
-        return f"子智能体 · {payload.get('name') or payload.get('agent_id') or ''}".strip()
-    if kind == "subagent_completed":
-        return f"子智能体结束 · {payload.get('status') or 'completed'}"
-    if kind == "run_stopped":
-        return f"运行停止 · {payload.get('reason') or payload.get('phase') or 'stopped'}"
-    if kind == "turn_limit":
-        return f"轮次上限 · {payload.get('limit') or ''}".strip()
+    builder = _SUMMARY_BUILDERS.get(kind)
+    if builder is not None:
+        return builder(kind, payload)
     if kind in ERROR_KINDS:
-        return _preview(payload.get("error") or payload.get("reason") or kind, 160)
+        return _summary_error(kind, payload)
     return kind
 
 
@@ -368,6 +434,194 @@ def runtime_trace_tree(events: Iterable[Mapping[str, Any]],
     return {"trace_id": trace_id, "runs": runs}
 
 
+class _EventContext(NamedTuple):
+    """Fields shared by every row-folding handler."""
+
+    kind: str
+    payload: Mapping[str, Any]
+    at: Any
+    turn: Any
+    step: Any
+    turn_key: Any
+    seq: Any
+
+
+def _event_context(event: Mapping[str, Any], kind: str) -> _EventContext:
+    data = event.get("data")
+    turn = event.get("turn")
+    return _EventContext(
+        kind=kind,
+        payload=data if isinstance(data, Mapping) else {},
+        at=event.get("time") or 0.0,
+        turn=turn,
+        step=event.get("step"),
+        turn_key=turn if turn is not None else event.get("turnId"),
+        seq=event.get("seq"),
+    )
+
+
+class _RuntimeRowFolder:
+    """Mutable fold state for one ``runtime_trace_rows`` call."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.by_call: dict[str, dict[str, Any]] = {}
+        self.by_turn: dict[Any, dict[str, Any]] = {}
+        self.index = 0
+
+    def add(self, row: dict[str, Any]) -> dict[str, Any]:
+        self.index += 1
+        row["index"] = self.index
+        self.rows.append(row)
+        return row
+
+    def fold(self, events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
+            self._fold(event)
+        return self.rows
+
+    def _fold(self, event: Mapping[str, Any]) -> None:
+        kind = str(event.get("kind") or "")
+        context = _event_context(event, kind)
+        handler = _EVENT_FOLDERS.get(kind)
+        if handler is not None:
+            handler(self, context)
+        elif kind in CONTEXT_KINDS:
+            self._fold_context(context)
+        elif kind in ERROR_KINDS:
+            self._fold_error(context)
+
+    def _event_row(self, context: _EventContext, row_kind: str,
+                   phase: str | None = None,
+                   is_error: bool = False) -> dict[str, Any]:
+        phase_fields = {"phase": phase} if phase is not None else {}
+        return {
+            "rowId": f"event:{context.seq}", "kind": row_kind,
+            "text": _runtime_summary(context.kind, context.payload),
+            **phase_fields,
+            "turn": context.turn, "step": context.step,
+            "startedAt": context.at, "timeSeconds": None, "isError": is_error,
+            "sourceSeq": context.seq, "data": context.payload,
+        }
+
+    def _model_row(self, context: _EventContext, phase: str) -> dict[str, Any]:
+        return {
+            "rowId": f"model:{context.turn_key}", "kind": "message",
+            "text": _runtime_summary(context.kind, context.payload),
+            "phase": phase,
+            "turn": context.turn, "step": context.step,
+            "startedAt": context.at, "timeSeconds": None, "isError": False,
+            "sourceSeq": context.seq, "data": context.payload,
+        }
+
+    def _tool_row(self, context: _EventContext, call_id: str,
+                  phase: str) -> dict[str, Any]:
+        return {
+            "rowId": f"tool:{call_id or context.seq}", "kind": "tool",
+            "text": _runtime_summary(context.kind, context.payload),
+            "phase": phase,
+            "turn": context.turn, "step": context.step,
+            "startedAt": context.at, "timeSeconds": None, "isError": False,
+            "callId": call_id or None, "sourceSeq": context.seq,
+            "data": context.payload,
+        }
+
+    def _fold_model_started(self, context: _EventContext) -> None:
+        row = self._model_row(context, "start")
+        row["input"] = context.payload.get("estimated_request_tokens")
+        self.by_turn[context.turn_key] = self.add(row)
+
+    def _fold_model_completed(self, context: _EventContext) -> None:
+        text = _runtime_summary(context.kind, context.payload)
+        row = self.by_turn.get(context.turn_key)
+        if row is None:
+            row = self.add(self._model_row(context, "end"))
+            self.by_turn[context.turn_key] = row
+        row["text"] = text
+        row["phase"] = "end"
+        row["timeSeconds"] = _seconds(context.payload.get("duration_seconds"))
+        row["input"] = context.payload.get("input_tokens")
+        row["output"] = context.payload.get("output_tokens")
+        row["resultSeq"] = context.seq
+        row["isError"] = bool(context.payload.get("blocked"))
+        row["data"] = context.payload
+
+    def _fold_tool_started(self, context: _EventContext) -> None:
+        call_id = str(context.payload.get("call_id") or "")
+        row = self.add(self._tool_row(context, call_id, "start"))
+        if call_id:
+            self.by_call[call_id] = row
+
+    def _fold_tool_completed(self, context: _EventContext) -> None:
+        payload = context.payload
+        call_id = str(payload.get("call_id") or "")
+        row = self.by_call.get(call_id)
+        if row is None:
+            row = self.add(self._tool_row(context, call_id, "end"))
+            if call_id:
+                self.by_call[call_id] = row
+        status = str(payload.get("status") or "")
+        merged = dict(row.get("data") or {})
+        merged.update(payload)
+        row["text"] = _runtime_summary(context.kind, merged)
+        row["phase"] = "end"
+        row["timeSeconds"] = _seconds(payload.get("duration_seconds"))
+        row["isError"] = status in {"failed", "unknown"} or bool(payload.get("error"))
+        row["result"] = status or "completed"
+        row["resultSeq"] = context.seq
+        row["outputChars"] = payload.get("output_chars")
+        row["data"] = merged
+
+    def _fold_compacted(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "compacted"))
+
+    def _fold_answer(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "message"))
+
+    def _fold_ctf_action(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "context"))
+
+    def _fold_run_started(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "system", phase="start"))
+
+    def _fold_run_finished(self, context: _EventContext) -> None:
+        status = str(context.payload.get("status") or "")
+        self.add(self._event_row(context, "system", phase="end",
+                                 is_error=status not in {"", "completed"}))
+
+    def _fold_session_reset(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "system"))
+
+    def _fold_run_summary(self, context: _EventContext) -> None:
+        status = str(context.payload.get("status") or "")
+        self.add(self._event_row(context, "system",
+                                 is_error=status not in {"", "completed"}))
+
+    def _fold_context(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "context",
+                                 is_error=context.kind == "run_stopped"))
+
+    def _fold_error(self, context: _EventContext) -> None:
+        self.add(self._event_row(context, "system", is_error=True))
+
+
+_EVENT_FOLDERS = {
+    "model_started": _RuntimeRowFolder._fold_model_started,
+    "model_completed": _RuntimeRowFolder._fold_model_completed,
+    "tool_started": _RuntimeRowFolder._fold_tool_started,
+    "tool_completed": _RuntimeRowFolder._fold_tool_completed,
+    "context_compacted": _RuntimeRowFolder._fold_compacted,
+    "answer": _RuntimeRowFolder._fold_answer,
+    "ctf_action": _RuntimeRowFolder._fold_ctf_action,
+    "run_started": _RuntimeRowFolder._fold_run_started,
+    "run_finished": _RuntimeRowFolder._fold_run_finished,
+    "session_reset": _RuntimeRowFolder._fold_session_reset,
+    "run_summary": _RuntimeRowFolder._fold_run_summary,
+}
+
+
 def runtime_trace_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Fold normalized runtime events into measurable semantic rows.
 
@@ -378,173 +632,34 @@ def runtime_trace_rows(events: Iterable[Mapping[str, Any]]) -> list[dict[str, An
     不占用行号；行号只发给成功折叠的行。易误解点：时长绝不臆造，
     ``timeSeconds`` 在闭合事件记录前保持 ``None``。
     """
-    rows: list[dict[str, Any]] = []
-    by_call: dict[str, dict[str, Any]] = {}
-    by_turn: dict[Any, dict[str, Any]] = {}
-    index = 0
-
-    def add(row: dict[str, Any]) -> dict[str, Any]:
-        nonlocal index
-        index += 1
-        row["index"] = index
-        rows.append(row)
-        return row
-
-    for event in events:
-        if not isinstance(event, Mapping):
-            continue
-        kind = str(event.get("kind") or "")
-        payload = event.get("data") if isinstance(event.get("data"), Mapping) else {}
-        at = event.get("time") or 0.0
-        turn = event.get("turn")
-        step = event.get("step")
-        turn_key = turn if turn is not None else event.get("turnId")
-        if kind == "model_started":
-            row = add({
-                "rowId": f"model:{turn_key}", "kind": "message",
-                "text": _runtime_summary(kind, payload), "phase": "start",
-                "turn": turn, "step": step, "startedAt": at,
-                "timeSeconds": None, "isError": False,
-                "sourceSeq": event.get("seq"), "data": payload,
-                "input": payload.get("estimated_request_tokens"),
-            })
-            by_turn[turn_key] = row
-            continue
-        if kind == "model_completed":
-            row = by_turn.get(turn_key)
-            if row is None:
-                row = add({
-                    "rowId": f"model:{turn_key}", "kind": "message",
-                    "text": _runtime_summary(kind, payload), "phase": "end",
-                    "turn": turn, "step": step, "startedAt": at,
-                    "timeSeconds": None, "isError": False,
-                    "sourceSeq": event.get("seq"), "data": payload,
-                })
-                by_turn[turn_key] = row
-            row["text"] = _runtime_summary(kind, payload)
-            row["phase"] = "end"
-            row["timeSeconds"] = _seconds(payload.get("duration_seconds"))
-            row["input"] = payload.get("input_tokens")
-            row["output"] = payload.get("output_tokens")
-            row["resultSeq"] = event.get("seq")
-            row["isError"] = bool(payload.get("blocked"))
-            row["data"] = payload
-            continue
-        if kind == "tool_started":
-            call_id = str(payload.get("call_id") or "")
-            row = add({
-                "rowId": f"tool:{call_id or event.get('seq')}", "kind": "tool",
-                "text": _runtime_summary(kind, payload), "phase": "start",
-                "turn": turn, "step": step, "startedAt": at,
-                "timeSeconds": None, "isError": False,
-                "callId": call_id or None, "sourceSeq": event.get("seq"),
-                "data": payload,
-            })
-            if call_id:
-                by_call[call_id] = row
-            continue
-        if kind == "tool_completed":
-            call_id = str(payload.get("call_id") or "")
-            row = by_call.get(call_id)
-            if row is None:
-                row = add({
-                    "rowId": f"tool:{call_id or event.get('seq')}", "kind": "tool",
-                    "text": _runtime_summary(kind, payload), "phase": "end",
-                    "turn": turn, "step": step, "startedAt": at,
-                    "timeSeconds": None, "isError": False,
-                    "callId": call_id or None, "sourceSeq": event.get("seq"),
-                    "data": payload,
-                })
-                if call_id:
-                    by_call[call_id] = row
-            status = str(payload.get("status") or "")
-            merged = dict(row.get("data") or {})
-            merged.update(payload)
-            row["text"] = _runtime_summary(kind, merged)
-            row["phase"] = "end"
-            row["timeSeconds"] = _seconds(payload.get("duration_seconds"))
-            row["isError"] = status in {"failed", "unknown"} or bool(payload.get("error"))
-            row["result"] = status or "completed"
-            row["resultSeq"] = event.get("seq")
-            row["outputChars"] = payload.get("output_chars")
-            row["data"] = merged
-            continue
-        if kind == "context_compacted":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "compacted",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None, "isError": False,
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind == "answer":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "message",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None, "isError": False,
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind == "ctf_action":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "context",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None, "isError": False,
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind == "run_started":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
-                 "text": _runtime_summary(kind, payload), "phase": "start",
-                 "turn": turn, "step": step, "startedAt": at, "timeSeconds": None,
-                 "isError": False, "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind == "run_finished":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
-                 "text": _runtime_summary(kind, payload), "phase": "end",
-                 "turn": turn, "step": step, "startedAt": at, "timeSeconds": None,
-                 "isError": str(payload.get("status") or "") not in {"", "completed"},
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind == "session_reset":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None, "isError": False,
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind == "run_summary":
-            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None,
-                 "isError": str(payload.get("status") or "") not in {"", "completed"},
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind in CONTEXT_KINDS:
-            add({"rowId": f"event:{event.get('seq')}", "kind": "context",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None,
-                 "isError": kind == "run_stopped",
-                 "sourceSeq": event.get("seq"), "data": payload})
-            continue
-        if kind in ERROR_KINDS:
-            add({"rowId": f"event:{event.get('seq')}", "kind": "system",
-                 "text": _runtime_summary(kind, payload), "turn": turn, "step": step,
-                 "startedAt": at, "timeSeconds": None, "isError": True,
-                 "sourceSeq": event.get("seq"), "data": payload})
-    return rows
+    return _RuntimeRowFolder().fold(events)
 
 
-def _router_summary(kind: str, payload: Mapping[str, Any]) -> str:
-    if kind == "commander_requested":
-        codes = payload.get("challenge_codes") or []
-        return (f"指挥官请求 · {len(codes)} 题"
-                f" · {payload.get('model') or 'model'}")
-    if kind == "router_commander":
-        return _preview(payload.get("thought") or payload.get("reasoning")
-                        or payload.get("content") or kind, 160)
-    if kind == "router_commander_merge":
-        return (f"决策合并 · 接受 {len(payload.get('accepted') or [])}"
-                f" · 拒绝 {len(payload.get('rejected') or [])}")
-    if kind == "worker_started":
-        parts = [payload.get("challenge_code"), payload.get("worker_id")]
-        task = payload.get("hypothesis") or payload.get("technique")
-        if task:
-            parts.append("任务 " + _preview(task, 80))
-        return " · ".join(str(part) for part in parts if part) or kind
+def _router_commander_requested(_kind: str, payload: Mapping[str, Any]) -> str:
+    codes = payload.get("challenge_codes") or []
+    return (f"指挥官请求 · {len(codes)} 题"
+            f" · {payload.get('model') or 'model'}")
+
+
+def _router_commander_thought(kind: str, payload: Mapping[str, Any]) -> str:
+    return _preview(payload.get("thought") or payload.get("reasoning")
+                    or payload.get("content") or kind, 160)
+
+
+def _router_commander_merge(_kind: str, payload: Mapping[str, Any]) -> str:
+    return (f"决策合并 · 接受 {len(payload.get('accepted') or [])}"
+            f" · 拒绝 {len(payload.get('rejected') or [])}")
+
+
+def _router_worker_started(kind: str, payload: Mapping[str, Any]) -> str:
+    parts = [payload.get("challenge_code"), payload.get("worker_id")]
+    task = payload.get("hypothesis") or payload.get("technique")
+    if task:
+        parts.append("任务 " + _preview(task, 80))
+    return " · ".join(str(part) for part in parts if part) or kind
+
+
+def _router_generic_summary(kind: str, payload: Mapping[str, Any]) -> str:
     parts = [
         payload.get("challenge_code") or payload.get("challenge"),
         payload.get("worker_id"),
@@ -553,6 +668,19 @@ def _router_summary(kind: str, payload: Mapping[str, Any]) -> str:
     ]
     label = " · ".join(str(part) for part in parts if part)
     return label or kind
+
+
+_ROUTER_SUMMARIES = {
+    "commander_requested": _router_commander_requested,
+    "router_commander": _router_commander_thought,
+    "router_commander_merge": _router_commander_merge,
+    "worker_started": _router_worker_started,
+}
+
+
+def _router_summary(kind: str, payload: Mapping[str, Any]) -> str:
+    builder = _ROUTER_SUMMARIES.get(kind, _router_generic_summary)
+    return builder(kind, payload)
 
 
 def _router_event(row: sqlite3.Row) -> dict[str, Any]:
