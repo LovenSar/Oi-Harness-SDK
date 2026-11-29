@@ -41,6 +41,21 @@ class RunStatus(str, Enum):
     STOP_HOOK_PREVENTED = "stop_hook_prevented"
 
 
+def _require_outcome_token(name: str, value: Any) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ProtocolError(f"domain outcome {name} must be non-empty text")
+    if any(char.isspace() for char in value) or len(value) > 256:
+        raise ProtocolError(f"domain outcome {name} must be a short token")
+
+
+def _require_outcome_evidence(refs: Any) -> None:
+    if (not isinstance(refs, tuple) or len(refs) > 64 or
+            any(not isinstance(item, str) or not item.strip() or len(item) > 1024
+                for item in refs) or
+            len(set(refs)) != len(refs)):
+        raise ProtocolError("domain outcome evidence references are invalid")
+
+
 @dataclass(frozen=True)
 class DomainOutcome:
     """A domain's independently evidenced task result, separate from run status."""
@@ -61,18 +76,10 @@ class DomainOutcome:
 
     def __post_init__(self) -> None:
         for name in ("domain", "task_id", "authority"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise ProtocolError(f"domain outcome {name} must be non-empty text")
-            if any(char.isspace() for char in value) or len(value) > 256:
-                raise ProtocolError(f"domain outcome {name} must be a short token")
+            _require_outcome_token(name, getattr(self, name))
         if not isinstance(self.status, str) or self.status not in self._STATUSES:
             raise ProtocolError("unsupported domain outcome status")
-        if (not isinstance(self.evidence_refs, tuple) or len(self.evidence_refs) > 64 or
-                any(not isinstance(item, str) or not item.strip() or len(item) > 1024
-                    for item in self.evidence_refs) or
-                len(set(self.evidence_refs)) != len(self.evidence_refs)):
-            raise ProtocolError("domain outcome evidence references are invalid")
+        _require_outcome_evidence(self.evidence_refs)
         if self.status == "accepted" and (
                 self.authority not in self._ACCEPTANCE_AUTHORITIES or not self.evidence_refs):
             raise ProtocolError("accepted domain outcome requires trusted authority and evidence")

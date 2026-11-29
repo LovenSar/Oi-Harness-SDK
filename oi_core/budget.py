@@ -210,36 +210,9 @@ class CheckpointedRequestBudget:
         if state is None:
             self.request_budget = RequestAttemptBudget(max_attempts, max_tokens)
             return
-
-        has_prior_work = bool(state.turn or state.model_calls or state.request_attempts
-                              or state.accounted_model_tokens or state.reserved_model_tokens)
-        version = state.budget_accounting_version
-        if version not in (0, self.ACCOUNTING_VERSION):
-            raise BudgetCheckpointError("unsupported run budget checkpoint version")
-        if version == 0 and has_prior_work:
-            raise BudgetCheckpointError("prior checkpoint has no reliable budget accounting")
-        if version == self.ACCOUNTING_VERSION:
-            saved_attempt_limit = state.budget_max_request_attempts
-            saved_token_limit = state.budget_max_model_tokens
-            if (saved_attempt_limit is None or saved_attempt_limit < 0
-                    or (saved_token_limit is not None and saved_token_limit < 0)):
-                raise BudgetCheckpointError("checkpoint is missing its request-attempt budget")
-            if (saved_token_limit is None and max_tokens is not None and has_prior_work):
-                raise BudgetCheckpointError(
-                    "checkpoint has no token usage for its earlier model calls")
-            self.max_attempts = min(saved_attempt_limit, max_attempts)
-            if saved_token_limit is None:
-                self.max_tokens = max_tokens
-            elif max_tokens is None:
-                self.max_tokens = saved_token_limit
-            else:
-                self.max_tokens = min(saved_token_limit, max_tokens)
-
-        counters = (state.request_attempts, state.accounted_model_tokens,
-                    state.reserved_model_tokens)
-        if any(type(value) is not int or value < 0 for value in counters):
-            raise BudgetCheckpointError("checkpoint contains invalid budget counters")
-        initial_tokens = state.accounted_model_tokens + state.reserved_model_tokens
+        self.max_attempts, self.max_tokens = self._restore_limits(
+            state, max_attempts, max_tokens)
+        initial_tokens = self._restore_counters(state)
         state.runtime = "core"
         state.budget_accounting_version = self.ACCOUNTING_VERSION
         state.budget_max_request_attempts = self.max_attempts
@@ -252,6 +225,44 @@ class CheckpointedRequestBudget:
             initial_tokens_used=initial_tokens,
             on_reserve=self._persist_reservation,
         )
+
+    def _restore_limits(self, state, max_attempts: int,
+                        max_tokens: int | None) -> tuple[int, int | None]:
+        """Validate the saved accounting version and merge saved limits."""
+        has_prior_work = bool(state.turn or state.model_calls or state.request_attempts
+                              or state.accounted_model_tokens or state.reserved_model_tokens)
+        version = state.budget_accounting_version
+        if version not in (0, self.ACCOUNTING_VERSION):
+            raise BudgetCheckpointError("unsupported run budget checkpoint version")
+        if version == 0 and has_prior_work:
+            raise BudgetCheckpointError("prior checkpoint has no reliable budget accounting")
+        if version != self.ACCOUNTING_VERSION:
+            return max_attempts, max_tokens
+        saved_attempt_limit = state.budget_max_request_attempts
+        saved_token_limit = state.budget_max_model_tokens
+        if (saved_attempt_limit is None or saved_attempt_limit < 0
+                or (saved_token_limit is not None and saved_token_limit < 0)):
+            raise BudgetCheckpointError("checkpoint is missing its request-attempt budget")
+        if (saved_token_limit is None and max_tokens is not None and has_prior_work):
+            raise BudgetCheckpointError(
+                "checkpoint has no token usage for its earlier model calls")
+        restored_attempts = min(saved_attempt_limit, max_attempts)
+        if saved_token_limit is None:
+            restored_tokens = max_tokens
+        elif max_tokens is None:
+            restored_tokens = saved_token_limit
+        else:
+            restored_tokens = min(saved_token_limit, max_tokens)
+        return restored_attempts, restored_tokens
+
+    @staticmethod
+    def _restore_counters(state) -> int:
+        """Validate saved counters and return the initial accounted-token total."""
+        counters = (state.request_attempts, state.accounted_model_tokens,
+                    state.reserved_model_tokens)
+        if any(type(value) is not int or value < 0 for value in counters):
+            raise BudgetCheckpointError("checkpoint contains invalid budget counters")
+        return state.accounted_model_tokens + state.reserved_model_tokens
 
     def _sync_state(self, attempts: int, tokens_used: int,
                     tokens_reserved: int) -> None:
