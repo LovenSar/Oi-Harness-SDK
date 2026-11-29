@@ -867,104 +867,10 @@ class RunLoopMixin:
                     continue
                 break
 
-            self.lifecycle.transition(LifecycleState.TOOLS_PENDING)
-            self.lifecycle.transition(LifecycleState.TOOLS_RUNNING)
-            calls_seen.extend(calls)
-            invocation_ids.update(call.id for call in calls)
-            for call in calls:
-                self._emit("tool_started", call_id=call.id, name=call.name,
-                           ordinal=call.ordinal,
-                           arguments=_preview_arguments(call.arguments))
-            if self._journal_error: break
-            if self.journal is not None:
-                try:
-                    self.journal.start_tool_calls(self.run_id, calls)
-                except Exception as exc:
-                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_override(status, error)
-                    break
-            results = self._execute_calls(calls)
-            self._tool_seconds += sum(
-                self._tool_timings.get(result.call_id, 0.0) for result in results)
-            self.lifecycle.transition(LifecycleState.RESULTS_COMMITTED)
-            results_seen.extend(results)
-            if self.journal is not None:
-                try:
-                    for result in results:
-                        self.journal.finish_tool_call(self.run_id, result)
-                except Exception as exc:
-                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_override(status, error)
-                    break
-            for result in results:
-                self._emit("tool_completed", call_id=result.call_id, name=result.name,
-                           status=result.status, side_effect_unknown=result.side_effect_unknown,
-                           duration_seconds=round(
-                               self._tool_timings.get(result.call_id, 0.0), 3),
-                           output_chars=len(result.output or ""),
-                           output_preview=_preview(result.output,
-                                                   TOOL_OUTPUT_PREVIEW),
-                           error=(result.error or "")[:500],
-                           artifact_uri=result.artifact_uri or "")
-            if self._journal_error: break
-            try:
-                result_messages = self.model.format_tool_results(results)
-                if any(not isinstance(item, Mapping) for item in result_messages):
-                    raise ProtocolError("tool result adapter must return message objects")
-            except Exception as exc:
-                decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
-                status, error = decision.status or RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
-                self._emit("runtime_error", category="protocol", error=error)
-                status, error = self._persistence_override(status, error)
-                break
-            if self.journal is not None:
-                try:
-                    self.journal.commit_tool_results(self.session_id, self.run_id,
-                                                     results, result_messages)
-                except Exception as exc:
-                    self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_override(status, error)
-                    break
-            self._append(result_messages)
-            # 触发点③：工具批完成后落盘，位置已由消息落账事务先行持久化。
-            self._save_checkpoint("tool_batch", turns,
-                                  unfinished_calls=_unfinished_ids())
-            try:
-                self.hooks.call("after_results", self.messages)
-            except Exception as exc:
-                status, error = RunStatus.RUNTIME_ERROR, f"after-results hook failed: {exc}"[:1000]
-                self._emit("runtime_error", category="hook", error=error)
-                status, error = self._persistence_override(status, error)
-                break
-            needs_followup = True
-            unknown_ids = [r.call_id for r in results if r.side_effect_unknown]
-            approval_ids = [r.call_id for r in results if r.status == "approval_required"]
-            failed_approval_records = [r for r in results if r.status == "not_started"
-                and r.error.startswith("approval request persistence failed:")]
-            decision = self._decide(ControlEvent.TOOLS_COMPLETED,
-                side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
-                approval_persist_failed=bool(failed_approval_records))
-            if decision.status is RunStatus.NEEDS_RECONCILIATION:
-                status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
-                self._emit("needs_reconciliation", calls=unknown_ids)
-                status, error = self._persistence_override(status, error)
-                break
-            if decision.status is RunStatus.PERSISTENCE_ERROR:
-                status, error = RunStatus.PERSISTENCE_ERROR, failed_approval_records[0].error
-                self._emit("runtime_error", category="approval", error=error)
-                status, error = self._persistence_override(status, error)
-                break
-            if decision.status is RunStatus.WAITING_APPROVAL:
-                status, error = RunStatus.WAITING_APPROVAL, "one or more tool calls require explicit authorization"
-                # 触发点②：进入审批等待前落盘，待审批 id 一并记入 checkpoint。
-                self._save_checkpoint("before_approval", turns,
-                                      unfinished_calls=_unfinished_ids(),
-                                      pending_approvals=approval_ids)
-                self._emit("run_waiting_approval", calls=approval_ids)
-                status, error = self._persistence_override(status, error)
-                break
-            status = self._stop_status() or RunStatus.COMPLETED
-            if status != RunStatus.COMPLETED:
+            action, status, error, error_kind, needs_followup = self._run_tool_batch(
+                calls, calls_seen, results_seen, invocation_ids,
+                status, error, error_kind, turns, _unfinished_ids)
+            if action == "break":
                 break
 
         # 循环因轮次用尽正常退出时，循环内没有收口点；这里补最后一次检查。
@@ -1098,6 +1004,121 @@ class RunLoopMixin:
             self._emit("runtime_error", category="hook", error=error)
             status, error = self._persistence_override(status, error)
         return "break", status, error, error_kind
+
+    def _run_tool_batch(self, calls, calls_seen, results_seen,
+                         invocation_ids, status, error, error_kind, turns,
+                         unfinished_ids
+                         ) -> tuple[str, RunStatus, str, str, bool]:
+        """执行一批工具调用并收口，返回 (action, status, error, error_kind, needs_followup)。
+
+        职责：生命周期推进、工具执行、journal 落账、结果格式化、checkpoint、
+        after_results 钩子、对账/审批终态判定。
+        返回：action 为 "continue" 时调用方进入下一轮，"break" 时结束本次 run。
+        易误解点：本方法会原地扩展 calls_seen/results_seen/invocation_ids；
+        unfinished_ids 是 _run 的局部闭包，必须在调用时传入。
+        """
+        # 提前返回路径也要能带上该标志；只有完整执行完工具批才置 True。
+        needs_followup = False
+        self.lifecycle.transition(LifecycleState.TOOLS_PENDING)
+        self.lifecycle.transition(LifecycleState.TOOLS_RUNNING)
+        calls_seen.extend(calls)
+        invocation_ids.update(call.id for call in calls)
+        for call in calls:
+            self._emit("tool_started", call_id=call.id, name=call.name,
+                       ordinal=call.ordinal,
+                       arguments=_preview_arguments(call.arguments))
+        if self._journal_error: return "break", status, error, error_kind, needs_followup
+        if self.journal is not None:
+            try:
+                self.journal.start_tool_calls(self.run_id, calls)
+            except Exception as exc:
+                self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                status, error = self._persistence_override(status, error)
+                return "break", status, error, error_kind, needs_followup
+        results = self._execute_calls(calls)
+        self._tool_seconds += sum(
+            self._tool_timings.get(result.call_id, 0.0) for result in results)
+        self.lifecycle.transition(LifecycleState.RESULTS_COMMITTED)
+        results_seen.extend(results)
+        if self.journal is not None:
+            try:
+                for result in results:
+                    self.journal.finish_tool_call(self.run_id, result)
+            except Exception as exc:
+                self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                status, error = self._persistence_override(status, error)
+                return "break", status, error, error_kind, needs_followup
+        for result in results:
+            self._emit("tool_completed", call_id=result.call_id, name=result.name,
+                       status=result.status, side_effect_unknown=result.side_effect_unknown,
+                       duration_seconds=round(
+                           self._tool_timings.get(result.call_id, 0.0), 3),
+                       output_chars=len(result.output or ""),
+                       output_preview=_preview(result.output,
+                                               TOOL_OUTPUT_PREVIEW),
+                       error=(result.error or "")[:500],
+                       artifact_uri=result.artifact_uri or "")
+        if self._journal_error: return "break", status, error, error_kind, needs_followup
+        try:
+            result_messages = self.model.format_tool_results(results)
+            if any(not isinstance(item, Mapping) for item in result_messages):
+                raise ProtocolError("tool result adapter must return message objects")
+        except Exception as exc:
+            decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+            status, error = decision.status or RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
+            self._emit("runtime_error", category="protocol", error=error)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
+        if self.journal is not None:
+            try:
+                self.journal.commit_tool_results(self.session_id, self.run_id,
+                                                 results, result_messages)
+            except Exception as exc:
+                self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                status, error = self._persistence_override(status, error)
+                return "break", status, error, error_kind, needs_followup
+        self._append(result_messages)
+        # 触发点③：工具批完成后落盘，位置已由消息落账事务先行持久化。
+        self._save_checkpoint("tool_batch", turns,
+                              unfinished_calls=unfinished_ids())
+        try:
+            self.hooks.call("after_results", self.messages)
+        except Exception as exc:
+            status, error = RunStatus.RUNTIME_ERROR, f"after-results hook failed: {exc}"[:1000]
+            self._emit("runtime_error", category="hook", error=error)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
+        needs_followup = True
+        unknown_ids = [r.call_id for r in results if r.side_effect_unknown]
+        approval_ids = [r.call_id for r in results if r.status == "approval_required"]
+        failed_approval_records = [r for r in results if r.status == "not_started"
+            and r.error.startswith("approval request persistence failed:")]
+        decision = self._decide(ControlEvent.TOOLS_COMPLETED,
+            side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
+            approval_persist_failed=bool(failed_approval_records))
+        if decision.status is RunStatus.NEEDS_RECONCILIATION:
+            status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
+            self._emit("needs_reconciliation", calls=unknown_ids)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
+        if decision.status is RunStatus.PERSISTENCE_ERROR:
+            status, error = RunStatus.PERSISTENCE_ERROR, failed_approval_records[0].error
+            self._emit("runtime_error", category="approval", error=error)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
+        if decision.status is RunStatus.WAITING_APPROVAL:
+            status, error = RunStatus.WAITING_APPROVAL, "one or more tool calls require explicit authorization"
+            # 触发点②：进入审批等待前落盘，待审批 id 一并记入 checkpoint。
+            self._save_checkpoint("before_approval", turns,
+                                  unfinished_calls=unfinished_ids(),
+                                  pending_approvals=approval_ids)
+            self._emit("run_waiting_approval", calls=approval_ids)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
+        status = self._stop_status() or RunStatus.COMPLETED
+        if status != RunStatus.COMPLETED:
+            return "break", status, error, error_kind, needs_followup
+        return "continue", status, error, error_kind, needs_followup
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({
         RunStatus.MODEL_ERROR,
