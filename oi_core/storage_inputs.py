@@ -12,56 +12,83 @@ from .storage_common import RequestIdConflict, RuntimeStoreError, encode_json as
 class SessionInputStorageMixin:
     """Persist accepted user inputs and their UI events in the runtime journal."""
 
+    @staticmethod
+    def _validate_input_identity(kind: str, input_id: str, text: str) -> None:
+        if kind not in {"active", "queue", "steer"}:
+            raise ValueError("input kind must be active, queue, or steer")
+        if (not isinstance(input_id, str) or not input_id or not isinstance(text, str)
+                or not text.strip()):
+            raise ValueError("input id and text must be non-empty text")
+
+    @staticmethod
+    def _prepare_request_record(session_id: str, input_id: str, kind: str, text: str,
+                                request: RunRequest | Mapping[str, Any] | None
+                                ) -> tuple[str, RunRequest | None]:
+        if request is None:
+            return "{}", None
+        try:
+            request_record = (request if isinstance(request, RunRequest)
+                              else RunRequest.from_dict(request))
+        except ProtocolError as exc:
+            raise RuntimeStoreError(f"invalid run request: {exc}") from exc
+        if (request_record.request_id != input_id or request_record.session_id != session_id or
+                request_record.input_text != text or
+                (kind == "steer") != (request_record.operation == "steer")):
+            raise RuntimeStoreError("run request does not match its accepted session input")
+        return _json(request_record.to_dict()), request_record
+
+    @staticmethod
+    def _input_already_accepted(db: Any, input_id: str, session_id: str, kind: str,
+                                text: str, request_json: str,
+                                request_record: RunRequest | None) -> bool:
+        """Return True for an identical replay; raise when the key is bound elsewhere."""
+        existing = db.execute("""SELECT session_id,kind,text,request_json FROM session_inputs
+            WHERE input_id=?""", (input_id,)).fetchone()
+        if existing is None:
+            return False
+        same_request = (existing["session_id"] == session_id and
+                        existing["text"] == text and
+                        existing["request_json"] == request_json and
+                        (request_record is not None or existing["kind"] == kind))
+        if not same_request:
+            raise RequestIdConflict("request id is already bound to different input")
+        return True
+
+    @staticmethod
+    def _insert_accepted_input(db: Any, session_id: str, input_id: str, kind: str,
+                               text: str, request_json: str, created: float) -> None:
+        row = db.execute("SELECT status FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if row is None:
+            raise RuntimeStoreError(f"unknown session {session_id}")
+        if row["status"] not in {"idle", "running"}:
+            raise RuntimeStoreError(f"cannot accept input while session is {row['status']}")
+        if kind == "active" and row["status"] != "idle":
+            raise RuntimeStoreError("cannot start an input while another run owns the session")
+        ordinal = db.execute(
+            "SELECT COALESCE(MAX(ordinal), 0)+1 FROM session_inputs WHERE session_id=?",
+            (session_id,),
+        ).fetchone()[0]
+        db.execute("""INSERT INTO session_inputs
+            (input_id,session_id,ordinal,kind,text,request_json,status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,'pending',?,?)""",
+                   (input_id, session_id, ordinal, kind, text, request_json,
+                    created, created))
+
     def append_session_input(self, session_id: str, input_id: str, kind: str,
                              text: str, event: Mapping[str, Any], *,
                              request: RunRequest | Mapping[str, Any] | None = None
                              ) -> tuple[dict[str, Any] | None, bool]:
         """Atomically persist an input once and pair its first acceptance with a UI event."""
-        if kind not in {"active", "queue", "steer"}:
-            raise ValueError("input kind must be active, queue, or steer")
-        if (not isinstance(input_id, str) or not input_id or not isinstance(text, str) or
-                not text.strip()):
-            raise ValueError("input id and text must be non-empty text")
-        request_json = "{}"
-        request_record = None
-        if request is not None:
-            try:
-                request_record = (request if isinstance(request, RunRequest)
-                                  else RunRequest.from_dict(request))
-            except ProtocolError as exc:
-                raise RuntimeStoreError(f"invalid run request: {exc}") from exc
-            if (request_record.request_id != input_id or request_record.session_id != session_id or
-                    request_record.input_text != text or
-                    (kind == "steer") != (request_record.operation == "steer")):
-                raise RuntimeStoreError("run request does not match its accepted session input")
-            request_json = _json(request_record.to_dict())
+        self._validate_input_identity(kind, input_id, text)
+        request_json, request_record = self._prepare_request_record(
+            session_id, input_id, kind, text, request)
         created = time.time()
         with self._transaction() as db:
-            existing = db.execute("""SELECT session_id,kind,text,request_json FROM session_inputs
-                WHERE input_id=?""", (input_id,)).fetchone()
-            if existing is not None:
-                same_request = (existing["session_id"] == session_id and
-                                existing["text"] == text and
-                                existing["request_json"] == request_json and
-                                (request_record is not None or existing["kind"] == kind))
-                if not same_request:
-                    raise RequestIdConflict("request id is already bound to different input")
+            if self._input_already_accepted(db, input_id, session_id, kind, text,
+                                            request_json, request_record):
                 return None, False
-            row = db.execute("SELECT status FROM sessions WHERE id=?", (session_id,)).fetchone()
-            if row is None:
-                raise RuntimeStoreError(f"unknown session {session_id}")
-            if row["status"] not in {"idle", "running"}:
-                raise RuntimeStoreError(f"cannot accept input while session is {row['status']}")
-            if kind == "active" and row["status"] != "idle":
-                raise RuntimeStoreError("cannot start an input while another run owns the session")
-            ordinal = db.execute(
-                "SELECT COALESCE(MAX(ordinal), 0)+1 FROM session_inputs WHERE session_id=?",
-                (session_id,),
-            ).fetchone()[0]
-            db.execute("""INSERT INTO session_inputs
-                (input_id,session_id,ordinal,kind,text,request_json,status,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,'pending',?,?)""",
-                       (input_id, session_id, ordinal, kind, text, request_json, created, created))
+            self._insert_accepted_input(db, session_id, input_id, kind, text,
+                                        request_json, created)
             return self._append_ui_event_tx(db, session_id, event, created), True
 
     def promote_session_input(self, session_id: str, input_id: str,
