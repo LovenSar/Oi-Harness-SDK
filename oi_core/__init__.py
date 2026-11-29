@@ -20,6 +20,14 @@ __version__ = "0.1.0"
 
 from .adapter_contract import assert_adapter_contract, validate_adapter
 from .adapter_protocol import AdapterProtocol
+from .adapter_registry import (
+    ADAPTER_ENTRY_POINT_GROUP,
+    AdapterDiscoveryError,
+    AdapterLoadError,
+    discover_adapters,
+    load_adapter,
+    validate_discovered,
+)
 from .artifacts import spill_output
 from .budget import RequestAttemptBudget
 from .capabilities import (
@@ -54,6 +62,20 @@ from .tasks.protocol import (
     SubtaskUsage,
     outcome_for_run_status,
 )
+from .worker import (
+    WorkerTaskFile,
+    run_worker,
+    stable_run_id,
+    synthesize_receipt,
+    write_receipt,
+)
+from .orchestration.tasks import (
+    SUCCESS_OUTCOMES,
+    SequentialOrchestrator,
+    TaskNode,
+    TaskOrchestrator,
+    TaskPlan,
+)
 from .context import compact_messages
 from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
 from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
@@ -84,6 +106,8 @@ from .verifier import (
 __all__ = [
     "__version__",
     "AdapterProtocol", "validate_adapter", "assert_adapter_contract",
+    "ADAPTER_ENTRY_POINT_GROUP", "discover_adapters", "load_adapter",
+    "validate_discovered", "AdapterDiscoveryError", "AdapterLoadError",
     "AgentRuntime", "RuntimeHooks", "ContextualModelAdapter",
     "ModelRequestContext", "ModelResponse", "ProtocolError", "DomainOutcome",
     "RunResult", "RunStatus", "RuntimeEvent", "ToolCall", "ToolResult",
@@ -97,6 +121,10 @@ __all__ = [
     "TaskAdapter", "TaskDriver", "TurnDecision",
     "SUBTASK_CONTRACT_VERSION", "SubtaskGrant", "SubtaskLimits",
     "SubtaskReceipt", "SubtaskUsage", "outcome_for_run_status",
+    "WorkerTaskFile", "run_worker", "stable_run_id",
+    "synthesize_receipt", "write_receipt",
+    "SUCCESS_OUTCOMES", "SequentialOrchestrator", "TaskNode",
+    "TaskOrchestrator", "TaskPlan",
     "DomainCapabilities", "capabilities_from_parts",
     "default_capabilities", "RetainedValuePolicy", "NullRetainedValuePolicy",
     "TOOL_SPECS",

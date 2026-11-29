@@ -1,0 +1,143 @@
+"""编排器契约：计划校验、依赖排序、逐节点派发与回执收集。"""
+from __future__ import annotations
+
+import pytest
+
+from oi_core.orchestration import (
+    SequentialOrchestrator,
+    TaskNode,
+    TaskPlan,
+)
+from oi_core.tasks.protocol import (
+    SUBTASK_CONTRACT_VERSION,
+    SubtaskLimits,
+    SubtaskReceipt,
+)
+
+
+def _receipt(child_id: str, outcome: str = "completed") -> SubtaskReceipt:
+    return SubtaskReceipt(
+        contract_version=SUBTASK_CONTRACT_VERSION,
+        child_id=child_id, parent_id="orchestrator", run_id=f"run:{child_id}",
+        outcome=outcome)
+
+
+def _plan(*nodes: TaskNode) -> TaskPlan:
+    return TaskPlan(plan_id="p1", nodes=tuple(nodes))
+
+
+def test_nodes_run_in_plan_order_without_dependencies():
+    seen: list[str] = []
+
+    def runner(node, grant):
+        seen.append(node.task_id)
+        return _receipt(grant.child_id)
+
+    receipts = SequentialOrchestrator(runner).run(
+        _plan(TaskNode("a", "echo"), TaskNode("b", "echo")))
+
+    assert seen == ["a", "b"]
+    assert [r.child_id for r in receipts] == ["p1:a", "p1:b"]
+
+
+def test_dependencies_override_plan_order():
+    seen: list[str] = []
+
+    def runner(node, grant):
+        seen.append(node.task_id)
+        return _receipt(grant.child_id)
+
+    plan = _plan(
+        TaskNode("c", "echo", depends_on=("b",)),
+        TaskNode("a", "echo"),
+        TaskNode("b", "echo", depends_on=("a",)),
+    )
+
+    SequentialOrchestrator(runner).run(plan)
+
+    assert seen == ["a", "b", "c"]
+
+
+def test_cycle_is_rejected():
+    plan = _plan(
+        TaskNode("a", "echo", depends_on=("b",)),
+        TaskNode("b", "echo", depends_on=("a",)),
+    )
+    with pytest.raises(ValueError, match="cycle"):
+        plan.order()
+
+
+def test_unknown_dependency_is_rejected_at_plan_construction():
+    with pytest.raises(ValueError, match="unknown task"):
+        _plan(TaskNode("a", "echo", depends_on=("ghost",)))
+
+
+def test_duplicate_task_ids_are_rejected():
+    with pytest.raises(ValueError, match="duplicate"):
+        _plan(TaskNode("a", "echo"), TaskNode("a", "echo"))
+
+
+def test_self_dependency_is_rejected_on_the_node():
+    with pytest.raises(ValueError, match="itself"):
+        TaskNode("a", "echo", depends_on=("a",))
+
+
+def test_empty_plan_is_rejected():
+    with pytest.raises(ValueError, match="at least one node"):
+        TaskPlan(plan_id="p1", nodes=())
+
+
+def test_fail_fast_stops_after_a_non_completed_receipt():
+    seen: list[str] = []
+
+    def runner(node, grant):
+        seen.append(node.task_id)
+        return _receipt(grant.child_id, "failed" if node.task_id == "a" else "completed")
+
+    receipts = SequentialOrchestrator(runner, fail_fast=True).run(
+        _plan(TaskNode("a", "echo"), TaskNode("b", "echo")))
+
+    assert seen == ["a"]
+    assert [r.outcome for r in receipts] == ["failed"]
+
+
+def test_continue_mode_runs_every_node():
+    seen: list[str] = []
+
+    def runner(node, grant):
+        seen.append(node.task_id)
+        return _receipt(grant.child_id, "failed" if node.task_id == "a" else "completed")
+
+    receipts = SequentialOrchestrator(runner, fail_fast=False).run(
+        _plan(TaskNode("a", "echo"), TaskNode("b", "echo")))
+
+    assert seen == ["a", "b"]
+    assert [r.outcome for r in receipts] == ["failed", "completed"]
+
+
+def test_grant_is_stable_for_the_same_plan_and_node():
+    plan = _plan(TaskNode("a", "echo", limits=SubtaskLimits(max_seconds=30)))
+    orchestrator = SequentialOrchestrator(lambda node, grant: _receipt(grant.child_id))
+    node = plan.nodes[0]
+
+    first = orchestrator.grant_for(plan, node)
+    second = orchestrator.grant_for(plan, node)
+
+    assert first == second
+    assert first.child_id == "p1:a"
+    assert first.parent_id == "orchestrator"
+    assert first.depth == 1
+    assert first.limits.max_seconds == 30
+
+
+def test_runner_must_return_a_receipt():
+    orchestrator = SequentialOrchestrator(lambda node, grant: {"outcome": "completed"})
+    with pytest.raises(TypeError, match="SubtaskReceipt"):
+        orchestrator.run(_plan(TaskNode("a", "echo")))
+
+
+def test_receipts_are_returned_unchanged():
+    expected = _receipt("p1:a", "timed_out")
+    orchestrator = SequentialOrchestrator(lambda node, grant: expected)
+
+    assert orchestrator.run(_plan(TaskNode("a", "echo"))) == [expected]

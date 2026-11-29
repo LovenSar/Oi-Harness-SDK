@@ -7,9 +7,15 @@ from .commander import (
 from .mailbox import (
     MAX_MESSAGE_CHARS, MESSAGE_KINDS, MailboxError, MailboxStore, send_message,
 )
+from .tasks import (
+    SUCCESS_OUTCOMES, SequentialOrchestrator, TaskNode, TaskOrchestrator,
+    TaskPlan, TaskRunner,
+)
 
 __all__ = [
     "Advice", "Commander", "CommanderConfig", "CommanderError",
     "MAX_MESSAGE_CHARS", "MESSAGE_KINDS", "MailboxError", "MailboxStore",
     "parse_advice", "send_message",
+    "SUCCESS_OUTCOMES", "SequentialOrchestrator", "TaskNode",
+    "TaskOrchestrator", "TaskPlan", "TaskRunner",
 ]
