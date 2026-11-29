@@ -46,6 +46,14 @@ from .contracts import (
     ToolResult,
 )
 from .task_driver import TaskAdapter, TaskDriver, TurnDecision
+from .tasks.protocol import (
+    SUBTASK_CONTRACT_VERSION,
+    SubtaskGrant,
+    SubtaskLimits,
+    SubtaskReceipt,
+    SubtaskUsage,
+    outcome_for_run_status,
+)
 from .context import compact_messages
 from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
 from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
@@ -87,6 +95,8 @@ __all__ = [
     "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
     "select_verifier", "completion_label", "COMPLETION_LABELS",
     "TaskAdapter", "TaskDriver", "TurnDecision",
+    "SUBTASK_CONTRACT_VERSION", "SubtaskGrant", "SubtaskLimits",
+    "SubtaskReceipt", "SubtaskUsage", "outcome_for_run_status",
     "DomainCapabilities", "capabilities_from_parts",
     "default_capabilities", "RetainedValuePolicy", "NullRetainedValuePolicy",
     "TOOL_SPECS",

@@ -256,3 +256,15 @@ def test_unknown_run_status_falls_back_to_failed():
     assert outcome_for_run_status("") == "failed"
     with pytest.raises(ValueError):
         outcome_for_run_status(7)
+
+
+def test_subtask_wire_types_are_part_of_the_public_surface():
+    """An adapter author imports the cross-process contract from ``oi_core``."""
+    import oi_core
+
+    assert oi_core.SUBTASK_CONTRACT_VERSION == SUBTASK_CONTRACT_VERSION
+    assert oi_core.SubtaskGrant is SubtaskGrant
+    assert oi_core.SubtaskLimits is SubtaskLimits
+    assert oi_core.SubtaskReceipt is SubtaskReceipt
+    assert oi_core.SubtaskUsage is SubtaskUsage
+    assert oi_core.outcome_for_run_status is outcome_for_run_status
