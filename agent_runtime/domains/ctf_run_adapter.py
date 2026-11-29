@@ -23,6 +23,7 @@ from ..orchestration import MailboxError, MailboxStore
 from ..task_driver import TaskAdapter, TurnDecision
 from ..tools import shell_exit_code
 from adapters.ctf import ctf_capabilities
+from adapters.ctf.outcome import ctf_task_outcome
 from adapters.ctf.verifier import iter_flag_candidates
 from .ctf import CTFToolExecutor
 from .ctf_blackboard import ENV_KEY, mark_explored, unexplored_leads
@@ -1405,10 +1406,17 @@ class CTFRunAdapter(TaskAdapter):
             self.state.write(self.work_dir / "runtime_state.json")
         except OSError as exc:
             services.log(f"[!] could not persist runtime state: {exc}")
+        task_id = str(getattr(self, "request_id", "") or "").strip() or "ctf-task"
+        if any(character.isspace() for character in task_id) or len(task_id) > 256:
+            task_id = "ctf-task"
+        domain_outcome = ctf_task_outcome(
+            self.task, self.solved, task_id=task_id,
+            pending_reconciliation=self.state.pending_reconciliation)
         result = {
             "answers": self.answers, "solved": self.solved,
             "tool_calls_made": self.tool_calls_made,
             "stop_reason": self.stop_reason, "fully_solved": fully,
+            "domain_outcome": domain_outcome.to_dict(),
             "schema_version": 3, "runtime": "core", "turns": self.turns_used,
             "model_calls": self.model_calls, "request_attempts": self.request_attempts,
             "max_request_attempts": self.max_request_attempts,
