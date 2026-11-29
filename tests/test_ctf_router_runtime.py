@@ -25,7 +25,12 @@ from agent_runtime.domains.ctf_router.scheduler import Scheduler
 from agent_runtime.domains.ctf_router.supervisor import RouterSupervisor
 from agent_runtime.domains.ctf_router.verifier import FlagVerifier
 from agent_runtime.domains.ctf_router.worker import (
-    CommandWorker, FakeWorker, WorkerTask, _prepare_work_dir,
+    CommandWorker, DEFAULT_PARENT_ID, FakeWorker, FakeWorkerHandle, WorkerTask,
+    _prepare_work_dir, _synthesize_receipt,
+)
+from oi_core.tasks.protocol import (
+    SUBTASK_CONTRACT_VERSION, SubtaskGrant, SubtaskLimits, SubtaskReceipt,
+    SubtaskUsage,
 )
 
 
@@ -2226,3 +2231,143 @@ def test_worker_work_seconds_survive_a_new_board_instance(tmp_path):
         assert reopened.worker_work_seconds() == {"worker-1": 42.5}
     finally:
         reopened.close()
+
+
+# ---------------------------------------------------------------------------
+# out-of-process grant / receipt (subtask contract v1)
+# ---------------------------------------------------------------------------
+def _grant_task_for(supervisor, board, tmp_path, *, mode="scout",
+                    budget_seconds=120, worker_id="worker-1"):
+    challenge = board.get_challenge("C1")
+    intent = Intent(intent_id="intent-1", challenge_code="C1",
+                    worker_id=worker_id, hypothesis="h", technique="t",
+                    signature=f"{mode}:{worker_id}")
+    return supervisor._worker_task(challenge, worker_id, intent, fresh=True,
+                                   mode=mode, budget_seconds=budget_seconds)
+
+
+def _receipt_payload(*, child_id="worker-1", run_id="run-1",
+                     domain_status="progress", tool_uses=4,
+                     input_tokens=1200):
+    return SubtaskReceipt(
+        contract_version=SUBTASK_CONTRACT_VERSION, child_id=child_id,
+        parent_id=DEFAULT_PARENT_ID, run_id=run_id, outcome="completed",
+        usage=SubtaskUsage(tool_uses=tool_uses, input_tokens=input_tokens,
+                           usage_complete=True),
+        domain="ctf", domain_status=domain_status).to_dict()
+
+
+def test_worker_task_writes_a_grant_with_the_wall_clock_budget(board, tmp_path):
+    seed(board, ["C1"])
+    clock = FakeClock()
+    supervisor = make_supervisor(board, FakePlatform(board.list_challenges()),
+                                 FakeWorker(_idle), clock)
+
+    task = _grant_task_for(supervisor, board, tmp_path)
+    grant = SubtaskGrant.from_dict(task.to_dict()["grant"])
+
+    assert grant.child_id == "worker-1"
+    assert grant.parent_id == DEFAULT_PARENT_ID
+    assert grant.depth == 1
+    assert grant.limits.max_seconds == 120
+    assert grant.limits.deadline_epoch == clock.now + 120
+
+
+def test_solve_grant_has_no_wall_clock_limit(board, tmp_path):
+    seed(board, ["C1"])
+    supervisor = make_supervisor(board, FakePlatform(board.list_challenges()),
+                                 FakeWorker(_idle), FakeClock())
+
+    task = _grant_task_for(supervisor, board, tmp_path, mode="solve",
+                           budget_seconds=None)
+    grant = SubtaskGrant.from_dict(task.to_dict()["grant"])
+
+    assert grant.limits.max_seconds is None
+    assert grant.limits.deadline_epoch is None
+
+
+def test_validated_receipt_usage_wins_over_legacy_counters(board, tmp_path):
+    seed(board, ["C1"])
+    supervisor = make_supervisor(board, FakePlatform(board.list_challenges()),
+                                 FakeWorker(_idle), FakeClock())
+    task = WorkerTask(worker_id="worker-1", challenge_code="C1",
+                      intent_id="intent-1", work_dir=tmp_path)
+    handle = FakeWorkerHandle(task, [])
+    report = WorkerReport(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        status="progress", commands=("a",), context_tokens=99,
+        receipt=_receipt_payload(tool_uses=4, input_tokens=1200))
+
+    supervisor._ingest_report(handle, report)
+
+    budget = board.get_budget("C1")
+    assert budget.used_tool_calls == 4
+    assert budget.used_input_tokens == 1200
+
+
+def test_mismatched_receipt_falls_back_to_legacy_fields(board, tmp_path):
+    seed(board, ["C1"])
+    supervisor = make_supervisor(board, FakePlatform(board.list_challenges()),
+                                 FakeWorker(_idle), FakeClock())
+    task = WorkerTask(worker_id="worker-1", challenge_code="C1",
+                      intent_id="intent-1", work_dir=tmp_path)
+    handle = FakeWorkerHandle(task, [])
+    report = WorkerReport(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        status="progress", commands=("a", "b"), context_tokens=77,
+        receipt=_receipt_payload(domain_status="solved"))
+
+    supervisor._ingest_report(handle, report)
+
+    budget = board.get_budget("C1")
+    assert budget.used_tool_calls == 2
+    assert budget.used_input_tokens == 77
+    rejected = board.events(kind="worker_receipt_rejected")
+    assert rejected
+    assert "domain_status" in rejected[0]["payload"]["reason"]
+
+
+def test_receipt_usage_ids_follow_the_run_not_the_report_list(board, tmp_path):
+    seed(board, ["C1"])
+    supervisor = make_supervisor(board, FakePlatform(board.list_challenges()),
+                                 FakeWorker(_idle), FakeClock())
+    task = WorkerTask(worker_id="worker-1", challenge_code="C1",
+                      intent_id="intent-1", work_dir=tmp_path)
+    handle = FakeWorkerHandle(task, [])
+    report = WorkerReport(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        status="progress", commands=("a",), context_tokens=10,
+        receipt=_receipt_payload(tool_uses=2, input_tokens=100))
+
+    supervisor._ingest_report(handle, report)
+    supervisor._ingest_report(handle, replace(report, elapsed_seconds=5.0))
+
+    ids = [event["payload"]["usage_id"]
+           for event in board.events(kind="budget_usage")]
+    assert ids == ["report:run-1:0", "report:run-1:1"]
+    assert board.get_budget("C1").used_tool_calls == 4
+
+
+def test_worker_synthesizes_a_timed_out_receipt(tmp_path):
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        work_dir=tmp_path,
+        grant=SubtaskGrant(
+            contract_version=SUBTASK_CONTRACT_VERSION, child_id="worker-1",
+            parent_id=DEFAULT_PARENT_ID, depth=1, limits=SubtaskLimits(
+                max_seconds=30)).to_dict())
+
+    payload = _synthesize_receipt(task, status="error", commands=("a", "b"),
+                                  elapsed=1.5, summary="", timed_out=True)
+    receipt = SubtaskReceipt.from_dict(payload)
+
+    assert receipt.outcome == "timed_out"
+    assert receipt.child_id == "worker-1"
+    assert receipt.parent_id == DEFAULT_PARENT_ID
+    assert receipt.domain == "ctf"
+    assert receipt.domain_status == "error"
+    assert receipt.usage.tool_uses == 2
+    assert receipt.usage.duration_ms == 1500
+    # The worker does not observe cumulative model usage; None is not zero.
+    assert receipt.usage.input_tokens is None
+    assert receipt.usage.usage_complete is False

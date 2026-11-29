@@ -23,10 +23,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
+from oi_core.tasks.protocol import (
+    SUBTASK_CONTRACT_VERSION, SubtaskReceipt, SubtaskUsage,
+)
+
 from .contracts import (
     Fact, FlagCandidate, REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_PROGRESS,
-    REPORT_SOLVED, REPORT_STATUSES, WorkerReport,
+    REPORT_SOLVED, REPORT_STATUSES, REPORT_STUCK, WorkerReport,
 )
+
+DEFAULT_PARENT_ID = "ctf-router"
 
 FLAGS_FILE = "flags.json"
 RESULT_FILE = "result.json"
@@ -69,6 +75,9 @@ class WorkerTask:
     timeout_seconds: int = 0
     mode: str = "solve"
     mailbox: Mapping[str, Any] | None = None
+    # SubtaskGrant payload (contract v1). A worker reads its own limits from
+    # ``task.json`` and echoes a SubtaskReceipt in ``result.json``.
+    grant: Mapping[str, Any] | None = None
 
     @property
     def scout(self) -> bool:
@@ -95,6 +104,7 @@ class WorkerTask:
             "resume": bool(self.resume),
             "mode": self.mode,
             "mailbox": dict(self.mailbox) if self.mailbox else None,
+            "grant": dict(self.grant) if self.grant else None,
         }
 
 
@@ -381,14 +391,20 @@ class CommandWorkerHandle:
             summary = f"worker exited with code {return_code}"
         elapsed = _float(result.get("elapsed_seconds"),
                          max(0.0, self._clock() - self._started_at))
+        commands = tuple(_commands(result))
+        receipt = result.get("receipt")
+        if not isinstance(receipt, Mapping):
+            receipt = _synthesize_receipt(
+                self.task, status=status, commands=commands, elapsed=elapsed,
+                summary=summary, timed_out=timed_out)
         return WorkerReport(
             worker_id=self.worker_id, challenge_code=self.challenge_code,
             intent_id=self.task.intent_id, status=status, facts=tuple(facts),
-            flags=tuple(flags), commands=tuple(_commands(result)),
+            flags=tuple(flags), commands=commands,
             output_summary=summary[:1000], context_tokens=self._context_tokens,
             elapsed_seconds=elapsed,
             next_hypothesis=str(result.get("next_hypothesis") or ""),
-            artifacts=tuple(sorted(artifacts)))
+            artifacts=tuple(sorted(artifacts)), receipt=receipt)
 
 
 class CommandWorker:
@@ -502,6 +518,43 @@ def safe_challenge_dir_name(value: str) -> str:
     return text.strip("._") or "challenge"
 
 
+_OUTCOME_BY_REPORT_STATUS = {
+    REPORT_SOLVED: "completed",
+    REPORT_PROGRESS: "completed",
+    REPORT_NO_PROGRESS: "failed",
+    REPORT_STUCK: "failed",
+    REPORT_ERROR: "failed",
+}
+
+
+def _synthesize_receipt(task: WorkerTask, *, status: str, commands: Sequence[str],
+                        elapsed: float, summary: str,
+                        timed_out: bool) -> dict[str, Any]:
+    """Build a v1 receipt when a worker process does not write one.
+
+    Only observed counters are filled. ``input_tokens`` stays None because the
+    worker does not know its cumulative model usage; the supervisor treats a
+    None counter as unknown instead of zero.
+    """
+    grant = task.grant if isinstance(task.grant, Mapping) else {}
+    receipt = SubtaskReceipt(
+        contract_version=SUBTASK_CONTRACT_VERSION,
+        child_id=task.worker_id,
+        parent_id=str(grant.get("parent_id") or DEFAULT_PARENT_ID),
+        run_id=f"ctf:{task.challenge_code}:{task.intent_id}",
+        outcome="timed_out" if timed_out
+        else _OUTCOME_BY_REPORT_STATUS.get(status, "failed"),
+        reason="worker exceeded its wall-clock budget" if timed_out else "",
+        summary=summary,
+        result_ref=RESULT_FILE,
+        usage=SubtaskUsage(
+            tool_uses=len(commands),
+            duration_ms=max(0, int(round(elapsed * 1000))),
+            usage_complete=False),
+        domain="ctf", domain_status=status)
+    return receipt.to_dict()
+
+
 def _coerce_report(item: Any, task: WorkerTask) -> WorkerReport | None:
     if isinstance(item, WorkerReport):
         report = item
@@ -526,7 +579,8 @@ def _coerce_report(item: Any, task: WorkerTask) -> WorkerReport | None:
         output_summary=report.output_summary,
         context_tokens=report.context_tokens,
         elapsed_seconds=report.elapsed_seconds,
-        next_hypothesis=report.next_hypothesis, artifacts=report.artifacts)
+        next_hypothesis=report.next_hypothesis, artifacts=report.artifacts,
+        receipt=report.receipt)
 
 
 _FACT_FIELDS = ("fact_id", "challenge_code", "kind", "statement",

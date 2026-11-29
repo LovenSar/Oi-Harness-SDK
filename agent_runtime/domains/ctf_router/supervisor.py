@@ -31,6 +31,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from oi_core.tasks.protocol import (
+    SUBTASK_CONTRACT_VERSION, SubtaskGrant, SubtaskLimits, SubtaskReceipt,
+)
+
 from . import stagnation
 from .board import RouterBoard
 from .contracts import (
@@ -64,7 +68,9 @@ from .verifier import (
     VERIFY_PLATFORM_ERROR, VERIFY_TASK_FINISHED, VERIFY_UNCONFIRMED,
     VERIFY_WRONG, FlagVerifier, VerificationResult,
 )
-from .worker import WorkerHandle, WorkerTask, safe_challenge_dir_name
+from .worker import (
+    DEFAULT_PARENT_ID, WorkerHandle, WorkerTask, safe_challenge_dir_name,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TICK_SECONDS = 2.0
@@ -237,6 +243,10 @@ class RouterSupervisor:
         self._scout_started_at: dict[tuple[str, str], float] = {}
         self._handle_started_tick: dict[str, int] = {}
         self._reports: dict[str, list[WorkerReport]] = {}
+        # Per-worker report counter. The board deduplicates usage by
+        # ``usage_id``; keying it on a worker-local sequence keeps the id
+        # stable when the challenge's report list is reset or trimmed.
+        self._usage_seq: dict[str, int] = {}
         self._artifacts: dict[str, set[str]] = {}
         self._pending: dict[str, list[Any]] = {}
         self._progress_at: dict[str, float] = {}
@@ -1318,6 +1328,14 @@ class RouterSupervisor:
             # Fetch the median target for post-solve scoring only. Capping
             # the run at a few dozen seconds left no room for a real attempt.
             self._target_for(challenge.code)
+        # Scout and local runs share one wall-clock budget; a solve run has
+        # none. A zero second budget means "no limit", not "instantly out".
+        limits = (SubtaskLimits(max_seconds=int(seconds),
+                                deadline_epoch=self._now() + float(seconds))
+                  if int(seconds) > 0 else SubtaskLimits())
+        grant = SubtaskGrant(
+            contract_version=SUBTASK_CONTRACT_VERSION, child_id=worker_id,
+            parent_id=DEFAULT_PARENT_ID, depth=1, limits=limits)
         return WorkerTask(
             worker_id=worker_id, challenge_code=challenge.code,
             intent_id=intent.intent_id,
@@ -1334,7 +1352,8 @@ class RouterSupervisor:
             # A scout shares the challenge mailbox id with the solver; letting
             # both poll would consume each other's directives.
             mailbox=(None if mode == "scout"
-                     else self._mailbox_descriptor(challenge.code)))
+                     else self._mailbox_descriptor(challenge.code)),
+            grant=grant.to_dict())
 
     def _local_first_reason(self, challenge) -> str:
         """Return a reason when a challenge can be solved without a live slot.
@@ -1596,6 +1615,7 @@ class RouterSupervisor:
         intent_id = report.intent_id or getattr(task, "intent_id", "") or ""
         report = replace(report, worker_id=worker_id, challenge_code=code,
                          intent_id=intent_id)
+        receipt = self._validated_receipt(code, worker_id, report)
         stored = self._reports.setdefault(code, [])
         stored.append(report)
         del stored[:-MAX_STORED_REPORTS]
@@ -1641,14 +1661,16 @@ class RouterSupervisor:
         if report.context_tokens > 0:
             self._context_tokens[code] = report.context_tokens
         self._last_report[code] = report.status
-        self.metrics["calls"] += len(report.commands)
-        self.metrics["input_tokens"] += max(0, report.context_tokens)
+        tool_calls, input_tokens = _usage_counters(report, receipt)
+        self.metrics["calls"] += tool_calls
+        self.metrics["input_tokens"] += input_tokens
         previous_elapsed = self._worker_elapsed.get(worker_id, 0.0)
         elapsed = max(0.0, float(report.elapsed_seconds) - previous_elapsed)
         self._worker_elapsed[worker_id] = max(previous_elapsed,
                                                float(report.elapsed_seconds))
         self._record_worker_usage(code, worker_id, intent_id, report,
-                                  seconds=elapsed)
+                                  seconds=elapsed, receipt=receipt,
+                                  counters=(tool_calls, input_tokens))
         self._emit("worker_report", {
             "challenge_code": code, "worker_id": worker_id, "intent_id": intent_id,
             "status": report.status, "new_facts": new_facts,
@@ -1680,16 +1702,58 @@ class RouterSupervisor:
             "challenge_code": code, "worker_id": worker_id,
             "reason": "worker evidence names a remote service"})
 
+    def _validated_receipt(self, code: str, worker_id: str,
+                           report: WorkerReport) -> SubtaskReceipt | None:
+        """Parse the report's receipt and check it describes this worker.
+
+        A receipt from another worker, another domain, or another report
+        status is dropped with an event. The caller then falls back to the
+        legacy report fields, so a malformed receipt can never corrupt usage.
+        """
+        if report.receipt is None:
+            return None
+        try:
+            receipt = SubtaskReceipt.from_dict(dict(report.receipt))
+        except (TypeError, ValueError) as exc:
+            self._emit("worker_receipt_rejected", {
+                "challenge_code": code, "worker_id": worker_id,
+                "reason": f"invalid receipt: {exc}"[:300]})
+            return None
+        mismatch = ""
+        if receipt.child_id != worker_id:
+            mismatch = f"child_id {receipt.child_id!r} != {worker_id!r}"
+        elif receipt.domain and receipt.domain != "ctf":
+            mismatch = f"domain {receipt.domain!r}"
+        elif receipt.domain_status and receipt.domain_status != report.status:
+            mismatch = (f"domain_status {receipt.domain_status!r} "
+                        f"!= {report.status!r}")
+        if mismatch:
+            self._emit("worker_receipt_rejected", {
+                "challenge_code": code, "worker_id": worker_id,
+                "reason": mismatch[:300]})
+            return None
+        return receipt
+
     def _record_worker_usage(self, code: str, worker_id: str, intent_id: str,
-                             report: WorkerReport, *, seconds: float = 0.0) -> None:
-        if (report.context_tokens <= 0 and not report.commands
-                and seconds <= 0):
+                             report: WorkerReport, *, seconds: float = 0.0,
+                             receipt: SubtaskReceipt | None = None,
+                             counters: tuple[int, int] | None = None) -> None:
+        tool_calls, input_tokens = (counters if counters is not None
+                                    else _usage_counters(report, receipt))
+        if tool_calls <= 0 and input_tokens <= 0 and seconds <= 0:
             return
+        # ``run_id`` anchors the id to one worker grant. The per-worker
+        # sequence keeps successive reports distinct without depending on the
+        # challenge report list, which is trimmed and reset on restart.
+        seq = self._usage_seq.get(worker_id, 0)
+        self._usage_seq[worker_id] = seq + 1
+        run_id = (receipt.run_id if receipt is not None else "") or (
+            f"{code}:{worker_id}:{intent_id}")
         try:
             self.board.record_usage(
-                code, seconds=seconds, tool_calls=len(report.commands),
-                input_tokens=max(0, report.context_tokens),
-                usage_id=f"report:{worker_id}:{intent_id}:{len(self._reports[code])}")
+                code, seconds=seconds, tool_calls=tool_calls,
+                input_tokens=input_tokens,
+                usage_id=f"report:{run_id}:{seq}")
         except BoardError as exc:
             self._emit("usage_failed", {"challenge_code": code,
                                         "reason": str(exc)[:200]})
@@ -3205,6 +3269,28 @@ class RouterSupervisor:
     def _stop_all_workers(self, reason: str) -> None:
         for worker_id in list(self._handles):
             self._stop_handle(worker_id, reason, release_lease=True)
+
+
+def _usage_counters(report: WorkerReport,
+                    receipt: SubtaskReceipt | None) -> tuple[int, int]:
+    """Return ``(tool_calls, input_tokens)`` for one report.
+
+    A validated receipt wins for the counters it actually observed. None
+    stays None instead of being read as zero, so a partial receipt falls back
+    to the legacy field for that counter only.
+    """
+    tool_calls = len(report.commands)
+    input_tokens = max(0, report.context_tokens)
+    if receipt is None:
+        return tool_calls, input_tokens
+    usage = receipt.usage
+    if usage.tool_uses is not None:
+        tool_calls = max(0, usage.tool_uses)
+    if usage.input_tokens is not None or usage.output_tokens is not None:
+        input_tokens = max(0, (usage.input_tokens or 0) + (usage.output_tokens or 0))
+    elif usage.tokens is not None:
+        input_tokens = max(0, usage.tokens)
+    return tool_calls, input_tokens
 
 
 __all__ = ["RouterSupervisor", "DEFAULT_TICK_SECONDS"]

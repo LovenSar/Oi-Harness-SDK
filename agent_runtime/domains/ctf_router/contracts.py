@@ -213,10 +213,18 @@ class WorkerReport:
     elapsed_seconds: float = 0.0
     next_hypothesis: str = ""
     artifacts: tuple[str, ...] = ()
+    # Optional SubtaskReceipt payload. Workers outside this process write it
+    # into ``result.json``; the supervisor validates it and prefers its usage
+    # counters over the legacy fields.
+    receipt: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.status not in REPORT_STATUSES:
             raise ValueError(f"unknown worker report status: {self.status!r}")
+        if self.receipt is not None:
+            if not isinstance(self.receipt, Mapping):
+                raise ValueError("receipt must be a mapping or None")
+            object.__setattr__(self, "receipt", dict(self.receipt))
         object.__setattr__(self, "facts", tuple(
             Fact(**item) if isinstance(item, Mapping) else item
             for item in _as_tuple(self.facts)))
