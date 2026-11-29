@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from oi_core.contracts import ModelResponse, ToolCall
+from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
 
 from tools.web_chat.model import OpenAIChatAdapter
 from tools.web_chat.page import PAGE
@@ -140,6 +140,36 @@ class StreamingTests(unittest.TestCase):
         self.assertEqual(response.output_tokens, 3)
         self.assertTrue(response.metrics["stream"])
         self.assertTrue(adapter.last_streamed)
+
+    def test_request_context_effort_reaches_the_payload(self):
+        adapter = ScriptedStream()
+        adapter.captured = {}
+
+        def capture(payload):
+            adapter.captured = dict(payload)
+            yield {"choices": [{"delta": {"content": "x"}, "finish_reason": "stop"}]}
+            yield {"usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+        adapter._stream_chunks = capture
+        context = ModelRequestContext(None, None, reasoning_effort="high")
+        adapter.complete_with_context([{"role": "user", "content": "x"}], context)
+
+        self.assertEqual(adapter.captured.get("reasoning_effort"), "high")
+
+    def test_auto_effort_is_not_sent(self):
+        adapter = ScriptedStream()
+        adapter.reasoning_effort = "auto"
+        adapter.captured = {}
+
+        def stream(payload):
+            adapter.captured = dict(payload)
+            yield {"choices": [{"delta": {"content": "x"}, "finish_reason": "stop"}]}
+            yield {"usage": {}}
+
+        adapter._stream_chunks = stream
+        adapter.complete([{"role": "user", "content": "x"}])
+
+        self.assertNotIn("reasoning_effort", adapter.captured)
 
     def test_delta_callback_sees_reasoning_and_content(self):
         adapter = ScriptedStream()

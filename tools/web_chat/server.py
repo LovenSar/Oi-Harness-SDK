@@ -129,6 +129,7 @@ class ChatSession:
         self.policy = WebApprovalPolicy(
             GRANTED_CAPABILITIES, approval_required=APPROVAL_CAPABILITIES,
             workspace=str(self.workspace), version="web-chat-1")
+        self.reasoning_effort = str(getattr(self.adapter, "reasoning_effort", "") or "")
         self.lock = threading.Lock()
         self.busy = False
         self.status = "idle"
@@ -312,6 +313,7 @@ class ChatSession:
             workspace=str(self.workspace),
             journal=journal,
             start_messages=start_messages,
+            reasoning_effort=(self.reasoning_effort or None),
         )
 
     def _run_once(self, user_text: str) -> None:
@@ -445,9 +447,12 @@ class ChatSession:
         if effort is not None:
             if effort not in {"auto", "low", "medium", "high", ""}:
                 return {"error": "reasoning_effort must be auto|low|medium|high"}
-            setattr(self.adapter, "reasoning_effort", effort)
-        return {"ok": True, "reasoning_effort":
-                getattr(self.adapter, "reasoning_effort", "")}
+            self.reasoning_effort = str(effort)
+            # Keep the adapter default in sync for calls that bypass the
+            # request context (legacy ``complete`` path).
+            if hasattr(self.adapter, "reasoning_effort"):
+                self.adapter.reasoning_effort = str(effort)
+        return {"ok": True, "reasoning_effort": self.reasoning_effort}
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -465,7 +470,7 @@ class ChatSession:
                 "base_url": getattr(self.adapter, "base_url", ""),
                 "workspace": str(self.workspace),
                 "stream": bool(getattr(self.adapter, "stream", False)),
-                "reasoning_effort": getattr(self.adapter, "reasoning_effort", ""),
+                "reasoning_effort": self.reasoning_effort,
                 "journal": str(self.journal_dir) if self.store else "",
                 "usage": {
                     "input_tokens": getattr(self.adapter, "input_tokens", 0),
@@ -684,7 +689,7 @@ def main() -> None:
     if args.no_stream:
         session.adapter.stream = False
     if args.reasoning:
-        session.adapter.reasoning_effort = args.reasoning
+        session.set_settings({"reasoning_effort": args.reasoning})
     server = serve(session, args.host, args.port)
     print(f"oi web chat: http://{args.host}:{args.port}/")
     print(f"model={session.adapter.model} base_url={session.adapter.base_url}")

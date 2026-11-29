@@ -180,10 +180,12 @@ class OpenAIChatAdapter:
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
                               request_context) -> ModelResponse:
         limit = getattr(request_context, "max_output_tokens", None)
-        return self._complete(messages, limit)
+        effort = getattr(request_context, "reasoning_effort", None)
+        return self._complete(messages, limit, effort=effort)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
-                  max_tokens: int | None) -> ModelResponse:
+                  max_tokens: int | None,
+                  effort: str | None = None) -> ModelResponse:
         started = time.monotonic()
         payload = {
             "model": self.model,
@@ -194,8 +196,9 @@ class OpenAIChatAdapter:
         if self.tool_schemas:
             payload["tools"] = self.tool_schemas
             payload["tool_choice"] = "auto"
-        if self.reasoning_effort and self.reasoning_effort != "auto":
-            payload["reasoning_effort"] = self.reasoning_effort
+        selected_effort = effort if effort is not None else self.reasoning_effort
+        if selected_effort and selected_effort != "auto":
+            payload["reasoning_effort"] = selected_effort
         if not self.stream:
             return self._blocking_response(payload, started)
         return self._stream_response(payload, started)

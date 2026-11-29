@@ -455,6 +455,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         micro_compact_tool_allowlist: Sequence[str] | None = None,
         micro_compact_min_saved_tokens: int = 256,
         auto_compact_max_consecutive_failures: int = 3,
+        reasoning_effort: str | None = None,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -466,6 +467,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         """
         if not isinstance(task_id, str):
             raise TypeError("task_id must be a string")
+        if reasoning_effort is not None and (
+                not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
+            raise ValueError("reasoning_effort must be a non-empty string or None")
         if capabilities is None:
             capabilities = default_capabilities()
         elif not isinstance(capabilities, DomainCapabilities):
@@ -523,6 +527,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._compact_to_fit = compact_to_fit or compact_messages_to_fit
         self.model = model
         self.tools = tools
+        self.reasoning_effort = reasoning_effort
         self.messages = messages
         self.tool_specs = tool_specs
         self.hooks = hooks or RuntimeHooks()

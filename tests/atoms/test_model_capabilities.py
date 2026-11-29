@@ -108,3 +108,26 @@ def test_source_enum_has_four_ranks():
     """source 取值只能是 declared/catalog/probed/assumed 四档。"""
     assert {s.value for s in CapabilitySource} == {"declared", "catalog", "probed", "assumed"}
     assert isinstance(resolve_model_capabilities(), ModelCapabilities)
+
+
+def test_reasoning_levels_are_declared_in_order():
+    """reasoning_levels 是 adapter 声明的有序档位，顺序原样保留。"""
+    cap = resolve_model_capabilities(
+        explicit={"reasoning_levels": ("low", "medium", "high")})
+    assert cap.reasoning_levels == ("low", "medium", "high")
+    assert "reasoning_levels" not in cap.assumed_fields
+
+
+def test_reasoning_levels_default_is_empty_and_traced():
+    """未声明时为空元组，并进入 assumed 留痕。"""
+    cap = resolve_model_capabilities()
+    assert cap.reasoning_levels == ()
+    assert "reasoning_levels" in cap.assumed_fields
+
+
+def test_reasoning_levels_reject_scalar_or_blank_items():
+    """标量或空白项不是有效档位列表，降级到默认。"""
+    cap = resolve_model_capabilities(explicit={"reasoning_levels": "high"})
+    assert cap.reasoning_levels == ()
+    cap = resolve_model_capabilities(explicit={"reasoning_levels": ["  ", ""]})
+    assert cap.reasoning_levels == ()

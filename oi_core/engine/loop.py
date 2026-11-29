@@ -725,7 +725,8 @@ class RunLoopMixin:
                 request_messages,
                 ModelRequestContext(self.cancel_event, reserve_attempt if tracks_request_budget else None,
                     self.deadline, request_output_tokens,
-                    capabilities=getattr(self, "_model_capabilities", None)),
+                    capabilities=getattr(self, "_model_capabilities", None),
+                    reasoning_effort=getattr(self, "reasoning_effort", None)),
             )
         else:
             if not self.request_budget.reserve_attempt():

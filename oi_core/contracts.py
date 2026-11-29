@@ -484,6 +484,10 @@ class ModelRequestContext:
     # unchanged. Appended at the end so existing positional construction
     # (cancel_event, reserve_attempt, deadline, max_output_tokens) is stable.
     capabilities: ModelCapabilities | None = None
+    # Opaque provider-neutral hint. The kernel validates shape only and never
+    # interprets the value; each adapter maps it to its own request field
+    # (OpenAI ``reasoning_effort``, Anthropic thinking budget, and so on).
+    reasoning_effort: str | None = None
 
     def __post_init__(self) -> None:
         if self.reserve_attempt is not None and not callable(self.reserve_attempt):
@@ -497,6 +501,10 @@ class ModelRequestContext:
             raise ProtocolError("max_output_tokens must be a positive integer or None")
         if self.capabilities is not None and not isinstance(self.capabilities, ModelCapabilities):
             raise ProtocolError("capabilities must be a ModelCapabilities or None")
+        if self.reasoning_effort is not None and (
+                not isinstance(self.reasoning_effort, str)
+                or not self.reasoning_effort.strip()):
+            raise ProtocolError("reasoning_effort must be a non-empty string or None")
 
 
 def _finite_timestamp(value: int | float) -> bool:

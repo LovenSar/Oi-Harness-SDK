@@ -39,6 +39,7 @@ _CAPABILITY_FIELDS = (
     "supports_tools",
     "parallel_tool_calls",
     "supports_reasoning",
+    "reasoning_levels",
     "supports_streaming",
     "input_modalities",
 )
@@ -85,6 +86,14 @@ def _modalities(value: Any) -> frozenset[str] | None:
     return frozenset(items) if items else None
 
 
+def _levels(value: Any) -> tuple[str, ...] | None:
+    """Normalize reasoning levels to an ordered tuple; order is meaningful."""
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return None
+    items = tuple(str(item).strip() for item in value if str(item).strip())
+    return items if items else None
+
+
 def _dig(mapping: Mapping[str, Any], dotted_key: str) -> Any:
     """Read a dotted path like ``limit.context`` from a nested mapping."""
     value: Any = mapping
@@ -107,6 +116,9 @@ class ModelCapabilities:
     supports_tools: bool = False
     parallel_tool_calls: bool = False
     supports_reasoning: bool = False
+    # Ordered levels the upstream accepts (for example low/medium/high).
+    # The kernel only carries the list; adapters decide what each level means.
+    reasoning_levels: tuple[str, ...] = ()
     supports_streaming: bool = False
     input_modalities: frozenset[str] = field(default_factory=frozenset)
     source: CapabilitySource = CapabilitySource.ASSUMED
@@ -169,6 +181,7 @@ _EXTRACTORS = {
     "supports_tools": lambda v: _strict_bool(v),
     "parallel_tool_calls": lambda v: _strict_bool(v),
     "supports_reasoning": lambda v: _strict_bool(v),
+    "reasoning_levels": lambda v: _levels(v),
     "supports_streaming": lambda v: _strict_bool(v),
     "input_modalities": lambda v: _modalities(v),
 }
@@ -180,6 +193,7 @@ _FIELD_DEFAULTS: dict[str, Any] = {
     "supports_tools": False,
     "parallel_tool_calls": False,
     "supports_reasoning": False,
+    "reasoning_levels": (),
     "supports_streaming": False,
     "input_modalities": frozenset(),
 }
