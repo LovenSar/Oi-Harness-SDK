@@ -1,13 +1,15 @@
 # specs 形式化模型说明
 
-本目录为 Oi-CTF-Harness 内核补的两个轻量形式化模型，只覆盖与领域无关的运行时契约：
+本目录为 Oi-CTF-Harness 内核补的三个轻量形式化模型，只覆盖与领域无关的运行时契约：
 
 1. **TLA+**：run 生命周期 × 崩溃点 × 恢复流程（`RunRecovery.tla` / `.cfg`）。
-2. **Alloy**：运行账本热表 / 归档表之间的引用完整性（`LedgerIntegrity.als`）。
+2. **TLA+**：轮次内终态归集 × 轮次用尽（`TurnTermination.tla` / `.cfg`）。
+3. **Alloy**：运行账本热表 / 归档表之间的引用完整性（`LedgerIntegrity.als`）。
 
-两个模型均不覆盖高效性：没有计时断言、没有性能阈值。模型依据仓库内真实实现抽取，对应代码：
+三个模型均不覆盖高效性：没有计时断言、没有性能阈值。模型依据仓库内真实实现抽取，对应代码：
 
 - `oi_core/storage/recovery.py`（`recover_interrupted`：`running` 调用 → `unknown`，`prepared` 调用 → `not_started`；恢复落点 `needs_reconciliation` / `waiting_approval` / `interrupted`）。
+- `oi_core/engine/loop.py`（`_run`：`pending_terminal` 的设置与清除；循环因轮次用尽退出后的终态归集）。
 - `oi_core/storage/_core.py`（各热表 / 归档表结构与主键）。
 - `oi_core/storage/archive.py`（先写归档表、计数核对通过后再删热表；未完成调用不进归档表）。
 
@@ -82,6 +84,14 @@
    ```
 
    预期：`1976 states generated, 631 distinct states found, 0 states left on queue`，`Model checking completed. No error has been found.`
+
+   再跑轮次终态模型：
+
+   ```powershell
+   java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config TurnTermination.cfg TurnTermination.tla
+   ```
+
+   预期：`127 states generated, 63 distinct states found, 0 states left on queue`，`Model checking completed. No error has been found.`
 5. 跑 Alloy（JDK 21）：
 
    ```powershell
@@ -173,7 +183,93 @@ Finished in 01s at (2026-11-26 14:56:58)
 1. 初版 `Begin` 把 `messagePosition` / `persistedMessages` 重置为 0，TLC 在第 4 个状态违反 `PositionMonotonic`。按真实会话口径修正：消息账本跨 run 累积，`Begin` 只重置调用与预算，位置计数保留。
 2. 初版消息落盘条数无界，TLC 状态空间不收敛；补 `MSG_LIMIT` 上界后完成枚举。
 
-## 三、模型 2：Alloy LedgerIntegrity
+## 三、模型 2：TLA+ TurnTermination
+
+### 文件
+
+- `C:\work\Oi-CTF-Harness\specs\TurnTermination.tla`
+- `C:\work\Oi-CTF-Harness\specs\TurnTermination.cfg`
+
+### 验证的命题
+
+**COMPLETED 只能来自模型成功。** 轮次因重试（`RETRY`）、压缩重试（`COMPACT_RETRY`）、切换 fallback（`SWITCH_FALLBACK`）、截断升级（`TruncateEscalate`）或截断续作（`TruncateContinue`）而用尽时，运行不得把未完成工作报成正常完成。
+
+建模依据 `oi_core/engine/loop.py` 的 `_run`：
+
+- `pending_terminal` 是失败/截断类 `continue` 的终态兜底。前三条归集为 `MODEL_ERROR`，后两条归集为 `INCOMPLETE`。
+- 模型成功返回时清除 `pending_terminal` 以及 `error`、`error_kind`、`retryable`。
+- 循环因轮次用尽退出后，仅当 `status` 仍为 `COMPLETED` 时采用 `pending_terminal`。循环内 `break` 出口带显式终态，不采用它。
+
+建模要素：
+
+- 状态变量：`turn`（已开始轮数）、`lastAction`（最后一次模型侧动作，即 pending 的抽象）、`status`（循环内为 `running`，退出后为终态）、`error`。
+- 动作：`Success`、`Retry`、`CompactRetry`、`SwitchFallback`、`TruncateEscalate`、`TruncateContinue`、`ExitTurnLimit`（轮次用尽时按 pending 归集）、`StopByBreak`（循环内显式终态出口）。
+- 有界常量：`MaxTurns = 3`。
+
+### 检查的不变量
+
+| 编号 | 名称 | 命题 |
+|---|---|---|
+| Inv 1 | `InvCompletedOnlyAfterSuccess` | `completed` ⇒ 最后一次模型侧动作是 `success` |
+| Inv 2 | `InvNoPendingAtCompleted` | `completed` ⇒ `lastAction ∈ {none, success}` |
+| Inv 3 | `InvStatusAllowed` | 任何可达状态下 `status` 都在 `{running, completed, model_error, incomplete, max_turns}` 内 |
+
+### 运行命令（PowerShell 7，在 `specs\` 目录下）
+
+```powershell
+cd C:\work\Oi-CTF-Harness\specs
+java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config TurnTermination.cfg TurnTermination.tla
+```
+
+默认 PATH 的 Java 1.8 可运行；本次实测使用 JDK 21（`C:\Users\user\jdk21\bin\java.exe`）。
+
+### 实跑结论：机器验证（TLC 实跑通过）
+
+原始日志：`C:\work\Oi-CTF-Harness\specs\tools\tlc-turn-termination.log`。关键输出：
+
+```
+Finished computing initial states: 1 distinct state generated at 2026-11-29 19:48:40.
+Model checking completed. No error has been found.
+127 states generated, 63 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.
+```
+
+- 状态数：生成 127，不同状态 63，队列剩余 0。
+- 搜索深度：5。
+- 结果：3 条不变量均未被违反，TLC 退出码 0。指纹碰撞概率估计 2.2E-16。
+- 终止性：`turn` 每次动作加 1 且受 `MaxTurns` 约束，终态无后继动作；TLC 队列耗尽（0 states left on queue）表明状态图有限且已完全枚举。
+
+### 阴性对照
+
+为确认模型不是结构性恒真，在仓库外临时副本中把 `ExitTurnLimit` 的 retry 分支改成直接写 `status' = "completed"`，模拟修复前丢弃 pending 的行为。TLC 报出反例：
+
+```
+Error: Invariant InvCompletedOnlyAfterSuccess is violated.
+...
+State 4: <Retry ...>
+/\ error = "model_request_failed"
+/\ status = "running"
+/\ turn = 3
+/\ lastAction = "retry"
+
+State 5: <ExitTurnLimit ...>
+/\ error = "model_request_failed"
+/\ status = "completed"
+/\ turn = 3
+/\ lastAction = "retry"
+```
+
+TLC 退出码 12。对照结论：丢弃 pending、直接报 `completed` 时，检查器确实能发现 `InvCompletedOnlyAfterSuccess` 违反。阴性对照只在临时副本中进行，仓库内模型未被修改。
+
+### 结论来源与边界
+
+- 结论为 **TLC 机器验证**，不是手工推演。
+- 抽象边界：
+  - `needs_followup` 未建模。轮次用尽且最后一次动作是 `success` 时，模型允许 `completed` 与 `max_turns` 两种结果，分别对应真实实现的最终文本与工具批两条路径。
+  - `MaxTurns = 0`（真实实现表示不设上限）不在本模型范围内；配置只取 `MaxTurns >= 1`。
+  - 模型只覆盖上述 `status` 集合内的终态。`BUDGET_EXCEEDED`、`PERSISTENCE_ERROR`、`CANCELLED` 等 break 终态不在其中。
+
+## 四、模型 3：Alloy LedgerIntegrity
 
 ### 文件
 
@@ -231,25 +327,29 @@ cd C:\work\Oi-CTF-Harness\specs
 - 因为 Alloy 实跑成功，**未创建** `LedgerIntegrity.manual-counterexample.md`（该文件仅在工具跑不成时要求提供）。
 - 模型把行主键抽象为原子标识，没有建模 SQL 外键级联、事务锁与 D3 结果应用标记这些归档前置条件；这些在 `archive.py` 代码层保证，不在本模型内。
 
-## 四、模型未覆盖的内容（遗留项）
+## 五、模型未覆盖的内容（遗留项）
 
 1. **并发与崩溃交错**：TLA+ 模型以单会话、单 run 为粒度；跨进程会话租约（`_leases.try_acquire`）、事务边界与崩溃恢复的交错未单独枚举。
 2. **归档前置条件**：事件 / 调用归档要求所属 run 已有 D3 结果应用标记；Alloy 模型只表达归档表与热表的引用关系，未复现该准入谓词。
 3. **非 running 状态下崩溃**：`recovery.py` 只捞 `status='running'` 的陈旧 run；模型里 `Crash` 可在任意点发生，但 `Recover` 入口要求 run 仍为 `running`，`waiting_approval` / `needs_reconciliation` 状态下进程死亡的路径未单独建模。
 4. **领域与平台特质**：flag 形状、平台提交端点、回执语义等刻意不进模型；模型保持领域无关。
-5. **其他形式化手段**：本次只使用 TLC（时序错）与 Alloy（关系错）；未引入 Hypothesis / TLA+ 之外的模型检验器，也未做 Dafny 算法正确性证明。
+5. **轮次终态的内部关联**：`TurnTermination` 把 `needs_followup` 抽象为同一个 `success` 动作，因此不区分“最终文本完成”与“工具批后需再走一轮”；`MaxTurns = 0` 的无上限语义也未建模。
+6. **其他形式化手段**：本次只使用 TLC（时序错）与 Alloy（关系错）；未引入 Hypothesis / TLA+ 之外的模型检验器，也未做 Dafny 算法正确性证明。
 
-## 五、目录与文件清单
+## 六、目录与文件清单
 
 | 路径 | 职责 | 结论来源 |
 |---|---|---|
 | `C:\work\Oi-CTF-Harness\specs\RunRecovery.tla` | TLA+ 生命周期 / 崩溃 / 恢复模型 | TLC 实跑通过 |
 | `C:\work\Oi-CTF-Harness\specs\RunRecovery.cfg` | TLC 常量赋值、不变量与时序性质清单 | 随模型实跑 |
+| `C:\work\Oi-CTF-Harness\specs\TurnTermination.tla` | TLA+ 轮次内终态归集模型 | TLC 实跑通过 |
+| `C:\work\Oi-CTF-Harness\specs\TurnTermination.cfg` | TLC 常量赋值与不变量清单 | 随模型实跑 |
 | `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 实跑，7 check UNSAT |
 | `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
 | `C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar` | TLC 工具包（本地，不入 git） | — |
 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar` | Alloy 发行包（本地，不入 git，>10MB） | — |
-| `C:\work\Oi-CTF-Harness\specs\tools\tlc-run.log` | TLC 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\tlc-run.log` | RunRecovery 的 TLC 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\tlc-turn-termination.log` | TurnTermination 的 TLC 实跑原始输出 | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-run.log` | Alloy 实跑原始输出 | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-ledger-receipt.json` | Alloy 结构化回执（sat4j / scope 5 / bitwidth 4） | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\probe2.als` | Alloy 阴性对照模型 | 工具链自检 |
