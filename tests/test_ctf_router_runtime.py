@@ -645,10 +645,9 @@ def test_worker_timeout_override_is_carried_in_the_task(board):
     assert task.to_dict()["timeout_seconds"] == 1800
 
 
-def test_flag_receipt_updates_board_and_closes_the_container(board):
+def test_flag_candidate_is_recorded_and_the_platform_listing_solves_the_challenge(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
-    platform.submit_script = [True]
     worker = FakeWorker([{
         "status": "progress",
         "facts": [{"fact_id": "f1", "kind": "confirmed",
@@ -662,25 +661,32 @@ def test_flag_receipt_updates_board_and_closes_the_container(board):
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # ingest the flag candidate and submit it
+    supervisor.tick()   # record the candidate; the router never submits
+
+    assert platform.submit_calls == []
+    challenge = board.get_challenge("C1")
+    assert challenge.correct_flags == 0
+    assert challenge.status != "solved"
+    assert board.flag_attempt_status("C1", "q1", "flag{abc12345}") == "recorded"
+
+    # The worker submits through the platform endpoint itself.
+    platform.submit("C1", "flag{abc12345}")
+    supervisor.tick()   # sync the listing, solve, and close the container
 
     assert platform.submit_calls == [("C1", "flag{abc12345}")]
     challenge = board.get_challenge("C1")
     assert challenge.correct_flags == 1
     assert challenge.status == "solved"
     assert "C1" in platform.close_calls
-    flags = [fact for fact in board.facts("C1") if fact.kind == "flag_correct"]
-    assert [fact.statement for fact in flags] == ["flag{abc12345}"]
+    assert not [fact for fact in board.facts("C1")
+                if fact.kind == "flag_correct"]
     assert supervisor.metrics["solved"] == 1
     assert supervisor.metrics["input_tokens"] == 1234
 
 
-def test_duplicate_receipt_does_not_mark_an_unconfirmed_flag_correct(board):
+def test_a_recorded_candidate_never_marks_the_challenge_correct(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
-    duplicate = PlatformError("already correctly submitted",
-                              category="duplicate", status_code=409)
-    platform.submit_script = [duplicate, duplicate, duplicate]
     candidate = FlagCandidate("flag{maybe-wrong}", "q1", "notes.md")
     worker = FakeWorker([{
         "status": "progress", "artifacts": ["notes.md"],
@@ -690,36 +696,34 @@ def test_duplicate_receipt_does_not_mark_an_unconfirmed_flag_correct(board):
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # duplicate receipt, platform count stays at zero
+    supervisor.tick()   # record the candidate; the platform count stays zero
 
     challenge = board.get_challenge("C1")
     assert challenge.correct_flags == 0
     assert challenge.status != "solved"
     assert not [fact for fact in board.facts("C1")
                 if fact.kind == "flag_correct"]
-    assert platform.submit_calls == [("C1", "flag{maybe-wrong}")]
-    duplicate_events = [event for event in board.events(kind="flag_duplicate")]
-    assert duplicate_events
-    assert duplicate_events[-1]["payload"]["fact_written"] is False
+    assert platform.submit_calls == []
+    recorded = [event for event in board.events(kind="flag_candidate_recorded")]
+    assert recorded
+    assert board.flag_attempt_status("C1", "q1", "flag{maybe-wrong}") == "recorded"
 
-    # A repeated duplicate stays a no-op instead of accumulating count.
+    # A repeated candidate stays a no-op instead of reaching the ledger again.
     verifier = FlagVerifier(board, platform)
     for _ in range(2):
         result = verifier.submit(
             "C1", candidate, worker_artifacts=["notes.md"], worker_id="worker-1")
-        assert result.status == "duplicate"
+        assert result.status == "invalid"
+        assert "already" in result.reason
     assert board.get_challenge("C1").correct_flags == 0
     assert not [fact for fact in board.facts("C1")
                 if fact.kind == "flag_correct"]
+    assert platform.submit_calls == []
 
 
-def test_duplicate_receipt_reconciles_a_higher_platform_count(board):
+def test_platform_listing_reconciles_a_higher_correct_count(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
-    platform.duplicate_advances = True
-    platform.submit_script = [
-        PlatformError("already correctly submitted", category="duplicate",
-                      status_code=409)]
     worker = FakeWorker([{
         "status": "progress", "artifacts": ["notes.md"],
         "flags": [{"value": "flag{was-accepted}", "question_id": "q1",
@@ -728,18 +732,21 @@ def test_duplicate_receipt_reconciles_a_higher_platform_count(board):
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # duplicate; platform now reports one correct flag
+    supervisor.tick()   # record the candidate; the local count stays zero
+    assert board.get_challenge("C1").correct_flags == 0
+
+    # The worker's own submission was accepted before this listing arrives.
+    platform.submit("C1", "flag{was-accepted}")
+    supervisor.tick()   # the listing now reports one correct flag
 
     challenge = board.get_challenge("C1")
     assert challenge.correct_flags == 1
     assert challenge.status == "solved"
     assert not [fact for fact in board.facts("C1")
                 if fact.kind == "flag_correct"]
-    reconciled = [event for event in board.events(kind="flag_duplicate_reconciled")]
-    assert reconciled
-    assert reconciled[-1]["payload"]["local_before"] == 0
-    assert reconciled[-1]["payload"]["platform_correct_flags"] == 1
-    assert reconciled[-1]["payload"]["fact_written"] is False
+    synced = board.events(kind="challenges_synced")
+    assert synced[-1]["payload"]["solved"] == 1
+    assert supervisor.metrics["solved"] == 1
     assert "C1" in platform.close_calls
 
 
@@ -816,8 +823,11 @@ def test_exited_worker_is_polled_before_its_lease_is_reaped(board):
     supervisor.tick()   # reap must not swallow the final report
 
     assert worker.handles[0].stopped is True
-    assert platform.submit_calls == [("C1", "flag{lastwrite}")]
-    assert board.get_challenge("C1").status == "solved"
+    assert platform.submit_calls == []
+    assert board.get_challenge("C1").status != "solved"
+    assert board.flag_attempt_status("C1", "q1", "flag{lastwrite}") == "recorded"
+    assert any(event["kind"] == "flag_candidate_recorded"
+               for event in board.events())
 
 
 def test_worker_reported_done_does_not_close_the_challenge(board):
@@ -1143,8 +1153,12 @@ def test_restart_does_not_repeat_submit_or_close(board, tmp_path):
         }])
         supervisor = make_supervisor(first, platform, worker, FakeClock())
         supervisor.tick()   # start worker-1
-        supervisor.tick()   # submit and close
-        assert platform.submit_calls == [("C1", "flag{onceonly}")]
+        supervisor.tick()   # record the candidate; the router never submits
+        assert platform.submit_calls == []
+
+        # The worker submits through the platform endpoint itself.
+        platform.submit("C1", "flag{onceonly}")
+        supervisor.tick()   # sync the listing, solve, and close
         assert platform.close_calls == ["C1"]
         assert first.get_challenge("C1").status == "solved"
     finally:
@@ -1180,7 +1194,9 @@ def test_state_changes_are_audited_and_the_token_never_appears(
     }])
     supervisor = make_supervisor(board, platform, worker, FakeClock())
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # submit, solve, close
+    supervisor.tick()   # record the flag candidate
+    platform.submit("C1", "flag{audited}")   # the worker submits itself
+    supervisor.tick()   # sync the listing, solve, archive, close
 
     events = board.events()
     assert [event["seq"] for event in events] == sorted(
@@ -1189,8 +1205,8 @@ def test_state_changes_are_audited_and_the_token_never_appears(
     kinds = {event["kind"] for event in events}
     for expected in ("challenges_synced", "challenge_assigned", "lease_acquired",
                      "platform_started", "worker_started", "worker_report",
-                     "flag_verified", "worker_stopped", "platform_close",
-                     "router_decision"):
+                     "flag_candidate_recorded", "worker_stopped",
+                     "platform_close", "router_decision"):
         assert expected in kinds
     assigned = next(event for event in events
                     if event["kind"] == "challenge_assigned")["payload"]
@@ -1287,16 +1303,20 @@ def test_request_json_any_accepts_arrays_and_forwards_headers(monkeypatch):
 def test_platform_network_failure_is_retryable(monkeypatch):
     import agent_runtime.domains.ctf_router.platform as platform_module
 
+    calls = []
+
     def failing_request(*_args, **_kwargs):
+        calls.append(1)
         raise OSError("connection refused")
 
     monkeypatch.setattr(platform_module, "request_json_any", failing_request)
     client = PlatformClient("https://bench.test", "token", retry_attempts=2,
                             sleep=lambda _seconds: None)
     with pytest.raises(PlatformError) as raised:
-        client.submit("C1", "flag{network}")
+        client.list_challenges()
     assert raised.value.category == ERROR_NETWORK
     assert raised.value.retryable is True
+    assert len(calls) == 2
 
 
 def test_platform_client_uses_the_benchmark_header_and_redacts_the_token(monkeypatch):
@@ -1683,7 +1703,7 @@ def test_remote_pwn_keeps_a_lease_and_starts_a_container(board):
     assert worker.starts[0].mode == "solve"
 
 
-def test_local_flag_borrows_a_slot_only_when_the_router_submits(board):
+def test_a_local_flag_candidate_is_recorded_without_a_router_submission(board):
     seed(board, ["REV1"])
     platform = FakePlatform(board.list_challenges())
     platform.metadata["REV1"] = {
@@ -1691,7 +1711,6 @@ def test_local_flag_borrows_a_slot_only_when_the_router_submits(board):
         "description": "offline binary attachment; recover the flag locally",
         "attachments": ["rev1.zip"],
     }
-    platform.submit_script = [True]
     worker = FakeWorker([{
         "status": "progress",
         "flags": [{"value": "flag{local123}", "question_id": "flag",
@@ -1704,11 +1723,15 @@ def test_local_flag_borrows_a_slot_only_when_the_router_submits(board):
     assert board.active_leases() == []
     assert platform.start_calls == []
 
-    supervisor.tick()   # router sees the flag, borrows a slot, verifies it
+    supervisor.tick()   # record the candidate; the router never submits
 
+    # _prepare_submission still provisions a temporary instance for a pending
+    # candidate. The candidate gate records the value and releases the borrow.
     assert platform.start_calls == ["REV1"]
-    assert platform.submit_calls == [("REV1", "flag{local123}")]
-    assert board.get_challenge("REV1").status == "solved"
+    assert platform.submit_calls == []
+    assert board.flag_attempt_status(
+        "REV1", "flag", "flag{local123}") == "recorded"
+    assert board.get_challenge("REV1").status != "solved"
     assert board.active_leases() == []
 
 
@@ -1821,7 +1844,6 @@ def test_board_replays_verified_receipts_after_a_lagging_listing(board):
 def test_verifier_skips_repeated_and_excess_rejected_flags(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
-    platform.submit_script = [False, False, False, False, True]
     verifier = FlagVerifier(board, platform)
 
     def attempt(value):
@@ -1829,20 +1851,21 @@ def test_verifier_skips_repeated_and_excess_rejected_flags(board):
             "C1", FlagCandidate(value, "flag", "notes.md"),
             worker_artifacts=["notes.md"])
 
-    assert attempt("flag{one}").status == "wrong"
+    assert attempt("flag{one}").status == "unconfirmed"
     assert attempt("flag{one}").status == "invalid"
-    assert attempt("flag{two}").status == "wrong"
-    assert attempt("flag{three}").status == "wrong"
-    assert attempt("flag{four}").status == "invalid"
-    assert platform.submit_calls == [
-        ("C1", "flag{one}"), ("C1", "flag{two}"), ("C1", "flag{three}")]
+    assert attempt("flag two").status == "invalid"
+    assert attempt("flag three").status == "invalid"
+    assert attempt("flag four").status == "invalid"
+    exhausted = attempt("flag{four}")
+    assert exhausted.status == "invalid"
+    assert exhausted.reason == "flag attempt budget exhausted"
+    assert platform.submit_calls == []
     assert board.rejected_flag_count("C1", "flag") == 3
 
 
 def test_rejected_flag_claims_stop_the_worker_restart_loop(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
-    platform.submit_script = [False, False, False, False, False]
     worker = FakeWorker([{
         "status": "solved",
         "flags": [{"value": "flag{wrong}", "question_id": "flag",
@@ -1854,7 +1877,11 @@ def test_rejected_flag_claims_stop_the_worker_restart_loop(board):
     for _ in range(6):
         supervisor.tick()
 
-    assert platform.submit_calls == [("C1", "flag{wrong}")]
+    assert platform.submit_calls == []
+    skipped = board.events(kind="flag_attempt_skipped")
+    assert any(event["payload"]["reason"] == "already_recorded"
+               for event in skipped)
+    assert board.events(kind="worker_restart_limit")
     solve_starts = [task for task in worker.starts if task.mode == "solve"]
     assert len(solve_starts) <= 4
     assert board.get_challenge("C1").status == "parked"
@@ -2019,7 +2046,7 @@ def test_scout_flag_can_start_a_temporary_submission_instance(board):
     assert platform.start_calls == ["C1"]
 
 
-def test_a_ready_instance_without_an_address_can_still_submit(board):
+def test_a_ready_instance_without_an_address_can_still_record_a_candidate(board):
     """Local-only challenges expose no address; that must not block a flag."""
 
     class AddrlessPlatform(FakePlatform):
@@ -2042,16 +2069,17 @@ def test_a_ready_instance_without_an_address_can_still_submit(board):
     supervisor.tick()
     supervisor.tick()
 
-    assert platform.submit_calls == [("C1", "flag{local}")]
-    assert board.get_challenge("C1").status == "solved"
+    assert platform.submit_calls == []
+    assert board.flag_attempt_status("C1", "q1", "flag{local}") == "recorded"
+    assert board.get_challenge("C1").status != "solved"
+    assert any(event["kind"] == "flag_candidate_recorded"
+               for event in board.events())
 
 
-def test_a_dead_solver_with_pending_evidence_does_not_leave_a_zombie(board):
-    """A stuck verifier must not keep a finished handle visible as running."""
+def test_an_exited_solver_is_replaced_and_leaves_no_zombie(board):
+    """A finished worker must be reaped, not left visible as running."""
     seed(board, ["C1"], container_addr="nc 127.0.0.1 12345")
     platform = FakePlatform(board.list_challenges())
-    platform.submit_script = [PlatformError(
-        "temporary submit failure", category=ERROR_NETWORK, retryable=True)]
     worker = FakeWorker([{
         "status": "progress", "artifacts": ["notes.md"],
         "flags": [{"value": "flag{later}", "question_id": "q1",
@@ -2060,14 +2088,19 @@ def test_a_dead_solver_with_pending_evidence_does_not_leave_a_zombie(board):
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start the worker
-    supervisor.tick()   # ingest the flag; the retryable submit keeps it pending
+    supervisor.tick()   # ingest the flag and reap the exited handle
 
-    assert "worker-1" not in supervisor._handles
+    assert worker.handles[0].stopped is True
+    assert "worker-1" in supervisor._handles
+    assert supervisor._handles["worker-1"] is not worker.handles[0]
+    assert all(bool(getattr(handle, "alive", False))
+               for handle in supervisor._handles.values())
+    assert platform.submit_calls == []
+    assert board.flag_attempt_status("C1", "q1", "flag{later}") == "recorded"
     status = supervisor.status_snapshot()
     card = next(item for item in status["workers"]
                 if item["worker_id"] == "worker-1")
-    assert card["state"] != "running"
-    assert status["active_workers"] == 0
+    assert card["state"] != "exited"
 
 
 def test_recovery_gives_the_lease_worker_its_own_intent(board):

@@ -1,17 +1,20 @@
-"""Flag evidence gate between worker proposals and the platform.
+"""Flag candidate gate between worker proposals and the platform.
 
-A worker never submits a flag. It writes candidates with an ``evidence_ref``;
-the router reads those files and calls this verifier. A candidate is accepted
-only when all of the following hold:
+A worker never submits a flag through the router. It writes candidates with an
+``evidence_ref``; the router reads those files and calls this verifier. A
+candidate reaches the board ledger only when all of the following hold:
 
 - the value has a valid flag shape;
 - the question id is usable for the challenge's flag count;
 - the evidence reference exists in the board facts or worker artifacts;
-- the flag was not already accepted for this challenge;
-- the platform receipt reports ``correct=true``.
+- the value was not already attempted for this question;
+- the question does not already carry an accepted flag.
 
-Only an accepted receipt changes ``correct_flags`` or adds a fact. A worker
-that reports ``DONE`` or ``solved`` without a platform receipt changes nothing.
+A valid candidate is recorded as ``recorded`` in the attempt ledger and
+returned as ``VERIFY_UNCONFIRMED``. This verifier does not call the platform
+and does not change ``correct_flags`` or the challenge status. Challenge
+completion comes from ``RouterSupervisor.sync_challenges()``, which reads the
+platform listing. A worker that reports ``DONE`` or ``solved`` changes nothing.
 """
 from __future__ import annotations
 
@@ -66,7 +69,7 @@ class VerificationResult:
 
 
 class FlagVerifier:
-    """Validate candidates against evidence and the platform receipt."""
+    """Validate candidates against local evidence before recording them."""
 
     def __init__(self, board: RouterBoard, platform: Any, *,
                  flag_max_length: int = FLAG_MAX_LENGTH):
