@@ -184,6 +184,10 @@ def _allow_all_hook(_context: Any) -> ToolHookDecision:
     return ToolHookDecision(True)
 
 
+# 责任链内部结果标记：当前钩子不参与决策合并（空操作、默认放行、before_stop 弃权）。
+_SKIP_HOOK = object()
+
+
 @dataclass
 class RuntimeHooks:
     before_model: Callable[[list[dict[str, Any]]], None] = _noop_hook
@@ -237,37 +241,72 @@ class RuntimeHooks:
         """按来源优先级执行责任链。block 优先，context/arguments 高优先级覆盖低优先级。"""
         if event not in self._EVENTS:
             raise ValueError(f"unknown hook event {event}")
+        merged, first_error = self._invoke_chain(event, args)
+        self._raise_chain_error(event, merged, first_error)
+        return self._final_decision(event, merged)
+
+    def _invoke_chain(self, event: str, args: tuple[Any, ...]
+                      ) -> tuple[ToolHookDecision | None, Exception | None]:
+        """依次执行钩子并保留首个错误；后出现的 block 决策可以压制该错误。"""
         merged: ToolHookDecision | None = None
         first_error: Exception | None = None
         for registration in self._ordered(event):
-            hook = registration.hook
-            if hook is _noop_hook:
-                continue
-            if event in self._DECISION_EVENTS and hook is _allow_all_hook:
-                continue
-            try:
-                result = invoke_hook_with_timeout(
-                    lambda registration=registration: registration.hook(*args),
-                    timeout_seconds=self.hook_timeout_seconds)
-            except Exception as exc:
+            result, error = self._invoke_registration(event, registration, args)
+            if error is not None:
                 if first_error is None:
-                    first_error = exc
+                    first_error = error
                 continue
-            if event not in self._DECISION_EVENTS:
-                continue
-            if event == "before_stop" and result is None:
-                continue
-            if not isinstance(result, ToolHookDecision):
-                if first_error is None:
-                    first_error = ProtocolError(
-                        f"{event} hook must return ToolHookDecision"
-                        + (" or None" if event == "before_stop" else ""))
+            if result is _SKIP_HOOK or event not in self._DECISION_EVENTS:
                 continue
             merged = _merge_hook_decision(merged, result)
-        if event == "before_tool" and first_error is not None and (merged is None or merged.allow):
-            raise first_error
-        if event != "before_tool" and first_error is not None and not (event == "before_stop" and merged is not None and not merged.allow):
-            raise first_error
+        return merged, first_error
+
+    def _invoke_registration(self, event: str, registration: HookRegistration,
+                             args: tuple[Any, ...]) -> tuple[Any, Exception | None]:
+        """执行单个钩子：返回决策结果或首个错误，跳过项返回 _SKIP_HOOK。"""
+        hook = registration.hook
+        if self._skips_registration(event, hook):
+            return _SKIP_HOOK, None
+        try:
+            result = invoke_hook_with_timeout(
+                lambda: hook(*args), timeout_seconds=self.hook_timeout_seconds)
+        except Exception as exc:
+            return None, exc
+        if event not in self._DECISION_EVENTS:
+            return None, None
+        if event == "before_stop" and result is None:
+            return _SKIP_HOOK, None
+        if not isinstance(result, ToolHookDecision):
+            return None, ProtocolError(
+                f"{event} hook must return ToolHookDecision"
+                + (" or None" if event == "before_stop" else ""))
+        return result, None
+
+    @classmethod
+    def _skips_registration(cls, event: str, hook: Callable) -> bool:
+        """空操作钩子和决策事件上的默认放行钩子不参与责任链。"""
+        if hook is _noop_hook:
+            return True
+        return event in cls._DECISION_EVENTS and hook is _allow_all_hook
+
+    @staticmethod
+    def _raise_chain_error(event: str, merged: ToolHookDecision | None,
+                           first_error: Exception | None) -> None:
+        """错误收口：block 决策优先；before_tool 只有最终放行时才报错。"""
+        if first_error is None:
+            return
+        if event == "before_tool":
+            if merged is None or merged.allow:
+                raise first_error
+            return
+        if event == "before_stop" and merged is not None and not merged.allow:
+            return
+        raise first_error
+
+    @staticmethod
+    def _final_decision(event: str, merged: ToolHookDecision | None
+                        ) -> ToolHookDecision | None:
+        """before_tool 无有效钩子时默认放行；其余事件返回合并结果。"""
         if event == "before_tool" and merged is None:
             return ToolHookDecision(True)
         return merged

@@ -235,60 +235,97 @@ class ToolExecutionMixin:
         spec = self.tool_specs.get(call.name)
         scope = self._cancel_scope(spec)
         batch_cancel = self._batch_cancel
-
-        def cancelled() -> bool:
-            return (self._stop_status() is not None or scope.is_set()
-                    or (batch_cancel is not None and batch_cancel.is_set()))
-
-        if cancelled():
+        if self._scope_cancelled(scope, batch_cancel):
             return ToolResult(call.id, call.name, "", "cancelled", "not started")
         if spec is None:
             return ToolResult(call.id, call.name, "Error: authorization failed", "rejected", "tool disappeared")
+        blocked = self._recheck_authorization(call, spec, expected_decision, batch_cancel)
+        if blocked is not None:
+            return blocked
+        result, executed_spec = self._invoke_tool(call, spec, scope, batch_cancel)
+        if result is None:
+            return ToolResult(call.id, call.name, "", "cancelled", "not started")
+        if batch_cancel is not None and result.side_effect_unknown:
+            batch_cancel.set()
+        self._run_after_tool_hook(call, result)
+        self._notify_sibling_failure(executed_spec, result)
+        return result
+
+    def _scope_cancelled(self, scope: _ScopedCancel,
+                         batch_cancel: threading.Event | None) -> bool:
+        """取消判定：停止态、作用域事件（全局与同批兄弟）、批次审批后取消。"""
+        return (self._stop_status() is not None or scope.is_set()
+                or (batch_cancel is not None and batch_cancel.is_set()))
+
+    def _recheck_authorization(self, call: ToolCall, spec: ToolSpec,
+                               expected_decision: PolicyDecision,
+                               batch_cancel: threading.Event | None) -> ToolResult | None:
+        """执行前重取授权并核对决策指纹，返回阻断结果或 None。"""
         blocked, decision = self._authorize_preflight(
             call, spec, event_kind="tool_authorization_rechecked", batch_cancel=batch_cancel)
         if blocked is not None:
             return blocked
-        if (decision.arguments_sha256 != expected_decision.arguments_sha256 or
-                decision.call_id != expected_decision.call_id or
-                decision.tool_name != expected_decision.tool_name):
+        if (decision.arguments_sha256 != expected_decision.arguments_sha256
+                or decision.call_id != expected_decision.call_id
+                or decision.tool_name != expected_decision.tool_name):
             return ToolResult(call.id, call.name, "Error: authorization context changed",
                               "rejected", "tool call changed after preflight")
+        return None
+
+    def _invoke_tool(self, call: ToolCall, spec: ToolSpec, scope: _ScopedCancel,
+                     batch_cancel: threading.Event | None
+                     ) -> tuple[ToolResult | None, ToolSpec | None]:
+        """调用执行器并归一化结果；执行前取消返回 (None, 当时的规格)。"""
         try:
             execute_with_cancel = getattr(self.tools, "execute_with_cancel", None)
-            if cancelled():
-                return ToolResult(call.id, call.name, "", "cancelled", "not started")
+            if self._scope_cancelled(scope, batch_cancel):
+                return None, spec
             result = (execute_with_cancel(call, scope)
                       if callable(execute_with_cancel) else self.tools.execute(call))
-            if isinstance(result, ToolResult):
-                if result.call_id != call.id or result.name != call.name:
-                    raise ProtocolError("tool executor returned a mismatched result")
-                if batch_cancel is not None and result.side_effect_unknown:
-                    batch_cancel.set()
-                result = self._bound_tool_output(call, result)
-            elif not isinstance(result, str):
-                raise ProtocolError("tool executor must return text or ToolResult")
-            else:
-                result = self._bound_tool_output(call, ToolResult(call.id, call.name, result))
+            return self._classify_tool_result(call, result, batch_cancel), spec
         except Exception as exc:
-            safe = f"{type(exc).__name__}: {exc}"[:1000]
-            spec = self.tool_specs.get(call.name)
-            effect = getattr(spec.effect, "value", spec.effect) if spec else "unknown"
-            unknown = effect in {"write", "irreversible", "unknown"}
-            result = ToolResult(call.id, call.name, "Error: tool execution failed",
-                                "failed", safe, unknown)
-        if batch_cancel is not None and result.side_effect_unknown:
-            batch_cancel.set()
+            current = self.tool_specs.get(call.name)
+            return self._tool_failure_result(call, current, exc), current
+
+    def _classify_tool_result(self, call: ToolCall, result: Any,
+                              batch_cancel: threading.Event | None) -> ToolResult:
+        """把执行器返回值归一化为 ToolResult；副作用未知结果触发批次取消。"""
+        if isinstance(result, ToolResult):
+            if result.call_id != call.id or result.name != call.name:
+                raise ProtocolError("tool executor returned a mismatched result")
+            if batch_cancel is not None and result.side_effect_unknown:
+                batch_cancel.set()
+            return self._bound_tool_output(call, result)
+        if not isinstance(result, str):
+            raise ProtocolError("tool executor must return text or ToolResult")
+        return self._bound_tool_output(call, ToolResult(call.id, call.name, result))
+
+    @staticmethod
+    def _tool_failure_result(call: ToolCall, spec: ToolSpec | None,
+                             exc: Exception) -> ToolResult:
+        """执行异常归类：按工具效果决定副作用是否未知。"""
+        safe = f"{type(exc).__name__}: {exc}"[:1000]
+        effect = getattr(spec.effect, "value", spec.effect) if spec else "unknown"
+        unknown = effect in {"write", "irreversible", "unknown"}
+        return ToolResult(call.id, call.name, "Error: tool execution failed",
+                          "failed", safe, unknown)
+
+    def _run_after_tool_hook(self, call: ToolCall, result: ToolResult) -> None:
+        """观察类 after_tool 钩子的错误被吞掉，只记录事件。"""
         try:
             self.hooks.call("after_tool", self._tool_hook_context(call), result)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"[:1000]
             self._emit("tool_hook_error", call_id=call.id, name=call.name,
                        phase="after_tool", error=error)
-        if self._cancels_siblings(spec, result):
-            sibling = getattr(self, "_sibling_cancel", None)
-            if sibling is not None:
-                sibling.set()
-        return result
+
+    def _notify_sibling_failure(self, spec: ToolSpec | None, result: ToolResult) -> None:
+        """副作用工具失败时取消同批兄弟。"""
+        if not self._cancels_siblings(spec, result):
+            return
+        sibling = getattr(self, "_sibling_cancel", None)
+        if sibling is not None:
+            sibling.set()
 
     def _cancel_scope(self, spec: ToolSpec | None) -> _ScopedCancel:
         sibling = None if self._can_parallelize(spec) else getattr(self, "_sibling_cancel", None)
