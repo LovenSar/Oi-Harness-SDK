@@ -359,6 +359,82 @@ def _compact_embedded_content(content: str, clear_ids: set[str]) -> tuple[str, b
     return rebuilt, touched
 
 
+def _validate_micro_args(keep_recent: int, min_saved_tokens: int) -> None:
+    if type(keep_recent) is not int or keep_recent < 1:
+        raise ValueError("keep_recent must be a positive integer")
+    if type(min_saved_tokens) is not int or min_saved_tokens < 0:
+        raise ValueError("min_saved_tokens must be a non-negative integer")
+
+
+def _micro_meta(
+    min_saved_tokens: int,
+    allow_tuple: tuple[str, ...] | None,
+    *,
+    net_tokens: int = 0,
+    net_chars: int = 0,
+    rolled_back: bool = False,
+    estimate_source: str = "none",
+) -> dict[str, int | bool | str | float | None | tuple[str, ...]]:
+    meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
+        "net_saved_tokens": net_tokens,
+        "net_saved_chars": net_chars,
+        "threshold_tokens": min_saved_tokens,
+        "rolled_back": rolled_back,
+        "estimate_source": estimate_source,
+    }
+    if allow_tuple is not None:
+        meta["tool_allowlist"] = allow_tuple
+    return meta
+
+
+def _clear_openai_results(candidate: list[dict], indices: set[int]) -> bool:
+    changed = False
+    for index in indices:
+        old = candidate[index].get("content")
+        body = old if isinstance(old, str) else ""
+        replacement = _cleared_with_excerpt(body)
+        if replacement != body:
+            candidate[index]["content"] = replacement
+            changed = True
+    return changed
+
+
+def _clear_embedded_results(
+    candidate: list[dict], indices: set[int], clear_ids: set[str],
+) -> bool:
+    changed = False
+    for index in indices:
+        new_content, touched = _compact_embedded_content(
+            candidate[index]["content"], clear_ids)
+        if touched:
+            candidate[index] = dict(candidate[index])
+            candidate[index]["content"] = new_content
+            changed = True
+    return changed
+
+
+def _micro_net_savings(
+    original: list[dict],
+    candidate: list[dict],
+    estimate_tokens: Callable[[Sequence[Mapping]], int] | None,
+) -> tuple[int, int, str]:
+    """返回 (净省 token, 净省字符, 估算来源)；估算器失败退回字符代理。"""
+    net_chars = _message_chars(original) - _message_chars(candidate)
+    net_tokens = net_chars // 4
+    estimate_source = "chars_proxy"
+    if callable(estimate_tokens):
+        try:
+            before_tokens = estimate_tokens(original)
+            after_tokens = estimate_tokens(candidate)
+            if (type(before_tokens) is int and type(after_tokens) is int
+                    and before_tokens >= 0 and after_tokens >= 0):
+                net_tokens = before_tokens - after_tokens
+                estimate_source = "estimator"
+        except Exception:
+            estimate_source = "chars_proxy"
+    return net_tokens, net_chars, estimate_source
+
+
 def micro_compact_messages(
     messages: Sequence[Mapping],
     keep_recent: int = 4,
@@ -381,76 +457,204 @@ def micro_compact_messages(
     （可为负）与是否回滚。未接估算器时字符→token 折算不可靠，不做回滚判定，
     净省字符数仅作观测记录。
     """
-    if type(keep_recent) is not int or keep_recent < 1:
-        raise ValueError("keep_recent must be a positive integer")
-    if (type(min_saved_tokens) is not int or min_saved_tokens < 0):
-        raise ValueError("min_saved_tokens must be a non-negative integer")
+    _validate_micro_args(keep_recent, min_saved_tokens)
     allow_tuple = None if tool_allowlist is None else tuple(tool_allowlist)
     candidate = deepcopy(list(messages))
     compactable = _collect_compactable(candidate, tool_allowlist)
     if len(compactable) <= keep_recent:
-        meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
-            "net_saved_tokens": 0, "net_saved_chars": 0,
-            "threshold_tokens": min_saved_tokens, "rolled_back": False,
-            "estimate_source": "none"}
-        if allow_tuple is not None:
-            meta["tool_allowlist"] = allow_tuple
-        return candidate, False, meta
+        return candidate, False, _micro_meta(min_saved_tokens, allow_tuple)
     clear = compactable[:-keep_recent]
     clear_ids = {item[2] for item in clear}
     openai_indices = {item[0] for item in clear if item[1] == "openai"}
     embedded_indices = {item[0] for item in clear if item[1] == "embedded"}
-    changed = False
-    for index in openai_indices:
-        old = candidate[index].get("content")
-        body = old if isinstance(old, str) else ""
-        replacement = _cleared_with_excerpt(body)
-        if replacement != body:
-            candidate[index]["content"] = replacement
-            changed = True
-    for index in embedded_indices:
-        new_content, touched = _compact_embedded_content(
-            candidate[index]["content"], clear_ids)
-        if touched:
-            candidate[index] = dict(candidate[index])
-            candidate[index]["content"] = new_content
-            changed = True
+    changed = _clear_openai_results(candidate, openai_indices)
+    changed = _clear_embedded_results(candidate, embedded_indices, clear_ids) or changed
     if not changed:
-        meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
-            "net_saved_tokens": 0, "net_saved_chars": 0,
-            "threshold_tokens": min_saved_tokens, "rolled_back": False,
-            "estimate_source": "none"}
-        if allow_tuple is not None:
-            meta["tool_allowlist"] = allow_tuple
-        return list(messages), False, meta
-
-    net_chars = _message_chars(list(messages)) - _message_chars(candidate)
-    net_tokens = net_chars // 4
-    estimate_source = "chars_proxy"
-    if callable(estimate_tokens):
-        try:
-            before_tokens = estimate_tokens(list(messages))
-            after_tokens = estimate_tokens(candidate)
-            if (type(before_tokens) is int and type(after_tokens) is int
-                    and before_tokens >= 0 and after_tokens >= 0):
-                net_tokens = before_tokens - after_tokens
-                estimate_source = "estimator"
-        except Exception:
-            estimate_source = "chars_proxy"
-
-    meta: dict[str, int | bool | str | float | None | tuple[str, ...]] = {
-        "net_saved_tokens": net_tokens,
-        "net_saved_chars": net_chars,
-        "threshold_tokens": min_saved_tokens,
-        "rolled_back": False,
-        "estimate_source": estimate_source,
-    }
-    if allow_tuple is not None:
-        meta["tool_allowlist"] = allow_tuple
+        return list(messages), False, _micro_meta(min_saved_tokens, allow_tuple)
+    net_tokens, net_chars, estimate_source = _micro_net_savings(
+        list(messages), candidate, estimate_tokens)
+    meta = _micro_meta(
+        min_saved_tokens, allow_tuple,
+        net_tokens=net_tokens, net_chars=net_chars,
+        estimate_source=estimate_source)
     if estimate_source == "estimator" and net_tokens < min_saved_tokens:
         # 收益不足以补偿丢失的细节，整批回滚到原始消息。
         return deepcopy(list(messages)), False, {**meta, "rolled_back": True}
     return candidate, True, meta
+
+
+def _resolve_summary_chars(summary_chars: int | None) -> int:
+    if summary_chars is None:
+        # Compatibility default for callers that have no request window.  The
+        # runtime passes a window-sized budget via summary_budget_chars().
+        return 4000
+    if type(summary_chars) is not int or summary_chars < MIN_SUMMARY_CHARS:
+        raise ValueError(
+            f"summary_chars must be an integer of at least {MIN_SUMMARY_CHARS}")
+    return summary_chars
+
+
+def _validate_keep_recent_tokens(keep_recent_tokens: int | None) -> None:
+    if keep_recent_tokens is not None and (
+            type(keep_recent_tokens) is not int or keep_recent_tokens < 1):
+        raise ValueError("keep_recent_tokens must be None or a positive integer")
+
+
+def _nothing_to_fold(messages: Sequence[Mapping], max_messages: int) -> bool:
+    return len(messages) <= max_messages or len(messages) < 2
+
+
+def _initial_request_index(messages: Sequence[Mapping], start: int) -> int | None:
+    for index in range(start, len(messages)):
+        message = messages[index]
+        if not isinstance(message, dict):
+            break
+        role = message.get("role")
+        if role in {"assistant", "tool", "function"}:
+            break
+        if (role == "user"
+                and not str(message.get("content") or "").startswith(SUMMARY_PREFIX)):
+            return index
+    return None
+
+
+def _protected_indices(messages: Sequence[Mapping]) -> set[int]:
+    """Keep the leading instruction block and original user request verbatim.
+
+    The summary describes later conversation history, so placing it after the
+    original request preserves the task's meaning across repeated passes.
+    """
+    indices: set[int] = set()
+    for index, message in enumerate(messages):
+        if (not isinstance(message, dict)
+                or message.get("role") not in {"system", "developer"}):
+            break
+        indices.add(index)
+    request_index = _initial_request_index(messages, len(indices))
+    if request_index is not None:
+        indices.add(request_index)
+    return indices
+
+
+def _split_protected(
+    messages: Sequence[Mapping], protected_indices: set[int],
+) -> tuple[list[dict], list[dict]]:
+    protected = [message for index, message in enumerate(messages)
+                 if index in protected_indices]
+    rest = [message for index, message in enumerate(messages)
+            if index not in protected_indices]
+    return protected, rest
+
+
+def _latest_summary(rest: Sequence[Mapping]) -> str:
+    for message in rest:
+        content = str(message.get("content") or "")
+        if content.startswith(SUMMARY_PREFIX):
+            return content
+    return ""
+
+
+def _compaction_cutoff(
+    rest: list[dict],
+    keep_recent: int,
+    keep_recent_tokens: int | None,
+    estimate_tokens: Callable[[Sequence[Mapping]], int] | None,
+    retain_tail_group: bool,
+) -> int:
+    if keep_recent_tokens is None:
+        cutoff = max(0, len(rest) - max(1, keep_recent))
+    else:
+        cutoff = _tail_token_cutoff(rest, keep_recent_tokens, estimate_tokens)
+    return _safe_cutoff(
+        rest, cutoff,
+        retain_tail_group=retain_tail_group or keep_recent_tokens is not None,
+    )
+
+
+def _dropped_messages(rest: list[dict], cutoff: int) -> list[dict]:
+    return [message for message in rest[:cutoff]
+            if not str(message.get("content") or "").startswith(SUMMARY_PREFIX)]
+
+
+def _old_summary_body(old_summary: str, reminder: str) -> str:
+    if not old_summary:
+        return ""
+    body = old_summary[len(SUMMARY_PREFIX):].lstrip()
+    return "\n".join(line for line in body.splitlines()
+                     if line.strip() != reminder)
+
+
+def _retained_line(
+    policy: RetainedValuePolicy, old_summary: str, dropped: list[dict],
+) -> str:
+    source = ([{"role": "user", "content": old_summary}]
+              if old_summary else []) + dropped
+    values = policy.extract(source)
+    return policy.render(values[:MAX_RETAINED_VALUES])
+
+
+def _summary_fixed_chars(reminder: str, retained_line: str) -> int:
+    retained_cost = len(retained_line) + 1 if retained_line else 0
+    return len(SUMMARY_PREFIX) + 1 + len(reminder) + 1 + retained_cost
+
+
+def _old_body_selection(
+    old_body: str,
+    budget: int,
+    weights: Mapping[str, int] | None,
+    extract_values: Callable[[str], Sequence[str]] | None,
+) -> str:
+    old_lines = [line for line in old_body.splitlines() if line.strip()]
+    selected, elided = _select_weighted(
+        old_lines, max(0, budget // 3), weights, extract_values)
+    if elided:
+        selected.insert(0, SUMMARY_HEAD_TRUNCATED)
+    return "\n".join(selected)
+
+
+def _dropped_lines(
+    dropped: list[dict],
+    budget: int,
+    weights: Mapping[str, int] | None,
+    extract_values: Callable[[str], Sequence[str]] | None,
+) -> list[str]:
+    new_lines = [line for line in (_one_line(message) for message in dropped)
+                 if line]
+    selected, elided = _select_weighted(new_lines, budget, weights, extract_values)
+    if elided:
+        selected.insert(
+            0, f"- [... {elided} earlier message line(s) elided by weight]")
+    return selected
+
+
+def _build_compacted_summary(
+    old_summary: str,
+    dropped: list[dict],
+    summary_chars: int,
+    weights: Mapping[str, int] | None,
+    policy: RetainedValuePolicy,
+    extract_values: Callable[[str], Sequence[str]] | None,
+) -> str:
+    # A previous summary is copied verbatim and can otherwise consume the whole
+    # budget, pushing newly folded lines out of the summary.  Cap it and keep
+    # the most recent folded lines, which describe the current working state.
+    reminder = policy.reminder()
+    old_body = _old_summary_body(old_summary, reminder)
+    retained_line = _retained_line(policy, old_summary, dropped)
+    budget = max(0, summary_chars - _summary_fixed_chars(reminder, retained_line))
+    lines: list[str] = []
+    if old_body:
+        old_body = _old_body_selection(old_body, budget, weights, extract_values)
+        if old_body:
+            lines.append(old_body)
+            budget -= len(old_body) + 1
+    lines.extend(_dropped_lines(dropped, budget, weights, extract_values))
+    summary = SUMMARY_PREFIX + "\n" + "\n".join(lines)
+    if retained_line:
+        summary += "\n" + retained_line
+    if reminder:
+        summary += "\n" + reminder
+    return summary[:summary_chars]
 
 
 def compact_messages(messages: list[dict], max_messages: int = 20,
@@ -477,113 +681,86 @@ def compact_messages(messages: list[dict], max_messages: int = 20,
     估算器对 rest 整体只调用一次，禁止逐条估算；切点仍过 ``_safe_cutoff``。
     """
     policy = _policy_or_default(retained)
-    if summary_chars is None:
-        # Compatibility default for callers that have no request window.  The
-        # runtime passes a window-sized budget via summary_budget_chars().
-        summary_chars = 4000
-    if type(summary_chars) is not int or summary_chars < MIN_SUMMARY_CHARS:
-        raise ValueError(
-            f"summary_chars must be an integer of at least {MIN_SUMMARY_CHARS}")
-    if keep_recent_tokens is not None and (
-            type(keep_recent_tokens) is not int or keep_recent_tokens < 1):
-        raise ValueError("keep_recent_tokens must be None or a positive integer")
-    if len(messages) <= max_messages or len(messages) < 2:
+    summary_chars = _resolve_summary_chars(summary_chars)
+    _validate_keep_recent_tokens(keep_recent_tokens)
+    if _nothing_to_fold(messages, max_messages):
         return messages, ""
 
-    # Keep the leading instruction block and original user request verbatim.
-    # The summary describes later conversation history, so placing it after
-    # the original request preserves the task's meaning across repeated passes.
-    protected_indices = set()
-    for index, message in enumerate(messages):
-        if (not isinstance(message, dict)
-                or message.get("role") not in {"system", "developer"}):
-            break
-        protected_indices.add(index)
-    initial_request_index = None
-    for index in range(len(protected_indices), len(messages)):
-        message = messages[index]
-        if not isinstance(message, dict):
-            break
-        role = message.get("role")
-        if role in {"assistant", "tool", "function"}:
-            break
-        if (role == "user"
-                and not str(message.get("content") or "").startswith(SUMMARY_PREFIX)):
-            initial_request_index = index
-            break
-    if initial_request_index is not None:
-        protected_indices.add(initial_request_index)
-
-    protected = [message for index, message in enumerate(messages)
-                 if index in protected_indices]
-    rest = [message for index, message in enumerate(messages)
-            if index not in protected_indices]
-    old_summary = ""
-    for message in rest:
-        content = str(message.get("content") or "")
-        if content.startswith(SUMMARY_PREFIX):
-            old_summary = content
-            break
-
-    if keep_recent_tokens is None:
-        cutoff = max(0, len(rest) - max(1, keep_recent))
-    else:
-        cutoff = _tail_token_cutoff(rest, keep_recent_tokens, estimate_tokens)
-    cutoff = _safe_cutoff(
-        rest, cutoff,
-        retain_tail_group=retain_tail_group or keep_recent_tokens is not None,
-    )
+    protected_indices = _protected_indices(messages)
+    protected, rest = _split_protected(messages, protected_indices)
+    old_summary = _latest_summary(rest)
+    cutoff = _compaction_cutoff(
+        rest, keep_recent, keep_recent_tokens, estimate_tokens, retain_tail_group)
     if cutoff == 0 and old_summary:
         return messages, ""
-    dropped = [message for message in rest[:cutoff]
-               if not str(message.get("content") or "").startswith(SUMMARY_PREFIX)]
+    dropped = _dropped_messages(rest, cutoff)
     if not dropped and not old_summary:
         return messages, ""
 
-    # A previous summary is copied verbatim and can otherwise consume the whole
-    # budget, pushing newly folded lines out of the summary.  Cap it and keep
-    # the most recent folded lines, which describe the current working state.
-    old_body = old_summary[len(SUMMARY_PREFIX):].lstrip() if old_summary else ""
-    reminder = policy.reminder()
-    if old_body:
-        old_body = "\n".join(line for line in old_body.splitlines()
-                             if line.strip() != reminder)
-    retained_values = policy.extract(
-        ([{"role": "user", "content": old_summary}] if old_summary else []) + dropped)
-    retained_line = policy.render(retained_values[:MAX_RETAINED_VALUES])
-    fixed = (len(SUMMARY_PREFIX) + 1 + len(reminder) + 1
-             + (len(retained_line) + 1 if retained_line else 0))
-    budget = max(0, summary_chars - fixed)
-
-    lines = []
-    if old_body:
-        old_lines = [line for line in old_body.splitlines() if line.strip()]
-        selected, elided = _select_weighted(
-            old_lines, max(0, budget // 3), weights, extract_values)
-        if elided:
-            selected.insert(0, SUMMARY_HEAD_TRUNCATED)
-        old_body = "\n".join(selected)
-        if old_body:
-            lines.append(old_body)
-            budget -= len(old_body) + 1
-
-    new_lines = [line for line in (_one_line(message) for message in dropped) if line]
-    selected, elided = _select_weighted(new_lines, budget, weights, extract_values)
-    if elided:
-        selected.insert(0, f"- [... {elided} earlier message line(s) elided by weight]")
-    lines.extend(selected)
-
-    summary = SUMMARY_PREFIX + "\n" + "\n".join(lines)
-    if retained_line:
-        summary += "\n" + retained_line
-    if reminder:
-        summary += "\n" + reminder
-    summary = summary[:summary_chars]
-
+    summary = _build_compacted_summary(
+        old_summary, dropped, summary_chars, weights, policy, extract_values)
     compacted = list(protected)
     compacted.append({"role": "user", "content": summary})
     compacted.extend(rest[cutoff:])
     return compacted, summary
+
+
+def _check_cancelled(should_cancel: Callable[[], bool] | None) -> None:
+    if should_cancel is not None and should_cancel():
+        raise CompactionError("run cancelled during context compaction")
+
+
+def _request_fits(
+    fits_request: Callable[[Sequence[Mapping], int], bool],
+    candidate: Sequence[Mapping],
+    minimum_output_tokens: int,
+) -> bool:
+    try:
+        return fits_request(candidate, minimum_output_tokens)
+    except CompactionError:
+        raise
+    except Exception as exc:
+        raise CompactionError(
+            f"input token estimation failed: {type(exc).__name__}: {exc}",
+            cause=exc) from exc
+
+
+def _fold_until_fits(
+    candidate: list[dict],
+    *,
+    fits_request: Callable[[Sequence[Mapping], int], bool],
+    minimum_output_tokens: int,
+    summary_chars: int | None,
+    weights: Mapping[str, int] | None,
+    retained: RetainedValuePolicy | None,
+    extract_values: Callable[[str], Sequence[str]] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> tuple[list[dict], str]:
+    summary = ""
+    for keep_recent in (12, 8, 4, 2, 1):
+        _check_cancelled(should_cancel)
+        compacted, summary_text = compact_messages(
+            candidate, max_messages=0, keep_recent=keep_recent,
+            summary_chars=summary_chars, weights=weights, retained=retained,
+            extract_values=extract_values, retain_tail_group=keep_recent > 1,
+        )
+        if compacted != candidate:
+            candidate = compacted
+            if summary_text:
+                summary = summary_text
+        if _request_fits(fits_request, candidate, minimum_output_tokens):
+            break
+    return candidate, summary
+
+
+def _fit_provenance(folded: list[int], summary: str) -> dict[str, int | str] | None:
+    if not folded or not summary:
+        return None
+    return {
+        "folded_ordinal_start": min(folded),
+        "folded_ordinal_end": max(folded),
+        "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+    }
 
 
 def compact_messages_to_fit(
@@ -607,51 +784,27 @@ def compact_messages_to_fit(
     if type(minimum_output_tokens) is not int or minimum_output_tokens < 1:
         raise ValueError("minimum_output_tokens must be a positive integer")
     candidate = deepcopy(list(messages))
-    original_ordinals = {id(message): index for index, message in enumerate(candidate)}
-    try:
-        already_fits = fits_request(candidate, minimum_output_tokens)
-    except CompactionError:
-        raise
-    except Exception as exc:
-        raise CompactionError(
-            f"input token estimation failed: {type(exc).__name__}: {exc}",
-            cause=exc) from exc
-    if already_fits:
+    # Keep the original objects alive while folding.  Otherwise a dropped
+    # message object can be freed and its id reused by a new summary dict,
+    # which would make the folded-ordinal comparison skip a real ordinal.
+    original_messages = candidate
+    if _request_fits(fits_request, candidate, minimum_output_tokens):
         return candidate, False, None
 
-    summary = ""
-    for keep_recent in (12, 8, 4, 2, 1):
-        if should_cancel is not None and should_cancel():
-            raise CompactionError("run cancelled during context compaction")
-        compacted, summary_text = compact_messages(
-            candidate, max_messages=0, keep_recent=keep_recent,
-            summary_chars=summary_chars, weights=weights, retained=retained,
-            extract_values=extract_values, retain_tail_group=keep_recent > 1,
-        )
-        if compacted != candidate:
-            candidate = compacted
-            if summary_text:
-                summary = summary_text
-        try:
-            fitted = fits_request(candidate, minimum_output_tokens)
-        except CompactionError:
-            raise
-        except Exception as exc:
-            raise CompactionError(
-                f"input token estimation failed: {type(exc).__name__}: {exc}",
-                cause=exc) from exc
-        if fitted:
-            break
-    folded = [original_ordinals[message_id] for message_id in original_ordinals
-              if message_id not in {id(item) for item in candidate}]
-    provenance = None
-    if folded and summary:
-        provenance = {
-            "folded_ordinal_start": min(folded),
-            "folded_ordinal_end": max(folded),
-            "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
-        }
-    return candidate, candidate != list(messages), provenance
+    candidate, summary = _fold_until_fits(
+        candidate,
+        fits_request=fits_request,
+        minimum_output_tokens=minimum_output_tokens,
+        summary_chars=summary_chars,
+        weights=weights,
+        retained=retained,
+        extract_values=extract_values,
+        should_cancel=should_cancel,
+    )
+    surviving_ids = {id(item) for item in candidate}
+    folded = [index for index, message in enumerate(original_messages)
+              if id(message) not in surviving_ids]
+    return candidate, candidate != list(messages), _fit_provenance(folded, summary)
 
 
 DEFAULT_AUTO_COMPACT_RATIO = 0.8
@@ -709,6 +862,203 @@ def context_window_grade(
     return "ok"
 
 
+def _validate_auto_compact_args(
+    estimate_input_tokens: Callable[[Sequence[Mapping]], int],
+    context_window_tokens: int,
+    compact_ratio: float,
+) -> None:
+    if not callable(estimate_input_tokens):
+        raise TypeError("estimate_input_tokens must be callable")
+    if type(context_window_tokens) is not int or context_window_tokens < 1:
+        raise ValueError("context_window_tokens must be a positive integer")
+    if type(compact_ratio) not in {int, float} or not 0 < compact_ratio <= 1:
+        raise ValueError("compact_ratio must be within (0, 1]")
+
+
+def _validate_keep_counts(keep_recent: int, keep_recent_tokens: int | None) -> None:
+    if type(keep_recent) is not int or keep_recent < 1:
+        raise ValueError("keep_recent must be a positive integer")
+    if keep_recent_tokens is not None and (
+            type(keep_recent_tokens) is not int or keep_recent_tokens < 1):
+        raise ValueError("keep_recent_tokens must be None or a positive integer")
+
+
+def _trigger_tokens(
+    provider_input_tokens: int | None,
+    estimate_input_tokens: Callable[[Sequence[Mapping]], int],
+    candidate: Sequence[Mapping],
+) -> tuple[int, str]:
+    # C1：provider 真实用量优先；缺失/非法时退回本地估算并标注来源。
+    if type(provider_input_tokens) is int and provider_input_tokens >= 0:
+        return provider_input_tokens, "provider"
+    try:
+        trigger_tokens = estimate_input_tokens(candidate)
+    except Exception as exc:
+        raise CompactionError(
+            f"input token estimation failed: {type(exc).__name__}: {exc}",
+            cause=exc) from exc
+    if type(trigger_tokens) is not int or trigger_tokens < 0:
+        raise CompactionError("token estimator must return a non-negative integer")
+    return trigger_tokens, "estimate"
+
+
+def _keep_recent_chain(
+    keep_recent: int, keep_recent_tokens: int | None,
+) -> list[int]:
+    # C2：首趟用调用方给的 keep_recent，后续趟按梯度收紧；总趟数受上限约束。
+    # token 模式：keep 链退化为单元素 [keep_recent_tokens]，不再走条数梯度；
+    # MAX_AUTO_COMPACT_PASSES 仍是硬上限。
+    if keep_recent_tokens is not None:
+        return [keep_recent_tokens]
+    chain = [keep_recent] + [
+        recent for recent in _PASS_KEEP_RECENT if recent < keep_recent]
+    return chain[:MAX_AUTO_COMPACT_PASSES]
+
+
+def _auto_compact_pass(
+    candidate: list[dict],
+    pass_keep_recent: int,
+    *,
+    keep_recent: int,
+    keep_recent_tokens: int | None,
+    estimate_input_tokens: Callable[[Sequence[Mapping]], int],
+    summary_chars: int | None,
+    weights: Mapping[str, int] | None,
+    retained: RetainedValuePolicy | None,
+    extract_values: Callable[[str], Sequence[str]] | None,
+) -> tuple[list[dict], str]:
+    try:
+        if keep_recent_tokens is None:
+            return compact_messages(
+                candidate, max_messages=0, keep_recent=pass_keep_recent,
+                summary_chars=summary_chars, weights=weights, retained=retained,
+                extract_values=extract_values)
+        return compact_messages(
+            candidate, max_messages=0, keep_recent=keep_recent,
+            keep_recent_tokens=pass_keep_recent,
+            estimate_tokens=estimate_input_tokens,
+            summary_chars=summary_chars, weights=weights, retained=retained,
+            extract_values=extract_values)
+    except Exception as exc:
+        raise CompactionError(
+            f"history compaction failed: {type(exc).__name__}: {exc}",
+            cause=exc) from exc
+
+
+def _post_fold_tokens(
+    candidate: Sequence[Mapping],
+    estimate_input_tokens: Callable[[Sequence[Mapping]], int],
+) -> int:
+    # 折叠后历史已变，provider 旧计数不再对应；复评尺子只能用本地估算。
+    try:
+        current = estimate_input_tokens(candidate)
+    except Exception as exc:
+        raise CompactionError(
+            f"input token estimation failed: {type(exc).__name__}: {exc}",
+            cause=exc) from exc
+    if type(current) is not int or current < 0:
+        raise CompactionError("token estimator must return a non-negative integer")
+    return current
+
+
+def _fold_until_under_threshold(
+    candidate: list[dict],
+    *,
+    keep_recent: int,
+    keep_recent_tokens: int | None,
+    estimate_input_tokens: Callable[[Sequence[Mapping]], int],
+    summary_chars: int | None,
+    weights: Mapping[str, int] | None,
+    retained: RetainedValuePolicy | None,
+    extract_values: Callable[[str], Sequence[str]] | None,
+    should_cancel: Callable[[], bool] | None,
+    threshold: int,
+) -> tuple[list[dict], str, int, bool]:
+    summary = ""
+    fold_passes = 0
+    hit_pass_limit = False
+    for pass_keep_recent in _keep_recent_chain(keep_recent, keep_recent_tokens):
+        _check_cancelled(should_cancel)
+        compacted, summary_text = _auto_compact_pass(
+            candidate, pass_keep_recent,
+            keep_recent=keep_recent,
+            keep_recent_tokens=keep_recent_tokens,
+            estimate_input_tokens=estimate_input_tokens,
+            summary_chars=summary_chars,
+            weights=weights,
+            retained=retained,
+            extract_values=extract_values,
+        )
+        if compacted == candidate or not summary_text:
+            # The deterministic pass cannot fold anything further; leave the
+            # overflow path to handle it instead of emitting a hollow event.
+            break
+        candidate = compacted
+        summary = summary_text
+        fold_passes += 1
+        current = _post_fold_tokens(candidate, estimate_input_tokens)
+        if current < threshold:
+            break
+        if fold_passes >= MAX_AUTO_COMPACT_PASSES:
+            hit_pass_limit = True
+            break
+    return candidate, summary, fold_passes, hit_pass_limit
+
+
+def _summary_index(candidate: Sequence[Mapping]) -> int:
+    return next(
+        (index for index, item in enumerate(candidate)
+         if isinstance(item, dict)
+         and str(item.get("content") or "").startswith(SUMMARY_PREFIX)),
+        -1)
+
+
+def _auto_compact_provenance(
+    candidate: Sequence[Mapping],
+    original_candidate: Sequence[Mapping],
+    summary: str,
+    *,
+    compact_ratio: float,
+    token_source: str,
+    trigger_tokens: int,
+    threshold: int,
+    target_threshold: int,
+    fold_passes: int,
+    hit_pass_limit: bool,
+    keep_recent_tokens: int | None,
+) -> dict[str, int | str | float | bool | None]:
+    surviving_ids = {id(item) for item in candidate}
+    folded = [index for index, original in enumerate(original_candidate)
+              if id(original) not in surviving_ids]
+    summary_index = _summary_index(candidate)
+    # summary 消息之后原样保留的条数；未定位到摘要时记 0。
+    kept_message_count = (
+        len(candidate) - summary_index - 1 if summary_index >= 0 else 0)
+    provenance: dict[str, int | str | float | bool | None] = {
+        "auto_compact_ratio": compact_ratio,
+        "target_ratio": compact_ratio * TARGET_RATIO_FACTOR,
+        "token_source": token_source,
+        "trigger_tokens": trigger_tokens,
+        "trigger_estimated_tokens": trigger_tokens,
+        "trigger_threshold_tokens": threshold,
+        "target_threshold_tokens": target_threshold,
+        "fold_passes": fold_passes,
+        "pass_limit": MAX_AUTO_COMPACT_PASSES,
+        "hit_pass_limit": hit_pass_limit,
+        "pass_limit_reason": (
+            "auto 压缩单轮最多折叠 MAX_AUTO_COMPACT_PASSES 趟，"
+            "避免摘要被反复挤压丢失领域关键值；超限后交还 overflow 路径"),
+        "compaction_source": "auto_compact",
+        "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+        "keep_recent_tokens": keep_recent_tokens,
+        "kept_message_count": kept_message_count,
+    }
+    if folded:
+        provenance["folded_ordinal_start"] = min(folded)
+        provenance["folded_ordinal_end"] = max(folded)
+    return provenance
+
+
 def maybe_auto_compact_messages(
     messages: Sequence[Mapping],
     *,
@@ -747,133 +1097,45 @@ def maybe_auto_compact_messages(
     ``compact_ratio * TARGET_RATIO_FACTOR``；压完复评仍高于触发线则继续折，
     直到低于触发线或命中 ``MAX_AUTO_COMPACT_PASSES`` 趟数上限。
     """
-    if not callable(estimate_input_tokens):
-        raise TypeError("estimate_input_tokens must be callable")
-    if type(context_window_tokens) is not int or context_window_tokens < 1:
-        raise ValueError("context_window_tokens must be a positive integer")
-    if type(compact_ratio) not in {int, float} or not 0 < compact_ratio <= 1:
-        raise ValueError("compact_ratio must be within (0, 1]")
-    if type(keep_recent) is not int or keep_recent < 1:
-        raise ValueError("keep_recent must be a positive integer")
-    if keep_recent_tokens is not None and (
-            type(keep_recent_tokens) is not int or keep_recent_tokens < 1):
-        raise ValueError("keep_recent_tokens must be None or a positive integer")
+    _validate_auto_compact_args(
+        estimate_input_tokens, context_window_tokens, compact_ratio)
+    _validate_keep_counts(keep_recent, keep_recent_tokens)
 
-    if should_cancel is not None and should_cancel():
-        raise CompactionError("run cancelled during context compaction")
+    _check_cancelled(should_cancel)
     candidate = deepcopy(list(messages))
     original_candidate = candidate
-
-    # C1：provider 真实用量优先；缺失/非法时退回本地估算并标注来源。
-    if type(provider_input_tokens) is int and provider_input_tokens >= 0:
-        trigger_tokens = provider_input_tokens
-        token_source = "provider"
-    else:
-        try:
-            trigger_tokens = estimate_input_tokens(candidate)
-        except Exception as exc:
-            raise CompactionError(
-                f"input token estimation failed: {type(exc).__name__}: {exc}",
-                cause=exc) from exc
-        if type(trigger_tokens) is not int or trigger_tokens < 0:
-            raise CompactionError("token estimator must return a non-negative integer")
-        token_source = "estimate"
+    trigger_tokens, token_source = _trigger_tokens(
+        provider_input_tokens, estimate_input_tokens, candidate)
 
     threshold = int(context_window_tokens * compact_ratio)
     target_threshold = int(context_window_tokens * compact_ratio * TARGET_RATIO_FACTOR)
     if trigger_tokens < threshold:
         return candidate, False, None
 
-    # C2：首趟用调用方给的 keep_recent，后续趟按梯度收紧；总趟数受上限约束。
-    # token 模式：keep 链退化为单元素 [keep_recent_tokens]，不再走条数梯度；
-    # MAX_AUTO_COMPACT_PASSES 仍是硬上限。
-    if keep_recent_tokens is None:
-        keep_recent_chain = [keep_recent] + [
-            recent for recent in _PASS_KEEP_RECENT if recent < keep_recent]
-        keep_recent_chain = keep_recent_chain[:MAX_AUTO_COMPACT_PASSES]
-    else:
-        keep_recent_chain = [keep_recent_tokens]
-
-    summary = ""
-    fold_passes = 0
-    hit_pass_limit = False
-    for pass_index, pass_keep_recent in enumerate(keep_recent_chain):
-        if should_cancel is not None and should_cancel():
-            raise CompactionError("run cancelled during context compaction")
-        try:
-            if keep_recent_tokens is None:
-                compacted, summary_text = compact_messages(
-                    candidate, max_messages=0, keep_recent=pass_keep_recent,
-                    summary_chars=summary_chars, weights=weights, retained=retained,
-                    extract_values=extract_values)
-            else:
-                compacted, summary_text = compact_messages(
-                    candidate, max_messages=0, keep_recent=keep_recent,
-                    keep_recent_tokens=pass_keep_recent,
-                    estimate_tokens=estimate_input_tokens,
-                    summary_chars=summary_chars, weights=weights, retained=retained,
-                    extract_values=extract_values)
-        except Exception as exc:
-            raise CompactionError(
-                f"history compaction failed: {type(exc).__name__}: {exc}",
-                cause=exc) from exc
-        if compacted == candidate or not summary_text:
-            # The deterministic pass cannot fold anything further; leave the
-            # overflow path to handle it instead of emitting a hollow event.
-            break
-        candidate = compacted
-        summary = summary_text
-        fold_passes += 1
-
-        # 折叠后历史已变，provider 旧计数不再对应；复评尺子只能用本地估算。
-        try:
-            current = estimate_input_tokens(candidate)
-        except Exception as exc:
-            raise CompactionError(
-                f"input token estimation failed: {type(exc).__name__}: {exc}",
-                cause=exc) from exc
-        if type(current) is not int or current < 0:
-            raise CompactionError("token estimator must return a non-negative integer")
-        if current < threshold:
-            break
-        if fold_passes >= MAX_AUTO_COMPACT_PASSES:
-            hit_pass_limit = True
-            break
-
+    candidate, summary, fold_passes, hit_pass_limit = _fold_until_under_threshold(
+        candidate,
+        keep_recent=keep_recent,
+        keep_recent_tokens=keep_recent_tokens,
+        estimate_input_tokens=estimate_input_tokens,
+        summary_chars=summary_chars,
+        weights=weights,
+        retained=retained,
+        extract_values=extract_values,
+        should_cancel=should_cancel,
+        threshold=threshold,
+    )
     if fold_passes == 0:
         return candidate, False, None
 
-    surviving_ids = {id(item) for item in candidate}
-    folded = [index for index, original in enumerate(original_candidate)
-              if id(original) not in surviving_ids]
-    summary_index = next(
-        (index for index, item in enumerate(candidate)
-         if isinstance(item, dict)
-         and str(item.get("content") or "").startswith(SUMMARY_PREFIX)),
-        -1)
-    # summary 消息之后原样保留的条数；未定位到摘要时记 0。
-    kept_message_count = (
-        len(candidate) - summary_index - 1 if summary_index >= 0 else 0)
-    provenance: dict[str, int | str | float | bool | None] = {
-        "auto_compact_ratio": compact_ratio,
-        "target_ratio": compact_ratio * TARGET_RATIO_FACTOR,
-        "token_source": token_source,
-        "trigger_tokens": trigger_tokens,
-        "trigger_estimated_tokens": trigger_tokens,
-        "trigger_threshold_tokens": threshold,
-        "target_threshold_tokens": target_threshold,
-        "fold_passes": fold_passes,
-        "pass_limit": MAX_AUTO_COMPACT_PASSES,
-        "hit_pass_limit": hit_pass_limit,
-        "pass_limit_reason": (
-            "auto 压缩单轮最多折叠 MAX_AUTO_COMPACT_PASSES 趟，"
-            "避免摘要被反复挤压丢失领域关键值；超限后交还 overflow 路径"),
-        "compaction_source": "auto_compact",
-        "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
-        "keep_recent_tokens": keep_recent_tokens,
-        "kept_message_count": kept_message_count,
-    }
-    if folded:
-        provenance["folded_ordinal_start"] = min(folded)
-        provenance["folded_ordinal_end"] = max(folded)
+    provenance = _auto_compact_provenance(
+        candidate, original_candidate, summary,
+        compact_ratio=compact_ratio,
+        token_source=token_source,
+        trigger_tokens=trigger_tokens,
+        threshold=threshold,
+        target_threshold=target_threshold,
+        fold_passes=fold_passes,
+        hit_pass_limit=hit_pass_limit,
+        keep_recent_tokens=keep_recent_tokens,
+    )
     return candidate, True, provenance

@@ -17,6 +17,12 @@ from .adapters import _context_output_limit, _estimate_request_tokens
 from .hooks import CompactHookContext
 
 
+def _find_compacted_summary(messages) -> str:
+    return next(
+        (str(message.get("content") or "") for message in messages
+         if str(message.get("content") or "").startswith(SUMMARY_PREFIX)), "")
+
+
 class ContextPrepMixin:
     def _fit_context_window(self, request_messages, micro_compacted):
         estimate_one = lambda candidate: _estimate_request_tokens(self.model, candidate, 1)
@@ -28,105 +34,20 @@ class ContextPrepMixin:
         weights = self._capabilities.weights(self.workspace)
         extract_values = self._capabilities.values
         self._observe_compact("before_compact", request_messages, "auto", estimate_input)
+        auto_compacted = False
+        auto_provenance = None
         # 职责：auto 调用前的两道前置闸门，顺序固定为先熔断、后 rapid-refill。
-        # 契约：连续失败计数、累计总数与阈值由 runtime 落地（streak/total 初值 0，
-        # 默认上限 3），本层只负责读、增、归零与事件发射。这三个属性是本链路
-        # 必有的运行期状态，显式访问；命名漂移直接抛 AttributeError，不再用
-        # getattr 静默降级成默认值。
-        auto_streak = self._auto_compact_failure_streak
-        auto_limit = self._auto_compact_max_consecutive_failures
-        if auto_streak >= auto_limit:
-            # 熔断打开：跳过 auto 调用，本趟降级走下方 to_fit/overflow 路径；
-            # 事件名与 payload 键按共享契约固定，不另造。熔断期间计数不自增。
-            auto_compacted = False
-            auto_provenance = None
-            self._emit(
-                "auto_compact_skipped",
-                reason="circuit_open",
-                failures=auto_streak,
-                limit=auto_limit,
-                total_failures=self._auto_compact_failure_total,
-            )
-        # C4：rapid refill 护栏——上一轮刚 auto 压缩过，本轮抑制 auto 折叠，
-        # 避免连续两轮把历史挤进摘要；overflow(to_fit) 路径不受此护栏约束。
-        elif getattr(self, "_auto_compacted_last_turn", False):
-            auto_compacted = False
-            auto_provenance = None
-            self._emit(
-                "auto_compact_suppressed",
-                reason="rapid_refill_guard:auto_compacted_on_previous_turn",
-                previous_turn_auto_compacted=True,
-                total_failures=self._auto_compact_failure_total,
-            )
-        else:
-            # 职责：合并尾部保留 token 预算。契约：recent 为 None 表示不启用
-            # token 预算，整段不传该关键字，旧按条数 keep_recent 路径行为不变；
-            # 非 None 时有效预算 = max(recent, min)。预算只以关键字传入；自定义
-            # 注入实现不吃该参数时，由下方 try/except 兜底为失败降级，不炸循环。
-            recent_tokens = self._compact_keep_recent_tokens
-            if recent_tokens is None:
-                # recent_tokens is None 表示未启用 token 尾部预算，这是合法业务
-                # 判断（保留）；属性本身由 runtime 显式落地，缺失即 AttributeError。
-                keep_recent_tokens: int | None = None
-            else:
-                min_tokens = self._compact_keep_min_tokens
-                keep_recent_tokens = max(recent_tokens, min_tokens)
-            auto_kwargs: dict[str, Any] = {
-                "estimate_input_tokens": estimate_input,
-                "context_window_tokens": self.compact_budget_tokens,
-                "compact_ratio": self.auto_compact_ratio,
-                "summary_chars": summary_chars,
-                "weights": weights,
-                "retained": retained,
-                "extract_values": extract_values,
-                "should_cancel": cancelled,
-                "provider_input_tokens": getattr(
-                    self, "_last_provider_input_tokens", None),
-            }
-            if keep_recent_tokens is not None:
-                auto_kwargs["keep_recent_tokens"] = keep_recent_tokens
-            try:
-                request_messages, auto_compacted, auto_provenance = (
-                    self._auto_compact(request_messages, **auto_kwargs))
-            except Exception as exc:
-                # 前置：先判取消态。非 None 说明异常由取消引起，必须原样抛出，
-                # 交外层 _prepare_context_window 的取消分支处理，不计失败、不降级。
-                if self._stop_status() is not None:
-                    raise
-                # 非取消失败语义（定论，与事件字段一致）：吞掉异常，本趟按未压缩
-                # 处理，继续走 to_fit/overflow 降级路径；run 不因此停跑。连续
-                # 失败 streak+1，生命周期累计 total+1，发 auto_compact_failed；
-                # streak 达上限再补一条 auto_compact_circuit_open。total 只增
-                # 不减、成功不归零，仅新建 Runtime（新 run）复位 0。
-                # 链路边界：该失败只计入本链路 streak/total，不上抛外层通用
-                # except，因此不进 OverflowRecovery.record_failure 计数、不触发
-                # 其 targeted recovery 收口；OverflowRecovery 只统计逃出本方法
-                # 的压缩异常。两条熔断链路刻意分离、互不复用、互不改写。
-                auto_streak += 1
-                self._auto_compact_failure_streak = auto_streak
-                self._auto_compact_failure_total += 1
-                total_failures = self._auto_compact_failure_total
-                self._emit(
-                    "auto_compact_failed",
-                    error_kind=type(exc).__name__,
-                    streak=auto_streak,
-                    limit=auto_limit,
-                    total_failures=total_failures,
-                )
-                if auto_streak >= auto_limit:
-                    self._emit(
-                        "auto_compact_circuit_open",
-                        failures=auto_streak,
-                        limit=auto_limit,
-                        total_failures=total_failures,
-                    )
-                auto_compacted = False
-                auto_provenance = None
-            else:
-                # 成功归零连续失败计数。易误解点：熔断在本实例内不自愈——熔断
-                # 打开后 auto 每轮被跳过、根本不产生调用，走不到本分支；streak
-                # 只在新建 Runtime（新 run）时由 runtime 初值 0 复位，不另发事件。
-                self._auto_compact_failure_streak = 0
+        if self._auto_compact_skip_reason() is None:
+            request_messages, auto_compacted, auto_provenance = (
+                self._run_auto_compact(
+                    request_messages,
+                    summary_chars=summary_chars,
+                    weights=weights,
+                    retained=retained,
+                    extract_values=extract_values,
+                    estimate_input=estimate_input,
+                    cancelled=cancelled,
+                ))
         # 记录本趟 auto 结果，供下一轮护栏判定；overflow 与 micro 不算 auto。
         self._auto_compacted_last_turn = bool(auto_compacted)
         history_messages, compacted, compact_provenance = self._compact_to_fit(
@@ -141,24 +62,12 @@ class ContextPrepMixin:
         )
         request_messages = self._inject_note_summary(history_messages)
         compacted = compacted or auto_compacted or micro_compacted
-        if auto_provenance is not None:
-            compact_provenance = {**(compact_provenance or {}), **auto_provenance}
-        if compact_provenance is not None:
-            compact_provenance = dict(compact_provenance)
-            final_summary = next(
-                (str(message.get("content") or "") for message in request_messages
-                 if str(message.get("content") or "").startswith(SUMMARY_PREFIX)), "")
-            if final_summary:
-                # The auto pass and the overflow pass can fold different
-                # amounts.  The digest must name the summary actually sent.
-                compact_provenance["summary_sha256"] = hashlib.sha256(
-                    final_summary.encode("utf-8")).hexdigest()
-        if auto_compacted or compacted:
-            # 标注要跟实际生效的层级一致：只有 auto 折叠才记 auto，
-            # 纯微压缩记 micro，其余走 overflow，否则事后统计会把 micro 洗成 auto。
-            compact_trigger = (
-                "auto" if auto_compacted
-                else ("micro" if micro_compacted else "overflow"))
+        compact_provenance = self._merge_compact_provenance(
+            auto_provenance, compact_provenance, request_messages)
+        compact_trigger = None
+        if compacted:
+            compact_trigger = self._compact_trigger_label(
+                auto_compacted, micro_compacted)
             self._observe_compact(
                 "after_compact", request_messages, compact_trigger, estimate_input)
         context_output_limit, context_estimate = _context_output_limit(
@@ -167,16 +76,8 @@ class ContextPrepMixin:
         event = None
         if compacted:
             self._overflow_recovery.record_success()
-            event = {
-                "original_estimated_request_tokens": estimate_one(self.messages),
-                "compacted_estimated_request_tokens": estimate_one(request_messages),
-                "original_message_count": len(self.messages),
-                "compacted_message_count": len(request_messages),
-                "history_replaced": False,
-                "trigger": compact_trigger,
-            }
-            if compact_provenance is not None:
-                event.update(compact_provenance)
+            event = self._compact_event(
+                request_messages, compact_trigger, compact_provenance, estimate_one)
         self._observe_window_grade(request_messages)
         return {
             "messages": request_messages,
@@ -186,6 +87,170 @@ class ContextPrepMixin:
             "estimate": context_estimate,
             "event": event,
         }
+
+    def _auto_compact_skip_reason(self) -> str | None:
+        """Emit and name the pre-auto gate that suppresses folding, if any.
+
+        契约：连续失败计数、累计总数与阈值由 runtime 落地（streak/total 初值 0，
+        默认上限 3），本层只负责读、增、归零与事件发射。这三个属性是本链路
+        必有的运行期状态，显式访问；命名漂移直接抛 AttributeError，不再用
+        getattr 静默降级成默认值。
+        """
+        auto_streak = self._auto_compact_failure_streak
+        auto_limit = self._auto_compact_max_consecutive_failures
+        if auto_streak >= auto_limit:
+            # 熔断打开：跳过 auto 调用，本趟降级走 to_fit/overflow 路径；
+            # 事件名与 payload 键按共享契约固定，不另造。熔断期间计数不自增。
+            self._emit(
+                "auto_compact_skipped",
+                reason="circuit_open",
+                failures=auto_streak,
+                limit=auto_limit,
+                total_failures=self._auto_compact_failure_total,
+            )
+            return "circuit_open"
+        # C4：rapid refill 护栏——上一轮刚 auto 压缩过，本轮抑制 auto 折叠，
+        # 避免连续两轮把历史挤进摘要；overflow(to_fit) 路径不受此护栏约束。
+        if getattr(self, "_auto_compacted_last_turn", False):
+            self._emit(
+                "auto_compact_suppressed",
+                reason="rapid_refill_guard:auto_compacted_on_previous_turn",
+                previous_turn_auto_compacted=True,
+                total_failures=self._auto_compact_failure_total,
+            )
+            return "rapid_refill"
+        return None
+
+    def _effective_keep_recent_tokens(self) -> int | None:
+        # 职责：合并尾部保留 token 预算。契约：recent 为 None 表示不启用
+        # token 预算，整段不传该关键字，旧按条数 keep_recent 路径行为不变；
+        # 非 None 时有效预算 = max(recent, min)。
+        recent_tokens = self._compact_keep_recent_tokens
+        if recent_tokens is None:
+            return None
+        return max(recent_tokens, self._compact_keep_min_tokens)
+
+    def _auto_compact_kwargs(
+        self, *, summary_chars, weights, retained, extract_values,
+        estimate_input, cancelled,
+    ) -> dict[str, Any]:
+        # 预算只以关键字传入；自定义注入实现不吃该参数时，由调用方
+        # try/except 兜底为失败降级，不炸循环。
+        kwargs: dict[str, Any] = {
+            "estimate_input_tokens": estimate_input,
+            "context_window_tokens": self.compact_budget_tokens,
+            "compact_ratio": self.auto_compact_ratio,
+            "summary_chars": summary_chars,
+            "weights": weights,
+            "retained": retained,
+            "extract_values": extract_values,
+            "should_cancel": cancelled,
+            "provider_input_tokens": getattr(
+                self, "_last_provider_input_tokens", None),
+        }
+        keep_recent_tokens = self._effective_keep_recent_tokens()
+        if keep_recent_tokens is not None:
+            kwargs["keep_recent_tokens"] = keep_recent_tokens
+        return kwargs
+
+    def _record_auto_compact_failure(self, exc: Exception, auto_limit: int) -> None:
+        # 非取消失败语义（定论，与事件字段一致）：吞掉异常，本趟按未压缩
+        # 处理，继续走 to_fit/overflow 降级路径；run 不因此停跑。连续失败
+        # streak+1，生命周期累计 total+1，发 auto_compact_failed；streak 达
+        # 上限再补一条 auto_compact_circuit_open。total 只增不减、成功不
+        # 归零，仅新建 Runtime（新 run）复位 0。链路边界：该失败只计入本
+        # 链路 streak/total，不上抛外层通用 except，因此不进
+        # OverflowRecovery.record_failure 计数、不触发其 targeted recovery
+        # 收口；OverflowRecovery 只统计逃出本方法的压缩异常。两条熔断链路
+        # 刻意分离、互不复用、互不改写。
+        auto_streak = self._auto_compact_failure_streak + 1
+        self._auto_compact_failure_streak = auto_streak
+        self._auto_compact_failure_total += 1
+        total_failures = self._auto_compact_failure_total
+        self._emit(
+            "auto_compact_failed",
+            error_kind=type(exc).__name__,
+            streak=auto_streak,
+            limit=auto_limit,
+            total_failures=total_failures,
+        )
+        if auto_streak >= auto_limit:
+            self._emit(
+                "auto_compact_circuit_open",
+                failures=auto_streak,
+                limit=auto_limit,
+                total_failures=total_failures,
+            )
+
+    def _run_auto_compact(
+        self, request_messages, *, summary_chars, weights, retained,
+        extract_values, estimate_input, cancelled,
+    ):
+        auto_limit = self._auto_compact_max_consecutive_failures
+        auto_kwargs = self._auto_compact_kwargs(
+            summary_chars=summary_chars,
+            weights=weights,
+            retained=retained,
+            extract_values=extract_values,
+            estimate_input=estimate_input,
+            cancelled=cancelled,
+        )
+        try:
+            compacted, auto_compacted, provenance = self._auto_compact(
+                request_messages, **auto_kwargs)
+        except Exception as exc:
+            # 前置：先判取消态。非 None 说明异常由取消引起，必须原样抛出，
+            # 交外层 _prepare_context_window 的取消分支处理，不计失败、不降级。
+            if self._stop_status() is not None:
+                raise
+            self._record_auto_compact_failure(exc, auto_limit)
+            return request_messages, False, None
+        # 成功归零连续失败计数。易误解点：熔断在本实例内不自愈——熔断打开后
+        # auto 每轮被跳过、根本不产生调用，走不到本分支；streak 只在新建
+        # Runtime（新 run）时由 runtime 初值 0 复位，不另发事件。
+        self._auto_compact_failure_streak = 0
+        return compacted, auto_compacted, provenance
+
+    def _merge_compact_provenance(
+        self, auto_provenance, compact_provenance, request_messages,
+    ):
+        if auto_provenance is not None:
+            compact_provenance = {**(compact_provenance or {}), **auto_provenance}
+        if compact_provenance is None:
+            return None
+        merged = dict(compact_provenance)
+        final_summary = _find_compacted_summary(request_messages)
+        if final_summary:
+            # The auto pass and the overflow pass can fold different amounts.
+            # The digest must name the summary actually sent.
+            merged["summary_sha256"] = hashlib.sha256(
+                final_summary.encode("utf-8")).hexdigest()
+        return merged
+
+    @staticmethod
+    def _compact_trigger_label(auto_compacted, micro_compacted) -> str:
+        # 标注要跟实际生效的层级一致：只有 auto 折叠才记 auto，纯微压缩记
+        # micro，其余走 overflow，否则事后统计会把 micro 洗成 auto。
+        if auto_compacted:
+            return "auto"
+        if micro_compacted:
+            return "micro"
+        return "overflow"
+
+    def _compact_event(
+        self, request_messages, compact_trigger, compact_provenance, estimate_one,
+    ) -> dict[str, Any]:
+        event = {
+            "original_estimated_request_tokens": estimate_one(self.messages),
+            "compacted_estimated_request_tokens": estimate_one(request_messages),
+            "original_message_count": len(self.messages),
+            "compacted_message_count": len(request_messages),
+            "history_replaced": False,
+            "trigger": compact_trigger,
+        }
+        if compact_provenance is not None:
+            event.update(compact_provenance)
+        return event
 
     def _persist_summary_message(self, request_messages, provenance) -> None:
         """把压缩摘要落盘为一条 source='summary' 消息，带折叠区间元数据。
