@@ -1,0 +1,108 @@
+"""Small, dependency-free tool executor for the web console.
+
+Only tools declared in ``oi_core.tools.TOOL_SPECS`` are accepted. Writes are
+confined to the workspace; bash runs with the workspace as its cwd.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any, Mapping
+
+from oi_core.contracts import ToolCall, ToolResult
+
+DEFAULT_TIMEOUT = 60
+OUTPUT_LIMIT = 12_000
+
+
+def _fail(call: ToolCall, error: str, status: str = "failed") -> ToolResult:
+    return ToolResult(call_id=call.id, name=call.name, output="",
+                      status=status, error=error)
+
+
+def _clip(text: str, limit: int = OUTPUT_LIMIT) -> str:
+    return text if len(text) <= limit else text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
+
+
+class WebToolExecutor:
+    """Dispatch bash/read_file/write_file/list_dir inside one workspace."""
+
+    def __init__(self, workspace: Path, *, allow_write: bool = True) -> None:
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.allow_write = allow_write
+
+    def _resolve(self, value: Any) -> Path:
+        candidate = Path(str(value))
+        if not candidate.is_absolute():
+            candidate = self.workspace / candidate
+        resolved = candidate.resolve()
+        if resolved != self.workspace and self.workspace not in resolved.parents:
+            raise ValueError(f"path escapes workspace: {value}")
+        return resolved
+
+    def execute(self, call: ToolCall) -> ToolResult:
+        handler = {
+            "bash": self._bash,
+            "read_file": self._read_file,
+            "write_file": self._write_file,
+            "list_dir": self._list_dir,
+        }.get(call.name)
+        if handler is None:
+            return _fail(call, f"unknown tool: {call.name}", "rejected")
+        try:
+            return handler(call, call.arguments)
+        except Exception as exc:  # the kernel records the message as the result
+            return _fail(call, f"{type(exc).__name__}: {exc}")
+
+    def _bash(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        command = str(args.get("command") or "").strip()
+        if not command:
+            return _fail(call, "command is required")
+        timeout = int(args.get("timeout") or DEFAULT_TIMEOUT)
+        timeout = max(1, min(timeout, 600))
+        finished = subprocess.run(
+            command, shell=True, cwd=str(self.workspace), timeout=timeout,
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        body = (finished.stdout or "")
+        if finished.stderr:
+            body += ("\n[stderr]\n" if body else "[stderr]\n") + finished.stderr
+        return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
+                          status="completed" if finished.returncode == 0 else "failed",
+                          error="" if finished.returncode == 0 else f"exit {finished.returncode}",
+                          exit_code=finished.returncode)
+
+    def _read_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        path = self._resolve(args.get("path"))
+        if not path.is_file():
+            return _fail(call, f"not a file: {args.get('path')}")
+        max_chars = int(args.get("max_chars") or 20_000)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return ToolResult(call_id=call.id, name=call.name,
+                          output=_clip(text, max(1, min(max_chars, 100_000))))
+
+    def _write_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        if not self.allow_write:
+            return _fail(call, "writes are disabled", "rejected")
+        path = self._resolve(args.get("path"))
+        content = args.get("content")
+        if not isinstance(content, str):
+            return _fail(call, "content must be a string")
+        expected = args.get("expected_sha256")
+        if expected:
+            import hashlib
+            current = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
+            if current != str(expected):
+                return _fail(call, "expected_sha256 does not match", "rejected")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return ToolResult(call_id=call.id, name=call.name,
+                          output=f"wrote {len(content)} chars to {path}")
+
+    def _list_dir(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        path = self._resolve(args.get("path") or ".")
+        if not path.is_dir():
+            return _fail(call, f"not a directory: {args.get('path')}")
+        entries = sorted(path.iterdir(), key=lambda item: (item.is_file(), item.name))
+        lines = [("d " if item.is_dir() else "f ") + item.name for item in entries[:500]]
+        return ToolResult(call_id=call.id, name=call.name, output="\n".join(lines))
