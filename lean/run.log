@@ -1,0 +1,84 @@
+# OiSdk.Subtask Lean check log
+
+Date (local): 2026-11-30 01:43:55 +0800
+Working directory: /e/WorkSpace/Oi-CTF-Harness
+Lean toolchain:
+Lean (version 4.19.0, x86_64-w64-windows-gnu, commit 6caaee842e94, Release)
+
+================================================================
+## Check 1: primary model file (required check)
+Command: PATH="/tmp/rh_lean/elan/bin:$PATH" lean lean/OiSdk/Subtask.lean
+Output:
+(no output: zero errors, zero warnings)
+Exit code: 0
+
+================================================================
+## Check 2: package facade lean/OiSdk.lean (imports OiSdk.Subtask)
+Lean resolves imports from LEAN_PATH, not from the source tree. The
+olean is built into a temp directory outside the repository, so no
+build artifact is added to the repo.
+Command (build): lean -R lean -o <temp>/OiSdk/Subtask.olean lean/OiSdk/Subtask.lean
+Output:
+(no output: zero errors, zero warnings)
+Exit code: 0
+Command (facade check): LEAN_PATH=<temp> lean -R lean lean/OiSdk.lean
+Output:
+(no output: zero errors, zero warnings)
+Exit code: 0
+
+================================================================
+## Check 3: forbidden-proof scan (literal words sorry / admit)
+Command: grep -nE '\b(sorry|admit)\b' lean/OiSdk/Subtask.lean lean/OiSdk.lean
+No matches.
+grep exit code: 1 (1 = no match)
+Theorem declarations in lean/OiSdk/Subtask.lean: 16
+
+================================================================
+## Check 4: model vs Python cross-check
+Parses _RUN_STATUS_OUTCOMES and CANONICAL_OUTCOMES from
+oi_core/tasks/protocol.py with ast (no import, no bytecode written)
+and compares them with the Lean definitions.
+python statuses:  15
+lean cases:       15
+python canonical: 7
+lean canonical:   7
+mapping equal:    True
+canonical equal:  True
+table values subset of canonical: True
+table yields killed: False
+RESULT: MATCH
+Script exit code: 0
+
+================================================================
+## Check 5: axiom footprint
+A temp copy of lean/OiSdk/Subtask.lean with #print axioms commands
+appended is checked. propext is a standard Lean core axiom; the check
+fails if sorryAx appears.
+'OiSdk.Subtask.outcomeFor_canonical' does not depend on any axioms
+'OiSdk.Subtask.outcomeFor_mem_canonical' depends on axioms: [propext]
+'OiSdk.Subtask.outcomeFor_range' depends on axioms: [propext]
+'OiSdk.Subtask.outcomeFor_ne_killed' does not depend on any axioms
+'OiSdk.Subtask.usageComplete_eq_true_iff' depends on axioms: [propext]
+'OiSdk.Subtask.usage_counters_nonneg' depends on axioms: [propext]
+'OiSdk.Subtask.ledger_usage_nonneg' depends on axioms: [propext]
+'OiSdk.Subtask.record_ledger_usage_nonneg' depends on axioms: [propext]
+'OiSdk.Subtask.record_idempotent' depends on axioms: [propext]
+'OiSdk.Subtask.record_idempotent_same' depends on axioms: [propext]
+'OiSdk.Subtask.record_preserves_entries' depends on axioms: [propext]
+'OiSdk.Subtask.record_lookup_preserves_other' depends on axioms: [propext]
+'OiSdk.Subtask.lookup_record_self_of_fresh' depends on axioms: [propext]
+'OiSdk.Subtask.contains_iff_lookup_isSome' depends on axioms: [propext]
+Exit code: 0
+Lines mentioning sorryAx: 0
+
+================================================================
+## Check 6: repository footprint
+Command: git status --porcelain -- lean
+?? lean/
+
+================================================================
+## Result
+PASS: both Lean files check with zero errors and zero warnings,
+no sorry/admit literal occurs in the sources, no theorem depends on
+sorryAx, and the mapping and canonical sets match the Python
+contract exactly.
