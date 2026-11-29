@@ -186,9 +186,12 @@ class AOVSRuntimeAdapterTests(unittest.TestCase):
         )
         executor = AOVSToolExecutor(tools, "R1", 4, operation_id_prefix="R1:7")
 
+        # Leave one attempt of headroom: the tool batch itself consumes the
+        # first attempt, and a budget-exhausted state outranks approval in the
+        # decision table, which would mask the approval terminal under test.
         result = AgentRuntime(
             adapter, executor, [{"role": "user", "content": "propose a change"}],
-            tool_specs=aovs_tool_specs(), max_request_attempts=1,
+            tool_specs=aovs_tool_specs(), max_request_attempts=2,
             max_model_tokens=128000, policy=AllowAllPolicy(),
         ).run()
 
