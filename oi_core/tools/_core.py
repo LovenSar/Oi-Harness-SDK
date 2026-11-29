@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 
 class ToolEffect(str, Enum):
@@ -121,6 +121,177 @@ def normalized_paths(value):
     return value if isinstance(value, list) else []
 
 
+def _check_unexpected_arguments(
+        call: dict, spec: ToolSpec, tool: str) -> str | None:
+    allowed = {"tool", *spec.required, *spec.optional}
+    unexpected = sorted(set(call) - allowed)
+    if unexpected:
+        return f"Error: unexpected argument(s) for {tool}: {', '.join(unexpected)}"
+    return None
+
+
+def _normalize_required(call: dict, tool: str, key: str
+                        ) -> tuple[Any, str] | None:
+    """Normalize a special required field; return (value, empty_message).
+
+    The normalized value replaces the raw argument, and the list rules below
+    consume it.  None means the field needs no normalization.
+    """
+    if tool == "bash_batch" and key == "commands":
+        return (normalized_commands(call.get(key)),
+                "Error: bash_batch needs a non-empty commands list")
+    if tool == "read_files" and key == "paths":
+        return (normalized_paths(call.get(key)),
+                "Error: read_files needs a non-empty paths list")
+    return None
+
+
+def _required_type_error(call: dict, tool: str, key: str) -> str:
+    if tool == "write_file" and key == "expected_sha256" and call.get(key) is None:
+        return ("Error: expected_sha256 is required; use 'missing' for a new "
+                "file or the SHA-256 from the read_file version marker")
+    return f"Error: {key} must be text"
+
+
+def _check_required_field(call: dict, tool: str, key: str) -> str | None:
+    normalization = _normalize_required(call, tool, key)
+    if normalization is not None:
+        value, empty_message = normalization
+        if not value:
+            return empty_message
+        call[key] = value
+        return None
+    if not isinstance(call.get(key), str):
+        return _required_type_error(call, tool, key)
+    return None
+
+
+def _check_required_fields(
+        call: dict, spec: ToolSpec, tool: str) -> str | None:
+    for key in spec.required:
+        error = _check_required_field(call, tool, key)
+        if error is not None:
+            return error
+    return None
+
+
+def _check_write_file_expected_sha256(
+        call: dict, spec: ToolSpec, tool: str) -> str | None:
+    if tool != "write_file" or "expected_sha256" not in call:
+        return None
+    expected = call["expected_sha256"]
+    if (not isinstance(expected, str) or
+            (expected != "missing" and
+             (len(expected) != 64 or
+              any(char not in "0123456789abcdef" for char in expected)))):
+        return "Error: expected_sha256 must be 'missing' or a lowercase SHA-256"
+    return None
+
+
+def _check_bash_timeout(call: dict, spec: ToolSpec, tool: str) -> str | None:
+    if tool != "bash":
+        return None
+    timeout = call.get("timeout", 60)
+    if type(timeout) not in {int, float} or not 1 <= timeout <= 300:
+        return "Error: timeout must be a finite number from 1 to 300"
+    return None
+
+
+def _check_batch_command_item(item: Any, index: int, call: dict) -> str | None:
+    if isinstance(item, str):
+        if not item.strip():
+            return f"Error: commands[{index}] must not be empty"
+        return None
+    if not isinstance(item, dict):
+        return f"Error: commands[{index}] must be text or an object"
+    if not isinstance(item.get("command"), str) or not item["command"].strip():
+        return f"Error: commands[{index}].command must be text"
+    timeout = item.get("timeout", call.get("timeout", 60))
+    if type(timeout) not in {int, float} or not 1 <= timeout <= 300:
+        return f"Error: commands[{index}].timeout must be 1-300 seconds"
+    return None
+
+
+def _check_bash_batch_commands(
+        call: dict, spec: ToolSpec, tool: str) -> str | None:
+    if tool != "bash_batch":
+        return None
+    commands = call.get("commands")
+    if len(commands) > 8:
+        return "Error: bash_batch accepts at most 8 commands"
+    for index, item in enumerate(commands):
+        error = _check_batch_command_item(item, index, call)
+        if error is not None:
+            return error
+    parallel = call.get("max_parallel", 4)
+    if type(parallel) is not int or not 1 <= parallel <= 8:
+        return "Error: max_parallel must be an integer from 1 to 8"
+    return None
+
+
+def _check_read_files_path_item(item: Any, index: int) -> str | None:
+    path = item.get("path") if isinstance(item, dict) else item
+    if not isinstance(path, str) or not path.strip():
+        return f"Error: paths[{index}] must be text"
+    return None
+
+
+def _check_read_files_paths(
+        call: dict, spec: ToolSpec, tool: str) -> str | None:
+    if tool != "read_files":
+        return None
+    paths = call.get("paths")
+    if len(paths) > 20:
+        return "Error: read_files accepts at most 20 paths"
+    for index, item in enumerate(paths):
+        error = _check_read_files_path_item(item, index)
+        if error is not None:
+            return error
+    max_chars = call.get("max_chars", 12000)
+    if type(max_chars) is not int or not 1 <= max_chars <= 100000:
+        return "Error: max_chars must be an integer from 1 to 100000"
+    return None
+
+
+def _check_browser_action(call: dict, spec: ToolSpec, tool: str) -> str | None:
+    if tool != "browser":
+        return None
+    action = call.get("action", "navigate")
+    if not isinstance(action, str):
+        return "Error: unknown browser action"
+    fields = BROWSER_FIELDS.get(action)
+    if fields is None:
+        return "Error: unknown browser action"
+    for key in fields:
+        if not isinstance(call.get(key), str):
+            return f"Error: {key} must be text"
+    return None
+
+
+def _check_mcp_arguments(call: dict, spec: ToolSpec, tool: str) -> str | None:
+    if tool != "mcp":
+        return None
+    if "arguments" in call and not isinstance(call.get("arguments"), (dict, str)):
+        return "Error: mcp arguments must be an object"
+    return None
+
+
+# Ordered validation rules.  The order is part of the contract: the
+# required-field pass normalizes bash_batch commands and read_files paths in
+# place, and the later per-tool rules validate those normalized lists.  Each
+# rule returns the first error message or None.
+_TOOL_CALL_RULES: tuple[Callable[[dict, ToolSpec, str], str | None], ...] = (
+    _check_unexpected_arguments,
+    _check_required_fields,
+    _check_write_file_expected_sha256,
+    _check_bash_timeout,
+    _check_bash_batch_commands,
+    _check_read_files_paths,
+    _check_browser_action,
+    _check_mcp_arguments,
+)
+
+
 def validate_tool_call(call: dict) -> str | None:
     if not isinstance(call, dict):
         return "Error: tool call must be an object"
@@ -130,82 +301,10 @@ def validate_tool_call(call: dict) -> str | None:
     spec = TOOL_SPECS.get(tool)
     if spec is None:
         return f"Error: unknown tool {tool!r}"
-    allowed = {"tool", *spec.required, *spec.optional}
-    unexpected = sorted(set(call) - allowed)
-    if unexpected:
-        return f"Error: unexpected argument(s) for {tool}: {', '.join(unexpected)}"
-    for key in spec.required:
-        if tool == "bash_batch" and key == "commands":
-            commands = normalized_commands(call.get(key))
-            if not commands:
-                return "Error: bash_batch needs a non-empty commands list"
-            call[key] = commands
-            continue
-        if tool == "read_files" and key == "paths":
-            paths = normalized_paths(call.get(key))
-            if not paths:
-                return "Error: read_files needs a non-empty paths list"
-            call[key] = paths
-            continue
-        if not isinstance(call.get(key), str):
-            if tool == "write_file" and key == "expected_sha256" and call.get(key) is None:
-                return ("Error: expected_sha256 is required; use 'missing' for a new "
-                        "file or the SHA-256 from the read_file version marker")
-            return f"Error: {key} must be text"
-    if tool == "write_file" and "expected_sha256" in call:
-        expected = call["expected_sha256"]
-        if (not isinstance(expected, str) or
-                (expected != "missing" and
-                 (len(expected) != 64 or
-                  any(char not in "0123456789abcdef" for char in expected)))):
-            return "Error: expected_sha256 must be 'missing' or a lowercase SHA-256"
-    if tool == "bash":
-        timeout = call.get("timeout", 60)
-        if type(timeout) not in {int, float} or not 1 <= timeout <= 300:
-            return "Error: timeout must be a finite number from 1 to 300"
-    if tool == "bash_batch":
-        commands = call.get("commands")
-        if len(commands) > 8:
-            return "Error: bash_batch accepts at most 8 commands"
-        for index, item in enumerate(commands):
-            if isinstance(item, str):
-                if not item.strip():
-                    return f"Error: commands[{index}] must not be empty"
-                continue
-            if not isinstance(item, dict):
-                return f"Error: commands[{index}] must be text or an object"
-            if not isinstance(item.get("command"), str) or not item["command"].strip():
-                return f"Error: commands[{index}].command must be text"
-            timeout = item.get("timeout", call.get("timeout", 60))
-            if type(timeout) not in {int, float} or not 1 <= timeout <= 300:
-                return f"Error: commands[{index}].timeout must be 1-300 seconds"
-        parallel = call.get("max_parallel", 4)
-        if type(parallel) is not int or not 1 <= parallel <= 8:
-            return "Error: max_parallel must be an integer from 1 to 8"
-    if tool == "read_files":
-        paths = call.get("paths")
-        if len(paths) > 20:
-            return "Error: read_files accepts at most 20 paths"
-        for index, item in enumerate(paths):
-            path = item.get("path") if isinstance(item, dict) else item
-            if not isinstance(path, str) or not path.strip():
-                return f"Error: paths[{index}] must be text"
-        max_chars = call.get("max_chars", 12000)
-        if type(max_chars) is not int or not 1 <= max_chars <= 100000:
-            return "Error: max_chars must be an integer from 1 to 100000"
-    if tool == "browser":
-        action = call.get("action", "navigate")
-        if not isinstance(action, str):
-            return "Error: unknown browser action"
-        fields = BROWSER_FIELDS.get(action)
-        if fields is None:
-            return "Error: unknown browser action"
-        for key in fields:
-            if not isinstance(call.get(key), str):
-                return f"Error: {key} must be text"
-    if tool == "mcp" and "arguments" in call and not isinstance(
-            call.get("arguments"), (dict, str)):
-        return "Error: mcp arguments must be an object"
+    for rule in _TOOL_CALL_RULES:
+        error = rule(call, spec, tool)
+        if error is not None:
+            return error
     return None
 
 
