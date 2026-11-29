@@ -215,9 +215,36 @@ class RunLoopMixin:
                  if self.deadline is not None else None)
         try:
             return self._run()
+        except Exception as exc:
+            # 最后一道防线：循环内的分类处理覆盖模型/工具/钩子异常，但注入实现
+            # 抛错或内核自身协议错误仍可能穿透。run() 的契约是返回 RunResult，
+            # 不能把异常直接甩给调用方。
+            return self._crash_result(exc)
         finally:
             if timer is not None:
                 timer.cancel()
+
+    def _crash_result(self, exc: BaseException) -> RunResult:
+        """把逃出循环的未预期异常收敛成 RUNTIME_ERROR 结果。
+
+        职责：记录事件、尝试关闭生命周期、返回 RunResult；自身不再抛异常。
+        前置：可能发生在 journal 已开始或未开始的任意时刻，每一步都各自兜底。
+        易误解点：这是兜底而非分类处理，不写 journal 终态；崩溃恢复由
+        storage/recovery.py 的 running → unknown 流程负责。
+        """
+        error = f"unhandled runtime failure: {type(exc).__name__}: {exc}"[:1000]
+        try:
+            self._emit("runtime_error", category="unhandled", error=error)
+        except Exception:
+            pass
+        try:
+            self._close_lifecycle(RunStatus.RUNTIME_ERROR)
+        except Exception:
+            pass
+        return RunResult(
+            RunStatus.RUNTIME_ERROR, self.messages,
+            getattr(self, "_turns_seen", 0), (), (), error,
+            run_id=self.run_id, error_kind="unhandled", retryable=False)
 
     def _run(self) -> RunResult:
         calls_seen: list[ToolCall] = []
@@ -452,6 +479,8 @@ class RunLoopMixin:
                 1 for message in request_messages
                 if MICRO_COMPACT_CLEARED in str(message.get("content") or ""))
             turns += 1
+            # 崩溃兜底路径读不到局部变量，用实例属性留一份进度。
+            self._turns_seen = turns
             # 触发点①：每 10 轮落一次 checkpoint；失败由辅助方法留痕，不中断 run。
             if turns % 10 == 0:
                 self._save_checkpoint("turn_interval", turns,

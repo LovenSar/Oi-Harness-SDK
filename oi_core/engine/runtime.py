@@ -217,6 +217,14 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if budget.max_tokens is not None or context_window_tokens is not None:
             if not callable(getattr(model, "estimate_request_tokens", None)):
                 raise ValueError("model token limits require a request token estimator")
+        if context_window_tokens is not None:
+            # 上下文窗口在 _fit_context_window 里必须拿到正的输出上限；
+            # 缺这个属性的适配器在构造期拒绝，而不是运行期抛裸 ProtocolError。
+            output_limit = getattr(model, "output_token_limit", None)
+            if type(output_limit) is not int or output_limit < 1:
+                raise ValueError(
+                    "context windows require the model adapter to expose "
+                    "a positive output_token_limit")
         if max_parallel_tools < 1:
             raise ValueError("max_parallel_tools must be positive")
         # Micro-compact thresholds fall back to the same environment variables
@@ -387,6 +395,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._dropped_events = 0
         self._tool_timings: dict[str, float] = {}
         self._tool_seconds = 0.0
+        # 崩溃兜底路径用于报告已跑轮次；正常路径每轮覆盖。
+        self._turns_seen = 0
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""
