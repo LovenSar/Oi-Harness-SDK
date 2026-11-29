@@ -247,6 +247,9 @@ class RunLoopMixin:
         output_escalated = False
         continuation_count = 0
         pending_output_limit: int | None = None
+        # 失败/截断类 continue 的终态兜底：若下一轮没开始（轮次用尽），
+        # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
+        pending_terminal: tuple[RunStatus, str, str] | None = None
 
         def _unfinished_ids() -> list[str]:
             """未完成调用 id：本轮已见调用减去已有结果的调用（只传 id，A2）。"""
@@ -621,6 +624,11 @@ class RunLoopMixin:
                         except CompactionError:
                             pass
                         else:
+                            pending_terminal = (
+                                RunStatus.MODEL_ERROR,
+                                "context compaction could not complete within the turn budget",
+                                "context_window",
+                            )
                             continue
                     status = failure["stopped_status"]
                     error = failure["error"]
@@ -654,12 +662,14 @@ class RunLoopMixin:
                     retry_permitted=retry_permitted,
                     model_budget_exhausted=(exc.kind == ModelErrorKind.BUDGET_EXCEEDED))
                 if decision.action is NextAction.SWITCH_FALLBACK:
+                    pending_terminal = (RunStatus.MODEL_ERROR, error, error_kind)
                     self.model, self._runtime_conn_streak = self._fallback_model, 0
                     self._fallback_used = True
                     self._emit("model_fallback", reason="connection_failures",
                                threshold=self._fallback_threshold, error_kind=error_kind)
                     continue
                 if decision.action is NextAction.RETRY:
+                    pending_terminal = (RunStatus.MODEL_ERROR, error, error_kind)
                     continue
                 # 终态归类由 control 决策表给出；loop 只传事实，不再按错误 kind
                 # 覆盖 status。事件 kind 选择仍按最终 status，保持既有文案。
@@ -709,6 +719,12 @@ class RunLoopMixin:
                     status, error = self._persistence_failure()
                 break
 
+            # 模型已成功返回完整响应：此前的重试残留不再代表终态。
+            # 错误字段必须一并清除，否则 COMPLETED 会带着上一轮的失败文本。
+            pending_terminal = None
+            error = ""
+            error_kind = ""
+            retryable = None
             self.lifecycle.transition(LifecycleState.MODEL_STREAMING)
             self.lifecycle.transition(LifecycleState.RESPONSE_COMMITTED)
             model_elapsed = finish_model_call(response)
@@ -770,6 +786,11 @@ class RunLoopMixin:
                 if raised is not None:
                     output_escalated = True
                     pending_output_limit = raised
+                    pending_terminal = (
+                        RunStatus.INCOMPLETE,
+                        "output was truncated at the turn limit",
+                        "output_truncated",
+                    )
                     self._emit("output_truncated", stage="escalate",
                                finish_reason=response.finish_reason,
                                output_limit=raised)
@@ -812,6 +833,11 @@ class RunLoopMixin:
                 break
             if will_continue:
                 continuation_count += 1
+                pending_terminal = (
+                    RunStatus.INCOMPLETE,
+                    "output was truncated at the turn limit",
+                    "output_truncated",
+                )
                 self._append(({"role": "user", "content": _OUTPUT_CONTINUATION_PROMPT},))
                 self._emit("output_truncated", stage="continuation",
                            finish_reason=response.finish_reason,
@@ -967,6 +993,10 @@ class RunLoopMixin:
             if status != RunStatus.COMPLETED:
                 break
 
+        if status == RunStatus.COMPLETED and pending_terminal is not None:
+            # 循环因轮次用尽退出，且最后一次动作是重试/截断：以它为准，
+            # 不得把未完成的工作报成 COMPLETED。
+            status, error, error_kind = pending_terminal
         if status == RunStatus.COMPLETED:
             # A final text response on the last allowed turn is complete; a tool batch needs another model turn.
             decision = self._decide(

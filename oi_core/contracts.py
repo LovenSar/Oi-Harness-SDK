@@ -562,6 +562,10 @@ class RunResult:
     usage_complete: bool = True
 
     def __post_init__(self) -> None:
+        # COMPLETED 表示正常走完；携带错误文本说明终态归集漏了分支。
+        # 让这类状态在构造时就失败，而不是等调用方读到一个自相矛盾的结果。
+        if self.status is RunStatus.COMPLETED and self.error:
+            raise ProtocolError("a completed run must not carry an error")
         if type(self.request_attempts) is not int or self.request_attempts < 0:
             raise ProtocolError("request_attempts must be a non-negative integer")
         if (self.max_request_attempts is not None
