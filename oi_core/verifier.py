@@ -84,6 +84,9 @@ class VerifierDecision:
     authority: str = "automated_check"
     evidence_refs: tuple[str, ...] = ()
     reason: str = ""
+    # 判定对象（question/flag/检查单元）。空表示由调用方绑定；非空必须是短 token，
+    # 便于幂等持久化与折叠。L2 的 DomainOutcome.task_id 不受影响。
+    subject_id: str = ""
 
     def __post_init__(self) -> None:
         if self.status not in DECISION_STATUSES:
@@ -96,6 +99,12 @@ class VerifierDecision:
             raise ValueError("verifier evidence references must be non-empty text")
         if self.reason is not None and not isinstance(self.reason, str):
             raise ValueError("verifier reason must be text")
+        if not isinstance(self.subject_id, str):
+            raise ValueError("verifier subject_id must be text")
+        if self.subject_id and (
+                len(self.subject_id) > 128 or any(
+                    character.isspace() for character in self.subject_id)):
+            raise ValueError("verifier subject_id must be a short token")
 
     def to_outcome(self, domain: str, task_id: str) -> DomainOutcome:
         return DomainOutcome(
