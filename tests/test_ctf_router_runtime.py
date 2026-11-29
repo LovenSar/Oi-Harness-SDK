@@ -1725,9 +1725,8 @@ def test_a_local_flag_candidate_is_recorded_without_a_router_submission(board):
 
     supervisor.tick()   # record the candidate; the router never submits
 
-    # _prepare_submission still provisions a temporary instance for a pending
-    # candidate. The candidate gate records the value and releases the borrow.
-    assert platform.start_calls == ["REV1"]
+    # 候选记录不再借用提交槽或启动临时实例；local worker 自己提交。
+    assert platform.start_calls == []
     assert platform.submit_calls == []
     assert board.flag_attempt_status(
         "REV1", "flag", "flag{local123}") == "recorded"

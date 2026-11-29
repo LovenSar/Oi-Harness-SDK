@@ -198,6 +198,31 @@ class RouterSimulation:
         self.platform = SimPlatform(challenges)
         self.worker = FakeWorker(simulation_script)
         self.supervisor = self._build_supervisor()
+        # 底座不再代提交：模拟 worker 自己把已记录的候选提交到平台。
+        # 默认关闭，测试按阶段开启，避免在验证租约恢复前把 hard 题提前解决。
+        self._submitted_flags: set[tuple[str, str]] = set()
+        self.auto_submit = False
+
+    def _simulate_worker_submissions(self, *, include_hard: bool) -> None:
+        """Worker 自行提交：每个已记录候选只提交一次。
+
+        hard 候选默认延迟到收尾阶段，避免在验证租约恢复前把 hard 题解决。
+        """
+        for event in self.board.events(kind="flag_candidate_recorded"):
+            payload = event["payload"]
+            code = str(payload.get("challenge_code") or "")
+            flag = str(payload.get("flag") or "")
+            if not code or not flag:
+                continue
+            if not include_hard:
+                challenge = self.board.get_challenge(code)
+                if challenge is not None and challenge.difficulty == "hard":
+                    continue
+            key = (code, flag)
+            if key in self._submitted_flags:
+                continue
+            self._submitted_flags.add(key)
+            self.platform.submit(code, flag, str(payload.get("question_id") or ""))
 
     def _build_supervisor(self) -> RouterSupervisor:
         scheduler = Scheduler(self.board, lease_limit=MAX_ACTIVE_LEASES,
@@ -211,6 +236,7 @@ class RouterSimulation:
 
     def tick(self):
         summary = self.supervisor.tick()
+        self._simulate_worker_submissions(include_hard=self.auto_submit)
         self.ticks += 1
         self.assert_invariants()
         return summary
@@ -220,7 +246,21 @@ class RouterSimulation:
             if predicate():
                 return
             self.tick()
-        raise AssertionError("simulation did not reach the requested state")
+        unfinished = [
+            (challenge.code, challenge.status, challenge.correct_flags,
+             challenge.flag_count)
+            for challenge in self.board.list_challenges()
+            if challenge.status not in TERMINAL_STATUSES]
+        counts = [
+            (code, self.board.get_challenge(code).status,
+             self.board.get_challenge(code).correct_flags,
+             self.platform.challenges[code].correct_flags)
+            for code, *_ in unfinished][:6]
+        raise AssertionError(
+            f"simulation did not reach the requested state after {self.ticks} ticks; "
+            f"unfinished={unfinished[:8]}; counts={counts}; "
+            f"auto={self.auto_submit}; "
+            f"leases={[(lease.challenge_code, lease.worker_id) for lease in self.board.active_leases()]}")
 
     def assert_invariants(self) -> None:
         leases = self.board.active_leases()
@@ -239,11 +279,16 @@ class RouterSimulation:
         assert len(handled) == len(set(handled)), handled
 
     def restart(self) -> None:
-        """Simulate a router crash: keep the board, replace runtime objects."""
-        challenges = self.board.list_challenges()
-        self.platform = SimPlatform(challenges)
+        """Simulate a router crash: keep the board and the external platform.
+
+        The platform is an external system; accepted submissions survive a
+        router restart. Only runtime objects and the per-process call log reset.
+        """
         self.worker = FakeWorker(simulation_script)
         self.supervisor = self._build_supervisor()
+        self.platform.start_calls.clear()
+        self.platform.close_calls.clear()
+        self.platform.submit_calls.clear()
 
 
 def active_lease_for(board: RouterBoard, code: str):
@@ -325,6 +370,8 @@ def test_63_challenge_router_simulation(tmp_path):
         assert claimed.correct_flags == 0
         assert FALSE_DONE_CODE not in sim.platform.close_calls
 
+        # 从这里开始由 worker 自行提交；router 只记录候选。
+        sim.auto_submit = True
         sim.run_until(
             lambda: board.get_challenge(FALSE_DONE_CODE).correct_flags >= 1)
         partial = board.get_challenge(FALSE_DONE_CODE)
@@ -339,6 +386,8 @@ def test_63_challenge_router_simulation(tmp_path):
         assert FALSE_DONE_CODE in sim.platform.close_calls
         assert len([code for code, _flag in sim.platform.submit_calls
                     if code == FALSE_DONE_CODE]) == 2
+        # 冻结提交，直到重启恢复阶段结束，保持 hard 租约集合稳定。
+        sim.auto_submit = False
 
         # -- easy/medium before hard ----------------------------------------
         sim.run_until(lambda: any(
@@ -391,6 +440,7 @@ def test_63_challenge_router_simulation(tmp_path):
         assert all(task.fresh is False for task in resumed)
 
         # -- finish the board ----------------------------------------------
+        sim.auto_submit = True
         sim.run_until(lambda: all(
             challenge.status in TERMINAL_STATUSES
             for challenge in board.list_challenges()))

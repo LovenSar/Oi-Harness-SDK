@@ -1708,9 +1708,9 @@ class RouterSupervisor:
                 self._pending.pop(code, None)
                 self._release_submission_lease(code)
                 continue
-            if not self._prepare_submission(code):
-                self._pending[code] = pending
-                continue
+            # 候选记录不依赖平台提交槽：worker 自己提交，verifier 只记候选。
+            # 旧代提交路径的 _prepare_submission 会在槽满时反复 deferred，
+            # 让候选永远进不了账本；这里不再借用提交槽或启动临时实例。
             remaining = []
             handle = self._handle_for_challenge(code)
             worker_id = getattr(handle, "worker_id", "") if handle else ""
