@@ -43,6 +43,11 @@ from .intent import ResponseIntent, classify_response
 MODEL_TEXT_PREVIEW = 4000
 MODEL_REASONING_PREVIEW = 4000
 
+# 生命周期终态：一次 run 结束后不可重入；续跑必须新建 AgentRuntime。
+_TERMINAL_LIFECYCLE_STATES = frozenset({
+    LifecycleState.COMPLETED, LifecycleState.CANCELLED, LifecycleState.FAILED,
+})
+
 
 def _unfinished_ids(calls_seen: Sequence[ToolCall],
                     results_seen: Sequence[ToolResult]) -> list[str]:
@@ -307,6 +312,14 @@ class RunLoopMixin:
         return decide_next(event, state)
 
     def run(self) -> RunResult:
+        if self.lifecycle.state in _TERMINAL_LIFECYCLE_STATES:
+            # 生命周期是 run 级对象：进入终态后不可重入。续跑会话应保留
+            # messages 并构造新的 AgentRuntime，而不是复用已结束的实例。
+            return RunResult(
+                RunStatus.RUNTIME_ERROR, self.messages, 0, (), (),
+                f"runtime already finished ({self.lifecycle.state.value}); "
+                "construct a new AgentRuntime to continue the session",
+                run_id=self.run_id, error_kind="lifecycle", retryable=False)
         timer = (schedule_deadline_cancellation(self.cancel_event, self.deadline)
                  if self.deadline is not None else None)
         try:
