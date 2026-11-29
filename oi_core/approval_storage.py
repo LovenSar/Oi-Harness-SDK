@@ -10,64 +10,196 @@ from .policy import arguments_digest
 from .storage_common import RuntimeStoreError, encode_json
 
 
+def _require_text_fields(fields) -> None:
+    for name, value in fields:
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeStoreError(f"{name} must be non-empty text")
+
+
+def _require_resume_fields(session_id: str, source_run_id: str, call_id: str,
+                           run_id: str, approved_by: str, workspace: str,
+                           policy_version: str) -> None:
+    for name, value in (("session_id", session_id), ("source_run_id", source_run_id),
+                        ("call_id", call_id), ("run_id", run_id),
+                        ("approved_by", approved_by), ("workspace", workspace),
+                        ("policy_version", policy_version)):
+        if name == "workspace" and isinstance(value, str):
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeStoreError(f"{name} must be non-empty text")
+
+
+def _require_rejectable_session(db, session_id: str):
+    session = db.execute("SELECT status FROM sessions WHERE id=?",
+                         (session_id,)).fetchone()
+    if session is None or session["status"] != "waiting_approval":
+        raise RuntimeStoreError("session is not waiting for approval")
+    return session
+
+
+def _require_waiting_session(db, session_id: str):
+    session = db.execute("SELECT status FROM sessions WHERE id=?",
+                         (session_id,)).fetchone()
+    if session is None:
+        raise RuntimeStoreError(f"unknown session {session_id}")
+    if session["status"] != "waiting_approval":
+        raise RuntimeStoreError(
+            f"session is not waiting for approval (status={session['status']})")
+    return session
+
+
+def _require_waiting_source(db, source_run_id: str, session_id: str):
+    source = db.execute("SELECT session_id,status FROM runs WHERE id=?",
+                        (source_run_id,)).fetchone()
+    if (source is None or source["session_id"] != session_id or
+            source["status"] != "waiting_approval"):
+        raise RuntimeStoreError("approval source run is not pending")
+    return source
+
+
+def _require_pending_approval(db, source_run_id: str, call_id: str, session_id: str):
+    approval = db.execute("""SELECT status FROM approval_requests
+        WHERE run_id=? AND call_id=? AND session_id=?""",
+                          (source_run_id, call_id, session_id)).fetchone()
+    if approval is None or approval["status"] != "pending":
+        raise RuntimeStoreError("approval request is not pending")
+    return approval
+
+
+def _require_rejectable_invocation(db, source_run_id: str, call_id: str):
+    invocation = db.execute("""SELECT state,result_json FROM tool_invocations
+        WHERE run_id=? AND call_id=?""", (source_run_id, call_id)).fetchone()
+    if invocation is None or invocation["state"] != "not_started_result_committed":
+        raise RuntimeStoreError("approval invocation is no longer safely rejectable")
+    try:
+        result = json.loads(invocation["result_json"] or "null")
+    except (TypeError, ValueError) as exc:
+        raise RuntimeStoreError("approval source invocation is corrupt") from exc
+    if not isinstance(result, dict) or result.get("status") != "approval_required":
+        raise RuntimeStoreError("approval source has no matching pending result")
+    return invocation
+
+
+def _mark_approval_rejected(db, source_run_id: str, call_id: str, now: float) -> None:
+    updated = db.execute("""UPDATE approval_requests SET status='rejected',
+        updated_at=? WHERE run_id=? AND call_id=? AND status='pending'""",
+                         (now, source_run_id, call_id))
+    if updated.rowcount != 1:
+        raise RuntimeStoreError("approval request changed while it was being rejected")
+
+
+def _rejection_message(call_id: str, rejected_by: str) -> dict[str, str]:
+    return {"role": "user", "content":
+            f"Approval denied by {rejected_by.strip()} for tool call {call_id}. "
+            "The saved tool call was not executed."}
+
+
+def _append_approval_message(db, session_id: str, run_id: str, message: dict[str, Any],
+                             now: float) -> None:
+    ordinal = db.execute(
+        "SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
+        (session_id,)).fetchone()[0]
+    db.execute("INSERT INTO messages VALUES (?, ?, ?, 'approval', ?, ?)",
+               (session_id, ordinal, run_id, encode_json(message), now))
+
+
+def _release_session(db, session_id: str, now: float) -> str:
+    remaining = db.execute("""SELECT 1 FROM approval_requests
+        WHERE session_id=? AND status IN ('pending','approved') LIMIT 1""",
+                           (session_id,)).fetchone()
+    status = "waiting_approval" if remaining else "idle"
+    db.execute("UPDATE sessions SET status=?,updated_at=? WHERE id=?",
+               (status, now, session_id))
+    return status
+
+
+def _require_resume_approval(db, source_run_id: str, call_id: str, workspace: str,
+                             policy_version: str):
+    approval = db.execute("""SELECT * FROM approval_requests
+        WHERE run_id=? AND call_id=?""", (source_run_id, call_id)).fetchone()
+    if approval is None or approval["status"] != "pending":
+        raise RuntimeStoreError("approval request is not pending")
+    if (approval["workspace"] != workspace or
+            approval["policy_version"] != policy_version):
+        raise RuntimeStoreError("approval context no longer matches the active policy")
+    return approval
+
+
+def _require_resumable_invocation(db, source_run_id: str, call_id: str, approval):
+    invocation = db.execute("""SELECT name,arguments_json,state,result_json
+        FROM tool_invocations WHERE run_id=? AND call_id=?""",
+                            (source_run_id, call_id)).fetchone()
+    if (invocation is None or invocation["name"] != approval["tool_name"] or
+            invocation["state"] != "not_started_result_committed"):
+        raise RuntimeStoreError("approved tool invocation is not safely resumable")
+    return invocation
+
+
+def _resume_call(invocation, call_id: str, approval) -> ToolCall:
+    try:
+        arguments = json.loads(invocation["arguments_json"])
+        result = json.loads(invocation["result_json"] or "null")
+    except (TypeError, ValueError) as exc:
+        raise RuntimeStoreError("approval source invocation is corrupt") from exc
+    if (not isinstance(arguments, dict) or not isinstance(result, dict) or
+            result.get("status") != "approval_required"):
+        raise RuntimeStoreError("approval source has no matching pending result")
+    call = ToolCall(call_id, invocation["name"], arguments)
+    if arguments_digest(call) != approval["arguments_sha256"]:
+        raise RuntimeStoreError("approval argument digest does not match its invocation")
+    return call
+
+
+def _start_resume_run(db, source_run_id: str, run_id: str, session_id: str,
+                      now: float) -> None:
+    source_task = db.execute(
+        "SELECT task_id FROM runs WHERE id=?", (source_run_id,)).fetchone()
+    task_id = source_task["task_id"] if source_task is not None else ""
+    db.execute("""INSERT INTO runs
+        (id, session_id, task_id, status, started_at, ended_at, outcome_json)
+        VALUES(?, ?, ?, 'running', ?, NULL, NULL)""",
+               (run_id, session_id, task_id, now))
+    db.execute("UPDATE sessions SET status='running',updated_at=? WHERE id=?",
+               (now, session_id))
+
+
+def _grant_message(call_id: str, approved_by: str) -> dict[str, str]:
+    return {"role": "user", "content":
+            f"Approval granted by {approved_by} for tool call {call_id}. "
+            "The runtime will execute the saved call once."}
+
+
+def _authorize_resume(db, source_run_id: str, call_id: str, run_id: str,
+                      approved_by: str, now: float) -> None:
+    updated = db.execute("""UPDATE approval_requests SET status='approved',approved_by=?,
+        resumed_run_id=?,updated_at=? WHERE run_id=? AND call_id=? AND status='pending'""",
+                         (approved_by, run_id, now, source_run_id, call_id))
+    if updated.rowcount != 1:
+        raise RuntimeStoreError("approval request changed while it was being resumed")
+
+
 class ApprovalStorageMixin:
     """Approval persistence methods shared by the SQLite runtime store."""
 
     def reject_approval_request(self, session_id: str, source_run_id: str,
                                 call_id: str, rejected_by: str) -> dict[str, Any]:
         """Persist an explicit rejection without starting the saved tool call."""
-        for name, value in (("session_id", session_id), ("source_run_id", source_run_id),
-                            ("call_id", call_id), ("rejected_by", rejected_by)):
-            if not isinstance(value, str) or not value.strip():
-                raise RuntimeStoreError(f"{name} must be non-empty text")
+        _require_text_fields((("session_id", session_id),
+                              ("source_run_id", source_run_id),
+                              ("call_id", call_id), ("rejected_by", rejected_by)))
         if not self._leases.try_acquire(session_id):
             raise RuntimeStoreError("session already has an active process owner")
         now = time.time()
         try:
             with self._transaction() as db:
-                session = db.execute("SELECT status FROM sessions WHERE id=?",
-                                     (session_id,)).fetchone()
-                source = db.execute("SELECT session_id,status FROM runs WHERE id=?",
-                                    (source_run_id,)).fetchone()
-                approval = db.execute("""SELECT status FROM approval_requests
-                    WHERE run_id=? AND call_id=? AND session_id=?""",
-                                      (source_run_id, call_id, session_id)).fetchone()
-                invocation = db.execute("""SELECT state,result_json FROM tool_invocations
-                    WHERE run_id=? AND call_id=?""", (source_run_id, call_id)).fetchone()
-                if session is None or session["status"] != "waiting_approval":
-                    raise RuntimeStoreError("session is not waiting for approval")
-                if (source is None or source["session_id"] != session_id or
-                        source["status"] != "waiting_approval"):
-                    raise RuntimeStoreError("approval source run is not pending")
-                if approval is None or approval["status"] != "pending":
-                    raise RuntimeStoreError("approval request is not pending")
-                if invocation is None or invocation["state"] != "not_started_result_committed":
-                    raise RuntimeStoreError("approval invocation is no longer safely rejectable")
-                try:
-                    result = json.loads(invocation["result_json"] or "null")
-                except (TypeError, ValueError) as exc:
-                    raise RuntimeStoreError("approval source invocation is corrupt") from exc
-                if not isinstance(result, dict) or result.get("status") != "approval_required":
-                    raise RuntimeStoreError("approval source has no matching pending result")
-                updated = db.execute("""UPDATE approval_requests SET status='rejected',
-                    updated_at=? WHERE run_id=? AND call_id=? AND status='pending'""",
-                                     (now, source_run_id, call_id))
-                if updated.rowcount != 1:
-                    raise RuntimeStoreError("approval request changed while it was being rejected")
-                message = {"role": "user", "content":
-                           f"Approval denied by {rejected_by.strip()} for tool call {call_id}. "
-                           "The saved tool call was not executed."}
-                ordinal = db.execute(
-                    "SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
-                    (session_id,)).fetchone()[0]
-                db.execute("INSERT INTO messages VALUES (?, ?, ?, 'approval', ?, ?)",
-                           (session_id, ordinal, source_run_id, encode_json(message), now))
-                remaining = db.execute("""SELECT 1 FROM approval_requests
-                    WHERE session_id=? AND status IN ('pending','approved') LIMIT 1""",
-                                       (session_id,)).fetchone()
-                status = "waiting_approval" if remaining else "idle"
-                db.execute("UPDATE sessions SET status=?,updated_at=? WHERE id=?",
-                           (status, now, session_id))
+                _require_rejectable_session(db, session_id)
+                _require_waiting_source(db, source_run_id, session_id)
+                _require_pending_approval(db, source_run_id, call_id, session_id)
+                _require_rejectable_invocation(db, source_run_id, call_id)
+                _mark_approval_rejected(db, source_run_id, call_id, now)
+                message = _rejection_message(call_id, rejected_by)
+                _append_approval_message(db, session_id, source_run_id, message, now)
+                status = _release_session(db, session_id, now)
                 outcome = {"message": message, "session_status": status,
                            "session_id": session_id, "run_id": source_run_id,
                            "call_id": call_id, "rejected_by": rejected_by.strip()}
@@ -81,77 +213,25 @@ class ApprovalStorageMixin:
                               run_id: str, approved_by: str, workspace: str,
                               policy_version: str) -> dict[str, Any]:
         """Atomically claim a waiting session and authorize one persisted tool call."""
-        for name, value in (("session_id", session_id), ("source_run_id", source_run_id),
-                            ("call_id", call_id), ("run_id", run_id),
-                            ("approved_by", approved_by), ("workspace", workspace),
-                            ("policy_version", policy_version)):
-            if name == "workspace" and isinstance(value, str):
-                continue
-            if not isinstance(value, str) or not value.strip():
-                raise RuntimeStoreError(f"{name} must be non-empty text")
+        _require_resume_fields(session_id, source_run_id, call_id, run_id,
+                               approved_by, workspace, policy_version)
         if not self._leases.try_acquire(session_id):
             raise RuntimeStoreError("session already has an active process owner")
         now = time.time()
         try:
             with self._transaction() as db:
-                session = db.execute("SELECT status FROM sessions WHERE id=?",
-                                     (session_id,)).fetchone()
-                if session is None:
-                    raise RuntimeStoreError(f"unknown session {session_id}")
-                if session["status"] != "waiting_approval":
-                    raise RuntimeStoreError(
-                        f"session is not waiting for approval (status={session['status']})")
-                source = db.execute("SELECT session_id,status FROM runs WHERE id=?",
-                                    (source_run_id,)).fetchone()
-                if (source is None or source["session_id"] != session_id or
-                        source["status"] != "waiting_approval"):
-                    raise RuntimeStoreError("approval source run is not pending")
-                approval = db.execute("""SELECT * FROM approval_requests
-                    WHERE run_id=? AND call_id=?""", (source_run_id, call_id)).fetchone()
-                if approval is None or approval["status"] != "pending":
-                    raise RuntimeStoreError("approval request is not pending")
-                if (approval["workspace"] != workspace or
-                        approval["policy_version"] != policy_version):
-                    raise RuntimeStoreError("approval context no longer matches the active policy")
-                invocation = db.execute("""SELECT name,arguments_json,state,result_json
-                    FROM tool_invocations WHERE run_id=? AND call_id=?""",
-                                        (source_run_id, call_id)).fetchone()
-                if (invocation is None or invocation["name"] != approval["tool_name"] or
-                        invocation["state"] != "not_started_result_committed"):
-                    raise RuntimeStoreError("approved tool invocation is not safely resumable")
-                try:
-                    arguments = json.loads(invocation["arguments_json"])
-                    result = json.loads(invocation["result_json"] or "null")
-                except (TypeError, ValueError) as exc:
-                    raise RuntimeStoreError("approval source invocation is corrupt") from exc
-                if (not isinstance(arguments, dict) or not isinstance(result, dict) or
-                        result.get("status") != "approval_required"):
-                    raise RuntimeStoreError("approval source has no matching pending result")
-                call = ToolCall(call_id, invocation["name"], arguments)
-                if arguments_digest(call) != approval["arguments_sha256"]:
-                    raise RuntimeStoreError("approval argument digest does not match its invocation")
-                source_task = db.execute(
-                    "SELECT task_id FROM runs WHERE id=?", (source_run_id,)).fetchone()
-                task_id = source_task["task_id"] if source_task is not None else ""
-                db.execute("""INSERT INTO runs
-                    (id, session_id, task_id, status, started_at, ended_at, outcome_json)
-                    VALUES(?, ?, ?, 'running', ?, NULL, NULL)""",
-                           (run_id, session_id, task_id, now))
-                db.execute("UPDATE sessions SET status='running',updated_at=? WHERE id=?",
-                           (now, session_id))
-                message = {"role": "user", "content":
-                           f"Approval granted by {approved_by} for tool call {call_id}. "
-                           "The runtime will execute the saved call once."}
-                ordinal = db.execute(
-                    "SELECT COALESCE(MAX(ordinal), -1)+1 FROM messages WHERE session_id=?",
-                    (session_id,)).fetchone()[0]
-                db.execute("INSERT INTO messages VALUES (?, ?, ?, 'approval', ?, ?)",
-                           (session_id, ordinal, run_id, encode_json(message), now))
-                updated = db.execute("""UPDATE approval_requests SET status='approved',approved_by=?,
-                    resumed_run_id=?,updated_at=? WHERE run_id=? AND call_id=? AND status='pending'""",
-                                     (approved_by, run_id, now, source_run_id, call_id))
-                if updated.rowcount != 1:
-                    raise RuntimeStoreError("approval request changed while it was being resumed")
+                _require_waiting_session(db, session_id)
+                _require_waiting_source(db, source_run_id, session_id)
+                approval = _require_resume_approval(db, source_run_id, call_id,
+                                                    workspace, policy_version)
+                invocation = _require_resumable_invocation(
+                    db, source_run_id, call_id, approval)
+                call = _resume_call(invocation, call_id, approval)
+                _start_resume_run(db, source_run_id, run_id, session_id, now)
+                message = _grant_message(call_id, approved_by)
+                _append_approval_message(db, session_id, run_id, message, now)
+                _authorize_resume(db, source_run_id, call_id, run_id,
+                                  approved_by, now)
                 return {"call": {"id": call.id, "name": call.name,
                                  "arguments": dict(call.arguments)},
                         "message": message, "source_run_id": source_run_id,
