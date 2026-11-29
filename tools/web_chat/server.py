@@ -10,7 +10,7 @@ Routes:
 from __future__ import annotations
 
 import json
-import queue
+import logging
 import threading
 import time
 import traceback
@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from oi_core.contracts import RunStatus
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.policy import AllowAllPolicy
 from oi_core.tools import TOOL_SPECS, ToolSpec
@@ -72,6 +71,23 @@ class EventHub:
             return list(self._items)[-limit:]
 
 
+class HubLogHandler(logging.Handler):
+    """Forward Python log records to the SSE hub as ``log`` events."""
+
+    def __init__(self, hub: EventHub, level: int = logging.INFO) -> None:
+        super().__init__(level)
+        self.hub = hub
+        self.marker = "web_chat_hub"
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.hub.publish("log", level=record.levelname.lower(),
+                             message=self.format(record),
+                             logger_name=record.name)
+        except Exception:
+            pass
+
+
 class ChatSession:
     """One conversation, serialized through a single worker thread per run."""
 
@@ -93,6 +109,18 @@ class ChatSession:
         self.context_window = context_window
         self.compact_budget = compact_budget
         self._run_count = 0
+        self._attach_log_handler()
+
+    def _attach_log_handler(self) -> None:
+        handler = HubLogHandler(self.hub)
+        handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
+        for name in ("oi_core", "tools.web_chat"):
+            logger = logging.getLogger(name)
+            if not any(getattr(item, "marker", "") == handler.marker
+                       for item in logger.handlers):
+                logger.addHandler(handler)
+        if logging.getLogger("oi_core").level > logging.INFO:
+            logging.getLogger("oi_core").setLevel(logging.INFO)
 
     # -- hooks --------------------------------------------------------
     def _on_event(self, event) -> None:
@@ -110,6 +138,14 @@ class ChatSession:
         if reasoning:
             self.hub.publish("thinking", text=reasoning,
                              model=getattr(self.adapter, "model", ""))
+        request_messages = getattr(self.adapter, "last_request_messages", []) or []
+        if request_messages:
+            self.hub.publish(
+                "model_request",
+                count=len(request_messages),
+                messages=[{"role": str(item.get("role") or ""),
+                           "content": str(item.get("content") or "")[:600]}
+                          for item in request_messages[-12:]])
         for call in getattr(response, "tool_calls", ()) or ():
             self.hub.publish("tool_call", call_id=call.id, name=call.name,
                              arguments=dict(call.arguments))
@@ -134,6 +170,20 @@ class ChatSession:
                          message=f"run stopped: status={getattr(context, 'status', '')} "
                                  f"reason={getattr(context, 'reason', '')}")
 
+    def _on_compact(self, phase: str, context) -> None:
+        summary = str(getattr(context, "summary", "") or "")
+        if phase == "before" and not summary:
+            # before_compact fires on every turn; only surface it when it
+            # actually carries a summary, otherwise the feed is pure noise.
+            return
+        self.hub.publish(
+            "compaction",
+            phase=phase,
+            trigger=str(getattr(context, "trigger", "") or ""),
+            messages=int(getattr(context, "message_count", 0) or 0),
+            estimated_tokens=int(getattr(context, "estimated_tokens", 0) or 0),
+            summary=summary[:2000])
+
     # -- run ----------------------------------------------------------
     def start_run(self, user_text: str) -> bool:
         with self.lock:
@@ -157,7 +207,9 @@ class ChatSession:
                 tool_specs=WEB_TOOL_SPECS,
                 hooks=RuntimeHooks(on_event=self._on_event,
                                    on_response=self._on_response,
-                                   on_stop=self._on_stop),
+                                   on_stop=self._on_stop,
+                                   before_compact=lambda ctx: self._on_compact("before", ctx),
+                                   after_compact=lambda ctx: self._on_compact("after", ctx)),
                 session_id="web-chat",
                 max_turns=0,
                 context_window_tokens=self.context_window,

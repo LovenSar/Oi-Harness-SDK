@@ -91,6 +91,7 @@ class OpenAIChatAdapter:
         self.output_tokens = 0
         self.last_ttft: float | None = None
         self.last_payload: dict[str, Any] | None = None
+        self.last_request_messages: list[dict[str, Any]] = []
 
     # -- transport ----------------------------------------------------
     def _post(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -142,6 +143,7 @@ class OpenAIChatAdapter:
             "messages": [dict(item) for item in messages],
             "max_tokens": max_tokens or self.output_token_limit,
         }
+        self.last_request_messages = payload["messages"]
         if self.tool_schemas:
             payload["tools"] = self.tool_schemas
             payload["tool_choice"] = "auto"

@@ -246,6 +246,14 @@ source.onmessage = (event) => {
       reasoning_chars: data.reasoning_chars, metrics: data.metrics}, data.ts);
   }
   else if (kind === 'tool_call') { addToolCall(data); }
+  else if (kind === 'model_request') {
+    addEvent('model_request', data.count + ' messages', {messages: data.messages}, data.ts);
+  }
+  else if (kind === 'compaction') {
+    addEvent('compaction', data.phase + ' · ' + data.trigger,
+             {messages: data.messages, estimated_tokens: data.estimated_tokens,
+              summary: data.summary}, data.ts);
+  }
   else if (kind === 'kernel_event') {
     const payload = data.payload || {};
     if (data.event_kind === 'tool_finished' || data.event_kind === 'tool_completed'
