@@ -32,11 +32,9 @@ from ..contracts import (
 from ..deadlines import schedule_deadline_cancellation
 from ..errors import ModelErrorKind, ModelRequestError
 from .hooks import (
-    HookTimeoutError,
     LifecycleHookContext,
     SessionStartHookContext,
     UserPromptHookContext,
-    invoke_hook_with_timeout,
 )
 from ..observability.probes import message_shape, safe_metrics
 from .adapters import _estimate_request_tokens
@@ -116,8 +114,8 @@ def _micro_idle_expired(runtime) -> bool:
         return (now - last) >= getattr(runtime, "_micro_compact_idle_secs", 300)
     except Exception:
         return False
-# 供应商原始截断标记。length / max_tokens 表示输出限额截断，可续作。
-_OUTPUT_TRUNCATION_REASONS = frozenset({"length", "max_tokens"})
+# 每多少轮落一次轮间 checkpoint。
+CHECKPOINT_TURN_INTERVAL = 10
 _OUTPUT_CONTINUATION_PROMPT = (
     "上一段输出在断点处被截断。请从断点继续，不要重复已输出内容。"
 )
@@ -148,10 +146,6 @@ def _latest_user_text(messages: Sequence[Mapping[str, Any]]) -> str:
 def _preview(value: Any, limit: int) -> str:
     text = str(value or "")
     return text if len(text) <= limit else text[:limit] + "…"
-
-
-def _output_truncated(response: ModelResponse) -> bool:
-    return response.finish_reason in _OUTPUT_TRUNCATION_REASONS
 
 
 def _stop_hook_feedback(decision: ToolHookDecision) -> str:
@@ -482,7 +476,7 @@ class RunLoopMixin:
             # 崩溃兜底路径读不到局部变量，用实例属性留一份进度。
             self._turns_seen = turns
             # 触发点①：每 10 轮落一次 checkpoint；失败由辅助方法留痕，不中断 run。
-            if turns % 10 == 0:
+            if turns % CHECKPOINT_TURN_INTERVAL == 0:
                 self._save_checkpoint("turn_interval", turns,
                                       unfinished_calls=_unfinished_ids())
             self._emit(
@@ -1143,7 +1137,7 @@ class RunLoopMixin:
             error_kind=error_kind if status in self._LIFECYCLE_FAILURE_STATUSES else "")
         try:
             decision = self.hooks.call("on_stop", context)
-        except (HookTimeoutError, Exception) as exc:
+        except Exception as exc:
             self._emit(
                 "lifecycle_hook_error", phase="stop",
                 error=f"{type(exc).__name__}: {exc}"[:1000])
@@ -1171,7 +1165,7 @@ class RunLoopMixin:
         event = "on_failure" if is_failure else "on_stop"
         try:
             self.hooks.call(event, context)
-        except (HookTimeoutError, Exception) as exc:
+        except Exception as exc:
             # 观察类钩子失败不能改变运行结果，只记录事件。
             self._emit(
                 "lifecycle_hook_error",

@@ -19,6 +19,8 @@ from ..contracts import RunStatus
 class ControlEvent(str, Enum):
     """The moment that asks for a decision."""
 
+    # 轮次边界：生产循环在轮首内联检查停止与预算，尚未走本表；
+    # 测试用它验证「无事件特异分支时全局优先级仍然生效」，故保留。
     TURN_BOUNDARY = "turn_boundary"
     TURN_LIMIT = "turn_limit"
     TOOLS_COMPLETED = "tools_completed"
