@@ -1,12 +1,13 @@
-"""OpenAI-compatible chat adapter with reasoning and tool-call support.
+"""OpenAI-compatible chat adapter with streaming, reasoning and tool calls.
 
-Configuration comes from the environment so no credential is ever written to
-a file:
+Configuration comes from the environment so no credential is written to a file:
 
-* ``OI_WEB_BASE_URL``  default ``http://127.0.0.1:3425/v1``
-* ``OI_WEB_MODEL``     default ``group/auto-balance``
-* ``OI_WEB_API_KEY``   optional; omitted for local gateways
-* ``OI_WEB_TIMEOUT``   optional request timeout in seconds
+* ``OI_WEB_BASE_URL``       default ``http://127.0.0.1:3425/v1``
+* ``OI_WEB_MODEL``          default ``group/auto-balance``
+* ``OI_WEB_API_KEY``        optional; omitted for local gateways
+* ``OI_WEB_TIMEOUT``        optional request timeout in seconds
+* ``OI_WEB_REASONING``      reasoning effort: low / medium / high / auto
+* ``OI_WEB_STREAM``         ``0`` disables streaming; default on
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
 from oi_core.errors import ModelErrorKind, ModelRequestError
@@ -30,6 +31,8 @@ TOOL_DESCRIPTIONS = {
                   "Pass expected_sha256 to guard an overwrite.",
     "list_dir": "List entries of a directory inside the workspace.",
 }
+
+DeltaCallback = Callable[[str, str], None]
 
 
 def _clean_text(value: Any) -> str:
@@ -73,12 +76,15 @@ def _coerce_kind(status: int) -> tuple[ModelErrorKind, bool]:
 
 
 class OpenAIChatAdapter:
-    """One request per call; returns text, reasoning, and tool calls."""
+    """One request per call; streams deltas while assembling a ModelResponse."""
 
     def __init__(self, *, base_url: str | None = None, model: str | None = None,
                  api_key: str | None = None, timeout: float | None = None,
                  max_output_tokens: int = 4096,
-                 tool_specs: Mapping[str, Any] | None = None) -> None:
+                 tool_specs: Mapping[str, Any] | None = None,
+                 stream: bool | None = None,
+                 reasoning_effort: str | None = None,
+                 on_delta: DeltaCallback | None = None) -> None:
         self.base_url = (base_url or os.environ.get("OI_WEB_BASE_URL")
                          or DEFAULT_BASE_URL).rstrip("/")
         self.model = model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL
@@ -86,15 +92,23 @@ class OpenAIChatAdapter:
         self.timeout = float(timeout or os.environ.get("OI_WEB_TIMEOUT") or 180.0)
         self.output_token_limit = max_output_tokens
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
+        if stream is None:
+            stream = os.environ.get("OI_WEB_STREAM", "1").strip() not in {"0", "false", "off"}
+        self.stream = bool(stream)
+        self.reasoning_effort = (
+            reasoning_effort if reasoning_effort is not None
+            else os.environ.get("OI_WEB_REASONING", "")).strip()
+        self.on_delta = on_delta
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.last_ttft: float | None = None
         self.last_payload: dict[str, Any] | None = None
         self.last_request_messages: list[dict[str, Any]] = []
+        self.last_streamed = False
 
     # -- transport ----------------------------------------------------
-    def _post(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def _open(self, payload: Mapping[str, Any]):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -103,8 +117,7 @@ class OpenAIChatAdapter:
             f"{self.base_url}/chat/completions", data=data,
             headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
+            return urllib.request.urlopen(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             kind, retryable = _coerce_kind(exc.code)
             detail = ""
@@ -125,6 +138,40 @@ class OpenAIChatAdapter:
                 f"connection failed: {reason}",
                 kind=ModelErrorKind.TIMEOUT if timed_out else ModelErrorKind.CONNECTION,
                 retryable=True) from exc
+
+    def _post(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        with self._open(payload) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _stream_chunks(self, payload: Mapping[str, Any]):
+        """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body."""
+        with self._open(payload) as response:
+            content_type = (response.headers.get("Content-Type") or "").lower()
+            if "text/event-stream" not in content_type:
+                body = json.loads(response.read().decode("utf-8"))
+                yield {"__blocking__": body}
+                return
+            for raw in response:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    return
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                if isinstance(chunk, Mapping):
+                    yield chunk
+
+    def _emit_delta(self, stream: str, text: str) -> None:
+        if self.on_delta is None or not text:
+            return
+        try:
+            self.on_delta(stream, text)
+        except Exception:
+            pass
 
     # -- protocol -----------------------------------------------------
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
@@ -147,31 +194,127 @@ class OpenAIChatAdapter:
         if self.tool_schemas:
             payload["tools"] = self.tool_schemas
             payload["tool_choice"] = "auto"
+        if self.reasoning_effort and self.reasoning_effort != "auto":
+            payload["reasoning_effort"] = self.reasoning_effort
+        if not self.stream:
+            return self._blocking_response(payload, started)
+        return self._stream_response(payload, started)
+
+    def _blocking_response(self, payload: Mapping[str, Any],
+                           started: float) -> ModelResponse:
         body = self._post(payload)
         elapsed = time.monotonic() - started
+        self.last_payload = body
+        self.last_streamed = False
+        return self._response_from_blocking(body, elapsed)
+
+    def _stream_response(self, payload: Mapping[str, Any],
+                         started: float) -> ModelResponse:
+        stream_payload = dict(payload)
+        stream_payload["stream"] = True
+        stream_payload["stream_options"] = {"include_usage": True}
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        calls: dict[int, dict[str, Any]] = {}
+        usage: dict[str, Any] = {}
+        finish_reason = ""
+        first_chunk_at: float | None = None
+        self.last_streamed = True
+        for chunk in self._stream_chunks(stream_payload):
+            if "__blocking__" in chunk:
+                elapsed = time.monotonic() - started
+                self.last_payload = chunk["__blocking__"]
+                self.last_streamed = False
+                return self._response_from_blocking(chunk["__blocking__"], elapsed)
+            if first_chunk_at is None:
+                first_chunk_at = time.monotonic()
+            if isinstance(chunk.get("usage"), Mapping):
+                usage = dict(chunk["usage"])
+            for choice in chunk.get("choices") or []:
+                if not isinstance(choice, Mapping):
+                    continue
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice["finish_reason"])
+                delta = choice.get("delta") or {}
+                if not isinstance(delta, Mapping):
+                    continue
+                content = delta.get("content")
+                if content:
+                    text_parts.append(str(content))
+                    self._emit_delta("content", str(content))
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                if reasoning:
+                    reasoning_parts.append(str(reasoning))
+                    self._emit_delta("reasoning", str(reasoning))
+                for item in delta.get("tool_calls") or []:
+                    if not isinstance(item, Mapping):
+                        continue
+                    index = int(item.get("index") or 0)
+                    entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                    if item.get("id"):
+                        entry["id"] = str(item["id"])
+                    function = item.get("function") or {}
+                    if isinstance(function, Mapping):
+                        if function.get("name"):
+                            entry["name"] += str(function["name"])
+                        if function.get("arguments"):
+                            entry["arguments"] += str(function["arguments"])
+        elapsed = time.monotonic() - started
+        text = _clean_text("".join(text_parts))
+        reasoning = _clean_text("".join(reasoning_parts))
+        tool_calls = self._parse_tool_calls([
+            {"id": entry["id"] or f"call_{index}", "type": "function",
+             "function": {"name": entry["name"], "arguments": entry["arguments"]}}
+            for index, entry in sorted(calls.items()) if entry["name"]])
+        self.last_payload = {"streamed": True}
+        return self._assemble(
+            text=text, reasoning=reasoning, tool_calls=tool_calls,
+            finish_reason=finish_reason or "stop",
+            input_tokens=usage.get("prompt_tokens"),
+            output_tokens=usage.get("completion_tokens"),
+            elapsed=elapsed,
+            ttft=(first_chunk_at - started) if first_chunk_at else None,
+            streaming=True)
+
+    def _response_from_blocking(self, body: Mapping[str, Any],
+                                elapsed: float) -> ModelResponse:
         choice = (body.get("choices") or [{}])[0]
         message = choice.get("message") or {}
-        text = _clean_text(message.get("content"))
-        reasoning = _clean_text(message.get("reasoning_content")
-                                or message.get("reasoning") or "")
         usage = body.get("usage") or {}
         tool_calls = self._parse_tool_calls(message.get("tool_calls"))
-        history_item = self._history_item(message, text, tool_calls)
-        self.calls += 1
-        self.input_tokens += int(usage.get("prompt_tokens") or 0)
-        self.output_tokens += int(usage.get("completion_tokens") or 0)
-        self.last_ttft = elapsed
-        self.last_payload = body
-        return ModelResponse(
-            text=text,
+        return self._assemble(
+            text=_clean_text(message.get("content")),
+            reasoning=_clean_text(message.get("reasoning_content")
+                                  or message.get("reasoning") or ""),
             tool_calls=tool_calls,
-            history_items=(history_item,),
             finish_reason=str(choice.get("finish_reason") or "stop"),
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
+            elapsed=elapsed, ttft=elapsed, streaming=False)
+
+    def _assemble(self, *, text: str, reasoning: str, tool_calls: Sequence[ToolCall],
+                  finish_reason: str, input_tokens: Any, output_tokens: Any,
+                  elapsed: float, ttft: float | None,
+                  streaming: bool) -> ModelResponse:
+        message = {"content": text}
+        if reasoning:
+            message["reasoning_content"] = reasoning
+        history_item = self._history_item(message, text, tool_calls)
+        self.calls += 1
+        self.input_tokens += int(input_tokens or 0)
+        self.output_tokens += int(output_tokens or 0)
+        self.last_ttft = ttft if ttft is not None else elapsed
+        return ModelResponse(
+            text=text,
+            tool_calls=tuple(tool_calls),
+            history_items=(history_item,),
+            finish_reason=finish_reason,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             request_attempts=1,
             reasoning=reasoning,
-            metrics={"ttft_seconds": elapsed, "model": self.model},
+            metrics={"ttft_seconds": self.last_ttft, "model": self.model,
+                     "stream": streaming, "elapsed_seconds": round(elapsed, 3)},
         )
 
     @staticmethod
@@ -210,7 +353,6 @@ class OpenAIChatAdapter:
                                                       ensure_ascii=False)}}
                 for call in calls]
         if message.get("reasoning_content"):
-            # Keep the provider field so thinking-enabled backends can round-trip.
             item["reasoning_content"] = message.get("reasoning_content")
         return item
 

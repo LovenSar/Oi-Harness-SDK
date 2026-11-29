@@ -2,9 +2,12 @@
 
 Routes:
   GET  /              single-page UI
-  GET  /api/state     current messages and run status
-  GET  /api/events    SSE stream of kernel events, tool calls, thinking, logs
+  GET  /api/state     current messages, run status, live token counters
+  GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "..."} starts one run in a worker thread
+  POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
+  POST /api/approve   {"run_id", "call_id", "remember": true|false}
+  POST /api/reject    {"run_id", "call_id"}
   POST /api/reset     clears the conversation
 """
 from __future__ import annotations
@@ -19,9 +22,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from oi_core.engine import AgentRuntime, RuntimeHooks
-from oi_core.policy import AllowAllPolicy
+from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
+from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
 
 from .model import OpenAIChatAdapter
@@ -31,7 +36,12 @@ from .tools import WebToolExecutor
 WEB_TOOL_SPECS = {
     "bash": TOOL_SPECS["bash"],
     "read_file": TOOL_SPECS["read_file"],
-    "write_file": TOOL_SPECS["write_file"],
+    # The kernel default requires expected_sha256 on every write.  The console
+    # keeps it optional so a model can create a new file without a hash dance.
+    "write_file": ToolSpec("write_file", ("path", "content"), ("expected_sha256",),
+                           effect=TOOL_SPECS["write_file"].effect,
+                           capabilities=("filesystem.write",),
+                           max_output_chars=4000),
     "list_dir": ToolSpec("list_dir", ("path",), read_only=True, parallel_safe=True,
                          capabilities=("filesystem.read",), micro_compactable=True),
 }
@@ -42,11 +52,18 @@ SYSTEM_PROMPT = (
     "The workspace is the current directory; paths outside it are rejected."
 )
 
+# Write and shell calls need a human decision; reads are always allowed.
+# A capability listed only in approval_required is "missing but approvable":
+# CapabilityPolicy returns REQUIRE_APPROVAL instead of DENY for it.
+APPROVAL_CAPABILITIES = frozenset({"filesystem.write", "shell.exec"})
+GRANTED_CAPABILITIES = frozenset({"filesystem.read"})
+LIVE_WINDOW_SECONDS = 2.0
+
 
 class EventHub:
     """A bounded in-memory event log with a cursor-based blocking read."""
 
-    def __init__(self, limit: int = 4000) -> None:
+    def __init__(self, limit: int = 6000) -> None:
         self._items: deque[dict[str, Any]] = deque(maxlen=limit)
         self._sequence = 0
         self._condition = threading.Condition()
@@ -94,37 +111,96 @@ class ChatSession:
     def __init__(self, workspace: Path, *, model: str | None = None,
                  base_url: str | None = None, context_window: int = 32000,
                  compact_budget: int = 16000, adapter: Any | None = None,
-                 executor: Any | None = None) -> None:
+                 executor: Any | None = None, use_journal: bool = True,
+                 session_id: str = "web-chat") -> None:
         self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
         self.hub = EventHub()
+        self.session_id = session_id
+        self.journal_dir = self.workspace / "journal"
+        self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
+                      if use_journal else None)
         self.adapter = adapter if adapter is not None else OpenAIChatAdapter(
-            base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS)
+            base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
+            on_delta=self._on_delta)
         self.executor = executor if executor is not None else WebToolExecutor(self.workspace)
-        self.messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT}]
+        self._ensure_session()
+        self.messages: list[dict[str, Any]] = self._load_messages()
+        self.policy = WebApprovalPolicy(
+            GRANTED_CAPABILITIES, approval_required=APPROVAL_CAPABILITIES,
+            workspace=str(self.workspace), version="web-chat-1")
         self.lock = threading.Lock()
         self.busy = False
         self.status = "idle"
         self.thread: threading.Thread | None = None
         self.context_window = context_window
         self.compact_budget = compact_budget
+        self.pending_approvals: list[dict[str, Any]] = []
         self._run_count = 0
+        self._delta_chars = 0
+        self._delta_events: deque[tuple[float, int]] = deque()
+        self._run_input_tokens = 0
+        self._run_output_tokens = 0
+        self._run_started = 0.0
         self._attach_log_handler()
 
-    def _attach_log_handler(self) -> None:
-        handler = HubLogHandler(self.hub)
-        handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
-        for name in ("oi_core", "tools.web_chat"):
-            logger = logging.getLogger(name)
-            if not any(getattr(item, "marker", "") == handler.marker
-                       for item in logger.handlers):
-                logger.addHandler(handler)
-        if logging.getLogger("oi_core").level > logging.INFO:
-            logging.getLogger("oi_core").setLevel(logging.INFO)
+    # -- journal ------------------------------------------------------
+    def _ensure_session(self) -> None:
+        if self.store is None:
+            return
+        session = self.store.get_session(self.session_id)
+        if session is None:
+            self.store.create_session(
+                self.session_id,
+                {"kind": "web-chat", "model": getattr(self.adapter, "model", "")},
+                initial_messages=[{"role": "system", "content": SYSTEM_PROMPT}])
+            return
+        if session["status"] not in {"idle", "waiting_approval"}:
+            self.hub.publish("log", level="warning",
+                             message=f"journal session is {session['status']}; "
+                                     "run may need recovery")
+
+    def _load_messages(self) -> list[dict[str, Any]]:
+        if self.store is not None:
+            try:
+                loaded = self.store.load_messages(self.session_id)
+                if loaded:
+                    return loaded
+            except Exception:
+                pass
+        return [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    def _refresh_from_journal(self) -> None:
+        if self.store is None:
+            return
+        try:
+            self.messages = self.store.load_messages(self.session_id)
+        except Exception:
+            pass
+
+    def _write_event_jsonl(self, event) -> None:
+        if self.store is None:
+            return
+        record = {
+            "ts": round(time.time(), 6),
+            "session_id": str(getattr(event, "session_id", "") or ""),
+            "run_id": str(getattr(event, "run_id", "") or ""),
+            "turn_id": str(getattr(event, "turn_id", "") or ""),
+            "sequence": int(getattr(event, "sequence", 0) or 0),
+            "kind": str(getattr(event, "kind", "") or ""),
+            "payload": dict(getattr(event, "payload", {}) or {}),
+        }
+        try:
+            self.journal_dir.mkdir(parents=True, exist_ok=True)
+            with (self.journal_dir / "events.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
     # -- hooks --------------------------------------------------------
     def _on_event(self, event) -> None:
         payload = dict(getattr(event, "payload", {}) or {})
+        self._write_event_jsonl(event)
         self.hub.publish(
             "kernel_event",
             event_kind=str(getattr(event, "kind", "")),
@@ -133,11 +209,23 @@ class ChatSession:
             turn_id=str(getattr(event, "turn_id", "") or ""),
             payload=payload)
 
+    def _on_delta(self, stream: str, text: str) -> None:
+        now = time.monotonic()
+        self._delta_chars += len(text)
+        self._delta_events.append((now, len(text)))
+        cutoff = now - LIVE_WINDOW_SECONDS
+        while self._delta_events and self._delta_events[0][0] < cutoff:
+            self._delta_events.popleft()
+        window_chars = sum(size for _, size in self._delta_events)
+        window_seconds = max(0.2, now - self._delta_events[0][0])
+        self.hub.publish(
+            "token", stream=stream, text=text,
+            chars=self._delta_chars,
+            est_tokens=round(self._delta_chars / 4, 1),
+            tok_per_s=round(window_chars / 4 / window_seconds, 1))
+
     def _on_response(self, response) -> None:
         reasoning = str(getattr(response, "reasoning", "") or "")
-        if reasoning:
-            self.hub.publish("thinking", text=reasoning,
-                             model=getattr(self.adapter, "model", ""))
         request_messages = getattr(self.adapter, "last_request_messages", []) or []
         if request_messages:
             self.hub.publish(
@@ -146,9 +234,6 @@ class ChatSession:
                 messages=[{"role": str(item.get("role") or ""),
                            "content": str(item.get("content") or "")[:600]}
                           for item in request_messages[-12:]])
-        for call in getattr(response, "tool_calls", ()) or ():
-            self.hub.publish("tool_call", call_id=call.id, name=call.name,
-                             arguments=dict(call.arguments))
         metrics = dict(getattr(response, "metrics", {}) or {})
         self.hub.publish(
             "model_response",
@@ -163,7 +248,8 @@ class ChatSession:
             message=(f"model response: finish={getattr(response, 'finish_reason', '')} "
                      f"in={getattr(response, 'input_tokens', None)} "
                      f"out={getattr(response, 'output_tokens', None)} "
-                     f"reasoning={len(reasoning)} chars"))
+                     f"reasoning={len(reasoning)} chars "
+                     f"stream={metrics.get('stream')}"))
 
     def _on_stop(self, context) -> None:
         self.hub.publish("log", level="info",
@@ -173,8 +259,6 @@ class ChatSession:
     def _on_compact(self, phase: str, context) -> None:
         summary = str(getattr(context, "summary", "") or "")
         if phase == "before" and not summary:
-            # before_compact fires on every turn; only surface it when it
-            # actually carries a summary, otherwise the feed is pure noise.
             return
         self.hub.publish(
             "compaction",
@@ -189,41 +273,73 @@ class ChatSession:
         with self.lock:
             if self.busy:
                 return False
+            if self.store is not None and self.store.get_session(self.session_id) is not None:
+                state = self.store.get_session(self.session_id)["status"]
+                if state == "waiting_approval":
+                    self.hub.publish("log", level="warning",
+                                     message="a tool call is waiting for approval; "
+                                             "approve or reject it before sending another message")
+                    return False
             self.busy = True
             self.status = "running"
+            self._delta_chars = 0
+            self._delta_events.clear()
+            self._run_input_tokens = 0
+            self._run_output_tokens = 0
+            self._run_started = time.monotonic()
         self.messages.append({"role": "user", "content": user_text})
         self.hub.publish("user_message", text=user_text)
-        self.thread = threading.Thread(target=self._run_once, daemon=True)
+        self.thread = threading.Thread(target=self._run_once,
+                                       args=(user_text,), daemon=True)
         self.thread.start()
         return True
 
-    def _run_once(self) -> None:
+    def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
+                 start_messages: Any = (), policy: Any = None) -> AgentRuntime:
+        return AgentRuntime(
+            self.adapter, self.executor, messages,
+            tool_specs=WEB_TOOL_SPECS,
+            hooks=RuntimeHooks(on_event=self._on_event,
+                               on_response=self._on_response,
+                               on_stop=self._on_stop,
+                               before_compact=lambda ctx: self._on_compact("before", ctx),
+                               after_compact=lambda ctx: self._on_compact("after", ctx)),
+            session_id=self.session_id,
+            max_turns=0,
+            context_window_tokens=self.context_window,
+            compact_budget_tokens=self.compact_budget,
+            policy=policy or self.policy,
+            workspace=str(self.workspace),
+            journal=journal,
+            start_messages=start_messages,
+        )
+
+    def _run_once(self, user_text: str) -> None:
         self._run_count += 1
         run_id = ""
         started = time.monotonic()
         try:
-            runtime = AgentRuntime(
-                self.adapter, self.executor, self.messages,
-                tool_specs=WEB_TOOL_SPECS,
-                hooks=RuntimeHooks(on_event=self._on_event,
-                                   on_response=self._on_response,
-                                   on_stop=self._on_stop,
-                                   before_compact=lambda ctx: self._on_compact("before", ctx),
-                                   after_compact=lambda ctx: self._on_compact("after", ctx)),
-                session_id="web-chat",
-                max_turns=0,
-                context_window_tokens=self.context_window,
-                compact_budget_tokens=self.compact_budget,
-                policy=AllowAllPolicy(),
-                workspace=str(self.workspace),
-            )
+            if self.store is not None:
+                runtime = self._runtime(
+                    self.messages, journal=self.store,
+                    start_messages=({"role": "user", "content": user_text},))
+            else:
+                runtime = self._runtime(self.messages)
             run_id = runtime.run_id
             self.hub.publish("run_started", run_id=run_id,
                              messages=len(self.messages),
-                             workspace=str(self.workspace))
+                             workspace=str(self.workspace),
+                             journal=str(self.journal_dir) if self.store else "")
             result = runtime.run()
-            self.messages = result.messages
             self.status = str(getattr(result.status, "value", result.status))
+            self._run_input_tokens = int(result.input_tokens or 0)
+            self._run_output_tokens = int(result.output_tokens or 0)
+            if self.store is not None:
+                self._refresh_from_journal()
+            else:
+                self.messages = result.messages
+            if self.status == "waiting_approval":
+                self.pending_approvals = self._pending_approval_records()
             self.hub.publish(
                 "run_finished",
                 run_id=run_id,
@@ -231,6 +347,7 @@ class ChatSession:
                 turns=result.turns,
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
+                estimated_output_tokens=round(self._delta_chars / 4, 1),
                 error=result.error,
                 error_kind=result.error_kind,
                 seconds=round(time.monotonic() - started, 3),
@@ -240,7 +357,8 @@ class ChatSession:
             self.hub.publish("log", level="error",
                              message=f"{type(exc).__name__}: {exc}")
             self.hub.publish("run_finished", run_id=run_id, status="exception",
-                             error=str(exc)[:500], seconds=round(time.monotonic() - started, 3),
+                             error=str(exc)[:500],
+                             seconds=round(time.monotonic() - started, 3),
                              traceback=traceback.format_exc()[:4000])
         finally:
             with self.lock:
@@ -248,23 +366,192 @@ class ChatSession:
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
 
+    # -- approvals ----------------------------------------------------
+    def _pending_approval_records(self) -> list[dict[str, Any]]:
+        if self.store is None:
+            return []
+        records: list[dict[str, Any]] = []
+        try:
+            for run in self.store.list_runs(self.session_id):
+                for item in self.store.list_approval_requests(run["run_id"]):
+                    if item["status"] == "pending":
+                        records.append(item)
+        except Exception:
+            pass
+        return records
+
+    def approve(self, run_id: str, call_id: str, remember: bool = False) -> dict[str, Any]:
+        if self.store is None:
+            return {"error": "approval requires the journal"}
+        with self.lock:
+            if self.busy:
+                return {"error": "a run is active"}
+            self.busy = True
+        try:
+            pending = [item for item in self.store.list_approval_requests(run_id)
+                       if item["call_id"] == call_id and item["status"] == "pending"]
+            if not pending:
+                return {"error": "approval request is not pending"}
+            tool_name = str(pending[0]["tool_name"])
+            if remember:
+                self.policy.allow_all_tools.add(tool_name)
+            runtime = self._runtime(self.messages, journal=self.store,
+                                    policy=self.policy)
+            from oi_core.approval_resume import ApprovalResumer
+            result = ApprovalResumer(runtime).resume(run_id, call_id, "web-user")
+            self.status = str(getattr(result.status, "value", result.status))
+            self._refresh_from_journal()
+            self.pending_approvals = self._pending_approval_records()
+            self.hub.publish("approval_resolved", run_id=run_id, call_id=call_id,
+                             approved=True, remembered=remember,
+                             status=self.status, tool=tool_name)
+            return {"ok": True, "status": self.status, "tool": tool_name}
+        except Exception as exc:
+            self.hub.publish("log", level="error",
+                             message=f"approval failed: {type(exc).__name__}: {exc}")
+            return {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            with self.lock:
+                self.busy = False
+            self.hub.publish("state", busy=False, status=self.status,
+                             messages=len(self.messages))
+
+    def reject(self, run_id: str, call_id: str) -> dict[str, Any]:
+        if self.store is None:
+            return {"error": "approval requires the journal"}
+        with self.lock:
+            if self.busy:
+                return {"error": "a run is active"}
+            self.busy = True
+        try:
+            outcome = self.store.reject_approval_request(
+                self.session_id, run_id, call_id, "web-user")
+            self._refresh_from_journal()
+            self.pending_approvals = self._pending_approval_records()
+            self.hub.publish("approval_resolved", run_id=run_id, call_id=call_id,
+                             approved=False, status=outcome.get("session_status", ""))
+            return {"ok": True, **outcome}
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            with self.lock:
+                self.busy = False
+            self.hub.publish("state", busy=False, status=self.status,
+                             messages=len(self.messages))
+
+    # -- settings -----------------------------------------------------
+    def set_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        effort = payload.get("reasoning_effort")
+        if effort is not None:
+            if effort not in {"auto", "low", "medium", "high", ""}:
+                return {"error": "reasoning_effort must be auto|low|medium|high"}
+            setattr(self.adapter, "reasoning_effort", effort)
+        return {"ok": True, "reasoning_effort":
+                getattr(self.adapter, "reasoning_effort", "")}
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            now = time.monotonic()
+            window = [(stamp, size) for stamp, size in self._delta_events
+                      if stamp >= now - LIVE_WINDOW_SECONDS]
+            window_chars = sum(size for _, size in window)
+            window_seconds = max(0.2, now - window[0][0]) if window else 0.0
+            return {
+                "busy": self.busy,
+                "status": self.status,
+                "messages": [dict(item) for item in self.messages],
+                "events": self.hub.snapshot(),
+                "model": getattr(self.adapter, "model", type(self.adapter).__name__),
+                "base_url": getattr(self.adapter, "base_url", ""),
+                "workspace": str(self.workspace),
+                "stream": bool(getattr(self.adapter, "stream", False)),
+                "reasoning_effort": getattr(self.adapter, "reasoning_effort", ""),
+                "journal": str(self.journal_dir) if self.store else "",
+                "usage": {
+                    "input_tokens": getattr(self.adapter, "input_tokens", 0),
+                    "output_tokens": getattr(self.adapter, "output_tokens", 0),
+                    "calls": getattr(self.adapter, "calls", 0),
+                },
+                "live": {
+                    "chars": self._delta_chars,
+                    "est_tokens": round(self._delta_chars / 4, 1),
+                    "tok_per_s": (round(window_chars / 4 / window_seconds, 1)
+                                  if window_seconds else 0.0),
+                    "run_input_tokens": self._run_input_tokens,
+                    "run_output_tokens": self._run_output_tokens,
+                    "run_seconds": (round(now - self._run_started, 1)
+                                    if self._run_started else 0.0),
+                },
+                "pending_approvals": self.pending_approvals,
+            }
+
     def reset(self) -> None:
         with self.lock:
             if self.busy:
                 return
-            self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            if self.store is not None:
+                # Start a fresh journal session instead of deleting history;
+                # the old runs stay queryable for debugging.
+                self.session_id = f"web-chat-{uuid4().hex[:8]}"
+                try:
+                    self.store.create_session(
+                        self.session_id,
+                        {"kind": "web-chat", "model": getattr(self.adapter, "model", "")},
+                        initial_messages=[{"role": "system", "content": SYSTEM_PROMPT}])
+                except Exception:
+                    pass
+                self.messages = self._load_messages()
+            else:
+                self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
             self.status = "idle"
+            self.pending_approvals = []
         self.hub.publish("reset")
-        self.hub.publish("state", busy=False, status=self.status, messages=1)
+        self.hub.publish("state", busy=False, status=self.status,
+                         messages=len(self.messages))
 
-    def snapshot(self) -> dict[str, Any]:
-        with self.lock:
-            return {"busy": self.busy, "status": self.status,
-                    "messages": [dict(item) for item in self.messages],
-                    "events": self.hub.snapshot(),
-                    "model": getattr(self.adapter, "model", type(self.adapter).__name__),
-                    "base_url": getattr(self.adapter, "base_url", ""),
-                    "workspace": str(self.workspace)}
+    def close(self) -> None:
+        """Release the SQLite journal so the file can be moved or deleted."""
+        if self.store is not None:
+            try:
+                self.store.close()
+            except Exception:
+                pass
+            self.store = None
+
+    def _attach_log_handler(self) -> None:
+        handler = HubLogHandler(self.hub)
+        handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
+        for name in ("oi_core", "tools.web_chat"):
+            logger = logging.getLogger(name)
+            if not any(getattr(item, "marker", "") == handler.marker
+                       for item in logger.handlers):
+                logger.addHandler(handler)
+        if logging.getLogger("oi_core").level > logging.INFO:
+            logging.getLogger("oi_core").setLevel(logging.INFO)
+
+
+class WebApprovalPolicy(CapabilityPolicy):
+    """CapabilityPolicy with a per-tool 'always allow' override."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.allow_all_tools: set[str] = set()
+
+    def authorize(self, request):
+        decision = super().authorize(request)
+        if (decision.action is PolicyAction.REQUIRE_APPROVAL
+                and request.call.name in self.allow_all_tools):
+            return type(decision)(
+                action=PolicyAction.ALLOW,
+                policy_version=decision.policy_version,
+                rule_id="web.allow_all",
+                reason="tool was explicitly allowed for the rest of this session",
+                arguments_sha256=decision.arguments_sha256,
+                workspace=decision.workspace,
+                required_capabilities=decision.required_capabilities,
+                call_id=decision.call_id,
+                tool_name=decision.tool_name)
+        return decision
 
 
 class ChatHandler(BaseHTTPRequestHandler):
@@ -311,15 +598,27 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        body = self._read_json() or {}
         if path == "/api/chat":
-            body = self._read_json() or {}
             text = str(body.get("message") or "").strip()
             if not text:
                 self._json({"error": "message is required"}, 400)
                 return
             accepted = self.session.start_run(text)
-            self._json({"accepted": accepted,
-                        "busy": self.session.busy}, 202 if accepted else 409)
+            self._json({"accepted": accepted, "busy": self.session.busy},
+                       202 if accepted else 409)
+            return
+        if path == "/api/settings":
+            self._json(self.session.set_settings(body))
+            return
+        if path == "/api/approve":
+            self._json(self.session.approve(
+                str(body.get("run_id") or ""), str(body.get("call_id") or ""),
+                bool(body.get("remember"))))
+            return
+        if path == "/api/reject":
+            self._json(self.session.reject(
+                str(body.get("run_id") or ""), str(body.get("call_id") or "")))
             return
         if path == "/api/reset":
             self.session.reset()
@@ -357,8 +656,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
 def serve(session: ChatSession, host: str = "127.0.0.1", port: int = 8767) -> ThreadingHTTPServer:
     ChatHandler.session = session
-    server = ThreadingHTTPServer((host, port), ChatHandler)
-    return server
+    return ThreadingHTTPServer((host, port), ChatHandler)
 
 
 def main() -> None:
@@ -372,16 +670,25 @@ def main() -> None:
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--context-window", type=int, default=32000)
     parser.add_argument("--compact-budget", type=int, default=16000)
+    parser.add_argument("--no-journal", action="store_true")
+    parser.add_argument("--no-stream", action="store_true")
+    parser.add_argument("--reasoning", default=None,
+                        choices=["auto", "low", "medium", "high"])
     args = parser.parse_args()
 
     workspace = Path(args.workspace)
     session = ChatSession(workspace, model=args.model, base_url=args.base_url,
                           context_window=args.context_window,
-                          compact_budget=args.compact_budget)
+                          compact_budget=args.compact_budget,
+                          use_journal=not args.no_journal)
+    if args.no_stream:
+        session.adapter.stream = False
+    if args.reasoning:
+        session.adapter.reasoning_effort = args.reasoning
     server = serve(session, args.host, args.port)
     print(f"oi web chat: http://{args.host}:{args.port}/")
     print(f"model={session.adapter.model} base_url={session.adapter.base_url}")
-    print(f"workspace={session.workspace}")
+    print(f"workspace={session.workspace} journal={session.journal_dir}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -12,23 +12,25 @@ PAGE = """<!DOCTYPE html>
   :root {
     --bg: #f6f7f9; --panel: #fff; --line: #e3e6ea; --text: #20242a;
     --muted: #6b7280; --accent: #2563eb; --think: #fef7e0; --tool: #eef6ff;
-    --error: #b42318; --ok: #067647;
+    --error: #b42318; --ok: #067647; --warn: #b54708;
   }
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; display: flex; flex-direction: column;
          font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
          background: var(--bg); color: var(--text); }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 16px;
            background: var(--panel); border-bottom: 1px solid var(--line); }
   header h1 { font-size: 15px; margin: 0; font-weight: 650; }
   header .meta { color: var(--muted); font-size: 12px; }
-  header .status { margin-left: auto; font-size: 12px; padding: 2px 8px;
-                   border-radius: 10px; background: #eef2f7; }
+  header .spacer { flex: 1; }
+  header select, header .status { font-size: 12px; padding: 3px 7px;
+           border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+  header .status { background: #eef2f7; }
   header .status.running { background: #e8f1ff; color: var(--accent); }
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 460px; }
   #left { display: flex; flex-direction: column; min-height: 0; }
-  #chat { flex: 1; overflow: auto; padding: 16px; }
-  .msg { margin: 0 0 12px; max-width: 820px; }
+  #chat { flex: 1; overflow: auto; padding: 16px 16px 74px; }
+  .msg { margin: 0 0 12px; max-width: 860px; }
   .msg .role { font-size: 11px; color: var(--muted); margin-bottom: 3px;
                text-transform: uppercase; letter-spacing: .04em; }
   .bubble { padding: 9px 12px; border-radius: 10px; background: var(--panel);
@@ -44,6 +46,15 @@ PAGE = """<!DOCTYPE html>
   .tool pre { margin: 6px 0 0; padding: 7px 9px; background: #fff; border-radius: 7px;
               border: 1px solid #dbe7f6; overflow: auto; max-height: 220px;
               font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+  .approval { background: #fff8eb; border: 1px solid #f5d9a8; border-radius: 10px;
+              padding: 10px 12px; margin: 0 0 10px; font-size: 13px; }
+  .approval .title { font-weight: 650; color: var(--warn); }
+  .approval .args { font: 12px/1.45 ui-monospace, Consolas, monospace;
+                    color: #6b5310; word-break: break-all; margin: 4px 0 8px; }
+  .approval button { margin-right: 6px; padding: 4px 10px; border-radius: 7px;
+                     border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  .approval button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .approval button.danger { color: var(--error); border-color: #f0c7c2; }
   #compose { display: flex; gap: 8px; padding: 10px 16px; background: var(--panel);
              border-top: 1px solid var(--line); }
   #input { flex: 1; resize: none; height: 62px; padding: 8px 10px; border-radius: 9px;
@@ -69,6 +80,12 @@ PAGE = """<!DOCTYPE html>
              border-bottom: 1px solid #f4f5f7; white-space: pre-wrap; }
   .logline.error { color: var(--error); }
   .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  #stats { position: fixed; right: 14px; bottom: 14px; z-index: 10;
+           background: rgba(32,36,42,.92); color: #fff; border-radius: 10px;
+           padding: 8px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace;
+           box-shadow: 0 4px 14px rgba(0,0,0,.18); min-width: 190px; }
+  #stats .row { display: flex; justify-content: space-between; gap: 12px; }
+  #stats b { color: #93c5fd; font-weight: 650; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; }
     aside { display: none; } }
 </style>
@@ -77,6 +94,13 @@ PAGE = """<!DOCTYPE html>
 <header>
   <h1>Oi Kernel Console</h1>
   <span class="meta" id="meta">connecting…</span>
+  <span class="spacer"></span>
+  <select id="effort" title="思考强度">
+    <option value="auto">思考: 自动</option>
+    <option value="low">思考: 低</option>
+    <option value="medium">思考: 中</option>
+    <option value="high">思考: 高</option>
+  </select>
   <span class="status" id="status">idle</span>
 </header>
 <main>
@@ -98,6 +122,11 @@ PAGE = """<!DOCTYPE html>
     <div class="pane" id="pane-state"><pre id="state-json" class="logline"></pre></div>
   </aside>
 </main>
+<div id="stats">
+  <div class="row"><span>速度</span><b id="tps">0.0</b><span>tok/s</span></div>
+  <div class="row"><span>本任务</span><b id="tasktok">0</b><span>est tok</span></div>
+  <div class="row"><span>上次运行</span><b id="runtok">-</b><span>in/out</span></div>
+</div>
 <script>
 const chat = document.getElementById('chat');
 const empty = document.getElementById('chat-empty');
@@ -108,8 +137,16 @@ const logsPane = document.getElementById('pane-logs');
 const stateEl = document.getElementById('state-json');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
+const effort = document.getElementById('effort');
+const tpsEl = document.getElementById('tps');
+const taskTokEl = document.getElementById('tasktok');
+const runTokEl = document.getElementById('runtok');
 let busy = false;
 let toolCards = {};
+let currentThink = null;
+let currentAnswer = null;
+let currentAnswerWrap = null;
+let taskChars = 0;
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -136,13 +173,41 @@ function addAssistant(text) {
   wrap.appendChild(el('div', 'bubble', text));
   chat.appendChild(wrap); scrollChat();
 }
-function addThinking(text) {
+function ensureThink() {
+  if (currentThink) return currentThink;
   clearEmpty();
   const box = el('details', 'think');
   box.open = false;
-  box.appendChild(el('summary', '', '思考过程（' + text.length + ' 字符）'));
-  box.appendChild(el('div', '', text));
+  const summary = el('summary', '', '思考过程');
+  const body = el('div');
+  box.appendChild(summary); box.appendChild(body);
   chat.appendChild(box); scrollChat();
+  currentThink = {box: box, body: body, chars: 0};
+  return currentThink;
+}
+function ensureAnswerWrap() {
+  if (currentAnswerWrap) return currentAnswerWrap;
+  clearEmpty();
+  const wrap = el('div', 'msg assistant');
+  wrap.appendChild(el('div', 'role', 'assistant'));
+  const bubble = el('div', 'bubble');
+  wrap.appendChild(bubble);
+  chat.appendChild(wrap); scrollChat();
+  currentAnswerWrap = {wrap: wrap, bubble: bubble, chars: 0};
+  return currentAnswerWrap;
+}
+function appendDelta(stream, text) {
+  if (stream === 'reasoning') {
+    const target = ensureThink();
+    target.body.textContent += text;
+    target.chars += text.length;
+    target.box.querySelector('summary').textContent = '思考过程（' + target.chars + ' 字符）';
+  } else {
+    const target = ensureAnswerWrap();
+    target.bubble.textContent += text;
+    target.chars += text.length;
+  }
+  scrollChat();
 }
 function addToolCall(call) {
   clearEmpty();
@@ -163,6 +228,35 @@ function finishTool(payload) {
   const pre = el('pre');
   pre.textContent = String(payload.output || payload.error || '').slice(0, 4000);
   box.appendChild(pre); scrollChat();
+}
+function addApproval(item) {
+  clearEmpty();
+  const box = el('div', 'approval');
+  box.appendChild(el('div', 'title', '需要审批 · ' + (item.tool_name || '')));
+  box.appendChild(el('div', 'args', (item.call_id || '') + '  ' +
+    String(item.arguments_sha256 || '').slice(0, 32)));
+  const allow = el('button', 'primary', '允许一次');
+  const always = el('button', '', '一直允许');
+  const deny = el('button', 'danger', '拒绝');
+  allow.onclick = () => resolveApproval(item, false);
+  always.onclick = () => resolveApproval(item, true);
+  deny.onclick = () => rejectApproval(item);
+  box.appendChild(allow); box.appendChild(always); box.appendChild(deny);
+  chat.appendChild(box); scrollChat();
+}
+async function resolveApproval(item, remember) {
+  await fetch('/api/approve', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({run_id: item.run_id, call_id: item.call_id, remember: remember})
+  });
+  refresh();
+}
+async function rejectApproval(item) {
+  await fetch('/api/reject', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({run_id: item.run_id, call_id: item.call_id})
+  });
+  refresh();
 }
 function addEvent(kind, extra, payload, ts) {
   const row = el('div', 'evt' + (String(kind).includes('error') ? ' error' : ''));
@@ -192,21 +286,40 @@ function setBusy(value, text) {
   statusEl.textContent = text || (value ? 'running' : 'idle');
   statusEl.className = 'status' + (value ? ' running' : '');
 }
+function resetLive() {
+  currentThink = null;
+  currentAnswer = null;
+  currentAnswerWrap = null;
+  taskChars = 0;
+  tpsEl.textContent = '0.0';
+  taskTokEl.textContent = '0';
+}
 
 async function refresh() {
   try {
     const res = await fetch('/api/state');
     const data = await res.json();
-    metaEl.textContent = data.model + ' · ' + data.workspace;
-    stateEl.textContent = JSON.stringify(
-      {busy: data.busy, status: data.status, messages: data.messages.length,
-       model: data.model, base_url: data.base_url, workspace: data.workspace}, null, 2);
+    metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
+    effort.value = data.reasoning_effort || 'auto';
+    stateEl.textContent = JSON.stringify({
+      busy: data.busy, status: data.status, messages: data.messages.length,
+      model: data.model, base_url: data.base_url, stream: data.stream,
+      reasoning_effort: data.reasoning_effort, journal: data.journal,
+      usage: data.usage, live: data.live,
+      pending_approvals: data.pending_approvals
+    }, null, 2);
+    if (data.pending_approvals && data.pending_approvals.length) {
+      if (!document.querySelector('.approval')) {
+        data.pending_approvals.forEach(addApproval);
+      }
+    }
   } catch (err) { metaEl.textContent = 'state unavailable'; }
 }
 async function sendMessage() {
   const text = input.value.trim();
   if (!text || busy) return;
   input.value = '';
+  resetLive();
   const res = await fetch('/api/chat', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({message: text})
@@ -220,6 +333,13 @@ async function sendMessage() {
 send.addEventListener('click', sendMessage);
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+effort.addEventListener('change', async () => {
+  await fetch('/api/settings', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({reasoning_effort: effort.value})
+  });
+  refresh();
 });
 document.querySelectorAll('.tabs button').forEach((button) => {
   button.addEventListener('click', () => {
@@ -238,12 +358,27 @@ source.onmessage = (event) => {
   try { data = JSON.parse(event.data); } catch (err) { return; }
   const kind = data.kind || '';
   if (kind === 'user_message') { addUser(data.text); }
-  else if (kind === 'thinking') { addThinking(data.text); }
+  else if (kind === 'token') {
+    appendDelta(data.stream, data.text);
+    taskChars += String(data.text || '').length;
+    tpsEl.textContent = Number(data.tok_per_s || 0).toFixed(1);
+    taskTokEl.textContent = Math.round(taskChars / 4);
+  }
+  else if (kind === 'thinking') {
+    // Non-streaming adapters deliver the whole reasoning at once.
+    const target = ensureThink();
+    target.body.textContent += data.text;
+    target.chars += String(data.text || '').length;
+    target.box.querySelector('summary').textContent =
+      '思考过程（' + target.chars + ' 字符）';
+  }
   else if (kind === 'model_response') {
-    addAssistant(data.text);
+    if (!currentAnswerWrap && data.text) addAssistant(data.text);
     addEvent('model_response', data.finish_reason, {
       input_tokens: data.input_tokens, output_tokens: data.output_tokens,
       reasoning_chars: data.reasoning_chars, metrics: data.metrics}, data.ts);
+    currentThink = null;
+    currentAnswerWrap = null;
   }
   else if (kind === 'tool_call') { addToolCall(data); }
   else if (kind === 'model_request') {
@@ -264,13 +399,23 @@ source.onmessage = (event) => {
   else if (kind === 'log') { addLog(data.level || 'info', data.message || ''); }
   else if (kind === 'run_started') {
     setBusy(true, 'running');
-    addEvent('run_started', data.run_id, {messages: data.messages, workspace: data.workspace}, data.ts);
+    addEvent('run_started', data.run_id, {messages: data.messages,
+             workspace: data.workspace, journal: data.journal}, data.ts);
   }
   else if (kind === 'run_finished') {
     setBusy(false, data.status || 'idle');
+    if (data.input_tokens !== null || data.output_tokens !== null) {
+      runTokEl.textContent = (data.input_tokens ?? '-') + '/' + (data.output_tokens ?? '-');
+    }
     addEvent('run_finished', data.status, {
       turns: data.turns, input_tokens: data.input_tokens, output_tokens: data.output_tokens,
+      estimated_output_tokens: data.estimated_output_tokens,
       seconds: data.seconds, error: data.error}, data.ts);
+    refresh();
+  }
+  else if (kind === 'approval_resolved') {
+    addEvent('approval_resolved', data.status, data, data.ts);
+    document.querySelectorAll('.approval').forEach((node) => node.remove());
     refresh();
   }
   else if (kind === 'state') {
@@ -280,6 +425,7 @@ source.onmessage = (event) => {
     chat.innerHTML = ''; eventsPane.innerHTML = ''; logsPane.innerHTML = '';
     const note = el('div', 'empty', '已清空。');
     chat.appendChild(note);
+    resetLive();
   }
 };
 refresh();

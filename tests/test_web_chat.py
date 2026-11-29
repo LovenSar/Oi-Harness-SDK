@@ -9,8 +9,9 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from oi_core.contracts import ModelResponse
+from oi_core.contracts import ModelResponse, ToolCall
 
+from tools.web_chat.model import OpenAIChatAdapter
 from tools.web_chat.page import PAGE
 from tools.web_chat.server import ChatSession, serve
 
@@ -54,6 +55,39 @@ def _wait_idle(session: ChatSession, timeout: float = 5.0) -> None:
     raise AssertionError("session did not become idle")
 
 
+class ScriptedStream(OpenAIChatAdapter):
+    def __init__(self) -> None:
+        super().__init__(stream=True, base_url="http://unused", model="fake")
+        self.deltas: list[tuple[str, str]] = []
+
+    def _stream_chunks(self, payload):
+        yield {"choices": [{"delta": {"reasoning_content": "think "}}]}
+        yield {"choices": [{"delta": {"content": "he"}}]}
+        yield {"choices": [{"delta": {"content": "llo"}, "finish_reason": "stop"}]}
+        yield {"usage": {"prompt_tokens": 10, "completion_tokens": 3}}
+
+
+class FakeToolModel(FakeModel):
+    """First response asks for one bash call, later responses answer in text."""
+
+    def __init__(self) -> None:
+        super().__init__("done")
+        self.step = 0
+
+    def _response(self) -> ModelResponse:
+        self.calls += 1
+        if self.step == 0:
+            self.step = 1
+            call = ToolCall("c1", "bash", {"command": "echo hi"})
+            return ModelResponse(
+                text="", tool_calls=(call,),
+                history_items=({"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function",
+                     "function": {"name": "bash", "arguments": "{\"command\":\"echo hi\"}"}}]},),
+                finish_reason="tool_calls")
+        return super()._response()
+
+
 class PageTests(unittest.TestCase):
     def test_page_has_chat_events_logs_and_sse(self):
         for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程"):
@@ -65,26 +99,108 @@ class SessionTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             model = FakeModel()
             session = ChatSession(Path(tmp), adapter=model, executor=FakeExecutor())
-            self.assertTrue(session.start_run("hello"))
-            _wait_idle(session)
+            try:
+                self.assertTrue(session.start_run("hello"))
+                _wait_idle(session)
 
-            self.assertEqual(model.calls, 1)
-            roles = [message["role"] for message in session.messages]
-            self.assertEqual(roles, ["system", "user", "assistant"])
-            self.assertEqual(session.messages[-1]["content"], "你好，我是内核。")
+                self.assertEqual(model.calls, 1)
+                roles = [message["role"] for message in session.messages]
+                self.assertEqual(roles, ["system", "user", "assistant"])
+                self.assertEqual(session.messages[-1]["content"], "你好，我是内核。")
 
-            kinds = [event["kind"] for event in session.hub.snapshot()]
-            for expected in ("user_message", "run_started", "model_response", "run_finished"):
-                self.assertIn(expected, kinds)
-            finished = [event for event in session.hub.snapshot()
-                        if event["kind"] == "run_finished"][-1]
-            self.assertEqual(finished["status"], "completed")
+                kinds = [event["kind"] for event in session.hub.snapshot()]
+                for expected in ("user_message", "run_started", "model_response",
+                                 "run_finished"):
+                    self.assertIn(expected, kinds)
+                finished = [event for event in session.hub.snapshot()
+                            if event["kind"] == "run_finished"][-1]
+                self.assertEqual(finished["status"], "completed")
+            finally:
+                session.close()
 
     def test_second_message_is_rejected_while_busy(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
-            session.busy = True
-            self.assertFalse(session.start_run("again"))
+            try:
+                session.busy = True
+                self.assertFalse(session.start_run("again"))
+            finally:
+                session.close()
+
+
+class StreamingTests(unittest.TestCase):
+    def test_streamed_deltas_assemble_one_response(self):
+        adapter = ScriptedStream()
+        response = adapter._complete([{"role": "user", "content": "x"}], None)
+
+        self.assertEqual(response.text, "hello")
+        self.assertEqual(response.reasoning, "think ")
+        self.assertEqual(response.finish_reason, "stop")
+        self.assertEqual(response.input_tokens, 10)
+        self.assertEqual(response.output_tokens, 3)
+        self.assertTrue(response.metrics["stream"])
+        self.assertTrue(adapter.last_streamed)
+
+    def test_delta_callback_sees_reasoning_and_content(self):
+        adapter = ScriptedStream()
+        adapter.on_delta = lambda stream, text: adapter.deltas.append((stream, text))
+        adapter._complete([{"role": "user", "content": "x"}], None)
+
+        self.assertEqual(adapter.deltas,
+                         [("reasoning", "think "), ("content", "he"), ("content", "llo")])
+
+
+class JournalTests(unittest.TestCase):
+    def test_messages_survive_a_new_session_object(self):
+        with TemporaryDirectory() as tmp:
+            first = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                first.start_run("hello")
+                _wait_idle(first)
+            finally:
+                first.close()
+
+            second = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                roles = [message["role"] for message in second.messages]
+                self.assertEqual(roles, ["system", "user", "assistant"])
+                self.assertTrue((Path(tmp) / "journal" / "events.jsonl").is_file())
+            finally:
+                second.close()
+
+
+class ApprovalTests(unittest.TestCase):
+    def test_bash_stops_for_approval_and_approve_executes_once(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeToolModel(),
+                                  executor=FakeExecutor())
+            try:
+                session.start_run("run echo")
+                _wait_idle(session)
+
+                self.assertEqual(session.status, "waiting_approval")
+                self.assertEqual(len(session.pending_approvals), 1)
+                pending = session.pending_approvals[0]
+                self.assertEqual(pending["tool_name"], "bash")
+
+                outcome = session.approve(pending["run_id"], pending["call_id"])
+
+                self.assertTrue(outcome.get("ok"))
+                self.assertEqual(session.status, "completed")
+                self.assertEqual(session.pending_approvals, [])
+            finally:
+                session.close()
+
+    def test_settings_change_reasoning_effort(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                self.assertEqual(session.set_settings({"reasoning_effort": "high"}),
+                                 {"ok": True, "reasoning_effort": "high"})
+                self.assertEqual(session.set_settings({"reasoning_effort": "bogus"}).get("error"),
+                                 "reasoning_effort must be auto|low|medium|high")
+            finally:
+                session.close()
 
 
 class HttpTests(unittest.TestCase):
@@ -115,6 +231,7 @@ class HttpTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+                session.close()
 
 
 if __name__ == "__main__":
