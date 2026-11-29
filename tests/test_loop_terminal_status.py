@@ -5,7 +5,9 @@ while 条件直接退出，status 保持初值 COMPLETED。此文件锁定「不
 """
 from __future__ import annotations
 
-from agent_runtime.contracts import ModelResponse, RunStatus
+import pytest
+
+from agent_runtime.contracts import ModelResponse, ProtocolError, RunResult, RunStatus
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
 from agent_runtime.errors import ModelErrorKind, ModelRequestError
 from agent_runtime.policy import AllowAllPolicy
@@ -116,3 +118,8 @@ def test_plain_text_at_turn_limit_stays_completed():
     result = _run(_OkModel())
     assert result.status is RunStatus.COMPLETED
     assert result.error == ""
+
+
+def test_completed_result_with_error_is_rejected():
+    with pytest.raises(ProtocolError):
+        RunResult(RunStatus.COMPLETED, [], 0, (), (), "leftover failure text")
