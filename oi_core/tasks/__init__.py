@@ -7,6 +7,12 @@ from .kernel import (
     SubtaskKernel,
     SubtaskLimitError,
 )
+from .protocol import (
+    SubtaskGrant,
+    SubtaskLimits,
+    SubtaskReceipt,
+    SubtaskUsage,
+)
 from .subagent import (
     ChildRuntime,
     SubagentDispatcher,
@@ -16,4 +22,5 @@ from .subagent import (
 
 __all__ = ["ChildRecord", "ChildSpec", "ChildRuntime", "SubagentDispatcher",
            "SubagentReceipt", "SubagentRequest", "SubtaskKernel",
-           "SubtaskLimitError"]
+           "SubtaskLimitError", "SubtaskGrant", "SubtaskLimits",
+           "SubtaskReceipt", "SubtaskUsage"]
