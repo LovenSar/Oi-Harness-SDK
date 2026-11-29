@@ -15,9 +15,10 @@ from agent_runtime.policy import AllowAllPolicy, CapabilityPolicy
 
 
 class ScriptedModel:
-    def __init__(self, *responses, error=None):
+    def __init__(self, *responses, error=None, internal_attempts=None):
         self.responses = list(responses)
         self.error = error
+        self.internal_attempts = internal_attempts
         self.requests = []
 
     def complete(self, messages):
@@ -31,8 +32,10 @@ class ScriptedModel:
         if self.error is not None:
             reserve = request_context.reserve_attempt
             if reserve is not None:
-                while reserve():
-                    pass
+                used = 0
+                while ((self.internal_attempts is None
+                        or used < self.internal_attempts) and reserve()):
+                    used += 1
             raise self.error
         return self.responses.pop(0)
 
@@ -107,11 +110,14 @@ class FaultInjectionTests(unittest.TestCase):
         error = ModelRequestError(
             "rate limited", kind=ModelErrorKind.RATE_LIMIT,
             retryable=True, request_attempts=1)
-        model = ScriptedModel(error=error)
+        # Provider-side retries stop at 3 attempts, leaving one attempt of
+        # headroom so the run ends as a classified model error instead of a
+        # budget-exhausted terminal.
+        model = ScriptedModel(error=error, internal_attempts=3)
         result = AgentRuntime(
             model, RecordingTools(), [],
             policy=AllowAllPolicy(),
-            max_request_attempts=3).run()
+            max_request_attempts=4).run()
         self.assertEqual(result.status, RunStatus.MODEL_ERROR)
         self.assertEqual(result.error_kind, "rate_limit")
         self.assertEqual(result.request_attempts, 3)

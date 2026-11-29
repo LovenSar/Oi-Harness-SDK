@@ -14,14 +14,18 @@ from agent_runtime.policy import (
     deny_rule_from_expression,
 )
 from agent_runtime.policy._core import spec_is_scheduling_read_only
-from agent_runtime.tools import TOOL_SPECS
+from agent_runtime.tools import TOOL_SPECS, ToolSpec
+
+# 平台提交已从内核注册表移除；策略测试只关心「需要 platform.submit 能力的
+# 非只读工具」这一形状，本地构造 spec 即可，不再依赖 TOOL_SPECS。
+SUBMIT_FLAG = ToolSpec("submit_flag", ("flag",), capabilities=("platform.submit",))
 
 
 class CapabilityPolicyTests(unittest.TestCase):
     def test_approval_grant_is_bound_to_call_arguments_workspace_and_version(self):
         call = ToolCall("call-a", "submit_flag", {"flag": "FLAG{candidate}"})
         request = PolicyRequest("session", "run", "C:/work", call,
-                                TOOL_SPECS["submit_flag"])
+                                SUBMIT_FLAG)
         policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
                                   workspace="C:/work", version="v3")
         decision = policy.authorize(request)
@@ -34,22 +38,22 @@ class CapabilityPolicyTests(unittest.TestCase):
         changed_call = ToolCall("call-a", "submit_flag", {"flag": "FLAG{different}"})
         self.assertEqual(approved.authorize(PolicyRequest(
             "session", "next-run", "C:/work", changed_call,
-            TOOL_SPECS["submit_flag"])).action, PolicyAction.REQUIRE_APPROVAL)
+            SUBMIT_FLAG)).action, PolicyAction.REQUIRE_APPROVAL)
         moved_workspace = CapabilityPolicy(set(), approval_required={"platform.submit"},
                                            grants=(grant,), workspace="C:/other", version="v3")
         self.assertEqual(moved_workspace.authorize(PolicyRequest(
             "session", "next-run", "C:/other", call,
-            TOOL_SPECS["submit_flag"])).action, PolicyAction.REQUIRE_APPROVAL)
+            SUBMIT_FLAG)).action, PolicyAction.REQUIRE_APPROVAL)
         changed_version = CapabilityPolicy(set(), approval_required={"platform.submit"},
                                            grants=(grant,), workspace="C:/work", version="v4")
         self.assertEqual(changed_version.authorize(PolicyRequest(
             "session", "next-run", "C:/work", call,
-            TOOL_SPECS["submit_flag"])).action, PolicyAction.REQUIRE_APPROVAL)
+            SUBMIT_FLAG)).action, PolicyAction.REQUIRE_APPROVAL)
 
     def test_approval_decision_cannot_be_attached_to_a_different_call_id(self):
         original = ToolCall("call-a", "submit_flag", {"flag": "FLAG{x}"})
         decision = CapabilityPolicy(set(), approval_required={"platform.submit"}).authorize(
-            PolicyRequest("session", "run", "", original, TOOL_SPECS["submit_flag"]))
+            PolicyRequest("session", "run", "", original, SUBMIT_FLAG))
         with self.assertRaisesRegex(ValueError, "does not match"):
             ApprovalGrant.from_decision(
                 ToolCall("call-b", "submit_flag", {"flag": "FLAG{x}"}), decision, "operator")
@@ -57,7 +61,7 @@ class CapabilityPolicyTests(unittest.TestCase):
     def test_revoked_capability_rejects_matching_grant_at_the_same_policy_version(self):
         call = ToolCall("call-a", "submit_flag", {"flag": "FLAG{candidate}"})
         request = PolicyRequest("session", "run", "C:/work", call,
-                                TOOL_SPECS["submit_flag"])
+                                SUBMIT_FLAG)
         policy = CapabilityPolicy(set(), approval_required={"platform.submit"},
                                   workspace="C:/work", version="v3")
         grant = ApprovalGrant.from_decision(
@@ -82,7 +86,9 @@ class ReadOnlyModeTests(unittest.TestCase):
         read = policy.authorize(self._request("read_file", {"path": "notes.md"}))
         write = policy.authorize(self._request(
             "write_file", {"path": "a", "content": "b", "expected_sha256": "abc"}))
-        submit = policy.authorize(self._request("submit_flag", {"flag": "FLAG{x}"}))
+        submit = policy.authorize(PolicyRequest(
+            "session", "run", "C:/work",
+            ToolCall("call-ro", "submit_flag", {"flag": "FLAG{x}"}), SUBMIT_FLAG))
 
         self.assertEqual(read.action, PolicyAction.ALLOW)
         self.assertEqual(write.action, PolicyAction.DENY)
@@ -91,7 +97,7 @@ class ReadOnlyModeTests(unittest.TestCase):
         self.assertEqual(submit.rule_id, "read_only_mode")
         self.assertTrue(spec_is_scheduling_read_only(TOOL_SPECS["read_file"]))
         self.assertFalse(spec_is_scheduling_read_only(TOOL_SPECS["write_file"]))
-        self.assertFalse(spec_is_scheduling_read_only(TOOL_SPECS["submit_flag"]))
+        self.assertFalse(spec_is_scheduling_read_only(SUBMIT_FLAG))
 
     def test_read_only_defaults_off_and_preserves_capability_allow(self):
         policy = CapabilityPolicy({"filesystem.write"}, workspace="C:/work")
