@@ -59,6 +59,8 @@ python3 deployment/release.py access
 
 ## 验证与维护
 
+运行完整测试前执行 `python -m pip install -r requirements-dev.txt` 安装测试依赖。
+
 ```bash
 python3 verify_package.py
 python3 deployment/validate.py
