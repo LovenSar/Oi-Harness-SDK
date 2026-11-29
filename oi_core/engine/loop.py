@@ -861,40 +861,10 @@ class RunLoopMixin:
                 continue
             if not calls:
                 needs_followup = False
-                if intent.kind is ResponseIntent.BLOCKED:
-                    status, error = RunStatus.BLOCKED, intent.reason
-                    self._emit("model_blocked", text=response.text[:1000],
-                               finish_reason=response.finish_reason)
-                elif intent.kind is ResponseIntent.INCOMPLETE:
-                    status, error = RunStatus.INCOMPLETE, intent.reason
-                elif intent.kind is ResponseIntent.TEXT:
-                    status = self._stop_status() or RunStatus.COMPLETED
-                    if status != RunStatus.COMPLETED:
-                        error = "run cancelled after the model response completed"
-                    else:
-                        decision = self._ask_stop_hook(status, error, error_kind, turns)
-                        if _stop_hook_blocks(decision):
-                            feedback = _stop_hook_feedback(decision)
-                            if self.max_turns == 0 or turns < self.max_turns:
-                                self._append(({"role": "user", "content": feedback},))
-                                self._emit("stop_hook_reinject", reason=feedback)
-                                self.lifecycle.transition(LifecycleState.PAUSED)
-                                continue
-                            status = RunStatus.STOP_HOOK_PREVENTED
-                            error = feedback
-                            error_kind = "stop_hook_prevented"
-                    if status == RunStatus.COMPLETED:
-                        self._emit("answer", text=_preview(response.text, ANSWER_PREVIEW))
-                else:
-                    status = RunStatus.EMPTY
-                    self._emit("empty_response")
-                status, error = self._persistence_override(status, error)
-                try:
-                    self.hooks.call("after_response", self.messages)
-                except Exception as exc:
-                    status, error = RunStatus.RUNTIME_ERROR, f"after-response hook failed: {exc}"[:1000]
-                    self._emit("runtime_error", category="hook", error=error)
-                    status, error = self._persistence_override(status, error)
+                action, status, error, error_kind = self._finish_text_turn(
+                    intent, response, status, error, error_kind, turns)
+                if action == "continue":
+                    continue
                 break
 
             self.lifecycle.transition(LifecycleState.TOOLS_PENDING)
@@ -1082,6 +1052,52 @@ class RunLoopMixin:
             output_tokens=output_tokens if output_usage_complete else None,
             usage_complete=input_usage_complete and output_usage_complete,
         )
+
+    def _finish_text_turn(self, intent, response, status, error, error_kind,
+                          turns: int) -> tuple[str, RunStatus, str, str]:
+        """无工具调用响应的归因与收尾。
+
+        职责：BLOCKED / INCOMPLETE / TEXT / EMPTY 四态判定、before_stop 询问与
+        回注、after_response 观察钩子、journal 收口。
+        返回：(action, status, error, error_kind)；action 为 "continue" 时调用方
+        必须进入下一轮，"break" 时结束本次 run。
+        易误解点：本方法不改 needs_followup，也不发 run_summary；那些由 _run 负责。
+        """
+        if intent.kind is ResponseIntent.BLOCKED:
+            status, error = RunStatus.BLOCKED, intent.reason
+            self._emit("model_blocked", text=response.text[:1000],
+                       finish_reason=response.finish_reason)
+        elif intent.kind is ResponseIntent.INCOMPLETE:
+            status, error = RunStatus.INCOMPLETE, intent.reason
+        elif intent.kind is ResponseIntent.TEXT:
+            status = self._stop_status() or RunStatus.COMPLETED
+            if status != RunStatus.COMPLETED:
+                error = "run cancelled after the model response completed"
+            else:
+                decision = self._ask_stop_hook(status, error, error_kind, turns)
+                if _stop_hook_blocks(decision):
+                    feedback = _stop_hook_feedback(decision)
+                    if self.max_turns == 0 or turns < self.max_turns:
+                        self._append(({"role": "user", "content": feedback},))
+                        self._emit("stop_hook_reinject", reason=feedback)
+                        self.lifecycle.transition(LifecycleState.PAUSED)
+                        return "continue", status, error, error_kind
+                    status = RunStatus.STOP_HOOK_PREVENTED
+                    error = feedback
+                    error_kind = "stop_hook_prevented"
+            if status == RunStatus.COMPLETED:
+                self._emit("answer", text=_preview(response.text, ANSWER_PREVIEW))
+        else:
+            status = RunStatus.EMPTY
+            self._emit("empty_response")
+        status, error = self._persistence_override(status, error)
+        try:
+            self.hooks.call("after_response", self.messages)
+        except Exception as exc:
+            status, error = RunStatus.RUNTIME_ERROR, f"after-response hook failed: {exc}"[:1000]
+            self._emit("runtime_error", category="hook", error=error)
+            status, error = self._persistence_override(status, error)
+        return "break", status, error, error_kind
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({
         RunStatus.MODEL_ERROR,
