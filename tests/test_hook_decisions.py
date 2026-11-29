@@ -90,6 +90,8 @@ class HookDecisionTests(unittest.TestCase):
             hooks=RuntimeHooks(on_stop=on_stop),
         ).run()
         self.assertEqual(result.status, RunStatus.COMPLETED)
+        # 每轮文本完成询问一次；收尾不再对已询问过的 COMPLETED 重复通知。
+        self.assertEqual(seen["calls"], 2)
         self.assertEqual(len(model.requests), 2)
         self.assertTrue(any("add the missing check" in str(item.get("content"))
                             for item in messages))
