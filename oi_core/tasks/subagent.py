@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from ..budget import RequestAttemptBudget
 from .kernel import ChildRecord, SubtaskKernel, completion_payload
+from .protocol import outcome_for_run_status
 
 
 @dataclass(frozen=True)
@@ -121,11 +122,26 @@ class SubagentDispatcher:
         status = getattr(result, "status", None)
         status_value = str(getattr(status, "value", status))
         summary = answer_text(result)
-        if status_value == "completed":
-            record = self._kernel.record_success(child_id, summary=summary)
+        # canonical outcome 只决定记账口径；receipt.status 仍保留原始 RunStatus。
+        usage_hint = {
+            "attempts": getattr(result, "request_attempts", None),
+            "tokens": getattr(result, "accounted_model_tokens", None),
+            "tool_uses": len(getattr(result, "tool_calls", ()) or ()),
+        }
+        detail = f"child run ended with {status_value}"
+        outcome = outcome_for_run_status(status_value)
+        if outcome == "completed":
+            record = self._kernel.record_success(
+                child_id, summary=summary, usage=usage_hint)
+        elif outcome == "cancelled":
+            record = self._kernel.record_parent_cancel(
+                child_id, detail, usage=usage_hint)
+        elif outcome == "timed_out":
+            record = self._kernel.record_timeout(child_id, detail, usage=usage_hint)
+        elif outcome == "killed":
+            record = self._kernel.record_killed(child_id, detail, usage=usage_hint)
         else:
-            record = self._kernel.record_failure(
-                child_id, f"child run ended with {status_value}")
+            record = self._kernel.record_failure(child_id, detail, usage=usage_hint)
         usage = dict(record.usage or {})
         return SubagentReceipt(
             child_id=child_id,

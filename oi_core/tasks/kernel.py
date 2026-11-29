@@ -436,22 +436,38 @@ class SubtaskKernel:
             self._settled.add(child_id)
             return record
 
-    def record_failure(self, child_id: str, detail: str = "") -> ChildRecord:
-        return self._record_outcome(child_id, "failed", detail)
+    def record_failure(self, child_id: str, detail: str = "", *,
+                       usage: Mapping | None = None) -> ChildRecord:
+        return self._record_outcome(child_id, "failed", detail, usage=usage)
 
-    def record_timeout(self, child_id: str, detail: str = "") -> ChildRecord:
-        return self._record_outcome(child_id, "timed_out", detail)
+    def record_timeout(self, child_id: str, detail: str = "", *,
+                       usage: Mapping | None = None) -> ChildRecord:
+        return self._record_outcome(child_id, "timed_out", detail, usage=usage)
 
-    def record_parent_cancel(self, child_id: str, detail: str = "") -> ChildRecord:
-        return self._record_outcome(child_id, "parent_cancelled", detail)
+    def record_parent_cancel(self, child_id: str, detail: str = "", *,
+                             usage: Mapping | None = None) -> ChildRecord:
+        return self._record_outcome(child_id, "parent_cancelled", detail,
+                                    usage=usage)
 
-    def record_killed(self, child_id: str, detail: str = "") -> ChildRecord:
-        return self._record_outcome(child_id, "killed", detail)
+    def record_killed(self, child_id: str, detail: str = "", *,
+                      usage: Mapping | None = None) -> ChildRecord:
+        return self._record_outcome(child_id, "killed", detail, usage=usage)
 
     def _record_outcome(self, child_id: str, kind: str,
-                         detail: str = "") -> ChildRecord:
-        """Record a terminal outcome and release the child's reservation."""
+                         detail: str = "", *,
+                         usage: Mapping | None = None) -> ChildRecord:
+        """Record a terminal outcome and release the child's reservation.
+
+        失败路径也尽量带上用量：父账本已经按实际 token 回冲，回执不应显示为空。
+        用量快照异常（例如超出父余量）时降级为 None，不阻断记账。
+        """
         with self._lock:
-            record = self._record(child_id, kind, detail)
+            snapshot = None
+            if usage is not None:
+                try:
+                    snapshot = self._usage_snapshot(child_id, usage)
+                except SubtaskLimitError:
+                    snapshot = None
+            record = self._record(child_id, kind, detail, usage=snapshot)
             self._settled.add(child_id)
             return record
