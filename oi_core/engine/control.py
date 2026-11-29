@@ -7,9 +7,15 @@ runtime instance, a journal, or a real model.
 Priority is fixed and mirrors the loop: persistence failure > deadline >
 cancellation > exhausted budget > event-specific outcome. Reordering this table
 changes run semantics, so a reorder must be covered by a failing test first.
+
+The table is data. ``_GLOBAL_RULES`` holds the event-independent rows and
+``_EVENT_RULES`` holds one ordered row set per event. ``decide_next`` scans the
+global rows, then the rows of the event, and returns the first row whose
+predicate holds. A state or event that matches no row continues.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -79,71 +85,188 @@ class ControlDecision:
     reason: str = ""
 
 
+# ── Condition predicates: each one reads facts, never mutates them. ──────────
+
+
+def _always(state: ControlState) -> bool:
+    """Default row, reached only after every earlier row has declined."""
+    return True
+
+
+def _journal_failed(state: ControlState) -> bool:
+    return bool(state.journal_error)
+
+
+def _deadline_reached(state: ControlState) -> bool:
+    return state.deadline_reached
+
+
+def _cancelled(state: ControlState) -> bool:
+    return state.cancelled
+
+
+def _budget_spent(state: ControlState) -> bool:
+    return state.budget_exhausted
+
+
+def _turn_limit_reached(state: ControlState) -> bool:
+    return (bool(state.max_turns)
+            and state.turn >= state.max_turns
+            and state.needs_followup)
+
+
+def _side_effect_unknown(state: ControlState) -> bool:
+    return state.side_effect_unknown
+
+
+def _approval_persist_failed(state: ControlState) -> bool:
+    return state.approval_persist_failed
+
+
+def _approval_required(state: ControlState) -> bool:
+    return state.approval_required
+
+
+def _compaction_circuit_open(state: ControlState) -> bool:
+    return state.compaction_circuit_open
+
+
+def _targeted_recovery_used(state: ControlState) -> bool:
+    return state.targeted_recovery_used
+
+
+def _retry_not_permitted(state: ControlState) -> bool:
+    return not state.retry_permitted
+
+
+def _fallback_due(state: ControlState) -> bool:
+    return state.fallback_available and state.connection_streak >= state.fallback_threshold
+
+
+def _model_budget_spent(state: ControlState) -> bool:
+    return state.model_budget_exhausted
+
+
+def _journal_error_reason(state: ControlState) -> str:
+    return state.journal_error
+
+
+def _budget_error_reason(state: ControlState) -> str:
+    return state.budget_reason
+
+
+def _model_budget_error_reason(state: ControlState) -> str:
+    return state.budget_reason or "model_requests"
+
+
+# ── The table: ordered rows of (predicate → decision). First hit wins. ───────
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """One row of the decision table."""
+
+    when: Callable[[ControlState], bool]
+    action: NextAction
+    status: RunStatus | None = None
+    reason: str | Callable[[ControlState], str] = ""
+
+    def decide(self, state: ControlState) -> ControlDecision:
+        if callable(self.reason):
+            return ControlDecision(self.action, self.status, self.reason(state))
+        return ControlDecision(self.action, self.status, self.reason)
+
+
+# Event-independent rows. Their order encodes the global priority and must not
+# be changed without a test that shows the old order failing.
+_GLOBAL_RULES: tuple[_Rule, ...] = (
+    _Rule(_journal_failed, NextAction.STOP, RunStatus.PERSISTENCE_ERROR,
+          _journal_error_reason),
+    _Rule(_deadline_reached, NextAction.STOP, RunStatus.DEADLINE_EXCEEDED),
+    _Rule(_cancelled, NextAction.STOP, RunStatus.CANCELLED),
+    _Rule(_budget_spent, NextAction.STOP, RunStatus.BUDGET_EXCEEDED,
+          _budget_error_reason),
+)
+
+# Event-specific rows, evaluated only when every global row has declined.
+# Each event ends in a default row, so a registered event always resolves.
+_EVENT_RULES: dict[ControlEvent, tuple[_Rule, ...]] = {
+    ControlEvent.TURN_BOUNDARY: (
+        _Rule(_always, NextAction.CONTINUE),
+    ),
+    ControlEvent.TURN_LIMIT: (
+        _Rule(_turn_limit_reached, NextAction.STOP, RunStatus.MAX_TURNS,
+              "model turn limit reached after tools completed"),
+        _Rule(_always, NextAction.CONTINUE),
+    ),
+    ControlEvent.TOOLS_COMPLETED: (
+        # Unknown side effects outrank approval waits: reconciliation must not
+        # be deferred behind a human decision.
+        _Rule(_side_effect_unknown, NextAction.STOP,
+              RunStatus.NEEDS_RECONCILIATION,
+              "one or more tool side effects have an unknown outcome"),
+        _Rule(_approval_persist_failed, NextAction.STOP,
+              RunStatus.PERSISTENCE_ERROR,
+              "approval request persistence failed"),
+        _Rule(_approval_required, NextAction.STOP, RunStatus.WAITING_APPROVAL,
+              "one or more tool calls require explicit authorization"),
+        _Rule(_always, NextAction.CONTINUE),
+    ),
+    ControlEvent.MODEL_PROTOCOL_ERROR: (
+        _Rule(_always, NextAction.STOP, RunStatus.PROTOCOL_ERROR),
+    ),
+    ControlEvent.MODEL_CONTEXT_LIMIT: (
+        _Rule(_compaction_circuit_open, NextAction.STOP,
+              RunStatus.BUDGET_EXCEEDED,
+              "context compaction circuit breaker open"),
+        _Rule(_targeted_recovery_used, NextAction.STOP, RunStatus.MODEL_ERROR,
+              "context compaction failed"),
+        _Rule(_always, NextAction.COMPACT_RETRY),
+    ),
+    ControlEvent.MODEL_CONNECTION_FAILURE: (
+        _Rule(_retry_not_permitted, NextAction.STOP, RunStatus.MODEL_ERROR,
+              "connection failure not retryable: no fallback configured or fallback already used"),
+        _Rule(_fallback_due, NextAction.SWITCH_FALLBACK),
+        _Rule(_always, NextAction.RETRY),
+    ),
+    ControlEvent.MODEL_OTHER_ERROR: (
+        # Budget exhaustion carried on a model error is a budget terminal, not
+        # a generic model error. The reason reuses the budget reason wording,
+        # never the raw model error string.
+        _Rule(_model_budget_spent, NextAction.STOP, RunStatus.BUDGET_EXCEEDED,
+              _model_budget_error_reason),
+        _Rule(_always, NextAction.STOP, RunStatus.MODEL_ERROR),
+    ),
+}
+
+_NO_RULES: tuple[_Rule, ...] = ()
+
+
+def _event_rules(event: ControlEvent) -> tuple[_Rule, ...]:
+    """Return the row set for event, or none for a value outside the enum."""
+    if isinstance(event, ControlEvent):
+        return _EVENT_RULES.get(event, _NO_RULES)
+    return _NO_RULES
+
+
+def _first_hit(rules: tuple[_Rule, ...],
+               state: ControlState) -> ControlDecision | None:
+    """Return the decision of the first row whose predicate holds."""
+    for rule in rules:
+        if rule.when(state):
+            return rule.decide(state)
+    return None
+
+
 def decide_next(event: ControlEvent, state: ControlState) -> ControlDecision:
     """Return the single next action for this event and state.
 
-    Every branch is explicit on purpose. Callers must not pre-filter state;
+    Every row is explicit on purpose. Callers must not pre-filter state;
     doing so would hide priority conflicts that this table is meant to resolve.
     """
-    if state.journal_error:
-        return ControlDecision(NextAction.STOP, RunStatus.PERSISTENCE_ERROR,
-                               state.journal_error)
-    if state.deadline_reached:
-        return ControlDecision(NextAction.STOP, RunStatus.DEADLINE_EXCEEDED)
-    if state.cancelled:
-        return ControlDecision(NextAction.STOP, RunStatus.CANCELLED)
-    if state.budget_exhausted:
-        return ControlDecision(NextAction.STOP, RunStatus.BUDGET_EXCEEDED,
-                               state.budget_reason)
-
-    if event is ControlEvent.TURN_LIMIT:
-        if state.max_turns and state.turn >= state.max_turns and state.needs_followup:
-            return ControlDecision(NextAction.STOP, RunStatus.MAX_TURNS,
-                                   "model turn limit reached after tools completed")
+    decision = _first_hit(_GLOBAL_RULES, state)
+    if decision is None:
+        decision = _first_hit(_event_rules(event), state)
+    if decision is None:
         return ControlDecision(NextAction.CONTINUE)
-
-    if event is ControlEvent.TOOLS_COMPLETED:
-        # Unknown side effects outrank approval waits: reconciliation must not
-        # be deferred behind a human decision.
-        if state.side_effect_unknown:
-            return ControlDecision(NextAction.STOP, RunStatus.NEEDS_RECONCILIATION,
-                                   "one or more tool side effects have an unknown outcome")
-        if state.approval_persist_failed:
-            return ControlDecision(NextAction.STOP, RunStatus.PERSISTENCE_ERROR,
-                                   "approval request persistence failed")
-        if state.approval_required:
-            return ControlDecision(NextAction.STOP, RunStatus.WAITING_APPROVAL,
-                                   "one or more tool calls require explicit authorization")
-        return ControlDecision(NextAction.CONTINUE)
-
-    if event is ControlEvent.MODEL_PROTOCOL_ERROR:
-        return ControlDecision(NextAction.STOP, RunStatus.PROTOCOL_ERROR)
-
-    if event is ControlEvent.MODEL_CONTEXT_LIMIT:
-        if state.compaction_circuit_open:
-            return ControlDecision(NextAction.STOP, RunStatus.BUDGET_EXCEEDED,
-                                   "context compaction circuit breaker open")
-        if state.targeted_recovery_used:
-            return ControlDecision(NextAction.STOP, RunStatus.MODEL_ERROR,
-                                   "context compaction failed")
-        return ControlDecision(NextAction.COMPACT_RETRY)
-
-    if event is ControlEvent.MODEL_CONNECTION_FAILURE:
-        if not state.retry_permitted:
-            return ControlDecision(NextAction.STOP, RunStatus.MODEL_ERROR,
-                                   "connection failure not retryable: no fallback configured or fallback already used")
-        if (state.fallback_available
-                and state.connection_streak >= state.fallback_threshold):
-            return ControlDecision(NextAction.SWITCH_FALLBACK)
-        return ControlDecision(NextAction.RETRY)
-
-    if event is ControlEvent.MODEL_OTHER_ERROR:
-        # Budget exhaustion carried on a model error is a budget terminal, not a
-        # generic model error. Reason reuses the budget reason wording, never the
-        # raw model error string.
-        if state.model_budget_exhausted:
-            return ControlDecision(NextAction.STOP, RunStatus.BUDGET_EXCEEDED,
-                                   state.budget_reason or "model_requests")
-        return ControlDecision(NextAction.STOP, RunStatus.MODEL_ERROR)
-
-    return ControlDecision(NextAction.CONTINUE)
+    return decision
