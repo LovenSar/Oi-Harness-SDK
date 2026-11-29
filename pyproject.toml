@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oi-sdk"
+version = "0.1.0"
+description = "Provider-neutral execution kernel for domain adapters."
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["oi_core"]

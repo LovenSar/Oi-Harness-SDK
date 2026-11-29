@@ -16,6 +16,9 @@ own notes supplies a callable; it does not get imported into the kernel.
 """
 from __future__ import annotations
 
+__version__ = "0.1.0"
+
+from .adapter_protocol import AdapterProtocol
 from .artifacts import spill_output
 from .budget import RequestAttemptBudget
 from .capabilities import (
@@ -70,6 +73,8 @@ from .verifier import (
 )
 
 __all__ = [
+    "__version__",
+    "AdapterProtocol",
     "AgentRuntime", "RuntimeHooks", "ContextualModelAdapter",
     "ModelRequestContext", "ModelResponse", "ProtocolError", "DomainOutcome",
     "RunResult", "RunStatus", "RuntimeEvent", "ToolCall", "ToolResult",

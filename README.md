@@ -59,6 +59,8 @@ python3 deployment/release.py access
 
 ## 验证与维护
 
+内核可作为 `oi-sdk` 本地安装（`python -m pip install -e .`），仅包含 `oi_core` 包。
+
 运行完整测试前执行 `python -m pip install -r requirements-dev.txt` 安装测试依赖。
 
 ```bash
