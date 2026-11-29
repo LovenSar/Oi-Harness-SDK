@@ -38,6 +38,24 @@ class _OkModel:
         return ({"role": "user", "content": "ok"},)
 
 
+class _FlakyModel:
+    """第一次超时，第二次成功。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, _messages):
+        self.calls += 1
+        if self.calls == 1:
+            raise ModelRequestError("simulated timeout",
+                                    kind=ModelErrorKind.TIMEOUT, retryable=True)
+        return _response("recovered")
+
+    @staticmethod
+    def format_tool_results(results):
+        return ({"role": "user", "content": "ok"},)
+
+
 class _ContextLimitModel:
     output_token_limit = 4096
 
@@ -123,3 +141,12 @@ def test_plain_text_at_turn_limit_stays_completed():
 def test_completed_result_with_error_is_rejected():
     with pytest.raises(ProtocolError):
         RunResult(RunStatus.COMPLETED, [], 0, (), (), "leftover failure text")
+
+
+def test_success_after_retry_clears_error_fields():
+    result = _run(_FlakyModel(), max_turns=2, fallback_model=_OkModel(),
+                  fallback_threshold=3)
+    assert result.status is RunStatus.COMPLETED
+    assert result.error == ""
+    assert result.error_kind == ""
+    assert result.retryable is None

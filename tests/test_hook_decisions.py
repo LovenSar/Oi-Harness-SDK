@@ -1,6 +1,7 @@
 """B2：钩子 additionalContext 与 stop 理由回灌。"""
 from __future__ import annotations
 
+import threading
 import unittest
 
 from agent_runtime.contracts import (
@@ -96,6 +97,25 @@ class HookDecisionTests(unittest.TestCase):
         self.assertTrue(any("add the missing check" in str(item.get("content"))
                             for item in messages))
         self.assertEqual(messages[0]["content"], "original task")
+
+    def test_cancelled_run_still_notifies_on_stop(self):
+        """skip_on_stop 只跳过已询问过的 COMPLETED，取消终态仍需通知。"""
+        cancel = threading.Event()
+        cancel.set()
+        seen = []
+
+        def on_stop(context):
+            seen.append((context.phase, context.status))
+            return ToolHookDecision(True)
+
+        result = AgentRuntime(
+            _Model(_response(text="done")), _Tools(),
+            [{"role": "user", "content": "original task"}],
+            policy=AllowAllPolicy(), cancel_event=cancel,
+            hooks=RuntimeHooks(on_stop=on_stop),
+        ).run()
+        self.assertEqual(result.status, RunStatus.CANCELLED)
+        self.assertEqual(seen, [("stop", "cancelled")])
 
     def test_stop_hook_prevented_when_turns_are_exhausted(self):
         messages = [{"role": "user", "content": "original task"}]

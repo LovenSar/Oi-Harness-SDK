@@ -59,6 +59,27 @@ def test_unhandled_exception_returns_runtime_error():
     assert result.status is RunStatus.RUNTIME_ERROR
     assert "injected compaction boom" in result.error
     assert result.error_kind == "unhandled"
+    # 注入点在 turns += 1 之前，进度应为 0。
+    assert result.turns == 0
+    assert result.messages[0]["content"] == "task"
+
+
+def test_crash_after_first_turn_reports_progress():
+    runtime = AgentRuntime(
+        _OkModel(), _Tools(), [{"role": "user", "content": "task"}],
+        policy=AllowAllPolicy(), hooks=RuntimeHooks(),
+    )
+
+    def boom(_items):
+        raise RuntimeError("append failed")
+
+    # _append 在模型成功之后、turns 已递增时调用，用于验证崩溃路径的进度字段。
+    runtime._append = boom
+    result = runtime.run()
+    assert result.status is RunStatus.RUNTIME_ERROR
+    assert result.turns == 1
+    assert result.error_kind == "unhandled"
+    assert result.messages[0]["content"] == "task"
 
 
 def test_context_window_requires_output_limit_at_construction():
