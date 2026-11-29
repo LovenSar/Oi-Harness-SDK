@@ -18,6 +18,7 @@ from __future__ import annotations
 
 __version__ = "0.1.0"
 
+from .adapter_contract import assert_adapter_contract, validate_adapter
 from .adapter_protocol import AdapterProtocol
 from .artifacts import spill_output
 from .budget import RequestAttemptBudget
@@ -74,7 +75,7 @@ from .verifier import (
 
 __all__ = [
     "__version__",
-    "AdapterProtocol",
+    "AdapterProtocol", "validate_adapter", "assert_adapter_contract",
     "AgentRuntime", "RuntimeHooks", "ContextualModelAdapter",
     "ModelRequestContext", "ModelResponse", "ProtocolError", "DomainOutcome",
     "RunResult", "RunStatus", "RuntimeEvent", "ToolCall", "ToolResult",
