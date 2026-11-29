@@ -82,6 +82,13 @@ CONTEXT_HANDOFF_RATIO = 0.95
 # Aim below the historical median without ever handing out a tiny budget.
 MIN_MEDIAN_TARGET_SECONDS = 30
 MEDIAN_TARGET_RATIO = 0.8
+# A platform listing may expose the team's solve time on the raw row behind
+# ``challenge_metadata``. The router never fabricates one: without a positive
+# value, median scoring is skipped and the counters stay unchanged.
+PLATFORM_SOLVE_TIME_KEYS = (
+    "solve_time_s", "my_solve_time_s", "my_team_solve_time_s",
+    "solve_time_seconds",
+)
 MAX_WORKER_RESTARTS = 3
 # The operator is the human in front of the console; their instruction
 # outranks the commander's own plan.
@@ -237,6 +244,7 @@ class RouterSupervisor:
             "operator_directives": 0}
         self._target_seconds: dict[str, int] = {}
         self._median_checked: set[str] = set()
+        self._median_recorded: set[str] = set()
         self._handles: dict[str, WorkerHandle] = {}
         self._scouts: dict[str, str] = {}
         self._scouted: set[str] = set()
@@ -445,6 +453,10 @@ class RouterSupervisor:
         if claimed_replay:
             self._replay_done.update(claimed_replay)
             replay_open -= claimed_replay
+        # The superseded counts are needed to spot a flag gained between two
+        # listings; ``upsert_challenges`` overwrites them before the loop.
+        previous_flags = {challenge.code: challenge.correct_flags
+                          for challenge in self.board.list_challenges()}
         upsert_items = [
             replace(item, correct_flags=0)
             if str(getattr(item, "code", "")) in replay_open else item
@@ -458,6 +470,9 @@ class RouterSupervisor:
             complete = item.flag_count > 0 and item.correct_flags >= item.flag_count
             replay_open_code = (local.code in self._replay_codes
                                 and local.code not in self._replay_done)
+            gained = (not replay_open_code
+                      and item.correct_flags
+                      > previous_flags.get(local.code, item.correct_flags))
             if complete and (local.status not in TERMINAL_CHALLENGE_STATUSES
                              or replay_open_code):
                 if replay_open_code:
@@ -474,9 +489,16 @@ class RouterSupervisor:
                     self._stop_workers(local.code, reason="solved_on_platform")
                     self.metrics["solved"] += 1
                     solved_now += 1
+                    self._record_median_result(local.code)
             elif (local.status == CHALLENGE_LEASED
                   and item.container_status == "stopped"):
                 self._release_stale_lease(local.code, "platform_container_stopped")
+            if gained:
+                # A multi-flag challenge gained a flag, or the listing showed
+                # the win before the board did. The listing row is the only
+                # receipt the router gets now, so the score is recorded from
+                # whatever solve time it exposes.
+                self._record_median_result(local.code)
         self._reap_orphans(remote)
         self._emit("challenges_synced", {
             "remote": len(remote), "changed": changed, "solved": solved_now})
@@ -1796,7 +1818,7 @@ class RouterSupervisor:
                         self.metrics["submits"] += 1
                     self._worker_failures[code] = 0
                     self._restart_blocked.pop(code, None)
-                    self._record_median_result(code, result)
+                    self._record_median_result(code)
                     if result.solved:
                         self.metrics["solved"] += 1
                         self._local_codes.discard(code)
@@ -1937,27 +1959,53 @@ class RouterSupervisor:
             pass
         self._leases_started.pop(lease_id, None)
 
-    def _record_median_result(self, challenge_code: str,
-                              result: VerificationResult) -> None:
-        """Compare one accepted solve time against the stored median target."""
+    def _record_median_result(self, challenge_code: str) -> None:
+        """Score one platform-observed solve against the stored median target.
+
+        Workers submit through the platform themselves, so the router never
+        holds a submission receipt. The solve time comes from the platform
+        listing row behind ``challenge_metadata`` when the platform exposes
+        one. Without a positive value the challenge is skipped and the median
+        counters stay unchanged.
+        """
         code = str(challenge_code or "").strip()
+        if not code or code in self._median_recorded:
+            return
         target = self._target_seconds.get(code)
         if target is None:
             return
-        receipt = result.receipt or {}
-        if not hasattr(receipt, "get") or "solve_time_s" not in receipt:
+        solve_time = self._platform_solve_time(code)
+        if solve_time is None:
             return
-        try:
-            solve_time = float(receipt.get("solve_time_s"))
-        except (TypeError, ValueError):
-            return
-        if solve_time <= 0:
-            return
+        self._median_recorded.add(code)
         beat = solve_time <= target
         self._emit("median_result", {
             "challenge_code": code, "solve_time_s": solve_time,
             "target_seconds": target, "beat_median": beat})
         self.metrics["beat_median" if beat else "missed_median"] += 1
+
+    def _platform_solve_time(self, challenge_code: str) -> float | None:
+        """Read the team's solve time from platform metadata, when provided."""
+        getter = getattr(self.platform, "challenge_metadata", None)
+        if not callable(getter):
+            return None
+        try:
+            metadata = getter(challenge_code)
+        except Exception:
+            return None
+        if not isinstance(metadata, Mapping):
+            return None
+        for key in PLATFORM_SOLVE_TIME_KEYS:
+            value = metadata.get(key)
+            if value is None or isinstance(value, bool):
+                continue
+            try:
+                seconds = float(value)
+            except (TypeError, ValueError):
+                continue
+            if seconds > 0:
+                return seconds
+        return None
 
     # ------------------------------------------------------------------
     # decide

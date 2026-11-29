@@ -34,6 +34,7 @@ class FakePlatform:
     def __init__(self, challenges, *, solve_time_s: float | None = None):
         self.challenges = {challenge.code: challenge for challenge in challenges}
         self.solve_time_s = solve_time_s
+        self.solve_times: dict[str, float] = {}
         self.list_calls = 0
         self.start_calls: list[str] = []
         self.close_calls: list[str] = []
@@ -44,7 +45,11 @@ class FakePlatform:
         return list(self.challenges.values())
 
     def challenge_metadata(self, challenge_code: str):
-        return {"instance_id": "inst-1"}
+        metadata = {"instance_id": "inst-1"}
+        solve_time = self.solve_times.get(challenge_code)
+        if solve_time is not None:
+            metadata["solve_time_s"] = solve_time
+        return metadata
 
     def start(self, challenge_code: str):
         self.start_calls.append(challenge_code)
@@ -62,6 +67,7 @@ class FakePlatform:
         return {"closed": True}
 
     def submit(self, challenge_code: str, flag: str, question_id: str = ""):
+        """The worker's own platform call, simulated by the test."""
         self.submit_calls.append((challenge_code, flag))
         current = self.challenges[challenge_code]
         correct = min(current.flag_count, current.correct_flags + 1)
@@ -70,6 +76,7 @@ class FakePlatform:
         receipt = {"correct": True, "correct_flag_count": correct,
                    "total_flag_count": current.flag_count}
         if self.solve_time_s is not None:
+            self.solve_times[challenge_code] = float(self.solve_time_s)
             receipt["solve_time_s"] = self.solve_time_s
         return receipt
 
@@ -179,7 +186,7 @@ def test_median_target_never_goes_below_thirty_seconds(board, tmp_path):
     (70, True, "beat_median"),
     (90, False, "missed_median"),
 ])
-def test_accepted_solve_time_is_compared_with_the_median_target(
+def test_platform_solve_time_is_compared_with_the_median_target(
         board, tmp_path, solve_time_s, beat, metric):
     seed(board, ["C1"])
     platform = MedianPlatform(board.list_challenges(), median=100,
@@ -188,9 +195,16 @@ def test_accepted_solve_time_is_compared_with_the_median_target(
     supervisor = make_supervisor(board, platform, worker, tmp_path)
 
     supervisor.tick()   # set the target and start the worker
-    supervisor.tick()   # ingest the flag and submit it
+    supervisor.tick()   # ingest the flag candidate; the router does not submit
 
-    assert platform.submit_calls == [("C1", "flag{median1}")]
+    assert platform.submit_calls == []
+
+    # The worker submits the flag through the platform endpoint itself.
+    platform.submit("C1", "flag{median1}")
+
+    supervisor.tick()   # sync sees the solve and records the median result
+
+    assert board.get_challenge("C1").status == "solved"
     events = board.events(kind="median_result")
     assert len(events) == 1
     assert events[0]["payload"] == {
@@ -215,15 +229,20 @@ def test_missing_median_data_skips_targets_and_counters(
 
     supervisor.tick()
     supervisor.tick()
+    assert platform.submit_calls == []
+
+    platform.submit("C1", "flag{nomedian}")  # worker's own submission
+    supervisor.tick()
 
     assert supervisor._target_seconds == {}
     assert worker.starts[0].budget_seconds == 0
+    assert board.get_challenge("C1").status == "solved"
     assert board.events(kind="median_result") == []
     assert supervisor.metrics["beat_median"] == 0
     assert supervisor.metrics["missed_median"] == 0
 
 
-def test_receipt_without_solve_time_is_not_counted(board, tmp_path):
+def test_platform_solve_without_solve_time_is_not_counted(board, tmp_path):
     seed(board, ["C1"])
     platform = MedianPlatform(board.list_challenges(), median=100,
                               solve_time_s=None)
@@ -232,8 +251,13 @@ def test_receipt_without_solve_time_is_not_counted(board, tmp_path):
 
     supervisor.tick()
     supervisor.tick()
+    assert platform.submit_calls == []
 
-    assert platform.submit_calls == [("C1", "flag{nosolvetime}")]
+    platform.submit("C1", "flag{nosolvetime}")  # worker's own submission
+    supervisor.tick()
+
+    assert supervisor._target_seconds == {"C1": 80}
+    assert board.get_challenge("C1").status == "solved"
     assert board.events(kind="median_result") == []
     assert supervisor.metrics["beat_median"] == 0
     assert supervisor.metrics["missed_median"] == 0
