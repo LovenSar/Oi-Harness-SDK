@@ -120,6 +120,30 @@ class SubagentDispatcherTests(unittest.TestCase):
         self.assertEqual(receipt.status, "model_error")
         self.assertEqual(dispatcher.refs[0].split(":")[-1], "failed")
 
+    def test_emit_receives_dispatch_grant_and_receipt(self):
+        parent = RequestAttemptBudget(10, 180)
+        events = []
+
+        class FakeChild:
+            def run(self):
+                return RunResult(RunStatus.COMPLETED,
+                                 [{"role": "assistant", "content": "ok"}],
+                                 1, (), (), run_id="child-run")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=FakeChild(), session_id="child-session")
+
+        dispatcher = SubagentDispatcher(
+            parent, build_child=build_child,
+            emit=lambda kind, payload: events.append((kind, dict(payload))))
+        dispatcher.dispatch(SubagentRequest(task="look around", label="scout"))
+
+        self.assertEqual([kind for kind, _ in events],
+                         ["subagent_dispatched", "subagent_granted", "subagent_receipt"])
+        self.assertEqual(events[2][1]["child_id"], "scout")
+        self.assertEqual(events[2][1]["status"], "completed")
+        self.assertGreaterEqual(events[2][1]["duration_seconds"], 0)
+
 
 class LocalChatSubagentTests(unittest.TestCase):
     def test_the_chat_dispatches_a_child_and_the_checkpoint_cites_it(self):

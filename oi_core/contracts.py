@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+import time
 from types import MappingProxyType
 from typing import Any, Callable, Final, Mapping, Protocol, Sequence
 from uuid import uuid4
@@ -547,6 +548,10 @@ class RuntimeEvent:
     sequence: int
     kind: str
     payload: Mapping[str, Any] = field(default_factory=dict)
+    # Wall-clock creation time.  Appended last with a default so existing
+    # positional construction keeps working; the journal keeps its own
+    # created_at column and does not depend on this field.
+    timestamp: float = field(default_factory=time.time)
 
 
 @dataclass(frozen=True)
@@ -756,10 +761,17 @@ _LIFECYCLE_EDGES: dict[LifecycleState, frozenset[LifecycleState]] = {
 
 
 class Lifecycle:
-    """Explicit run lifecycle. Illegal transitions raise ProtocolError."""
+    """Explicit run lifecycle. Illegal transitions raise ProtocolError.
 
-    def __init__(self) -> None:
+    ``observer`` receives ``(previous, target)`` after every legal transition;
+    it is a tracing hook only, never a decision point.  Observer failures are
+    swallowed so observation cannot break the state machine.
+    """
+
+    def __init__(self, observer: Callable[[LifecycleState, LifecycleState], None]
+                 | None = None) -> None:
         self.state = LifecycleState.QUEUED
+        self._observer = observer
 
     def transition(self, target: LifecycleState) -> None:
         if not isinstance(target, LifecycleState):
@@ -767,7 +779,13 @@ class Lifecycle:
         if target not in _LIFECYCLE_EDGES[self.state]:
             raise ProtocolError(
                 f"illegal lifecycle transition {self.state.value} -> {target.value}")
+        previous = self.state
         self.state = target
+        if self._observer is not None:
+            try:
+                self._observer(previous, target)
+            except Exception:
+                pass
 
     def arrive(self, target: LifecycleState) -> None:
         """Follow the shortest legal path to a state the run has actually reached."""

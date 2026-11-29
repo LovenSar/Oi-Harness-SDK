@@ -587,7 +587,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             if compact_budget_tokens is not None else context_window_tokens)
         self.auto_compact_ratio = auto_compact_ratio
         self._overflow_recovery = _resolve_overflow_recovery(overflow_recovery)
-        self.lifecycle = Lifecycle()
+        self.lifecycle = Lifecycle(observer=self._observe_lifecycle)
         self.max_parallel_tools = max_parallel_tools
         self.cancel_event = cancel_event or threading.Event()
         self.deadline = deadline
@@ -619,6 +619,15 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._emit(kind, **payload)
         except Exception:
             return
+
+    def _observe_lifecycle(self, previous: LifecycleState,
+                           target: LifecycleState) -> None:
+        """Record one legal lifecycle transition. Observation never decides."""
+        try:
+            self._emit("lifecycle_transition", previous=previous.value,
+                       target=target.value, turn=getattr(self, "_turns_seen", 0))
+        except Exception:
+            pass
 
     def _emit(self, kind: str, **payload: Any) -> None:
         """Emit a runtime event; persistence follows the critical/non-critical policy.
@@ -736,6 +745,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         }
         try:
             save(self.session_id, self.run_id, state)
+            self._emit("checkpoint_saved", trigger=trigger, turn=turn,
+                       unfinished_calls=len(state["unfinished_calls"]),
+                       pending_approvals=len(state["pending_approvals"]))
         except Exception as exc:
             self._emit("checkpoint_failed", trigger=trigger,
                        error=f"{type(exc).__name__}: {exc}"[:1000])

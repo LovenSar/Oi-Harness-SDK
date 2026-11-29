@@ -141,3 +141,30 @@ def test_receipts_are_returned_unchanged():
     orchestrator = SequentialOrchestrator(lambda node, grant: expected)
 
     assert orchestrator.run(_plan(TaskNode("a", "echo"))) == [expected]
+
+
+def test_emit_receives_node_boundaries():
+    events: list[tuple[str, dict]] = []
+
+    def emit(kind, payload):
+        events.append((kind, dict(payload)))
+
+    orchestrator = SequentialOrchestrator(
+        lambda node, grant: _receipt(grant.child_id), emit=emit)
+    orchestrator.run(_plan(TaskNode("a", "echo")))
+
+    assert [kind for kind, _ in events] == ["task_node_started", "task_node_finished"]
+    assert events[0][1]["task_id"] == "a"
+    assert events[1][1]["outcome"] == "completed"
+    assert events[1][1]["duration_seconds"] >= 0
+
+
+def test_emit_failure_does_not_stop_the_plan():
+    def emit(kind, payload):
+        raise RuntimeError("observer is down")
+
+    orchestrator = SequentialOrchestrator(
+        lambda node, grant: _receipt(grant.child_id), emit=emit)
+    receipts = orchestrator.run(_plan(TaskNode("a", "echo")))
+
+    assert [receipt.child_id for receipt in receipts] == ["p1:a"]

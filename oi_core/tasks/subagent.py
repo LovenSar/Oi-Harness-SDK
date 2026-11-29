@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
@@ -83,18 +84,31 @@ class SubagentDispatcher:
     def __init__(self, parent_budget: RequestAttemptBudget, *,
                  build_child: ChildBuilder,
                  parent_session_id: str = "", parent_run_id: str = "",
-                 max_children: int = 4):
+                 max_children: int = 4,
+                 emit: Callable[[str, Mapping[str, Any]], None] | None = None):
         if not isinstance(parent_budget, RequestAttemptBudget):
             raise TypeError("parent_budget must be a RequestAttemptBudget")
         if not callable(build_child):
             raise TypeError("build_child must be callable")
+        if emit is not None and not callable(emit):
+            raise TypeError("emit must be callable or None")
         self._parent_budget = parent_budget
         self._build_child = build_child
         self._parent_session_id = parent_session_id
         self._parent_run_id = parent_run_id
+        self._emit_fn = emit
         self._kernel = SubtaskKernel(parent_budget,
                                      parent_id=parent_session_id,
                                      max_children=max_children)
+
+    def _emit(self, kind: str, **payload: Any) -> None:
+        """Tracing is an observer: its failures never change dispatch."""
+        if self._emit_fn is None:
+            return
+        try:
+            self._emit_fn(kind, dict(payload))
+        except Exception:
+            pass
 
     @property
     def refs(self) -> tuple[str, ...]:
@@ -105,11 +119,18 @@ class SubagentDispatcher:
     def dispatch(self, request: SubagentRequest) -> SubagentReceipt:
         """跑一个子会话并返回回执。"""
         child_id = request.label or f"child-{uuid4().hex[:8]}"
+        started = time.monotonic()
+        self._emit("subagent_dispatched", child_id=child_id,
+                   parent_run_id=self._parent_run_id,
+                   max_request_attempts=request.max_request_attempts,
+                   max_model_tokens=request.max_model_tokens)
         spec = self._kernel.reserve_child(
             child_id,
             requested_attempts=request.max_request_attempts,
             requested_tokens=request.max_model_tokens)
         budget = spec.budget
+        self._emit("subagent_granted", child_id=child_id,
+                   attempts=budget.max_attempts, tokens=budget.max_tokens)
         try:
             child = self._build_child(budget, child_id, request)
         except Exception as exc:
@@ -143,7 +164,7 @@ class SubagentDispatcher:
         else:
             record = self._kernel.record_failure(child_id, detail, usage=usage_hint)
         usage = dict(record.usage or {})
-        return SubagentReceipt(
+        receipt = SubagentReceipt(
             child_id=child_id,
             session_id=child.session_id,
             run_id=str(getattr(result, "run_id", "") or ""),
@@ -154,3 +175,7 @@ class SubagentDispatcher:
             payload=completion_payload(record),
             record=record,
         )
+        self._emit("subagent_receipt", child_id=child_id, run_id=receipt.run_id,
+                   status=status_value, turns=receipt.turns, usage=usage,
+                   duration_seconds=round(time.monotonic() - started, 3))
+        return receipt

@@ -20,7 +20,8 @@ without inheriting kernel decisions:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Protocol, Sequence
+import time
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from ..tasks.protocol import (
     SUBTASK_CONTRACT_VERSION,
@@ -121,17 +122,30 @@ class SequentialOrchestrator:
     """Reference orchestrator: one node at a time, in dependency order."""
 
     def __init__(self, runner: TaskRunner, *, parent_id: str = "orchestrator",
-                 depth: int = 1, fail_fast: bool = True) -> None:
+                 depth: int = 1, fail_fast: bool = True,
+                 emit: Callable[[str, Mapping[str, Any]], None] | None = None) -> None:
         if not callable(runner):
             raise TypeError("runner must be callable")
         if not isinstance(parent_id, str) or not parent_id.strip():
             raise ValueError("parent_id must be a non-empty string")
         if type(depth) is not int or depth < 0:
             raise ValueError("depth must be a non-negative integer")
+        if emit is not None and not callable(emit):
+            raise TypeError("emit must be callable or None")
         self._runner = runner
         self._parent_id = parent_id
         self._depth = depth
         self._fail_fast = bool(fail_fast)
+        self._emit_fn = emit
+
+    def _emit(self, kind: str, **payload: Any) -> None:
+        """Tracing is an observer: its failures never stop a plan."""
+        if self._emit_fn is None:
+            return
+        try:
+            self._emit_fn(kind, dict(payload))
+        except Exception:
+            pass
 
     def grant_for(self, plan: TaskPlan, node: TaskNode) -> SubtaskGrant:
         """Build the grant a node receives. Stable for the same plan+node."""
@@ -148,9 +162,16 @@ class SequentialOrchestrator:
             raise TypeError("plan must be a TaskPlan")
         receipts: list[SubtaskReceipt] = []
         for node in plan.order():
+            started = time.monotonic()
+            self._emit("task_node_started", plan_id=plan.plan_id,
+                       task_id=node.task_id, adapter=node.adapter)
             receipt = self._runner(node, self.grant_for(plan, node))
             if not isinstance(receipt, SubtaskReceipt):
                 raise TypeError("task runner must return a SubtaskReceipt")
+            self._emit("task_node_finished", plan_id=plan.plan_id,
+                       task_id=node.task_id, outcome=receipt.outcome,
+                       child_id=receipt.child_id,
+                       duration_seconds=round(time.monotonic() - started, 3))
             receipts.append(receipt)
             if self._fail_fast and receipt.outcome not in SUCCESS_OUTCOMES:
                 break
