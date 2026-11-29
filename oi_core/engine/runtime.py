@@ -75,6 +75,335 @@ def _env_int(name: str, default: int) -> int:
     return int(raw)
 
 
+def _check_run_request_identity(
+    run_request: RunRequest,
+    session_id: str | None,
+    start_input_id: str | None,
+    start_messages: Sequence[Mapping[str, Any]],
+) -> None:
+    """Check that the request object and the active input belong together."""
+    if not isinstance(run_request, RunRequest):
+        raise TypeError("run_request must be a RunRequest or None")
+    if session_id is not None and session_id != run_request.session_id:
+        raise ValueError("run request belongs to a different session")
+    if run_request.operation != "send":
+        raise ValueError("only send requests can start an agent run")
+    if start_input_id is not None and start_input_id != run_request.request_id:
+        raise ValueError("run request id does not match the active input id")
+    if not any(message.get("role") == "user" and
+               message.get("content") == run_request.input_text
+               for message in start_messages):
+        raise ValueError("run request text is missing from the active messages")
+
+
+def _check_run_request_limits(
+    run_request: RunRequest,
+    max_turns: int,
+    max_request_attempts: int | None,
+    max_model_tokens: int | None,
+    request_budget: RequestAttemptBudget | None,
+    deadline: float | None,
+) -> None:
+    """Reject explicit limits that conflict with the run request budget."""
+    if max_turns not in (0, run_request.max_turns):
+        raise ValueError("max_turns conflicts with the run request budget")
+    if (max_request_attempts is not None and
+            max_request_attempts != run_request.max_request_attempts):
+        raise ValueError("request-attempt limit conflicts with the run request budget")
+    if max_model_tokens is not None and max_model_tokens != run_request.max_model_tokens:
+        raise ValueError("model-token limit conflicts with the run request budget")
+    if request_budget is not None:
+        raise ValueError("pass either run_request or request_budget, not both")
+    if deadline is not None and run_request.timeout_seconds is not None:
+        raise ValueError("deadline conflicts with the run request timeout")
+
+
+def _resolve_run_request(
+    run_request: RunRequest | None,
+    *,
+    session_id: str | None,
+    start_input_id: str | None,
+    start_messages: Sequence[Mapping[str, Any]],
+    max_turns: int,
+    max_request_attempts: int | None,
+    max_model_tokens: int | None,
+    request_budget: RequestAttemptBudget | None,
+    deadline: float | None,
+) -> tuple[int, int | None, int | None, float | None, str | None]:
+    """Validate the run request and return the normalized budget fields."""
+    if run_request is None:
+        return max_turns, max_request_attempts, max_model_tokens, deadline, start_input_id
+    _check_run_request_identity(run_request, session_id, start_input_id, start_messages)
+    _check_run_request_limits(run_request, max_turns, max_request_attempts,
+                              max_model_tokens, request_budget, deadline)
+    max_turns = run_request.max_turns
+    max_request_attempts = run_request.max_request_attempts
+    max_model_tokens = run_request.max_model_tokens
+    start_input_id = run_request.request_id
+    if run_request.timeout_seconds is not None:
+        deadline = time.monotonic() + run_request.timeout_seconds
+    return max_turns, max_request_attempts, max_model_tokens, deadline, start_input_id
+
+
+def _validate_turn_and_deadline(max_turns: int, deadline: float | None) -> None:
+    """Validate the turn cap and that the deadline is a finite timestamp."""
+    if max_turns < 0:
+        raise ValueError("max_turns cannot be negative")
+    try:
+        valid_deadline = (deadline is None or
+                          (type(deadline) in (int, float) and math.isfinite(deadline)))
+    except (OverflowError, TypeError):
+        valid_deadline = False
+    if not valid_deadline:
+        raise ValueError("deadline must be a finite monotonic timestamp or None")
+
+
+def _validate_budget_scalars(
+    *,
+    max_request_attempts: int | None,
+    max_model_tokens: int | None,
+    context_window_tokens: int | None,
+    compact_budget_tokens: int | None,
+    auto_compact_ratio: float,
+) -> None:
+    """Validate request/context/compaction scalar bounds (bool is not int)."""
+    if (max_request_attempts is not None
+            and (type(max_request_attempts) is not int or max_request_attempts < 0)):
+        raise ValueError("max_request_attempts must be a non-negative integer or None")
+    if (max_model_tokens is not None
+            and (type(max_model_tokens) is not int or max_model_tokens < 0)):
+        raise ValueError("max_model_tokens must be a non-negative integer or None")
+    if (context_window_tokens is not None and
+            (type(context_window_tokens) is not int or context_window_tokens < 1)):
+        raise ValueError("context_window_tokens must be a positive integer or None")
+    if (compact_budget_tokens is not None and
+            (type(compact_budget_tokens) is not int or compact_budget_tokens < 1)):
+        raise ValueError("compact_budget_tokens must be a positive integer or None")
+    if type(auto_compact_ratio) not in {int, float} or not 0 < auto_compact_ratio <= 1:
+        raise ValueError("auto_compact_ratio must be within (0, 1]")
+
+
+def _build_request_budget(
+    request_budget: RequestAttemptBudget | None,
+    max_request_attempts: int | None,
+    max_model_tokens: int | None,
+) -> RequestAttemptBudget:
+    """Validate the budget injection and build the effective budget object."""
+    if request_budget is not None and not isinstance(request_budget, RequestAttemptBudget):
+        raise TypeError("request_budget must be a RequestAttemptBudget")
+    if request_budget is not None and (max_request_attempts is not None
+                                       or max_model_tokens is not None):
+        raise ValueError("pass either request_budget or individual budget limits, not both")
+    return (request_budget if request_budget is not None else
+            RequestAttemptBudget(max_request_attempts, max_model_tokens))
+
+
+def _validate_model_adapter(
+    model: ModelAdapter,
+    budget: RequestAttemptBudget,
+    context_window_tokens: int | None,
+    deadline: float | None,
+) -> None:
+    """Require the model adapter capabilities that the active limits consume."""
+    bounded_attempts = (budget.max_attempts is not None or budget.max_tokens is not None
+                        or context_window_tokens is not None)
+    if ((bounded_attempts or deadline is not None)
+            and not callable(getattr(model, "complete_with_context", None))):
+        raise ValueError(
+            "model budgets, context windows, and deadlines require a context-aware model adapter"
+        )
+    if budget.max_tokens is not None or context_window_tokens is not None:
+        if not callable(getattr(model, "estimate_request_tokens", None)):
+            raise ValueError("model token limits require a request token estimator")
+    if context_window_tokens is not None:
+        # 上下文窗口在 _fit_context_window 里必须拿到正的输出上限；
+        # 缺这个属性的适配器在构造期拒绝，而不是运行期抛裸 ProtocolError。
+        output_limit = getattr(model, "output_token_limit", None)
+        if type(output_limit) is not int or output_limit < 1:
+            raise ValueError(
+                "context windows require the model adapter to expose "
+                "a positive output_token_limit")
+
+
+def _validate_budget_and_model(
+    model: ModelAdapter,
+    *,
+    max_turns: int,
+    max_request_attempts: int | None,
+    max_model_tokens: int | None,
+    context_window_tokens: int | None,
+    compact_budget_tokens: int | None,
+    request_budget: RequestAttemptBudget | None,
+    auto_compact_ratio: float,
+    deadline: float | None,
+) -> RequestAttemptBudget:
+    """Validate turn/deadline, budget bounds, and model capability gates."""
+    _validate_turn_and_deadline(max_turns, deadline)
+    _validate_budget_scalars(
+        max_request_attempts=max_request_attempts,
+        max_model_tokens=max_model_tokens,
+        context_window_tokens=context_window_tokens,
+        compact_budget_tokens=compact_budget_tokens,
+        auto_compact_ratio=auto_compact_ratio,
+    )
+    budget = _build_request_budget(request_budget, max_request_attempts, max_model_tokens)
+    _validate_model_adapter(model, budget, context_window_tokens, deadline)
+    return budget
+
+
+def _resolve_micro_compact_defaults(
+    min_chars: int | None,
+    keep_recent: int | None,
+    idle_secs: int | None,
+) -> tuple[int, int, int]:
+    """Apply the legacy environment fallbacks for the micro-compact thresholds.
+
+    A blank/empty env var behaves like an unset one; explicit injections win.
+    """
+    if min_chars is None:
+        min_chars = _env_int("CHAMPION_MICRO_COMPACT_MIN_CHARS", 200_000)
+    if keep_recent is None:
+        keep_recent = _env_int("CHAMPION_MICRO_COMPACT_KEEP_RECENT", 8)
+    if idle_secs is None:
+        idle_secs = _env_int("CHAMPION_MICRO_COMPACT_IDLE_SECS", 300)
+    return min_chars, keep_recent, idle_secs
+
+
+def _validate_compact_thresholds(
+    *,
+    micro_compact_min_chars: int,
+    micro_compact_keep_recent: int,
+    micro_compact_idle_secs: int,
+    micro_compact_window_ratio: float | None,
+    max_output_continuations: int,
+    compact_keep_recent_tokens: int | None,
+    compact_keep_min_tokens: int,
+) -> None:
+    """Validate micro threshold/ratio knobs and the auto-compaction tail knobs."""
+    for name, value in (
+        ("micro_compact_min_chars", micro_compact_min_chars),
+        ("micro_compact_keep_recent", micro_compact_keep_recent),
+        ("micro_compact_idle_secs", micro_compact_idle_secs),
+    ):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if (micro_compact_window_ratio is not None
+            and (type(micro_compact_window_ratio) not in {int, float}
+                 or not 0 < micro_compact_window_ratio <= 1)):
+        raise ValueError("micro_compact_window_ratio must be within (0, 1] or None")
+    if type(max_output_continuations) is not int or max_output_continuations < 0:
+        raise ValueError("max_output_continuations must be a non-negative integer")
+    # 压缩尾部保留旋钮：keep_recent_tokens 为 None 时退回既有按条数 keep_recent
+    # 路径；runtime 只存原始两值，合并后的有效预算由 context_prep 计算，本层
+    # 不做合并、也不预算 max。前置：类型为 int 且为正整数（bool 不算 int）。
+    if (compact_keep_recent_tokens is not None
+            and (type(compact_keep_recent_tokens) is not int
+                 or compact_keep_recent_tokens < 1)):
+        raise ValueError(
+            "compact_keep_recent_tokens must be a positive integer or None")
+    if type(compact_keep_min_tokens) is not int or compact_keep_min_tokens < 1:
+        raise ValueError("compact_keep_min_tokens must be a positive integer")
+
+
+def _validate_compact_tuning(
+    *,
+    micro_compact_min_chars: int | None,
+    micro_compact_keep_recent: int | None,
+    micro_compact_idle_secs: int | None,
+    micro_compact_window_ratio: float | None,
+    max_output_continuations: int,
+    compact_keep_recent_tokens: int | None,
+    compact_keep_min_tokens: int,
+    micro_compact_tool_allowlist: Sequence[str] | None,
+    micro_compact_min_saved_tokens: int,
+    auto_compact_max_consecutive_failures: int,
+) -> tuple[int, int, int]:
+    """Normalize and validate the micro/auto compaction knobs."""
+    (micro_compact_min_chars,
+     micro_compact_keep_recent,
+     micro_compact_idle_secs) = _resolve_micro_compact_defaults(
+        micro_compact_min_chars, micro_compact_keep_recent, micro_compact_idle_secs)
+    _validate_compact_thresholds(
+        micro_compact_min_chars=micro_compact_min_chars,
+        micro_compact_keep_recent=micro_compact_keep_recent,
+        micro_compact_idle_secs=micro_compact_idle_secs,
+        micro_compact_window_ratio=micro_compact_window_ratio,
+        max_output_continuations=max_output_continuations,
+        compact_keep_recent_tokens=compact_keep_recent_tokens,
+        compact_keep_min_tokens=compact_keep_min_tokens,
+    )
+    # 工具名白名单：None 不按工具名过滤（现状不变）；给定时必须是非 str 的
+    # Sequence[str]，元素非法抛 TypeError；落地为不可变 tuple，供内置 micro
+    # 回调消费。易误解点：str 本身是 Sequence，必须先显式排除，不能只判
+    # Sequence 成员。
+    if micro_compact_tool_allowlist is not None:
+        if (isinstance(micro_compact_tool_allowlist, str)
+                or not isinstance(micro_compact_tool_allowlist, Sequence)):
+            raise TypeError(
+                "micro_compact_tool_allowlist must be a Sequence[str] or None")
+        for tool_name in micro_compact_tool_allowlist:
+            if not isinstance(tool_name, str):
+                raise TypeError(
+                    "micro_compact_tool_allowlist entries must be strings")
+    if (type(micro_compact_min_saved_tokens) is not int
+            or micro_compact_min_saved_tokens < 0):
+        raise ValueError(
+            "micro_compact_min_saved_tokens must be a non-negative integer")
+    # 熔断判定为 streak >= 上限；上限必须为正整数，取 0 会让熔断第一轮就
+    # 永久打开、静默停掉 auto 压缩，与默认 3 的用法不自洽。
+    if (type(auto_compact_max_consecutive_failures) is not int
+            or auto_compact_max_consecutive_failures < 1):
+        raise ValueError(
+            "auto_compact_max_consecutive_failures must be a positive integer")
+    return micro_compact_min_chars, micro_compact_keep_recent, micro_compact_idle_secs
+
+
+def _validate_injectables(
+    model_capabilities: ModelCapabilities | None,
+    uuid_factory: Callable[[], str] | None,
+    micro_compact: Callable[..., Any] | None,
+    auto_compact: Callable[..., Any] | None,
+    compact_to_fit: Callable[..., Any] | None,
+) -> None:
+    """Validate the optional capability contract and injected callbacks."""
+    if model_capabilities is not None and not isinstance(model_capabilities, ModelCapabilities):
+        raise TypeError("model_capabilities must be a ModelCapabilities or None")
+    for name, callback in (
+            ("uuid_factory", uuid_factory),
+            ("micro_compact", micro_compact),
+            ("auto_compact", auto_compact),
+            ("compact_to_fit", compact_to_fit)):
+        if callback is not None and not callable(callback):
+            raise TypeError(f"{name} must be callable or None")
+
+
+def _micro_compact_token_threshold(
+    context_window_tokens: int | None,
+    micro_compact_window_ratio: float | None,
+) -> int | None:
+    """Token budget that triggers micro compaction, or None when ratio-driven off."""
+    if micro_compact_window_ratio is not None and context_window_tokens is not None:
+        return int(context_window_tokens * micro_compact_window_ratio)
+    return None
+
+
+def _resolve_overflow_recovery(
+    overflow_recovery: OverflowRecovery | None,
+) -> OverflowRecovery:
+    """Validate the overflow recovery injection, defaulting to a fresh instance."""
+    if overflow_recovery is None:
+        return OverflowRecovery()
+    if not isinstance(overflow_recovery, OverflowRecovery):
+        raise TypeError("overflow_recovery must be an OverflowRecovery or None")
+    return overflow_recovery
+
+
+def _validate_event_batch_size(event_batch_size: int) -> None:
+    """Event batching requires a positive integer; 1 disables buffering."""
+    if type(event_batch_size) is not int or event_batch_size < 1:
+        raise ValueError("event_batch_size must be a positive integer")
+
+
 class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
     """Drive complete model/tool turns while keeping domain effects injected."""
 
@@ -142,150 +471,50 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         elif not isinstance(capabilities, DomainCapabilities):
             raise TypeError("capabilities must be a DomainCapabilities or None")
         self._capabilities = capabilities
-        if run_request is not None:
-            if not isinstance(run_request, RunRequest):
-                raise TypeError("run_request must be a RunRequest or None")
-            if session_id is not None and session_id != run_request.session_id:
-                raise ValueError("run request belongs to a different session")
-            if run_request.operation != "send":
-                raise ValueError("only send requests can start an agent run")
-            if start_input_id is not None and start_input_id != run_request.request_id:
-                raise ValueError("run request id does not match the active input id")
-            if not any(message.get("role") == "user" and
-                       message.get("content") == run_request.input_text
-                       for message in start_messages):
-                raise ValueError("run request text is missing from the active messages")
-            if max_turns not in (0, run_request.max_turns):
-                raise ValueError("max_turns conflicts with the run request budget")
-            if (max_request_attempts is not None and
-                    max_request_attempts != run_request.max_request_attempts):
-                raise ValueError("request-attempt limit conflicts with the run request budget")
-            if max_model_tokens is not None and max_model_tokens != run_request.max_model_tokens:
-                raise ValueError("model-token limit conflicts with the run request budget")
-            if request_budget is not None:
-                raise ValueError("pass either run_request or request_budget, not both")
-            if deadline is not None and run_request.timeout_seconds is not None:
-                raise ValueError("deadline conflicts with the run request timeout")
-            max_turns = run_request.max_turns
-            max_request_attempts = run_request.max_request_attempts
-            max_model_tokens = run_request.max_model_tokens
-            start_input_id = run_request.request_id
-            if run_request.timeout_seconds is not None:
-                deadline = time.monotonic() + run_request.timeout_seconds
-        if max_turns < 0:
-            raise ValueError("max_turns cannot be negative")
-        try:
-            valid_deadline = (deadline is None or
-                              (type(deadline) in (int, float) and math.isfinite(deadline)))
-        except (OverflowError, TypeError):
-            valid_deadline = False
-        if not valid_deadline:
-            raise ValueError("deadline must be a finite monotonic timestamp or None")
-        if (max_request_attempts is not None
-                and (type(max_request_attempts) is not int or max_request_attempts < 0)):
-            raise ValueError("max_request_attempts must be a non-negative integer or None")
-        if (max_model_tokens is not None
-                and (type(max_model_tokens) is not int or max_model_tokens < 0)):
-            raise ValueError("max_model_tokens must be a non-negative integer or None")
-        if (context_window_tokens is not None and
-                (type(context_window_tokens) is not int or context_window_tokens < 1)):
-            raise ValueError("context_window_tokens must be a positive integer or None")
-        if (compact_budget_tokens is not None and
-                (type(compact_budget_tokens) is not int or compact_budget_tokens < 1)):
-            raise ValueError("compact_budget_tokens must be a positive integer or None")
-        if type(auto_compact_ratio) not in {int, float} or not 0 < auto_compact_ratio <= 1:
-            raise ValueError("auto_compact_ratio must be within (0, 1]")
-        if request_budget is not None and not isinstance(request_budget, RequestAttemptBudget):
-            raise TypeError("request_budget must be a RequestAttemptBudget")
-        if request_budget is not None and (max_request_attempts is not None
-                                           or max_model_tokens is not None):
-            raise ValueError("pass either request_budget or individual budget limits, not both")
-        budget = (request_budget if request_budget is not None else
-                  RequestAttemptBudget(max_request_attempts, max_model_tokens))
-        bounded_attempts = (budget.max_attempts is not None or budget.max_tokens is not None
-                            or context_window_tokens is not None)
-        if ((bounded_attempts or deadline is not None)
-                and not callable(getattr(model, "complete_with_context", None))):
-            raise ValueError(
-                "model budgets, context windows, and deadlines require a context-aware model adapter"
-            )
-        if budget.max_tokens is not None or context_window_tokens is not None:
-            if not callable(getattr(model, "estimate_request_tokens", None)):
-                raise ValueError("model token limits require a request token estimator")
-        if context_window_tokens is not None:
-            # 上下文窗口在 _fit_context_window 里必须拿到正的输出上限；
-            # 缺这个属性的适配器在构造期拒绝，而不是运行期抛裸 ProtocolError。
-            output_limit = getattr(model, "output_token_limit", None)
-            if type(output_limit) is not int or output_limit < 1:
-                raise ValueError(
-                    "context windows require the model adapter to expose "
-                    "a positive output_token_limit")
+        (max_turns, max_request_attempts, max_model_tokens,
+         deadline, start_input_id) = _resolve_run_request(
+            run_request,
+            session_id=session_id,
+            start_input_id=start_input_id,
+            start_messages=start_messages,
+            max_turns=max_turns,
+            max_request_attempts=max_request_attempts,
+            max_model_tokens=max_model_tokens,
+            request_budget=request_budget,
+            deadline=deadline,
+        )
+        budget = _validate_budget_and_model(
+            model,
+            max_turns=max_turns,
+            max_request_attempts=max_request_attempts,
+            max_model_tokens=max_model_tokens,
+            context_window_tokens=context_window_tokens,
+            compact_budget_tokens=compact_budget_tokens,
+            request_budget=request_budget,
+            auto_compact_ratio=auto_compact_ratio,
+            deadline=deadline,
+        )
         if max_parallel_tools < 1:
             raise ValueError("max_parallel_tools must be positive")
         # Micro-compact thresholds fall back to the same environment variables
         # the old module-level constants read; an explicit injection wins and is
         # validated below. A blank/empty env var behaves like an unset one.
-        if micro_compact_min_chars is None:
-            micro_compact_min_chars = _env_int("CHAMPION_MICRO_COMPACT_MIN_CHARS", 200_000)
-        if micro_compact_keep_recent is None:
-            micro_compact_keep_recent = _env_int("CHAMPION_MICRO_COMPACT_KEEP_RECENT", 8)
-        if micro_compact_idle_secs is None:
-            micro_compact_idle_secs = _env_int("CHAMPION_MICRO_COMPACT_IDLE_SECS", 300)
-        for name, value in (
-            ("micro_compact_min_chars", micro_compact_min_chars),
-            ("micro_compact_keep_recent", micro_compact_keep_recent),
-            ("micro_compact_idle_secs", micro_compact_idle_secs),
-        ):
-            if type(value) is not int or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
-        if (micro_compact_window_ratio is not None
-                and (type(micro_compact_window_ratio) not in {int, float}
-                     or not 0 < micro_compact_window_ratio <= 1)):
-            raise ValueError("micro_compact_window_ratio must be within (0, 1] or None")
-        if type(max_output_continuations) is not int or max_output_continuations < 0:
-            raise ValueError("max_output_continuations must be a non-negative integer")
-        # 压缩尾部保留旋钮：keep_recent_tokens 为 None 时退回既有按条数 keep_recent
-        # 路径；runtime 只存原始两值，合并后的有效预算由 context_prep 计算，本层
-        # 不做合并、也不预算 max。前置：类型为 int 且为正整数（bool 不算 int）。
-        if (compact_keep_recent_tokens is not None
-                and (type(compact_keep_recent_tokens) is not int
-                     or compact_keep_recent_tokens < 1)):
-            raise ValueError(
-                "compact_keep_recent_tokens must be a positive integer or None")
-        if type(compact_keep_min_tokens) is not int or compact_keep_min_tokens < 1:
-            raise ValueError("compact_keep_min_tokens must be a positive integer")
-        # 工具名白名单：None 不按工具名过滤（现状不变）；给定时必须是非 str 的
-        # Sequence[str]，元素非法抛 TypeError；落地为不可变 tuple，供内置 micro
-        # 回调消费。易误解点：str 本身是 Sequence，必须先显式排除，不能只判
-        # Sequence 成员。
-        if micro_compact_tool_allowlist is not None:
-            if (isinstance(micro_compact_tool_allowlist, str)
-                    or not isinstance(micro_compact_tool_allowlist, Sequence)):
-                raise TypeError(
-                    "micro_compact_tool_allowlist must be a Sequence[str] or None")
-            for tool_name in micro_compact_tool_allowlist:
-                if not isinstance(tool_name, str):
-                    raise TypeError(
-                        "micro_compact_tool_allowlist entries must be strings")
-        if (type(micro_compact_min_saved_tokens) is not int
-                or micro_compact_min_saved_tokens < 0):
-            raise ValueError(
-                "micro_compact_min_saved_tokens must be a non-negative integer")
-        # 熔断判定为 streak >= 上限；上限必须为正整数，取 0 会让熔断第一轮就
-        # 永久打开、静默停掉 auto 压缩，与默认 3 的用法不自洽。
-        if (type(auto_compact_max_consecutive_failures) is not int
-                or auto_compact_max_consecutive_failures < 1):
-            raise ValueError(
-                "auto_compact_max_consecutive_failures must be a positive integer")
-        if model_capabilities is not None and not isinstance(model_capabilities, ModelCapabilities):
-            raise TypeError("model_capabilities must be a ModelCapabilities or None")
-        for name, callback in (
-                ("uuid_factory", uuid_factory),
-                ("micro_compact", micro_compact),
-                ("auto_compact", auto_compact),
-                ("compact_to_fit", compact_to_fit)):
-            if callback is not None and not callable(callback):
-                raise TypeError(f"{name} must be callable or None")
+        (micro_compact_min_chars,
+         micro_compact_keep_recent,
+         micro_compact_idle_secs) = _validate_compact_tuning(
+            micro_compact_min_chars=micro_compact_min_chars,
+            micro_compact_keep_recent=micro_compact_keep_recent,
+            micro_compact_idle_secs=micro_compact_idle_secs,
+            micro_compact_window_ratio=micro_compact_window_ratio,
+            max_output_continuations=max_output_continuations,
+            compact_keep_recent_tokens=compact_keep_recent_tokens,
+            compact_keep_min_tokens=compact_keep_min_tokens,
+            micro_compact_tool_allowlist=micro_compact_tool_allowlist,
+            micro_compact_min_saved_tokens=micro_compact_min_saved_tokens,
+            auto_compact_max_consecutive_failures=auto_compact_max_consecutive_failures,
+        )
+        _validate_injectables(
+            model_capabilities, uuid_factory, micro_compact, auto_compact, compact_to_fit)
         self._uuid_factory = uuid_factory or _default_uuid_factory
         self._micro_compact = micro_compact or micro_compact_messages
         # 只有默认实现接受 token 估算器；注入的自定义回调保持原调用签名。
@@ -314,12 +543,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._micro_compact_min_chars = micro_compact_min_chars
         # 按窗口比例触发轻量压缩：窗口存在且给了比例时，阈值换成 token 预算，
         # 与 auto 触发共用同一把已校准的尺子，只是提前到更低的占比。
-        if (micro_compact_window_ratio is not None
-                and context_window_tokens is not None):
-            self._micro_compact_min_tokens: int | None = int(
-                context_window_tokens * micro_compact_window_ratio)
-        else:
-            self._micro_compact_min_tokens = None
+        self._micro_compact_min_tokens: int | None = _micro_compact_token_threshold(
+            context_window_tokens, micro_compact_window_ratio)
         self._micro_compact_keep_recent = micro_compact_keep_recent
         self._micro_compact_idle_secs = micro_compact_idle_secs
         # 净省 token 门槛与工具名白名单：白名单 None 表示不过滤，落地为
@@ -361,11 +586,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             compact_budget_tokens
             if compact_budget_tokens is not None else context_window_tokens)
         self.auto_compact_ratio = auto_compact_ratio
-        if overflow_recovery is None:
-            overflow_recovery = OverflowRecovery()
-        elif not isinstance(overflow_recovery, OverflowRecovery):
-            raise TypeError("overflow_recovery must be an OverflowRecovery or None")
-        self._overflow_recovery = overflow_recovery
+        self._overflow_recovery = _resolve_overflow_recovery(overflow_recovery)
         self.lifecycle = Lifecycle()
         self.max_parallel_tools = max_parallel_tools
         self.cancel_event = cancel_event or threading.Event()
@@ -382,8 +603,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         # 落盘与钩子仍在锁外执行，避免把 IO 带进临界区。
         self._sequence_lock = threading.Lock()
         self._journal_error = ""
-        if type(event_batch_size) is not int or event_batch_size < 1:
-            raise ValueError("event_batch_size must be a positive integer")
+        _validate_event_batch_size(event_batch_size)
         self._event_batch_size = event_batch_size
         self._event_buffer: list[RuntimeEvent] = []
         # 非关键事件落盘失败被丢弃的计数；可选可观测字段，不进 _journal_error。
