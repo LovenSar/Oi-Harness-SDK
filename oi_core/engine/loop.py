@@ -193,6 +193,18 @@ class RunLoopMixin:
                 "runtime_error", category="hook",
                 error=f"{type(exc).__name__}: {exc}"[:1000])
 
+    def _persistence_override(self, status: RunStatus,
+                              error: str) -> tuple[RunStatus, str]:
+        """journal 已错时用持久化失败覆盖终态；否则原样返回。
+
+        职责：把所有收口点的状态覆盖逻辑集中到一处；不写 journal、不发事件。
+        前置：调用方刚执行过可能写 journal 的操作，或处于 break 出口。
+        易误解点：它只覆盖状态，不改变控制流；break/continue 仍由调用方决定。
+        """
+        if self._journal_error:
+            return self._persistence_failure()
+        return status, error
+
     def _decide(self, event: ControlEvent, **facts: Any) -> ControlDecision:
         """采集事实交 control 纯决策表；不发事件、不改状态。输入事件+分支事实，输出 ControlDecision；
         前置 journal/deadline/cancel/budget 已可读；reason 仅兜底，异常串与记录文案由 loop 逐字保留。"""
@@ -375,16 +387,14 @@ class RunLoopMixin:
                 used = (self.request_budget.tokens_used if reason == "model_tokens"
                         else self.request_budget.attempts_used)
                 self._emit("budget_exceeded", budget=reason, limit=limit, used=used)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             try:
                 self.hooks.call("before_model", self.messages)
             except Exception as exc:
                 status, error = RunStatus.RUNTIME_ERROR, f"before-model hook failed: {exc}"[:1000]
                 self._emit("runtime_error", category="hook", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             status = self._stop_status() or RunStatus.COMPLETED
             if status != RunStatus.COMPLETED:
@@ -444,8 +454,7 @@ class RunLoopMixin:
                                    limit=self.context_window_tokens,
                                    estimated_request_tokens=prepared.get("estimate"),
                                    grade=prepared.get("window_grade"))
-                    if self._journal_error:
-                        status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
                 request_messages = prepared["messages"]
                 compacted = prepared["compacted"]
@@ -525,9 +534,7 @@ class RunLoopMixin:
                 compaction_count += 1
                 # C2：把带折叠区间的压缩摘要落盘为 summary 消息；失败不中断 run。
                 self._persist_summary_message(request_messages, context_event_payload)
-            if self._journal_error:
-                status, error = self._persistence_failure()
-                break
+            if self._journal_error: break
             token_reservation = 0
             request_output_tokens = context_output_limit
             if self.request_budget.max_tokens is not None:
@@ -546,8 +553,7 @@ class RunLoopMixin:
                         self._emit("budget_exceeded", budget="model_tokens",
                                    limit=self.request_budget.max_tokens,
                                    used=self.request_budget.tokens_used)
-                        if self._journal_error:
-                            status, error = self._persistence_failure()
+                        status, error = self._persistence_override(status, error)
                         break
                     output_limit = getattr(self.model, "output_token_limit", None)
                     if type(output_limit) is not int or output_limit < 1:
@@ -574,8 +580,7 @@ class RunLoopMixin:
                     error = f"model request token estimate failed: {type(exc).__name__}: {exc}"[:1000]
                     error_kind = "token_estimation"
                     self._emit("runtime_error", category="budget", error=error)
-                    if self._journal_error:
-                        status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
             elif pending_output_limit is not None:
                 request_output_tokens = pending_output_limit
@@ -608,8 +613,7 @@ class RunLoopMixin:
                         self._emit("budget_exceeded", budget="request_attempts",
                                    limit=self.request_budget.max_attempts,
                                    used=self.request_budget.attempts_used)
-                        if self._journal_error:
-                            status, error = self._persistence_failure()
+                        status, error = self._persistence_override(status, error)
                         break
                     complete_with_cancel = getattr(self.model, "complete_with_cancel", None)
                     response = (complete_with_cancel(request_messages, self.cancel_event)
@@ -629,8 +633,7 @@ class RunLoopMixin:
                 retryable = False
                 self._emit("runtime_error", category="protocol", error=error,
                            duration_seconds=round(elapsed, 3))
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             except ModelRequestError as exc:
                 if exc.kind == ModelErrorKind.CONTEXT_LIMIT:
@@ -657,8 +660,7 @@ class RunLoopMixin:
                     error = failure["error"]
                     error_kind = failure["error_kind"]
                     retryable = failure["retryable"]
-                    if self._journal_error:
-                        status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
                 settle_model_tokens(exc.input_tokens, exc.output_tokens)
                 elapsed = finish_model_call()
@@ -716,8 +718,7 @@ class RunLoopMixin:
                                output_tokens=exc.output_tokens,
                                duration_seconds=round(elapsed, 3),
                                budget=budget_reason, limit=budget_limit, used=budget_used)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             except Exception as exc:
                 settle_model_tokens(None, None)
@@ -738,8 +739,7 @@ class RunLoopMixin:
                     retryable = False
                     self._emit("runtime_error", category="model", error=error,
                                duration_seconds=round(elapsed, 3))
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
 
             # 模型已成功返回完整响应：此前的重试残留不再代表终态。
@@ -781,21 +781,18 @@ class RunLoopMixin:
                                "rejected", error)
                     for call in calls if call.id in duplicate
                 )
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             if intent.kind is ResponseIntent.PROTOCOL_MISSING_HISTORY:
                 decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
                 status, error = decision.status or RunStatus.PROTOCOL_ERROR, intent.reason
                 self._emit("runtime_error", category="protocol", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             if intent.kind is ResponseIntent.INCOMPLETE and calls:
                 status, error = RunStatus.INCOMPLETE, intent.reason
                 self._emit("runtime_error", category="incomplete", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             truncated = intent.truncated
             if truncated and not output_escalated:
@@ -826,7 +823,7 @@ class RunLoopMixin:
                                                        self._turn_id, response)
                 except Exception as exc:
                     self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
             self._append(response.history_items)
             try:
@@ -834,8 +831,7 @@ class RunLoopMixin:
             except Exception as exc:
                 status, error = RunStatus.RUNTIME_ERROR, f"response hook failed: {exc}"[:1000]
                 self._emit("runtime_error", category="hook", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             self._emit("model_completed", turn=turns, tool_calls=len(calls),
                        request_attempts=attempts,
@@ -851,9 +847,7 @@ class RunLoopMixin:
                        text=_preview(response.text, MODEL_TEXT_PREVIEW),
                        reasoning=_preview(response.reasoning, MODEL_REASONING_PREVIEW),
                        metrics=safe_metrics(response.metrics))
-            if self._journal_error:
-                status, error = self._persistence_failure()
-                break
+            if self._journal_error: break
             if will_continue:
                 continuation_count += 1
                 pending_terminal = (
@@ -897,15 +891,13 @@ class RunLoopMixin:
                 else:
                     status = RunStatus.EMPTY
                     self._emit("empty_response")
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 try:
                     self.hooks.call("after_response", self.messages)
                 except Exception as exc:
                     status, error = RunStatus.RUNTIME_ERROR, f"after-response hook failed: {exc}"[:1000]
                     self._emit("runtime_error", category="hook", error=error)
-                    if self._journal_error:
-                        status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                 break
 
             self.lifecycle.transition(LifecycleState.TOOLS_PENDING)
@@ -916,15 +908,13 @@ class RunLoopMixin:
                 self._emit("tool_started", call_id=call.id, name=call.name,
                            ordinal=call.ordinal,
                            arguments=_preview_arguments(call.arguments))
-            if self._journal_error:
-                status, error = self._persistence_failure()
-                break
+            if self._journal_error: break
             if self.journal is not None:
                 try:
                     self.journal.start_tool_calls(self.run_id, calls)
                 except Exception as exc:
                     self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
             results = self._execute_calls(calls)
             self._tool_seconds += sum(
@@ -937,7 +927,7 @@ class RunLoopMixin:
                         self.journal.finish_tool_call(self.run_id, result)
                 except Exception as exc:
                     self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
             for result in results:
                 self._emit("tool_completed", call_id=result.call_id, name=result.name,
@@ -949,9 +939,7 @@ class RunLoopMixin:
                                                    TOOL_OUTPUT_PREVIEW),
                            error=(result.error or "")[:500],
                            artifact_uri=result.artifact_uri or "")
-            if self._journal_error:
-                status, error = self._persistence_failure()
-                break
+            if self._journal_error: break
             try:
                 result_messages = self.model.format_tool_results(results)
                 if any(not isinstance(item, Mapping) for item in result_messages):
@@ -960,8 +948,7 @@ class RunLoopMixin:
                 decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
                 status, error = decision.status or RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
                 self._emit("runtime_error", category="protocol", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             if self.journal is not None:
                 try:
@@ -969,7 +956,7 @@ class RunLoopMixin:
                                                      results, result_messages)
                 except Exception as exc:
                     self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
-                    status, error = self._persistence_failure()
+                    status, error = self._persistence_override(status, error)
                     break
             self._append(result_messages)
             # 触发点③：工具批完成后落盘，位置已由消息落账事务先行持久化。
@@ -980,8 +967,7 @@ class RunLoopMixin:
             except Exception as exc:
                 status, error = RunStatus.RUNTIME_ERROR, f"after-results hook failed: {exc}"[:1000]
                 self._emit("runtime_error", category="hook", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             needs_followup = True
             unknown_ids = [r.call_id for r in results if r.side_effect_unknown]
@@ -994,14 +980,12 @@ class RunLoopMixin:
             if decision.status is RunStatus.NEEDS_RECONCILIATION:
                 status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
                 self._emit("needs_reconciliation", calls=unknown_ids)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             if decision.status is RunStatus.PERSISTENCE_ERROR:
                 status, error = RunStatus.PERSISTENCE_ERROR, failed_approval_records[0].error
                 self._emit("runtime_error", category="approval", error=error)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             if decision.status is RunStatus.WAITING_APPROVAL:
                 status, error = RunStatus.WAITING_APPROVAL, "one or more tool calls require explicit authorization"
@@ -1010,13 +994,14 @@ class RunLoopMixin:
                                       unfinished_calls=_unfinished_ids(),
                                       pending_approvals=approval_ids)
                 self._emit("run_waiting_approval", calls=approval_ids)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
                 break
             status = self._stop_status() or RunStatus.COMPLETED
             if status != RunStatus.COMPLETED:
                 break
 
+        # 循环因轮次用尽正常退出时，循环内没有收口点；这里补最后一次检查。
+        status, error = self._persistence_override(status, error)
         if status == RunStatus.COMPLETED and pending_terminal is not None:
             # 循环因轮次用尽退出，且最后一次动作是重试/截断：以它为准，
             # 不得把未完成的工作报成 COMPLETED。
@@ -1030,8 +1015,7 @@ class RunLoopMixin:
                 status = RunStatus.MAX_TURNS
                 error = decision.reason or "model turn limit reached after tools completed"
                 self._emit("turn_limit", limit=self.max_turns)
-                if self._journal_error:
-                    status, error = self._persistence_failure()
+                status, error = self._persistence_override(status, error)
         run_seconds = max(0.0, time.monotonic() - run_started_at)
         cache_read_value = (cache_read_tokens
                             if cache_read_complete and cache_read_reports
