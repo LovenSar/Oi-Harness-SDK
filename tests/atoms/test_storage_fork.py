@@ -134,3 +134,10 @@ class TestRewindSession:
         result = store.rewind_session("s1", 1, new_session_id="rewound")
         assert result["session_id"] == "rewound"
         assert len(store.load_messages("rewound")) == 1
+
+    def test_default_rewind_id_uses_full_uuid(self, store):
+        _seed(store, count=1)
+        result = store.rewind_session("s1", 1)
+        suffix = result["session_id"].removeprefix("s1-rewind-")
+        assert len(suffix) == 32
+        assert len(store.load_messages(result["session_id"])) == 1

@@ -495,7 +495,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
         returned session id to continue from the earlier point.
         """
         if new_session_id is None:
-            new_session_id = f"{session_id}-rewind-{uuid4().hex[:8]}"
+            new_session_id = f"{session_id}-rewind-{uuid4().hex}"
         return self.fork_session(session_id, new_session_id,
                                  up_to_ordinal=up_to_ordinal)
 
