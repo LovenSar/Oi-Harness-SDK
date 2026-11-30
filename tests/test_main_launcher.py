@@ -1,0 +1,94 @@
+"""Launcher atoms: pid liveness, port probe, lock lifecycle."""
+from __future__ import annotations
+
+import os
+import socket
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import main as launcher
+
+
+class PidAndPortTests(unittest.TestCase):
+    def test_current_pid_is_running(self):
+        self.assertTrue(launcher.pid_running(os.getpid()))
+
+    def test_zero_and_negative_pids_are_not_running(self):
+        self.assertFalse(launcher.pid_running(0))
+        self.assertFalse(launcher.pid_running(-1))
+
+    def test_port_free_matches_a_bound_socket(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+            holder.bind(("127.0.0.1", 0))
+            port = holder.getsockname()[1]
+            self.assertFalse(launcher.port_free("127.0.0.1", port))
+        self.assertTrue(launcher.port_free("127.0.0.1", port))
+
+
+class LockTests(unittest.TestCase):
+    def test_lock_round_trip_in_a_temporary_root(self):
+        with TemporaryDirectory() as tmp:
+            original = launcher.ROOT
+            launcher.ROOT = Path(tmp)
+            try:
+                launcher.write_lock(8767)
+                self.assertEqual(launcher.read_lock(8767), os.getpid())
+                launcher.release_lock(8767)
+                self.assertIsNone(launcher.read_lock(8767))
+            finally:
+                launcher.ROOT = original
+
+    def test_force_release_removes_a_foreign_lock(self):
+        with TemporaryDirectory() as tmp:
+            original = launcher.ROOT
+            launcher.ROOT = Path(tmp)
+            try:
+                path = launcher.lock_path(8767)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("999999", encoding="utf-8")
+                # Not our pid, so a normal release must keep it.
+                launcher.release_lock(8767)
+                self.assertTrue(path.exists())
+                launcher.release_lock(8767, force=True)
+                self.assertFalse(path.exists())
+            finally:
+                launcher.ROOT = original
+
+    def test_read_lock_tolerates_garbage(self):
+        with TemporaryDirectory() as tmp:
+            original = launcher.ROOT
+            launcher.ROOT = Path(tmp)
+            try:
+                path = launcher.lock_path(8767)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("not-a-pid", encoding="utf-8")
+                self.assertIsNone(launcher.read_lock(8767))
+            finally:
+                launcher.ROOT = original
+
+
+class DependencyCheckTests(unittest.TestCase):
+    def test_checks_cover_python_modules_and_port(self):
+        with TemporaryDirectory() as tmp:
+            checks = launcher.check_dependencies(
+                host="127.0.0.1", port=0, base_url="http://127.0.0.1:1/v1",
+                workspace=Path(tmp), verbose=False)
+        messages = [message for _, message in checks]
+        self.assertTrue(any("Python" in message for message in messages))
+        self.assertTrue(any("oi_core" in message for message in messages))
+        self.assertTrue(any("gateway" in message for message in messages))
+        self.assertTrue(any("workspace writable" in message for message in messages))
+
+    def test_gateway_failure_is_a_warning_not_a_blocker(self):
+        with TemporaryDirectory() as tmp:
+            checks = launcher.check_dependencies(
+                host="127.0.0.1", port=0, base_url="http://127.0.0.1:1/v1",
+                workspace=Path(tmp), verbose=False)
+        blocker = [(ok, message) for ok, message in checks
+                   if not ok and "gateway" not in message]
+        self.assertEqual(blocker, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
