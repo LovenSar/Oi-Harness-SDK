@@ -822,13 +822,17 @@ class RunLoopMixin:
         totals.error = str(exc)[:1000]
         totals.error_kind = exc.kind.value
         totals.retryable = exc.retryable
-        is_connection = exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION)
-        # D5：连续连接/超时失败计数；是否切 fallback、是否重试由 control 决策表给出。
-        self._runtime_conn_streak = self._runtime_conn_streak + 1 if is_connection else 0
-        retry_permitted = (self._fallback_model is not None
-                           and not getattr(self, "_fallback_used", False))
+        transient = exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION,
+                                 ModelErrorKind.RATE_LIMIT)
+        # D5：连续瞬态失败计数；是否切 fallback、是否重试由 control 决策表给出。
+        self._runtime_conn_streak = self._runtime_conn_streak + 1 if transient else 0
+        retries_left = (exc.kind is ModelErrorKind.RATE_LIMIT
+                        and self._runtime_retry_streak < self._max_transient_retries)
+        retry_permitted = retries_left or (
+            self._fallback_model is not None
+            and not getattr(self, "_fallback_used", False))
         decision = self._decide(
-            ControlEvent.MODEL_CONNECTION_FAILURE if is_connection else ControlEvent.MODEL_OTHER_ERROR,
+            ControlEvent.MODEL_CONNECTION_FAILURE if transient else ControlEvent.MODEL_OTHER_ERROR,
             connection_streak=self._runtime_conn_streak,
             fallback_threshold=self._fallback_threshold,
             fallback_available=self._fallback_model is not None,
@@ -837,12 +841,16 @@ class RunLoopMixin:
         if decision.action is NextAction.SWITCH_FALLBACK:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
             self.model, self._runtime_conn_streak = self._fallback_model, 0
+            self._runtime_retry_streak = 0
             self._fallback_used = True
             self._emit("model_fallback", reason="connection_failures",
                        threshold=self._fallback_threshold, error_kind=totals.error_kind)
             return "continue"
         if decision.action is NextAction.RETRY:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
+            self._runtime_retry_streak += 1
+            if exc.retry_after is not None and exc.retry_after > 0:
+                time.sleep(min(float(exc.retry_after), 5.0))
             return "continue"
         # 终态归类由 control 决策表给出；loop 只传事实，不再按错误 kind
         # 覆盖 status。事件 kind 选择仍按最终 status，保持既有文案。
@@ -963,6 +971,7 @@ class RunLoopMixin:
         _emit_budget_warn(self)
         self._last_assistant_at = _runtime_monotonic(self)
         self._runtime_conn_streak = 0
+        self._runtime_retry_streak = 0
         return "reply", response, model_elapsed, attempts
 
     def _apply_micro_compact(self, request_messages: list[dict[str, Any]]

@@ -548,6 +548,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._fallback_model = fallback_model
         self._fallback_threshold = max(1, int(fallback_threshold))
         self._runtime_conn_streak = 0
+        # 429 限流的统一重试预算；超时/连接仍走 fallback，5xx 由适配器重试。
+        self._runtime_retry_streak = 0
+        self._max_transient_retries = 2
         # Injected tunables: continuation budget and micro-compact thresholds
         # are per-run so they can be ablated without editing module globals.
         self._model_capabilities = model_capabilities
