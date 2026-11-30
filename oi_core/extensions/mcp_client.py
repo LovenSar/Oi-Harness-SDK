@@ -11,20 +11,11 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Mapping
 
+from .mcp_errors import MCPError, MCPSessionError
+from .mcp_http import MCPHttpClient
 from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
-
-
-class MCPError(RuntimeError):
-    pass
-
-
-class MCPSessionError(MCPError):
-    """The MCP session can no longer accept a replay of the failed call."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.session_invalid = True
 
 
 class MCPClient:
@@ -288,3 +279,28 @@ class MCPClient:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
+
+
+def open_mcp_client(config: Mapping, *, lifecycle: ConnectionLifecycle | None = None):
+    """Build a stdio or Streamable HTTP client from one config mapping.
+
+    ``{"command": [...]}`` selects a local process; ``{"url": "https://..."}``
+    selects remote HTTP. Setting both is a configuration error, never a silent
+    preference for one transport.
+    """
+    if not isinstance(config, Mapping):
+        raise TypeError("MCP config must be a mapping")
+    url = str(config.get("url") or "").strip()
+    command = config.get("command")
+    if url and command:
+        raise ValueError("MCP config must set exactly one of url or command")
+    if url:
+        return MCPHttpClient(
+            url, token=str(config.get("token") or ""),
+            timeout=float(config.get("timeout", 60)),
+            headers=config.get("headers"), lifecycle=lifecycle)
+    if command:
+        return MCPClient(list(command),
+                         timeout=float(config.get("timeout", 10)),
+                         env=config.get("env"), lifecycle=lifecycle)
+    raise ValueError("MCP config needs url or command")

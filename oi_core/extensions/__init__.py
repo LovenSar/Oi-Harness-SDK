@@ -19,7 +19,9 @@ from .hooks import (
     invoke_hook_with_timeout,
     run_command_hook,
 )
-from .mcp_client import MCPClient, MCPError
+from .mcp_client import MCPClient, MCPError, open_mcp_client
+from .mcp_errors import MCPSessionError
+from .mcp_http import MCPHttpClient, MCPHttpError
 from ..skills import format_skills, select_skills
 
 __all__ = [
@@ -28,5 +30,6 @@ __all__ = [
     "HookTimeoutError", "LifecycleHookContext", "PermissionHookContext",
     "SessionEndHookContext", "SessionStartHookContext", "TurnHookContext",
     "UserPromptHookContext", "invoke_hook_with_timeout", "run_command_hook",
-    "MCPClient", "MCPError", "format_skills", "select_skills",
+    "MCPClient", "MCPError", "MCPSessionError", "MCPHttpClient",
+    "MCPHttpError", "open_mcp_client", "format_skills", "select_skills",
 ]

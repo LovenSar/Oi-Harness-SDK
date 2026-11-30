@@ -186,7 +186,7 @@ class ClientGateTests(unittest.TestCase):
                 request.full_url, 401, "unauthorized", Message(),
                 io.BytesIO(b"invalid token"))
 
-        with mock.patch("adapters.ctf.mcp_http.urllib.request.urlopen",
+        with mock.patch("oi_core.extensions.mcp_http.urllib.request.urlopen",
                         side_effect=urlopen):
             with self.assertRaises(Exception):
                 client.initialize()
