@@ -33,23 +33,38 @@ def _header(headers: Mapping[str, str], name: str) -> str:
 
 
 def _decode_messages(raw: str) -> list[dict]:
-    text = (raw or "").strip()
-    if not text:
-        return [{}]
-    if text.startswith("event:") or text.startswith("data:"):
+    text = raw or ""
+    if not text.strip():
+        return []
+    lines = text.splitlines()
+    if any(line.startswith(("event:", "data:", "id:", "retry:"))
+           for line in lines):
         messages: list[dict] = []
-        for line in text.splitlines():
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if not data:
-                continue
+        data_lines: list[str] = []
+
+        def flush_event() -> None:
+            if not data_lines:
+                return
+            data = "\n".join(data_lines)
+            data_lines.clear()
+            if data == "[DONE]":
+                return
             try:
                 value = json.loads(data)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise MCPHttpError("MCP SSE event was not JSON") from exc
             if isinstance(value, dict):
                 messages.append(value)
+
+        for line in lines:
+            if not line:
+                flush_event()
+            elif line.startswith(":"):
+                continue
+            elif line.startswith("data:"):
+                value = line[5:]
+                data_lines.append(value[1:] if value.startswith(" ") else value)
+        flush_event()
         if not messages:
             raise MCPHttpError("MCP SSE response had no JSON data")
         return messages
@@ -57,12 +72,13 @@ def _decode_messages(raw: str) -> list[dict]:
         value = json.loads(text)
     except ValueError as exc:
         raise MCPHttpError("MCP response was not JSON") from exc
-    return [value] if isinstance(value, dict) else [{}]
+    return [value] if isinstance(value, dict) else []
 
 
 def _decode_body(raw: str) -> dict:
     """Return the last decoded message (compatibility helper)."""
-    return _decode_messages(raw)[-1]
+    messages = _decode_messages(raw)
+    return messages[-1] if messages else {}
 
 
 def _urlopen_transport(url: str, payload: dict, headers: Mapping[str, str],
@@ -153,7 +169,7 @@ class MCPHttpClient:
         session = _header(response_headers, "Mcp-Session-Id")
         if session:
             self.session_id = session
-        if len(body) > self.maximum:
+        if len(body.encode("utf-8")) > self.maximum:
             raise MCPHttpError("MCP response exceeds size limit")
         if status in {404, 410} or (status >= 400 and "session" in body.lower()):
             self.session_id = ""
@@ -174,12 +190,12 @@ class MCPHttpClient:
                                "method": method, "params": params or {}})
         candidates = [message for message in messages
                       if isinstance(message, dict)
+                      and type(message.get("id")) is int
                       and message.get("id") == request_id]
-        message = candidates[-1] if candidates else messages[-1]
-        if not isinstance(message, dict):
-            raise MCPHttpError("MCP response must be an object")
-        if message.get("id") not in (None, request_id):
-            raise MCPHttpError("MCP response id does not match the request")
+        if len(candidates) != 1:
+            raise MCPHttpError(
+                "MCP response must contain exactly one matching request id")
+        message = candidates[0]
         if "error" in message:
             raise MCPHttpError(str(message.get("error")))
         result = message.get("result")

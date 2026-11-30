@@ -44,9 +44,9 @@ class RemoteMCPTests(unittest.TestCase):
     def test_sse_responses_pick_the_matching_request_id(self):
         body = (
             "event: message\n"
-            'data: {"jsonrpc":"2.0","method":"notifications/progress"}\n'
+            'data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n'
             "event: message\n"
-            'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}\n'
+            'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}\n\n'
         )
         transport = FakeTransport([(200, {}, body)])
         client = MCPHttpClient("https://mcp.example/rpc",
@@ -59,6 +59,47 @@ class RemoteMCPTests(unittest.TestCase):
         client = MCPHttpClient("https://mcp.example/rpc",
                                transport=transport)
         with self.assertRaises(MCPHttpError):
+            client.call_tool("echo")
+
+    def test_empty_request_response_is_not_treated_as_success(self):
+        client = MCPHttpClient("https://mcp.example/rpc",
+                               transport=FakeTransport([(202, {}, "")]))
+        with self.assertRaisesRegex(MCPHttpError, "matching request id"):
+            client.call_tool("echo")
+
+    def test_notification_only_sse_is_not_treated_as_request_response(self):
+        body = ('event: message\ndata: '
+                '{"jsonrpc":"2.0","method":"notifications/progress"}\n\n')
+        client = MCPHttpClient("https://mcp.example/rpc",
+                               transport=FakeTransport([(200, {}, body)]))
+        with self.assertRaisesRegex(MCPHttpError, "matching request id"):
+            client.call_tool("echo")
+
+    def test_sse_multiline_data_is_joined_before_json_decode(self):
+        body = ('event: message\n'
+                'data: {"jsonrpc":"2.0",\n'
+                'data: "id":1,"result":{"ok":true}}\n\n')
+        client = MCPHttpClient("https://mcp.example/rpc",
+                               transport=FakeTransport([(200, {}, body)]))
+        self.assertEqual(client.call_tool("echo"), {"ok": True})
+
+    def test_boolean_id_does_not_match_integer_request_id(self):
+        body = json.dumps({"jsonrpc": "2.0", "id": True,
+                           "result": {"ok": True}})
+        client = MCPHttpClient("https://mcp.example/rpc",
+                               transport=FakeTransport([(200, {}, body)]))
+        with self.assertRaisesRegex(MCPHttpError, "matching request id"):
+            client.call_tool("echo")
+
+    def test_multibyte_response_limit_counts_utf8_bytes(self):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1,
+                           "result": {"text": "界" * 600}},
+                          ensure_ascii=False)
+        self.assertLess(len(body), 1024)
+        self.assertGreater(len(body.encode("utf-8")), 1024)
+        client = MCPHttpClient("https://mcp.example/rpc", maximum=1024,
+                               transport=FakeTransport([(200, {}, body)]))
+        with self.assertRaisesRegex(MCPHttpError, "size limit"):
             client.call_tool("echo")
 
     def test_missing_session_is_not_replayed(self):
