@@ -32,6 +32,10 @@ python -m tools.web_chat --port 8767 --workspace _temp/web_chat
 页头 ⚙ 打开配置面板：
 
 - 左栏：供应商列表，可添加、切换、删除（默认供应商不可删）。
+- 添加供应商时可选**API 格式**：
+  - `OpenAI 兼容` → `POST /v1/chat/completions`
+  - `Anthropic Messages` → `POST /v1/messages`，`tool_use` / `thinking`
+    与内核的 `ToolCall` / `reasoning` 自动互转。
 - 右栏：检测连接、同步模型、按 provider 分组搜索。
 - 模型行显示能力标签：👁 多模态、🧠 思考、🔧 工具；点击即切换当前模型。
 - 切换模型会重新读取 `/v1/models`，同步上下文上限、输出上限、思考档位；

@@ -29,6 +29,7 @@ from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
 
+from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
 from .providers import ProviderStore, fetch_models
@@ -139,10 +140,13 @@ class ChatSession:
         active = self.providers.active
         if not active.api_key:
             active.api_key = str(getattr(self.adapter, "api_key", "") or "")
-        if active.base_url:
-            self.adapter.base_url = active.base_url
-        if active.model:
-            self.adapter.model = active.model
+        if active.api_format == "anthropic":
+            self._rebuild_adapter(active)
+        else:
+            if active.base_url:
+                self.adapter.base_url = active.base_url
+            if active.model:
+                self.adapter.model = active.model
         discover = getattr(self.adapter, "discover", None)
         self.capabilities = discover() if callable(discover) else None
         self._ensure_session()
@@ -408,14 +412,33 @@ class ChatSession:
             "source": capabilities.source.value,
         }
 
+    def _rebuild_adapter(self, provider) -> None:
+        """Replace the adapter with the provider's protocol implementation."""
+        if not isinstance(self.adapter, OpenAIChatAdapter):
+            return
+        adapter_class = (AnthropicMessagesAdapter
+                         if provider.api_format == "anthropic" else OpenAIChatAdapter)
+        self.adapter = adapter_class(
+            base_url=provider.base_url,
+            model=provider.model or self.adapter.model,
+            api_key=provider.api_key,
+            timeout=getattr(self.adapter, "timeout", None),
+            stream=getattr(self.adapter, "stream", True),
+            reasoning_effort=getattr(self, "reasoning_effort", "") or "",
+            tool_specs=WEB_TOOL_SPECS,
+            on_delta=self._on_delta)
+
     def apply_provider(self, provider_id: str) -> dict[str, Any]:
         provider = self.providers.select(provider_id)
         if provider is None:
             return {"error": "unknown provider"}
-        self.adapter.base_url = provider.base_url
-        if provider.model:
-            self.adapter.model = provider.model
-        self.adapter.api_key = provider.api_key
+        if isinstance(self.adapter, OpenAIChatAdapter):
+            self._rebuild_adapter(provider)
+        else:
+            self.adapter.base_url = provider.base_url
+            if provider.model:
+                self.adapter.model = provider.model
+            self.adapter.api_key = provider.api_key
         discover = getattr(self.adapter, "discover", None)
         self.capabilities = discover() if callable(discover) else None
         levels = (tuple(self.capabilities.reasoning_levels)
@@ -439,10 +462,10 @@ class ChatSession:
         return self.apply_provider(provider.id)
 
     def add_provider(self, name: str, base_url: str, api_key: str = "",
-                     model: str = "") -> dict[str, Any]:
+                     model: str = "", api_format: str = "openai") -> dict[str, Any]:
         if not base_url.strip():
             return {"error": "base_url is required"}
-        provider = self.providers.add(name, base_url, api_key, model)
+        provider = self.providers.add(name, base_url, api_key, model, api_format)
         return self.apply_provider(provider.id)
 
     def remove_provider(self, provider_id: str) -> dict[str, Any]:
@@ -476,7 +499,8 @@ class ChatSession:
         if action == "add":
             return self.add_provider(
                 str(payload.get("name") or ""), str(payload.get("base_url") or ""),
-                str(payload.get("api_key") or ""), str(payload.get("model") or ""))
+                str(payload.get("api_key") or ""), str(payload.get("model") or ""),
+                str(payload.get("api_format") or "openai"))
         if action == "remove":
             return self.remove_provider(provider_id)
         if action in {"test", "refresh"}:
@@ -485,7 +509,7 @@ class ChatSession:
             provider = self.providers.update(
                 provider_id, name=payload.get("name"),
                 base_url=payload.get("base_url"), api_key=payload.get("api_key"),
-                model=payload.get("model"))
+                model=payload.get("model"), api_format=payload.get("api_format"))
             if provider is None:
                 return {"error": "unknown provider"}
             return self.apply_provider(provider_id)
@@ -497,7 +521,7 @@ class ChatSession:
         adapter = self.adapter
         if not isinstance(adapter, OpenAIChatAdapter):
             return adapter
-        child = OpenAIChatAdapter(
+        child = type(adapter)(
             base_url=adapter.base_url, model=adapter.model,
             api_key=adapter.api_key, timeout=adapter.timeout,
             stream=False,

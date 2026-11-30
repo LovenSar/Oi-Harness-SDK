@@ -184,6 +184,10 @@ PAGE = """<!DOCTYPE html>
         <div id="provider-form" class="hidden">
           <label>名称<input id="pf-name" placeholder="我的网关"></label>
           <label>API 地址<input id="pf-base" placeholder="http://127.0.0.1:3425/v1"></label>
+          <label>API 格式<select id="pf-format">
+            <option value="openai">OpenAI 兼容</option>
+            <option value="anthropic">Anthropic Messages</option>
+          </select></label>
           <label>API Key<input id="pf-key" type="password" placeholder="留空沿用当前内存中的 Key"></label>
           <label>默认模型<input id="pf-model" placeholder="group/auto-balance"></label>
           <div class="form-actions">
@@ -659,7 +663,8 @@ function renderProviders() {
   providerData.providers.forEach((provider) => {
     const item = el('div', 'provider-item' + (provider.id === providerData.active ? ' active' : ''));
     item.appendChild(el('b', '', provider.name));
-    item.appendChild(el('span', '', provider.base_url));
+    item.appendChild(el('span', '', (provider.api_format === 'anthropic'
+      ? 'Anthropic · ' : 'OpenAI · ') + provider.base_url));
     item.onclick = async () => {
       await fetch('/api/providers', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -678,6 +683,7 @@ function renderProviderView() {
   if (!provider) return;
   document.getElementById('pv-name').textContent = provider.name;
   document.getElementById('pv-base').textContent = provider.base_url +
+    ' · ' + (provider.api_format === 'anthropic' ? 'Anthropic Messages' : 'OpenAI 兼容') +
     (provider.api_key_hint ? ' · key ' + provider.api_key_hint : ' · 无 key');
   document.getElementById('pv-remove').style.display =
     provider.id === 'default' ? 'none' : '';
@@ -771,11 +777,12 @@ async function saveProvider() {
   const baseUrl = document.getElementById('pf-base').value.trim();
   const apiKey = document.getElementById('pf-key').value;
   const model = document.getElementById('pf-model').value.trim();
+  const apiFormat = document.getElementById('pf-format').value;
   if (!baseUrl) { pvStatus.textContent = 'API 地址不能为空'; return; }
   const res = await fetch('/api/providers', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({action: 'add', name: name || baseUrl, base_url: baseUrl,
-                          api_key: apiKey, model: model})
+                          api_key: apiKey, model: model, api_format: apiFormat})
   });
   const data = await res.json();
   if (data.error) { pvStatus.textContent = data.error; return; }

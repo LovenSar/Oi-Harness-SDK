@@ -101,6 +101,8 @@ class OpenAIChatAdapter:
         self.output_token_limit = max_output_tokens or DEFAULT_OUTPUT_TOKENS
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
         self.capabilities: ModelCapabilities | None = None
+        self.endpoint = "/chat/completions"
+        self.extra_headers: dict[str, str] = {}
         if stream is None:
             stream = os.environ.get("OI_WEB_STREAM", "1").strip() not in {"0", "false", "off"}
         self.stream = bool(stream)
@@ -149,11 +151,11 @@ class OpenAIChatAdapter:
     # -- transport ----------------------------------------------------
     def _open(self, payload: Mapping[str, Any]):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **self.extra_headers}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request = urllib.request.Request(
-            f"{self.base_url}/chat/completions", data=data,
+            f"{self.base_url}{self.endpoint}", data=data,
             headers=headers, method="POST")
         try:
             return urllib.request.urlopen(request, timeout=self.timeout)

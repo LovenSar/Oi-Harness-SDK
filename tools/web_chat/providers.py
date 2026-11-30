@@ -60,12 +60,16 @@ def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 30.0
     return [model_summary(item) for item in items if isinstance(item, dict)], elapsed
 
 
+API_FORMATS = ("openai", "anthropic")
+
+
 @dataclass
 class ProviderConfig:
     id: str
     name: str
     base_url: str
     model: str = ""
+    api_format: str = "openai"
     api_key: str = ""  # memory only; never serialized
     models: list[dict[str, Any]] = field(default_factory=list)
     last_test: dict[str, Any] | None = None
@@ -76,6 +80,7 @@ class ProviderConfig:
             "name": self.name,
             "base_url": self.base_url,
             "model": self.model,
+            "api_format": self.api_format,
             "has_key": bool(self.api_key),
             "api_key_hint": ("****" + self.api_key[-4:]) if self.api_key else "",
             "models": list(self.models),
@@ -102,11 +107,13 @@ class ProviderStore:
             for item in data.get("providers") or []:
                 if not isinstance(item, dict) or not item.get("id"):
                     continue
+                api_format = str(item.get("api_format") or "openai")
                 provider = ProviderConfig(
                     id=str(item["id"]),
                     name=str(item.get("name") or item["id"]),
                     base_url=str(item.get("base_url") or default_base_url),
-                    model=str(item.get("model") or default_model))
+                    model=str(item.get("model") or default_model),
+                    api_format=api_format if api_format in API_FORMATS else "openai")
                 self._providers[provider.id] = provider
             self.active_id = str(data.get("active") or DEFAULT_PROVIDER_ID)
         if not self._providers:
@@ -123,7 +130,8 @@ class ProviderStore:
             "active": self.active_id,
             "providers": [
                 {"id": provider.id, "name": provider.name,
-                 "base_url": provider.base_url, "model": provider.model}
+                 "base_url": provider.base_url, "model": provider.model,
+                 "api_format": provider.api_format}
                 for provider in self._providers.values()
             ],
         }
@@ -138,11 +146,13 @@ class ProviderStore:
         return self._providers.get(provider_id)
 
     def add(self, name: str, base_url: str, api_key: str = "",
-            model: str = "") -> ProviderConfig:
+            model: str = "", api_format: str = "openai") -> ProviderConfig:
         provider_id = f"p-{uuid4().hex[:8]}"
-        provider = ProviderConfig(id=provider_id, name=name.strip() or provider_id,
-                                  base_url=base_url.strip().rstrip("/"),
-                                  model=model.strip(), api_key=api_key)
+        provider = ProviderConfig(
+            id=provider_id, name=name.strip() or provider_id,
+            base_url=base_url.strip().rstrip("/"),
+            model=model.strip(), api_key=api_key,
+            api_format=api_format if api_format in API_FORMATS else "openai")
         self._providers[provider_id] = provider
         self.active_id = provider_id
         self.save()
@@ -152,11 +162,13 @@ class ProviderStore:
         provider = self._providers.get(provider_id)
         if provider is None:
             return None
-        for key in ("name", "base_url", "api_key", "model"):
+        for key in ("name", "base_url", "api_key", "model", "api_format"):
             if key in fields and fields[key] is not None:
                 value = str(fields[key])
                 if key == "base_url":
                     value = value.strip().rstrip("/")
+                if key == "api_format" and value not in API_FORMATS:
+                    continue
                 setattr(provider, key, value)
         self.save()
         return provider
