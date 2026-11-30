@@ -149,13 +149,13 @@ class OpenAIChatAdapter:
             self.output_token_limit = limit
 
     # -- transport ----------------------------------------------------
-    def _open(self, payload: Mapping[str, Any]):
+    def _open(self, payload: Mapping[str, Any], path: str | None = None):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json", **self.extra_headers}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         request = urllib.request.Request(
-            f"{self.base_url}{self.endpoint}", data=data,
+            f"{self.base_url}{path or self.endpoint}", data=data,
             headers=headers, method="POST")
         try:
             return urllib.request.urlopen(request, timeout=self.timeout)
@@ -180,8 +180,9 @@ class OpenAIChatAdapter:
                 kind=ModelErrorKind.TIMEOUT if timed_out else ModelErrorKind.CONNECTION,
                 retryable=True) from exc
 
-    def _post(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        with self._open(payload) as response:
+    def _post(self, payload: Mapping[str, Any],
+              path: str | None = None) -> dict[str, Any]:
+        with self._open(payload, path) as response:
             return json.loads(response.read().decode("utf-8"))
 
     def _stream_chunks(self, payload: Mapping[str, Any]):
@@ -352,7 +353,8 @@ class OpenAIChatAdapter:
     def _assemble(self, *, text: str, reasoning: str, tool_calls: Sequence[ToolCall],
                   finish_reason: str, input_tokens: Any, output_tokens: Any,
                   elapsed: float, ttft: float | None,
-                  streaming: bool) -> ModelResponse:
+                  streaming: bool,
+                  extra_metrics: Mapping[str, Any] | None = None) -> ModelResponse:
         message = {"content": text}
         if reasoning:
             message["reasoning_content"] = reasoning
@@ -371,7 +373,8 @@ class OpenAIChatAdapter:
             request_attempts=1,
             reasoning=reasoning,
             metrics={"ttft_seconds": self.last_ttft, "model": self.model,
-                     "stream": streaming, "elapsed_seconds": round(elapsed, 3)},
+                     "stream": streaming, "elapsed_seconds": round(elapsed, 3),
+                     **(dict(extra_metrics) if extra_metrics else {})},
         )
 
     @staticmethod

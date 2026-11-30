@@ -137,3 +137,138 @@ class ThinkingBudgetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CitationTests(unittest.TestCase):
+    def test_blocking_text_citations_are_collected(self):
+        adapter = make_adapter(stream=False)
+        adapter._post = lambda payload: {
+            "content": [{"type": "text", "text": "quoted", "citations": [
+                {"type": "char_location", "document_index": 0, "start": 1,
+                 "end": 3, "cited_text": "ab"}]}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 2},
+        }
+
+        response = adapter._complete([{"role": "user", "content": "x"}], None)
+
+        self.assertEqual(response.metrics["citations"][0]["cited_text"], "ab")
+
+    def test_streaming_citations_delta_is_collected(self):
+        adapter = make_adapter(stream=True)
+        adapter._stream_chunks = lambda payload: iter([
+            {"type": "message_start", "message": {"usage": {"input_tokens": 1}}},
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "text"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "text_delta", "text": "q"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "citations_delta",
+                       "citation": {"type": "char_location", "cited_text": "ab"}}},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+             "usage": {"output_tokens": 2}},
+        ])
+
+        response = adapter._complete([{"role": "user", "content": "x"}], None)
+
+        self.assertEqual(response.text, "q")
+        self.assertEqual(len(response.metrics["citations"]), 1)
+
+
+class ContentBlockTests(unittest.TestCase):
+    def test_document_blocks_pass_through(self):
+        adapter = make_adapter()
+        _, converted = adapter._convert_messages([
+            {"role": "user", "content": [
+                {"type": "document",
+                 "source": {"type": "file", "file_id": "f1"}}]}])
+        self.assertEqual(converted[0]["content"][0]["type"], "document")
+        self.assertEqual(converted[0]["content"][0]["source"]["file_id"], "f1")
+
+    def test_file_block_helper(self):
+        block = AnthropicMessagesAdapter.file_block("f1", media_type="text/plain")
+        self.assertEqual(block["type"], "document")
+        self.assertEqual(block["source"]["file_id"], "f1")
+        self.assertEqual(block["source"]["media_type"], "text/plain")
+
+
+class StaticCapabilityTests(unittest.TestCase):
+    def test_official_endpoint_without_catalog_uses_the_static_table(self):
+        adapter = make_adapter()
+        adapter.model = "claude-opus-5-5-20260101"
+        adapter._get_json = lambda path: (_ for _ in ()).throw(RuntimeError("404"))
+
+        capabilities = adapter.discover()
+
+        self.assertEqual(capabilities.context_window_tokens, 200_000)
+        self.assertTrue(capabilities.supports_reasoning)
+        self.assertIn("static_fallback", capabilities.assumed_fields)
+
+    def test_catalog_wins_over_the_static_table(self):
+        adapter = make_adapter()
+        adapter.model = "claude-opus-5-5"
+        adapter._get_json = lambda path: {"data": [{
+            "id": "claude-opus-5-5", "context_window": 1_000_000,
+            "max_output_tokens": 128_000}]}
+
+        capabilities = adapter.discover()
+
+        self.assertEqual(capabilities.context_window_tokens, 1_000_000)
+
+
+class BatchAndFileMethodTests(unittest.TestCase):
+    def test_batch_methods_use_batch_paths(self):
+        adapter = make_adapter()
+        posts: list[str | None] = []
+        gets: list[str] = []
+        adapter._post = lambda payload, path=None: posts.append(path) or {"id": "b1"}
+        adapter._get_json = lambda path: gets.append(path) or {"id": "b1"}
+
+        adapter.create_batch([{"custom_id": "1", "params": {}}])
+        adapter.get_batch("b1")
+        adapter.list_batches(limit=5)
+        adapter.cancel_batch("b1")
+
+        self.assertEqual(posts, ["/messages/batches", "/messages/batches/b1/cancel"])
+        self.assertEqual(gets, ["/messages/batches/b1", "/messages/batches?limit=5"])
+
+    def test_upload_file_builds_a_multipart_body(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        adapter = make_adapter()
+
+        class FakeResponse:
+            def __init__(self, body):
+                self.body = body
+
+            def read(self):
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        seen = {}
+
+        def fake_request(method, path, *, body=None, headers=None):
+            seen["method"] = method
+            seen["path"] = path
+            seen["body"] = body
+            seen["headers"] = headers
+            return FakeResponse(b'{"id": "file_1"}')
+
+        adapter._request_raw = fake_request
+        with TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "a.txt"
+            sample.write_text("hello", encoding="utf-8")
+            result = adapter.upload_file(sample, mime_type="text/plain",
+                                         purpose="user_data")
+
+        self.assertEqual(result["id"], "file_1")
+        self.assertEqual(seen["path"], "/files")
+        self.assertIn(b"hello", seen["body"])
+        self.assertIn(b"purpose", seen["body"])
+        self.assertIn("multipart/form-data", seen["headers"]["Content-Type"])

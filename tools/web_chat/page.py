@@ -550,9 +550,11 @@ source.onmessage = (event) => {
   }
   else if (kind === 'model_response') {
     if (!currentAnswerWrap && data.text) addAssistant(data.text);
-    addEvent('model_response', data.finish_reason, {
-      input_tokens: data.input_tokens, output_tokens: data.output_tokens,
-      reasoning_chars: data.reasoning_chars, metrics: data.metrics}, data.ts);
+    addEvent('model_response',
+      data.finish_reason + (data.citation_count ? ' · ' + data.citation_count + ' citations' : ''),
+      {input_tokens: data.input_tokens, output_tokens: data.output_tokens,
+       reasoning_chars: data.reasoning_chars, citations: data.citations,
+       metrics: data.metrics}, data.ts);
     currentThink = null;
     currentAnswerWrap = null;
   }

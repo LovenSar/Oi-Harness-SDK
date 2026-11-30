@@ -16,12 +16,17 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
+import urllib.request
+from pathlib import Path
 from typing import Any, Mapping, Sequence
+from uuid import uuid4
 
 from oi_core.contracts import ToolCall
 from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 
-from .model import OpenAIChatAdapter
+from .model import OpenAIChatAdapter, _coerce_kind
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -41,6 +46,36 @@ _STOP_REASONS = {
     "max_tokens": "length",
     "pause_turn": "stop",
     "refusal": "stop",
+}
+
+# Fallback for endpoints without a capability catalog (the native Anthropic
+# API historically exposes /v1/models with ids only).  Values are conservative
+# and marked ASSUMED: the catalog, when present, always wins.
+STATIC_CAPABILITIES: dict[str, ModelCapabilities] = {
+    "claude-fable-5-1": ModelCapabilities(
+        context_window_tokens=1_000_000, max_output_tokens=64_000,
+        supports_tools=True, supports_reasoning=True,
+        reasoning_levels=("low", "medium", "high", "max"),
+        supports_streaming=True, source=CapabilitySource.ASSUMED,
+        assumed_fields=("static_fallback",)),
+    "claude-opus-5-5": ModelCapabilities(
+        context_window_tokens=200_000, max_output_tokens=64_000,
+        supports_tools=True, supports_reasoning=True,
+        reasoning_levels=("low", "medium", "high", "max"),
+        supports_streaming=True, source=CapabilitySource.ASSUMED,
+        assumed_fields=("static_fallback",)),
+    "claude-sonnet-5-5": ModelCapabilities(
+        context_window_tokens=200_000, max_output_tokens=64_000,
+        supports_tools=True, supports_reasoning=True,
+        reasoning_levels=("low", "medium", "high", "max"),
+        supports_streaming=True, source=CapabilitySource.ASSUMED,
+        assumed_fields=("static_fallback",)),
+    "claude-haiku-5-5": ModelCapabilities(
+        context_window_tokens=200_000, max_output_tokens=8_192,
+        supports_tools=True, supports_reasoning=True,
+        reasoning_levels=("low", "medium", "high"),
+        supports_streaming=True, source=CapabilitySource.ASSUMED,
+        assumed_fields=("static_fallback",)),
 }
 
 
@@ -98,6 +133,14 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 continue
             blocks: list[dict[str, Any]] = []
             content = message.get("content")
+            if isinstance(content, list):
+                # Already in Anthropic block form (for example a document or
+                # image block built by the caller); pass it through.
+                passthrough = [dict(block) for block in content
+                               if isinstance(block, Mapping)]
+                if passthrough:
+                    append(role, passthrough)
+                    continue
             if content:
                 blocks.append({"type": "text", "text": str(content)})
             for call in message.get("tool_calls") or []:
@@ -178,6 +221,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         content = body.get("content") or []
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
+        citations: list[dict[str, Any]] = []
         calls: list[ToolCall] = []
         for index, block in enumerate(content):
             if not isinstance(block, Mapping):
@@ -185,6 +229,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             kind = block.get("type")
             if kind == "text":
                 text_parts.append(str(block.get("text") or ""))
+                citations.extend(dict(item) for item in block.get("citations") or []
+                                 if isinstance(item, Mapping))
             elif kind == "thinking":
                 reasoning_parts.append(str(block.get("thinking") or ""))
             elif kind == "tool_use":
@@ -201,13 +247,15 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             finish_reason=_STOP_REASONS.get(str(body.get("stop_reason") or ""), "stop"),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
-            elapsed=elapsed, ttft=elapsed, streaming=streaming)
+            elapsed=elapsed, ttft=elapsed, streaming=streaming,
+            extra_metrics={"citations": citations} if citations else None)
 
     def _stream_response(self, payload: Mapping[str, Any], started: float) -> "Any":
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         blocks: dict[int, dict[str, Any]] = {}
         usage: dict[str, Any] = {}
+        citations: list[dict[str, Any]] = []
         stop_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
@@ -252,6 +300,10 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                         self._emit_delta("reasoning", piece)
                 elif delta_type == "input_json_delta":
                     target["json"] += str(delta.get("partial_json") or "")
+                elif delta_type == "citations_delta":
+                    citation = delta.get("citation")
+                    if isinstance(citation, Mapping):
+                        citations.append(dict(citation))
             elif kind == "message_delta":
                 delta = chunk.get("delta") or {}
                 stop_reason = str(delta.get("stop_reason") or stop_reason)
@@ -291,7 +343,121 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             output_tokens=usage.get("output_tokens"),
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at else None,
-            streaming=True)
+            streaming=True,
+            extra_metrics={"citations": citations} if citations else None)
 
 
-__all__ = ["AnthropicMessagesAdapter", "THINKING_BUDGETS"]
+    # -- low-level requests ------------------------------------------
+    def _request_raw(self, method: str, path: str, *,
+                     body: bytes | None = None,
+                     headers: Mapping[str, str] | None = None):
+        merged = {"anthropic-version": ANTHROPIC_VERSION}
+        if self.api_key:
+            merged["x-api-key"] = self.api_key
+            merged["Authorization"] = f"Bearer {self.api_key}"
+        if headers:
+            merged.update(headers)
+        request = urllib.request.Request(
+            f"{self.base_url}{path}", data=body, headers=merged, method=method)
+        try:
+            return urllib.request.urlopen(request, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            kind, retryable = _coerce_kind(exc.code)
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:400]
+            except Exception:
+                pass
+            raise ModelRequestError(
+                f"HTTP {exc.code}: {detail}", kind=kind, retryable=retryable,
+                status_code=exc.code) from exc
+        except TimeoutError as exc:
+            raise ModelRequestError("request timed out", kind=ModelErrorKind.TIMEOUT,
+                                    retryable=True) from exc
+        except urllib.error.URLError as exc:
+            raise ModelRequestError(
+                f"connection failed: {exc}", kind=ModelErrorKind.CONNECTION,
+                retryable=True) from exc
+
+    # -- files --------------------------------------------------------
+    def upload_file(self, path: str | Path, *,
+                    mime_type: str = "application/octet-stream",
+                    purpose: str = "") -> dict[str, Any]:
+        """Upload one file and return the provider payload (contains ``id``)."""
+        file_path = Path(path)
+        content = file_path.read_bytes()
+        boundary = f"----oi{uuid4().hex}"
+        chunks = [(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; '
+            f'filename="{file_path.name}"\r\n'
+            f"Content-Type: {mime_type}\r\n\r\n").encode("utf-8"), content]
+        if purpose:
+            chunks.append((
+                f"\r\n--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="purpose"\r\n\r\n'
+                f"{purpose}\r\n").encode("utf-8"))
+        chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(chunks)
+        with self._request_raw(
+                "POST", "/files", body=body,
+                headers={"Content-Type":
+                         f"multipart/form-data; boundary={boundary}"}) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def list_files(self, *, limit: int = 20) -> dict[str, Any]:
+        return self._get_json(f"/files?limit={max(1, int(limit))}")
+
+    def get_file(self, file_id: str) -> dict[str, Any]:
+        return self._get_json(f"/files/{file_id}")
+
+    def delete_file(self, file_id: str) -> dict[str, Any]:
+        with self._request_raw("DELETE", f"/files/{file_id}") as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+
+    @staticmethod
+    def file_block(file_id: str, *,
+                   media_type: str = "application/pdf") -> dict[str, Any]:
+        """Content block referencing an uploaded file (for ``content`` lists)."""
+        return {"type": "document",
+                "source": {"type": "file", "file_id": file_id,
+                           "media_type": media_type}}
+
+    # -- batches ------------------------------------------------------
+    def create_batch(self, requests: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        return self._post({"requests": list(requests)}, path="/messages/batches")
+
+    def get_batch(self, batch_id: str) -> dict[str, Any]:
+        return self._get_json(f"/messages/batches/{batch_id}")
+
+    def list_batches(self, *, limit: int = 20) -> dict[str, Any]:
+        return self._get_json(f"/messages/batches?limit={max(1, int(limit))}")
+
+    def cancel_batch(self, batch_id: str) -> dict[str, Any]:
+        return self._post({}, path=f"/messages/batches/{batch_id}/cancel")
+
+    def batch_results(self, batch_id: str) -> str:
+        """Return the raw JSONL result stream for one finished batch."""
+        with self._request_raw(
+                "GET", f"/messages/batches/{batch_id}/results") as response:
+            return response.read().decode("utf-8", "replace")
+
+    # -- capability fallback -----------------------------------------
+    def _static_capabilities(self) -> ModelCapabilities | None:
+        for prefix, capabilities in STATIC_CAPABILITIES.items():
+            if prefix in self.model:
+                return capabilities
+        return None
+
+    def discover(self) -> ModelCapabilities | None:
+        capabilities = super().discover()
+        if capabilities is not None and capabilities.context_window_tokens:
+            return capabilities
+        fallback = self._static_capabilities()
+        if fallback is not None:
+            self.apply_capabilities(fallback)
+            return fallback
+        return capabilities
+
+
+__all__ = ["AnthropicMessagesAdapter", "STATIC_CAPABILITIES", "THINKING_BUDGETS"]

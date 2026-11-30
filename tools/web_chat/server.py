@@ -261,6 +261,7 @@ class ChatSession:
                            "content": str(item.get("content") or "")[:600]}
                           for item in request_messages[-12:]])
         metrics = dict(getattr(response, "metrics", {}) or {})
+        citations = list(metrics.get("citations") or [])
         self.hub.publish(
             "model_response",
             text=str(getattr(response, "text", "") or ""),
@@ -268,6 +269,8 @@ class ChatSession:
             input_tokens=getattr(response, "input_tokens", None),
             output_tokens=getattr(response, "output_tokens", None),
             reasoning_chars=len(reasoning),
+            citation_count=len(citations),
+            citations=citations[:10],
             metrics=metrics)
         self.hub.publish(
             "log", level="info",
