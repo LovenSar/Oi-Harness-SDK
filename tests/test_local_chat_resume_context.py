@@ -51,8 +51,11 @@ class ResumeContextTests(unittest.TestCase):
                 store.create_session("resume-long", template._session_metadata(), history)
 
                 agent = FakeAgent()
+                # The budget must sit below the history's own estimate: the
+                # estimator reports tokens, not bytes, so a 20k budget no
+                # longer fits this history and nothing would be folded.
                 with mock.patch.dict(os.environ,
-                                     {"CHAT_RESUME_MAX_INPUT_TOKENS": "20000"}):
+                                     {"CHAT_RESUME_MAX_INPUT_TOKENS": "12000"}):
                     chat = local_chat.Chat(agent, work, None, store=store,
                                            session_id="resume-long")
                     with redirect_stdout(io.StringIO()):
@@ -60,7 +63,7 @@ class ResumeContextTests(unittest.TestCase):
 
                 self.assertTrue(agent.seen)
                 first_request = json.loads(agent.seen[0])
-                self.assertLessEqual(estimate_request_tokens(first_request, 0), 20000)
+                self.assertLessEqual(estimate_request_tokens(first_request, 0), 12000)
                 self.assertEqual(first_request[0],
                                  {"role": "system", "content": SYSTEM_MARKER})
                 self.assertEqual(first_request[1]["role"], "user")
