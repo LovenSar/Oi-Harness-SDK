@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,7 @@ class SessionManager:
         self._approval = bool(approval)
         self.records: list[dict[str, Any]] = []
         self._sessions: dict[str, ChatSession] = {}
+        self._journal_counts: dict[str, int] = {}
         self.active_id = ""
         self._load()
 
@@ -113,6 +115,29 @@ class SessionManager:
         return next((record for record in self.records
                      if record["id"] == session_id), None)
 
+    def _journal_message_count(self, record: dict[str, Any]) -> int:
+        """Message count straight from the journal of a not-yet-open session.
+
+        Instantiation would fetch the model catalog over the network, so the
+        sidebar preview reads the SQLite file read-only instead.  A session
+        that is not open cannot run, so caching the number is safe.
+        """
+        path = Path(record["workspace"]) / "journal" / "runtime.db"
+        if not path.is_file():
+            return 0
+        try:
+            connection = sqlite3.connect(
+                f"file:{path.as_posix()}?mode=ro", uri=True)
+            try:
+                row = connection.execute(
+                    "select count(*) from messages where session_id = ?",
+                    (record["id"],)).fetchone()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            return 0
+        return int(row[0]) if row else 0
+
     @property
     def active(self) -> ChatSession:
         session = self._sessions.get(self.active_id)
@@ -149,13 +174,21 @@ class SessionManager:
         items = []
         for record in self.records:
             session = self._sessions.get(record["id"])
+            if session is not None:
+                count = len(session.messages)
+                status = session.status
+                busy = bool(session.busy)
+            else:
+                if record["id"] not in self._journal_counts:
+                    self._journal_counts[record["id"]] = self._journal_message_count(record)
+                count = self._journal_counts[record["id"]]
+                status = "idle"
+                busy = False
             items.append({
                 "id": record["id"], "name": record["name"],
                 "created": record["created"], "workspace": record["workspace"],
                 "journal": str(Path(record["workspace"]) / "journal"),
-                "status": session.status if session is not None else "idle",
-                "busy": bool(session.busy) if session is not None else False,
-                "messages": len(session.messages) if session is not None else 0,
+                "status": status, "busy": busy, "messages": count,
             })
         return {"active": self.active_id, "sessions": items}
 

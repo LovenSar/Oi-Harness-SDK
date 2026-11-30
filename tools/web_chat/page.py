@@ -117,6 +117,7 @@ PAGE = """<!DOCTYPE html>
                   border: 1px solid #f0c7c2; color: var(--error); background: #fff;
                   cursor: pointer; }
   .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  .note { color: var(--muted); font-size: 11.5px; padding: 2px 2px 6px; }
   #stats { position: fixed; right: 14px; bottom: 14px; z-index: 10;
            background: rgba(32,36,42,.92); color: #fff; border-radius: 10px;
            padding: 8px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace;
@@ -303,7 +304,12 @@ function el(tag, cls, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function clearEmpty() { if (empty && empty.parentNode) empty.remove(); }
+function clearEmpty() {
+  if (empty && empty.parentNode) empty.remove();
+  // resetView() rebuilds the placeholder, so drop every empty-state node,
+  // not just the one captured at load time.
+  chat.querySelectorAll('.empty').forEach((node) => node.remove());
+}
 function scrollChat() { chat.scrollTop = chat.scrollHeight; }
 function scrollPane(pane) { pane.scrollTop = pane.scrollHeight; }
 
@@ -544,6 +550,49 @@ function renderSessions() {
     sessionList.appendChild(item);
   });
 }
+function renderHistory(messages, total) {
+  const list = messages || [];
+  // Drop the reset placeholder before painting; otherwise it sits above the
+  // restored conversation forever.
+  chat.querySelectorAll('.empty').forEach((node) => node.remove());
+  let toolResults = 0;
+  const toolCalls = {};
+  list.forEach((message) => {
+    const role = message.role;
+    if (role === 'system') return;
+    if (role === 'user') {
+      addUser(String(message.content || ''));
+      return;
+    }
+    if (role === 'assistant') {
+      const content = String(message.content || '');
+      if (content) addAssistant(content);
+      (message.tool_calls || []).forEach((call) => {
+        const name = (call.function || {}).name;
+        if (name) toolCalls[name] = (toolCalls[name] || 0) + 1;
+      });
+      return;
+    }
+    if (role === 'tool') toolResults += 1;
+  });
+  if (total && total > list.length) {
+    chat.insertBefore(el('div', 'note',
+      '仅显示最近 ' + list.length + ' 条，共 ' + total + ' 条；完整记录在 journal。'),
+      chat.firstChild);
+  }
+  const names = Object.keys(toolCalls);
+  if (names.length || toolResults) {
+    const summary = names.map(
+      (name) => (toolCalls[name] > 1 ? name + ' ×' + toolCalls[name] : name)).join(' · ');
+    chat.appendChild(el('div', 'note',
+      '本段历史含 ' + summary + ' 共 ' + toolResults +
+      ' 次工具输出，已在预览中折叠；完整内容见 journal 与事件流。'));
+  }
+  if (!chat.childElementCount) {
+    chat.appendChild(el('div', 'empty', '这个会话还没有消息。'));
+  }
+  scrollChat();
+}
 function resetView() {
   chat.innerHTML = '';
   eventsPane.innerHTML = '';
@@ -569,7 +618,8 @@ async function switchSession(request) {
     return false;
   }
   resetView();
-  await refresh();
+  const data = await refresh();
+  renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
   return true;
 }
@@ -645,7 +695,11 @@ async function refresh() {
       }
     }
     (data.subagents || []).forEach(mergeSubagent);
-  } catch (err) { metaEl.textContent = 'state unavailable'; }
+    return data;
+  } catch (err) {
+    metaEl.textContent = 'state unavailable';
+    return null;
+  }
 }
 async function sendMessage() {
   const text = input.value.trim();
@@ -685,7 +739,9 @@ document.querySelectorAll('.tabs button').forEach((button) => {
 let source = null;
 function connectEvents() {
   if (source) source.close();
-  source = new EventSource('/api/events');
+  // History is painted from /api/state; start the stream at the tail so the
+  // same events are not rendered twice.
+  source = new EventSource('/api/events?cursor=latest');
   source.onopen = () => { metaEl.textContent = 'connected'; refresh(); };
   source.onerror = () => { metaEl.textContent = 'reconnecting…'; };
   source.onmessage = onEvent;
@@ -975,9 +1031,13 @@ document.getElementById('pf-cancel').onclick = () => {
 document.getElementById('pf-save').onclick = saveProvider;
 document.getElementById('new-session').onclick = newSession;
 
+async function init() {
+  const data = await refresh();
+  renderHistory(data && data.messages, data && data.message_count);
+  connectEvents();
+}
 renderSubagents();
-refresh();
-connectEvents();
+init();
 </script>
 </body>
 </html>

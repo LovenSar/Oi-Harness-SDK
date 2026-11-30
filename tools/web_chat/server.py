@@ -22,7 +22,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from oi_core.engine import AgentRuntime, RuntimeHooks
@@ -67,6 +67,8 @@ LIVE_WINDOW_SECONDS = 2.0
 # needs a small tail to paint the panel; unbounded payloads make the UI crawl.
 STATE_MESSAGE_LIMIT = 100
 STATE_EVENT_LIMIT = 200
+# Tool outputs dominate a preview; the journal keeps the full text.
+STATE_TOOL_PREVIEW_CHARS = 400
 
 
 class EventHub:
@@ -95,6 +97,11 @@ class EventHub:
     def snapshot(self, limit: int = 300) -> list[dict[str, Any]]:
         with self._condition:
             return list(self._items)[-limit:]
+
+    def current_sequence(self) -> int:
+        """Latest sequence; SSE starts here when history is painted separately."""
+        with self._condition:
+            return self._sequence
 
 
 class HubLogHandler(logging.Handler):
@@ -646,6 +653,32 @@ class ChatSession:
                 self.adapter.reasoning_effort = str(effort)
         return {"ok": True, "reasoning_effort": self.reasoning_effort}
 
+    def _preview_messages(self, limit: int = STATE_MESSAGE_LIMIT) -> list[dict[str, Any]]:
+        """Pick a readable tail for the UI: start at a user turn, trim tool text.
+
+        A plain tail slice can open with an orphan tool result, which makes the
+        repainted transcript look like the conversation lost its prompts.
+        """
+        total = len(self.messages)
+        if not total:
+            return []
+        start = max(0, total - limit)
+        floor = max(0, start - limit)
+        for index in range(start, floor - 1, -1):
+            if self.messages[index].get("role") == "user":
+                start = index
+                break
+        preview: list[dict[str, Any]] = []
+        for message in self.messages[start:]:
+            item = dict(message)
+            if item.get("role") == "tool":
+                text = str(item.get("content") or "")
+                if len(text) > STATE_TOOL_PREVIEW_CHARS:
+                    item["content"] = (text[:STATE_TOOL_PREVIEW_CHARS]
+                                       + "\n…（预览已截断）")
+            preview.append(item)
+        return preview
+
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             now = time.monotonic()
@@ -655,7 +688,7 @@ class ChatSession:
             window_seconds = max(0.2, now - window[0][0]) if window else 0.0
             # The state payload is a preview: the UI renders live events and
             # only needs the recent tail.  Full history stays in the journal.
-            recent_messages = self.messages[-STATE_MESSAGE_LIMIT:]
+            recent_messages = self._preview_messages()
             return {
                 "busy": self.busy,
                 "status": self.status,
@@ -911,6 +944,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
         cursor = 0
+        query = parse_qs(urlparse(self.path).query)
+        start_at_latest = (query.get("cursor") or [""])[0] == "latest"
         last_event_id = self.headers.get("Last-Event-ID", "")
         if last_event_id:
             try:
@@ -919,12 +954,16 @@ class ChatHandler(BaseHTTPRequestHandler):
                 cursor = 0
         current = self.session
         current_id = self.manager.active_id
+        if start_at_latest and not last_event_id:
+            cursor = current.hub.current_sequence()
         try:
             while True:
                 if self.manager.active_id != current_id:
                     current_id = self.manager.active_id
                     current = self.manager.active
-                    cursor = 0
+                    # The client repaints history from the journal on switch;
+                    # start the stream at the tail so nothing is doubled.
+                    cursor = current.hub.current_sequence()
                     self.wfile.write(b": switched\n\n")
                     self.wfile.flush()
                 events = current.hub.wait(cursor, 15)

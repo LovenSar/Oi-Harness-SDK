@@ -16,7 +16,8 @@ from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
 
 from tools.web_chat.model import OpenAIChatAdapter
 from tools.web_chat.page import PAGE
-from tools.web_chat.server import ChatSession, serve
+from tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, ChatSession,
+                                   serve)
 
 
 class FakeModel:
@@ -153,6 +154,40 @@ class SessionTests(unittest.TestCase):
             try:
                 session.busy = True
                 self.assertFalse(session.start_run("again"))
+            finally:
+                session.close()
+
+
+class HistoryPreviewTests(unittest.TestCase):
+    def test_preview_starts_at_a_user_turn_and_trims_tool_text(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                session.messages = [
+                    {"role": "system", "content": "s"},
+                    {"role": "user", "content": "the prompt"},
+                ]
+                for index in range(60):
+                    session.messages.append({
+                        "role": "assistant", "content": "",
+                        "tool_calls": [{"id": f"c{index}", "type": "function",
+                                        "function": {"name": "bash",
+                                                     "arguments": "{}"}}]})
+                    session.messages.append({
+                        "role": "tool", "tool_call_id": f"c{index}",
+                        "content": "x" * 1000})
+                session.messages.append({"role": "assistant", "content": "final"})
+
+                preview = session.snapshot()["messages"]
+
+                self.assertEqual(preview[0]["role"], "user")
+                self.assertEqual(preview[0]["content"], "the prompt")
+                tool = next(item for item in preview if item["role"] == "tool")
+                self.assertLessEqual(len(tool["content"]),
+                                     STATE_TOOL_PREVIEW_CHARS + 20)
+                self.assertIn("预览已截断", tool["content"])
+                self.assertEqual(session.snapshot()["message_count"],
+                                 len(session.messages))
             finally:
                 session.close()
 

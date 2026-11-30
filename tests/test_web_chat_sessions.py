@@ -79,6 +79,26 @@ class SessionManagerTests(unittest.TestCase):
             finally:
                 manager.close_all()
 
+    def test_sidebar_counts_messages_of_a_not_yet_open_session(self):
+        with TemporaryDirectory() as tmp:
+            first = self._manager(tmp)
+            try:
+                first_id = first.active_id
+                first.active.store.append_messages(
+                    first_id, [{"role": "user", "content": "kept"}])
+                first.create("second")
+            finally:
+                first.close_all()
+
+            again = self._manager(tmp)
+            try:
+                record = next(item for item in again.snapshot()["sessions"]
+                              if item["id"] == first_id)
+                # System prompt plus the appended user turn.
+                self.assertEqual(record["messages"], 2)
+            finally:
+                again.close_all()
+
     def test_index_survives_a_restart(self):
         with TemporaryDirectory() as tmp:
             first = self._manager(tmp)
