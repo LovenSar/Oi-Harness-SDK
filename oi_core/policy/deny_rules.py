@@ -74,7 +74,24 @@ def command_text(request) -> str:
 
 
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "ash"})
+# Wrappers that only launch another program. They change nothing about what
+# the inner command does, so the inner command is what a deny rule must see.
+_LAUNCHERS = frozenset({
+    "nohup", "setsid", "stdbuf", "nice", "ionice", "time", "command",
+    "builtin", "exec",
+})
 _MAX_UNWRAP_DEPTH = 4
+
+# Long options that are equivalent to their short spelling. Only the ones a
+# deny rule cares about are listed; the map is keyed by the long option name
+# and holds the short spelling it implies.
+_LONG_OPTION_ALIASES = {
+    "--recursive": "-r",
+    "--force": "-f",
+    "--no-preserve-root": "",
+    "--preserve-root": "",
+    "--dir": "-d",
+}
 
 
 def _quote_aware_segments(text: str) -> list[str]:
@@ -150,7 +167,7 @@ def _command_substitutions(text: str) -> list[str]:
 
 
 def _unwrap_shell(segment: str) -> str:
-    """Strip ``sudo``/``env`` wrappers and unwrap ``bash -c '<script>'``.
+    """Strip ``sudo``/``env``/launcher wrappers and unwrap ``bash -c '<script>'``.
 
     Returns an empty string when there is nothing to unwrap.
     """
@@ -173,6 +190,14 @@ def _unwrap_shell(segment: str) -> str:
                     "=" in tokens[index] or tokens[index].startswith("-")):
                 index += 1
             continue
+        if base in _LAUNCHERS:
+            # A launcher only starts the next program; skip it and any
+            # options of its own so the inner command becomes visible.
+            stripped = True
+            index += 1
+            while index < len(tokens) and tokens[index].startswith("-"):
+                index += 1
+            continue
         if base in _SHELLS:
             rest = tokens[index + 1:]
             if "-c" in rest:
@@ -184,6 +209,52 @@ def _unwrap_shell(segment: str) -> str:
     if stripped and index < len(tokens):
         return " ".join(tokens[index:])
     return ""
+
+
+def _short_option_form(command: str) -> str:
+    """Rewrite long options to their short spelling.
+
+    ``rm --recursive --force /`` and ``rm -rf /`` are the same request, so a
+    deny rule written for one must cover the other. Only the options listed in
+    ``_LONG_OPTION_ALIASES`` are rewritten; everything else is left alone.
+    """
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return command
+    if not tokens:
+        return command
+    rewritten: list[str] = []
+    # Short flags that came from long options are merged into one cluster, so
+    # ``--recursive --force`` becomes ``-rf`` rather than ``-r -f``.
+    pending_flags: list[str] = []
+    changed = False
+
+    def flush() -> None:
+        if pending_flags:
+            rewritten.append("-" + "".join(pending_flags))
+            pending_flags.clear()
+
+    for token in tokens:
+        name = token.split("=", 1)[0]
+        if name in _LONG_OPTION_ALIASES:
+            replacement = _LONG_OPTION_ALIASES[name]
+            value = token.split("=", 1)[1] if "=" in token else None
+            changed = True
+            if not replacement:
+                continue
+            if replacement.startswith("-") and len(replacement) == 2:
+                pending_flags.append(replacement[1])
+                continue
+            flush()
+            rewritten.append(replacement + (("=" + value) if value else ""))
+            continue
+        flush()
+        rewritten.append(token)
+    flush()
+    if not changed:
+        return command
+    return " ".join(rewritten)
 
 
 def command_variants(command: str) -> list[str]:
@@ -206,6 +277,9 @@ def command_variants(command: str) -> list[str]:
         if depth > _MAX_UNWRAP_DEPTH:
             return
         add(text)
+        short_form = _short_option_form(text)
+        if short_form != text:
+            add(short_form)
         for segment in _quote_aware_segments(text):
             add(segment)
             for inner in _command_substitutions(segment):

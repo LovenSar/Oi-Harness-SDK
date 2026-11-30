@@ -72,6 +72,28 @@ class DenyVariantTests(unittest.TestCase):
     def test_default_rules_are_not_empty(self):
         self.assertGreaterEqual(len(default_deny_rules()), 5)
 
+    def test_a_launcher_wrapper_is_stripped(self):
+        # nohup only starts the next program; it changes nothing about what
+        # the inner command does.
+        self.assertTrue(_denied(_request(
+            "bash", {"command": "nohup rm -rf /"})))
+
+    def test_long_options_match_their_short_spelling(self):
+        self.assertTrue(_denied(_request(
+            "bash", {"command": "rm --recursive --force /"})))
+
+    def test_the_root_preserving_flag_is_stripped(self):
+        self.assertTrue(_denied(_request(
+            "bash", {"command": "rm -rf / --no-preserve-root"})))
+
+    def test_a_launcher_wrapper_does_not_deny_a_harmless_command(self):
+        self.assertFalse(_denied(_request(
+            "bash", {"command": "nohup sleep 100 &"})))
+
+    def test_long_options_do_not_deny_a_harmless_command(self):
+        self.assertFalse(_denied(_request(
+            "bash", {"command": "rm -rf /tmp/workdir --force"})))
+
 
 if __name__ == "__main__":
     unittest.main()
