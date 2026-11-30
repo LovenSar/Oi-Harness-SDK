@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 import unittest
+from unittest import mock
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunResult, RunStatus
@@ -46,6 +47,48 @@ class AsyncDispatchTests(unittest.TestCase):
         self.assertEqual(receipt.status, "completed")
         self.assertEqual(receipt.summary, "child done")
         self.assertTrue(future.done())
+
+    def test_dispatch_many_preserves_handles_when_a_later_request_is_rejected(self):
+        release = threading.Event()
+
+        class Child:
+            def run(self):
+                release.wait(10)
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child, max_children=1)
+        futures = dispatcher.dispatch_many([
+            SubagentRequest(task="one", label="one"),
+            SubagentRequest(task="two", label="two"),
+        ])
+        self.assertEqual(len(futures), 2)
+        with self.assertRaises(SubtaskLimitError):
+            futures[1].result(timeout=1)
+        release.set()
+        self.assertEqual(futures[0].result(timeout=10).status, "completed")
+
+    def test_thread_start_failure_releases_budget_and_active_label(self):
+        class Child:
+            def run(self):
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child, max_children=1)
+        with mock.patch("oi_core.tasks.subagent.threading.Thread.start",
+                        side_effect=RuntimeError("thread unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                dispatcher.dispatch_async(
+                    SubagentRequest(task="one", label="failed-start"))
+        future = dispatcher.dispatch_async(
+            SubagentRequest(task="two", label="next"))
+        self.assertEqual(future.result(timeout=10).status, "completed")
 
     def test_dispatch_many_runs_children_at_the_same_time(self):
         barrier = threading.Barrier(2, timeout=10)
@@ -153,6 +196,21 @@ class AsyncDispatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dispatcher.dispatch_async(SubagentRequest(task="two", label="same"))
         release.set()
+
+    def test_a_completed_label_cannot_be_reused(self):
+        class Child:
+            def run(self):
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child)
+        first = dispatcher.dispatch_async(SubagentRequest(task="one", label="same"))
+        self.assertEqual(first.result(timeout=10).status, "completed")
+        with self.assertRaisesRegex(ValueError, "already been used"):
+            dispatcher.dispatch_async(SubagentRequest(task="two", label="same"))
 
 
 if __name__ == "__main__":

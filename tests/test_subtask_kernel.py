@@ -50,6 +50,13 @@ class SubtaskKernelTests(unittest.TestCase):
             kernel.create_child(
                 "deep", kernel.derive_budget(), depth=3)
 
+    def test_child_ids_are_unique_for_the_kernel_lifetime(self):
+        kernel = SubtaskKernel(self._parent())
+        kernel.create_child("same", kernel.derive_budget(), depth=1)
+        kernel.record_success("same", summary="finished")
+        with self.assertRaisesRegex(SubtaskLimitError, "already been used"):
+            kernel.create_child("same", kernel.derive_budget(), depth=1)
+
     def test_concurrent_children_capped_at_two(self):
         parent = self._parent()
         kernel = SubtaskKernel(parent)

@@ -256,20 +256,51 @@ class SubagentDispatcher:
                                   name=f"subagent-{prepared.child_id}",
                                   daemon=True)
         future._attach(thread)
-        thread.start()
+        try:
+            thread.start()
+        except BaseException as exc:
+            try:
+                self._kernel.record_failure(
+                    prepared.child_id,
+                    f"child thread could not start: {type(exc).__name__}: {exc}"[:300])
+            except Exception:
+                pass
+            finally:
+                with self._cancel_lock:
+                    self._active_children.discard(prepared.child_id)
+                    self._child_cancels.pop(prepared.child_id, None)
+            future._resolve(error=exc)
+            raise
         return future
 
     def dispatch_many(self, requests: list[SubagentRequest]) -> list[SubagentFuture]:
-        """并行启动多个子会话，返回各自的句柄。"""
-        return [self.dispatch_async(request) for request in requests]
+        """并行启动多个子会话，每个输入都对应一个可等待句柄。
+
+        A bad request or a full concurrency limit is stored on that request's
+        future instead of aborting the collection and hiding earlier futures.
+        """
+        futures: list[SubagentFuture] = []
+        for request in requests:
+            child_id = request.label or f"child-{uuid4().hex[:8]}"
+            normalized = replace(request, label=child_id)
+            try:
+                future = self.dispatch_async(normalized)
+            except Exception as exc:
+                future = SubagentFuture(
+                    child_id=child_id, session_id="",
+                    cancel_event=threading.Event())
+                future._resolve(error=exc)
+            futures.append(future)
+        return futures
 
     def _prepare(self, request: SubagentRequest) -> _PreparedChild:
         """预留预算并构建子运行时，但不执行。"""
         child_id = request.label or f"child-{uuid4().hex[:8]}"
         cancel_event = threading.Event()
         with self._cancel_lock:
-            if child_id in self._active_children:
-                raise ValueError(f"subagent label {child_id!r} is already running")
+            if child_id in self._child_cancels:
+                raise ValueError(
+                    f"subagent label {child_id!r} has already been used")
             self._active_children.add(child_id)
             self._child_cancels[child_id] = cancel_event
         request = replace(request, cancel_event=cancel_event)

@@ -376,6 +376,8 @@ class SubtaskKernel:
                 raise SubtaskLimitError("fork worker tag refuses a recursive child")
             if depth > self._max_depth:
                 raise SubtaskLimitError("subtask nesting depth exceeds the limit")
+            if any(spec.child_id == child_id for spec in self._children):
+                raise SubtaskLimitError("child id has already been used")
             # Count children that are still running, not every child this
             # parent ever started: a finished child releases its slot.
             active = sum(1 for spec in self._children
