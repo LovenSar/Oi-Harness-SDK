@@ -61,8 +61,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agent_runtime.budget import estimate_request_tokens
-from agent_runtime.context import (OverflowRecovery, compact_messages_to_fit,
-                                   summary_budget_chars)
+from agent_runtime.context import (LlmAutoCompactor, OverflowRecovery,
+                                   compact_messages_to_fit, summary_budget_chars)
 from agent_runtime.contracts import (ProtocolError, RunRequest, RunStatus, SessionSpec, ToolCall,
                                      ToolResult)
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
@@ -578,8 +578,9 @@ class LocalChatTaskAdapter(TaskAdapter):
     def build_runtime(self, *, cancel_event=None):
         context_messages = (deepcopy(self.chat.messages) if self.chat.store
                             else self.chat.messages)
+        model_adapter = LegacyModelAdapter(self.chat.runtime_model())
         runtime = AgentRuntime(
-            LegacyModelAdapter(self.chat.runtime_model()),
+            model_adapter,
             ChatToolExecutor(self.chat, self.calls_by_id, self.results_by_id),
             context_messages,
             tool_specs=self.chat.tool_specs,
@@ -608,6 +609,7 @@ class LocalChatTaskAdapter(TaskAdapter):
             cancel_event=cancel_event,
             task_id=self.task_id,
             overflow_recovery=self.chat.overflow_recovery,
+            auto_compact=LlmAutoCompactor(model_adapter.complete),
         )
         self._runtime = runtime
         self.chat._active_budget = runtime.request_budget
