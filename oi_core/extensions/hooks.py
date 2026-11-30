@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -357,19 +358,68 @@ class CommandHookError(RuntimeError):
     """An external hook failed or returned a malformed decision."""
 
 
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """Kill a hook process and everything it started.
+
+    ``subprocess.run`` only kills the direct child on timeout, so a hook that
+    spawned helpers leaves them running. The shell tool already uses a Windows
+    job object for this; the hook path needs the same treatment.
+    """
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=5, check=False)
+        except Exception:
+            pass
+        if process.poll() is None:
+            try:
+                process.kill()
+            except Exception:
+                pass
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            process.kill()
+        except Exception:
+            pass
+
+
+def _run_hook_process(spec: CommandHookSpec, data: str,
+                       environment: Mapping[str, str]) -> subprocess.CompletedProcess:
+    """Run the hook process and hold on to its handle.
+
+    ``subprocess.run`` does not expose the process, so a timeout could only
+    kill the direct child. Running the process directly keeps the handle and
+    lets the timeout path clear the whole tree.
+    """
+    process = subprocess.Popen(
+        list(spec.argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, env=dict(environment),
+        start_new_session=(os.name != "nt"))
+    try:
+        stdout, stderr = process.communicate(data, timeout=spec.timeout_seconds)
+    except subprocess.TimeoutExpired as exc:
+        _kill_process_tree(process)
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except Exception:
+            stdout, stderr = "", ""
+        raise HookTimeoutError(
+            f"command hook exceeded {spec.timeout_seconds}s timeout") from exc
+    return subprocess.CompletedProcess(
+        process.args, process.returncode, stdout, stderr)
+
+
 def run_command_hook(spec: CommandHookSpec, payload: Mapping[str, Any], *,
                      decide: bool) -> ToolHookDecision | None:
     """Run one command hook and translate its result into a decision."""
     data = json.dumps(payload, ensure_ascii=False, default=str)
     environment = dict(os.environ)
     environment.update(dict(spec.env))
-    try:
-        completed = subprocess.run(
-            list(spec.argv), input=data, text=True, capture_output=True,
-            timeout=spec.timeout_seconds, env=environment)
-    except subprocess.TimeoutExpired as exc:
-        raise HookTimeoutError(
-            f"command hook exceeded {spec.timeout_seconds}s timeout") from exc
+    completed = _run_hook_process(spec, data, environment)
     if completed.returncode == 2:
         reason = (completed.stderr or completed.stdout or "").strip()
         return ToolHookDecision(False, reason=(reason or "blocked by command hook")[:1000])
