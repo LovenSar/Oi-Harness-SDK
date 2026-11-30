@@ -6,12 +6,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from oi_core.contracts import ToolHookDecision
+from oi_core.contracts import ProtocolError, ToolHookDecision
 from oi_core.engine.adapters import RuntimeHooks
 from oi_core.extensions.hooks import (
+    CommandHookError,
+    CommandHookSpec,
     HOOK_SLOTS,
     HookRegistration,
     HookSlotSpec,
+    TurnHookContext,
 )
 
 
@@ -72,6 +75,11 @@ class HookSlotTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             hooks.call("custom.strict", object())
 
+    def test_declared_context_type_is_checked_before_hooks_run(self):
+        hooks = RuntimeHooks()
+        with self.assertRaises(ProtocolError):
+            hooks.call("session_end", object())
+
 
 class CommandHookTests(unittest.TestCase):
     def test_untrusted_command_hooks_never_run(self):
@@ -83,7 +91,7 @@ class CommandHookTests(unittest.TestCase):
             spec = hooks.register_command_hook(
                 "turn_start", [sys.executable, "-c", script], trusted=False)
             self.assertEqual(hooks.pending_command_hooks, (spec,))
-            hooks.call("turn_start", object())
+            hooks.call("turn_start", TurnHookContext("s", "r", 0, "start"))
             self.assertFalse(marker.exists())
 
     def test_trusting_the_digest_activates_a_command_hook(self):
@@ -96,7 +104,7 @@ class CommandHookTests(unittest.TestCase):
                 "turn_start", [sys.executable, "-c", script], trusted=False)
             hooks.trust_command_hook(spec.digest)
             self.assertEqual(hooks.pending_command_hooks, ())
-            hooks.call("turn_start", object())
+            hooks.call("turn_start", TurnHookContext("s", "r", 0, "start"))
             self.assertTrue(marker.exists())
 
     def test_a_command_hook_can_block_a_tool_call(self):
@@ -122,6 +130,22 @@ class CommandHookTests(unittest.TestCase):
         decision = hooks.call("before_tool", object())
         self.assertFalse(decision.allow)
         self.assertIn("no shell for you", decision.reason)
+
+    def test_missing_or_non_boolean_allow_fails_closed(self):
+        for output in ("{}", '{"allow":"false"}'):
+            with self.subTest(output=output):
+                hooks = RuntimeHooks()
+                script = f"print({output!r})"
+                hooks.register_command_hook(
+                    "before_tool", [sys.executable, "-c", script], trusted=True)
+                with self.assertRaises(CommandHookError):
+                    hooks.call("before_tool", object())
+
+    def test_trust_digest_covers_timeout_policy(self):
+        base = (sys.executable, "-c", "pass")
+        short = CommandHookSpec("turn_start", base, timeout_seconds=1)
+        long = CommandHookSpec("turn_start", base, timeout_seconds=10)
+        self.assertNotEqual(short.digest, long.digest)
 
 
 if __name__ == "__main__":

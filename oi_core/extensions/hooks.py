@@ -347,7 +347,8 @@ class CommandHookSpec:
         """Stable sha256 over slot, argv and extra environment."""
         payload = json.dumps(
             {"slot": self.slot, "argv": list(self.argv),
-             "env": [list(item) for item in self.env]},
+             "env": [list(item) for item in self.env],
+             "timeout_seconds": self.timeout_seconds},
             ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -387,15 +388,29 @@ def run_command_hook(spec: CommandHookSpec, payload: Mapping[str, Any], *,
         raise CommandHookError("command hook returned invalid JSON") from exc
     if not isinstance(parsed, Mapping):
         raise CommandHookError("command hook must return a JSON object")
+    allow = parsed.get("allow")
+    if type(allow) is not bool:
+        raise CommandHookError("command hook decision must contain boolean allow")
+    force_continue = parsed.get("force_continue", False)
+    if type(force_continue) is not bool:
+        raise CommandHookError("command hook force_continue must be boolean")
+    reason = parsed.get("reason", "")
+    stop_reason = parsed.get("stop_reason", "")
+    if not isinstance(reason, str) or not isinstance(stop_reason, str):
+        raise CommandHookError("command hook reasons must be text")
+    arguments = parsed.get("arguments")
+    context = parsed.get("context")
+    if arguments is not None and not isinstance(arguments, Mapping):
+        raise CommandHookError("command hook arguments must be an object")
+    if context is not None and not isinstance(context, Mapping):
+        raise CommandHookError("command hook context must be an object")
     return ToolHookDecision(
-        bool(parsed.get("allow", True)),
-        reason=str(parsed.get("reason") or ""),
-        arguments=parsed.get("arguments") if isinstance(
-            parsed.get("arguments"), Mapping) else None,
-        context=parsed.get("context") if isinstance(
-            parsed.get("context"), Mapping) else None,
-        force_continue=bool(parsed.get("force_continue", False)),
-        stop_reason=str(parsed.get("stop_reason") or ""),
+        allow,
+        reason=reason,
+        arguments=arguments,
+        context=context,
+        force_continue=force_continue,
+        stop_reason=stop_reason,
     )
 
 

@@ -328,6 +328,11 @@ class RuntimeHooks:
         """按来源优先级执行责任链。block 优先，context/arguments 高优先级覆盖低优先级。"""
         if event not in self._slot_specs:
             raise ValueError(f"unknown hook event {event}")
+        expected_context = self._slot_specs[event].context_type
+        if expected_context is not None and (
+                len(args) != 1 or not isinstance(args[0], expected_context)):
+            raise ProtocolError(
+                f"{event} hook requires one {expected_context.__name__} context")
         merged, first_error = self._invoke_chain(event, args)
         self._raise_chain_error(event, merged, first_error)
         return self._final_decision(event, merged)
@@ -438,7 +443,7 @@ def _merge_hook_decision(higher: ToolHookDecision | None,
         reason=reason,
         arguments=higher.arguments if higher.arguments is not None else lower.arguments,
         context=higher.context if higher.context is not None else lower.context,
-        force_continue=bool(allow and (higher.force_continue or lower.force_continue)),
+        force_continue=bool(higher.force_continue or lower.force_continue),
         stop_reason=higher.stop_reason or lower.stop_reason,
     )
 
