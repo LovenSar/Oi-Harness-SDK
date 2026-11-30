@@ -635,6 +635,14 @@ def record_trial(bb: dict, pattern: str, assigned: str, reward: float, worked: s
 # patch.object(agent, ...) 注入点；core 装配经 DomainServices 注入客户端。
 LLM_RETRIES = max(1, int(os.environ.get("LLM_RETRIES", "3")))
 LLM_MAX_RETRY_DELAY = 60
+# 备用模型：主模型连接/超时连续失败达阈值后切换。默认指向本机 auto-balance
+# 网关；部署时可用 LLM_FALLBACK_BASE_URL / LLM_FALLBACK_MODEL 覆盖。
+LLM_FALLBACK_BASE_URL = os.environ.get(
+    "LLM_FALLBACK_BASE_URL", "http://127.0.0.1:3425").strip()
+LLM_FALLBACK_MODEL = os.environ.get(
+    "LLM_FALLBACK_MODEL", "group/auto-balance").strip()
+LLM_FALLBACK_API_KEY = os.environ.get("LLM_FALLBACK_API_KEY", "").strip()
+_FALLBACK_MODEL_CLIENT = None
 
 if _ctf_model_client is not None:
     _MODEL_EVENT_HOOK = _ctf_model_client.ModelEventHook()
@@ -676,6 +684,72 @@ def _default_model_client():
     client.max_tokens = LLM_MAX_TOKENS
     client.max_retry_delay = LLM_MAX_RETRY_DELAY
     return client
+
+
+def _fallback_environ():
+    """Environment overlay that points the model client at the fallback gateway.
+
+    The broker entries are removed on purpose: a fallback must go straight to
+    its own endpoint instead of reusing the primary broker session.
+    """
+    environ = dict(os.environ)
+    for name in ("CORTEX_AGENT_URL", "CORTEX_AGENT_TOKEN"):
+        environ.pop(name, None)
+    environ["LLM_BASE_URL"] = LLM_FALLBACK_BASE_URL
+    environ["LLM_MODEL"] = LLM_FALLBACK_MODEL
+    # Local gateways ignore the token, but ModelClient refuses an empty key.
+    environ["LLM_API_KEY"] = LLM_FALLBACK_API_KEY or "local"
+    return environ
+
+
+def _fallback_model_client():
+    """Lazily build and refresh the fallback model client."""
+    global _FALLBACK_MODEL_CLIENT
+    if _ctf_model_client is None:
+        raise RuntimeError("model client is unavailable")
+    if _FALLBACK_MODEL_CLIENT is None:
+        _FALLBACK_MODEL_CLIENT = _ctf_model_client.ModelClient(
+            meter=_ctf_usage.default_meter,
+            transport=request_json,
+            session_headers=gateway_session_headers,
+            redact=redact,
+            log=log,
+            environ=_fallback_environ(),
+            session_id=LLM_SESSION_ID,
+            event_hook=_MODEL_EVENT_HOOK,
+            timing_var=HTTP_TIMING,
+            current_timing=current_timing,
+            time_module=time,
+            max_tokens=LLM_MAX_TOKENS,
+            timeout=LLM_TIMEOUT,
+            retries=LLM_RETRIES,
+            max_retry_delay=LLM_MAX_RETRY_DELAY,
+        )
+    client = _FALLBACK_MODEL_CLIENT
+    client._transport = request_json
+    client._session_headers = gateway_session_headers
+    client._redact = redact
+    client._log = log
+    client._time = time
+    client._current_timing = current_timing
+    client.retries = LLM_RETRIES
+    client.timeout = LLM_TIMEOUT
+    client.max_tokens = LLM_MAX_TOKENS
+    client.max_retry_delay = LLM_MAX_RETRY_DELAY
+    return client
+
+
+def _llm_fallback_once(messages, max_tokens, timeout):
+    return _fallback_model_client().once(messages, max_tokens, timeout)
+
+
+def llm_fallback(messages, max_tokens=None, timeout=None, cancel_event=None,
+                 attempt_guard=None, deadline=None):
+    """Call the fallback model through the same retry/transport contract."""
+    return _fallback_model_client().complete(
+        messages, max_tokens=max_tokens, timeout=timeout,
+        cancel_event=cancel_event, attempt_guard=attempt_guard, deadline=deadline,
+        once_fn=_llm_fallback_once)
 
 
 def set_model_event_hook(hook):
@@ -1477,6 +1551,26 @@ def build_ctf_run_adapter(task, state, messages, started, cancel_event=None,
             llm_max_tokens=LLM_MAX_TOKENS,
             llm_retries=LLM_RETRIES,
         )
+    fallback_model = None
+    if LLM_FALLBACK_MODEL and CTFModelAdapter is not None:
+        try:
+            _fallback_model_client()
+        except Exception as exc:
+            log(f"[!] fallback model unavailable: {exc}")
+        else:
+            fallback_model = CTFModelAdapter(
+                lambda history, attempt_guard=None, cancel_event=None,
+                       deadline=None, max_tokens=None: llm_fallback(
+                    list(history), cancel_event=cancel_event,
+                    attempt_guard=attempt_guard, deadline=deadline,
+                    max_tokens=max_tokens),
+                parse_tool_calls,
+                read_only_tools=READ_ONLY_TOOLS,
+                max_output_tokens=LLM_MAX_TOKENS,
+                reasoning=lambda: _fallback_model_client().reasoning.get(),
+                begin_usage=begin_model_usage,
+                usage_snapshot=model_usage_snapshot,
+            )
     services = DomainServices(
         log=log,
         redact=redact,
@@ -1498,6 +1592,7 @@ def build_ctf_run_adapter(task, state, messages, started, cancel_event=None,
         submission_text=submission_text,
         submit_flag=submit_flag,
         model_adapter_cls=CTFModelAdapter,
+        fallback_model=fallback_model,
         runtime_cls=AgentRuntime,
         policy_cls=CapabilityPolicy,
         journal_cls=CTFRunJournal,
