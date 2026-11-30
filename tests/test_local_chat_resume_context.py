@@ -17,6 +17,7 @@ import local_chat  # noqa: E402
 from agent_runtime.budget import estimate_request_tokens  # noqa: E402
 from agent_runtime.storage import SQLiteRuntimeStore  # noqa: E402
 from local_chat_fakes import FakeAgent  # noqa: E402
+from oi_core.budget import reset_token_ratio  # noqa: E402
 
 SYSTEM_MARKER = "SYSTEM MARKER: resume context"
 TASK_MARKER = "TASK MARKER: investigate the resumed challenge"
@@ -39,6 +40,13 @@ def build_history() -> list[dict]:
 
 
 class ResumeContextTests(unittest.TestCase):
+    def setUp(self):
+        # The bytes-to-token calibration pool is process-wide: a provider
+        # reply recorded by an earlier test moves the estimate, and this
+        # case depends on the estimate to decide whether folding happens.
+        reset_token_ratio()
+        self.addCleanup(reset_token_ratio)
+
     def test_oversized_history_is_compacted_before_the_first_model_request(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
