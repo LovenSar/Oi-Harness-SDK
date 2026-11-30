@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -178,3 +180,61 @@ class LocalChatSubagentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SingleChildCancelTests(unittest.TestCase):
+    def _slow_dispatcher(self):
+        parent = RequestAttemptBudget(10, 180)
+        started = threading.Event()
+
+        class SlowChild:
+            def __init__(self, event):
+                self.event = event
+
+            def run(self):
+                started.set()
+                while not self.event.is_set():
+                    time.sleep(0.005)
+                return RunResult(RunStatus.CANCELLED, [], 0, (), (),
+                                 run_id="child-run")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=SlowChild(request.cancel_event),
+                                session_id=f"session-{child_id}")
+
+        return SubagentDispatcher(parent, build_child=build_child), started
+
+    def test_cancel_stops_one_child_and_returns_a_cancelled_receipt(self):
+        dispatcher, started = self._slow_dispatcher()
+        results = []
+        thread = threading.Thread(
+            target=lambda: results.append(
+                dispatcher.dispatch(SubagentRequest(task="slow", label="slow"))))
+        thread.start()
+        self.assertTrue(started.wait(2.0))
+
+        self.assertTrue(dispatcher.cancel("slow"))
+        thread.join(2.0)
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results[0].status, "cancelled")
+        # The receipt keeps the raw RunStatus; the ledger outcome is canonical.
+        self.assertEqual(dispatcher.refs, ("subtask:slow:parent_cancelled",))
+
+    def test_cancel_unknown_child_returns_false(self):
+        dispatcher, _ = self._slow_dispatcher()
+        self.assertFalse(dispatcher.cancel("ghost"))
+
+    def test_cancel_all_marks_every_child(self):
+        dispatcher, started = self._slow_dispatcher()
+        results = []
+        thread = threading.Thread(
+            target=lambda: results.append(
+                dispatcher.dispatch(SubagentRequest(task="slow", label="slow"))))
+        thread.start()
+        self.assertTrue(started.wait(2.0))
+
+        self.assertEqual(dispatcher.cancel_all(), 1)
+        thread.join(2.0)
+
+        self.assertEqual(results[0].status, "cancelled")

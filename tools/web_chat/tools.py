@@ -31,6 +31,8 @@ class WebToolExecutor:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.allow_write = allow_write
+        # Set by ChatSession once its bridge exists; None disables the tool.
+        self.subagent_bridge = None
 
     def _resolve(self, value: Any) -> Path:
         candidate = Path(str(value))
@@ -47,6 +49,7 @@ class WebToolExecutor:
             "read_file": self._read_file,
             "write_file": self._write_file,
             "list_dir": self._list_dir,
+            "subagent": self._subagent,
         }.get(call.name)
         if handler is None:
             return _fail(call, f"unknown tool: {call.name}", "rejected")
@@ -98,6 +101,25 @@ class WebToolExecutor:
         path.write_text(content, encoding="utf-8")
         return ToolResult(call_id=call.id, name=call.name,
                           output=f"wrote {len(content)} chars to {path}")
+
+    def _subagent(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        bridge = self.subagent_bridge
+        if bridge is None:
+            return _fail(call, "subagent dispatch is not available in this session",
+                         "rejected")
+        from oi_core.tasks.subagent import SubagentRequest
+        from .subagents import subagent_receipt_text
+        request = SubagentRequest(
+            task=str(args.get("task") or ""),
+            label=str(args.get("label") or ""),
+            max_turns=int(args.get("max_turns") or 0),
+            max_request_attempts=(int(args["max_request_attempts"])
+                                  if args.get("max_request_attempts") else None),
+            max_model_tokens=(int(args["max_model_tokens"])
+                              if args.get("max_model_tokens") else None))
+        receipt = bridge.dispatch(request)
+        return ToolResult(call_id=call.id, name=call.name,
+                          output=_clip(subagent_receipt_text(receipt)))
 
     def _list_dir(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         path = self._resolve(args.get("path") or ".")

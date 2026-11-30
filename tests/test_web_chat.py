@@ -90,7 +90,8 @@ class FakeToolModel(FakeModel):
 
 class PageTests(unittest.TestCase):
     def test_page_has_chat_events_logs_and_sse(self):
-        for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程"):
+        for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程",
+                       "子代理", "/api/subagent/cancel"):
             self.assertIn(marker, PAGE)
 
 
@@ -115,6 +116,15 @@ class SessionTests(unittest.TestCase):
                 finished = [event for event in session.hub.snapshot()
                             if event["kind"] == "run_finished"][-1]
                 self.assertEqual(finished["status"], "completed")
+            finally:
+                session.close()
+
+    def test_subagent_cancel_without_a_dispatch_returns_false(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                self.assertFalse(session.cancel_subagent("ghost"))
+                self.assertEqual(session.snapshot()["subagents"], [])
             finally:
                 session.close()
 

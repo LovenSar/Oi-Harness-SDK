@@ -31,6 +31,7 @@ from oi_core.tools import TOOL_SPECS, ToolSpec
 
 from .model import OpenAIChatAdapter
 from .page import PAGE
+from .subagents import SUBAGENT_TOOL_SPEC, WebSubagentBridge
 from .tools import WebToolExecutor
 
 WEB_TOOL_SPECS = {
@@ -44,6 +45,7 @@ WEB_TOOL_SPECS = {
                            max_output_chars=4000),
     "list_dir": ToolSpec("list_dir", ("path",), read_only=True, parallel_safe=True,
                          capabilities=("filesystem.read",), micro_compactable=True),
+    "subagent": SUBAGENT_TOOL_SPEC,
 }
 
 SYSTEM_PROMPT = (
@@ -56,7 +58,7 @@ SYSTEM_PROMPT = (
 # A capability listed only in approval_required is "missing but approvable":
 # CapabilityPolicy returns REQUIRE_APPROVAL instead of DENY for it.
 APPROVAL_CAPABILITIES = frozenset({"filesystem.write", "shell.exec"})
-GRANTED_CAPABILITIES = frozenset({"filesystem.read"})
+GRANTED_CAPABILITIES = frozenset({"filesystem.read", "subagent.dispatch"})
 LIVE_WINDOW_SECONDS = 2.0
 
 
@@ -124,6 +126,12 @@ class ChatSession:
             base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
             on_delta=self._on_delta)
         self.executor = executor if executor is not None else WebToolExecutor(self.workspace)
+        self.subagent_bridge = WebSubagentBridge(
+            self, tool_specs=WEB_TOOL_SPECS, executor=self.executor,
+            max_children=8)
+        self.executor.subagent_bridge = self.subagent_bridge
+        self.subagent_max_turns = 6
+        self.active_run_id = ""
         discover = getattr(self.adapter, "discover", None)
         self.capabilities = discover() if callable(discover) else None
         self._ensure_session()
@@ -332,6 +340,8 @@ class ChatSession:
             else:
                 runtime = self._runtime(self.messages)
             run_id = runtime.run_id
+            self.active_run_id = run_id
+            self.subagent_bridge.bind(runtime.request_budget, run_id)
             self.hub.publish("run_started", run_id=run_id,
                              messages=len(self.messages),
                              workspace=str(self.workspace),
@@ -371,6 +381,34 @@ class ChatSession:
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+
+    # -- subagents ----------------------------------------------------
+    def new_child_adapter(self) -> Any:
+        """A non-streaming adapter for a child; tests may inject a fake parent."""
+        adapter = self.adapter
+        if not isinstance(adapter, OpenAIChatAdapter):
+            return adapter
+        child = OpenAIChatAdapter(
+            base_url=adapter.base_url, model=adapter.model,
+            api_key=adapter.api_key, timeout=adapter.timeout,
+            stream=False,
+            tool_specs={name: spec for name, spec in WEB_TOOL_SPECS.items()
+                        if name != "subagent"})
+        if self.capabilities is not None:
+            child.apply_capabilities(self.capabilities)
+        return child
+
+    def child_system_prompt(self, extra: str) -> str:
+        system = ""
+        if self.messages and self.messages[0].get("role") == "system":
+            system = str(self.messages[0].get("content") or "")
+        return f"{system}\n{extra}".strip()
+
+    def cancel_subagent(self, child_id: str) -> bool:
+        return self.subagent_bridge.cancel(child_id)
+
+    def cancel_all_subagents(self) -> int:
+        return self.subagent_bridge.cancel_all()
 
     # -- approvals ----------------------------------------------------
     def _pending_approval_records(self) -> list[dict[str, Any]]:
@@ -505,6 +543,7 @@ class ChatSession:
                                     if self._run_started else 0.0),
                 },
                 "pending_approvals": self.pending_approvals,
+                "subagents": self.subagent_bridge.snapshot(),
             }
 
     def reset(self) -> None:
@@ -641,6 +680,15 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/reject":
             self._json(self.session.reject(
                 str(body.get("run_id") or ""), str(body.get("call_id") or "")))
+            return
+        if path == "/api/subagent/cancel":
+            child_id = str(body.get("child_id") or "")
+            self._json({"ok": self.session.cancel_subagent(child_id),
+                        "child_id": child_id})
+            return
+        if path == "/api/subagent/cancel_all":
+            self._json({"ok": True,
+                        "cancelled": self.session.cancel_all_subagents()})
             return
         if path == "/api/reset":
             self.session.reset()

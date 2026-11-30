@@ -79,6 +79,20 @@ PAGE = """<!DOCTYPE html>
   .logline { font: 12px/1.5 ui-monospace, Consolas, monospace; padding: 2px 0;
              border-bottom: 1px solid #f4f5f7; white-space: pre-wrap; }
   .logline.error { color: var(--error); }
+  .agent { border: 1px solid #dbe7f6; border-radius: 9px; padding: 8px 10px;
+           margin: 0 0 8px; background: #f8fbff; font-size: 12.5px; }
+  .agent .head { display: flex; align-items: center; gap: 8px; }
+  .agent .name { font-weight: 650; color: #1e40af; }
+  .agent .status { margin-left: auto; font-size: 11px; padding: 1px 7px;
+                   border-radius: 8px; background: #e8f1ff; color: var(--accent); }
+  .agent .status.completed, .agent .status.answered { background: #e7f6ec; color: var(--ok); }
+  .agent .status.cancelled, .agent .status.budget_exceeded { background: #fdecea; color: var(--error); }
+  .agent .task { color: #475569; margin: 4px 0; }
+  .agent .meta { color: var(--muted); font: 11.5px/1.4 ui-monospace, Consolas, monospace; }
+  .agent .summary { color: #334155; margin-top: 4px; white-space: pre-wrap; }
+  .agent button { margin-top: 6px; padding: 3px 9px; border-radius: 6px;
+                  border: 1px solid #f0c7c2; color: var(--error); background: #fff;
+                  cursor: pointer; }
   .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
   #stats { position: fixed; right: 14px; bottom: 14px; z-index: 10;
            background: rgba(32,36,42,.92); color: #fff; border-radius: 10px;
@@ -114,10 +128,12 @@ PAGE = """<!DOCTYPE html>
   <aside>
     <div class="tabs">
       <button data-pane="events" class="active">事件</button>
+      <button data-pane="subagents">子代理</button>
       <button data-pane="logs">日志</button>
       <button data-pane="state">状态</button>
     </div>
     <div class="pane active" id="pane-events"></div>
+    <div class="pane" id="pane-subagents"></div>
     <div class="pane" id="pane-logs"></div>
     <div class="pane" id="pane-state"><pre id="state-json" class="logline"></pre></div>
   </aside>
@@ -135,6 +151,7 @@ const metaEl = document.getElementById('meta');
 const eventsPane = document.getElementById('pane-events');
 const logsPane = document.getElementById('pane-logs');
 const stateEl = document.getElementById('state-json');
+const subagentsPane = document.getElementById('pane-subagents');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
 const effort = document.getElementById('effort');
@@ -143,6 +160,7 @@ const taskTokEl = document.getElementById('tasktok');
 const runTokEl = document.getElementById('runtok');
 let busy = false;
 let toolCards = {};
+let agentRecords = {};
 let currentThink = null;
 let currentAnswer = null;
 let currentAnswerWrap = null;
@@ -280,6 +298,49 @@ function addLog(level, message) {
   while (logsPane.childElementCount > 500) logsPane.firstChild.remove();
   scrollPane(logsPane);
 }
+function mergeSubagent(record) {
+  if (!record || !record.child_id) return;
+  agentRecords[record.child_id] = Object.assign(
+    agentRecords[record.child_id] || {child_id: record.child_id}, record);
+  renderSubagents();
+}
+function renderSubagents() {
+  subagentsPane.innerHTML = '';
+  const records = Object.values(agentRecords);
+  if (!records.length) {
+    subagentsPane.appendChild(el('div', 'empty', '还没有子代理。让模型调用 subagent 工具。'));
+    return;
+  }
+  records.forEach((record) => {
+    const card = el('div', 'agent');
+    const head = el('div', 'head');
+    head.appendChild(el('span', 'name', '🤖 ' + record.child_id));
+    head.appendChild(el('span', 'status ' + (record.status || ''),
+                         record.status || 'running'));
+    card.appendChild(head);
+    card.appendChild(el('div', 'task', String(record.task || '').slice(0, 200)));
+    card.appendChild(el('div', 'meta',
+      'turns=' + (record.turns || 0) + ' · events=' + (record.events || 0) +
+      ' · usage=' + JSON.stringify(record.usage || {})));
+    if (record.summary) {
+      card.appendChild(el('div', 'summary', String(record.summary).slice(0, 240)));
+    }
+    if (record.status === 'running' || record.status === 'cancelling') {
+      const stop = el('button', '', '停止');
+      stop.onclick = () => cancelSubagent(record.child_id);
+      card.appendChild(stop);
+    }
+    subagentsPane.appendChild(card);
+  });
+}
+async function cancelSubagent(childId) {
+  await fetch('/api/subagent/cancel', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({child_id: childId})
+  });
+  mergeSubagent({child_id: childId, status: 'cancelling'});
+}
+
 function setBusy(value, text) {
   busy = value;
   send.disabled = value;
@@ -329,6 +390,7 @@ async function refresh() {
         data.pending_approvals.forEach(addApproval);
       }
     }
+    (data.subagents || []).forEach(mergeSubagent);
   } catch (err) { metaEl.textContent = 'state unavailable'; }
 }
 async function sendMessage() {
@@ -429,6 +491,31 @@ source.onmessage = (event) => {
       seconds: data.seconds, error: data.error}, data.ts);
     refresh();
   }
+  else if (kind === 'subagent_started') {
+    mergeSubagent({child_id: data.child_id, task: data.task, status: 'running',
+                   events: 0, turns: 0, usage: {}});
+    addEvent('subagent_started', data.child_id, {task: data.task}, data.ts);
+  }
+  else if (kind === 'subagent_event') {
+    const record = agentRecords[data.child_id] || {child_id: data.child_id};
+    const payload = data.payload || {};
+    if (data.event_kind === 'answer') {
+      record.status = 'answered';
+      record.summary = payload.text || record.summary;
+    } else if (['runtime_error', 'budget_exceeded', 'run_stopped'].includes(data.event_kind)) {
+      record.status = data.event_kind;
+      record.summary = payload.error || record.summary;
+    }
+    record.events = (record.events || 0) + 1;
+    mergeSubagent(record);
+    addEvent('subagent:' + data.event_kind, data.child_id, payload, data.ts);
+  }
+  else if (kind === 'subagent_receipt') {
+    mergeSubagent({child_id: data.child_id, status: data.status,
+                   turns: data.turns, usage: data.usage, summary: data.summary});
+    addEvent('subagent_receipt', data.child_id, {
+      status: data.status, turns: data.turns, usage: data.usage}, data.ts);
+  }
   else if (kind === 'approval_resolved') {
     addEvent('approval_resolved', data.status, data, data.ts);
     document.querySelectorAll('.approval').forEach((node) => node.remove());
@@ -444,6 +531,7 @@ source.onmessage = (event) => {
     resetLive();
   }
 };
+renderSubagents();
 refresh();
 </script>
 </body>

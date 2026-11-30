@@ -125,7 +125,7 @@ class SubagentBridge:
             journal=chat.store,
             policy=chat.policy,
             workspace=str(chat.work.resolve()),
-            cancel_event=chat._cancel_event,
+            cancel_event=getattr(request, "cancel_event", None) or chat._cancel_event,
             task_id="",
             parent_run_id=chat.active_run_id,
         )

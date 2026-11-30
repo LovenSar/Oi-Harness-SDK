@@ -218,6 +218,13 @@ class OpenAIChatAdapter:
 
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
                               request_context) -> ModelResponse:
+        reserve = getattr(request_context, "reserve_attempt", None)
+        if callable(reserve) and not reserve():
+            # The kernel's budget callback returned False: no request may be
+            # sent, and the failure is terminal rather than retryable.
+            raise ModelRequestError(
+                "model request attempt budget exhausted",
+                kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
         return self._complete(messages, limit, effort=effort)

@@ -41,6 +41,19 @@ python -m tools.web_chat --port 8767 --workspace _temp/web_chat
   同类调用直接通过；「拒绝」只记录拒绝，不执行。
 - 审批通过后内核只执行被批准的那一条调用，不会重放同批其他调用。
 
+## 子代理
+
+模型可调用 `subagent` 派同一进程内的子会话：
+
+```json
+{"task": "回答 Python GIL 是什么", "label": "gil", "max_turns": 6}
+```
+
+- 子代理有自己的消息历史、派生预算和独立 `cancel_event`，不能再派子代理。
+- 前端「子代理」页签显示每个 child 的状态、轮次、用量与摘要，运行中可单独「停止」。
+- 停止是协作式的：子运行会在下一个轮次边界响应，正在进行的模型请求不会被抢占。
+- 子代理的 token 回冲父预算；attempts 使用子预算自己的配额。
+
 ## Journal
 
 - 启用 `SQLiteRuntimeStore`，默认落在 `<workspace>/journal/`：

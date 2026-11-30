@@ -9,7 +9,8 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import threading
 import time
 from typing import Any, Callable, Mapping
 from uuid import uuid4
@@ -28,6 +29,10 @@ class SubagentRequest:
     max_turns: int = 0
     max_request_attempts: int | None = None
     max_model_tokens: int | None = None
+    # Set by the dispatcher before building the child.  A child builder that
+    # passes this to ``AgentRuntime(cancel_event=...)`` makes one child
+    # cancellable without stopping its parent.
+    cancel_event: Any = None
 
     def __post_init__(self) -> None:
         if not str(self.task).strip():
@@ -41,6 +46,9 @@ class SubagentRequest:
         if self.max_model_tokens is not None and (
                 type(self.max_model_tokens) is not int or self.max_model_tokens < 0):
             raise ValueError("max_model_tokens must be a non-negative integer or None")
+        if self.cancel_event is not None and not callable(
+                getattr(self.cancel_event, "is_set", None)):
+            raise ValueError("cancel_event must expose is_set() or be None")
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,8 @@ class SubagentDispatcher:
         self._parent_session_id = parent_session_id
         self._parent_run_id = parent_run_id
         self._emit_fn = emit
+        self._child_cancels: dict[str, Any] = {}
+        self._cancel_lock = threading.Lock()
         self._kernel = SubtaskKernel(parent_budget,
                                      parent_id=parent_session_id,
                                      max_children=max_children)
@@ -116,10 +126,44 @@ class SubagentDispatcher:
         return tuple(f"subtask:{record.child_id}:{record.status}"
                      for record in self._kernel.records)
 
+    def child_ids(self) -> tuple[str, ...]:
+        """Every child this dispatcher has started, in start order."""
+        with self._cancel_lock:
+            return tuple(self._child_cancels)
+
+    def cancel(self, child_id: str) -> bool:
+        """Ask one child to stop at its next cooperative checkpoint.
+
+        The parent keeps running; the child runtime observes its own event at
+        turn boundaries and request checkpoints.  Returns False for an unknown
+        child id.
+        """
+        with self._cancel_lock:
+            event = self._child_cancels.get(child_id)
+        if event is None:
+            return False
+        event.set()
+        self._emit("subagent_cancelled", child_id=child_id)
+        return True
+
+    def cancel_all(self) -> int:
+        """Cancel every child started by this dispatcher; returns how many."""
+        with self._cancel_lock:
+            events = list(self._child_cancels.values())
+        for event in events:
+            event.set()
+        if events:
+            self._emit("subagent_cancelled", child_id="*", count=len(events))
+        return len(events)
+
     def dispatch(self, request: SubagentRequest) -> SubagentReceipt:
         """跑一个子会话并返回回执。"""
         child_id = request.label or f"child-{uuid4().hex[:8]}"
         started = time.monotonic()
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._child_cancels[child_id] = cancel_event
+        request = replace(request, cancel_event=cancel_event)
         self._emit("subagent_dispatched", child_id=child_id,
                    parent_run_id=self._parent_run_id,
                    max_request_attempts=request.max_request_attempts,
