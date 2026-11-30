@@ -642,6 +642,8 @@ LLM_FALLBACK_BASE_URL = os.environ.get(
 LLM_FALLBACK_MODEL = os.environ.get(
     "LLM_FALLBACK_MODEL", "group/auto-balance").strip()
 LLM_FALLBACK_API_KEY = os.environ.get("LLM_FALLBACK_API_KEY", "").strip()
+LLM_FALLBACK_THRESHOLD = max(
+    1, int(os.environ.get("LLM_FALLBACK_THRESHOLD", "3")))
 _FALLBACK_MODEL_CLIENT = None
 
 if _ctf_model_client is not None:
@@ -1593,6 +1595,7 @@ def build_ctf_run_adapter(task, state, messages, started, cancel_event=None,
         submit_flag=submit_flag,
         model_adapter_cls=CTFModelAdapter,
         fallback_model=fallback_model,
+        fallback_threshold=LLM_FALLBACK_THRESHOLD,
         runtime_cls=AgentRuntime,
         policy_cls=CapabilityPolicy,
         journal_cls=CTFRunJournal,

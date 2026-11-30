@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import champion_agent
@@ -48,6 +51,16 @@ class FallbackConfigTests(unittest.TestCase):
         self.assertEqual(environ["LLM_BASE_URL"], "http://127.0.0.1:3425")
         self.assertEqual(environ["LLM_MODEL"], "group/auto-balance")
         self.assertTrue(environ["LLM_API_KEY"])
+
+    def test_fallback_threshold_is_configurable_by_environment(self):
+        root = Path(__file__).parent.parent
+        environment = dict(os.environ)
+        environment["LLM_FALLBACK_THRESHOLD"] = "5"
+        output = subprocess.check_output(
+            [sys.executable, "-c",
+             "import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
+            cwd=str(root), env=environment, text=True)
+        self.assertEqual(output.strip(), "5")
 
     def test_broker_entries_are_removed_from_the_fallback_overlay(self):
         with mock.patch.dict(os.environ, {

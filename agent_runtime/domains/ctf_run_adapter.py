@@ -687,6 +687,7 @@ class CTFRunAdapter(TaskAdapter):
             capabilities=_ctf_domain_capabilities(),
             auto_compact=self.auto_compact,
             fallback_model=services.fallback_model,
+            fallback_threshold=services.fallback_threshold,
             micro_compact_window_ratio=MICRO_COMPACT_WINDOW_RATIO,
             compact_keep_recent_tokens=COMPACT_KEEP_RECENT_TOKENS,
             micro_compact_tool_allowlist=MICRO_COMPACT_TOOL_ALLOWLIST)
