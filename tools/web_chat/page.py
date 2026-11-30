@@ -492,22 +492,25 @@ function sessionCopyText(session) {
     'messages: ' + (session.messages || 0),
   ].join('\\n');
 }
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch (err) {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-    area.remove();
-    return ok;
+function copyText(text) {
+  // Try the synchronous path first: it still runs inside the click gesture,
+  // where execCommand('copy') is accepted. The async Clipboard API needs a
+  // permission and may reject in embedded or automation browsers.
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  area.remove();
+  if (ok) return Promise.resolve(true);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).then(() => true).catch(() => false);
   }
+  return Promise.resolve(false);
 }
 async function copySessionInfo(session, button) {
   const ok = await copyText(sessionCopyText(session));
