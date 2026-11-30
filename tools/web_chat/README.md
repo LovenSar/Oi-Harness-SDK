@@ -12,7 +12,8 @@ python main.py --status        # 查看当前端口的实例
 python main.py --stop          # 停止实例并释放端口
 ```
 
-- 单实例按端口加锁（`_temp/web_chat-<port>.lock`），第二个实例会拒绝启动；
+- 单实例按端口加锁（`_temp/web_chat-<port>.lock`）；再次运行 `python main.py`
+  会先停掉旧实例再启动新实例（`--force` 默认开启），`--no-force` 则拒绝启动；
 - 服务跑在启动器进程里，关闭启动器即关闭服务、释放端口、删除锁；
 - 依赖检查覆盖 Python 版本、标准库、`oi_core` / `tools.web_chat`、工作区写权限、
   端口占用与网关连通性（网关不可达只警告，不阻止启动）。

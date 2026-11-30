@@ -227,12 +227,19 @@ def run(args: argparse.Namespace) -> int:
         else Path(args.workspace)
 
     existing = read_lock(port)
-    if existing and pid_running(existing) and not args.force:
-        print(f"{WARN} already running on port {port} (pid {existing})")
-        print("  use --status to inspect, --stop to stop it, or --force to ignore the lock")
-        return 2
-    if existing and not pid_running(existing):
-        release_lock(port)
+    if existing and pid_running(existing):
+        if not args.force:
+            print(f"{WARN} already running on port {port} (pid {existing})")
+            print("  use --status to inspect, --stop to stop it, "
+                  "or --no-force to keep this behaviour")
+            return 2
+        # Default: replace the previous instance so `python main.py` always
+        # brings up the current code, while still keeping one instance per port.
+        print(f"{WARN} stopping previous instance (pid {existing})")
+        if _stop(port) != 0:
+            return 1
+    elif existing:
+        release_lock(port, force=True)
 
     checks = check_dependencies(host=host, port=port,
                                 base_url=args.base_url or _default_base_url(),
@@ -320,8 +327,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="stop the instance recorded for this port")
     parser.add_argument("--status", action="store_true",
                         help="report whether an instance is running")
-    parser.add_argument("--force", action="store_true",
-                        help="ignore a live lock (start anyway)")
+    parser.add_argument("--force", action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="stop a previous instance before starting (default); "
+                             "--no-force refuses instead")
     return parser
 
 
