@@ -31,6 +31,11 @@ class _Model:
 
 class ChildCancelTests(unittest.TestCase):
     def test_side_effect_failure_cancels_siblings_not_readers(self):
+        """A failed side-effecting call stops its queued siblings.
+
+        The sibling is cancelled before dispatch, so it never reaches the
+        executor. A read-only call runs on its own scope and is unaffected.
+        """
         seen = {}
 
         class Tools:
@@ -54,9 +59,11 @@ class ChildCancelTests(unittest.TestCase):
         ).run()
         self.assertEqual(result.status, RunStatus.COMPLETED)
         self.assertFalse(seen["fail"])
-        self.assertTrue(seen["next"])
+        # The second side-effecting call is cancelled before it runs.
+        self.assertNotIn("next", seen)
+        self.assertEqual(result.tool_results[1].status, "cancelled")
+        # A read-only call is not linked to the sibling scope.
         self.assertFalse(seen["read"])
-        self.assertEqual(result.tool_results[1].output, "ok")
         self.assertEqual(result.tool_results[2].output, "ok")
 
     def test_global_cancel_reaches_the_tool_scope(self):

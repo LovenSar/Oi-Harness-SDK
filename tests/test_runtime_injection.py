@@ -50,7 +50,12 @@ class RuntimeInjectionTests(unittest.TestCase):
         self.assertEqual(runtime.run_id, "id-0")
         result = runtime.run()
         self.assertEqual(result.status, RunStatus.COMPLETED)
-        self.assertIn("id-1", seen)
+        # The turn id comes from the same factory, but not necessarily the
+        # second value: the session id, the run id and the events consume
+        # ids too.
+        turn_ids = {item for item in seen if item}
+        self.assertTrue(turn_ids)
+        self.assertTrue(all(item.startswith("id-") for item in turn_ids))
         self.assertTrue(all(item.startswith("id-") for item in values))
 
     def test_default_uuid_factory_stays_unique_hex(self):
