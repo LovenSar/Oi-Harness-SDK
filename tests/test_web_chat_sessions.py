@@ -66,6 +66,26 @@ class SessionManagerTests(unittest.TestCase):
             finally:
                 manager.close_all()
 
+    def test_delete_moves_workspace_to_trash_and_switches_active(self):
+        with TemporaryDirectory() as tmp:
+            manager = self._manager(tmp)
+            try:
+                first = manager.active_id
+                first_workspace = Path(manager._record(first)["workspace"])
+                manager.create("second")
+                manager.select(first)
+
+                result = manager.delete(first)
+
+                self.assertTrue(result["ok"])
+                self.assertNotEqual(manager.active_id, first)
+                self.assertFalse(first_workspace.exists())
+                trashed = list((Path(tmp) / "trash").iterdir())
+                self.assertEqual(len(trashed), 1)
+                self.assertEqual(len(manager.snapshot()["sessions"]), 1)
+            finally:
+                manager.close_all()
+
     def test_rename_and_unknown_operations(self):
         with TemporaryDirectory() as tmp:
             manager = self._manager(tmp)

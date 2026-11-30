@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -170,6 +171,40 @@ class SessionManager:
         self._save_index()
         return True
 
+    def delete(self, session_id: str) -> dict[str, Any]:
+        """Remove a session from the index, moving its directory to trash."""
+        record = self._record(session_id)
+        if record is None:
+            return {"ok": False, "error": "session not found"}
+        session = self._sessions.get(session_id)
+        if session is not None and getattr(session, "busy", False):
+            return {"ok": False, "error": "session is running"}
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+            self._sessions.pop(session_id, None)
+        workspace = Path(record["workspace"])
+        if workspace.exists():
+            trash = self.base / "trash"
+            trash.mkdir(parents=True, exist_ok=True)
+            target = trash / f"{session_id}-{time.strftime('%Y%m%d-%H%M%S')}"
+            try:
+                shutil.move(str(workspace), str(target))
+            except Exception as exc:
+                return {"ok": False, "error": f"move to trash failed: {exc}"}
+        self.records = [item for item in self.records if item["id"] != session_id]
+        if self.active_id == session_id:
+            if self.records:
+                self.active_id = self.records[0]["id"]
+            else:
+                record = self._new_record("会话 1")
+                self.records = [record]
+                self.active_id = record["id"]
+        self._save_index()
+        return {"ok": True, "active": self.active_id}
+
     def snapshot(self) -> dict[str, Any]:
         items = []
         for record in self.records:
@@ -228,6 +263,9 @@ class SingleSessionManager:
 
     def rename(self, session_id: str, name: str) -> bool:
         return False
+
+    def delete(self, session_id: str) -> dict[str, Any]:
+        return {"ok": False, "error": "this server runs a single fixed session"}
 
     def close_all(self) -> None:
         self._session.close()

@@ -92,8 +92,8 @@ function trajectoryTurn(turn) {
   box.className = 'traj-turn';
   box.open = turn.model_status === 'running';
   const summary = document.createElement('summary');
-  const number = turn.turn === null || turn.turn === undefined
-    ? '?' : String(Number(turn.turn) + 1);
+  const rawTurn = Number(turn.turn);
+  const number = Number.isFinite(rawTurn) && rawTurn > 0 ? String(rawTurn) : '?';
   summary.appendChild(el('b', '', 'Step ' + number));
   summary.appendChild(trajectoryBadge(turn.model_status || 'unknown',
                                       trajectoryStatusClass(turn.model_status)));
@@ -167,6 +167,9 @@ function trajectoryRender() {
   head.appendChild(el('b', '', '会话轨迹'));
   head.appendChild(el('span', 'traj-muted',
     data.runs.length + ' 次运行 · ' + turns + ' 步 · ' + tools + ' 次工具'));
+  const refresh = el('button', 'traj-refresh', '刷新');
+  refresh.onclick = () => trajectoryRefresh();
+  head.appendChild(refresh);
   trajectoryRoot.appendChild(head);
   for (const run of data.runs) {
     const section = el('section', 'traj-run');

@@ -9,6 +9,7 @@ Routes:
   POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
   POST /api/approve   {"run_id", "call_id", "remember": true|false}
   POST /api/reject    {"run_id", "call_id"}
+  POST /api/sessions/delete  {"session_id"} moves one session directory to trash
   POST /api/reset     clears the conversation
 """
 from __future__ import annotations
@@ -1035,6 +1036,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             ok = bool(rename(str(body.get("session_id") or ""),
                              str(body.get("name") or ""))) if callable(rename) else False
             self._json({"ok": ok, "sessions": self.manager.snapshot()})
+            return
+        if path == "/api/sessions/delete":
+            delete = getattr(self.manager, "delete", None)
+            if not callable(delete):
+                self._json({"error": "session deletion is not available"}, 400)
+                return
+            result = delete(str(body.get("session_id") or ""))
+            if not result.get("ok"):
+                self._json(result, 400)
+                return
+            payload = self.manager.snapshot()
+            payload.update(result)
+            self._json(payload)
             return
         self._json({"error": "not found"}, 404)
 

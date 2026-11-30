@@ -8,256 +8,31 @@ PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>Oi Kernel Console</title>
-<style>
-  :root {
-    --bg: #f6f7f9; --panel: #fff; --line: #e3e6ea; --text: #20242a;
-    --muted: #6b7280; --accent: #2563eb; --think: #fef7e0; --tool: #eef6ff;
-    --error: #b42318; --ok: #067647; --warn: #b54708;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; height: 100vh; display: flex; flex-direction: column;
-         font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-         background: var(--bg); color: var(--text); }
-  header { display: flex; align-items: center; gap: 10px; padding: 10px 16px;
-           background: var(--panel); border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 15px; margin: 0; font-weight: 650; }
-  header .meta { color: var(--muted); font-size: 12px; }
-  header .spacer { flex: 1; }
-  header select, header .status { font-size: 12px; padding: 3px 7px;
-           border-radius: 8px; border: 1px solid var(--line); background: #fff; }
-  header .status { background: #eef2f7; }
-  header .status.running { background: #e8f1ff; color: var(--accent); }
-  main { flex: 1; min-height: 0; display: grid;
-         grid-template-columns: 210px 1fr 440px; }
-  #sessions { border-right: 1px solid var(--line); background: var(--panel);
-              display: flex; flex-direction: column; min-height: 0; }
-  #new-session { margin: 10px; padding: 8px; border-radius: 8px;
-                 border: 1px dashed var(--line); background: #fff; cursor: pointer; }
-  #new-session:hover { background: #f2f5f9; }
-  #session-list { flex: 1; overflow: auto; padding: 0 8px 8px; }
-  .session-item { padding: 8px 10px; border-radius: 8px; cursor: pointer;
-                  border: 1px solid transparent; margin-bottom: 4px; }
-  .session-item:hover { background: #f2f5f9; }
-  .session-item.active { background: #e8f1ff; border-color: #cfe0ff; }
-  .session-item b { display: block; font-size: 12.5px; font-weight: 600;
-                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .session-item span { color: var(--muted); font-size: 11px; }
-  .session-head { display: flex; align-items: center; gap: 6px; }
-  .session-head b { flex: 1; }
-  .session-item .copy { border: 0; background: transparent; cursor: pointer;
-                        color: var(--muted); font-size: 13px; padding: 0 2px; }
-  .session-item .copy:hover { color: var(--accent); }
-  .session-path { font: 11px/1.4 ui-monospace, Consolas, monospace;
-                  color: var(--muted); cursor: pointer; max-width: 430px;
-                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-path:hover { color: var(--accent); }
-  .last-run { font: 11px/1.4 ui-monospace, Consolas, monospace;
-              color: var(--muted); white-space: nowrap; }
-  #left { display: flex; flex-direction: column; min-height: 0; }
-  #chat { flex: 1; overflow: auto; padding: 16px 16px 74px; }
-  .msg { margin: 0 0 12px; max-width: 860px; }
-  .msg .role { font-size: 11px; color: var(--muted); margin-bottom: 3px;
-               text-transform: uppercase; letter-spacing: .04em; }
-  .bubble { padding: 9px 12px; border-radius: 10px; background: var(--panel);
-            border: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
-  .msg.user .bubble { background: #e8f1ff; border-color: #cfe0ff; }
-  .bubble.clamped { max-height: 420px; overflow: hidden; position: relative; }
-  .bubble.clamped::after { content: ''; position: absolute; left: 0; right: 0;
-                           bottom: 0; height: 56px; pointer-events: none;
-                           background: linear-gradient(rgba(255,255,255,0), #fff); }
-  .msg.user .bubble.clamped::after {
-    background: linear-gradient(rgba(232,241,255,0), #e8f1ff); }
-  button.expand { margin-top: 4px; padding: 2px 0; border: 0; background: transparent;
-                  color: var(--accent); cursor: pointer; font-size: 12px; }
-  .think { background: var(--think); border: 1px solid #f2e3b3; border-radius: 10px;
-           padding: 8px 11px; margin: 0 0 10px; white-space: pre-wrap;
-           color: #6b5310; font-size: 13px; }
-  .think summary { cursor: pointer; font-size: 11px; color: #8a6d1a; list-style: none; }
-  .think summary::-webkit-details-marker { display: none; }
-  .think summary::before { content: '▸ '; }
-  .think[open] summary::before { content: '▾ '; }
-  .activity { background: #fbfcfe; border: 1px solid var(--line); border-radius: 10px;
-              padding: 6px 10px; margin: 0 0 10px; }
-  .activity > summary { cursor: pointer; font-size: 11.5px; color: var(--muted);
-                        list-style: none; }
-  .activity > summary::-webkit-details-marker { display: none; }
-  .activity > summary::before { content: '▸ '; }
-  .activity[open] > summary::before { content: '▾ '; }
-  .activity-body { margin-top: 6px; }
-  .tool { background: var(--tool); border: 1px solid #d5e6fb; border-radius: 10px;
-          padding: 8px 11px; margin: 0 0 10px; font-size: 12.5px; }
-  .tool .name { font-weight: 650; color: #1e40af; }
-  .tool pre { margin: 6px 0 0; padding: 7px 9px; background: #fff; border-radius: 7px;
-              border: 1px solid #dbe7f6; overflow: auto; max-height: 220px;
-              font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
-  .traj-head { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 8px; }
-  .traj-head b { font-size: 13px; }
-  .traj-muted { color: var(--muted); font-size: 11.5px; }
-  .traj-run { margin: 0 0 12px; }
-  .traj-run-head { display: flex; align-items: center; gap: 6px; padding: 4px 0;
-                   border-bottom: 1px solid var(--line); margin-bottom: 6px; }
-  .traj-run-id { font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--muted); }
-  .traj-turn { border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe;
-               margin: 0 0 7px; padding: 5px 8px; }
-  .traj-turn > summary { cursor: pointer; font-size: 12px; color: var(--muted);
-                         list-style: none; display: flex; align-items: center; gap: 6px; }
-  .traj-turn > summary::-webkit-details-marker { display: none; }
-  .traj-turn > summary::before { content: '▸ '; }
-  .traj-turn[open] > summary::before { content: '▾ '; }
-  .traj-turn-body { margin-top: 5px; }
-  .traj-model { font-size: 12px; color: var(--muted); padding: 3px 0 6px;
-                border-bottom: 1px dashed var(--line); margin-bottom: 6px; }
-  .traj-tool { background: var(--tool); border: 1px solid #d5e6fb; border-radius: 8px;
-               padding: 5px 8px; margin: 0 0 6px; font-size: 12px; }
-  .traj-tool.bad { background: #fff5f4; border-color: #f0c7c2; }
-  .traj-tool.warn { background: #fff8eb; border-color: #f5d9a8; }
-  .traj-tool-head { display: flex; align-items: center; gap: 6px; }
-  .traj-tool-name { font-weight: 650; color: #1e40af; }
-  .traj-tool.bad .traj-tool-name { color: var(--error); }
-  .traj-call { margin-left: auto; font: 10.5px/1.3 ui-monospace, Consolas, monospace;
-               color: var(--muted); }
-  .traj-tool details { margin-top: 4px; }
-  .traj-tool summary { cursor: pointer; font-size: 11px; color: var(--muted); }
-  .traj-tool pre { margin: 4px 0 0; padding: 6px 8px; background: #fff; border-radius: 6px;
-                   border: 1px solid #dbe7f6; overflow: auto; max-height: 180px;
-                   font: 11.5px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
-  .traj-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px;
-                background: #eef2f7; color: var(--muted); }
-  .traj-badge.ok { background: #e8f5ee; color: var(--ok); }
-  .traj-badge.bad { background: #fdecea; color: var(--error); }
-  .traj-badge.warn { background: #fff4e5; color: var(--warn); }
-  .traj-badge.live { background: #e8f1ff; color: var(--accent); }
-  .traj-diag { margin-top: 10px; font-size: 11.5px; }
-  .traj-diag summary { cursor: pointer; color: var(--muted); }
-  .traj-diag-row { padding: 2px 0; border-bottom: 1px solid #f0f2f5; }
-  .approval { background: #fff8eb; border: 1px solid #f5d9a8; border-radius: 10px;
-              padding: 10px 12px; margin: 0 0 10px; font-size: 13px; }
-  .approval .title { font-weight: 650; color: var(--warn); }
-  .approval .args { font: 12px/1.45 ui-monospace, Consolas, monospace;
-                    color: #6b5310; word-break: break-all; margin: 4px 0 8px; }
-  .approval button { margin-right: 6px; padding: 4px 10px; border-radius: 7px;
-                     border: 1px solid var(--line); background: #fff; cursor: pointer; }
-  .approval button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .approval button.danger { color: var(--error); border-color: #f0c7c2; }
-  #compose { display: flex; gap: 8px; padding: 10px 16px; background: var(--panel);
-             border-top: 1px solid var(--line); }
-  #input { flex: 1; resize: none; height: 62px; padding: 8px 10px; border-radius: 9px;
-           border: 1px solid var(--line); font: inherit; }
-  #send { padding: 0 20px; border: 0; border-radius: 9px; background: var(--accent);
-          color: #fff; font: inherit; cursor: pointer; }
-  #send.stop { background: #b91c1c; }
-  #send:disabled { background: #9db4e8; cursor: default; }
-  aside { border-left: 1px solid var(--line); background: var(--panel);
-          display: flex; flex-direction: column; min-height: 0; }
-  .tabs { display: flex; border-bottom: 1px solid var(--line); }
-  .tabs button { flex: 1; padding: 9px; border: 0; background: transparent;
-                 font: inherit; color: var(--muted); cursor: pointer; }
-  .tabs button.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
-  .pane { display: none; flex: 1; overflow: auto; padding: 8px 10px; }
-  .pane.active { display: block; }
-  .evt { border-bottom: 1px solid #f0f2f5; padding: 5px 2px; font-size: 12px; }
-  .evt .k { font-weight: 600; color: #334155; }
-  .evt .t { color: var(--muted); float: right; font-variant-numeric: tabular-nums; }
-  .evt pre { margin: 3px 0 0; color: #475569; font: 11.5px/1.4 ui-monospace, Consolas, monospace;
-             white-space: pre-wrap; word-break: break-word; }
-  .evt.error .k { color: var(--error); }
-  .logline { font: 12px/1.5 ui-monospace, Consolas, monospace; padding: 2px 0;
-             border-bottom: 1px solid #f4f5f7; white-space: pre-wrap; }
-  .logline.error { color: var(--error); }
-  .agent { border: 1px solid #dbe7f6; border-radius: 9px; padding: 8px 10px;
-           margin: 0 0 8px; background: #f8fbff; font-size: 12.5px; }
-  .agent .head { display: flex; align-items: center; gap: 8px; }
-  .agent .name { font-weight: 650; color: #1e40af; }
-  .agent .status { margin-left: auto; font-size: 11px; padding: 1px 7px;
-                   border-radius: 8px; background: #e8f1ff; color: var(--accent); }
-  .agent .status.completed, .agent .status.answered { background: #e7f6ec; color: var(--ok); }
-  .agent .status.cancelled, .agent .status.budget_exceeded { background: #fdecea; color: var(--error); }
-  .agent .task { color: #475569; margin: 4px 0; }
-  .agent .meta { color: var(--muted); font: 11.5px/1.4 ui-monospace, Consolas, monospace; }
-  .agent .summary { color: #334155; margin-top: 4px; white-space: pre-wrap; }
-  .agent button { margin-top: 6px; padding: 3px 9px; border-radius: 6px;
-                  border: 1px solid #f0c7c2; color: var(--error); background: #fff;
-                  cursor: pointer; }
-  .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
-  .note { color: var(--muted); font-size: 11.5px; padding: 2px 2px 6px; }
-  #stats { position: fixed; right: 14px; bottom: 14px; z-index: 10;
-           background: rgba(32,36,42,.92); color: #fff; border-radius: 10px;
-           padding: 8px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace;
-           box-shadow: 0 4px 14px rgba(0,0,0,.18); min-width: 190px; }
-  #stats .row { display: flex; justify-content: space-between; gap: 12px; }
-  #stats b { color: #93c5fd; font-weight: 650; }
-  @media (max-width: 1100px) { main { grid-template-columns: 170px 1fr; }
-    aside { display: none; } }
-  @media (max-width: 760px) { main { grid-template-columns: 1fr; }
-    #sessions { display: none; } }
-  button.icon { border: 1px solid var(--line); background: #fff; border-radius: 8px;
-                width: 30px; height: 26px; cursor: pointer; font-size: 14px; }
-  .modal { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 50;
-           display: flex; align-items: center; justify-content: center; }
-  .modal.hidden { display: none; }
-  .modal-box { width: min(980px, 94vw); height: min(720px, 88vh); background: var(--panel);
-               border-radius: 14px; display: flex; flex-direction: column;
-               box-shadow: 0 18px 50px rgba(0,0,0,.25); overflow: hidden; }
-  .modal-head { display: flex; align-items: center; padding: 12px 16px;
-                border-bottom: 1px solid var(--line); }
-  .modal-head h2 { font-size: 16px; margin: 0; }
-  .modal-head .icon { margin-left: auto; }
-  .modal-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 230px 1fr; }
-  .provider-list { border-right: 1px solid var(--line); padding: 10px;
-                   display: flex; flex-direction: column; gap: 6px; overflow: auto; }
-  .provider-item { padding: 8px 10px; border-radius: 8px; cursor: pointer;
-                   border: 1px solid transparent; }
-  .provider-item:hover { background: #f2f5f9; }
-  .provider-item.active { background: #e8f1ff; border-color: #cfe0ff; }
-  .provider-item b { display: block; font-size: 13px; }
-  .provider-item span { color: var(--muted); font-size: 11px; word-break: break-all; }
-  .provider-list > button { margin-top: auto; padding: 7px; border-radius: 8px;
-                            border: 1px dashed var(--line); background: #fff; cursor: pointer; }
-  .provider-panel { padding: 14px 16px; overflow: auto; }
-  #provider-form { display: flex; flex-direction: column; gap: 10px; max-width: 520px; }
-  #provider-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px;
-                         color: var(--muted); }
-  #provider-form input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
-                         font: inherit; }
-  .form-actions { display: flex; gap: 8px; }
-  .form-actions button, .provider-actions button { padding: 6px 12px; border-radius: 8px;
-                         border: 1px solid var(--line); background: #fff; cursor: pointer; }
-  .form-actions .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .provider-actions .danger { color: var(--error); border-color: #f0c7c2; }
-  .provider-head { display: flex; align-items: flex-start; gap: 12px; }
-  .provider-actions { margin-left: auto; display: flex; gap: 6px; }
-  .provider-head .muted { display: block; color: var(--muted); font-size: 12px; }
-  #pv-status { margin: 8px 0; font-size: 12px; }
-  #model-search { width: 100%; padding: 8px 10px; border: 1px solid var(--line);
-                  border-radius: 8px; font: inherit; margin-bottom: 10px; }
-  .model-group { margin-bottom: 12px; }
-  .model-group h3 { font-size: 12px; color: var(--muted); margin: 0 0 4px;
-                    text-transform: uppercase; letter-spacing: .04em; }
-  .model-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px;
-               border-radius: 7px; cursor: pointer; }
-  .model-row:hover { background: #f2f5f9; }
-  .model-row.active { background: #e8f1ff; }
-  .model-row .name { font-size: 13px; }
-  .model-row .meta { color: var(--muted); font-size: 11px; margin-left: auto; }
-  .model-row .tag { font-size: 10px; padding: 1px 5px; border-radius: 6px;
-                    background: #eef2f7; color: #475569; }
-</style>
+<style>__THEME_CSS__</style>
 </head>
 <body>
 <header>
-  <h1>Oi Kernel Console</h1>
-  <span class="meta" id="meta">connecting…</span>
-  <span class="session-path" id="session-path" title="点击复制 session 信息"></span>
-  <span class="last-run" id="last-run" title="上次运行耗时与 token"></span>
-  <span class="spacer"></span>
-  <select id="effort" title="思考强度">
-    <option value="auto">思考: 自动</option>
-    <option value="low">思考: 低</option>
-    <option value="medium">思考: 中</option>
-    <option value="high">思考: 高</option>
-  </select>
-  <button id="settings-btn" class="icon" title="供应商与模型">⚙</button>
-  <span class="status" id="status">idle</span>
+  <div class="brand">
+    <span class="brand-mark">Oi</span>
+    <div class="brand-text">
+      <b>Oi Kernel Console</b>
+      <span id="meta">connecting…</span>
+    </div>
+  </div>
+  <div class="header-meta">
+    <span class="chip path" id="session-path" title="点击复制 session 信息"></span>
+  </div>
+  <div class="header-actions">
+    <select id="effort" title="思考强度">
+      <option value="auto">思考: 自动</option>
+      <option value="low">思考: 低</option>
+      <option value="medium">思考: 中</option>
+      <option value="high">思考: 高</option>
+    </select>
+    <button id="panel-toggle" class="icon" title="显示/隐藏右侧面板" aria-label="显示或隐藏右侧面板">▤</button>
+    <button id="settings-btn" class="icon" title="供应商与模型" aria-label="供应商与模型">⚙</button>
+    <span class="status" id="status">idle</span>
+  </div>
 </header>
 <div id="settings-modal" class="modal hidden">
   <div class="modal-box">
@@ -310,14 +85,25 @@ PAGE = """<!DOCTYPE html>
     <button id="new-session">+ 新会话</button>
     <div id="session-list"></div>
   </nav>
+  <div class="splitter" id="split-sessions" title="拖动调整会话栏宽度"></div>
   <section id="left">
     <div id="chat"><div class="empty" id="chat-empty">发一条消息开始。思考、工具调用与内核事件在右侧。</div></div>
+    <button id="scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">↓</button>
+    <div id="statusbar">
+      <span class="stat"><i>速度</i><b id="tps">0.0</b><em>tok/s</em></span>
+      <span class="stat"><i>本任务</i><b id="tasktok">0</b><em>est tok</em></span>
+      <span class="stat last-run" id="last-run"></span>
+    </div>
     <div id="compose">
-      <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-      <button id="send">发送</button>
+      <div class="compose-box">
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button id="send">发送</button>
+      </div>
+      <div class="compose-hint">Enter 发送 · Shift+Enter 换行 · Ctrl+K 聚焦</div>
     </div>
   </section>
-  <aside>
+  <div class="splitter" id="split-aside" title="拖动调整右侧面板宽度"></div>
+  <aside id="panel">
     <div class="tabs">
       <button data-pane="events" class="active">事件</button>
       <button data-pane="trajectory">轨迹</button>
@@ -325,32 +111,51 @@ PAGE = """<!DOCTYPE html>
       <button data-pane="logs">日志</button>
       <button data-pane="state">状态</button>
     </div>
-    <div class="pane active" id="pane-events"></div>
-    <div class="pane" id="pane-trajectory"><div id="trajectory"></div></div>
-    <div class="pane" id="pane-subagents"></div>
-    <div class="pane" id="pane-logs"></div>
-    <div class="pane" id="pane-state"><pre id="state-json" class="logline"></pre></div>
+    <div class="pane active" id="pane-events">
+      <div class="pane-toolbar">
+        <input id="event-filter" placeholder="过滤事件…">
+        <button id="event-clear" title="清空事件">清空</button>
+      </div>
+      <div class="pane-body" id="event-list"></div>
+    </div>
+    <div class="pane" id="pane-trajectory"><div class="pane-body" id="trajectory"></div></div>
+    <div class="pane" id="pane-subagents">
+      <div class="pane-body" id="subagent-list"></div>
+    </div>
+    <div class="pane" id="pane-logs">
+      <div class="pane-toolbar">
+        <input id="log-filter" placeholder="过滤日志…">
+        <button id="log-clear" title="清空日志">清空</button>
+      </div>
+      <div class="pane-body" id="log-list"></div>
+    </div>
+    <div class="pane" id="pane-state"><div class="pane-body"><pre id="state-json"></pre></div></div>
   </aside>
 </main>
-<div id="stats">
-  <div class="row"><span>速度</span><b id="tps">0.0</b><span>tok/s</span></div>
-  <div class="row"><span>本任务</span><b id="tasktok">0</b><span>est tok</span></div>
-</div>
+<div id="drawer-backdrop" class="drawer-backdrop"></div>
+
 <script>
 const chat = document.getElementById('chat');
 const empty = document.getElementById('chat-empty');
 const statusEl = document.getElementById('status');
 const metaEl = document.getElementById('meta');
-const eventsPane = document.getElementById('pane-events');
-const logsPane = document.getElementById('pane-logs');
+const eventsPane = document.getElementById('event-list');
+const logsPane = document.getElementById('log-list');
 const stateEl = document.getElementById('state-json');
-const subagentsPane = document.getElementById('pane-subagents');
+const subagentsPane = document.getElementById('subagent-list');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
 const effort = document.getElementById('effort');
 const tpsEl = document.getElementById('tps');
 const taskTokEl = document.getElementById('tasktok');
 const lastRunEl = document.getElementById('last-run');
+const panelToggle = document.getElementById('panel-toggle');
+const drawerBackdrop = document.getElementById('drawer-backdrop');
+const scrollBottom = document.getElementById('scroll-bottom');
+const eventFilter = document.getElementById('event-filter');
+const eventClear = document.getElementById('event-clear');
+const logFilter = document.getElementById('log-filter');
+const logClear = document.getElementById('log-clear');
 let busy = false;
 let stopping = false;
 let toolCards = {};
@@ -368,6 +173,8 @@ let activityChars = 0;
 let activityTools = 0;
 let taskChars = 0;
 
+// __WEB_CHAT_MARKDOWN_MODULE__
+
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -380,7 +187,16 @@ function clearEmpty() {
   // not just the one captured at load time.
   chat.querySelectorAll('.empty').forEach((node) => node.remove());
 }
-function scrollChat() { chat.scrollTop = chat.scrollHeight; }
+function nearBottom(threshold) {
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < (threshold || 96);
+}
+function updateScrollButton() {
+  if (scrollBottom) scrollBottom.classList.toggle('hidden', nearBottom());
+}
+function scrollChat(force) {
+  if (force || nearBottom(200)) chat.scrollTop = chat.scrollHeight;
+  updateScrollButton();
+}
 function scrollPane(pane) { pane.scrollTop = pane.scrollHeight; }
 
 function clampBubble(wrap, bubble) {
@@ -403,14 +219,16 @@ function addUser(text) {
   wrap.appendChild(bubble);
   chat.appendChild(wrap);
   clampBubble(wrap, bubble);
-  scrollChat();
+  scrollChat(true);
 }
 function addAssistant(text) {
   if (!text) return;
   clearEmpty();
   const wrap = el('div', 'msg assistant');
   wrap.appendChild(el('div', 'role', 'assistant'));
-  const bubble = el('div', 'bubble', text);
+  const bubble = el('div', 'bubble md');
+  bubble.__mdRaw = String(text);
+  bubble.innerHTML = renderMarkdown(bubble.__mdRaw);
   wrap.appendChild(bubble);
   chat.appendChild(wrap);
   clampBubble(wrap, bubble);
@@ -449,7 +267,9 @@ function addActivityText(text) {
   const activity = ensureActivity();
   const wrap = el('div', 'msg assistant');
   wrap.appendChild(el('div', 'role', 'assistant'));
-  const bubble = el('div', 'bubble', text);
+  const bubble = el('div', 'bubble md');
+  bubble.__mdRaw = String(text);
+  bubble.innerHTML = renderMarkdown(bubble.__mdRaw);
   wrap.appendChild(bubble);
   activity.body.appendChild(wrap);
   clampBubble(wrap, bubble);
@@ -461,10 +281,11 @@ function ensureThink() {
   const box = el('details', 'think');
   box.open = true;
   const summary = el('summary', '', '思考过程');
-  const body = el('div');
+  const body = el('div', 'md');
+  body.__mdRaw = '';
   box.appendChild(summary); box.appendChild(body);
   activity.body.appendChild(box); scrollChat();
-  currentThink = {box: box, body: body, chars: 0};
+  currentThink = {box: box, body: body, chars: 0, raw: ''};
   return currentThink;
 }
 function thinkLabel(chars) {
@@ -475,52 +296,99 @@ function ensureAnswerWrap() {
   clearEmpty();
   const wrap = el('div', 'msg assistant');
   wrap.appendChild(el('div', 'role', 'assistant'));
-  const bubble = el('div', 'bubble');
+  const bubble = el('div', 'bubble md');
+  bubble.__mdRaw = '';
   wrap.appendChild(bubble);
   chat.appendChild(wrap); scrollChat();
-  currentAnswerWrap = {wrap: wrap, bubble: bubble, chars: 0};
+  currentAnswerWrap = {wrap: wrap, bubble: bubble, chars: 0, raw: ''};
   return currentAnswerWrap;
 }
 function appendDelta(stream, text) {
   if (stream === 'reasoning') {
     const target = ensureThink();
-    target.body.textContent += text;
+    target.raw += text;
     target.chars += text.length;
     activityChars += text.length;
+    scheduleMarkdown(target.body, target.raw);
     target.box.querySelector('summary').textContent = thinkLabel(target.chars);
     updateActivitySummary();
   } else {
     const target = ensureAnswerWrap();
-    target.bubble.textContent += text;
+    target.raw += text;
     target.chars += text.length;
+    scheduleMarkdown(target.bubble, target.raw);
   }
   scrollChat();
 }
+function toolStatusClass(status) {
+  const text = String(status || '').toLowerCase();
+  if (/(fail|error|cancel|reject|block)/.test(text)) return 'bad';
+  if (/running|started/.test(text)) return 'live';
+  if (/(unknown|pending|approval|prepare)/.test(text)) return 'warn';
+  return 'ok';
+}
+function shortCallId(id) {
+  const text = String(id || '');
+  return text.length > 14 ? text.slice(0, 12) + '…' : text;
+}
 function addToolCall(call) {
   const activity = ensureActivity();
-  const box = el('div', 'tool');
-  box.appendChild(el('span', 'name', '⚙ ' + call.name));
-  box.appendChild(el('span', '', '  ' + call.call_id));
+  const box = el('details', 'tool');
+  box.open = true;
+  const summary = el('summary');
+  summary.appendChild(el('span', 'tool-name', '⚙ ' + (call.name || 'tool')));
+  summary.appendChild(el('span', 'tool-call-id', shortCallId(call.call_id)));
+  summary.appendChild(el('span', 'tool-status', 'running'));
+  box.appendChild(summary);
+  const body = el('div', 'tool-body');
+  body.appendChild(el('div', 'tool-label', '参数'));
   const pre = el('pre');
-  const args = call.arguments;
-  pre.textContent = typeof args === 'string'
-    ? args : JSON.stringify(args || {}, null, 2);
-  box.appendChild(pre);
-  activity.body.appendChild(box); scrollChat();
+  pre.textContent = typeof call.arguments === 'string'
+    ? call.arguments : JSON.stringify(call.arguments || {}, null, 2);
+  body.appendChild(pre);
+  box.appendChild(body);
+  activity.body.appendChild(box);
   toolCards[call.call_id] = box;
   activityTools += 1;
   updateActivitySummary();
+  scrollChat();
 }
 function finishTool(payload) {
   const callId = payload.call_id || payload.call || '';
-  const box = toolCards[callId] || el('div', 'tool');
-  if (!toolCards[callId]) ensureActivity().body.appendChild(box);
-  box.appendChild(el('div', '', '结果 · ' + (payload.status || '')));
-  const pre = el('pre');
-  // Kernel events carry output_preview (bounded); journal still has the rest.
-  pre.textContent = String(payload.output || payload.output_preview ||
-                           payload.error || '').slice(0, 4000);
-  box.appendChild(pre); scrollChat();
+  let box = toolCards[callId];
+  if (!box) {
+    box = el('details', 'tool');
+    const summary = el('summary');
+    summary.appendChild(el('span', 'tool-name', '⚙ ' + (payload.name || 'tool')));
+    summary.appendChild(el('span', 'tool-call-id', shortCallId(callId)));
+    summary.appendChild(el('span', 'tool-status', ''));
+    box.appendChild(summary);
+    box.appendChild(el('div', 'tool-body'));
+    ensureActivity().body.appendChild(box);
+    toolCards[callId] = box;
+  }
+  if (box.dataset.done === '1') return;
+  box.dataset.done = '1';
+  const status = String(payload.status || 'completed');
+  const cls = toolStatusClass(status);
+  box.classList.toggle('bad', cls === 'bad');
+  box.classList.toggle('warn', cls === 'warn');
+  const badge = box.querySelector('.tool-status');
+  if (badge) { badge.textContent = status; badge.className = 'tool-status ' + cls; }
+  const body = box.querySelector('.tool-body');
+  if (!body) return;
+  const duration = payload.duration_seconds;
+  body.appendChild(el('div', 'tool-label', '结果 · ' + status
+    + (duration != null ? ' · ' + Number(duration).toFixed(2) + 's' : '')
+    + (payload.output_chars != null ? ' · ' + payload.output_chars + ' chars' : '')));
+  const output = String(payload.output || payload.output_preview || payload.error || '');
+  if (output) {
+    const pre = el('pre');
+    pre.textContent = output.slice(0, 4000);
+    body.appendChild(pre);
+  }
+  if (status === 'completed' || status === 'failed' || status === 'cancelled') box.open = false;
+  scrollChat();
 }
 function addApproval(item) {
   clearEmpty();
@@ -551,24 +419,44 @@ async function rejectApproval(item) {
   });
   refresh();
 }
+function eventCategory(kind) {
+  const text = String(kind || '').toLowerCase();
+  if (text.includes('error')) return 'error';
+  if (text.startsWith('model') || text.includes('token')) return 'model';
+  if (text.startsWith('tool')) return 'tool';
+  if (/^(run|session|approval|stop)/.test(text)) return 'run';
+  return '';
+}
+function clearPaneEmpty(pane) {
+  if (pane) pane.querySelectorAll('.empty').forEach((node) => node.remove());
+}
 function addEvent(kind, extra, payload, ts) {
-  const row = el('div', 'evt' + (String(kind).includes('error') ? ' error' : ''));
-  const head = el('div');
-  head.appendChild(el('span', 'k', kind + (extra ? ' · ' + extra : '')));
+  clearPaneEmpty(eventsPane);
+  const row = document.createElement('details');
+  row.className = 'evt ' + eventCategory(kind);
+  const head = el('summary');
+  head.appendChild(el('span', 'k', String(kind)));
+  if (extra) head.appendChild(el('span', '', extra));
   head.appendChild(el('span', 't', ts ? new Date(ts * 1000).toLocaleTimeString() : ''));
   row.appendChild(head);
   if (payload && Object.keys(payload).length) {
     const pre = el('pre');
-    pre.textContent = JSON.stringify(payload).slice(0, 900);
+    pre.textContent = JSON.stringify(payload, null, 2).slice(0, 4000);
     row.appendChild(pre);
+    row.open = String(kind).includes('error');
   }
+  row.dataset.search = (String(kind) + ' ' + (extra || '') + ' '
+    + JSON.stringify(payload || {})).toLowerCase().slice(0, 3000);
   eventsPane.appendChild(row);
   while (eventsPane.childElementCount > 500) eventsPane.firstChild.remove();
   scrollPane(eventsPane);
 }
 function addLog(level, message) {
-  const line = el('div', 'logline' + (level === 'error' ? ' error' : ''),
-                  '[' + level + '] ' + message);
+  clearPaneEmpty(logsPane);
+  const line = el('div', 'logline' + (level === 'error' ? ' error'
+    : level === 'warning' ? ' warning' : ''),
+    '[' + level + '] ' + message);
+  line.dataset.search = line.textContent.toLowerCase();
   logsPane.appendChild(line);
   while (logsPane.childElementCount > 500) logsPane.firstChild.remove();
   scrollPane(logsPane);
@@ -623,7 +511,7 @@ function formatSeconds(value) {
 }
 function renderLastRun(info) {
   const time = info && formatSeconds(info.seconds);
-  if (!time) { lastRunEl.textContent = ''; return; }
+  if (!time) { lastRunEl.textContent = '上次运行 —'; return; }
   const tokens = (info.input_tokens != null || info.output_tokens != null)
     ? ' · in ' + (info.input_tokens ?? '-') + ' / out ' + (info.output_tokens ?? '-')
     : '';
@@ -739,7 +627,14 @@ function renderSessions() {
       event.stopPropagation();
       copySessionInfo(session, copy);
     };
+    const remove = el('button', 'copy delete', '×');
+    remove.title = '删除会话（目录移到 trash）';
+    remove.onclick = (event) => {
+      event.stopPropagation();
+      deleteSession(session);
+    };
     head.appendChild(copy);
+    head.appendChild(remove);
     item.appendChild(head);
     item.appendChild(el('span', '',
       shortId(session.id) + ' · ' +
@@ -791,12 +686,13 @@ function renderHistory(messages, total) {
   if (!chat.childElementCount) {
     chat.appendChild(el('div', 'empty', '这个会话还没有消息。'));
   }
-  scrollChat();
+  scrollChat(true);
 }
 function resetView() {
   chat.innerHTML = '';
   eventsPane.innerHTML = '';
   logsPane.innerHTML = '';
+  delete eventsPane.dataset.seeded;
   agentRecords = {};
   toolCards = {};
   currentThink = null;
@@ -843,6 +739,27 @@ async function renameSession(session) {
   });
   refresh();
 }
+async function deleteSession(session) {
+  if (session.busy) {
+    addLog('warning', '运行中的会话不能删除');
+    return;
+  }
+  if (!confirm('删除会话「' + session.name + '」？会话目录会移到 trash。')) return;
+  const response = await fetch('/api/sessions/delete', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({session_id: session.id})
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.error) {
+    addLog('error', data.error || ('HTTP ' + response.status));
+    return;
+  }
+  const state = await refresh();
+  renderHistory(state && state.messages, state && state.message_count);
+  connectEvents();
+  if (typeof trajectoryReset === 'function') trajectoryReset();
+  if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
+}
 
 function resetLive() {
   currentThink = null;
@@ -852,6 +769,7 @@ function resetLive() {
   activityChars = 0;
   activityTools = 0;
   taskChars = 0;
+  toolCards = {};
   tpsEl.textContent = '0.0';
   taskTokEl.textContent = '0';
 }
@@ -890,7 +808,7 @@ async function refresh() {
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
     renderLastRun(data.last_run);
     syncEffortOptions(data.capabilities, data.reasoning_effort);
-    stateEl.textContent = JSON.stringify({
+    stateEl.innerHTML = highlightJson(JSON.stringify({
       busy: data.busy, status: data.status,
       messages: data.message_count ?? data.messages.length,
       model: data.model, base_url: data.base_url, stream: data.stream,
@@ -898,7 +816,26 @@ async function refresh() {
       usage: data.usage, live: data.live,
       last_run: data.last_run,
       pending_approvals: data.pending_approvals
-    }, null, 2);
+    }, null, 2));
+    if (!eventsPane.dataset.seeded) {
+      const recent = Array.isArray(data.events) ? data.events : [];
+      recent.forEach((event) => {
+        if (!event || !event.kind) return;
+        const { seq, ts, kind, ...payload } = event;
+        if (kind === 'log') {
+          addLog(payload.level || 'info', payload.message || '');
+        } else {
+          addEvent(kind, '', payload, ts);
+        }
+      });
+      if (!recent.length && !eventsPane.childElementCount) {
+        eventsPane.appendChild(el('div', 'empty', '暂无实时事件；历史可在轨迹页查看。'));
+      }
+      if (!logsPane.childElementCount) {
+        logsPane.appendChild(el('div', 'empty', '暂无日志。'));
+      }
+      eventsPane.dataset.seeded = '1';
+    }
     if (data.pending_approvals && data.pending_approvals.length) {
       if (!document.querySelector('.approval')) {
         data.pending_approvals.forEach(addApproval);
@@ -915,6 +852,7 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text || busy) return;
   input.value = '';
+  input.style.height = 'auto';
   resetLive();
   const res = await fetch('/api/chat', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -944,6 +882,99 @@ document.querySelectorAll('.tabs button').forEach((button) => {
     button.classList.add('active');
     document.getElementById('pane-' + button.dataset.pane).classList.add('active');
   });
+});
+
+// -- shell interactions ------------------------------------------------
+function toggleDrawer(force) {
+  const open = force === undefined
+    ? !document.body.classList.contains('drawer-open') : force;
+  document.body.classList.toggle('drawer-open', open);
+  if (panelToggle) panelToggle.setAttribute('aria-expanded', String(open));
+}
+if (panelToggle) panelToggle.onclick = () => toggleDrawer();
+if (drawerBackdrop) drawerBackdrop.onclick = () => toggleDrawer(false);
+
+function setupSplitter(handleId, variable, min, max, invert) {
+  const handle = document.getElementById(handleId);
+  if (!handle) return;
+  let startX = 0;
+  let startValue = 0;
+  let dragging = false;
+  const clamp = (value) => Math.min(max, Math.max(min, value));
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    dragging = true;
+    startX = event.clientX;
+    startValue = parseInt(
+      getComputedStyle(document.documentElement).getPropertyValue(variable), 10) || min;
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add('dragging');
+    document.body.classList.add('split-dragging');
+    event.preventDefault();
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    const delta = invert ? startX - event.clientX : event.clientX - startX;
+    document.documentElement.style.setProperty(variable, clamp(startValue + delta) + 'px');
+  });
+  const finish = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.classList.remove('split-dragging');
+    try {
+      localStorage.setItem(variable,
+        getComputedStyle(document.documentElement).getPropertyValue(variable));
+    } catch (error) { /* storage may be unavailable */ }
+  };
+  handle.addEventListener('pointerup', finish);
+  handle.addEventListener('pointercancel', finish);
+}
+try {
+  const savedSessions = localStorage.getItem('--sessions-w');
+  if (savedSessions) document.documentElement.style.setProperty('--sessions-w', savedSessions);
+  const savedAside = localStorage.getItem('--aside-w');
+  if (savedAside) document.documentElement.style.setProperty('--aside-w', savedAside);
+} catch (error) { /* storage may be unavailable */ }
+setupSplitter('split-sessions', '--sessions-w', 160, 320, false);
+setupSplitter('split-aside', '--aside-w', 300, 560, true);
+
+if (scrollBottom) {
+  scrollBottom.onclick = () => chat.scrollTo({top: chat.scrollHeight, behavior: 'smooth'});
+}
+chat.addEventListener('scroll', updateScrollButton, {passive: true});
+updateScrollButton();
+
+function applyPaneFilter(field, pane) {
+  const query = field.value.trim().toLowerCase();
+  pane.querySelectorAll('[data-search]').forEach((row) => {
+    row.style.display = !query || (row.dataset.search || '').includes(query) ? '' : 'none';
+  });
+}
+if (eventFilter) eventFilter.addEventListener('input', () => applyPaneFilter(eventFilter, eventsPane));
+if (logFilter) logFilter.addEventListener('input', () => applyPaneFilter(logFilter, logsPane));
+if (eventClear) eventClear.onclick = () => eventsPane.replaceChildren();
+if (logClear) logClear.onclick = () => logsPane.replaceChildren();
+
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!busy) sendMessage();
+  }
+});
+input.addEventListener('input', () => {
+  input.style.height = 'auto';
+  input.style.height = Math.min(160, input.scrollHeight) + 'px';
+});
+document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    input.focus();
+  }
+  if (event.key === 'Escape') {
+    toggleDrawer(false);
+    closeSettings();
+  }
 });
 
 let source = null;
@@ -983,7 +1014,12 @@ function onEvent(event) {
       if (hasTools) addActivityText(data.text);
       else addAssistant(data.text);
     }
+    if (currentThink) {
+      flushMarkdown(currentThink.body);
+      currentThink.box.querySelector('summary').textContent = thinkLabel(currentThink.chars);
+    }
     if (currentAnswerWrap) {
+      flushMarkdown(currentAnswerWrap.bubble);
       if (hasTools) ensureActivity().body.appendChild(currentAnswerWrap.wrap);
       else clampBubble(currentAnswerWrap.wrap, currentAnswerWrap.bubble);
     }
@@ -1076,6 +1112,7 @@ function onEvent(event) {
   }
   else if (kind === 'reset') {
     chat.innerHTML = ''; eventsPane.innerHTML = ''; logsPane.innerHTML = '';
+    delete eventsPane.dataset.seeded;
     const note = el('div', 'empty', '已清空。');
     chat.appendChild(note);
     currentActivity = null;
@@ -1281,6 +1318,10 @@ init();
 </html>
 """
 
+from .page_md import MARKDOWN_JS
+from .page_theme import THEME_CSS
 from .page_traj import TRAJECTORY_JS
 
+PAGE = PAGE.replace("__THEME_CSS__", THEME_CSS)
+PAGE = PAGE.replace("// __WEB_CHAT_MARKDOWN_MODULE__", MARKDOWN_JS)
 PAGE = PAGE.replace("// __WEB_CHAT_TRAJECTORY_MODULE__", TRAJECTORY_JS)
