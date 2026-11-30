@@ -18,6 +18,7 @@ from ..budget import CheckpointedRequestBudget
 from ..context import OverflowRecovery
 from ..note_memory import ledger_weights, read_note_summary
 from ..plan_mode import apply_saved_plan_phase
+from ..policy import default_deny_rules
 from ..contracts import RunStatus, ToolCall, ToolResult
 from ..orchestration import MailboxError, MailboxStore
 from ..task_driver import TaskAdapter, TurnDecision
@@ -463,7 +464,7 @@ class CTFRunAdapter(TaskAdapter):
             for capability in spec.capabilities)
         self.policy = services.policy_cls(
             ctf_capabilities, workspace=str(self.work_dir.resolve()),
-            version="ctf-core-v1")
+            version="ctf-core-v1", deny_rules=default_deny_rules())
         self.policy = apply_saved_plan_phase(self.state, self.policy, self.task)
         # submit_flag / record_answer 依赖 adapter 运行状态（question 解析、
         # 已录答案队列、候选发布），由 adapter 闭包绑定；其余工具由装配层

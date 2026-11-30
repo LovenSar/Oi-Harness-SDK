@@ -1,9 +1,12 @@
 """声明式命令 deny 规则。精确、前缀、通配三档，平台无关，不做 shell AST。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
+import os
 import re
+import shlex
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,187 @@ def command_text(request) -> str:
                       separators=(",", ":"))
 
 
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "ash"})
+_MAX_UNWRAP_DEPTH = 4
+
+
+def _quote_aware_segments(text: str) -> list[str]:
+    """Split a compound command on top-level ``;``, ``|``, ``&&``, ``||``.
+
+    Quotes and backslash escapes are respected so ``echo "a;b"`` stays one
+    segment.  This is a conservative splitter, not a shell parser.
+    """
+    segments: list[str] = []
+    buffer: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            buffer.append(char)
+            if char == "\\" and quote == '"' and index + 1 < len(text):
+                buffer.append(text[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            buffer.append(char)
+            index += 1
+            continue
+        if text.startswith("&&", index) or text.startswith("||", index):
+            segments.append("".join(buffer))
+            buffer = []
+            index += 2
+            continue
+        if char in {";", "|", "\n"}:
+            segments.append("".join(buffer))
+            buffer = []
+            index += 1
+            continue
+        buffer.append(char)
+        index += 1
+    segments.append("".join(buffer))
+    return [segment.strip() for segment in segments if segment.strip()]
+
+
+def _command_substitutions(text: str) -> list[str]:
+    """Return the inner text of ``$(...)`` and backtick substitutions."""
+    found: list[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == "`":
+            end = text.find("`", index + 1)
+            if end == -1:
+                break
+            found.append(text[index + 1:end])
+            index = end + 1
+            continue
+        if text.startswith("$(", index):
+            depth = 1
+            cursor = index + 2
+            while cursor < len(text) and depth:
+                if text[cursor] == "(":
+                    depth += 1
+                elif text[cursor] == ")":
+                    depth -= 1
+                cursor += 1
+            if depth == 0:
+                found.append(text[index + 2:cursor - 1])
+            index = cursor
+            continue
+        index += 1
+    return found
+
+
+def _unwrap_shell(segment: str) -> str:
+    """Strip ``sudo``/``env`` wrappers and unwrap ``bash -c '<script>'``.
+
+    Returns an empty string when there is nothing to unwrap.
+    """
+    try:
+        tokens = shlex.split(segment, posix=True)
+    except ValueError:
+        return ""
+    index = 0
+    stripped = False
+    while index < len(tokens):
+        base = os.path.basename(tokens[index])
+        if base in {"sudo", "doas"}:
+            stripped = True
+            index += 1
+            continue
+        if base == "env":
+            stripped = True
+            index += 1
+            while index < len(tokens) and (
+                    "=" in tokens[index] or tokens[index].startswith("-")):
+                index += 1
+            continue
+        if base in _SHELLS:
+            rest = tokens[index + 1:]
+            if "-c" in rest:
+                position = rest.index("-c")
+                if position + 1 < len(rest):
+                    return rest[position + 1]
+            return ""
+        break
+    if stripped and index < len(tokens):
+        return " ".join(tokens[index:])
+    return ""
+
+
+def command_variants(command: str) -> list[str]:
+    """Every string a deny rule should be tested against.
+
+    Includes the raw command, each top-level segment, shell-wrapped scripts,
+    wrapper-stripped forms and command substitutions.  The goal is to close
+    the cheapest bypasses, not to model shell semantics exactly.
+    """
+    variants: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        normalised = " ".join(str(value).split())
+        if normalised and normalised not in seen:
+            seen.add(normalised)
+            variants.append(normalised)
+
+    def walk(text: str, depth: int) -> None:
+        if depth > _MAX_UNWRAP_DEPTH:
+            return
+        add(text)
+        for segment in _quote_aware_segments(text):
+            add(segment)
+            for inner in _command_substitutions(segment):
+                walk(inner, depth + 1)
+            unwrapped = _unwrap_shell(segment)
+            if unwrapped:
+                walk(unwrapped, depth + 1)
+
+    walk(command, 0)
+    return variants
+
+
+def command_variants_for_request(request) -> list[str]:
+    """Read every command a bash/bash_batch call may execute.
+
+    ``bash_batch`` carries a list, so matching the whole JSON blob would let a
+    denied command hide beside harmless siblings.
+    """
+    arguments = dict(request.call.arguments)
+    name = request.call.name.casefold()
+    commands: list[str] = []
+    if name == "bash_batch":
+        raw = arguments.get("commands")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                raw = [raw]
+        if isinstance(raw, (list, tuple)):
+            for item in raw:
+                if isinstance(item, str):
+                    commands.append(item)
+                elif isinstance(item, Mapping):
+                    value = item.get("command")
+                    if isinstance(value, str):
+                        commands.append(value)
+    if name in {"bash", "bash_batch"} or "command" in request.spec.required:
+        value = arguments.get("command")
+        if isinstance(value, str):
+            commands.append(value)
+    if not commands:
+        commands.append(command_text(request))
+    variants: list[str] = []
+    for command in commands:
+        variants.extend(command_variants(command))
+    return variants
+
+
 def command_matches(rule_content: str, command: str) -> bool:
     """精确全等、``前缀:*``、通配 ``*``。尾部 `` *`` 且只有这一处通配时参数可选。"""
     if not isinstance(rule_content, str) or not isinstance(command, str):
@@ -96,16 +280,40 @@ def matching_deny(request, rules) -> DenyRule | None:
     """按声明顺序返回第一条命中的 deny 规则。空表不命中。"""
     if not rules:
         return None
-    command = command_text(request)
+    variants = command_variants_for_request(request)
     tool = request.call.name.casefold()
+    # A Bash(...) rule also governs bash_batch: it is the same shell surface.
+    tool_names = {tool, "*"}
+    if tool == "bash_batch":
+        tool_names.add("bash")
     for rule in rules:
         if not isinstance(rule, DenyRule):
             continue
-        if rule.tool_name.casefold() not in {tool, "*"}:
+        if rule.tool_name.casefold() not in tool_names:
             continue
-        if command_matches(rule.rule_content, command):
+        if any(command_matches(rule.rule_content, command)
+               for command in variants):
             return rule
     return None
+
+
+# Baseline shell safeguards shipped with the kernel.  Domains may extend the
+# list; these rules only block obviously destructive commands.
+_DEFAULT_DENY_EXPRESSIONS = (
+    ("Bash(rm -rf /)", "default.rm_root"),
+    ("Bash(mkfs*)", "default.mkfs"),
+    ("Bash(dd if=* of=/dev/*)", "default.dd_device"),
+    ("Bash(shutdown*)", "default.shutdown"),
+    ("Bash(reboot*)", "default.reboot"),
+    ("Bash(poweroff*)", "default.poweroff"),
+    ("Bash(:(){ :|:& };:)", "default.fork_bomb"),
+)
+
+
+def default_deny_rules() -> tuple[DenyRule, ...]:
+    """Return the built-in destructive-command deny rules."""
+    return tuple(deny_rule_from_expression(expression, rule_id, source="builtin")
+                 for expression, rule_id in _DEFAULT_DENY_EXPRESSIONS)
 
 
 def _scan(pattern: str) -> list[tuple[str, str]]:

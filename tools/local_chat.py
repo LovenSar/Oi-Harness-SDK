@@ -72,7 +72,7 @@ from agent_runtime.model_limits import resolve_context_window
 from agent_runtime.observability.probes import (CHALLENGE_ID_RE,
                                                 benchmark_command_action,
                                                 ctf_action_probe)
-from agent_runtime.policy import CapabilityPolicy
+from agent_runtime.policy import CapabilityPolicy, default_deny_rules
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 from agent_runtime.storage_common import RequestIdConflict
 from agent_runtime.tasks import SubagentRequest
@@ -129,6 +129,7 @@ def local_chat_policy(workspace: Path, domain: str = "ctf") -> CapabilityPolicy:
         tool_capabilities={"submit_flag": ("answer.record",)},
         workspace=str(workspace.resolve()),
         version="local-chat-v1",
+        deny_rules=default_deny_rules(),
     )
 
 TOOL_HELP = """\
