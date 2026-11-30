@@ -468,7 +468,10 @@ class CTFRunAdapter(TaskAdapter):
         self.policy = apply_saved_plan_phase(self.state, self.policy, self.task)
         # 上下文压缩由大模型写摘要；模型失败时 LlmAutoCompactor 内部退回
         # 确定性摘要，保证 run 不因压缩调用失败而丢历史。
-        self.auto_compact = LlmAutoCompactor(self.model.complete)
+        self.auto_compact = LlmAutoCompactor(
+            self.model.complete,
+            complete_with_context=getattr(
+                self.model, "complete_with_context", None))
         # submit_flag / record_answer 依赖 adapter 运行状态（question 解析、
         # 已录答案队列、候选发布），由 adapter 闭包绑定；其余工具由装配层
         # 经 ctx.registry 注册。

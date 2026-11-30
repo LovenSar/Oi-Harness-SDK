@@ -424,16 +424,19 @@ class OpenAIChatAdapter:
                 kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
+        allow_tool_calls = getattr(request_context, "allow_tool_calls", True)
         self._raise_if_cancelled(cancel_event)
         return self._complete(messages, limit, effort=effort,
                               cancel_event=cancel_event,
-                              attempt_guard=reserve if callable(reserve) else None)
+                              attempt_guard=reserve if callable(reserve) else None,
+                              allow_tool_calls=allow_tool_calls)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
                   cancel_event: Any | None = None,
-                  attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
+                  attempt_guard: Callable[[], bool] | None = None,
+                  allow_tool_calls: bool = True) -> ModelResponse:
         self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
         requested = max_tokens or self.output_token_limit
@@ -448,7 +451,7 @@ class OpenAIChatAdapter:
         self.last_request_messages = payload["messages"]
         supports_tools = (self.capabilities.supports_tools
                           if self.capabilities is not None else True)
-        if self.tool_schemas and supports_tools:
+        if self.tool_schemas and supports_tools and allow_tool_calls:
             payload["tools"] = self.tool_schemas
             payload["tool_choice"] = "auto"
         selected_effort = effort if effort is not None else self.reasoning_effort

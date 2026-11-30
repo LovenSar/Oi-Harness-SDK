@@ -16,6 +16,21 @@ from ._core import (
     SUMMARY_PREFIX,
     maybe_auto_compact_messages,
 )
+from ..contracts import ModelRequestContext
+
+
+class _NeverCancelled:
+    """Cancel event stand-in for a request that owns no run-level cancel."""
+
+    def is_set(self) -> bool:
+        return False
+
+
+def _prose_only_context() -> ModelRequestContext:
+    """Request context for a summary: no tool calls, no budget, no deadline."""
+    return ModelRequestContext(_NeverCancelled(), None, None, None,
+                               allow_tool_calls=False)
+
 
 _PROMPT_HEADER = (
     "You are compacting the history of an autonomous agent run. "
@@ -34,12 +49,20 @@ class LlmAutoCompactor:
     ``ModelResponse``-like object with a ``text`` attribute.  The deterministic
     auto-compaction still supplies the fold boundary and provenance; only the
     summary message content is replaced.
+
+    ``complete_with_context`` is the optional context-aware entry point. When
+    the model speaks a native tool protocol, the summary request must not
+    advertise the tool schema: a provider that answers a summary request with
+    a tool call produces no text, and the run silently falls back to the
+    deterministic summary. The kernel passes such an adapter's
+    ``complete_with_context`` here so the "prose only" flag reaches it.
     """
 
     def __init__(self, complete: Callable[[Sequence[Mapping[str, Any]]], Any], *,
                  max_prompt_chars: int = 60_000,
                  message_chars: int = 2_000,
-                 max_summary_chars: int = 6_000) -> None:
+                 max_summary_chars: int = 6_000,
+                 complete_with_context: Callable[..., Any] | None = None) -> None:
         if not callable(complete):
             raise TypeError("complete must be callable")
         if type(max_prompt_chars) is not int or max_prompt_chars < 1_000:
@@ -48,12 +71,18 @@ class LlmAutoCompactor:
             raise ValueError("message_chars must be an integer >= 100")
         if type(max_summary_chars) is not int or max_summary_chars < 128:
             raise ValueError("max_summary_chars must be an integer >= 128")
+        if complete_with_context is not None and not callable(complete_with_context):
+            raise TypeError("complete_with_context must be callable or None")
         self.complete = complete
+        self.complete_with_context = complete_with_context
         self.max_prompt_chars = max_prompt_chars
         self.message_chars = message_chars
         self.max_summary_chars = max_summary_chars
 
     def __call__(self, messages, **kwargs):
+        complete_override = kwargs.pop("complete_override", None)
+        if complete_override is not None and not callable(complete_override):
+            raise TypeError("complete_override must be callable or None")
         compacted, did, provenance = maybe_auto_compact_messages(messages, **kwargs)
         if not did:
             return compacted, did, provenance
@@ -61,7 +90,15 @@ class LlmAutoCompactor:
         # Summarize the deterministic fold plus the retained recent tail. This
         # keeps the prompt bounded and prevents its character cap from dropping
         # the newest progress while the output replaces the deterministic body.
-        summary = self._summarise(compacted, should_cancel)
+        if complete_override is not None:
+            summary = self._summarise(
+                compacted, should_cancel, complete=complete_override)
+        elif self.complete_with_context is not None:
+            summary = self._summarise_via_context(
+                compacted, should_cancel, complete=self.complete_with_context)
+        else:
+            summary = self._summarise(
+                compacted, should_cancel, complete=self.complete)
         if not summary:
             return compacted, did, provenance
         summary_chars = kwargs.get("summary_chars")
@@ -101,14 +138,37 @@ class LlmAutoCompactor:
             text.encode("utf-8")).hexdigest()
         return replaced, True, merged
 
-    def _summarise(self, messages, should_cancel) -> str:
+    def _summarise(self, messages, should_cancel, *, complete) -> str:
         self._check_cancelled(should_cancel)
         try:
-            result = self.complete(self._prompt(messages))
+            result = complete(self._prompt(messages))
         except CompactionError:
             raise
         except Exception:
             # Degrade to the deterministic summary instead of losing context.
+            return ""
+        self._check_cancelled(should_cancel)
+        if isinstance(result, str):
+            text = result
+        else:
+            text = getattr(result, "text", "")
+        return str(text or "").strip()[:self.max_summary_chars]
+
+    def _summarise_via_context(self, messages, should_cancel, *, complete) -> str:
+        """Summarize through the adapter's context-aware entry point.
+
+        The request carries ``allow_tool_calls=False`` so a native tool
+        protocol answers with prose. A provider that answers a summary request
+        with a tool call yields no text, and the run would silently fall back
+        to the deterministic summary.
+        """
+        self._check_cancelled(should_cancel)
+        prompt = self._prompt(messages)
+        try:
+            result = complete(prompt, _prose_only_context())
+        except CompactionError:
+            raise
+        except Exception:
             return ""
         self._check_cancelled(should_cancel)
         if isinstance(result, str):

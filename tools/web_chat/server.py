@@ -31,6 +31,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
+from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
@@ -796,6 +797,9 @@ class ChatSession:
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
+            auto_compact=LlmAutoCompactor(
+                self.adapter.complete,
+                complete_with_context=self.adapter.complete_with_context),
         )
 
     def _run_once(self, user_text: str, input_id: str = "") -> None:

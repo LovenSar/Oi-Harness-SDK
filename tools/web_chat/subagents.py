@@ -10,6 +10,7 @@ import threading
 from typing import Any, Mapping
 from uuid import uuid4
 
+from oi_core.context import LlmAutoCompactor
 from oi_core.contracts import ToolResult
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.tasks.subagent import (
@@ -191,6 +192,10 @@ class WebSubagentBridge:
             reasoning_effort=(session.reasoning_effort
                               if session.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=session.capabilities,
+            auto_compact=LlmAutoCompactor(
+                child_adapter.complete,
+                complete_with_context=getattr(
+                    child_adapter, "complete_with_context", None)),
         )
         return ChildRuntime(runtime=runtime, session_id=child_session_id)
 

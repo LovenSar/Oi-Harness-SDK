@@ -609,7 +609,10 @@ class LocalChatTaskAdapter(TaskAdapter):
             cancel_event=cancel_event,
             task_id=self.task_id,
             overflow_recovery=self.chat.overflow_recovery,
-            auto_compact=LlmAutoCompactor(model_adapter.complete),
+            auto_compact=LlmAutoCompactor(
+                model_adapter.complete,
+                complete_with_context=getattr(
+                    model_adapter, "complete_with_context", None)),
         )
         self._runtime = runtime
         self.chat._active_budget = runtime.request_budget

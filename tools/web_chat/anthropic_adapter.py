@@ -172,7 +172,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         return system, converted
 
     def _payload(self, messages: Sequence[Mapping[str, Any]],
-                 max_tokens: int | None, effort: str | None) -> dict[str, Any]:
+                 max_tokens: int | None, effort: str | None,
+                 allow_tool_calls: bool = True) -> dict[str, Any]:
         system, converted = self._convert_messages(messages)
         requested = max_tokens or self.output_token_limit
         ceiling = self.capabilities.max_output_tokens if self.capabilities else None
@@ -187,7 +188,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             payload["system"] = "\n\n".join(system)
         supports_tools = (self.capabilities.supports_tools
                           if self.capabilities is not None else True)
-        if self.tool_schemas and supports_tools:
+        if self.tool_schemas and supports_tools and allow_tool_calls:
             payload["tools"] = self._anthropic_tools()
         selected = effort if effort is not None else self.reasoning_effort
         budget = THINKING_BUDGETS.get(selected or "")
@@ -209,16 +210,19 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             messages, getattr(request_context, "max_output_tokens", None),
             effort=getattr(request_context, "reasoning_effort", None),
             cancel_event=cancel_event,
-            attempt_guard=reserve if callable(reserve) else None)
+            attempt_guard=reserve if callable(reserve) else None,
+            allow_tool_calls=getattr(request_context, "allow_tool_calls", True))
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
                   cancel_event: "Any" = None,
-                  attempt_guard: Callable[[], bool] | None = None) -> "Any":
+                  attempt_guard: Callable[[], bool] | None = None,
+                  allow_tool_calls: bool = True) -> "Any":
         self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
-        payload = self._payload(messages, max_tokens, effort)
+        payload = self._payload(messages, max_tokens, effort,
+                                allow_tool_calls=allow_tool_calls)
         self.last_request_messages = [
             {"role": item["role"], "content": item["content"]}
             for item in payload["messages"]]

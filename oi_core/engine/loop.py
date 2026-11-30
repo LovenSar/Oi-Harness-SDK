@@ -428,6 +428,9 @@ class RunLoopMixin:
         calls_seen: list[ToolCall] = []
         results_seen: list[ToolResult] = []
         totals = _RunTotals()
+        # Context compaction can issue an auxiliary model request before the
+        # primary turn. Share the same run counters so usage remains visible.
+        self._active_run_totals = totals
         invocation_ids: set[str] = set()
         journal_started = False
         run_started_at = time.monotonic()
