@@ -227,8 +227,8 @@ class ApprovalTests(unittest.TestCase):
             try:
                 self.assertEqual(session.set_settings({"reasoning_effort": "high"}),
                                  {"ok": True, "reasoning_effort": "high"})
-                self.assertEqual(session.set_settings({"reasoning_effort": "bogus"}).get("error"),
-                                 "reasoning_effort must be auto|low|medium|high")
+                self.assertIn("reasoning_effort",
+                              session.set_settings({"reasoning_effort": "bogus"}).get("error", ""))
             finally:
                 session.close()
 

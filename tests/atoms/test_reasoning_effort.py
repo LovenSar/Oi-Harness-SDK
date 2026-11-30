@@ -5,6 +5,7 @@ import pytest
 
 from oi_core.contracts import ModelRequestContext, ModelResponse
 from oi_core.engine.runtime import AgentRuntime
+from oi_core.model_capabilities import ModelCapabilities
 from oi_core.policy import AllowAllPolicy
 
 from fake_kit import FakeTool
@@ -69,6 +70,26 @@ def test_runtime_rejects_blank_hint():
 
 
 def test_unknown_levels_are_not_interpreted_by_the_kernel():
-    """The kernel must not whitelist provider values; only shape is checked."""
+    """Without a capability list the kernel validates shape only, not values."""
     context = ModelRequestContext(None, None, reasoning_effort="ultra")
     assert context.reasoning_effort == "ultra"
+
+
+def test_declared_levels_are_enforced():
+    """A model that declares levels rejects an unsupported level at construction."""
+    capabilities = ModelCapabilities(reasoning_levels=("low", "high", "max"))
+    with pytest.raises(ValueError, match="not supported"):
+        AgentRuntime(RecordingModel(), FakeTool(), [], tool_specs={},
+                     model_capabilities=capabilities, reasoning_effort="medium")
+
+    runtime = AgentRuntime(RecordingModel(), FakeTool(), [], tool_specs={},
+                           model_capabilities=capabilities, reasoning_effort="max")
+    assert runtime.reasoning_effort == "max"
+
+
+def test_empty_declared_levels_do_not_block():
+    """An empty list means 'unknown', not 'nothing is allowed'."""
+    runtime = AgentRuntime(RecordingModel(), FakeTool(), [], tool_specs={},
+                           model_capabilities=ModelCapabilities(),
+                           reasoning_effort="high")
+    assert runtime.reasoning_effort == "high"

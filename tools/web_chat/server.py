@@ -124,6 +124,8 @@ class ChatSession:
             base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
             on_delta=self._on_delta)
         self.executor = executor if executor is not None else WebToolExecutor(self.workspace)
+        discover = getattr(self.adapter, "discover", None)
+        self.capabilities = discover() if callable(discover) else None
         self._ensure_session()
         self.messages: list[dict[str, Any]] = self._load_messages()
         self.policy = WebApprovalPolicy(
@@ -313,7 +315,9 @@ class ChatSession:
             workspace=str(self.workspace),
             journal=journal,
             start_messages=start_messages,
-            reasoning_effort=(self.reasoning_effort or None),
+            reasoning_effort=(self.reasoning_effort
+                              if self.reasoning_effort not in {"", "auto"} else None),
+            model_capabilities=self.capabilities,
         )
 
     def _run_once(self, user_text: str) -> None:
@@ -445,8 +449,12 @@ class ChatSession:
     def set_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         effort = payload.get("reasoning_effort")
         if effort is not None:
-            if effort not in {"auto", "low", "medium", "high", ""}:
-                return {"error": "reasoning_effort must be auto|low|medium|high"}
+            if effort not in {"auto", "low", "medium", "high", "max", "xhigh", ""}:
+                return {"error": "reasoning_effort must be auto|low|medium|high|max|xhigh"}
+            levels = (tuple(self.capabilities.reasoning_levels)
+                      if self.capabilities is not None else ())
+            if effort not in {"auto", ""} and levels and effort not in levels:
+                return {"error": f"this model supports: auto/{'/'.join(levels)}"}
             self.reasoning_effort = str(effort)
             # Keep the adapter default in sync for calls that bypass the
             # request context (legacy ``complete`` path).
@@ -471,6 +479,15 @@ class ChatSession:
                 "workspace": str(self.workspace),
                 "stream": bool(getattr(self.adapter, "stream", False)),
                 "reasoning_effort": self.reasoning_effort,
+                "capabilities": (None if self.capabilities is None else {
+                    "context_window_tokens": self.capabilities.context_window_tokens,
+                    "max_output_tokens": self.capabilities.max_output_tokens,
+                    "supports_tools": self.capabilities.supports_tools,
+                    "supports_reasoning": self.capabilities.supports_reasoning,
+                    "reasoning_levels": list(self.capabilities.reasoning_levels),
+                    "supports_streaming": self.capabilities.supports_streaming,
+                    "source": self.capabilities.source.value,
+                }),
                 "journal": str(self.journal_dir) if self.store else "",
                 "usage": {
                     "input_tokens": getattr(self.adapter, "input_tokens", 0),
@@ -694,6 +711,11 @@ def main() -> None:
     print(f"oi web chat: http://{args.host}:{args.port}/")
     print(f"model={session.adapter.model} base_url={session.adapter.base_url}")
     print(f"workspace={session.workspace} journal={session.journal_dir}")
+    if session.capabilities is not None:
+        cap = session.capabilities
+        print(f"capabilities: ctx={cap.context_window_tokens} max_out={cap.max_output_tokens} "
+              f"tools={cap.supports_tools} reasoning={cap.supports_reasoning} "
+              f"levels={cap.reasoning_levels}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

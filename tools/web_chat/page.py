@@ -295,12 +295,28 @@ function resetLive() {
   taskTokEl.textContent = '0';
 }
 
+function syncEffortOptions(capabilities, current) {
+  const levels = (capabilities && capabilities.reasoning_levels) || [];
+  const wanted = ['auto', ...levels];
+  const existing = Array.from(effort.options).map((option) => option.value);
+  if (wanted.join(',') !== existing.join(',')) {
+    effort.innerHTML = '';
+    wanted.forEach((value) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = value === 'auto' ? '思考: 自动' : '思考: ' + value;
+      effort.appendChild(option);
+    });
+  }
+  effort.value = current && wanted.includes(current) ? current : 'auto';
+}
+
 async function refresh() {
   try {
     const res = await fetch('/api/state');
     const data = await res.json();
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
-    effort.value = data.reasoning_effort || 'auto';
+    syncEffortOptions(data.capabilities, data.reasoning_effort);
     stateEl.textContent = JSON.stringify({
       busy: data.busy, status: data.status, messages: data.messages.length,
       model: data.model, base_url: data.base_url, stream: data.stream,

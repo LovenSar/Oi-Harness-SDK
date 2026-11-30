@@ -131,3 +131,50 @@ def test_reasoning_levels_reject_scalar_or_blank_items():
     assert cap.reasoning_levels == ()
     cap = resolve_model_capabilities(explicit={"reasoning_levels": ["  ", ""]})
     assert cap.reasoning_levels == ()
+
+
+def test_catalog_entry_with_nested_modalities_and_reasoning_levels():
+    """真实网关条目：modalities 是 {input/output} 对象，档位是 [{effort}] 列表。"""
+    item = {
+        "id": "workbuddy/glm-5.4",
+        "context_window": 512000,
+        "max_output_tokens": 128000,
+        "modalities": {"input": ["text", "image"], "output": ["text"]},
+        "reasoning": True,
+        "reasoning_levels": ["low", "high", "max"],
+        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"},
+                                       {"effort": "max"}],
+        "tool_call": True,
+        "supported_parameters": ["tools", "tool_choice", "reasoning"],
+    }
+    extracted = capabilities_from_catalog(item)
+    assert extracted["context_window_tokens"] == 512000
+    assert extracted["max_output_tokens"] == 128000
+    assert extracted["input_modalities"] == frozenset({"text", "image"})
+    assert extracted["supports_reasoning"] is True
+    assert extracted["reasoning_levels"] == ("low", "high", "max")
+    assert extracted["supports_tools"] is True
+
+
+def test_catalog_entry_without_reasoning_levels():
+    """cursor 条目：reasoning=false，档位为空列表，不产出该字段。"""
+    item = {
+        "id": "cursor/auto",
+        "context_window": 200000,
+        "modalities": {"input": ["text", "image"]},
+        "reasoning": False,
+        "reasoning_levels": [],
+        "tool_call": True,
+    }
+    extracted = capabilities_from_catalog(item)
+    assert extracted["supports_reasoning"] is False
+    assert "reasoning_levels" not in extracted
+    assert extracted["supports_tools"] is True
+
+
+def test_catalog_entry_levels_from_object_list_only():
+    """只有 supported_reasoning_levels 对象列表时也能提取 effort。"""
+    item = {"id": "m", "supported_reasoning_levels": [{"effort": "low"},
+                                                      {"effort": "xhigh"}]}
+    extracted = capabilities_from_catalog(item)
+    assert extracted["reasoning_levels"] == ("low", "xhigh")

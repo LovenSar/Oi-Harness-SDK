@@ -470,6 +470,12 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
             raise ValueError("reasoning_effort must be a non-empty string or None")
+        if (reasoning_effort is not None and model_capabilities is not None
+                and model_capabilities.reasoning_levels
+                and reasoning_effort not in model_capabilities.reasoning_levels):
+            raise ValueError(
+                f"reasoning_effort {reasoning_effort!r} is not supported by this "
+                f"model; choose from {model_capabilities.reasoning_levels}")
         if capabilities is None:
             capabilities = default_capabilities()
         elif not isinstance(capabilities, DomainCapabilities):

@@ -133,6 +133,39 @@ def _catalog_int(item: Mapping[str, Any], keys: Sequence[str]) -> int | None:
     return None
 
 
+def _catalog_modalities(item: Mapping[str, Any]) -> frozenset[str] | None:
+    """Accept both a flat list and the ``{"input": [...], "output": [...]}`` shape."""
+    raw = item.get("modalities")
+    if isinstance(raw, Mapping):
+        raw = raw.get("input")
+    if raw is None:
+        raw = item.get("input_modalities")
+    return _modalities(raw)
+
+
+def _catalog_levels(item: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Read reasoning levels from either a string list or ``{effort: ...}`` items."""
+    direct = _levels(item.get("reasoning_levels"))
+    if direct:
+        return direct
+    raw = item.get("supported_reasoning_levels")
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        efforts = tuple(str(entry.get("effort")).strip() for entry in raw
+                        if isinstance(entry, Mapping)
+                        and str(entry.get("effort") or "").strip())
+        if efforts:
+            return efforts
+    return None
+
+
+def _catalog_bool(item: Mapping[str, Any], *keys: str) -> bool | None:
+    for key in keys:
+        value = _strict_bool(item.get(key))
+        if value is not None:
+            return value
+    return None
+
+
 def capabilities_from_catalog(item: Mapping[str, Any]) -> dict[str, Any]:
     """Extract known capability fields from one /v1/models catalog entry.
 
@@ -150,9 +183,22 @@ def capabilities_from_catalog(item: Mapping[str, Any]) -> dict[str, Any]:
     output = _catalog_int(item, _OUTPUT_KEYS)
     if output is not None:
         extracted["max_output_tokens"] = output
-    modalities = _modalities(item.get("modalities") or item.get("input_modalities"))
+    modalities = _catalog_modalities(item)
     if modalities is not None:
         extracted["input_modalities"] = modalities
+    tools = _catalog_bool(item, "tool_call", "supports_tools")
+    parameters = item.get("supported_parameters")
+    if (tools is None and isinstance(parameters, Sequence)
+            and not isinstance(parameters, (str, bytes))):
+        tools = "tools" in {str(parameter) for parameter in parameters}
+    if tools is not None:
+        extracted["supports_tools"] = tools
+    reasoning = _catalog_bool(item, "reasoning", "supports_reasoning")
+    if reasoning is not None:
+        extracted["supports_reasoning"] = reasoning
+    levels = _catalog_levels(item)
+    if levels is not None:
+        extracted["reasoning_levels"] = levels
     return extracted
 
 

@@ -20,9 +20,16 @@ from typing import Any, Callable, Mapping, Sequence
 
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
 from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.model_capabilities import (
+    ModelCapabilities,
+    capabilities_from_catalog,
+    catalog_entry,
+    resolve_model_capabilities,
+)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MODEL = "group/auto-balance"
+DEFAULT_OUTPUT_TOKENS = 4096
 
 TOOL_DESCRIPTIONS = {
     "bash": "Run a shell command in the workspace and return stdout/stderr.",
@@ -80,7 +87,7 @@ class OpenAIChatAdapter:
 
     def __init__(self, *, base_url: str | None = None, model: str | None = None,
                  api_key: str | None = None, timeout: float | None = None,
-                 max_output_tokens: int = 4096,
+                 max_output_tokens: int | None = None,
                  tool_specs: Mapping[str, Any] | None = None,
                  stream: bool | None = None,
                  reasoning_effort: str | None = None,
@@ -90,8 +97,10 @@ class OpenAIChatAdapter:
         self.model = model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL
         self.api_key = api_key if api_key is not None else os.environ.get("OI_WEB_API_KEY", "")
         self.timeout = float(timeout or os.environ.get("OI_WEB_TIMEOUT") or 180.0)
-        self.output_token_limit = max_output_tokens
+        self._explicit_output_limit = max_output_tokens is not None
+        self.output_token_limit = max_output_tokens or DEFAULT_OUTPUT_TOKENS
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
+        self.capabilities: ModelCapabilities | None = None
         if stream is None:
             stream = os.environ.get("OI_WEB_STREAM", "1").strip() not in {"0", "false", "off"}
         self.stream = bool(stream)
@@ -106,6 +115,36 @@ class OpenAIChatAdapter:
         self.last_payload: dict[str, Any] | None = None
         self.last_request_messages: list[dict[str, Any]] = []
         self.last_streamed = False
+
+    # -- catalog ------------------------------------------------------
+    def _get_json(self, path: str) -> dict[str, Any]:
+        request = urllib.request.Request(f"{self.base_url}{path}", method="GET")
+        if self.api_key:
+            request.add_header("Authorization", f"Bearer {self.api_key}")
+        with urllib.request.urlopen(request, timeout=min(self.timeout, 30.0)) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def discover(self) -> ModelCapabilities | None:
+        """Read /v1/models and adopt this model's advertised capabilities."""
+        try:
+            body = self._get_json("/models")
+        except Exception:
+            return None
+        entry = catalog_entry(body, self.model)
+        if entry is None:
+            return None
+        extracted = capabilities_from_catalog(entry)
+        if not extracted:
+            return None
+        capabilities = resolve_model_capabilities(catalog=extracted)
+        self.apply_capabilities(capabilities)
+        return capabilities
+
+    def apply_capabilities(self, capabilities: ModelCapabilities) -> None:
+        self.capabilities = capabilities
+        limit = capabilities.max_output_tokens
+        if limit and not self._explicit_output_limit:
+            self.output_token_limit = limit
 
     # -- transport ----------------------------------------------------
     def _open(self, payload: Mapping[str, Any]):
@@ -187,13 +226,19 @@ class OpenAIChatAdapter:
                   max_tokens: int | None,
                   effort: str | None = None) -> ModelResponse:
         started = time.monotonic()
+        requested = max_tokens or self.output_token_limit
+        ceiling = self.capabilities.max_output_tokens if self.capabilities else None
+        if ceiling:
+            requested = min(requested, ceiling)
         payload = {
             "model": self.model,
             "messages": [dict(item) for item in messages],
-            "max_tokens": max_tokens or self.output_token_limit,
+            "max_tokens": requested,
         }
         self.last_request_messages = payload["messages"]
-        if self.tool_schemas:
+        supports_tools = (self.capabilities.supports_tools
+                          if self.capabilities is not None else True)
+        if self.tool_schemas and supports_tools:
             payload["tools"] = self.tool_schemas
             payload["tool_choice"] = "auto"
         selected_effort = effort if effort is not None else self.reasoning_effort
