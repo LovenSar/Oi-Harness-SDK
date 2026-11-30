@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from tools.web_chat.model import OpenAIChatAdapter
 from tools.web_chat.page import PAGE
 from tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, ChatSession,
                                    serve)
+from tools.web_chat.tools import WebToolExecutor, _decode, _bash_executable
 
 
 class FakeModel:
@@ -190,6 +192,29 @@ class HistoryPreviewTests(unittest.TestCase):
                                  len(session.messages))
             finally:
                 session.close()
+
+
+class BashToolTests(unittest.TestCase):
+    def _run(self, command: str):
+        with TemporaryDirectory() as tmp:
+            executor = WebToolExecutor(Path(tmp))
+            return executor.execute(ToolCall("c1", "bash", {"command": command}))
+
+    def test_runs_posix_syntax_instead_of_cmd(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+        result = self._run('for i in 1 2; do echo "$i"; done')
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output.strip(), "1\n2")
+
+    def test_single_quotes_are_shell_quotes(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+        result = self._run("echo 'hello world'")
+        self.assertEqual(result.output.strip(), "hello world")
+
+    def test_gbk_output_is_decoded(self):
+        self.assertEqual(_decode("中文".encode("gbk")), "中文")
 
 
 class StreamingTests(unittest.TestCase):

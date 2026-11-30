@@ -5,7 +5,10 @@ confined to the workspace; bash runs with the workspace as its cwd.
 """
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -13,6 +16,41 @@ from oi_core.contracts import ToolCall, ToolResult
 
 DEFAULT_TIMEOUT = 60
 OUTPUT_LIMIT = 12_000
+
+
+@lru_cache(maxsize=1)
+def _bash_executable() -> str | None:
+    """Locate a real bash, so Windows does not silently fall back to cmd.exe.
+
+    ``shell=True`` runs ``COMSPEC`` (cmd.exe) on Windows, where single quotes
+    and ``$VAR`` are literal text.  Models write POSIX commands for a tool
+    named bash, so every quoted URL or variable expanded the wrong way.
+    """
+    found = shutil.which("bash")
+    if found:
+        return found
+    if os.name != "nt":
+        return None
+    for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if not root:
+            continue
+        for relative in ("Git/bin/bash.exe", "Git/usr/bin/bash.exe"):
+            candidate = Path(root) / relative
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _decode(data: bytes) -> str:
+    """Windows tools mix UTF-8 and GBK; try both before replacing."""
+    if not data:
+        return ""
+    for encoding in ("utf-8", "gbk"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
 
 
 def _fail(call: ToolCall, error: str, status: str = "failed") -> ToolResult:
@@ -64,12 +102,19 @@ class WebToolExecutor:
             return _fail(call, "command is required")
         timeout = int(args.get("timeout") or DEFAULT_TIMEOUT)
         timeout = max(1, min(timeout, 600))
-        finished = subprocess.run(
-            command, shell=True, cwd=str(self.workspace), timeout=timeout,
-            capture_output=True, text=True, encoding="utf-8", errors="replace")
-        body = (finished.stdout or "")
-        if finished.stderr:
-            body += ("\n[stderr]\n" if body else "[stderr]\n") + finished.stderr
+        bash = _bash_executable()
+        if bash:
+            finished = subprocess.run(
+                [bash, "-lc", command], cwd=str(self.workspace),
+                timeout=timeout, capture_output=True)
+        else:
+            finished = subprocess.run(
+                command, shell=True, cwd=str(self.workspace), timeout=timeout,
+                capture_output=True)
+        body = _decode(finished.stdout or b"")
+        stderr = _decode(finished.stderr or b"")
+        if stderr:
+            body += ("\n[stderr]\n" if body else "[stderr]\n") + stderr
         return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
                           status="completed" if finished.returncode == 0 else "failed",
                           error="" if finished.returncode == 0 else f"exit {finished.returncode}",
