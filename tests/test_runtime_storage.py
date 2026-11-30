@@ -14,6 +14,7 @@ from agent_runtime.contracts import (ModelResponse, ProtocolError, RunRequest,
 from agent_runtime.policy import CapabilityPolicy, PolicyRequest
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 from agent_runtime.storage_common import RequestIdConflict
+from oi_core.storage.sqlite_util import open_sqlite
 from oi_core.tools import ToolEffect, ToolSpec
 
 
@@ -33,7 +34,7 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_default_path_uses_a_recovered_copy_when_primary_wal_is_unreadable(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            primary = root / "TPCTF-Agent" / "runtime.sqlite3"
+            primary = root / "oi-core" / "runtime.sqlite3"
             primary.parent.mkdir(parents=True)
             con = sqlite3.connect(primary)
             con.execute("CREATE TABLE marker(value TEXT)")
@@ -47,12 +48,64 @@ class RuntimeStorageTests(unittest.TestCase):
                         "unable to open database file")
                 return real_connect(path, *args, **kwargs)
 
-            with patch.dict(os.environ, _per_user_data_root(root)), \
+            env = {**_per_user_data_root(root), "OI_DATA_DIR": "", "OI_LEGACY_APP_DIR": ""}
+            with patch.dict(os.environ, env), \
                     patch("oi_core.storage._core.sqlite3.connect",
                           side_effect=connect):
                 path = SQLiteRuntimeStore.default_path()
             self.assertEqual(path, primary.with_name("runtime_recovered.sqlite3"))
             self.assertTrue(path.is_file())
+
+    def test_default_path_honors_oi_data_dir_and_legacy_app_dir(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            custom = root / "custom-data"
+            with patch.dict(os.environ, {"OI_DATA_DIR": str(custom)}):
+                self.assertEqual(
+                    SQLiteRuntimeStore.default_path(),
+                    custom / "runtime.sqlite3",
+                )
+
+            legacy_db = root / "legacy-app" / "runtime.sqlite3"
+            legacy_db.parent.mkdir(parents=True)
+            con = sqlite3.connect(legacy_db)
+            con.execute("CREATE TABLE marker(value TEXT)")
+            con.commit()
+            con.close()
+            env = {
+                **_per_user_data_root(root),
+                "OI_DATA_DIR": "",
+                "OI_LEGACY_APP_DIR": "legacy-app",
+            }
+            with patch.dict(os.environ, env):
+                self.assertEqual(SQLiteRuntimeStore.default_path(), legacy_db)
+
+    def test_open_sqlite_configures_wal_and_read_only_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "sample.sqlite3"
+            rw = open_sqlite(db_path, busy_timeout_ms=3210, wal=True, synchronous="FULL")
+            try:
+                self.assertEqual(rw.execute("PRAGMA busy_timeout").fetchone()[0], 3210)
+                self.assertEqual(
+                    str(rw.execute("PRAGMA journal_mode").fetchone()[0]).lower(),
+                    "wal",
+                )
+                self.assertEqual(rw.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                rw.execute("CREATE TABLE items(val TEXT)")
+                rw.execute("INSERT INTO items VALUES ('ok')")
+                rw.commit()
+            finally:
+                rw.close()
+
+            ro = open_sqlite(db_path, busy_timeout_ms=1234, read_only=True)
+            try:
+                self.assertEqual(ro.execute("PRAGMA busy_timeout").fetchone()[0], 1234)
+                row = ro.execute("SELECT val FROM items").fetchone()
+                self.assertEqual(row["val"], "ok")
+                with self.assertRaises(sqlite3.OperationalError):
+                    ro.execute("INSERT INTO items VALUES ('blocked')")
+            finally:
+                ro.close()
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

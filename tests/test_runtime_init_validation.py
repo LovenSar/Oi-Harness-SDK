@@ -422,27 +422,27 @@ def test_budget_and_model_checks_context_window_before_model_gate():
 # ---------------------------------------------------------------------------
 
 def test_micro_compact_defaults_use_module_defaults(monkeypatch):
-    for name in ("CHAMPION_MICRO_COMPACT_MIN_CHARS",
-                 "CHAMPION_MICRO_COMPACT_KEEP_RECENT",
-                 "CHAMPION_MICRO_COMPACT_IDLE_SECS"):
+    for name in ("OI_MICRO_COMPACT_MIN_CHARS",
+                 "OI_MICRO_COMPACT_KEEP_RECENT",
+                 "OI_MICRO_COMPACT_IDLE_SECS"):
         monkeypatch.delenv(name, raising=False)
     assert _resolve_micro_compact_defaults(None, None, None) == (200_000, 8, 300)
 
 
 def test_micro_compact_defaults_read_environment(monkeypatch):
-    monkeypatch.setenv("CHAMPION_MICRO_COMPACT_MIN_CHARS", "11")
-    monkeypatch.setenv("CHAMPION_MICRO_COMPACT_KEEP_RECENT", "12")
-    monkeypatch.setenv("CHAMPION_MICRO_COMPACT_IDLE_SECS", "13")
+    monkeypatch.setenv("OI_MICRO_COMPACT_MIN_CHARS", "11")
+    monkeypatch.setenv("OI_MICRO_COMPACT_KEEP_RECENT", "12")
+    monkeypatch.setenv("OI_MICRO_COMPACT_IDLE_SECS", "13")
     assert _resolve_micro_compact_defaults(None, None, None) == (11, 12, 13)
 
 
 def test_micro_compact_defaults_explicit_values_win(monkeypatch):
-    monkeypatch.setenv("CHAMPION_MICRO_COMPACT_MIN_CHARS", "11")
+    monkeypatch.setenv("OI_MICRO_COMPACT_MIN_CHARS", "11")
     assert _resolve_micro_compact_defaults(7, 8, 9) == (7, 8, 9)
 
 
 def test_micro_compact_defaults_blank_environment_falls_back(monkeypatch):
-    monkeypatch.setenv("CHAMPION_MICRO_COMPACT_MIN_CHARS", "  ")
+    monkeypatch.setenv("OI_MICRO_COMPACT_MIN_CHARS", "  ")
     assert _resolve_micro_compact_defaults(None, 8, 300) == (200_000, 8, 300)
 
 
@@ -534,9 +534,9 @@ def test_compact_tuning_returns_normalized_values():
 
 
 def test_compact_tuning_normalizes_environment_defaults(monkeypatch):
-    monkeypatch.delenv("CHAMPION_MICRO_COMPACT_MIN_CHARS", raising=False)
-    monkeypatch.delenv("CHAMPION_MICRO_COMPACT_KEEP_RECENT", raising=False)
-    monkeypatch.delenv("CHAMPION_MICRO_COMPACT_IDLE_SECS", raising=False)
+    monkeypatch.delenv("OI_MICRO_COMPACT_MIN_CHARS", raising=False)
+    monkeypatch.delenv("OI_MICRO_COMPACT_KEEP_RECENT", raising=False)
+    monkeypatch.delenv("OI_MICRO_COMPACT_IDLE_SECS", raising=False)
     assert _tuning(micro_compact_min_chars=None, micro_compact_keep_recent=None,
                    micro_compact_idle_secs=None) == (200_000, 8, 300)
 
@@ -675,7 +675,7 @@ def _runtime(**overrides):
 
 
 def test_constructor_assigns_normalized_compact_values(monkeypatch):
-    monkeypatch.setenv("CHAMPION_MICRO_COMPACT_KEEP_RECENT", "6")
+    monkeypatch.setenv("OI_MICRO_COMPACT_KEEP_RECENT", "6")
     runtime = _runtime(model=_FullModel(),
                        micro_compact_min_chars=5,
                        micro_compact_tool_allowlist=["read", "write"],

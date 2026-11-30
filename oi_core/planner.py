@@ -1,15 +1,17 @@
 """Deterministic planning helpers for the local v2 runtime skeleton."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
+from typing import Any
 
 from .state import PlanStep, RuntimeState
 
 # Trigger thresholds are configured in one place instead of inside the check.
-REPLAN_MAX_COUNT = max(0, int(os.environ.get("CTF_REPLAN_MAX", "3")))
-REPLAN_MIN_GAP = max(1, int(os.environ.get("CTF_REPLAN_MIN_GAP", "3")))
-REPLAN_STAGNATION_TURNS = max(1, int(os.environ.get("CTF_REPLAN_STAGNATION_TURNS", "4")))
-REPLAN_FAILURE_COUNT = max(1, int(os.environ.get("CTF_REPLAN_FAILURE_COUNT", "3")))
+REPLAN_MAX_COUNT = max(0, int(os.environ.get("OI_REPLAN_MAX", "3")))
+REPLAN_MIN_GAP = max(1, int(os.environ.get("OI_REPLAN_MIN_GAP", "3")))
+REPLAN_STAGNATION_TURNS = max(1, int(os.environ.get("OI_REPLAN_STAGNATION_TURNS", "4")))
+REPLAN_FAILURE_COUNT = max(1, int(os.environ.get("OI_REPLAN_FAILURE_COUNT", "3")))
 
 HINTS = (
     (("error", "exception", "degraded", "fallback", "debug", "timeout", "upstream"),
@@ -37,13 +39,22 @@ HINTS = (
 )
 
 
+def _task_fields(task: Mapping[str, Any] | dict) -> Mapping[str, Any]:
+    if not isinstance(task, Mapping):
+        return {}
+    nested = task.get("challenge")
+    return nested if isinstance(nested, Mapping) else task
+
+
 def _task_text(task: dict) -> str:
-    challenge = task.get("challenge") if isinstance(task.get("challenge"), dict) else {}
+    fields = _task_fields(task)
+    title = task.get("title", "") if isinstance(task, Mapping) else ""
     return " ".join(str(item).lower() for item in (
-        challenge.get("name", ""),
-        challenge.get("description", ""),
-        challenge.get("category", ""),
-        " ".join(str(tag) for tag in (challenge.get("tags") or [])),
+        title,
+        fields.get("title") or fields.get("name", ""),
+        fields.get("description", ""),
+        fields.get("category", ""),
+        " ".join(str(tag) for tag in (fields.get("tags") or [])),
     ))
 
 
@@ -56,8 +67,14 @@ def weakness_hint(task: dict) -> str:
 
 
 def initial_plan(task: dict) -> list[PlanStep]:
-    challenge = task.get("challenge") if isinstance(task.get("challenge"), dict) else {}
-    target = str(challenge.get("name") or challenge.get("id") or "the target")
+    fields = _task_fields(task)
+    target = str(
+        (task.get("title") if isinstance(task, Mapping) else None)
+        or fields.get("title")
+        or fields.get("name")
+        or fields.get("id")
+        or "the target"
+    )
     return [
         PlanStep("recon", f"Map {target}: endpoints, files, framework, and auth state."),
         PlanStep("probe", f"Test {weakness_hint(task)} with one batched probe; include "
@@ -75,17 +92,25 @@ def format_plan(plan: list[PlanStep]) -> str:
     return "\n".join(lines)
 
 
-def should_replan(state: RuntimeState, turn: int) -> bool:
+def should_replan(state: RuntimeState, turn: int, *,
+                  max_count: int | None = None,
+                  min_gap: int | None = None,
+                  stagnation_turns: int | None = None,
+                  failure_count: int | None = None) -> bool:
     """Replan on stagnation, with a bounded planner budget.
 
     Triggers, in order: planner count cap, minimum gap since the last replan,
     stagnation in progress turns, or accumulated failures. Thresholds live in
     module constants so callers do not repeat literals.
     """
-    if state.replan_count >= REPLAN_MAX_COUNT:
+    max_cap = REPLAN_MAX_COUNT if max_count is None else max_count
+    gap_cap = REPLAN_MIN_GAP if min_gap is None else min_gap
+    stagnation_cap = REPLAN_STAGNATION_TURNS if stagnation_turns is None else stagnation_turns
+    failure_cap = REPLAN_FAILURE_COUNT if failure_count is None else failure_count
+    if state.replan_count >= max_cap:
         return False
-    if turn - state.last_replan_turn < REPLAN_MIN_GAP:
+    if turn - state.last_replan_turn < gap_cap:
         return False
-    if state.turn - state.last_progress_turn >= REPLAN_STAGNATION_TURNS:
+    if state.turn - state.last_progress_turn >= stagnation_cap:
         return True
-    return len(state.failures) >= REPLAN_FAILURE_COUNT
+    return len(state.failures) >= failure_cap

@@ -109,6 +109,23 @@ class PlanPhaseEntryTests(unittest.TestCase):
         source = Path("agent_runtime/domains/ctf_run_adapter.py").read_text(encoding="utf-8")
         self.assertIn("apply_saved_plan_phase(self.state, self.policy, self.task)", source)
 
+    def test_oi_env_flags_and_custom_prefix(self):
+        state = RuntimeState(plan=[PlanStep("recon", "map")])
+        policy = self._policy()
+        res = apply_saved_plan_phase(
+            state, policy, {}, environ={"OI_PLAN_MODE": "on", "OI_PERMISSION_MODE": "auto"})
+        self.assertEqual(state.phase, "plan")
+        self.assertTrue(res.read_only)
+        self.assertEqual(state.pre_plan_mode["mode"], "auto")
+
+        custom_state = RuntimeState(plan=[PlanStep("recon", "map")])
+        res2 = apply_saved_plan_phase(
+            custom_state, policy, {},
+            environ={"CUSTOM_PLAN_MODE": "1", "CUSTOM_PLAN_AUTO_APPROVE": "yes"},
+            env_prefix="CUSTOM_")
+        self.assertEqual(custom_state.phase, "execute")
+        self.assertFalse(res2.read_only)
+
 
 class PlanApprovalTests(unittest.TestCase):
     def _entered(self):

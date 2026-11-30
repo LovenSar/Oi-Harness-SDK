@@ -6,13 +6,24 @@ local experiment cannot silently turn into a network service by configuration.
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
 
 from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+
+
+SAFE_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+    "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+    "VIRTUAL_ENV", "PYTHONPATH", "PYTHONIOENCODING", "PYTHONUTF8", "NODE_PATH",
+})
+_STDERR_MAX_LINES = 40
+_STDERR_MAX_BYTES = 4096
 
 
 class MCPError(RuntimeError):
@@ -51,6 +62,9 @@ class MCPClient:
         self._start_lock = threading.Lock()
         self._reader_error = ""
         self._reader: threading.Thread | None = None
+        self._stderr_lock = threading.Lock()
+        self._stderr_buffer: deque[str] = deque(maxlen=_STDERR_MAX_LINES)
+        self._stderr_reader: threading.Thread | None = None
         self._next_id = 0
         self._started = False
         self.session_invalid = False
@@ -82,20 +96,65 @@ class MCPClient:
                 if self._pending:
                     raise MCPError("cannot restart MCP client while requests are pending")
                 self._reader_error = ""
-            environment = os.environ.copy()
+            with self._stderr_lock:
+                self._stderr_buffer.clear()
+            environment = {
+                key: value for key, value in os.environ.items() if key in SAFE_ENV_KEYS
+            }
             if self.env:
                 environment.update({str(key): str(value) for key, value in self.env.items()})
             try:
                 self.process = subprocess.Popen(
                     self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, text=True, bufsize=1, env=environment)
+                    stderr=subprocess.PIPE, text=True, bufsize=1, env=environment,
+                    start_new_session=(os.name != "nt"))
             except OSError as exc:
                 raise MCPError(f"MCP process could not start: {type(exc).__name__}") from exc
             process = self.process
             self._started = True
+            self._stderr_reader = threading.Thread(
+                target=self._read_stderr, args=(process,), daemon=True)
+            self._stderr_reader.start()
             self._reader = threading.Thread(
                 target=self._read_stdout, args=(process,), daemon=True)
             self._reader.start()
+
+    def _read_stderr(self, process: subprocess.Popen) -> None:
+        assert process.stderr
+        try:
+            while True:
+                line = process.stderr.readline(1024)
+                if not line:
+                    break
+                text = line.rstrip("\r\n")
+                if not text:
+                    continue
+                with self._stderr_lock:
+                    self._stderr_buffer.append(text)
+        except (OSError, ValueError):
+            pass
+
+    def _stderr_tail(self, *, wait: bool = False) -> str:
+        if wait:
+            stderr_reader = self._stderr_reader
+            if (stderr_reader is not None
+                    and stderr_reader is not threading.current_thread()
+                    and stderr_reader.is_alive()):
+                stderr_reader.join(timeout=0.2)
+        with self._stderr_lock:
+            lines = list(self._stderr_buffer)
+        if not lines:
+            return ""
+        tail = "\n".join(lines)
+        if len(tail) > _STDERR_MAX_BYTES:
+            tail = tail[-_STDERR_MAX_BYTES:]
+        return tail
+
+    def _with_stderr(self, message: str, *, wait: bool = False) -> str:
+        tail = self._stderr_tail(wait=wait)
+        if not tail:
+            return message
+        return f"{message}; stderr: {tail}"
 
     def _read_stdout(self, process: subprocess.Popen) -> None:
         assert process.stdout
@@ -153,7 +212,9 @@ class MCPClient:
             raise
         except OSError as exc:
             self.session_invalid = True
-            raise MCPSessionError(f"MCP session invalidated: write failed: {exc}") from exc
+            raise MCPSessionError(
+                self._with_stderr(f"MCP session invalidated: write failed: {exc}", wait=True)
+            ) from exc
 
     def notify(self, method: str, params: dict | None = None) -> None:
         self.start()
@@ -163,15 +224,24 @@ class MCPClient:
         if self.session_invalid and method != "initialize":
             raise MCPSessionError("MCP session is invalid; refusing to replay the call")
         self.start()
+        reader_error = ""
         with self._condition:
             if self._reader_error:
                 self.session_invalid = True
-                raise MCPSessionError(f"MCP session invalidated: {self._reader_error}")
-            if len(self._pending) >= self.max_pending_requests:
-                raise MCPError("MCP in-flight request limit reached")
-            self._next_id += 1
-            request_id = self._next_id
-            self._pending[request_id] = None
+                reader_error = self._reader_error
+            else:
+                if len(self._pending) >= self.max_pending_requests:
+                    raise MCPError("MCP in-flight request limit reached")
+                self._next_id += 1
+                request_id = self._next_id
+                self._pending[request_id] = None
+        if reader_error:
+            raise MCPSessionError(
+                self._with_stderr(
+                    f"MCP session invalidated: {reader_error}",
+                    wait=(reader_error != "MCP client is closed"),
+                )
+            )
         try:
             self._send({"jsonrpc": "2.0", "id": request_id, "method": method,
                         "params": params or {}})
@@ -181,6 +251,7 @@ class MCPClient:
                 self._condition.notify_all()
             raise
         deadline = time.monotonic() + self.timeout
+        timed_out = False
         with self._condition:
             while True:
                 message = self._pending.get(request_id)
@@ -190,13 +261,26 @@ class MCPClient:
                 if self._reader_error:
                     self._pending.pop(request_id, None)
                     self.session_invalid = True
-                    raise MCPSessionError(f"MCP session invalidated: {self._reader_error}")
+                    reader_error = self._reader_error
+                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     self._pending.pop(request_id, None)
                     self.session_invalid = True
-                    raise MCPSessionError(f"MCP session invalidated: request timed out: {method}")
+                    timed_out = True
+                    break
                 self._condition.wait(remaining)
+        if reader_error:
+            raise MCPSessionError(
+                self._with_stderr(
+                    f"MCP session invalidated: {reader_error}",
+                    wait=(reader_error != "MCP client is closed"),
+                )
+            )
+        if timed_out:
+            raise MCPSessionError(
+                self._with_stderr(f"MCP session invalidated: request timed out: {method}")
+            )
         if "error" in message:
             raise MCPError(str(message.get("error")))
         result = message.get("result")
@@ -240,12 +324,38 @@ class MCPClient:
         except ConnectionUnavailable as exc:
             raise self._unavailable(exc) from exc
 
+    @staticmethod
+    def _terminate_process(process: subprocess.Popen) -> None:
+        if os.name != "nt":
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        try:
+            process.terminate()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _kill_process(process: subprocess.Popen) -> None:
+        if os.name != "nt":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            process.kill()
+        except OSError:
+            pass
+
     def close(self) -> None:
         with self._start_lock:
             process, self.process = self.process, None
             self._started = False
             reader = self._reader
             self._reader = None
+            stderr_reader = self._stderr_reader
+            self._stderr_reader = None
             with self._condition:
                 self._reader_error = "MCP client is closed"
                 self._condition.notify_all()
@@ -260,27 +370,25 @@ class MCPClient:
                     pass
             process.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            try:
-                process.terminate()
-            except subprocess.TimeoutExpired:
-                pass
-            except OSError:
-                pass
+            self._terminate_process(process)
             try:
                 process.wait(timeout=1)
             except subprocess.TimeoutExpired:
+                self._kill_process(process)
                 try:
-                    process.kill()
-                except OSError:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
                     pass
         finally:
-            if process.stdout:
-                try:
-                    process.stdout.close()
-                except OSError:
-                    pass
-            if reader is not None and reader is not threading.current_thread():
-                reader.join(timeout=1)
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            for thread in (reader, stderr_reader):
+                if thread is not None and thread is not threading.current_thread():
+                    thread.join(timeout=1)
 
     def __enter__(self) -> "MCPClient":
         self.start()

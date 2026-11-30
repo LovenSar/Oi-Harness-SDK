@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from ..storage.sqlite_util import open_sqlite
 from ..storage_common import bounded_after as _bounded_after, bounded_limit
 
 DEFAULT_LIMIT = 100
@@ -83,14 +85,26 @@ class MailboxStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        db: sqlite3.Connection | None = None
         try:
-            self._db = sqlite3.connect(str(self.path), timeout=5.0)
-            self._db.row_factory = sqlite3.Row
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA synchronous=NORMAL")
-            self._db.executescript(_SCHEMA)
-            self._db.commit()
+            db = open_sqlite(
+                self.path,
+                busy_timeout_ms=5000,
+                synchronous="NORMAL",
+                foreign_keys=False,
+                isolation_level="",
+                check_same_thread=False,
+            )
+            db.executescript(_SCHEMA)
+            db.commit()
+            self._db = db
         except sqlite3.Error as exc:
+            if db is not None:
+                try:
+                    db.close()
+                except sqlite3.Error:
+                    pass
             raise MailboxError(f"cannot open mailbox store: {exc}") from exc
 
     def post(self, mailbox: Any, *, sender: Any, kind: Any,
@@ -104,24 +118,26 @@ class MailboxStore:
         """
         raw_target = str(mailbox or "").strip()
         if raw_target == "*":
-            return self._broadcast(
-                sender=sender, kind=kind, payload=payload,
-                created_at=created_at, resolver=resolver)
+            with self._lock:
+                return self._broadcast(
+                    sender=sender, kind=kind, payload=payload,
+                    created_at=created_at, resolver=resolver)
         target = _require_name(mailbox, "mailbox")
         origin = _require_name(sender, "sender")
         message_kind = _require_name(kind, "kind")
         body_value = {} if payload is None else payload
         body = _encode_payload(body_value)
         created = float(created_at if created_at is not None else time.time())
-        try:
-            with self._db:
-                cursor = self._db.execute(
-                    "INSERT INTO mailboxes(mailbox,sender,kind,payload_json,"
-                    "created_at) VALUES (?,?,?,?,?)",
-                    (target, origin, message_kind, body, created))
-                sequence = int(cursor.lastrowid)
-        except sqlite3.Error as exc:
-            raise MailboxError(f"cannot append mailbox message: {exc}") from exc
+        with self._lock:
+            try:
+                with self._db:
+                    cursor = self._db.execute(
+                        "INSERT INTO mailboxes(mailbox,sender,kind,payload_json,"
+                        "created_at) VALUES (?,?,?,?,?)",
+                        (target, origin, message_kind, body, created))
+                    sequence = int(cursor.lastrowid)
+            except sqlite3.Error as exc:
+                raise MailboxError(f"cannot append mailbox message: {exc}") from exc
         return {
             "seq": sequence, "mailbox": target, "sender": origin,
             "kind": message_kind, "payload": dict(body_value),
@@ -169,10 +185,11 @@ class MailboxStore:
         if unconsumed:
             query += " AND consumed_at IS NULL"
         query += " ORDER BY seq LIMIT ?"
-        try:
-            rows = list(self._db.execute(query, (target, cursor, size + 1)))
-        except sqlite3.Error as exc:
-            raise MailboxError(f"cannot read mailbox: {exc}") from exc
+        with self._lock:
+            try:
+                rows = list(self._db.execute(query, (target, cursor, size + 1)))
+            except sqlite3.Error as exc:
+                raise MailboxError(f"cannot read mailbox: {exc}") from exc
         has_more = len(rows) > size
         rows = rows[:size]
         messages = [self._decode(row) for row in rows]
@@ -182,7 +199,7 @@ class MailboxStore:
 
     def take(self, mailbox: Any,
              limit: Any = DEFAULT_LIMIT) -> dict[str, Any]:
-        """Read unconsumed messages and acknowledge them in one call.
+        """Read unconsumed messages and acknowledge them atomically in one transaction.
 
         Consumers call this at a safe boundary, before applying the returned
         messages.  A crash between the acknowledgement and the effect loses
@@ -190,10 +207,36 @@ class MailboxStore:
         separately.
         """
         target = _require_name(mailbox, "mailbox")
-        page = self.poll(target, 0, limit, unconsumed=True)
-        if page["messages"]:
-            self.consume(target, page["cursor"])
-        return page
+        size = _bounded_limit(limit)
+        query = ("SELECT seq,mailbox,sender,kind,payload_json,created_at,"
+                 "consumed_at FROM mailboxes WHERE mailbox=? AND seq>? "
+                 "AND consumed_at IS NULL ORDER BY seq LIMIT ?")
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                rows = list(self._db.execute(query, (target, 0, size + 1)))
+                has_more = len(rows) > size
+                rows = rows[:size]
+                messages = [self._decode(row) for row in rows]
+                next_cursor = messages[-1]["seq"] if messages else 0
+                if messages:
+                    self._db.execute(
+                        "UPDATE mailboxes SET consumed_at=? "
+                        "WHERE mailbox=? AND seq<=? AND consumed_at IS NULL",
+                        (time.time(), target, next_cursor))
+                self._db.commit()
+            except Exception as exc:
+                try:
+                    self._db.rollback()
+                except sqlite3.Error:
+                    pass
+                if isinstance(exc, MailboxError):
+                    raise
+                if isinstance(exc, sqlite3.Error):
+                    raise MailboxError(f"cannot take mailbox: {exc}") from exc
+                raise
+        return {"mailbox": target, "messages": messages,
+                "cursor": next_cursor, "has_more": has_more}
 
     def consume(self, mailbox: Any, through_seq: Any) -> int:
         """Mark every message up to ``through_seq`` as applied.
@@ -206,14 +249,15 @@ class MailboxStore:
         cursor = _bounded_after(through_seq)
         if cursor <= 0:
             return 0
-        try:
-            with self._db:
-                changed = self._db.execute(
-                    "UPDATE mailboxes SET consumed_at=? "
-                    "WHERE mailbox=? AND seq<=? AND consumed_at IS NULL",
-                    (time.time(), target, cursor)).rowcount
-        except sqlite3.Error as exc:
-            raise MailboxError(f"cannot consume mailbox: {exc}") from exc
+        with self._lock:
+            try:
+                with self._db:
+                    changed = self._db.execute(
+                        "UPDATE mailboxes SET consumed_at=? "
+                        "WHERE mailbox=? AND seq<=? AND consumed_at IS NULL",
+                        (time.time(), target, cursor)).rowcount
+            except sqlite3.Error as exc:
+                raise MailboxError(f"cannot consume mailbox: {exc}") from exc
         return int(changed or 0)
 
     @staticmethod
@@ -230,10 +274,11 @@ class MailboxStore:
         }
 
     def close(self) -> None:
-        try:
-            self._db.close()
-        except sqlite3.Error:
-            pass
+        with self._lock:
+            try:
+                self._db.close()
+            except sqlite3.Error:
+                pass
 
 
 def send_message(path: str | Path, *, sender: Any, recipient: Any, text: Any,

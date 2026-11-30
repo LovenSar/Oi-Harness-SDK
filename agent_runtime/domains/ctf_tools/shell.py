@@ -24,12 +24,15 @@ import signal as signals
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import _support
+from oi_core.deadlines import cap_timeout_for_deadline as _cap_timeout_for_deadline
 
 try:
     from agent_runtime.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
@@ -38,6 +41,18 @@ except ImportError:  # pragma: no cover - 精简安装环境
 
 
 SEARCH_TIMEOUT_SECONDS = 60
+_TOOL_HISTORY_LOCK = threading.Lock()
+_HARNESS_INFRA_PORTS = frozenset({"8765", "8766", "8767", "8780", "3425", "18080"})
+_LOCAL_INFRA_MARKERS = (
+    "ctf_router.sqlite3",
+    "router_status.json",
+    "console_runtime.sqlite3",
+    "knowledge_base",
+    "0xccagent_ctfcase",
+    "_temp/live",
+    "_temp/runs",
+    "/api/router/",
+)
 
 
 def _identity(value: Any) -> Any:
@@ -117,13 +132,37 @@ def worker_command_boundary(command: str, work_root: Path, *,
     normalized = command.replace("\\", "/").lower()
     own = normalized.replace(str(root).replace("\\", "/").lower(),
                              "<workspace>")
-    for marker in (
-            "127.0.0.1", "localhost", "[::1]", "ctf_router.sqlite3",
-            "router_status.json", "console_runtime.sqlite3", "knowledge_base",
-            "0xccagent_ctfcase", "_temp/live", "_temp/runs"):
+    for marker in _LOCAL_INFRA_MARKERS:
         if marker in own:
             return ("Error: [not started] shell is restricted to the challenge "
                     f"workspace; local infrastructure reference {marker!r} is blocked.")
+    ports_set = set(_HARNESS_INFRA_PORTS)
+    web_port = (os.environ.get("OI_WEB_PORT") or "").strip()
+    if web_port.isdigit() and 1 <= int(web_port) <= 65535:
+        ports_set.add(str(int(web_port)))
+    for env_key in ("CORTEX_AGENT_URL", "CTFY_ROUTER_URL"):
+        raw = (os.environ.get(env_key) or "").strip()
+        if not raw:
+            continue
+        candidate = raw if "://" in raw else f"http://{raw}"
+        try:
+            parsed_port = urllib.parse.urlparse(candidate).port
+        except ValueError:
+            parsed_port = None
+        if parsed_port is not None and 1 <= parsed_port <= 65535:
+            ports_set.add(str(parsed_port))
+    ports = sorted(ports_set)
+    if ports:
+        port_group = "|".join(re.escape(port) for port in ports)
+        loopback_match = re.search(
+            rf"(?<![.\w])(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)"
+            rf"(?:[:\s]|['\"],\s*)(?:{port_group})(?!\d)",
+            own,
+        )
+        if loopback_match:
+            ref = loopback_match.group(0)
+            return ("Error: [not started] shell is restricted to the challenge "
+                    f"workspace; local infrastructure reference {ref!r} is blocked.")
     pattern = re.compile(
         r"(?:^|[;&|]\s*)cd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
     for match in pattern.finditer(command):
@@ -262,7 +301,8 @@ def run_bash(command: Any, timeout: Any = 60, *,
              default_work_dir: Any = None,
              is_worker: bool = False,
              logger: Callable[[str], None] | None = None,
-             redact_fn: Callable[[Any], Any] | None = None) -> str:
+             redact_fn: Callable[[Any], Any] | None = None,
+             deadline: Any = None) -> str:
     log = logger or _noop_log
     redact = redact_fn or _identity
     if not isinstance(command, str):
@@ -277,17 +317,23 @@ def run_bash(command: Any, timeout: Any = 60, *,
         return guard_error
     history = tool_history if tool_history is not None else []
     sig = f"bash:{command[:300]}"
-    history.append(sig)
-    if sum(1 for s in history[-12:] if s == sig) >= 5:
+    with _TOOL_HISTORY_LOCK:
+        history.append(sig)
+        recent_count = sum(1 for s in history[-12:] if s == sig)
+    if recent_count >= 5:
         return "⚠️ LOOP: same command 5+ times — switch to a COMPLETELY different approach."
     if type(timeout) not in {int, float} or not 1 <= timeout <= 300:
         return "Error: [not started] command and timeout (1-300 seconds) are required"
+    timeout, deadline_ts, deadline_error = _cap_timeout_for_deadline(timeout, deadline)
+    if deadline_error is not None:
+        return deadline_error
     if timeout > SEARCH_TIMEOUT_SECONDS and is_recursive_search(command):
         timeout = SEARCH_TIMEOUT_SECONDS
     proc = None
     cap = 1024 * 1024
     reason = ""
     cancelled = False
+    wait_timed_out = False
     env_keys = {
         "PATH", "HOME", "TERM", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT",
         "COMSPEC", "PATHEXT", "BENCHMARK_TOKEN"}
@@ -324,7 +370,9 @@ def run_bash(command: Any, timeout: Any = 60, *,
                 creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                if os.name == "nt" else 0))
             job = None
-            deadline = time.monotonic() + timeout
+            run_deadline = time.monotonic() + timeout
+            if deadline_ts is not None:
+                run_deadline = min(run_deadline, deadline_ts)
             try:
                 if os.name == "nt" and WindowsProcessJob is not None:
                     try:
@@ -341,8 +389,13 @@ def run_bash(command: Any, timeout: Any = 60, *,
                         reason = "[CANCELLED]"
                         cancelled = True
                         break
-                    if time.monotonic() >= deadline:
-                        reason = f"[TIMEOUT {timeout}s]"
+                    if time.monotonic() >= run_deadline:
+                        label_seconds = (
+                            int(timeout)
+                            if (type(timeout) is int or float(timeout).is_integer())
+                            else max(1, int(round(timeout)))
+                        )
+                        reason = f"[TIMEOUT {label_seconds}s]"
                         break
                     if os.fstat(output.fileno()).st_size > cap:
                         reason = "[OUTPUT LIMIT]"
@@ -374,14 +427,19 @@ def run_bash(command: Any, timeout: Any = 60, *,
                         except Exception:
                             if proc.poll() is None:
                                 proc.kill()
-                proc.wait(timeout=5)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    wait_timed_out = True
             output.seek(0)
             raw = output.read(24001)
             truncated = len(raw) > 24000
             text = decode_tool_output(raw[:24000], final=not truncated).strip()
             if truncated:
                 text += "\n[truncated]"
-            if reason or proc.returncode:
+            if wait_timed_out:
+                text += "\n[wait timeout]"
+            if reason or (proc.returncode is not None and proc.returncode):
                 text += "\n" + (reason or f"[exit {proc.returncode}]")
             return redact(text.strip() or "(no output)")
     except Exception as exc:
@@ -397,7 +455,8 @@ def run_bash_batch(commands: Any, timeout: Any = 60, *,
                    is_worker: bool = False,
                    logger: Callable[[str], None] | None = None,
                    redact_fn: Callable[[Any], Any] | None = None,
-                   tool_history: list[str] | None = None) -> str:
+                   tool_history: list[str] | None = None,
+                   deadline: Any = None) -> str:
     """Run independent shell probes concurrently and return one combined preview.
 
     The model is told to group commands that do not depend on each other.
@@ -415,6 +474,8 @@ def run_bash_batch(commands: Any, timeout: Any = 60, *,
         return "Error: [not started] bash_batch requires a non-empty commands list"
     if len(commands) > 8:
         return "Error: [not started] bash_batch accepts at most 8 commands"
+    if deadline is not None and float(deadline) - time.monotonic() <= 0:
+        return "Error: [not started] deadline exceeded"
     work_root = _support.resolve_work_dir(work_dir, default_work_dir)
     entries = []
     for index, item in enumerate(commands):
@@ -430,21 +491,25 @@ def run_bash_batch(commands: Any, timeout: Any = 60, *,
             return f"Error: [not started] commands[{index}].command must be text"
         if type(item_timeout) not in (int, float) or not 1 <= item_timeout <= 300:
             return f"Error: [not started] commands[{index}].timeout must be 1-300 seconds"
-        entries.append((label, command, item_timeout))
+        item_timeout, deadline_ts, deadline_error = _cap_timeout_for_deadline(
+            item_timeout, deadline)
+        if deadline_error is not None:
+            return deadline_error
+        entries.append((label, command, item_timeout, deadline_ts))
     concurrency = max(1, min(int(max_parallel or 4), len(entries)))
     results: dict[int, str] = {}
 
-    def _run_one(command: str, item_timeout: Any) -> str:
+    def _run_one(command: str, item_timeout: Any, deadline_ts: float | None) -> str:
         return run_bash(command, item_timeout, cancel_event=cancel_event,
                         work_dir=work_root, tool_history=tool_history,
                         default_work_dir=default_work_dir, is_worker=is_worker,
-                        logger=logger, redact_fn=redact_fn)
+                        logger=logger, redact_fn=redact_fn, deadline=deadline_ts)
 
     with ThreadPoolExecutor(max_workers=concurrency,
                             thread_name_prefix="bash-batch") as pool:
         futures = {
-            pool.submit(_run_one, command, item_timeout): index
-            for index, (_label, command, item_timeout) in enumerate(entries)
+            pool.submit(_run_one, command, item_timeout, deadline_ts): index
+            for index, (_label, command, item_timeout, deadline_ts) in enumerate(entries)
         }
         for future, index in futures.items():
             try:
@@ -452,7 +517,7 @@ def run_bash_batch(commands: Any, timeout: Any = 60, *,
             except Exception as exc:
                 results[index] = f"Error: {type(exc).__name__}: {exc}"
     blocks = []
-    for index, (label, command, _item_timeout) in enumerate(entries):
+    for index, (label, command, _item_timeout, _deadline_ts) in enumerate(entries):
         blocks.append(f"=== [{label}] {command[:200]} ===\n{results.get(index, '')}")
     combined = "\n\n".join(blocks)
     artifact = _support.write_tool_artifact(
@@ -473,21 +538,30 @@ def _worker_flag(ctx: Any) -> bool:
 def bash_tool(ctx: Any, call: Mapping[str, Any], *,
               cancel_event: Any = None, deadline: Any = None) -> str:
     svc = ctx.services
+    timeout, deadline_ts, deadline_error = _cap_timeout_for_deadline(
+        call.get("timeout", 60), deadline)
+    if deadline_error is not None:
+        return deadline_error
     return run_bash(
-        call.get("command", ""), call.get("timeout", 60),
+        call.get("command", ""), timeout,
         cancel_event=cancel_event, work_dir=ctx.work_dir,
         tool_history=getattr(ctx, "tool_history", None),
         default_work_dir=ctx.work_dir, is_worker=_worker_flag(ctx),
-        logger=svc.log, redact_fn=svc.redact)
+        logger=svc.log, redact_fn=svc.redact, deadline=deadline_ts)
 
 
 def bash_batch_tool(ctx: Any, call: Mapping[str, Any], *,
                     cancel_event: Any = None, deadline: Any = None) -> str:
     svc = ctx.services
+    timeout, deadline_ts, deadline_error = _cap_timeout_for_deadline(
+        call.get("timeout", 60), deadline)
+    if deadline_error is not None:
+        return deadline_error
     return run_bash_batch(
-        call.get("commands") or [], call.get("timeout", 60),
+        call.get("commands") or [], timeout,
         cancel_event=cancel_event, work_dir=ctx.work_dir,
         max_parallel=call.get("max_parallel", 4),
         default_work_dir=ctx.work_dir, is_worker=_worker_flag(ctx),
         logger=svc.log, redact_fn=svc.redact,
-        tool_history=getattr(ctx, "tool_history", None))
+        tool_history=getattr(ctx, "tool_history", None),
+        deadline=deadline_ts)

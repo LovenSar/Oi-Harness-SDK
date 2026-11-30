@@ -36,7 +36,7 @@ def test_detects_context_window_from_openai_catalog(monkeypatch):
     monkeypatch.setenv("LLM_BASE_URL", "https://opencode.ai/zen/go/v1")
     monkeypatch.setenv("LLM_MODEL", "deepseek-v4.1-flash")
     monkeypatch.setenv("LLM_API_KEY", "secret")
-    monkeypatch.setenv("CHAMPION_CONTEXT_WINDOW_TOKENS", "auto")
+    monkeypatch.setenv("OI_CONTEXT_WINDOW_TOKENS", "auto")
 
     value = model_limits.resolve_context_window(default=262_144)
     assert value == 1_000_000
@@ -51,7 +51,7 @@ def test_detects_context_window_from_openai_catalog(monkeypatch):
 
 def test_numeric_override_does_not_query_the_catalog(monkeypatch):
     model_limits._CACHE.clear()
-    monkeypatch.setenv("CHAMPION_CONTEXT_WINDOW_TOKENS", "131072")
+    monkeypatch.setenv("OI_CONTEXT_WINDOW_TOKENS", "131072")
     monkeypatch.setenv("LLM_BASE_URL", "https://example.test/v1")
     monkeypatch.setenv("LLM_MODEL", "m")
     monkeypatch.setenv("LLM_API_KEY", "k")
@@ -61,3 +61,12 @@ def test_numeric_override_does_not_query_the_catalog(monkeypatch):
 
     monkeypatch.setattr(model_limits.urllib.request, "urlopen", fail)
     assert model_limits.resolve_context_window(default=1) == 131_072
+
+
+def test_custom_env_names_override(monkeypatch):
+    model_limits._CACHE.clear()
+    monkeypatch.delenv("OI_CONTEXT_WINDOW_TOKENS", raising=False)
+    monkeypatch.setenv("CHAMPION_CONTEXT_WINDOW_TOKENS", "65536")
+    assert model_limits.resolve_context_window(
+        default=1, detect=False, env_names=("CHAMPION_CONTEXT_WINDOW_TOKENS",),
+    ) == 65_536

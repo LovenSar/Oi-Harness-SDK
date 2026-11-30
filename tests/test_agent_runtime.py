@@ -650,6 +650,11 @@ class PlannerTests(unittest.TestCase):
         self.assertIn("0000", plan[1].goal)
         self.assertIn("1. [pending]", format_plan(plan))
 
+    def test_initial_plan_supports_generic_title_task(self):
+        plan = initial_plan({"title": "API Service", "tags": ["jwt"]})
+        self.assertIn("API Service", plan[0].goal)
+        self.assertIn("token validation", plan[1].goal)
+
     def test_replan_triggers_on_stagnation_not_twice_in_a_row(self):
         state = RuntimeState(turn=4, last_progress_turn=0, last_replan_turn=-1)
         self.assertTrue(should_replan(state, 4))

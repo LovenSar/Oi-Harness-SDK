@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from runtime_support import atomic_json
+from ..storage.atomic import atomic_json
 
 
 @dataclass(frozen=True)

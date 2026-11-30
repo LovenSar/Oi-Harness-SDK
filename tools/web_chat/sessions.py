@@ -18,6 +18,8 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,6 +34,42 @@ if TYPE_CHECKING:
 
 def _new_id() -> str:
     return time.strftime("s-%Y%m%d-%H%M%S-") + uuid4().hex[:6]
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    try:
+        from oi_core.storage.atomic import atomic_json
+    except ImportError:
+        atomic_json = None
+    if atomic_json is not None:
+        atomic_json(path, payload)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _open_readonly_sqlite(path: Path) -> sqlite3.Connection:
+    uri = f"file:{path.as_posix()}?mode=ro"
+    try:
+        from oi_core.storage.sqlite_util import open_sqlite
+        connection = open_sqlite(uri, uri=True, timeout=5.0)
+    except (ImportError, TypeError):
+        connection = sqlite3.connect(uri, uri=True, timeout=5.0)
+    connection.execute("PRAGMA busy_timeout=5000")
+    return connection
 
 
 class SessionManager:
@@ -60,35 +98,37 @@ class SessionManager:
         self._sessions: dict[str, ChatSession] = {}
         self._journal_counts: dict[str, int] = {}
         self.active_id = ""
+        self._lock = threading.RLock()
         self._load()
 
     # -- index --------------------------------------------------------
     def _load(self) -> None:
-        if self.index_path.is_file():
-            try:
-                data = json.loads(self.index_path.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-            self.records = [record for record in data.get("sessions") or []
-                            if isinstance(record, dict) and record.get("id")]
-            self.active_id = str(data.get("active") or "")
-        if not self.records:
-            record = self._new_record("会话 1")
-            self.records = [record]
-            self.active_id = record["id"]
-        if self.active_id not in {record["id"] for record in self.records}:
-            self.active_id = self.records[0]["id"]
-        self._save_index()
-        self._instantiate(self.active_id)
+        with self._lock:
+            if self.index_path.is_file():
+                try:
+                    data = json.loads(self.index_path.read_text(encoding="utf-8"))
+                except Exception:
+                    data = {}
+                self.records = [record for record in data.get("sessions") or []
+                                if isinstance(record, dict) and record.get("id")]
+                self.active_id = str(data.get("active") or "")
+            if not self.records:
+                record = self._new_record("会话 1")
+                self.records = [record]
+                self.active_id = record["id"]
+            if self.active_id not in {record["id"] for record in self.records}:
+                self.active_id = self.records[0]["id"]
+            self._save_index()
+            self._instantiate(self.active_id)
 
     def _save_index(self) -> None:
-        payload = {"active": self.active_id,
-                   "sessions": [{"id": record["id"], "name": record["name"],
-                                 "created": record["created"],
-                                 "workspace": record["workspace"]}
-                                for record in self.records]}
-        self.index_path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        with self._lock:
+            payload = {"active": self.active_id,
+                       "sessions": [{"id": record["id"], "name": record["name"],
+                                     "created": record["created"],
+                                     "workspace": record["workspace"]}
+                                    for record in self.records]}
+            _atomic_write_json(self.index_path, payload)
 
     def _new_record(self, name: str) -> dict[str, Any]:
         session_id = _new_id()
@@ -99,26 +139,28 @@ class SessionManager:
 
     # -- sessions -----------------------------------------------------
     def _instantiate(self, session_id: str) -> ChatSession | None:
-        if session_id in self._sessions:
-            return self._sessions[session_id]
-        record = self._record(session_id)
-        if record is None:
-            return None
-        from .server import ChatSession
+        with self._lock:
+            if session_id in self._sessions:
+                return self._sessions[session_id]
+            record = self._record(session_id)
+            if record is None:
+                return None
+            from .server import ChatSession
 
-        session = ChatSession(
-            Path(record["workspace"]), providers=self.providers,
-            model=self._model, base_url=self._base_url,
-            context_window=self._context_window,
-            compact_budget=self._compact_budget,
-            approval=self._approval,
-            session_id=record["id"])
-        self._sessions[session_id] = session
-        return session
+            session = ChatSession(
+                Path(record["workspace"]), providers=self.providers,
+                model=self._model, base_url=self._base_url,
+                context_window=self._context_window,
+                compact_budget=self._compact_budget,
+                approval=self._approval,
+                session_id=record["id"])
+            self._sessions[session_id] = session
+            return session
 
     def _record(self, session_id: str) -> dict[str, Any] | None:
-        return next((record for record in self.records
-                     if record["id"] == session_id), None)
+        with self._lock:
+            return next((record for record in self.records
+                         if record["id"] == session_id), None)
 
     def _journal_message_count(self, record: dict[str, Any]) -> int:
         """Message count straight from the journal of a not-yet-open session.
@@ -131,8 +173,7 @@ class SessionManager:
         if not path.is_file():
             return 0
         try:
-            connection = sqlite3.connect(
-                f"file:{path.as_posix()}?mode=ro", uri=True)
+            connection = _open_readonly_sqlite(path)
             try:
                 row = connection.execute(
                     "select count(*) from messages where session_id = ?",
@@ -145,99 +186,106 @@ class SessionManager:
 
     @property
     def active(self) -> ChatSession:
-        session = self._sessions.get(self.active_id)
-        if session is None:
-            session = self._instantiate(self.active_id)
-        assert session is not None
-        return session
+        with self._lock:
+            session = self._sessions.get(self.active_id)
+            if session is None:
+                session = self._instantiate(self.active_id)
+            assert session is not None
+            return session
 
     def create(self, name: str = "") -> ChatSession:
-        record = self._new_record(name or f"会话 {len(self.records) + 1}")
-        self.records.append(record)
-        self.active_id = record["id"]
-        self._save_index()
-        session = self._instantiate(record["id"])
-        assert session is not None
-        return session
+        with self._lock:
+            record = self._new_record(name or f"会话 {len(self.records) + 1}")
+            self.records.append(record)
+            self.active_id = record["id"]
+            self._save_index()
+            session = self._instantiate(record["id"])
+            assert session is not None
+            return session
 
     def select(self, session_id: str) -> ChatSession | None:
-        if self._record(session_id) is None:
-            return None
-        self.active_id = session_id
-        self._save_index()
-        return self._instantiate(session_id)
+        with self._lock:
+            if self._record(session_id) is None:
+                return None
+            self.active_id = session_id
+            self._save_index()
+            return self._instantiate(session_id)
 
     def rename(self, session_id: str, name: str) -> bool:
-        record = self._record(session_id)
-        if record is None or not name.strip():
-            return False
-        record["name"] = name.strip()
-        self._save_index()
-        return True
+        with self._lock:
+            record = self._record(session_id)
+            if record is None or not name.strip():
+                return False
+            record["name"] = name.strip()
+            self._save_index()
+            return True
 
     def delete(self, session_id: str) -> dict[str, Any]:
         """Remove a session from the index, moving its directory to trash."""
-        record = self._record(session_id)
-        if record is None:
-            return {"ok": False, "error": "session not found"}
-        session = self._sessions.get(session_id)
-        if session is not None and getattr(session, "busy", False):
-            return {"ok": False, "error": "session is running"}
-        if session is not None:
-            try:
-                session.close()
-            except Exception:
-                pass
-            self._sessions.pop(session_id, None)
-        workspace = Path(record["workspace"])
-        if workspace.exists():
-            trash = self.base / "trash"
-            trash.mkdir(parents=True, exist_ok=True)
-            target = trash / f"{session_id}-{time.strftime('%Y%m%d-%H%M%S')}"
-            try:
-                shutil.move(str(workspace), str(target))
-            except Exception as exc:
-                return {"ok": False, "error": f"move to trash failed: {exc}"}
-        self.records = [item for item in self.records if item["id"] != session_id]
-        if self.active_id == session_id:
-            if self.records:
-                self.active_id = self.records[0]["id"]
-            else:
-                record = self._new_record("会话 1")
-                self.records = [record]
-                self.active_id = record["id"]
-        self._save_index()
-        return {"ok": True, "active": self.active_id}
+        with self._lock:
+            record = self._record(session_id)
+            if record is None:
+                return {"ok": False, "error": "session not found"}
+            session = self._sessions.get(session_id)
+            if session is not None and getattr(session, "busy", False):
+                return {"ok": False, "error": "session is running"}
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+                self._sessions.pop(session_id, None)
+            workspace = Path(record["workspace"])
+            if workspace.exists():
+                trash = self.base / "trash"
+                trash.mkdir(parents=True, exist_ok=True)
+                target = trash / f"{session_id}-{time.strftime('%Y%m%d-%H%M%S')}"
+                try:
+                    shutil.move(str(workspace), str(target))
+                except Exception as exc:
+                    return {"ok": False, "error": f"move to trash failed: {exc}"}
+            self.records = [item for item in self.records if item["id"] != session_id]
+            if self.active_id == session_id:
+                if self.records:
+                    self.active_id = self.records[0]["id"]
+                else:
+                    record = self._new_record("会话 1")
+                    self.records = [record]
+                    self.active_id = record["id"]
+            self._save_index()
+            return {"ok": True, "active": self.active_id}
 
     def snapshot(self) -> dict[str, Any]:
-        items = []
-        for record in self.records:
-            session = self._sessions.get(record["id"])
-            if session is not None:
-                count = len(session.messages)
-                status = session.status
-                busy = bool(session.busy)
-            else:
-                if record["id"] not in self._journal_counts:
-                    self._journal_counts[record["id"]] = self._journal_message_count(record)
-                count = self._journal_counts[record["id"]]
-                status = "idle"
-                busy = False
-            items.append({
-                "id": record["id"], "name": record["name"],
-                "created": record["created"], "workspace": record["workspace"],
-                "journal": str(Path(record["workspace"]) / "journal"),
-                "status": status, "busy": busy, "messages": count,
-            })
-        return {"active": self.active_id, "sessions": items}
+        with self._lock:
+            items = []
+            for record in self.records:
+                session = self._sessions.get(record["id"])
+                if session is not None:
+                    count = len(session.messages)
+                    status = session.status
+                    busy = bool(session.busy)
+                else:
+                    if record["id"] not in self._journal_counts:
+                        self._journal_counts[record["id"]] = self._journal_message_count(record)
+                    count = self._journal_counts[record["id"]]
+                    status = "idle"
+                    busy = False
+                items.append({
+                    "id": record["id"], "name": record["name"],
+                    "created": record["created"], "workspace": record["workspace"],
+                    "journal": str(Path(record["workspace"]) / "journal"),
+                    "status": status, "busy": busy, "messages": count,
+                })
+            return {"active": self.active_id, "sessions": items}
 
     def close_all(self) -> None:
-        for session in list(self._sessions.values()):
-            try:
-                session.close()
-            except Exception:
-                pass
-        self._sessions.clear()
+        with self._lock:
+            for session in list(self._sessions.values()):
+                try:
+                    session.close()
+                except Exception:
+                    pass
+            self._sessions.clear()
 
 
 class SingleSessionManager:

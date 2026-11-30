@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -143,6 +144,54 @@ class SessionManagerTests(unittest.TestCase):
             index = json.loads(
                 (Path(tmp) / "sessions" / "index.json").read_text(encoding="utf-8"))
             self.assertIn("sessions", index)
+
+    def test_save_index_is_atomic_and_leaves_no_temp_files(self):
+        with TemporaryDirectory() as tmp:
+            manager = self._manager(tmp)
+            try:
+                self.assertIsInstance(manager._lock, type(threading.RLock()))
+                manager.create("atomic-one")
+                manager.rename(manager.active_id, "atomic-renamed")
+                sessions_dir = Path(tmp) / "sessions"
+                tmp_files = list(sessions_dir.glob("*.tmp")) + list(sessions_dir.glob(".save-*"))
+                self.assertEqual(tmp_files, [])
+                data = json.loads((sessions_dir / "index.json").read_text(encoding="utf-8"))
+                self.assertEqual(data["active"], manager.active_id)
+                self.assertTrue(any(item["name"] == "atomic-renamed"
+                                    for item in data["sessions"]))
+            finally:
+                manager.close_all()
+
+    def test_concurrent_operations_keep_index_and_state_consistent(self):
+        with TemporaryDirectory() as tmp:
+            manager = self._manager(tmp)
+            errors: list[BaseException] = []
+            try:
+                def worker(idx: int) -> None:
+                    try:
+                        for step in range(5):
+                            s = manager.create(f"w{idx}-{step}")
+                            manager.rename(s.session_id, f"w{idx}-{step}-r")
+                            manager.select(s.session_id)
+                            snap = manager.snapshot()
+                            self.assertIn("sessions", snap)
+                            # Always keep valid JSON on disk during concurrent saves.
+                            raw = manager.index_path.read_text(encoding="utf-8")
+                            parsed = json.loads(raw)
+                            self.assertIn("sessions", parsed)
+                    except BaseException as exc:
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                self.assertEqual(errors, [])
+                snapshot = manager.snapshot()
+                self.assertEqual(len(snapshot["sessions"]), 1 + 4 * 5)
+            finally:
+                manager.close_all()
 
 
 if __name__ == "__main__":

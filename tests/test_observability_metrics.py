@@ -100,6 +100,9 @@ class AnomalyDetectionTests(unittest.TestCase):
         emit_anomalies(calm, sink.append, enabled=True)
         self.assertEqual(len(sink), before)
         self.assertFalse(alerts_enabled({}))
+        self.assertTrue(alerts_enabled({"OI_ANOMALY_ALERTS": "1"}))
+        self.assertFalse(alerts_enabled({"CHAMPION_ANOMALY_ALERTS": "1"}))
+        self.assertTrue(alerts_enabled({"CUSTOM_ALERTS": "yes"}, env_key="CUSTOM_ALERTS"))
         source = Path("oi_core/observability/metrics.py").read_text(encoding="utf-8")
         for verb in ("INSERT", "UPDATE", "DELETE"):
             self.assertNotIn(verb, source)
