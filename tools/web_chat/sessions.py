@@ -35,7 +35,8 @@ class SessionManager:
 
     def __init__(self, base_workspace: Path, *, providers: ProviderStore | None = None,
                  model: str | None = None, base_url: str | None = None,
-                 context_window: int = 32000, compact_budget: int = 16000) -> None:
+                 context_window: int = 32000, compact_budget: int = 16000,
+                 approval: bool = True) -> None:
         self.base = Path(base_workspace).resolve()
         self.base.mkdir(parents=True, exist_ok=True)
         self.sessions_dir = self.base / "sessions"
@@ -50,6 +51,7 @@ class SessionManager:
         self._base_url = base_url
         self._context_window = context_window
         self._compact_budget = compact_budget
+        self._approval = bool(approval)
         self.records: list[dict[str, Any]] = []
         self._sessions: dict[str, ChatSession] = {}
         self.active_id = ""
@@ -101,7 +103,9 @@ class SessionManager:
             Path(record["workspace"]), providers=self.providers,
             model=self._model, base_url=self._base_url,
             context_window=self._context_window,
-            compact_budget=self._compact_budget)
+            compact_budget=self._compact_budget,
+            approval=self._approval,
+            session_id=record["id"])
         self._sessions[session_id] = session
         return session
 

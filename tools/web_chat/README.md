@@ -77,9 +77,11 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
 
 ## 审批
 
-- 读工具（`read_file`、`list_dir`）直接放行。
-- 写/执行工具（`write_file`、`bash`）返回 `REQUIRE_APPROVAL`，运行停在
-  `waiting_approval`，页面出现审批卡片。
+- `python main.py` 默认**全部允许**（`AllowAllPolicy`），工具直接执行，不弹审批。
+- 需要审批时用 `python main.py --approval` 启动：
+  - 读工具（`read_file`、`list_dir`）直接放行。
+  - 写/执行工具（`write_file`、`bash`）返回 `REQUIRE_APPROVAL`，运行停在
+    `waiting_approval`，页面出现审批卡片。
 - 「允许一次」执行这一条调用；「一直允许」把工具名加入会话级白名单，后续
   同类调用直接通过；「拒绝」只记录拒绝，不执行。
 - 审批通过后内核只执行被批准的那一条调用，不会重放同批其他调用。

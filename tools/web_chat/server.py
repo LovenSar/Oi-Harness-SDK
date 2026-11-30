@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import threading
 import time
 import traceback
@@ -117,7 +118,8 @@ class ChatSession:
                  compact_budget: int = 16000, adapter: Any | None = None,
                  executor: Any | None = None, use_journal: bool = True,
                  session_id: str = "web-chat",
-                 providers: Any | None = None) -> None:
+                 providers: Any | None = None,
+                 approval: bool = True) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.hub = EventHub()
@@ -152,9 +154,12 @@ class ChatSession:
         self.capabilities = discover() if callable(discover) else None
         self._ensure_session()
         self.messages: list[dict[str, Any]] = self._load_messages()
-        self.policy = WebApprovalPolicy(
-            GRANTED_CAPABILITIES, approval_required=APPROVAL_CAPABILITIES,
-            workspace=str(self.workspace), version="web-chat-1")
+        if approval:
+            self.policy = WebApprovalPolicy(
+                GRANTED_CAPABILITIES, approval_required=APPROVAL_CAPABILITIES,
+                workspace=str(self.workspace), version="web-chat-1")
+        else:
+            self.policy = AllowAllPolicy()
         self.reasoning_effort = str(getattr(self.adapter, "reasoning_effort", "") or "")
         self.lock = threading.Lock()
         self.busy = False
@@ -927,13 +932,26 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
 
 
-def serve(target: Any, host: str = "127.0.0.1", port: int = 8767) -> ThreadingHTTPServer:
+class ConsoleHTTPServer(ThreadingHTTPServer):
+    """Quiet server: a closed browser tab is normal, not a traceback."""
+
+    daemon_threads = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError,
+                            BrokenPipeError, ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def serve(target: Any, host: str = "127.0.0.1", port: int = 8767) -> ConsoleHTTPServer:
     """Accept a SessionManager or a single ChatSession (wrapped for tests)."""
     if hasattr(target, "active") and hasattr(target, "snapshot"):
         ChatHandler.manager = target
     else:
         ChatHandler.manager = _SingleSessionManager(target)
-    return ThreadingHTTPServer((host, port), ChatHandler)
+    return ConsoleHTTPServer((host, port), ChatHandler)
 
 
 def main() -> None:

@@ -269,7 +269,8 @@ def run(args: argparse.Namespace) -> int:
 
     manager = SessionManager(
         workspace, model=args.model, base_url=args.base_url,
-        context_window=args.context_window, compact_budget=args.compact_budget)
+        context_window=args.context_window, compact_budget=args.compact_budget,
+        approval=args.approval)
     server = serve(manager, host, port)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -279,7 +280,8 @@ def run(args: argparse.Namespace) -> int:
     print(f"Oi Web Console  {url}")
     print(f"workspace={workspace}  sessions={manager.sessions_dir}")
     print(f"model={getattr(manager.active.adapter, 'model', '')} "
-          f"active={manager.active_id}")
+          f"active={manager.active_id} "
+          f"approval={'on' if args.approval else 'off (allow all)'}")
     print("Ctrl+C to stop (or `python main.py --stop` from another terminal)")
     if not args.no_browser:
         webbrowser.open(url)
@@ -322,6 +324,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--context-window", type=int, default=32000)
     parser.add_argument("--compact-budget", type=int, default=16000)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--approval", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="require approval for write/shell tools; "
+                             "default is allow-all")
     parser.add_argument("--check", action="store_true",
                         help="run dependency checks and exit")
     parser.add_argument("--stop", action="store_true",
