@@ -119,7 +119,7 @@ class PageTests(unittest.TestCase):
 
     def test_page_has_stop_button_header_run_time_and_folding(self):
         for marker in ("/api/stop", "last-run", "上次运行", "已深度思考",
-                       "展开全部", "clampBubble"):
+                       "展开全部", "clampBubble", "工作过程", "finishActivity"):
             self.assertIn(marker, PAGE)
 
 

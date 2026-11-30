@@ -76,6 +76,14 @@ PAGE = """<!DOCTYPE html>
   .think summary::-webkit-details-marker { display: none; }
   .think summary::before { content: '▸ '; }
   .think[open] summary::before { content: '▾ '; }
+  .activity { background: #fbfcfe; border: 1px solid var(--line); border-radius: 10px;
+              padding: 6px 10px; margin: 0 0 10px; }
+  .activity > summary { cursor: pointer; font-size: 11.5px; color: var(--muted);
+                        list-style: none; }
+  .activity > summary::-webkit-details-marker { display: none; }
+  .activity > summary::before { content: '▸ '; }
+  .activity[open] > summary::before { content: '▾ '; }
+  .activity-body { margin-top: 6px; }
   .tool { background: var(--tool); border: 1px solid #d5e6fb; border-radius: 10px;
           padding: 8px 11px; margin: 0 0 10px; font-size: 12.5px; }
   .tool .name { font-weight: 650; color: #1e40af; }
@@ -313,6 +321,9 @@ let sessionsData = {active: '', sessions: []};
 let currentThink = null;
 let currentAnswer = null;
 let currentAnswerWrap = null;
+let currentActivity = null;
+let activityChars = 0;
+let activityTools = 0;
 let taskChars = 0;
 
 function el(tag, cls, text) {
@@ -363,15 +374,44 @@ function addAssistant(text) {
   clampBubble(wrap, bubble);
   scrollChat();
 }
+function updateActivitySummary() {
+  if (!currentActivity) return;
+  const parts = [];
+  if (activityChars) parts.push('思考 ' + activityChars + ' 字');
+  if (activityTools) parts.push('工具 ' + activityTools + ' 次');
+  currentActivity.summary.textContent =
+    '工作过程' + (parts.length ? ' · ' + parts.join(' · ') : '');
+}
+function ensureActivity() {
+  if (currentActivity) return currentActivity;
+  clearEmpty();
+  const box = el('details', 'activity');
+  box.open = true;
+  const summary = el('summary', '', '工作过程');
+  const body = el('div', 'activity-body');
+  box.appendChild(summary); box.appendChild(body);
+  chat.appendChild(box); scrollChat();
+  currentActivity = {box: box, summary: summary, body: body};
+  updateActivitySummary();
+  return currentActivity;
+}
+function finishActivity(status) {
+  // Keep the trail expanded when the run did not produce a formal answer
+  // (cancelled/failed); collapse it only after a completed answer.
+  if (currentActivity && status === 'completed') currentActivity.box.open = false;
+  currentActivity = null;
+  activityChars = 0;
+  activityTools = 0;
+}
 function ensureThink() {
   if (currentThink) return currentThink;
-  clearEmpty();
+  const activity = ensureActivity();
   const box = el('details', 'think');
-  box.open = false;
+  box.open = true;
   const summary = el('summary', '', '思考过程');
   const body = el('div');
   box.appendChild(summary); box.appendChild(body);
-  chat.appendChild(box); scrollChat();
+  activity.body.appendChild(box); scrollChat();
   currentThink = {box: box, body: body, chars: 0};
   return currentThink;
 }
@@ -394,7 +434,9 @@ function appendDelta(stream, text) {
     const target = ensureThink();
     target.body.textContent += text;
     target.chars += text.length;
+    activityChars += text.length;
     target.box.querySelector('summary').textContent = thinkLabel(target.chars);
+    updateActivitySummary();
   } else {
     const target = ensureAnswerWrap();
     target.bubble.textContent += text;
@@ -403,7 +445,7 @@ function appendDelta(stream, text) {
   scrollChat();
 }
 function addToolCall(call) {
-  clearEmpty();
+  const activity = ensureActivity();
   const box = el('div', 'tool');
   box.appendChild(el('span', 'name', '⚙ ' + call.name));
   box.appendChild(el('span', '', '  ' + call.call_id));
@@ -412,13 +454,15 @@ function addToolCall(call) {
   pre.textContent = typeof args === 'string'
     ? args : JSON.stringify(args || {}, null, 2);
   box.appendChild(pre);
-  chat.appendChild(box); scrollChat();
+  activity.body.appendChild(box); scrollChat();
   toolCards[call.call_id] = box;
+  activityTools += 1;
+  updateActivitySummary();
 }
 function finishTool(payload) {
   const callId = payload.call_id || payload.call || '';
   const box = toolCards[callId] || el('div', 'tool');
-  if (!toolCards[callId]) chat.appendChild(box);
+  if (!toolCards[callId]) ensureActivity().body.appendChild(box);
   box.appendChild(el('div', '', '结果 · ' + (payload.status || '')));
   const pre = el('pre');
   // Kernel events carry output_preview (bounded); journal still has the rest.
@@ -706,6 +750,9 @@ function resetView() {
   currentThink = null;
   currentAnswer = null;
   currentAnswerWrap = null;
+  currentActivity = null;
+  activityChars = 0;
+  activityTools = 0;
   document.querySelectorAll('.approval').forEach((node) => node.remove());
   renderSubagents();
   resetLive();
@@ -747,6 +794,9 @@ function resetLive() {
   currentThink = null;
   currentAnswer = null;
   currentAnswerWrap = null;
+  currentActivity = null;
+  activityChars = 0;
+  activityTools = 0;
   taskChars = 0;
   tpsEl.textContent = '0.0';
   taskTokEl.textContent = '0';
@@ -866,9 +916,12 @@ function onEvent(event) {
   else if (kind === 'thinking') {
     // Non-streaming adapters deliver the whole reasoning at once.
     const target = ensureThink();
+    const piece = String(data.text || '').length;
     target.body.textContent += data.text;
-    target.chars += String(data.text || '').length;
+    target.chars += piece;
+    activityChars += piece;
     target.box.querySelector('summary').textContent = thinkLabel(target.chars);
+    updateActivitySummary();
   }
   else if (kind === 'model_response') {
     if (!currentAnswerWrap && data.text) addAssistant(data.text);
@@ -906,6 +959,7 @@ function onEvent(event) {
              workspace: data.workspace, journal: data.journal}, data.ts);
   }
   else if (kind === 'run_finished') {
+    finishActivity(data.status || '');
     renderLastRun({status: data.status, seconds: data.seconds,
                    input_tokens: data.input_tokens,
                    output_tokens: data.output_tokens});
@@ -954,12 +1008,16 @@ function onEvent(event) {
     refresh();
   }
   else if (kind === 'state') {
+    if (!data.busy) finishActivity(data.status || '');
     setBusy(!!data.busy, data.status); refresh();
   }
   else if (kind === 'reset') {
     chat.innerHTML = ''; eventsPane.innerHTML = ''; logsPane.innerHTML = '';
     const note = el('div', 'empty', '已清空。');
     chat.appendChild(note);
+    currentActivity = null;
+    activityChars = 0;
+    activityTools = 0;
     resetLive();
   }
 }
