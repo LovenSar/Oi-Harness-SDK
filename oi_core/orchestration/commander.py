@@ -11,16 +11,25 @@ willing to apply and which remain owned by deterministic code.
 """
 from __future__ import annotations
 
-import json
 import os
-import re
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from http_support import openai_chat_base, request_json_any
+import httpx
 
 from ..gateway_headers import gateway_session_headers
+from ..transport.http import (
+    RequestCancelledError,
+    classify_http_status,
+    jittered_backoff,
+    openai_chat_base,
+    parse_retry_after,
+    request_bytes,
+    sleep_with_cancel,
+)
+from ..transport.json_codec import dumps, loads
 
 MAX_THOUGHT_CHARS = 1200
 MAX_REASON_CHARS = 300
@@ -28,6 +37,35 @@ MAX_BRIEF_CHARS = 12000
 MAX_REASONING_CHARS = 8000
 MAX_CONTENT_CHARS = 8000
 MAX_DECISIONS = 8
+DEFAULT_MAX_ATTEMPTS = 3
+
+
+def _default_request_json_any(
+    url: str,
+    token: str,
+    method: str = "GET",
+    body: Any = None,
+    timeout: float = 30.0,
+    headers: Mapping[str, str] | None = None,
+) -> Any:
+    """Default JSON request helper backed by :func:`oi_core.transport.http.request_bytes`."""
+    req_headers = dict(headers) if headers else {}
+    if token:
+        req_headers["Authorization"] = f"Bearer {token}"
+    status, _resp_headers, raw = request_bytes(
+        method,
+        url,
+        headers=req_headers,
+        json_body=body,
+        timeout=timeout,
+    )
+    if status >= 300:
+        raise CommanderError(f"HTTP {status}")
+    return loads(raw or b"{}")
+
+
+# Kept as a module-level hook so existing tests can monkeypatch it cleanly.
+request_json_any = _default_request_json_any
 
 
 @dataclass(frozen=True)
@@ -93,25 +131,53 @@ class CommanderError(RuntimeError):
 
 
 def _first_json_object(text: str) -> dict[str, Any]:
-    """Return the first JSON object in a possibly fenced response."""
+    """Return the first balanced JSON object in a possibly fenced or noisy response."""
     cleaned = str(text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
+    if not cleaned:
+        return {}
     if cleaned.startswith("{"):
         try:
-            value = json.loads(cleaned)
-            return value if isinstance(value, dict) else {}
+            value = loads(cleaned)
+            if isinstance(value, dict):
+                return value
         except ValueError:
             pass
-    match = re.search(r"\{.*\}", cleaned, re.S)
-    if match is None:
-        return {}
-    try:
-        value = json.loads(match.group(0))
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
+    length = len(cleaned)
+    idx = 0
+    while idx < length:
+        if cleaned[idx] != "{":
+            idx += 1
+            continue
+        depth = 0
+        in_string = False
+        escape = False
+        for end in range(idx, length):
+            ch = cleaned[end]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        candidate = cleaned[idx : end + 1]
+                        try:
+                            value = loads(candidate)
+                        except ValueError:
+                            break
+                        if isinstance(value, dict):
+                            return value
+                        break
+        idx += 1
+    return {}
 
 
 def parse_advice(text: str, *, allowed_actions: Mapping[str, str] | frozenset[str],
@@ -154,7 +220,7 @@ def parse_advice(text: str, *, allowed_actions: Mapping[str, str] | frozenset[st
 
 
 def _brief_text(brief: Mapping[str, Any]) -> str:
-    text = json.dumps(dict(brief), ensure_ascii=False, sort_keys=True)
+    text = dumps(dict(brief), sort_keys=True)
     return text if len(text) <= MAX_BRIEF_CHARS else text[:MAX_BRIEF_CHARS]
 
 
@@ -166,7 +232,8 @@ class Commander:
                  role: str,
                  id_field: str = "target",
                  max_decisions: int = MAX_DECISIONS,
-                 session_id: str = ""):
+                 session_id: str = "",
+                 max_attempts: int = DEFAULT_MAX_ATTEMPTS):
         if not actions:
             raise ValueError("a commander needs at least one action")
         self.config = config
@@ -176,6 +243,7 @@ class Commander:
         self.max_decisions = max(1, int(max_decisions))
         self.session_id = (session_id or config.session_id
                            or f"commander-{os.getpid()}")
+        self.max_attempts = max(1, int(max_attempts))
 
     def system_prompt(self) -> str:
         lines = [self.role.strip(), "", "可选动作："]
@@ -191,7 +259,104 @@ class Commander:
         ])
         return "\n".join(lines)
 
-    def advise(self, brief: Mapping[str, Any]) -> Advice:
+    def _request_completion(
+        self,
+        url: str,
+        body: Mapping[str, Any],
+        gateway_headers: Mapping[str, str],
+        *,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> Any:
+        req_headers = dict(gateway_headers)
+        if self.config.api_key:
+            req_headers["Authorization"] = f"Bearer {self.config.api_key}"
+        req_headers.setdefault("Accept", "application/json")
+        last_error: Exception | None = None
+
+        for attempt in range(self.max_attempts):
+            if cancel_event is not None and cancel_event.is_set():
+                raise CommanderError("commander request cancelled")
+            attempt_timeout = self.config.timeout
+            if deadline is not None:
+                remaining = float(deadline) - time.monotonic()
+                if remaining <= 0:
+                    raise CommanderError("commander request deadline exceeded")
+                attempt_timeout = min(attempt_timeout, remaining)
+
+            try:
+                if request_json_any is not _default_request_json_any:
+                    return request_json_any(
+                        url,
+                        self.config.api_key,
+                        "POST",
+                        body,
+                        timeout=attempt_timeout,
+                        headers=gateway_headers,
+                    )
+
+                status, resp_headers, raw = request_bytes(
+                    "POST",
+                    url,
+                    headers=req_headers,
+                    json_body=body,
+                    timeout=attempt_timeout,
+                    deadline=deadline,
+                    cancel_event=cancel_event,
+                )
+                if 200 <= status < 300:
+                    return loads(raw or b"{}")
+
+                body_text = raw.decode("utf-8", "replace")[:400]
+                category, retryable = classify_http_status(status, body_text)
+                retry_after = parse_retry_after(
+                    resp_headers.get("retry-after")
+                    or resp_headers.get("Retry-After")
+                )
+                err = CommanderError(
+                    f"HTTP {status} ({category}): {body_text}"[:300]
+                )
+                if not retryable or attempt + 1 >= self.max_attempts:
+                    raise err
+                last_error = err
+                delay = jittered_backoff(
+                    attempt, retry_after=retry_after, deadline=deadline
+                )
+            except CommanderError:
+                raise
+            except RequestCancelledError as exc:
+                raise CommanderError("commander request cancelled") from exc
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CommanderError("commander request cancelled") from exc
+                last_error = exc
+                retryable_exc = isinstance(
+                    exc, (TimeoutError, OSError, httpx.TransportError)
+                )
+                if not retryable_exc or attempt + 1 >= self.max_attempts:
+                    raise CommanderError(
+                        f"{type(exc).__name__}: {exc}"[:300]
+                    ) from exc
+                delay = jittered_backoff(attempt, deadline=deadline)
+
+            if not sleep_with_cancel(delay, cancel_event, deadline=deadline):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CommanderError("commander request cancelled")
+                raise CommanderError("commander request deadline exceeded")
+
+        raise CommanderError(
+            f"{type(last_error).__name__}: {last_error}"[:300]
+            if last_error is not None
+            else "commander request failed"
+        )
+
+    def advise(
+        self,
+        brief: Mapping[str, Any],
+        *,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> Advice:
         endpoint = openai_chat_base(self.config.base_url)
         body = {
             "model": self.config.model,
@@ -204,12 +369,13 @@ class Commander:
         }
         headers = gateway_session_headers(self.config.base_url, self.session_id)
         started = time.monotonic()
-        try:
-            data = request_json_any(
-                endpoint + "/chat/completions", self.config.api_key, "POST",
-                body, timeout=self.config.timeout, headers=headers)
-        except Exception as exc:  # network, auth, and protocol errors
-            raise CommanderError(f"{type(exc).__name__}: {exc}"[:300]) from exc
+        data = self._request_completion(
+            endpoint + "/chat/completions",
+            body,
+            headers,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
         try:
             message = data["choices"][0]["message"]
             content = message["content"]

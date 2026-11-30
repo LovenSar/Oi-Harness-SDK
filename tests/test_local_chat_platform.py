@@ -1,12 +1,13 @@
 """Platform settings the console writes before the router may start."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import sys
 import types
-import urllib.error
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -182,7 +183,7 @@ def test_configure_competition_rejects_a_link_without_an_id():
 
 class _Response:
     def __init__(self, status: int):
-        self.status = status
+        self.status_code = status
 
     def __enter__(self):
         return self
@@ -194,23 +195,22 @@ class _Response:
 def _probe_stub(health: int | None, auth: int | None, error: str = ""):
     """Answer the public health call and the authenticated call separately."""
 
-    def fake_urlopen(request, timeout=None):
-        url = request.full_url
+    @contextmanager
+    def fake_stream(method, url, **_kwargs):
         if platform.HEALTH_PATH in url:
             if health is None:
-                raise urllib.error.URLError(error or "no route to host")
-            return _Response(health)
+                raise httpx.ConnectError(error or "no route to host")
+            yield _Response(health)
+            return
         if auth is None:
-            raise urllib.error.URLError(error or "no route to host")
-        if 200 <= auth < 300:
-            return _Response(auth)
-        raise urllib.error.HTTPError(url, auth, "denied", {}, None)
+            raise httpx.ConnectError(error or "no route to host")
+        yield _Response(auth)
 
-    return fake_urlopen
+    return fake_stream
 
 
 def test_probe_reports_a_token_the_platform_rejected(monkeypatch):
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(200, 403))
     result = platform.probe_token("https://ctfy.example", "secret-token")
     assert result["ok"] is False
@@ -219,7 +219,7 @@ def test_probe_reports_a_token_the_platform_rejected(monkeypatch):
 
 
 def test_probe_reports_a_missing_token(monkeypatch):
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(200, 401))
     result = platform.probe_token("https://ctfy.example", "secret-token")
     assert result["ok"] is False
@@ -227,14 +227,14 @@ def test_probe_reports_a_missing_token(monkeypatch):
 
 
 def test_probe_skips_a_platform_without_the_endpoint(monkeypatch):
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(200, 404))
     result = platform.probe_token("https://legacy.example", "secret-token")
     assert result["ok"] is None
 
 
 def test_probe_reports_an_unreachable_platform(monkeypatch):
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(None, None))
     result = platform.probe_token("https://ctfy.example", "secret-token")
     assert result["ok"] is None
@@ -245,7 +245,7 @@ def test_probe_reports_an_unreachable_platform(monkeypatch):
 def test_probe_does_not_block_a_platform_that_is_down(monkeypatch):
     # A platform that is unavailable answers 5xx to every request, so the
     # probe may only report it; it must not call the token invalid.
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(503, 503))
     result = platform.probe_token("https://ctfy.example", "secret-token")
     assert result["ok"] is None
@@ -257,7 +257,7 @@ def test_probe_keeps_a_healthy_platform_distinct_from_an_unverified_token(
         monkeypatch):
     # The platform answers, but its authenticated endpoint is down: the
     # token is unverified, not invalid, and the platform is fine.
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(200, 503))
     result = platform.probe_token("https://ctfy.example", "secret-token")
     assert result["ok"] is None
@@ -268,7 +268,7 @@ def test_probe_keeps_a_healthy_platform_distinct_from_an_unverified_token(
 
 def test_platform_health_reports_a_reachable_platform(monkeypatch):
     monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(200, 200))
     health = platform.platform_health()
     assert health["ok"] is True
@@ -277,7 +277,7 @@ def test_platform_health_reports_a_reachable_platform(monkeypatch):
 
 def test_platform_health_reports_an_unreachable_platform(monkeypatch):
     monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
-    monkeypatch.setattr(platform.urllib.request, "urlopen",
+    monkeypatch.setattr(platform, "stream_request",
                         _probe_stub(None, None))
     health = platform.platform_health()
     assert health["ok"] is False

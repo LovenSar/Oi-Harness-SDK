@@ -47,9 +47,7 @@ SKIP_DIRS: frozenset[str] = frozenset({
 # Grandfathered per-file violation caps. Counts may shrink to 0 (cleanup is
 # always allowed) but may never exceed the ratcheted max or appear in new files.
 RATCHET: dict[str, dict[str, int]] = {
-    "oi_core_isolation": {
-        "oi_core/orchestration/commander.py": 1,
-    },
+    "oi_core_isolation": {},
     "oi_core_domain_leak": {},
     "agent_runtime_freeze": {
         "agent_runtime/contracts.py": 1,
@@ -95,18 +93,7 @@ RATCHET: dict[str, dict[str, int]] = {
         "agent_runtime/domains/ctf_tools/shell.py": 13,
         "agent_runtime/domains/programming.py": 6,
     },
-    "raw_urlopen_ban": {
-        "adapters/ctf/mcp_http.py": 1,
-        "main.py": 1,
-        "oi_core/model_limits.py": 1,
-        "tools/build_ctf_cards.py": 1,
-        "tools/kb_fetch_cve.py": 1,
-        "tools/local_chat_platform.py": 1,
-        "tools/reverse_rank.py": 1,
-        "tools/web_chat/anthropic_adapter.py": 1,
-        "tools/web_chat/model.py": 2,
-        "tools/web_chat/providers.py": 1,
-    },
+    "raw_urlopen_ban": {},
     "raw_sqlite_connect_ban": {
         "agent_runtime/domains/ctf_router/board.py": 1,
         "agent_runtime/domains/ctf_tools/knowledge.py": 3,

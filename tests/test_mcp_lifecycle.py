@@ -1,15 +1,15 @@
 """MCP five-state lifecycle, classified backoff, and enable/disable gate."""
 from __future__ import annotations
 
-import io
+from contextlib import contextmanager
 import sys
 import tempfile
 import textwrap
 import unittest
-import urllib.error
-from email.message import Message
 from pathlib import Path
 from unittest import mock
+
+import httpx
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -180,14 +180,17 @@ class ClientGateTests(unittest.TestCase):
         client = MCPHttpClient("https://mcp.example/rpc", token="token", lifecycle=life)
         calls = {"n": 0}
 
-        def urlopen(request, timeout=None):
+        @contextmanager
+        def fake_stream(method, url, **_kwargs):
             calls["n"] += 1
-            raise urllib.error.HTTPError(
-                request.full_url, 401, "unauthorized", Message(),
-                io.BytesIO(b"invalid token"))
+            yield httpx.Response(
+                401,
+                content=b"invalid token",
+                request=httpx.Request(method, url),
+            )
 
-        with mock.patch("adapters.ctf.mcp_http.urllib.request.urlopen",
-                        side_effect=urlopen):
+        with mock.patch("adapters.ctf.mcp_http.stream_request",
+                        side_effect=fake_stream):
             with self.assertRaises(Exception):
                 client.initialize()
         self.assertEqual(calls["n"], 1)

@@ -22,8 +22,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 import webbrowser
 from pathlib import Path
 
@@ -107,10 +105,27 @@ def port_free(host: str, port: int) -> bool:
 
 
 def gateway_reachable(base_url: str, timeout: float = 2.0) -> tuple[bool, str]:
+    from oi_core.transport import stream_request
+
     url = base_url.rstrip("/") + "/models"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
-            body = response.read(200)
+        with stream_request(
+            "GET", url, timeout=timeout, follow_redirects=True
+        ) as response:
+            if response.status_code >= 400:
+                return False, f"HTTPStatusError: HTTP {response.status_code}"[:120]
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                if not chunk:
+                    continue
+                piece = chunk[: 200 - total]
+                if piece:
+                    chunks.append(piece)
+                    total += len(piece)
+                if total >= 200:
+                    break
+            body = b"".join(chunks)
         return True, f"{len(body)} bytes"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"[:120]

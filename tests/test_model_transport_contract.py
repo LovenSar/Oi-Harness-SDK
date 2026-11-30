@@ -1,0 +1,514 @@
+"""Transport contract tests for Commander, ModelClient, and MCPHttpClient."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
+import time
+from unittest.mock import patch
+
+import pytest
+
+from adapters.ctf.mcp_http import MCPHttpClient, MCPHttpError, MCPSessionError
+from agent_runtime.domains import ctf_model_client
+from agent_runtime.domains.ctf_model_client import ModelClient
+from oi_core.orchestration import commander as commander_mod
+from oi_core.orchestration.commander import Commander, CommanderConfig, CommanderError
+from oi_core.transport import HTTP_TIMING, close_pooled_clients, dumps_bytes, loads
+
+
+class _ContractServer(ThreadingHTTPServer):
+    daemon_threads = True
+    block_on_close = False
+
+
+@pytest.fixture
+def contract_server():
+    """Loopback HTTP server supporting Commander, OpenAI chat, and Streamable MCP."""
+    state: dict = {
+        "lock": threading.Lock(),
+        "requests": [],
+        "attempts": 0,
+        "mcp_session": "sess-1",
+        "mcp_expired_once": False,
+        "mcp_expire_status": 404,
+        "mcp_sse_mismatch_only": False,
+        "stop": threading.Event(),
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def _send(
+            self,
+            status: int,
+            body: bytes,
+            *,
+            content_type: str = "application/json",
+            headers: dict[str, str] | None = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b""
+            payload = loads(raw) if raw else {}
+            req_headers = {k.lower(): v for k, v in self.headers.items()}
+            with state["lock"]:
+                state["requests"].append((self.path, req_headers, payload))
+
+            if self.path.startswith("/slow/"):
+                state["stop"].wait(4.0)
+                return
+
+            if self.path.startswith("/retry/"):
+                with state["lock"]:
+                    state["attempts"] += 1
+                    attempt = state["attempts"]
+                if attempt == 1:
+                    self._send(
+                        429,
+                        b'{"error":"rate limited"}',
+                        headers={"Retry-After": "0.05"},
+                    )
+                    return
+                if attempt == 2:
+                    self._send(503, b'{"error":"service unavailable"}')
+                    return
+                body = dumps_bytes(
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": (
+                                        '{"thought":"ok","decisions":'
+                                        '[{"action":"hold","target":"T1","reason":"recovered"}]}'
+                                    ),
+                                },
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+                    }
+                )
+                self._send(200, body)
+                return
+
+            if self.path.startswith("/too-big-retry-after/"):
+                self._send(
+                    429,
+                    b'{"error":"slow down"}',
+                    headers={"Retry-After": "120"},
+                )
+                return
+
+            if self.path.startswith("/status-"):
+                # Path format: /status-<code>/...
+                code_str = self.path.split("/", 2)[1].split("-", 1)[1]
+                code = int(code_str)
+                err_body = state.get("status_body", b'{"error":"context limit"}')
+                self._send(code, err_body)
+                return
+
+            if self.path == "/mcp":
+                method = payload.get("method")
+                req_id = payload.get("id")
+                session_hdr = req_headers.get("mcp-session-id", "")
+                if method == "initialize":
+                    with state["lock"]:
+                        sess = state["mcp_session"]
+                    resp = dumps_bytes(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": {},
+                                "serverInfo": {"name": "contract", "version": "1"},
+                            },
+                        }
+                    )
+                    self._send(200, resp, headers={"Mcp-Session-Id": sess})
+                    return
+                if method == "notifications/initialized":
+                    self._send(202, b"")
+                    return
+                if state.get("mcp_expire_session") and session_hdr == "sess-1":
+                    with state["lock"]:
+                        state["mcp_session"] = "sess-2"
+                    expire_status = int(state.get("mcp_expire_status", 404))
+                    self._send(expire_status, b"session expired")
+                    return
+                if method == "tools/list" and state.get("mcp_sse_id_match"):
+                    sse = (
+                        'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{"p":1}}\n\n'
+                        'event: message\ndata: {"jsonrpc":"2.0","id":9999,"result":{"tools":[{"name":"wrong"}]}}\n\n'
+                        f'event: message\ndata: {{"jsonrpc":"2.0","id":{req_id},"result":{{"tools":[{{"name":"echo"}}]}}}}\n\n'
+                        'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/log","params":{"msg":"tail"}}\n\n'
+                    ).encode("utf-8")
+                    self._send(200, sse, content_type="text/event-stream")
+                    return
+                if method == "tools/list" and state.get("mcp_sse_mismatch_only"):
+                    sse = (
+                        'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{"p":1}}\n\n'
+                        'event: message\ndata: {"jsonrpc":"2.0","id":9999,"result":{"tools":[]}}\n\n'
+                    ).encode("utf-8")
+                    self._send(200, sse, content_type="text/event-stream")
+                    return
+                self._send(
+                    200,
+                    dumps_bytes(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "echo_id": req_id,
+                                "tools": [{"name": "echo"}],
+                                "content": [{"type": "text", "text": "ok"}],
+                            },
+                        }
+                    ),
+                )
+                return
+
+            self._send(404, b'{"error":"unknown"}')
+
+    server = _ContractServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    try:
+        with patch("urllib.request.getproxies", return_value={}):
+            yield f"http://127.0.0.1:{server.server_port}", state
+    finally:
+        state["stop"].set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        close_pooled_clients()
+
+
+def _make_commander(base_url: str, *, max_attempts: int = 3) -> Commander:
+    cfg = CommanderConfig(
+        base_url=base_url,
+        api_key="test-key",
+        model="test-model",
+        timeout=5.0,
+        max_tokens=256,
+    )
+    return Commander(
+        cfg,
+        actions={"hold": "hold position"},
+        role="Test commander.",
+        max_attempts=max_attempts,
+    )
+
+
+def _make_model_client(base_url: str, *, retries: int = 3) -> ModelClient:
+    return ModelClient(
+        environ={
+            "LLM_API_KEY": "test-key",
+            "LLM_MODEL": "test-model",
+            "LLM_BASE_URL": base_url,
+        },
+        timeout=5,
+        retries=retries,
+        max_retry_delay=60,
+    )
+
+
+@pytest.mark.parametrize("client_kind", ["commander", "ctf_model_client"])
+def test_cancel_event_aborts_inflight_and_resets_http_timing(contract_server, client_kind):
+    base_url, _state = contract_server
+    outer_timing = {"outer": True}
+    outer_token = HTTP_TIMING.set(outer_timing)
+    cancel = threading.Event()
+    timer = threading.Timer(0.08, cancel.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        if client_kind == "commander":
+            commander = _make_commander(base_url + "/slow/v1", max_attempts=2)
+            with pytest.raises(CommanderError, match="cancelled"):
+                commander.advise({"turn": 1}, cancel_event=cancel)
+        else:
+            client = _make_model_client(base_url + "/slow/v1", retries=2)
+            content, err = client.complete(
+                [{"role": "user", "content": "hi"}], cancel_event=cancel
+            )
+            assert (content, err) == ("", "[CANCELLED]")
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5
+        assert HTTP_TIMING.get() is outer_timing
+    finally:
+        timer.cancel()
+        timer.join(timeout=1)
+        HTTP_TIMING.reset(outer_token)
+
+    assert HTTP_TIMING.get() is None
+
+
+def test_model_client_resets_http_timing_on_exception_and_across_runs():
+    assert HTTP_TIMING.get() is None
+
+    def exploding_transport(*_args, **_kwargs):
+        assert HTTP_TIMING.get() is not None
+        raise RuntimeError("boom")
+
+    client = ModelClient(
+        transport=exploding_transport,
+        environ={
+            "LLM_API_KEY": "test-key",
+            "LLM_MODEL": "test-model",
+            "LLM_BASE_URL": "https://example.invalid/v1",
+        },
+        retries=1,
+    )
+    content, err = client.complete([{"role": "user", "content": "hi"}])
+    assert content == ""
+    assert "boom" in str(err)
+    assert HTTP_TIMING.get() is None
+
+
+@pytest.mark.parametrize("client_kind", ["commander", "ctf_model_client"])
+def test_429_retry_after_and_5xx_retry_with_jittered_backoff(contract_server, client_kind):
+    base_url, state = contract_server
+    backoff_calls: list[tuple[int, float | None]] = []
+
+    if client_kind == "commander":
+        real_backoff = commander_mod.jittered_backoff
+
+        def spy_backoff(attempt, **kwargs):
+            backoff_calls.append((attempt, kwargs.get("retry_after")))
+            return real_backoff(attempt, **kwargs)
+
+        with patch.object(commander_mod, "jittered_backoff", side_effect=spy_backoff):
+            advice = _make_commander(base_url + "/retry/v1", max_attempts=3).advise(
+                {"turn": 1}
+            )
+        assert advice.thought == "ok"
+        assert advice.decisions[0]["action"] == "hold"
+    else:
+        real_backoff = ctf_model_client.jittered_backoff
+
+        def spy_backoff(attempt, **kwargs):
+            backoff_calls.append((attempt, kwargs.get("retry_after")))
+            return real_backoff(attempt, **kwargs)
+
+        with patch.object(ctf_model_client, "jittered_backoff", side_effect=spy_backoff):
+            text, err = _make_model_client(base_url + "/retry/v1", retries=3).complete(
+                [{"role": "user", "content": "hi"}]
+            )
+        assert err is None
+        assert '"thought":"ok"' in text
+
+    assert state["attempts"] == 3
+    assert len(backoff_calls) == 2
+    assert backoff_calls[0][0] == 0
+    assert backoff_calls[0][1] == pytest.approx(0.05)
+    assert backoff_calls[1][0] == 1
+    assert backoff_calls[1][1] is None
+
+
+def test_model_client_aborts_immediately_when_retry_after_exceeds_limit(contract_server):
+    base_url, state = contract_server
+    client = _make_model_client(base_url + "/too-big-retry-after/v1", retries=3)
+    content, err = client.complete([{"role": "user", "content": "hi"}])
+    assert content == ""
+    assert err.kind == "rate_limit"
+    assert err.retry_after == 120.0
+    assert len(state["requests"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (413, b'{"error":"payload too large"}'),
+        (400, b'{"error":{"message":"maximum context length exceeded"}}'),
+        (400, b'{"error":{"message":"prompt is too long"}}'),
+    ],
+)
+@pytest.mark.parametrize("client_kind", ["commander", "ctf_model_client"])
+def test_413_and_context_limit_are_not_retried(contract_server, status, body, client_kind):
+    base_url, state = contract_server
+    state["status_body"] = body
+    route = f"{base_url}/status-{status}/v1"
+
+    if client_kind == "commander":
+        with pytest.raises(CommanderError, match="context_limit"):
+            _make_commander(route, max_attempts=3).advise({"turn": 1})
+    else:
+        content, err = _make_model_client(route, retries=3).complete(
+            [{"role": "user", "content": "hi"}]
+        )
+        assert content == ""
+        assert err.kind == "context_limit"
+        assert err.retryable is False
+        assert err.status_code == status
+
+    assert len(state["requests"]) == 1
+
+
+def test_ctf_model_client_empty_string_vs_content_and_tool_call_empty_streak():
+    seen_efforts: list[str | None] = []
+    responses = iter(
+        [
+            {"choices": [{"message": {"role": "assistant", "content": ""}}]},
+            {"choices": [{"message": {"role": "assistant", "content": "   \n"}}]},
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "bash",
+                                        "arguments": '{"command":"id"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {"choices": [{"message": {"role": "assistant", "content": ""}}]},
+            {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+        ]
+    )
+
+    def fake_transport(_url, _key, _method, payload, _timeout, headers=None):
+        seen_efforts.append(payload.get("reasoning_effort"))
+        return next(responses)
+
+    client = ModelClient(
+        transport=fake_transport,
+        environ={
+            "LLM_API_KEY": "k",
+            "LLM_MODEL": "m",
+            "LLM_BASE_URL": "https://example.invalid/v1",
+            "LLM_REASONING_EFFORT": "high",
+        },
+        retries=1,
+    )
+
+    # Empty string "" and whitespace-only must increment _empty_streak and downgrade effort.
+    txt1, err1 = client.once([{"role": "user", "content": "q"}], 100, 10)
+    assert txt1 == ""
+    assert err1.kind == "incomplete_response"
+    assert client._empty_streak == 1
+
+    txt2, err2 = client.once([{"role": "user", "content": "q"}], 100, 10)
+    assert txt2 == ""
+    assert err2.kind == "incomplete_response"
+    assert client._empty_streak == 2
+
+    # Native tool call with content=None must reset _empty_streak.
+    txt3, err3 = client.once([{"role": "user", "content": "q"}], 100, 10)
+    assert err3 is None
+    assert "bash" in txt3
+    assert client._empty_streak == 0
+
+    # Empty string again starts streak at 1, then non-empty string resets it to 0.
+    txt4, err4 = client.once([{"role": "user", "content": "q"}], 100, 10)
+    assert txt4 == ""
+    assert err4.kind == "incomplete_response"
+    assert client._empty_streak == 1
+
+    txt5, err5 = client.once([{"role": "user", "content": "q"}], 100, 10)
+    assert (txt5, err5) == ("done", None)
+    assert client._empty_streak == 0
+
+    assert seen_efforts == ["high", "medium", "low", "high", "medium"]
+
+
+def test_mcp_http_concurrent_next_id_lock(contract_server):
+    base_url, state = contract_server
+    client = MCPHttpClient(base_url + "/mcp", token="tok", timeout=5)
+    client.initialize()
+    state["requests"].clear()
+
+    workers = 12
+    barrier = threading.Barrier(workers)
+    results: list[int] = []
+    errors: list[BaseException] = []
+    results_lock = threading.Lock()
+
+    def worker():
+        try:
+            barrier.wait(timeout=2)
+            res = client.request("tools/list")
+            with results_lock:
+                results.append(res["echo_id"])
+        except BaseException as exc:  # pragma: no cover
+            with results_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert errors == []
+    assert len(results) == workers
+    assert len(set(results)) == workers
+    sent_ids = [
+        req[2]["id"] for req in state["requests"] if req[2].get("method") == "tools/list"
+    ]
+    assert sorted(sent_ids) == sorted(results)
+
+
+def test_mcp_http_sse_matches_jsonrpc_id_and_ignores_notifications(contract_server):
+    base_url, state = contract_server
+    state["mcp_sse_id_match"] = True
+    client = MCPHttpClient(base_url + "/mcp", token="tok", timeout=5)
+    client.initialize()
+
+    tools = client.list_tools()
+    assert tools == [{"name": "echo"}]
+
+    state["mcp_sse_id_match"] = False
+    state["mcp_sse_mismatch_only"] = True
+    with pytest.raises(MCPHttpError, match="no matching message"):
+        client.request("tools/list")
+
+
+@pytest.mark.parametrize("expire_status", [404, 400])
+def test_mcp_http_expired_session_reinitializes_idempotent_only(
+    contract_server, expire_status
+):
+    base_url, state = contract_server
+    state["mcp_expire_session"] = True
+    state["mcp_expire_status"] = expire_status
+    client = MCPHttpClient(base_url + "/mcp", token="tok", timeout=5)
+    client.initialize()
+    assert client.session_id == "sess-1"
+
+    # Idempotent tools/list detects expired session, re-initializes once, and succeeds.
+    tools = client.list_tools()
+    assert tools == [{"name": "echo"}]
+    assert client.session_id == "sess-2"
+
+    # Non-idempotent call_tool must NOT replay if session expires again.
+    state["mcp_session"] = "sess-1"
+    with client._lock:
+        client.session_id = "sess-1"
+    before_calls = len(state["requests"])
+    with pytest.raises(MCPSessionError) as caught:
+        client.call_tool("echo", {"x": 1})
+    assert caught.value.session_invalid is True
+    assert len(state["requests"]) == before_calls + 1

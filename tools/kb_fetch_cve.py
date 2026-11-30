@@ -5,13 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import ssl
+import sys
 import time
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from oi_core.transport import get_client, loads, request_bytes  # noqa: E402
 EXTRA = ["CVE-2021-41773", "CVE-2017-12615", "CVE-2014-6271",
          "CVE-2017-9841", "CVE-2018-18778"]
 
@@ -32,10 +35,18 @@ def cve_ids(case_root: Path) -> list[str]:
 
 
 def fetch_json(url: str, timeout: int = 30):
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=timeout,
-                                context=ssl._create_unverified_context()) as response:
-        return json.loads(response.read().decode())
+    client = get_client(timeout=timeout, follow_redirects=True, verify=False)
+    status, _headers, raw = request_bytes(
+        "GET",
+        url,
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=timeout,
+        follow_redirects=True,
+        client=client,
+    )
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status} fetching {url}")
+    return loads(raw)
 
 
 def main() -> int:
