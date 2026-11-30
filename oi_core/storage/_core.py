@@ -394,6 +394,86 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 "metadata": metadata,
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
+    def fork_session(self, source_session_id: str, new_session_id: str, *,
+                     up_to_ordinal: int | None = None,
+                     metadata_updates: Mapping[str, Any] | None = None
+                     ) -> dict[str, Any]:
+        """Create a new idle session from a prefix of another conversation.
+
+        ``up_to_ordinal`` is exclusive: messages with ``ordinal < it`` are
+        copied and renumbered from 0; ``None`` copies the whole conversation.
+        Runs, events, tool invocations and pending inputs are not copied, so
+        the fork starts clean and its first run gets a fresh run id. The
+        source session is never mutated, which keeps the ledger append-only.
+        """
+        if not isinstance(source_session_id, str) or not source_session_id.strip():
+            raise ValueError("source_session_id must be non-empty text")
+        if not isinstance(new_session_id, str) or not new_session_id.strip():
+            raise ValueError("new_session_id must be non-empty text")
+        if source_session_id == new_session_id:
+            raise ValueError("a fork needs a different session id")
+        if up_to_ordinal is not None and (
+                type(up_to_ordinal) is not int or up_to_ordinal < 0):
+            raise ValueError("up_to_ordinal must be a non-negative integer or None")
+        now = time.time()
+        with self._transaction() as db:
+            source = db.execute("SELECT * FROM sessions WHERE id=?",
+                                (source_session_id,)).fetchone()
+            if source is None:
+                raise RuntimeStoreError(
+                    f"session {source_session_id} does not exist")
+            if source["status"] == "running":
+                raise RuntimeStoreError(
+                    "cannot fork a session while a run is active")
+            if db.execute("SELECT 1 FROM sessions WHERE id=?",
+                          (new_session_id,)).fetchone() is not None:
+                raise RuntimeStoreError(f"session {new_session_id} already exists")
+            try:
+                metadata = json.loads(source["metadata_json"])
+            except (TypeError, ValueError) as exc:
+                raise RuntimeStoreError(
+                    f"session {source_session_id} has corrupt metadata") from exc
+            if not isinstance(metadata, dict):
+                raise RuntimeStoreError(
+                    f"session {source_session_id} metadata is not an object")
+            metadata = dict(metadata)
+            metadata["forked_from"] = source_session_id
+            metadata["forked_at"] = now
+            if up_to_ordinal is not None:
+                metadata["forked_at_ordinal"] = up_to_ordinal
+            if metadata_updates:
+                metadata.update(dict(metadata_updates))
+            rows = db.execute(
+                "SELECT ordinal, source, message_json, created_at FROM messages "
+                "WHERE session_id=? ORDER BY ordinal",
+                (source_session_id,)).fetchall()
+            if up_to_ordinal is not None:
+                rows = [row for row in rows if row["ordinal"] < up_to_ordinal]
+            db.execute("INSERT INTO sessions VALUES (?, 'idle', ?, ?, ?)",
+                       (new_session_id, _json(metadata), now, now))
+            for ordinal, row in enumerate(rows):
+                db.execute(
+                    "INSERT INTO messages VALUES (?, ?, NULL, ?, ?, ?)",
+                    (new_session_id, ordinal, row["source"],
+                     row["message_json"], row["created_at"]))
+        return {"session_id": new_session_id,
+                "source_session_id": source_session_id,
+                "message_count": len(rows),
+                "up_to_ordinal": up_to_ordinal,
+                "created_at": now}
+
+    def rewind_session(self, session_id: str, up_to_ordinal: int, *,
+                       new_session_id: str | None = None) -> dict[str, Any]:
+        """Rewind non-destructively: fork the conversation prefix.
+
+        The original session keeps every message. Callers switch to the
+        returned session id to continue from the earlier point.
+        """
+        if new_session_id is None:
+            new_session_id = f"{session_id}-rewind-{uuid4().hex[:8]}"
+        return self.fork_session(session_id, new_session_id,
+                                 up_to_ordinal=up_to_ordinal)
+
     def try_acquire_run_lease(self, lease_key: str) -> bool:
         """Reserve a domain workflow scope across multiple runtime runs."""
         if not isinstance(lease_key, str) or not lease_key:
