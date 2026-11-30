@@ -152,6 +152,7 @@ class SessionManager:
             items.append({
                 "id": record["id"], "name": record["name"],
                 "created": record["created"], "workspace": record["workspace"],
+                "journal": str(Path(record["workspace"]) / "journal"),
                 "status": session.status if session is not None else "idle",
                 "busy": bool(session.busy) if session is not None else False,
                 "messages": len(session.messages) if session is not None else 0,

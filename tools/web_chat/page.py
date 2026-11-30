@@ -42,6 +42,15 @@ PAGE = """<!DOCTYPE html>
   .session-item b { display: block; font-size: 12.5px; font-weight: 600;
                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .session-item span { color: var(--muted); font-size: 11px; }
+  .session-head { display: flex; align-items: center; gap: 6px; }
+  .session-head b { flex: 1; }
+  .session-item .copy { border: 0; background: transparent; cursor: pointer;
+                        color: var(--muted); font-size: 13px; padding: 0 2px; }
+  .session-item .copy:hover { color: var(--accent); }
+  .session-path { font: 11px/1.4 ui-monospace, Consolas, monospace;
+                  color: var(--muted); cursor: pointer; max-width: 430px;
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-path:hover { color: var(--accent); }
   #left { display: flex; flex-direction: column; min-height: 0; }
   #chat { flex: 1; overflow: auto; padding: 16px 16px 74px; }
   .msg { margin: 0 0 12px; max-width: 860px; }
@@ -175,6 +184,7 @@ PAGE = """<!DOCTYPE html>
 <header>
   <h1>Oi Kernel Console</h1>
   <span class="meta" id="meta">connecting…</span>
+  <span class="session-path" id="session-path" title="点击复制 session 信息"></span>
   <span class="spacer"></span>
   <select id="effort" title="思考强度">
     <option value="auto">思考: 自动</option>
@@ -280,6 +290,7 @@ let busy = false;
 let toolCards = {};
 let agentRecords = {};
 const sessionList = document.getElementById('session-list');
+const sessionPath = document.getElementById('session-path');
 let sessionsData = {active: '', sessions: []};
 let currentThink = null;
 let currentAnswer = null;
@@ -467,13 +478,62 @@ function setBusy(value, text) {
   statusEl.textContent = text || (value ? 'running' : 'idle');
   statusEl.className = 'status' + (value ? ' running' : '');
 }
+function shortId(id) {
+  const parts = String(id || '').split('-');
+  return '#' + (parts[parts.length - 1] || id);
+}
+function sessionCopyText(session) {
+  return [
+    'session: ' + session.id,
+    'name: ' + session.name,
+    'workspace: ' + (session.workspace || ''),
+    'journal: ' + (session.journal || ''),
+    'status: ' + (session.status || ''),
+    'messages: ' + (session.messages || 0),
+  ].join('\n');
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (err) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    area.remove();
+    return ok;
+  }
+}
+async function copySessionInfo(session, button) {
+  const ok = await copyText(sessionCopyText(session));
+  if (button) {
+    const old = button.textContent;
+    button.textContent = ok ? '✓' : '!';
+    setTimeout(() => { button.textContent = old; }, 1200);
+  }
+}
 function renderSessions() {
   sessionList.innerHTML = '';
   (sessionsData.sessions || []).forEach((session) => {
     const item = el('div', 'session-item' +
       (session.id === sessionsData.active ? ' active' : ''));
-    item.appendChild(el('b', '', session.name));
+    const head = el('div', 'session-head');
+    head.appendChild(el('b', '', session.name));
+    const copy = el('button', 'copy', '⧉');
+    copy.title = '复制 session id / workspace / journal';
+    copy.onclick = (event) => {
+      event.stopPropagation();
+      copySessionInfo(session, copy);
+    };
+    head.appendChild(copy);
+    item.appendChild(head);
     item.appendChild(el('span', '',
+      shortId(session.id) + ' · ' +
       (session.busy ? 'running · ' : '') + (session.messages || 0) + ' 条消息'));
     item.title = session.workspace || '';
     item.onclick = () => selectSession(session.id);
@@ -557,6 +617,15 @@ async function refresh() {
     const data = await res.json();
     sessionsData = data.sessions || sessionsData;
     renderSessions();
+    const activeRecord = (sessionsData.sessions || []).find(
+      (session) => session.id === sessionsData.active);
+    if (activeRecord) {
+      const tail = String(activeRecord.workspace || '')
+        .split(/[\\/]/).slice(-2).join('/');
+      sessionPath.textContent = activeRecord.id + ' · ' + tail;
+      sessionPath.title = sessionCopyText(activeRecord);
+      sessionPath.onclick = () => copySessionInfo(activeRecord, null);
+    }
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     stateEl.textContent = JSON.stringify({

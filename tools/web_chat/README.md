@@ -52,6 +52,8 @@ python -m tools.web_chat --port 8767 --workspace _temp/web_chat
   - 该会话里 `bash` / `read_file` / `write_file` 产生的所有文件
 - 切换会话时，对话、事件流、工具沙箱一起切换；旧会话的 journal 不受影响。
 - 索引在 `<workspace>/sessions/index.json`，重启后恢复。
+- 会话项右侧的 ⧉ 按钮复制 `session id`、`workspace`、`journal` 三行；
+  页头也显示当前会话的 id 与路径，点击即可复制，便于把现场发给排查方。
 
 ## 供应商与模型
 
