@@ -122,6 +122,11 @@ class PageTests(unittest.TestCase):
                        "展开全部", "clampBubble", "工作过程", "finishActivity"):
             self.assertIn(marker, PAGE)
 
+    def test_page_has_trajectory_tab(self):
+        for marker in ("轨迹", "/api/trajectory", "trajectoryRefresh",
+                       "trajectoryOnKernelEvent", "Step "):
+            self.assertIn(marker, PAGE)
+
 
 class SessionTests(unittest.TestCase):
     def test_one_turn_appends_assistant_and_emits_events(self):
@@ -591,6 +596,36 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(state["status"], "completed")
                 contents = [item.get("content") for item in state["messages"]]
                 self.assertIn("pong", contents)
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+    def test_trajectory_endpoint_serves_runs_turns_and_tools(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeToolModel(),
+                                  executor=FakeExecutor())
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                request = urllib.request.Request(
+                    base + "/api/chat", method="POST",
+                    data=json.dumps({"message": "run echo"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(request, timeout=5).read()
+                _wait_idle(session)
+
+                payload = json.loads(
+                    urllib.request.urlopen(base + "/api/trajectory", timeout=5).read())
+                self.assertEqual(len(payload["runs"]), 1)
+                turns = payload["runs"][0]["turns"]
+                self.assertEqual(len(turns), 1)
+                tools = turns[0]["tools"]
+                self.assertEqual(len(tools), 1)
+                self.assertEqual(tools[0]["name"], "bash")
+                self.assertIn(tools[0]["status"], {"approval_required", "completed"})
             finally:
                 server.shutdown()
                 server.server_close()

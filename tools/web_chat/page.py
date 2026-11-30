@@ -90,6 +90,46 @@ PAGE = """<!DOCTYPE html>
   .tool pre { margin: 6px 0 0; padding: 7px 9px; background: #fff; border-radius: 7px;
               border: 1px solid #dbe7f6; overflow: auto; max-height: 220px;
               font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+  .traj-head { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 8px; }
+  .traj-head b { font-size: 13px; }
+  .traj-muted { color: var(--muted); font-size: 11.5px; }
+  .traj-run { margin: 0 0 12px; }
+  .traj-run-head { display: flex; align-items: center; gap: 6px; padding: 4px 0;
+                   border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+  .traj-run-id { font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--muted); }
+  .traj-turn { border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe;
+               margin: 0 0 7px; padding: 5px 8px; }
+  .traj-turn > summary { cursor: pointer; font-size: 12px; color: var(--muted);
+                         list-style: none; display: flex; align-items: center; gap: 6px; }
+  .traj-turn > summary::-webkit-details-marker { display: none; }
+  .traj-turn > summary::before { content: '▸ '; }
+  .traj-turn[open] > summary::before { content: '▾ '; }
+  .traj-turn-body { margin-top: 5px; }
+  .traj-model { font-size: 12px; color: var(--muted); padding: 3px 0 6px;
+                border-bottom: 1px dashed var(--line); margin-bottom: 6px; }
+  .traj-tool { background: var(--tool); border: 1px solid #d5e6fb; border-radius: 8px;
+               padding: 5px 8px; margin: 0 0 6px; font-size: 12px; }
+  .traj-tool.bad { background: #fff5f4; border-color: #f0c7c2; }
+  .traj-tool.warn { background: #fff8eb; border-color: #f5d9a8; }
+  .traj-tool-head { display: flex; align-items: center; gap: 6px; }
+  .traj-tool-name { font-weight: 650; color: #1e40af; }
+  .traj-tool.bad .traj-tool-name { color: var(--error); }
+  .traj-call { margin-left: auto; font: 10.5px/1.3 ui-monospace, Consolas, monospace;
+               color: var(--muted); }
+  .traj-tool details { margin-top: 4px; }
+  .traj-tool summary { cursor: pointer; font-size: 11px; color: var(--muted); }
+  .traj-tool pre { margin: 4px 0 0; padding: 6px 8px; background: #fff; border-radius: 6px;
+                   border: 1px solid #dbe7f6; overflow: auto; max-height: 180px;
+                   font: 11.5px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+  .traj-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px;
+                background: #eef2f7; color: var(--muted); }
+  .traj-badge.ok { background: #e8f5ee; color: var(--ok); }
+  .traj-badge.bad { background: #fdecea; color: var(--error); }
+  .traj-badge.warn { background: #fff4e5; color: var(--warn); }
+  .traj-badge.live { background: #e8f1ff; color: var(--accent); }
+  .traj-diag { margin-top: 10px; font-size: 11.5px; }
+  .traj-diag summary { cursor: pointer; color: var(--muted); }
+  .traj-diag-row { padding: 2px 0; border-bottom: 1px solid #f0f2f5; }
   .approval { background: #fff8eb; border: 1px solid #f5d9a8; border-radius: 10px;
               padding: 10px 12px; margin: 0 0 10px; font-size: 13px; }
   .approval .title { font-weight: 650; color: var(--warn); }
@@ -280,11 +320,13 @@ PAGE = """<!DOCTYPE html>
   <aside>
     <div class="tabs">
       <button data-pane="events" class="active">事件</button>
+      <button data-pane="trajectory">轨迹</button>
       <button data-pane="subagents">子代理</button>
       <button data-pane="logs">日志</button>
       <button data-pane="state">状态</button>
     </div>
     <div class="pane active" id="pane-events"></div>
+    <div class="pane" id="pane-trajectory"><div id="trajectory"></div></div>
     <div class="pane" id="pane-subagents"></div>
     <div class="pane" id="pane-logs"></div>
     <div class="pane" id="pane-state"><pre id="state-json" class="logline"></pre></div>
@@ -765,6 +807,7 @@ function resetView() {
   activityTools = 0;
   document.querySelectorAll('.approval').forEach((node) => node.remove());
   renderSubagents();
+  if (typeof trajectoryReset === 'function') trajectoryReset();
   resetLive();
   chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
 }
@@ -782,6 +825,7 @@ async function switchSession(request) {
   const data = await refresh();
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
+  if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
   return true;
 }
 function selectSession(sessionId) {
@@ -964,6 +1008,9 @@ function onEvent(event) {
     const payload = data.payload || {};
     if (data.event_kind === 'tool_finished' || data.event_kind === 'tool_completed'
         || data.event_kind === 'tool_result') { finishTool(payload); }
+    if (typeof trajectoryOnKernelEvent === 'function') {
+      trajectoryOnKernelEvent(data.event_kind);
+    }
     addEvent(data.event_kind, data.turn_id ? 'turn ' + data.turn_id : '',
              payload, data.ts);
   }
@@ -975,6 +1022,7 @@ function onEvent(event) {
   }
   else if (kind === 'run_finished') {
     finishActivity(data.status || '');
+    if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
     renderLastRun({status: data.status, seconds: data.seconds,
                    input_tokens: data.input_tokens,
                    output_tokens: data.output_tokens});
@@ -1033,6 +1081,7 @@ function onEvent(event) {
     currentActivity = null;
     activityChars = 0;
     activityTools = 0;
+    if (typeof trajectoryReset === 'function') trajectoryReset();
     resetLive();
   }
 }
@@ -1224,9 +1273,14 @@ async function init() {
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
 }
+// __WEB_CHAT_TRAJECTORY_MODULE__
 renderSubagents();
 init();
 </script>
 </body>
 </html>
 """
+
+from .page_traj import TRAJECTORY_JS
+
+PAGE = PAGE.replace("// __WEB_CHAT_TRAJECTORY_MODULE__", TRAJECTORY_JS)

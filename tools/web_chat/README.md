@@ -101,6 +101,14 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
 - 停止是协作式的：子运行会在下一个轮次边界响应，正在进行的模型请求不会被抢占。
 - 子代理的 token 回冲父预算；attempts 使用子预算自己的配额。
 
+## 轨迹
+
+右侧「轨迹」页签读取 `GET /api/trajectory`，复用
+`tools.local_chat_trace.session_trajectory()` 的 journal 投影：按「运行 → Step
+（一次模型请求及其工具）→ 工具行」展示状态、耗时、参数与输出预览。页面只渲染
+投影，不解析聊天 DOM；运行中耗时未知时显示「—」，不虚构数字。轨迹与聊天共用
+同一份事件账本，历史会话也能回看。
+
 ## Journal
 
 - 启用 `SQLiteRuntimeStore`，默认落在 `<workspace>/journal/`：

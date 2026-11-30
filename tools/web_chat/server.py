@@ -3,6 +3,7 @@
 Routes:
   GET  /              single-page UI
   GET  /api/state     current messages, run status, live token counters
+  GET  /api/trajectory  read-only run/turn/tool projection from the journal
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "..."} starts one run in a worker thread
   POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
@@ -29,6 +30,7 @@ from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
+from tools.local_chat_trace import session_trajectory
 
 from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
@@ -930,6 +932,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             payload["sessions"] = self.manager.snapshot()
             self._json(payload)
             return
+        if path == "/api/trajectory":
+            self._trajectory_json()
+            return
         if path == "/api/sessions":
             self._json(self.manager.snapshot())
             return
@@ -940,6 +945,23 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._stream_events()
             return
         self._json({"error": "not found"}, 404)
+
+    def _trajectory_json(self) -> None:
+        """Serve the existing journal projection; the console only renders it."""
+        store = self.session.store
+        if store is None:
+            self._json({"error": "journal disabled", "runs": []})
+            return
+        try:
+            payload = session_trajectory(store, self.session.session_id)
+        except KeyError:
+            self._json({"error": "session not found"}, 404)
+            return
+        except Exception as exc:  # pragma: no cover - store failures are environmental
+            self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)
+            return
+        payload["active"] = True
+        self._json(payload)
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
