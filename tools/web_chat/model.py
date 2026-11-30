@@ -215,12 +215,20 @@ class OpenAIChatAdapter:
         except Exception:
             pass
 
+    @staticmethod
+    def _raise_if_cancelled(cancel_event: Any) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ModelRequestError("request cancelled by user",
+                                    kind=ModelErrorKind.UNKNOWN, retryable=False)
+
     # -- protocol -----------------------------------------------------
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
         return self._complete(messages, None)
 
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
                               request_context) -> ModelResponse:
+        cancel_event = getattr(request_context, "cancel_event", None)
+        self._raise_if_cancelled(cancel_event)
         reserve = getattr(request_context, "reserve_attempt", None)
         if callable(reserve) and not reserve():
             # The kernel's budget callback returned False: no request may be
@@ -230,11 +238,15 @@ class OpenAIChatAdapter:
                 kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
-        return self._complete(messages, limit, effort=effort)
+        self._raise_if_cancelled(cancel_event)
+        return self._complete(messages, limit, effort=effort,
+                              cancel_event=cancel_event)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
-                  effort: str | None = None) -> ModelResponse:
+                  effort: str | None = None,
+                  cancel_event: Any | None = None) -> ModelResponse:
+        self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
         requested = max_tokens or self.output_token_limit
         ceiling = self.capabilities.max_output_tokens if self.capabilities else None
@@ -255,19 +267,25 @@ class OpenAIChatAdapter:
         if selected_effort and selected_effort != "auto":
             payload["reasoning_effort"] = selected_effort
         if not self.stream:
-            return self._blocking_response(payload, started)
-        return self._stream_response(payload, started)
+            return self._blocking_response(payload, started,
+                                           cancel_event=cancel_event)
+        return self._stream_response(payload, started,
+                                     cancel_event=cancel_event)
 
     def _blocking_response(self, payload: Mapping[str, Any],
-                           started: float) -> ModelResponse:
+                           started: float,
+                           cancel_event: Any | None = None) -> ModelResponse:
+        self._raise_if_cancelled(cancel_event)
         body = self._post(payload)
+        self._raise_if_cancelled(cancel_event)
         elapsed = time.monotonic() - started
         self.last_payload = body
         self.last_streamed = False
         return self._response_from_blocking(body, elapsed)
 
     def _stream_response(self, payload: Mapping[str, Any],
-                         started: float) -> ModelResponse:
+                         started: float,
+                         cancel_event: Any | None = None) -> ModelResponse:
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         stream_payload["stream_options"] = {"include_usage": True}
@@ -279,6 +297,7 @@ class OpenAIChatAdapter:
         first_chunk_at: float | None = None
         self.last_streamed = True
         for chunk in self._stream_chunks(stream_payload):
+            self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started
                 self.last_payload = chunk["__blocking__"]

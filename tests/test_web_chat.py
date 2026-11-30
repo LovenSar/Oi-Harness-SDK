@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
+from oi_core.errors import ModelRequestError
 
 from tools.web_chat.model import OpenAIChatAdapter
 from tools.web_chat.page import PAGE
@@ -114,6 +115,11 @@ class PageTests(unittest.TestCase):
         for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程",
                        "子代理", "/api/subagent/cancel", "session-path",
                        "sessionCopyText", "复制 session"):
+            self.assertIn(marker, PAGE)
+
+    def test_page_has_stop_button_header_run_time_and_folding(self):
+        for marker in ("/api/stop", "last-run", "上次运行", "已深度思考",
+                       "展开全部", "clampBubble"):
             self.assertIn(marker, PAGE)
 
 
@@ -217,6 +223,61 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(_decode("中文".encode("gbk")), "中文")
 
 
+class ToolEventTests(unittest.TestCase):
+    def test_tool_started_creates_a_card_event(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeToolModel(),
+                                  executor=FakeExecutor(), approval=False)
+            try:
+                session.start_run("run echo")
+                _wait_idle(session)
+
+                events = session.hub.snapshot()
+                calls = [event for event in events if event["kind"] == "tool_call"]
+                self.assertTrue(calls)
+                self.assertEqual(calls[0]["name"], "bash")
+                self.assertIn("echo hi", str(calls[0]["arguments"]))
+                completed = [event for event in events
+                             if event["kind"] == "kernel_event"
+                             and event.get("event_kind") == "tool_completed"]
+                self.assertTrue(completed)
+                self.assertEqual(completed[0]["payload"]["output_preview"], "ok")
+            finally:
+                session.close()
+
+
+class StopTests(unittest.TestCase):
+    def test_stop_cancels_the_active_run(self):
+        class SlowModel(FakeModel):
+            def complete_with_context(self, messages, request_context):
+                time.sleep(0.3)
+                return self._response()
+
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=SlowModel(),
+                                  executor=FakeExecutor())
+            try:
+                self.assertTrue(session.start_run("hello"))
+                time.sleep(0.05)
+                outcome = session.stop_run()
+
+                self.assertTrue(outcome.get("ok"))
+                self.assertEqual(session.status, "cancelling")
+                _wait_idle(session)
+                self.assertEqual(session.status, "cancelled")
+            finally:
+                session.close()
+
+    def test_stop_without_a_run_is_rejected(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                self.assertFalse(session.stop_run().get("ok"))
+            finally:
+                session.close()
+
+
 class StreamingTests(unittest.TestCase):
     def test_streamed_deltas_assemble_one_response(self):
         adapter = ScriptedStream()
@@ -268,8 +329,40 @@ class StreamingTests(unittest.TestCase):
         self.assertEqual(adapter.deltas,
                          [("reasoning", "think "), ("content", "he"), ("content", "llo")])
 
+    def test_cancel_stops_a_stream_between_chunks(self):
+        adapter = ScriptedStream()
+        cancel = threading.Event()
+
+        def chunks(payload):
+            yield {"choices": [{"delta": {"content": "a"}}]}
+            cancel.set()
+            yield {"choices": [{"delta": {"content": "b"}}]}
+
+        adapter._stream_chunks = chunks
+        context = ModelRequestContext(cancel, None)
+        with self.assertRaises(ModelRequestError):
+            adapter.complete_with_context([{"role": "user", "content": "x"}], context)
+
 
 class JournalTests(unittest.TestCase):
+    def test_last_run_survives_a_new_session_object(self):
+        with TemporaryDirectory() as tmp:
+            first = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                first.start_run("hello")
+                _wait_idle(first)
+                self.assertEqual(first.snapshot()["last_run"]["status"], "completed")
+            finally:
+                first.close()
+
+            second = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                last = second.snapshot()["last_run"]
+                self.assertEqual(last["status"], "completed")
+                self.assertIsNotNone(last["seconds"])
+            finally:
+                second.close()
+
     def test_messages_survive_a_new_session_object(self):
         with TemporaryDirectory() as tmp:
             first = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())

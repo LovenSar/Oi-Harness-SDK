@@ -191,6 +191,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
     # -- protocol -----------------------------------------------------
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
                               request_context) -> "Any":
+        cancel_event = getattr(request_context, "cancel_event", None)
+        self._raise_if_cancelled(cancel_event)
         reserve = getattr(request_context, "reserve_attempt", None)
         if callable(reserve) and not reserve():
             raise ModelRequestError(
@@ -198,11 +200,14 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
         return self._complete(
             messages, getattr(request_context, "max_output_tokens", None),
-            effort=getattr(request_context, "reasoning_effort", None))
+            effort=getattr(request_context, "reasoning_effort", None),
+            cancel_event=cancel_event)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
-                  effort: str | None = None) -> "Any":
+                  effort: str | None = None,
+                  cancel_event: "Any" = None) -> "Any":
+        self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
         payload = self._payload(messages, max_tokens, effort)
         self.last_request_messages = [
@@ -210,10 +215,11 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             for item in payload["messages"]]
         if not self.stream:
             body = self._post(payload)
+            self._raise_if_cancelled(cancel_event)
             self.last_payload = body
             self.last_streamed = False
             return self._from_message(body, time.monotonic() - started, False)
-        return self._stream_response(payload, started)
+        return self._stream_response(payload, started, cancel_event=cancel_event)
 
     # -- response shaping ---------------------------------------------
     def _from_message(self, body: Mapping[str, Any], elapsed: float,
@@ -250,7 +256,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             elapsed=elapsed, ttft=elapsed, streaming=streaming,
             extra_metrics={"citations": citations} if citations else None)
 
-    def _stream_response(self, payload: Mapping[str, Any], started: float) -> "Any":
+    def _stream_response(self, payload: Mapping[str, Any], started: float,
+                         cancel_event: Any = None) -> "Any":
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         blocks: dict[int, dict[str, Any]] = {}
@@ -260,6 +267,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         first_chunk_at: float | None = None
         self.last_streamed = True
         for chunk in self._stream_chunks(stream_payload):
+            self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started
                 self.last_payload = chunk["__blocking__"]

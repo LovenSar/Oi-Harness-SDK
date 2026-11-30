@@ -176,6 +176,10 @@ class ChatSession:
         self.busy = False
         self.status = "idle"
         self.thread: threading.Thread | None = None
+        # The kernel checks this at every turn/tool boundary. A fresh event is
+        # created per run so a previous stop cannot cancel the next message.
+        self.cancel_event = threading.Event()
+        self.last_run: dict[str, Any] = self._load_last_run()
         self.context_window = context_window
         self.compact_budget = compact_budget
         self.pending_approvals: list[dict[str, Any]] = []
@@ -221,6 +225,27 @@ class ChatSession:
         except Exception:
             pass
 
+    def _load_last_run(self) -> dict[str, Any]:
+        """Restore the finished-run summary so the header survives a restart."""
+        if self.store is None:
+            return {}
+        try:
+            runs = [run for run in self.store.list_runs(self.session_id)
+                    if run.get("status") != "running"]
+        except Exception:
+            return {}
+        if not runs:
+            return {}
+        last = runs[-1]
+        outcome = last.get("outcome") or {}
+        return {
+            "status": str(last.get("status") or ""),
+            "seconds": outcome.get("duration_seconds"),
+            "input_tokens": outcome.get("input_tokens"),
+            "output_tokens": outcome.get("output_tokens"),
+            "finished_at": last.get("ended_at"),
+        }
+
     def _write_event_jsonl(self, event) -> None:
         if self.store is None:
             return
@@ -243,10 +268,19 @@ class ChatSession:
     # -- hooks --------------------------------------------------------
     def _on_event(self, event) -> None:
         payload = dict(getattr(event, "payload", {}) or {})
+        kind = str(getattr(event, "kind", ""))
         self._write_event_jsonl(event)
+        if kind == "tool_started":
+            # The event panel only relays ``kernel_event``; a dedicated event
+            # lets the page create the tool card with its name and arguments.
+            self.hub.publish(
+                "tool_call",
+                call_id=payload.get("call_id", ""),
+                name=payload.get("name", ""),
+                arguments=payload.get("arguments", "{}"))
         self.hub.publish(
             "kernel_event",
-            event_kind=str(getattr(event, "kind", "")),
+            event_kind=kind,
             sequence=int(getattr(event, "sequence", 0) or 0),
             run_id=str(getattr(event, "run_id", "") or ""),
             turn_id=str(getattr(event, "turn_id", "") or ""),
@@ -328,6 +362,7 @@ class ChatSession:
                     return False
             self.busy = True
             self.status = "running"
+            self.cancel_event = threading.Event()
             self._delta_chars = 0
             self._delta_events.clear()
             self._run_input_tokens = 0
@@ -339,6 +374,22 @@ class ChatSession:
                                        args=(user_text,), daemon=True)
         self.thread.start()
         return True
+
+    def stop_run(self) -> dict[str, Any]:
+        """Cancel the active run at the kernel's next boundary.
+
+        The in-flight HTTP model call cannot be preempted, so the status first
+        becomes ``cancelling`` and only then ``cancelled`` when the turn ends.
+        """
+        with self.lock:
+            if not self.busy:
+                return {"ok": False, "error": "no active run"}
+            self.cancel_event.set()
+            self.status = "cancelling"
+            run_id = self.active_run_id
+        self.hub.publish("stop_requested", run_id=run_id)
+        self.subagent_bridge.cancel_all()
+        return {"ok": True, "stopping": True, "run_id": run_id}
 
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None) -> AgentRuntime:
@@ -358,6 +409,7 @@ class ChatSession:
             workspace=str(self.workspace),
             journal=journal,
             start_messages=start_messages,
+            cancel_event=self.cancel_event,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
@@ -391,6 +443,14 @@ class ChatSession:
                 self.messages = result.messages
             if self.status == "waiting_approval":
                 self.pending_approvals = self._pending_approval_records()
+            seconds = round(time.monotonic() - started, 3)
+            self.last_run = {
+                "status": self.status,
+                "seconds": seconds,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "finished_at": time.time(),
+            }
             self.hub.publish(
                 "run_finished",
                 run_id=run_id,
@@ -401,15 +461,21 @@ class ChatSession:
                 estimated_output_tokens=round(self._delta_chars / 4, 1),
                 error=result.error,
                 error_kind=result.error_kind,
-                seconds=round(time.monotonic() - started, 3),
+                seconds=seconds,
                 messages=len(self.messages))
         except Exception as exc:
             self.status = "exception"
+            seconds = round(time.monotonic() - started, 3)
+            self.last_run = {
+                "status": self.status, "seconds": seconds,
+                "input_tokens": None, "output_tokens": None,
+                "finished_at": time.time(),
+            }
             self.hub.publish("log", level="error",
                              message=f"{type(exc).__name__}: {exc}")
             self.hub.publish("run_finished", run_id=run_id, status="exception",
                              error=str(exc)[:500],
-                             seconds=round(time.monotonic() - started, 3),
+                             seconds=seconds,
                              traceback=traceback.format_exc()[:4000])
         finally:
             with self.lock:
@@ -584,6 +650,7 @@ class ChatSession:
             if self.busy:
                 return {"error": "a run is active"}
             self.busy = True
+            self.cancel_event = threading.Event()
         try:
             pending = [item for item in self.store.list_approval_requests(run_id)
                        if item["call_id"] == call_id and item["status"] == "pending"]
@@ -720,6 +787,7 @@ class ChatSession:
                 },
                 "pending_approvals": self.pending_approvals,
                 "subagents": self.subagent_bridge.snapshot(),
+                "last_run": dict(self.last_run),
             }
 
     def reset(self) -> None:
@@ -876,6 +944,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             accepted = self.session.start_run(text)
             self._json({"accepted": accepted, "busy": self.session.busy},
                        202 if accepted else 409)
+            return
+        if path == "/api/stop":
+            self._json(self.session.stop_run())
             return
         if path == "/api/settings":
             self._json(self.session.set_settings(body))

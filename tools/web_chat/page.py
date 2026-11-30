@@ -51,6 +51,8 @@ PAGE = """<!DOCTYPE html>
                   color: var(--muted); cursor: pointer; max-width: 430px;
                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .session-path:hover { color: var(--accent); }
+  .last-run { font: 11px/1.4 ui-monospace, Consolas, monospace;
+              color: var(--muted); white-space: nowrap; }
   #left { display: flex; flex-direction: column; min-height: 0; }
   #chat { flex: 1; overflow: auto; padding: 16px 16px 74px; }
   .msg { margin: 0 0 12px; max-width: 860px; }
@@ -59,10 +61,21 @@ PAGE = """<!DOCTYPE html>
   .bubble { padding: 9px 12px; border-radius: 10px; background: var(--panel);
             border: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; }
   .msg.user .bubble { background: #e8f1ff; border-color: #cfe0ff; }
+  .bubble.clamped { max-height: 420px; overflow: hidden; position: relative; }
+  .bubble.clamped::after { content: ''; position: absolute; left: 0; right: 0;
+                           bottom: 0; height: 56px; pointer-events: none;
+                           background: linear-gradient(rgba(255,255,255,0), #fff); }
+  .msg.user .bubble.clamped::after {
+    background: linear-gradient(rgba(232,241,255,0), #e8f1ff); }
+  button.expand { margin-top: 4px; padding: 2px 0; border: 0; background: transparent;
+                  color: var(--accent); cursor: pointer; font-size: 12px; }
   .think { background: var(--think); border: 1px solid #f2e3b3; border-radius: 10px;
            padding: 8px 11px; margin: 0 0 10px; white-space: pre-wrap;
            color: #6b5310; font-size: 13px; }
-  .think summary { cursor: pointer; font-size: 11px; color: #8a6d1a; }
+  .think summary { cursor: pointer; font-size: 11px; color: #8a6d1a; list-style: none; }
+  .think summary::-webkit-details-marker { display: none; }
+  .think summary::before { content: '▸ '; }
+  .think[open] summary::before { content: '▾ '; }
   .tool { background: var(--tool); border: 1px solid #d5e6fb; border-radius: 10px;
           padding: 8px 11px; margin: 0 0 10px; font-size: 12.5px; }
   .tool .name { font-weight: 650; color: #1e40af; }
@@ -84,6 +97,7 @@ PAGE = """<!DOCTYPE html>
            border: 1px solid var(--line); font: inherit; }
   #send { padding: 0 20px; border: 0; border-radius: 9px; background: var(--accent);
           color: #fff; font: inherit; cursor: pointer; }
+  #send.stop { background: #b91c1c; }
   #send:disabled { background: #9db4e8; cursor: default; }
   aside { border-left: 1px solid var(--line); background: var(--panel);
           display: flex; flex-direction: column; min-height: 0; }
@@ -186,6 +200,7 @@ PAGE = """<!DOCTYPE html>
   <h1>Oi Kernel Console</h1>
   <span class="meta" id="meta">connecting…</span>
   <span class="session-path" id="session-path" title="点击复制 session 信息"></span>
+  <span class="last-run" id="last-run" title="上次运行耗时与 token"></span>
   <span class="spacer"></span>
   <select id="effort" title="思考强度">
     <option value="auto">思考: 自动</option>
@@ -270,7 +285,6 @@ PAGE = """<!DOCTYPE html>
 <div id="stats">
   <div class="row"><span>速度</span><b id="tps">0.0</b><span>tok/s</span></div>
   <div class="row"><span>本任务</span><b id="tasktok">0</b><span>est tok</span></div>
-  <div class="row"><span>上次运行</span><b id="runtok">-</b><span>in/out</span></div>
 </div>
 <script>
 const chat = document.getElementById('chat');
@@ -286,10 +300,13 @@ const send = document.getElementById('send');
 const effort = document.getElementById('effort');
 const tpsEl = document.getElementById('tps');
 const taskTokEl = document.getElementById('tasktok');
-const runTokEl = document.getElementById('runtok');
+const lastRunEl = document.getElementById('last-run');
 let busy = false;
+let stopping = false;
 let toolCards = {};
 let agentRecords = {};
+let runStartedAt = 0;
+let runTimer = null;
 const sessionList = document.getElementById('session-list');
 const sessionPath = document.getElementById('session-path');
 let sessionsData = {active: '', sessions: []};
@@ -313,20 +330,38 @@ function clearEmpty() {
 function scrollChat() { chat.scrollTop = chat.scrollHeight; }
 function scrollPane(pane) { pane.scrollTop = pane.scrollHeight; }
 
+function clampBubble(wrap, bubble) {
+  if (!wrap || !bubble || wrap.querySelector('.expand')) return;
+  if (bubble.scrollHeight <= 430) return;
+  bubble.classList.add('clamped');
+  const button = el('button', 'expand', '展开全部');
+  button.onclick = () => {
+    const clamped = bubble.classList.toggle('clamped');
+    button.textContent = clamped ? '展开全部' : '收起';
+    scrollChat();
+  };
+  wrap.appendChild(button);
+}
 function addUser(text) {
   clearEmpty();
   const wrap = el('div', 'msg user');
   wrap.appendChild(el('div', 'role', 'you'));
-  wrap.appendChild(el('div', 'bubble', text));
-  chat.appendChild(wrap); scrollChat();
+  const bubble = el('div', 'bubble', text);
+  wrap.appendChild(bubble);
+  chat.appendChild(wrap);
+  clampBubble(wrap, bubble);
+  scrollChat();
 }
 function addAssistant(text) {
   if (!text) return;
   clearEmpty();
   const wrap = el('div', 'msg assistant');
   wrap.appendChild(el('div', 'role', 'assistant'));
-  wrap.appendChild(el('div', 'bubble', text));
-  chat.appendChild(wrap); scrollChat();
+  const bubble = el('div', 'bubble', text);
+  wrap.appendChild(bubble);
+  chat.appendChild(wrap);
+  clampBubble(wrap, bubble);
+  scrollChat();
 }
 function ensureThink() {
   if (currentThink) return currentThink;
@@ -339,6 +374,9 @@ function ensureThink() {
   chat.appendChild(box); scrollChat();
   currentThink = {box: box, body: body, chars: 0};
   return currentThink;
+}
+function thinkLabel(chars) {
+  return chars ? '已深度思考（' + chars + ' 字）' : '思考过程';
 }
 function ensureAnswerWrap() {
   if (currentAnswerWrap) return currentAnswerWrap;
@@ -356,7 +394,7 @@ function appendDelta(stream, text) {
     const target = ensureThink();
     target.body.textContent += text;
     target.chars += text.length;
-    target.box.querySelector('summary').textContent = '思考过程（' + target.chars + ' 字符）';
+    target.box.querySelector('summary').textContent = thinkLabel(target.chars);
   } else {
     const target = ensureAnswerWrap();
     target.bubble.textContent += text;
@@ -370,7 +408,9 @@ function addToolCall(call) {
   box.appendChild(el('span', 'name', '⚙ ' + call.name));
   box.appendChild(el('span', '', '  ' + call.call_id));
   const pre = el('pre');
-  pre.textContent = JSON.stringify(call.arguments || {}, null, 2);
+  const args = call.arguments;
+  pre.textContent = typeof args === 'string'
+    ? args : JSON.stringify(args || {}, null, 2);
   box.appendChild(pre);
   chat.appendChild(box); scrollChat();
   toolCards[call.call_id] = box;
@@ -381,7 +421,9 @@ function finishTool(payload) {
   if (!toolCards[callId]) chat.appendChild(box);
   box.appendChild(el('div', '', '结果 · ' + (payload.status || '')));
   const pre = el('pre');
-  pre.textContent = String(payload.output || payload.error || '').slice(0, 4000);
+  // Kernel events carry output_preview (bounded); journal still has the rest.
+  pre.textContent = String(payload.output || payload.output_preview ||
+                           payload.error || '').slice(0, 4000);
   box.appendChild(pre); scrollChat();
 }
 function addApproval(item) {
@@ -478,11 +520,73 @@ async function cancelSubagent(childId) {
   mergeSubagent({child_id: childId, status: 'cancelling'});
 }
 
+function formatSeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  return seconds >= 10 ? seconds.toFixed(1) + 's' : seconds.toFixed(2) + 's';
+}
+function renderLastRun(info) {
+  const time = info && formatSeconds(info.seconds);
+  if (!time) { lastRunEl.textContent = ''; return; }
+  const tokens = (info.input_tokens != null || info.output_tokens != null)
+    ? ' · in ' + (info.input_tokens ?? '-') + ' / out ' + (info.output_tokens ?? '-')
+    : '';
+  lastRunEl.textContent = '上次运行 ' + time + tokens;
+  lastRunEl.title = '状态 ' + (info.status || '-') + tokens;
+}
+function tickRunningStatus() {
+  if (!busy || stopping || !runStartedAt) return;
+  statusEl.textContent = 'running · ' +
+    ((Date.now() - runStartedAt) / 1000).toFixed(1) + 's';
+}
+function startRunClock() {
+  runStartedAt = Date.now();
+  tickRunningStatus();
+  if (!runTimer) runTimer = setInterval(tickRunningStatus, 500);
+}
+function stopRunClock() {
+  if (runTimer) { clearInterval(runTimer); runTimer = null; }
+  runStartedAt = 0;
+}
 function setBusy(value, text) {
   busy = value;
-  send.disabled = value;
-  statusEl.textContent = text || (value ? 'running' : 'idle');
+  if (!value) stopping = false;
+  send.disabled = false;
+  send.textContent = value ? (stopping ? '结束中…' : '结束') : '发送';
+  send.classList.toggle('stop', value);
+  send.title = value ? '中断当前运行' : '发送消息';
   statusEl.className = 'status' + (value ? ' running' : '');
+  if (value) {
+    statusEl.textContent = stopping ? 'cancelling' : (text || 'running');
+    startRunClock();
+  } else {
+    stopRunClock();
+    statusEl.textContent = text || 'idle';
+  }
+}
+async function stopRun() {
+  if (!busy) return;
+  stopping = true;
+  send.disabled = true;
+  send.textContent = '结束中…';
+  statusEl.textContent = 'cancelling';
+  try {
+    const res = await fetch('/api/stop', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!data.ok) {
+      stopping = false;
+      send.disabled = false;
+      send.textContent = '结束';
+      statusEl.textContent = 'running';
+    }
+  } catch (err) {
+    stopping = false;
+    send.disabled = false;
+    send.textContent = '结束';
+    statusEl.textContent = 'running';
+  }
 }
 function shortId(id) {
   const parts = String(id || '').split('-');
@@ -680,6 +784,7 @@ async function refresh() {
       sessionPath.onclick = () => copySessionInfo(activeRecord, null);
     }
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
+    renderLastRun(data.last_run);
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     stateEl.textContent = JSON.stringify({
       busy: data.busy, status: data.status,
@@ -687,6 +792,7 @@ async function refresh() {
       model: data.model, base_url: data.base_url, stream: data.stream,
       reasoning_effort: data.reasoning_effort, journal: data.journal,
       usage: data.usage, live: data.live,
+      last_run: data.last_run,
       pending_approvals: data.pending_approvals
     }, null, 2);
     if (data.pending_approvals && data.pending_approvals.length) {
@@ -716,7 +822,7 @@ async function sendMessage() {
   }
 }
 
-send.addEventListener('click', sendMessage);
+send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage(); });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
@@ -762,11 +868,13 @@ function onEvent(event) {
     const target = ensureThink();
     target.body.textContent += data.text;
     target.chars += String(data.text || '').length;
-    target.box.querySelector('summary').textContent =
-      '思考过程（' + target.chars + ' 字符）';
+    target.box.querySelector('summary').textContent = thinkLabel(target.chars);
   }
   else if (kind === 'model_response') {
     if (!currentAnswerWrap && data.text) addAssistant(data.text);
+    if (currentAnswerWrap) {
+      clampBubble(currentAnswerWrap.wrap, currentAnswerWrap.bubble);
+    }
     addEvent('model_response',
       data.finish_reason + (data.citation_count ? ' · ' + data.citation_count + ' citations' : ''),
       {input_tokens: data.input_tokens, output_tokens: data.output_tokens,
@@ -798,15 +906,22 @@ function onEvent(event) {
              workspace: data.workspace, journal: data.journal}, data.ts);
   }
   else if (kind === 'run_finished') {
+    renderLastRun({status: data.status, seconds: data.seconds,
+                   input_tokens: data.input_tokens,
+                   output_tokens: data.output_tokens});
     setBusy(false, data.status || 'idle');
-    if (data.input_tokens !== null || data.output_tokens !== null) {
-      runTokEl.textContent = (data.input_tokens ?? '-') + '/' + (data.output_tokens ?? '-');
-    }
     addEvent('run_finished', data.status, {
       turns: data.turns, input_tokens: data.input_tokens, output_tokens: data.output_tokens,
       estimated_output_tokens: data.estimated_output_tokens,
       seconds: data.seconds, error: data.error}, data.ts);
     refresh();
+  }
+  else if (kind === 'stop_requested') {
+    stopping = true;
+    send.textContent = '结束中…';
+    send.disabled = true;
+    statusEl.textContent = 'cancelling';
+    addEvent('stop_requested', data.run_id || '', {}, data.ts);
   }
   else if (kind === 'subagent_started') {
     mergeSubagent({child_id: data.child_id, task: data.task, status: 'running',
