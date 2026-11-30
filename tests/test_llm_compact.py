@@ -85,6 +85,56 @@ class LlmAutoCompactorTests(unittest.TestCase):
         self.assertNotIn("LLM SUMMARY", summaries[0])
         self.assertNotEqual((provenance or {}).get("summary_source"), "llm")
 
+    def test_retained_values_and_reminder_survive_model_summary(self):
+        class Retained:
+            def extract(self, messages):
+                return ["FLAG{keep-me}"] if any(
+                    "FLAG{keep-me}" in str(message.get("content") or "")
+                    for message in messages) else []
+
+            @staticmethod
+            def render(values):
+                return "Retained values: " + ", ".join(values)
+
+            @staticmethod
+            def reminder():
+                return "Record discovered values in notes.md."
+
+        messages = _messages()
+        messages[5]["content"] += " FLAG{keep-me}"
+        compactor = LlmAutoCompactor(lambda _prompt: "LLM summary omitted exact values")
+        compacted, did, _ = compactor(
+            messages,
+            estimate_input_tokens=lambda _rows: 900,
+            context_window_tokens=1_000,
+            compact_ratio=0.5,
+            summary_chars=400,
+            keep_recent=4,
+            retained=Retained(),
+        )
+        self.assertTrue(did)
+        summary = _summaries(compacted)[0]
+        self.assertIn("FLAG{keep-me}", summary)
+        self.assertIn("Record discovered values in notes.md.", summary)
+
+    def test_prompt_preserves_summary_tail_and_latest_progress(self):
+        compactor = LlmAutoCompactor(
+            lambda _prompt: "unused", max_prompt_chars=1_200,
+            message_chars=500, max_summary_chars=400)
+        messages = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": SUMMARY_PREFIX + "\n" +
+             "S" * 900 + "\nRETAINED-TAIL"},
+        ]
+        messages.extend({"role": "assistant", "content": f"old-{i}-" + "x" * 300}
+                        for i in range(8))
+        messages.append({"role": "user", "content": "LATEST-CRITICAL-FACT"})
+        prompt = compactor._prompt(messages)
+        combined = str(prompt[1]["content"])
+        self.assertIn("RETAINED-TAIL", combined)
+        self.assertIn("LATEST-CRITICAL-FACT", combined)
+        self.assertLessEqual(len(prompt[0]["content"]) + len(combined), 1_200)
+
     def test_cancellation_during_compaction_raises(self):
         compactor = LlmAutoCompactor(lambda _prompt: "late summary")
         with self.assertRaises(CompactionError):

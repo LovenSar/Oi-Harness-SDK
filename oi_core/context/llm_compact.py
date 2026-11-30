@@ -10,7 +10,12 @@ import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from ._core import CompactionError, SUMMARY_PREFIX, maybe_auto_compact_messages
+from ._core import (
+    MAX_RETAINED_VALUES,
+    CompactionError,
+    SUMMARY_PREFIX,
+    maybe_auto_compact_messages,
+)
 
 _PROMPT_HEADER = (
     "You are compacting the history of an autonomous agent run. "
@@ -53,14 +58,37 @@ class LlmAutoCompactor:
         if not did:
             return compacted, did, provenance
         should_cancel = kwargs.get("should_cancel")
-        summary = self._summarise(messages, should_cancel)
+        # Summarize the deterministic fold plus the retained recent tail. This
+        # keeps the prompt bounded and prevents its character cap from dropping
+        # the newest progress while the output replaces the deterministic body.
+        summary = self._summarise(compacted, should_cancel)
         if not summary:
             return compacted, did, provenance
         summary_chars = kwargs.get("summary_chars")
         limit = min(self.max_summary_chars,
                     summary_chars if type(summary_chars) is int
                     else self.max_summary_chars)
-        text = (SUMMARY_PREFIX + "\n" + summary)[:max(128, limit)]
+        retained = kwargs.get("retained")
+        retained_line = ""
+        reminder = ""
+        if retained is not None:
+            try:
+                values = retained.extract(messages)
+                if not isinstance(values, (str, bytes, Mapping)):
+                    retained_line = retained.render(list(values)[:MAX_RETAINED_VALUES])
+                reminder = retained.reminder()
+            except Exception:
+                # Retained-value policies are optional; failures fall back to
+                # the deterministic summary, which already applied the policy.
+                return compacted, did, provenance
+        suffix_lines = [line for line in (retained_line, reminder)
+                        if line and line not in summary]
+        suffix = ("\n" + "\n".join(suffix_lines)) if suffix_lines else ""
+        prefix = SUMMARY_PREFIX + "\n"
+        available = max(0, max(128, limit) - len(prefix) - len(suffix))
+        if available <= 0:
+            return compacted, did, provenance
+        text = prefix + summary[:available].rstrip() + suffix
         replaced = [
             {**message, "content": text}
             if str(message.get("content") or "").startswith(SUMMARY_PREFIX)
@@ -94,22 +122,60 @@ class LlmAutoCompactor:
         if callable(should_cancel) and should_cancel():
             raise CompactionError("run cancelled during model compaction")
 
+    @staticmethod
+    def _clip_text(text: str, limit: int) -> str:
+        if len(text) <= limit:
+            return text
+        if limit <= 3:
+            return text[-limit:]
+        marker = " … "
+        remaining = limit - len(marker)
+        head = remaining // 2
+        return text[:head] + marker + text[-(remaining - head):]
+
     def _prompt(self, messages: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
-        lines: list[str] = []
-        budget = self.max_prompt_chars
+        header = _PROMPT_HEADER
+        history_prefix = "Conversation history:\n\n"
+        budget = max(0, self.max_prompt_chars - len(header) - len(history_prefix))
+        normalized = []
         for message in messages:
             role = str(message.get("role") or "user")
             content = str(message.get("content") or "").strip()
-            if not content:
-                continue
-            content = content[:self.message_chars]
-            line = f"{role}: {content}"
-            if len(line) > budget:
-                break
-            lines.append(line)
-            budget -= len(line) + 1
+            if content:
+                normalized.append((role, content))
+        selected: dict[int, str] = {}
+
+        def add(index: int, share: int | None = None) -> None:
+            nonlocal budget
+            if index in selected or budget <= 0:
+                return
+            role, content = normalized[index]
+            prefix = f"{role}: "
+            content_budget = min(self.message_chars, budget - len(prefix))
+            if share is not None:
+                content_budget = min(content_budget, share - len(prefix))
+            if content_budget <= 0:
+                return
+            clipped = self._clip_text(content, content_budget)
+            line = prefix + clipped
+            selected[index] = line
+            budget -= len(line) + 2
+
+        # Keep the system instructions and current compact summary, then fill
+        # remaining space from the newest turns backwards. This avoids the old
+        # oldest-first break that could silently omit the latest progress.
+        systems = [i for i, (role, _) in enumerate(normalized) if role == "system"]
+        summaries = [i for i, (_, content) in enumerate(normalized)
+                     if content.startswith(SUMMARY_PREFIX)]
+        for index in systems:
+            add(index, max(100, self.max_prompt_chars // 5))
+        for index in summaries:
+            add(index, max(128, self.max_prompt_chars // 2))
+        for index in range(len(normalized) - 1, -1, -1):
+            add(index)
+        lines = [selected[index] for index in range(len(normalized))
+                 if index in selected]
         return [
-            {"role": "system", "content": _PROMPT_HEADER},
-            {"role": "user",
-             "content": "Conversation history:\n\n" + "\n\n".join(lines)},
+            {"role": "system", "content": header},
+            {"role": "user", "content": history_prefix + "\n\n".join(lines)},
         ]
