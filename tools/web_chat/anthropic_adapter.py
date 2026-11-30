@@ -26,7 +26,14 @@ from oi_core.contracts import ToolCall
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 
-from .model import OpenAIChatAdapter, _coerce_kind
+from .model import (
+    RETRYABLE_STATUS,
+    OpenAIChatAdapter,
+    _coerce_kind,
+    _retry_after_seconds,
+    _retry_delay,
+    _sleep_with_cancel,
+)
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -365,27 +372,42 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             merged["Authorization"] = f"Bearer {self.api_key}"
         if headers:
             merged.update(headers)
-        request = urllib.request.Request(
-            f"{self.base_url}{path}", data=body, headers=merged, method=method)
-        try:
-            return urllib.request.urlopen(request, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            kind, retryable = _coerce_kind(exc.code)
-            detail = ""
+        url = f"{self.base_url}{path}"
+        last_error: ModelRequestError | None = None
+        for attempt in range(self.retries):
+            request = urllib.request.Request(
+                url, data=body, headers=merged, method=method)
             try:
-                detail = exc.read().decode("utf-8", "replace")[:400]
-            except Exception:
-                pass
-            raise ModelRequestError(
-                f"HTTP {exc.code}: {detail}", kind=kind, retryable=retryable,
-                status_code=exc.code) from exc
-        except TimeoutError as exc:
-            raise ModelRequestError("request timed out", kind=ModelErrorKind.TIMEOUT,
-                                    retryable=True) from exc
-        except urllib.error.URLError as exc:
-            raise ModelRequestError(
-                f"connection failed: {exc}", kind=ModelErrorKind.CONNECTION,
-                retryable=True) from exc
+                return urllib.request.urlopen(request, timeout=self.timeout)
+            except urllib.error.HTTPError as exc:
+                kind, retryable = _coerce_kind(exc.code)
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", "replace")[:400]
+                except Exception:
+                    pass
+                retry_after = _retry_after_seconds(
+                    exc.headers.get("Retry-After") if exc.headers else None)
+                last_error = ModelRequestError(
+                    f"HTTP {exc.code}: {detail}", kind=kind,
+                    retryable=retryable, status_code=exc.code,
+                    retry_after=retry_after)
+                if (exc.code not in RETRYABLE_STATUS
+                        or attempt + 1 >= self.retries):
+                    raise last_error from exc
+                _sleep_with_cancel(
+                    _retry_delay(attempt, retry_after), None)
+            except TimeoutError as exc:
+                raise ModelRequestError(
+                    "request timed out", kind=ModelErrorKind.TIMEOUT,
+                    retryable=True) from exc
+            except urllib.error.URLError as exc:
+                raise ModelRequestError(
+                    f"connection failed: {exc}", kind=ModelErrorKind.CONNECTION,
+                    retryable=True) from exc
+        if last_error is not None:
+            raise last_error
+        raise ModelRequestError("request failed", kind=ModelErrorKind.UNKNOWN)
 
     # -- files --------------------------------------------------------
     def upload_file(self, path: str | Path, *,
