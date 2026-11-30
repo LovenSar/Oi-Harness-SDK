@@ -16,11 +16,12 @@ from .protocol import (
 from .subagent import (
     ChildRuntime,
     SubagentDispatcher,
+    SubagentFuture,
     SubagentReceipt,
     SubagentRequest,
 )
 
 __all__ = ["ChildRecord", "ChildSpec", "ChildRuntime", "SubagentDispatcher",
-           "SubagentReceipt", "SubagentRequest", "SubtaskKernel",
-           "SubtaskLimitError", "SubtaskGrant", "SubtaskLimits",
-           "SubtaskReceipt", "SubtaskUsage"]
+           "SubagentFuture", "SubagentReceipt", "SubagentRequest",
+           "SubtaskKernel", "SubtaskLimitError", "SubtaskGrant",
+           "SubtaskLimits", "SubtaskReceipt", "SubtaskUsage"]

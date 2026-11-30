@@ -83,7 +83,77 @@ def answer_text(result: Any) -> str:
     return ""
 
 
+class SubagentFuture:
+    """A child running in a background thread.
+
+    ``dispatch_async`` returns this handle immediately. ``result`` blocks only
+    when the caller actually needs the receipt, while ``done`` and ``cancel``
+    never block, so a parent can keep working or stop a child mid-run.
+    """
+
+    def __init__(self, *, child_id: str, session_id: str,
+                 cancel_event: threading.Event) -> None:
+        self.child_id = child_id
+        self.session_id = session_id
+        self._cancel_event = cancel_event
+        self._thread: threading.Thread | None = None
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+        self._receipt: SubagentReceipt | None = None
+        self._error: BaseException | None = None
+
+    def _attach(self, thread: threading.Thread) -> None:
+        self._thread = thread
+
+    def _resolve(self, *, receipt: SubagentReceipt | None = None,
+                 error: BaseException | None = None) -> None:
+        with self._lock:
+            if self._done.is_set():
+                return
+            self._receipt = receipt
+            self._error = error
+        self._done.set()
+
+    def done(self) -> bool:
+        """True once the child has finished, successfully or not."""
+        return self._done.is_set()
+
+    def cancel(self) -> bool:
+        """Ask the child to stop at its next cooperative checkpoint."""
+        self._cancel_event.set()
+        return True
+
+    def result(self, timeout: float | None = None) -> SubagentReceipt:
+        """Block until the child finishes and return its receipt.
+
+        Raises the child's own exception when it failed, and ``TimeoutError``
+        when the wait expires first.
+        """
+        if not self._done.wait(timeout):
+            raise TimeoutError(
+                f"subagent {self.child_id} did not finish in {timeout}s")
+        with self._lock:
+            error = self._error
+            receipt = self._receipt
+        if error is not None:
+            raise error
+        if receipt is None:
+            raise RuntimeError(f"subagent {self.child_id} produced no receipt")
+        return receipt
+
+
 ChildBuilder = Callable[[RequestAttemptBudget, str, SubagentRequest], ChildRuntime]
+
+
+@dataclass(frozen=True)
+class _PreparedChild:
+    """Budget, cancel event and runtime for one child, ready to run."""
+
+    child_id: str
+    started: float
+    request: SubagentRequest
+    child: ChildRuntime
+    cancel_event: threading.Event
 
 
 class SubagentDispatcher:
@@ -106,6 +176,9 @@ class SubagentDispatcher:
         self._parent_run_id = parent_run_id
         self._emit_fn = emit
         self._child_cancels: dict[str, Any] = {}
+        # Labels currently occupied by a running child. Finished children stay
+        # in ``_child_cancels`` for tracing, but their labels become reusable.
+        self._active_children: set[str] = set()
         self._cancel_lock = threading.Lock()
         self._kernel = SubtaskKernel(parent_budget,
                                      parent_id=parent_session_id,
@@ -157,21 +230,64 @@ class SubagentDispatcher:
         return len(events)
 
     def dispatch(self, request: SubagentRequest) -> SubagentReceipt:
-        """跑一个子会话并返回回执。"""
+        """跑一个子会话并返回回执（同步便捷入口）。"""
+        return self.dispatch_async(request).result()
+
+    def dispatch_async(self, request: SubagentRequest) -> SubagentFuture:
+        """在后台线程启动一个子会话，立即返回句柄。
+
+        预算预留与子运行时的构建仍在调用线程完成，因为这两步不发起模型
+        请求；真正的 ``runtime.run()`` 放进后台线程，父可以继续干活或轮询。
+        """
+        prepared = self._prepare(request)
+        future = SubagentFuture(child_id=prepared.child_id,
+                                session_id=prepared.child.session_id,
+                                cancel_event=prepared.cancel_event)
+
+        def run() -> None:
+            try:
+                receipt = self._run_prepared(prepared)
+            except BaseException as exc:  # surfaced through the future
+                future._resolve(error=exc)
+            else:
+                future._resolve(receipt=receipt)
+
+        thread = threading.Thread(target=run,
+                                  name=f"subagent-{prepared.child_id}",
+                                  daemon=True)
+        future._attach(thread)
+        thread.start()
+        return future
+
+    def dispatch_many(self, requests: list[SubagentRequest]) -> list[SubagentFuture]:
+        """并行启动多个子会话，返回各自的句柄。"""
+        return [self.dispatch_async(request) for request in requests]
+
+    def _prepare(self, request: SubagentRequest) -> _PreparedChild:
+        """预留预算并构建子运行时，但不执行。"""
         child_id = request.label or f"child-{uuid4().hex[:8]}"
-        started = time.monotonic()
         cancel_event = threading.Event()
         with self._cancel_lock:
+            if child_id in self._active_children:
+                raise ValueError(f"subagent label {child_id!r} is already running")
+            self._active_children.add(child_id)
             self._child_cancels[child_id] = cancel_event
         request = replace(request, cancel_event=cancel_event)
+        started = time.monotonic()
         self._emit("subagent_dispatched", child_id=child_id,
                    parent_run_id=self._parent_run_id,
                    max_request_attempts=request.max_request_attempts,
                    max_model_tokens=request.max_model_tokens)
-        spec = self._kernel.reserve_child(
-            child_id,
-            requested_attempts=request.max_request_attempts,
-            requested_tokens=request.max_model_tokens)
+        try:
+            spec = self._kernel.reserve_child(
+                child_id,
+                requested_attempts=request.max_request_attempts,
+                requested_tokens=request.max_model_tokens)
+        except Exception:
+            with self._cancel_lock:
+                self._active_children.discard(child_id)
+                self._child_cancels.pop(child_id, None)
+            raise
         budget = spec.budget
         self._emit("subagent_granted", child_id=child_id,
                    attempts=budget.max_attempts, tokens=budget.max_tokens)
@@ -180,46 +296,73 @@ class SubagentDispatcher:
         except Exception as exc:
             # The child never started, so its reservation must go back to the
             # parent instead of staying reserved for a run that will not happen.
-            self._kernel.record_failure(
-                child_id, f"child could not start: {type(exc).__name__}: {exc}"[:300])
+            try:
+                self._kernel.record_failure(
+                    child_id,
+                    f"child could not start: {type(exc).__name__}: {exc}"[:300])
+            finally:
+                with self._cancel_lock:
+                    self._active_children.discard(child_id)
             raise
-        result = child.runtime.run()
-        status = getattr(result, "status", None)
-        status_value = str(getattr(status, "value", status))
-        summary = answer_text(result)
-        # canonical outcome 只决定记账口径；receipt.status 仍保留原始 RunStatus。
-        usage_hint = {
-            "attempts": getattr(result, "request_attempts", None),
-            "tokens": getattr(result, "accounted_model_tokens", None),
-            "tool_uses": len(getattr(result, "tool_calls", ()) or ()),
-        }
-        detail = f"child run ended with {status_value}"
-        outcome = outcome_for_run_status(status_value)
-        if outcome == "completed":
-            record = self._kernel.record_success(
-                child_id, summary=summary, usage=usage_hint)
-        elif outcome == "cancelled":
-            record = self._kernel.record_parent_cancel(
-                child_id, detail, usage=usage_hint)
-        elif outcome == "timed_out":
-            record = self._kernel.record_timeout(child_id, detail, usage=usage_hint)
-        elif outcome == "killed":
-            record = self._kernel.record_killed(child_id, detail, usage=usage_hint)
-        else:
-            record = self._kernel.record_failure(child_id, detail, usage=usage_hint)
-        usage = dict(record.usage or {})
-        receipt = SubagentReceipt(
-            child_id=child_id,
-            session_id=child.session_id,
-            run_id=str(getattr(result, "run_id", "") or ""),
-            status=status_value,
-            summary=summary,
-            turns=int(getattr(result, "turns", 0) or 0),
-            usage=usage,
-            payload=completion_payload(record),
-            record=record,
-        )
-        self._emit("subagent_receipt", child_id=child_id, run_id=receipt.run_id,
-                   status=status_value, turns=receipt.turns, usage=usage,
-                   duration_seconds=round(time.monotonic() - started, 3))
-        return receipt
+        return _PreparedChild(child_id=child_id, started=started,
+                              request=request, child=child,
+                              cancel_event=cancel_event)
+
+    def _run_prepared(self, prepared: _PreparedChild) -> SubagentReceipt:
+        """执行已经准备好的子运行时，并把结果记入父账本。"""
+        child_id = prepared.child_id
+        try:
+            try:
+                result = prepared.child.runtime.run()
+            except BaseException as exc:
+                # The run raised before producing a result; release the
+                # reservation so the parent can start another child.
+                try:
+                    self._kernel.record_failure(
+                        child_id,
+                        f"child run raised {type(exc).__name__}: {exc}"[:300])
+                except Exception:
+                    pass
+                raise
+            status = getattr(result, "status", None)
+            status_value = str(getattr(status, "value", status))
+            summary = answer_text(result)
+            # canonical outcome 只决定记账口径；receipt.status 仍保留原始 RunStatus。
+            usage_hint = {
+                "attempts": getattr(result, "request_attempts", None),
+                "tokens": getattr(result, "accounted_model_tokens", None),
+                "tool_uses": len(getattr(result, "tool_calls", ()) or ()),
+            }
+            detail = f"child run ended with {status_value}"
+            outcome = outcome_for_run_status(status_value)
+            if outcome == "completed":
+                record = self._kernel.record_success(
+                    child_id, summary=summary, usage=usage_hint)
+            elif outcome == "cancelled":
+                record = self._kernel.record_parent_cancel(
+                    child_id, detail, usage=usage_hint)
+            elif outcome == "timed_out":
+                record = self._kernel.record_timeout(child_id, detail, usage=usage_hint)
+            elif outcome == "killed":
+                record = self._kernel.record_killed(child_id, detail, usage=usage_hint)
+            else:
+                record = self._kernel.record_failure(child_id, detail, usage=usage_hint)
+            usage = dict(record.usage or {})
+            receipt = SubagentReceipt(
+                child_id=child_id,
+                session_id=prepared.child.session_id,
+                run_id=str(getattr(result, "run_id", "") or ""),
+                status=status_value,
+                summary=summary,
+                turns=int(getattr(result, "turns", 0) or 0),
+                usage=usage,
+                payload=completion_payload(record),
+                record=record,
+            )
+            self._emit("subagent_receipt", child_id=child_id, run_id=receipt.run_id,
+                       status=status_value, turns=receipt.turns, usage=usage,
+                       duration_seconds=round(time.monotonic() - prepared.started, 3))
+            return receipt
+        finally:
+            with self._cancel_lock:
+                self._active_children.discard(child_id)
