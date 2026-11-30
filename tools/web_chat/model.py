@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from email.utils import parsedate_to_datetime
 import queue
 import threading
 import time
@@ -98,18 +99,27 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     return schemas
 
 
-RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+# 429 is retried by the core control loop so its attempt budget stays exact.
+# The adapter owns only the 5xx retry window before a stream emits any delta.
+RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
 MAX_RETRY_DELAY = 8.0
 
 
 def _retry_after_seconds(value) -> float | None:
-    """Parse a numeric Retry-After header; HTTP-date values are ignored."""
+    """Parse numeric or HTTP-date Retry-After values, bounded to our wait cap."""
     if value is None:
         return None
+    text = str(value).strip()
     try:
-        seconds = float(str(value).strip())
+        seconds = float(text)
     except (TypeError, ValueError):
-        return None
+        try:
+            retry_at = parsedate_to_datetime(text)
+            if retry_at.tzinfo is None:
+                return None
+            seconds = retry_at.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            return None
     if not math.isfinite(seconds) or seconds <= 0:
         return None
     return min(seconds, MAX_RETRY_DELAY)
@@ -252,14 +262,22 @@ class OpenAIChatAdapter:
 
     # -- transport ----------------------------------------------------
     def _open(self, payload: Mapping[str, Any], path: str | None = None,
-              cancel_event: Any | None = None):
+              cancel_event: Any | None = None,
+              attempt_guard: Callable[[], bool] | None = None):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json", **self.extra_headers}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        url = f"{self.base_url}{path or self.endpoint}"
+        request_path = path or self.endpoint
+        url = f"{self.base_url}{request_path}"
+        retry_allowed = request_path == self.endpoint
+        attempts = self.retries if retry_allowed else 1
         last_error: ModelRequestError | None = None
-        for attempt in range(self.retries):
+        for attempt in range(attempts):
+            if attempt > 0 and attempt_guard is not None and not attempt_guard():
+                raise ModelRequestError(
+                    "model request attempt budget exhausted",
+                    kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
             if cancel_event is not None and cancel_event.is_set():
                 raise ModelRequestError("request cancelled by user",
                                         kind=ModelErrorKind.UNKNOWN, retryable=False)
@@ -281,7 +299,7 @@ class OpenAIChatAdapter:
                     retryable=retryable, status_code=exc.code,
                     retry_after=retry_after)
                 if (exc.code not in RETRYABLE_STATUS
-                        or attempt + 1 >= self.retries):
+                        or attempt + 1 >= attempts):
                     raise last_error from exc
                 _sleep_with_cancel(
                     _retry_delay(attempt, retry_after), cancel_event)
@@ -304,15 +322,17 @@ class OpenAIChatAdapter:
 
     def _post(self, payload: Mapping[str, Any],
               path: str | None = None,
-              cancel_event: Any | None = None) -> dict[str, Any]:
-        with self._open(payload, path, cancel_event) as response:
+              cancel_event: Any | None = None,
+              attempt_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
+        with self._open(payload, path, cancel_event, attempt_guard) as response:
             self._track_response(response)
             try:
                 return json.loads(response.read().decode("utf-8"))
             finally:
                 self._untrack_response(response)
 
-    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None):
+    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None,
+                       attempt_guard: Callable[[], bool] | None = None):
         """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body.
 
         Reads happen on a helper thread so the consumer can poll for
@@ -323,7 +343,8 @@ class OpenAIChatAdapter:
 
         def read() -> None:
             try:
-                with self._open(payload, cancel_event=cancel_event) as response:
+                with self._open(payload, cancel_event=cancel_event,
+                                 attempt_guard=attempt_guard) as response:
                     self._track_response(response)
                     try:
                         content_type = (response.headers.get("Content-Type") or "").lower()
@@ -405,12 +426,14 @@ class OpenAIChatAdapter:
         effort = getattr(request_context, "reasoning_effort", None)
         self._raise_if_cancelled(cancel_event)
         return self._complete(messages, limit, effort=effort,
-                              cancel_event=cancel_event)
+                              cancel_event=cancel_event,
+                              attempt_guard=reserve if callable(reserve) else None)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: Any | None = None) -> ModelResponse:
+                  cancel_event: Any | None = None,
+                  attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
         requested = max_tokens or self.output_token_limit
@@ -432,16 +455,29 @@ class OpenAIChatAdapter:
         if selected_effort and selected_effort != "auto":
             payload["reasoning_effort"] = selected_effort
         if not self.stream:
-            return self._blocking_response(payload, started,
-                                           cancel_event=cancel_event)
-        return self._stream_response(payload, started,
-                                     cancel_event=cancel_event)
+            if attempt_guard is None:
+                return self._blocking_response(
+                    payload, started, cancel_event=cancel_event)
+            return self._blocking_response(
+                payload, started, cancel_event=cancel_event,
+                attempt_guard=attempt_guard)
+        if attempt_guard is None:
+            return self._stream_response(
+                payload, started, cancel_event=cancel_event)
+        return self._stream_response(
+            payload, started, cancel_event=cancel_event,
+            attempt_guard=attempt_guard)
 
     def _blocking_response(self, payload: Mapping[str, Any],
                            started: float,
-                           cancel_event: Any | None = None) -> ModelResponse:
+                           cancel_event: Any | None = None,
+                           attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         self._raise_if_cancelled(cancel_event)
-        body = self._post(payload, cancel_event=cancel_event)
+        if attempt_guard is None:
+            body = self._post(payload, cancel_event=cancel_event)
+        else:
+            body = self._post(payload, cancel_event=cancel_event,
+                              attempt_guard=attempt_guard)
         self._raise_if_cancelled(cancel_event)
         elapsed = time.monotonic() - started
         self.last_payload = body
@@ -450,7 +486,8 @@ class OpenAIChatAdapter:
 
     def _stream_response(self, payload: Mapping[str, Any],
                          started: float,
-                         cancel_event: Any | None = None) -> ModelResponse:
+                         cancel_event: Any | None = None,
+                         attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         stream_payload["stream_options"] = {"include_usage": True}
@@ -461,7 +498,11 @@ class OpenAIChatAdapter:
         finish_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+        chunks = (self._stream_chunks(stream_payload, cancel_event=cancel_event)
+                  if attempt_guard is None else
+                  self._stream_chunks(stream_payload, cancel_event=cancel_event,
+                                      attempt_guard=attempt_guard))
+        for chunk in chunks:
             self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started

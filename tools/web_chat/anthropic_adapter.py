@@ -208,12 +208,14 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         return self._complete(
             messages, getattr(request_context, "max_output_tokens", None),
             effort=getattr(request_context, "reasoning_effort", None),
-            cancel_event=cancel_event)
+            cancel_event=cancel_event,
+            attempt_guard=reserve if callable(reserve) else None)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: "Any" = None) -> "Any":
+                  cancel_event: "Any" = None,
+                  attempt_guard: Callable[[], bool] | None = None) -> "Any":
         self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
         payload = self._payload(messages, max_tokens, effort)
@@ -221,12 +223,23 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             {"role": item["role"], "content": item["content"]}
             for item in payload["messages"]]
         if not self.stream:
-            body = self._post(payload)
+            if attempt_guard is None and cancel_event is None:
+                body = self._post(payload)
+            elif attempt_guard is None:
+                body = self._post(payload, cancel_event=cancel_event)
+            else:
+                body = self._post(payload, cancel_event=cancel_event,
+                                  attempt_guard=attempt_guard)
             self._raise_if_cancelled(cancel_event)
             self.last_payload = body
             self.last_streamed = False
             return self._from_message(body, time.monotonic() - started, False)
-        return self._stream_response(payload, started, cancel_event=cancel_event)
+        if attempt_guard is None:
+            return self._stream_response(
+                payload, started, cancel_event=cancel_event)
+        return self._stream_response(
+            payload, started, cancel_event=cancel_event,
+            attempt_guard=attempt_guard)
 
     # -- response shaping ---------------------------------------------
     def _from_message(self, body: Mapping[str, Any], elapsed: float,
@@ -264,7 +277,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             extra_metrics={"citations": citations} if citations else None)
 
     def _stream_response(self, payload: Mapping[str, Any], started: float,
-                         cancel_event: Any = None) -> "Any":
+                         cancel_event: Any = None,
+                         attempt_guard: Callable[[], bool] | None = None) -> "Any":
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         blocks: dict[int, dict[str, Any]] = {}
@@ -273,7 +287,11 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         stop_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+        chunks = (self._stream_chunks(stream_payload, cancel_event=cancel_event)
+                  if attempt_guard is None else
+                  self._stream_chunks(stream_payload, cancel_event=cancel_event,
+                                      attempt_guard=attempt_guard))
+        for chunk in chunks:
             self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started
@@ -372,42 +390,32 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             merged["Authorization"] = f"Bearer {self.api_key}"
         if headers:
             merged.update(headers)
-        url = f"{self.base_url}{path}"
-        last_error: ModelRequestError | None = None
-        for attempt in range(self.retries):
-            request = urllib.request.Request(
-                url, data=body, headers=merged, method=method)
+        request = urllib.request.Request(
+            f"{self.base_url}{path}", data=body, headers=merged, method=method)
+        try:
+            # File uploads and batch operations are not safe to replay after an
+            # ambiguous 5xx: the server may have committed the resource first.
+            return urllib.request.urlopen(request, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            kind, retryable = _coerce_kind(exc.code)
+            detail = ""
             try:
-                return urllib.request.urlopen(request, timeout=self.timeout)
-            except urllib.error.HTTPError as exc:
-                kind, retryable = _coerce_kind(exc.code)
-                detail = ""
-                try:
-                    detail = exc.read().decode("utf-8", "replace")[:400]
-                except Exception:
-                    pass
-                retry_after = _retry_after_seconds(
-                    exc.headers.get("Retry-After") if exc.headers else None)
-                last_error = ModelRequestError(
-                    f"HTTP {exc.code}: {detail}", kind=kind,
-                    retryable=retryable, status_code=exc.code,
-                    retry_after=retry_after)
-                if (exc.code not in RETRYABLE_STATUS
-                        or attempt + 1 >= self.retries):
-                    raise last_error from exc
-                _sleep_with_cancel(
-                    _retry_delay(attempt, retry_after), None)
-            except TimeoutError as exc:
-                raise ModelRequestError(
-                    "request timed out", kind=ModelErrorKind.TIMEOUT,
-                    retryable=True) from exc
-            except urllib.error.URLError as exc:
-                raise ModelRequestError(
-                    f"connection failed: {exc}", kind=ModelErrorKind.CONNECTION,
-                    retryable=True) from exc
-        if last_error is not None:
-            raise last_error
-        raise ModelRequestError("request failed", kind=ModelErrorKind.UNKNOWN)
+                detail = exc.read().decode("utf-8", "replace")[:400]
+            except Exception:
+                pass
+            retry_after = _retry_after_seconds(
+                exc.headers.get("Retry-After") if exc.headers else None)
+            raise ModelRequestError(
+                f"HTTP {exc.code}: {detail}", kind=kind,
+                retryable=retryable, status_code=exc.code,
+                retry_after=retry_after) from exc
+        except TimeoutError as exc:
+            raise ModelRequestError("request timed out", kind=ModelErrorKind.TIMEOUT,
+                                    retryable=True) from exc
+        except urllib.error.URLError as exc:
+            raise ModelRequestError(
+                f"connection failed: {exc}", kind=ModelErrorKind.CONNECTION,
+                retryable=True) from exc
 
     # -- files --------------------------------------------------------
     def upload_file(self, path: str | Path, *,
