@@ -395,6 +395,12 @@ button.expand:hover { text-decoration: underline; }
   color: var(--muted); font: 600 var(--fs-micro)/1.4 var(--mono);
 }
 .queue-count { color: var(--faint); font-weight: 400; }
+.queue-head .queue-start {
+  margin-left: auto; padding: 1px 9px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--panel); color: var(--accent);
+  font: var(--fs-micro)/1.5 var(--mono);
+}
+.queue-head .queue-start:hover { border-color: #93c5fd; background: var(--accent-soft); }
 .queue-item {
   display: flex; align-items: center; gap: 6px; padding: 5px 8px;
   margin-bottom: 4px; border: 1px solid var(--line); border-radius: 8px;

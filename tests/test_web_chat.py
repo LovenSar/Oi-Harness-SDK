@@ -67,7 +67,7 @@ class ScriptedStream(OpenAIChatAdapter):
         super().__init__(stream=True, base_url="http://unused", model="fake")
         self.deltas: list[tuple[str, str]] = []
 
-    def _stream_chunks(self, payload, cancel_event=None):
+    def _stream_chunks(self, payload, cancel_event=None, attempt_guard=None):
         yield {"choices": [{"delta": {"reasoning_content": "think "}}]}
         yield {"choices": [{"delta": {"content": "he"}}]}
         yield {"choices": [{"delta": {"content": "llo"}, "finish_reason": "stop"}]}
@@ -129,7 +129,8 @@ class PageTests(unittest.TestCase):
 
     def test_page_has_queue_and_steer_controls(self):
         for marker in ("queue-dock", "/api/queue", "steerLastQueued",
-                       "queue_updated", "steer_injected", "Ctrl+Enter Steer"):
+                       "queue_updated", "steer_injected", "Ctrl+Enter Steer",
+                       "/api/queue/start", "继续"):
             self.assertIn(marker, PAGE)
 
 
@@ -582,7 +583,7 @@ class QueueTests(unittest.TestCase):
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             try:
-                item = session.enqueue("later")
+                item = session.enqueue("later")["item"]
                 self.assertEqual(session.queue_snapshot()["queue"][0]["text"], "later")
                 edited = session.edit_queued(item["id"], "edited")
                 self.assertTrue(edited["ok"])
@@ -615,7 +616,7 @@ class QueueTests(unittest.TestCase):
             session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
                                   executor=FakeExecutor())
             try:
-                session.enqueue("second")
+                queued = session.enqueue("second")["item"]
                 session.start_run("first")
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
@@ -628,8 +629,46 @@ class QueueTests(unittest.TestCase):
                             if message.get("role") == "user"]
                 self.assertIn("first", contents)
                 self.assertIn("second", contents)
+                saved = session.store.get_session_input(
+                    session.session_id, queued["id"])
+                self.assertEqual(saved["status"], "consumed")
             finally:
                 session.close()
+
+    def test_queue_and_steer_survive_a_new_session_instance(self):
+        with TemporaryDirectory() as tmp:
+            first = ChatSession(Path(tmp), adapter=FakeModel(),
+                                executor=FakeExecutor())
+            try:
+                self.assertTrue(first.enqueue("later")["ok"])
+                self.assertTrue(first.add_steer("shift")["ok"])
+            finally:
+                first.close()
+            second = ChatSession(Path(tmp), adapter=FakeModel(),
+                                 executor=FakeExecutor())
+            try:
+                snapshot = second.queue_snapshot()
+                self.assertEqual([item["text"] for item in snapshot["queue"]],
+                                 ["later"])
+                self.assertEqual([item["text"] for item in snapshot["steers"]],
+                                 ["shift"])
+                steer_id = snapshot["steers"][0]["id"]
+
+                started = second.start_next_queued()
+                self.assertTrue(started["ok"])
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not second.busy and not second.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(second.busy)
+                self.assertEqual(second.queue_snapshot()["queue"], [])
+                self.assertEqual(
+                    second.store.get_session_input(
+                        second.session_id, steer_id)["status"],
+                    "consumed")
+            finally:
+                second.close()
 
 
 class HttpTests(unittest.TestCase):
@@ -701,7 +740,7 @@ class HttpTests(unittest.TestCase):
             thread.start()
             base = f"http://127.0.0.1:{server.server_address[1]}"
             try:
-                item = session.enqueue("later")
+                item = session.enqueue("later")["item"]
                 payload = json.loads(
                     urllib.request.urlopen(base + "/api/queue", timeout=5).read())
                 self.assertEqual(payload["queue"][0]["text"], "later")

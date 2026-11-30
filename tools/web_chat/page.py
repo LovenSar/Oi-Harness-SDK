@@ -95,7 +95,7 @@ PAGE = """<!DOCTYPE html>
       <span class="stat last-run" id="last-run"></span>
     </div>
     <div id="queue-dock" class="queue-dock hidden">
-      <div class="queue-head"><span>待发送</span><span id="queue-count" class="queue-count"></span></div>
+      <div class="queue-head"><span>待发送</span><span id="queue-count" class="queue-count"></span><button id="queue-start" class="queue-start hidden">继续</button></div>
       <div id="queue-list"></div>
     </div>
     <div id="compose">
@@ -163,6 +163,7 @@ const logClear = document.getElementById('log-clear');
 const queueDock = document.getElementById('queue-dock');
 const queueList = document.getElementById('queue-list');
 const queueCount = document.getElementById('queue-count');
+const queueStart = document.getElementById('queue-start');
 let queueData = {queue: [], steers: []};
 let busy = false;
 let stopping = false;
@@ -566,6 +567,7 @@ function setBusy(value, text) {
     stopRunClock();
     statusEl.textContent = text || 'idle';
   }
+  updateQueueStartButton();
 }
 async function stopRun() {
   if (!busy) return;
@@ -877,6 +879,11 @@ function applyQueue(data) {
   };
   renderQueue();
 }
+function updateQueueStartButton() {
+  if (!queueStart) return;
+  const hasQueue = (queueData.queue || []).length > 0;
+  queueStart.classList.toggle('hidden', busy || !hasQueue);
+}
 function renderQueue() {
   if (!queueList) return;
   const queued = queueData.queue || [];
@@ -884,6 +891,7 @@ function renderQueue() {
   const total = queued.length + steers.length;
   if (queueDock) queueDock.classList.toggle('hidden', total === 0);
   if (queueCount) queueCount.textContent = total ? total + ' 条' : '';
+  updateQueueStartButton();
   queueList.replaceChildren();
   queued.forEach((item) => {
     const row = el('div', 'queue-item');
@@ -913,6 +921,16 @@ async function refreshQueue() {
     applyQueue(await response.json());
   } catch (error) { /* keep the current queue */ }
 }
+if (queueStart) {
+  queueStart.onclick = async () => {
+    const response = await fetch('/api/queue/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    const data = await response.json().catch(() => ({}));
+    if (data.queue) applyQueue(data);
+    if (!data.ok && data.error) addLog('error', data.error);
+  };
+}
 async function takeQueued(id) {
   const response = await fetch('/api/queue/take', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -938,14 +956,13 @@ async function steerLastQueued() {
   const queued = queueData.queue || [];
   const item = queued[queued.length - 1];
   if (!item) return;
-  const response = await fetch('/api/queue/take', {
+  const response = await fetch('/api/queue/promote', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({id: item.id})
   });
   const data = await response.json().catch(() => ({}));
-  if (!data.ok || !data.item) { refreshQueue(); return; }
   applyQueue(data);
-  await postChat(data.item.text, 'steer');
+  if (!data.ok && data.error) addLog('error', data.error);
 }
 async function postChat(text, mode) {
   if (!busy) mode = 'send';

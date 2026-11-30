@@ -7,7 +7,7 @@ Routes:
   GET  /api/queue     queued and steer messages for the session
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/queue/take|remove|edit  queue editing for the browser
+  POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
   POST /api/approve   {"run_id", "call_id", "remember": true|false}
   POST /api/reject    {"run_id", "call_id"}
@@ -190,9 +190,11 @@ class ChatSession:
         self.compact_budget = compact_budget
         self.pending_approvals: list[dict[str, Any]] = []
         # Queue entries wait for the next run; steers are spliced into the
-        # next model request of the active run. Both are session-local.
+        # next model request of the active run. Both are mirrored into the
+        # journal's session_inputs table and restored on construction.
         self.queue: list[dict[str, str]] = []
         self.steers: list[dict[str, str]] = []
+        self._restore_pending_inputs()
         self._run_count = 0
         self._delta_chars = 0
         self._delta_events: deque[tuple[float, int]] = deque()
@@ -360,7 +362,7 @@ class ChatSession:
             summary=summary[:2000])
 
     # -- run ----------------------------------------------------------
-    def start_run(self, user_text: str) -> bool:
+    def start_run(self, user_text: str, *, input_id: str = "") -> bool:
         with self.lock:
             if self.busy:
                 return False
@@ -382,75 +384,203 @@ class ChatSession:
         self.messages.append({"role": "user", "content": user_text})
         self.hub.publish("user_message", text=user_text)
         self.thread = threading.Thread(target=self._run_once,
-                                       args=(user_text,), daemon=True)
+                                       args=(user_text, input_id), daemon=True)
         self.thread.start()
         return True
 
     # -- queue and steering -------------------------------------------
+    def _restore_pending_inputs(self) -> None:
+        """Reload durable queue/steer rows after a console restart."""
+        if self.store is None:
+            return
+        try:
+            items = self.store.pending_session_inputs(self.session_id)
+        except Exception as exc:
+            self.hub.publish("log", level="warning",
+                             message=f"pending inputs were not restored: "
+                                     f"{type(exc).__name__}: {exc}")
+            return
+        for item in items:
+            entry = {"id": item["input_id"], "text": item["text"]}
+            if item["kind"] == "steer":
+                self.steers.append(entry)
+            elif item["kind"] == "queue":
+                self.queue.append(entry)
+
     def queue_snapshot(self) -> dict[str, Any]:
         with self.lock:
             return {"queue": [dict(item) for item in self.queue],
                     "steers": [dict(item) for item in self.steers]}
 
-    def enqueue(self, text: str) -> dict[str, str]:
+    def enqueue(self, text: str) -> dict[str, Any]:
         item = {"id": uuid4().hex, "text": text}
+        if self.store is not None:
+            try:
+                self.store.append_session_input(
+                    self.session_id, item["id"], "queue", text,
+                    {"kind": "queue_added", "text": text})
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}"}
         with self.lock:
             self.queue.append(item)
         self.hub.publish("queue_updated", **self.queue_snapshot())
-        return dict(item)
+        return {"ok": True, "item": dict(item)}
 
-    def add_steer(self, text: str) -> dict[str, str]:
+    def add_steer(self, text: str) -> dict[str, Any]:
         item = {"id": uuid4().hex, "text": text}
+        if self.store is not None:
+            try:
+                self.store.append_session_input(
+                    self.session_id, item["id"], "steer", text,
+                    {"kind": "steer_added", "text": text})
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}"}
         with self.lock:
             self.steers.append(item)
         self.hub.publish("queue_updated", **self.queue_snapshot())
-        return dict(item)
+        return {"ok": True, "item": dict(item)}
 
     def take_queued(self, input_id: str) -> dict[str, Any]:
         item = None
-        with self.lock:
-            for index, candidate in enumerate(self.queue):
-                if candidate["id"] == input_id:
-                    item = self.queue.pop(index)
-                    break
+        if self.store is not None:
+            try:
+                stored = self.store.take_pending_session_input(
+                    self.session_id, input_id)
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+            if stored is None:
+                return {"ok": False, "item": None,
+                        "error": "queued input already started or removed",
+                        **self.queue_snapshot()}
+            item = {"id": stored["input_id"], "text": stored["text"]}
+            with self.lock:
+                self.queue = [candidate for candidate in self.queue
+                              if candidate["id"] != input_id]
+        else:
+            with self.lock:
+                for index, candidate in enumerate(self.queue):
+                    if candidate["id"] == input_id:
+                        item = self.queue.pop(index)
+                        break
         if item is not None:
             self.hub.publish("queue_updated", **self.queue_snapshot())
         return {"ok": item is not None, "item": item, **self.queue_snapshot()}
 
     def remove_queued(self, input_id: str) -> dict[str, Any]:
-        with self.lock:
-            before = len(self.queue)
-            self.queue = [item for item in self.queue if item["id"] != input_id]
-            changed = len(self.queue) != before
-        if changed:
+        if self.store is not None:
+            try:
+                removed = self.store.remove_pending_session_input(
+                    self.session_id, input_id)
+            except Exception as exc:
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+            with self.lock:
+                self.queue = [candidate for candidate in self.queue
+                              if candidate["id"] != input_id]
+        else:
+            with self.lock:
+                before = len(self.queue)
+                self.queue = [candidate for candidate in self.queue
+                              if candidate["id"] != input_id]
+                removed = len(self.queue) != before
+        if removed:
             self.hub.publish("queue_updated", **self.queue_snapshot())
-        return {"ok": changed, **self.queue_snapshot()}
+        return {"ok": removed, **self.queue_snapshot()}
 
     def edit_queued(self, input_id: str, text: str) -> dict[str, Any]:
+        if not text.strip():
+            return {"ok": False, "item": None,
+                    "error": "updated message must be non-empty",
+                    **self.queue_snapshot()}
         item = None
-        with self.lock:
-            for candidate in self.queue:
-                if candidate["id"] == input_id:
-                    candidate["text"] = text
-                    item = dict(candidate)
-                    break
+        if self.store is not None:
+            try:
+                stored = self.store.update_pending_session_input(
+                    self.session_id, input_id, text)
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+            if stored is None:
+                return {"ok": False, "item": None,
+                        "error": "queued input already started or removed",
+                        **self.queue_snapshot()}
+            item = {"id": stored["input_id"], "text": stored["text"]}
+            with self.lock:
+                for candidate in self.queue:
+                    if candidate["id"] == input_id:
+                        candidate["text"] = text
+                        break
+        else:
+            with self.lock:
+                for candidate in self.queue:
+                    if candidate["id"] == input_id:
+                        candidate["text"] = text
+                        item = dict(candidate)
+                        break
         if item is not None:
             self.hub.publish("queue_updated", **self.queue_snapshot())
         return {"ok": item is not None, "item": item, **self.queue_snapshot()}
 
+    def promote_queued(self, input_id: str) -> dict[str, Any]:
+        """Atomically move a queued input into the steer lane."""
+        with self.lock:
+            item = next((candidate for candidate in self.queue
+                         if candidate["id"] == input_id), None)
+        if item is None:
+            return {"ok": False, "item": None,
+                    "error": "queued input not found", **self.queue_snapshot()}
+        if self.store is not None:
+            try:
+                self.store.promote_session_input(
+                    self.session_id, input_id,
+                    {"kind": "queue_promoted", "text": item["text"]})
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+        with self.lock:
+            self.queue = [candidate for candidate in self.queue
+                          if candidate["id"] != input_id]
+            self.steers.append(dict(item))
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": True, "item": dict(item), **self.queue_snapshot()}
+
     def _start_next_queued(self) -> None:
+        if self.status not in {"idle", "completed", "cancelled", "max_turns",
+                               "budget_exceeded", "deadline_exceeded",
+                               "waiting_approval"}:
+            self.hub.publish("log", level="warning",
+                             message=f"queue paused after status={self.status}")
+            return
         with self.lock:
             if self.busy or not self.queue:
                 return
             item = self.queue.pop(0)
         self.hub.publish("queue_updated", **self.queue_snapshot())
-        if not self.start_run(item["text"]):
+        if not self.start_run(item["text"], input_id=item["id"]):
             with self.lock:
                 self.queue.insert(0, item)
             self.hub.publish("queue_updated", **self.queue_snapshot())
 
+    def start_next_queued(self) -> dict[str, Any]:
+        """Resume the first pending queue item after a restart or a pause."""
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "a run is active",
+                        **self.queue_snapshot()}
+            if not self.queue:
+                return {"ok": False, "error": "queue is empty",
+                        **self.queue_snapshot()}
+        self._start_next_queued()
+        return {"ok": True, **self.queue_snapshot()}
+
     def _splice_steers(self, messages: list[dict[str, Any]]) -> None:
-        """Append queued steer messages before the next model request."""
+        """Append pending steer messages before the next model request."""
         with self.lock:
             items = list(self.steers)
             self.steers.clear()
@@ -459,16 +589,25 @@ class ChatSession:
             messages.append(message)
             if self.messages is not messages:
                 self.messages.append(message)
-            if self.store is not None and self.active_run_id:
-                try:
-                    self.store.append_messages(
-                        self.session_id, [message],
-                        run_id=self.active_run_id, source="steer")
-                except Exception as exc:
-                    self.hub.publish(
-                        "log", level="warning",
-                        message=f"steer was injected but not persisted: "
-                                f"{type(exc).__name__}: {exc}")
+            if self.store is not None:
+                persisted = False
+                if self.active_run_id:
+                    try:
+                        self.store.append_input_message(
+                            self.session_id, self.active_run_id,
+                            item["id"], message)
+                        persisted = True
+                    except Exception:
+                        persisted = False
+                if not persisted:
+                    try:
+                        self.store.append_messages(
+                            self.session_id, [message], source="steer")
+                    except Exception as exc:
+                        self.hub.publish(
+                            "log", level="warning",
+                            message=f"steer was injected but not persisted: "
+                                    f"{type(exc).__name__}: {exc}")
             self.hub.publish("steer_injected", text=item["text"],
                              input_id=item["id"])
         if items:
@@ -497,7 +636,8 @@ class ChatSession:
         return {"ok": True, "stopping": True, "run_id": run_id}
 
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
-                 start_messages: Any = (), policy: Any = None) -> AgentRuntime:
+                 start_messages: Any = (), policy: Any = None,
+                 start_input_id: str | None = None) -> AgentRuntime:
         return AgentRuntime(
             self.adapter, self.executor, messages,
             tool_specs=WEB_TOOL_SPECS,
@@ -515,13 +655,14 @@ class ChatSession:
             workspace=str(self.workspace),
             journal=journal,
             start_messages=start_messages,
+            start_input_id=start_input_id,
             cancel_event=self.cancel_event,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
         )
 
-    def _run_once(self, user_text: str) -> None:
+    def _run_once(self, user_text: str, input_id: str = "") -> None:
         self._run_count += 1
         run_id = ""
         started = time.monotonic()
@@ -529,7 +670,8 @@ class ChatSession:
             if self.store is not None:
                 runtime = self._runtime(
                     self.messages, journal=self.store,
-                    start_messages=({"role": "user", "content": user_text},))
+                    start_messages=({"role": "user", "content": user_text},),
+                    start_input_id=input_id or None)
             else:
                 runtime = self._runtime(self.messages)
             run_id = runtime.run_id
@@ -586,6 +728,16 @@ class ChatSession:
         finally:
             with self.lock:
                 self.busy = False
+            if input_id and self.store is not None:
+                try:
+                    record = self.store.get_session_input(self.session_id, input_id)
+                except Exception:
+                    record = None
+                if record is not None and record.get("status") == "pending":
+                    with self.lock:
+                        if all(item["id"] != input_id for item in self.queue):
+                            self.queue.insert(0, {"id": input_id, "text": user_text})
+                    self.hub.publish("queue_updated", **self.queue_snapshot())
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
             self._start_next_queued()
@@ -1080,10 +1232,14 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return
             mode = str(body.get("mode") or "send").lower()
             if mode in {"queue", "steer"} and self.session.busy:
-                item = (self.session.enqueue(text) if mode == "queue"
-                        else self.session.add_steer(text))
+                result = (self.session.enqueue(text) if mode == "queue"
+                          else self.session.add_steer(text))
+                if not result.get("ok"):
+                    self._json(result, 500)
+                    return
                 payload = self.session.queue_snapshot()
-                payload.update({"accepted": True, "mode": mode, "item": item})
+                payload.update({"accepted": True, "mode": mode,
+                                "item": result["item"]})
                 self._json(payload, 202)
                 return
             accepted = self.session.start_run(text)
@@ -1099,6 +1255,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/queue/edit":
             self._json(self.session.edit_queued(
                 str(body.get("id") or ""), str(body.get("message") or "")))
+            return
+        if path == "/api/queue/promote":
+            self._json(self.session.promote_queued(str(body.get("id") or "")))
+            return
+        if path == "/api/queue/start":
+            self._json(self.session.start_next_queued())
             return
         if path == "/api/stop":
             self._json(self.session.stop_run())
