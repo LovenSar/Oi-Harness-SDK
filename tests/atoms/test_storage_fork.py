@@ -30,8 +30,8 @@ class TestForkSession:
         assert store.load_messages("fork-1") == messages
         assert store.list_runs("fork-1") == []
         metadata = store.get_session("fork-1")["metadata"]
-        assert metadata["forked_from"] == "s1"
-        assert metadata["workspace"] == "/tmp"
+        assert metadata == {"workspace": "/tmp"}
+        assert result["source_session_id"] == "s1"
 
     def test_fork_prefix_is_exclusive_and_renumbered(self, store):
         _seed(store, count=4)

@@ -436,11 +436,10 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             if not isinstance(metadata, dict):
                 raise RuntimeStoreError(
                     f"session {source_session_id} metadata is not an object")
+            # Preserve the domain metadata exactly by default. Some adapters
+            # validate it against the task identity on resume; fork provenance
+            # is returned separately instead of injected into that contract.
             metadata = dict(metadata)
-            metadata["forked_from"] = source_session_id
-            metadata["forked_at"] = now
-            if up_to_ordinal is not None:
-                metadata["forked_at_ordinal"] = up_to_ordinal
             if metadata_updates:
                 metadata.update(dict(metadata_updates))
             rows = db.execute(
