@@ -537,6 +537,9 @@ class CTFRunAdapter(TaskAdapter):
             "question_id", "expects one of", "placeholder flag", "attempts remaining",
             "submission not started", "path resolves outside the workspace",
             "path could not be resolved safely",
+            # The harness refuses to post submissions: nothing was sent, so
+            # there is no side effect to reconcile.
+            "does not model platform submission",
             # run_bash marks validation and process-creation failures this way:
             # the command never ran, so the failure has no side effect.
             "[not started]",

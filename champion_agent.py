@@ -1098,7 +1098,12 @@ else:
     _incomplete_tool_response = lambda text: False
 
 
-READ_ONLY_TOOLS = read_only_tool_names() if read_only_tool_names else frozenset()
+# The read-only set decides whether a multi-call batch is allowed. TOOL_SPECS
+# already carries the CTF domain tools, so kb_search and read_case_dossier
+# belong here: otherwise a batch of two read-only calls is rejected as a
+# mixed write batch.
+READ_ONLY_TOOLS = (read_only_tool_names(TOOL_SPECS)
+                   if read_only_tool_names else frozenset())
 
 
 def tool_call_error(call):
