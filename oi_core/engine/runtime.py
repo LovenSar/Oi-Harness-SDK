@@ -55,6 +55,7 @@ from .adapters import (
     _estimate_request_tokens,
 )
 from .context_prep import ContextPrepMixin
+from .hooks import CheckpointHookContext
 from .loop import RunLoopMixin
 from .tools import ToolExecutionMixin
 
@@ -759,6 +760,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._emit("checkpoint_saved", trigger=trigger, turn=turn,
                        unfinished_calls=len(state["unfinished_calls"]),
                        pending_approvals=len(state["pending_approvals"]))
+            try:
+                self.hooks.call("checkpoint_saved", CheckpointHookContext(
+                    self.session_id, self.run_id, trigger, turn))
+            except Exception:
+                pass
         except Exception as exc:
             self._emit("checkpoint_failed", trigger=trigger,
                        error=f"{type(exc).__name__}: {exc}"[:1000])

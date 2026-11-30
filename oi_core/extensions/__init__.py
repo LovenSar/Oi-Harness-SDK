@@ -2,14 +2,31 @@
 from __future__ import annotations
 
 from .hooks import (
+    CheckpointHookContext,
+    CommandHookError,
+    CommandHookSpec,
+    CompactHookContext,
+    HOOK_SLOTS,
+    HookRegistration,
+    HookSlotSpec,
     HookTimeoutError,
     LifecycleHookContext,
+    PermissionHookContext,
+    SessionEndHookContext,
+    SessionStartHookContext,
+    TurnHookContext,
+    UserPromptHookContext,
     invoke_hook_with_timeout,
+    run_command_hook,
 )
 from .mcp_client import MCPClient, MCPError
 from ..skills import format_skills, select_skills
 
 __all__ = [
-    "HookTimeoutError", "LifecycleHookContext", "invoke_hook_with_timeout",
+    "CheckpointHookContext", "CommandHookError", "CommandHookSpec",
+    "CompactHookContext", "HOOK_SLOTS", "HookRegistration", "HookSlotSpec",
+    "HookTimeoutError", "LifecycleHookContext", "PermissionHookContext",
+    "SessionEndHookContext", "SessionStartHookContext", "TurnHookContext",
+    "UserPromptHookContext", "invoke_hook_with_timeout", "run_command_hook",
     "MCPClient", "MCPError", "format_skills", "select_skills",
 ]

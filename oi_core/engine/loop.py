@@ -32,7 +32,9 @@ from ..deadlines import schedule_deadline_cancellation
 from ..errors import ModelErrorKind, ModelRequestError
 from .hooks import (
     LifecycleHookContext,
+    SessionEndHookContext,
     SessionStartHookContext,
+    TurnHookContext,
     UserPromptHookContext,
 )
 from ..observability.probes import message_shape, safe_metrics
@@ -394,7 +396,19 @@ class RunLoopMixin:
                 totals.status, totals.error)
             return False
         totals.status = self._stop_status() or RunStatus.COMPLETED
+        if totals.status == RunStatus.COMPLETED:
+            self._call_turn_hook("start", totals)
         return totals.status == RunStatus.COMPLETED
+
+    def _call_turn_hook(self, phase: str, totals: _RunTotals) -> None:
+        """Fire a turn boundary hook; a failing turn hook never stops a run."""
+        try:
+            self.hooks.call(
+                "turn_start" if phase == "start" else "turn_end",
+                TurnHookContext(self.session_id, self.run_id,
+                                totals.turns, phase))
+        except Exception:
+            return
 
     @staticmethod
     def _adopt_turn_context(turn_context: _TurnContext,
@@ -482,6 +496,8 @@ class RunLoopMixin:
                 response, model_elapsed, attempts, request_messages,
                 request_output_tokens, context_output_limit,
                 calls_seen, results_seen, invocation_ids, totals)
+            if action in {"continue", "next"}:
+                self._call_turn_hook("end", totals)
             if action == "continue":
                 continue
             if action == "break":
@@ -1147,6 +1163,13 @@ class RunLoopMixin:
             self._journal_finish_run(totals, calls_seen, results_seen, usage)
         self._close_lifecycle(totals.status)
         self._run_lifecycle_hooks(totals.status, totals.error, totals.error_kind, totals.turns)
+        try:
+            status_text = getattr(totals.status, "value", totals.status)
+            self.hooks.call("session_end", SessionEndHookContext(
+                self.session_id, self.run_id, str(status_text),
+                str(totals.error or ""), totals.turns))
+        except Exception:
+            pass
         return RunResult(
             totals.status, self.messages, totals.turns, tuple(calls_seen), tuple(results_seen), totals.error,
             run_id=self.run_id, error_kind=totals.error_kind, retryable=totals.retryable,
