@@ -1,0 +1,193 @@
+"""Provider and model configuration for the web console.
+
+API keys live in process memory only.  ``providers.json`` stores ids, names,
+endpoints and the selected model so a restart does not lose the layout; the
+key must be re-entered (or supplied through the environment) after a restart.
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+DEFAULT_PROVIDER_ID = "default"
+
+
+def model_summary(item: dict[str, Any]) -> dict[str, Any]:
+    """Normalize one /v1/models entry for the UI."""
+    model_id = str(item.get("id") or "")
+    modalities = item.get("modalities")
+    inputs = modalities.get("input") if isinstance(modalities, dict) else None
+    vision = bool(inputs and any(tag in inputs for tag in ("image", "video", "pdf")))
+    levels = item.get("reasoning_levels") or []
+    if not levels:
+        raw = item.get("supported_reasoning_levels")
+        if isinstance(raw, list):
+            levels = [entry.get("effort") for entry in raw
+                      if isinstance(entry, dict) and entry.get("effort")]
+    return {
+        "id": model_id,
+        "display_name": str(item.get("display_name") or model_id),
+        "provider": str(item.get("owned_by") or model_id.split("/")[0]),
+        "context_window": item.get("context_window") or item.get("context_length"),
+        "max_output_tokens": item.get("max_output_tokens"),
+        "reasoning": bool(item.get("reasoning")),
+        "reasoning_levels": list(levels),
+        "tools": bool(item.get("tool_call")),
+        "vision": vision,
+    }
+
+
+def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 30.0
+                 ) -> tuple[list[dict[str, Any]], float]:
+    """GET /v1/models and return normalized entries plus elapsed seconds."""
+    url = base_url.rstrip("/") + "/models"
+    request = urllib.request.Request(url, method="GET")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    started = time.monotonic()
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    elapsed = time.monotonic() - started
+    items = body.get("data") if isinstance(body, dict) else body
+    if not isinstance(items, list):
+        raise ValueError("model catalog is not a list")
+    return [model_summary(item) for item in items if isinstance(item, dict)], elapsed
+
+
+@dataclass
+class ProviderConfig:
+    id: str
+    name: str
+    base_url: str
+    model: str = ""
+    api_key: str = ""  # memory only; never serialized
+    models: list[dict[str, Any]] = field(default_factory=list)
+    last_test: dict[str, Any] | None = None
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "base_url": self.base_url,
+            "model": self.model,
+            "has_key": bool(self.api_key),
+            "api_key_hint": ("****" + self.api_key[-4:]) if self.api_key else "",
+            "models": list(self.models),
+            "last_test": dict(self.last_test) if self.last_test else None,
+        }
+
+
+class ProviderStore:
+    """In-memory providers with a key-free JSON layout file."""
+
+    def __init__(self, workspace: Path, *, default_base_url: str,
+                 default_model: str) -> None:
+        self.path = Path(workspace) / "providers.json"
+        self._providers: dict[str, ProviderConfig] = {}
+        self.active_id = DEFAULT_PROVIDER_ID
+        self._load(default_base_url, default_model)
+
+    def _load(self, default_base_url: str, default_model: str) -> None:
+        if self.path.is_file():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+            for item in data.get("providers") or []:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                provider = ProviderConfig(
+                    id=str(item["id"]),
+                    name=str(item.get("name") or item["id"]),
+                    base_url=str(item.get("base_url") or default_base_url),
+                    model=str(item.get("model") or default_model))
+                self._providers[provider.id] = provider
+            self.active_id = str(data.get("active") or DEFAULT_PROVIDER_ID)
+        if not self._providers:
+            self._providers[DEFAULT_PROVIDER_ID] = ProviderConfig(
+                id=DEFAULT_PROVIDER_ID, name="本机网关",
+                base_url=default_base_url, model=default_model)
+            self.active_id = DEFAULT_PROVIDER_ID
+        if self.active_id not in self._providers:
+            self.active_id = next(iter(self._providers))
+
+    def save(self) -> None:
+        """Persist the layout only; keys are intentionally left out."""
+        payload = {
+            "active": self.active_id,
+            "providers": [
+                {"id": provider.id, "name": provider.name,
+                 "base_url": provider.base_url, "model": provider.model}
+                for provider in self._providers.values()
+            ],
+        }
+        self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=1),
+                             encoding="utf-8")
+
+    @property
+    def active(self) -> ProviderConfig:
+        return self._providers[self.active_id]
+
+    def get(self, provider_id: str) -> ProviderConfig | None:
+        return self._providers.get(provider_id)
+
+    def add(self, name: str, base_url: str, api_key: str = "",
+            model: str = "") -> ProviderConfig:
+        provider_id = f"p-{uuid4().hex[:8]}"
+        provider = ProviderConfig(id=provider_id, name=name.strip() or provider_id,
+                                  base_url=base_url.strip().rstrip("/"),
+                                  model=model.strip(), api_key=api_key)
+        self._providers[provider_id] = provider
+        self.active_id = provider_id
+        self.save()
+        return provider
+
+    def update(self, provider_id: str, **fields: Any) -> ProviderConfig | None:
+        provider = self._providers.get(provider_id)
+        if provider is None:
+            return None
+        for key in ("name", "base_url", "api_key", "model"):
+            if key in fields and fields[key] is not None:
+                value = str(fields[key])
+                if key == "base_url":
+                    value = value.strip().rstrip("/")
+                setattr(provider, key, value)
+        self.save()
+        return provider
+
+    def remove(self, provider_id: str) -> bool:
+        if provider_id == DEFAULT_PROVIDER_ID or provider_id not in self._providers:
+            return False
+        del self._providers[provider_id]
+        if self.active_id == provider_id:
+            self.active_id = next(iter(self._providers))
+        self.save()
+        return True
+
+    def select(self, provider_id: str) -> ProviderConfig | None:
+        provider = self._providers.get(provider_id)
+        if provider is None:
+            return None
+        self.active_id = provider_id
+        self.save()
+        return provider
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"active": self.active_id,
+                "providers": [provider.public()
+                              for provider in self._providers.values()]}
+
+
+__all__ = [
+    "DEFAULT_PROVIDER_ID",
+    "ProviderConfig",
+    "ProviderStore",
+    "fetch_models",
+    "model_summary",
+]

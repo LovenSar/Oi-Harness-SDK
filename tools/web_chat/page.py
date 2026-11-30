@@ -102,6 +102,57 @@ PAGE = """<!DOCTYPE html>
   #stats b { color: #93c5fd; font-weight: 650; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; }
     aside { display: none; } }
+  button.icon { border: 1px solid var(--line); background: #fff; border-radius: 8px;
+                width: 30px; height: 26px; cursor: pointer; font-size: 14px; }
+  .modal { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 50;
+           display: flex; align-items: center; justify-content: center; }
+  .modal.hidden { display: none; }
+  .modal-box { width: min(980px, 94vw); height: min(720px, 88vh); background: var(--panel);
+               border-radius: 14px; display: flex; flex-direction: column;
+               box-shadow: 0 18px 50px rgba(0,0,0,.25); overflow: hidden; }
+  .modal-head { display: flex; align-items: center; padding: 12px 16px;
+                border-bottom: 1px solid var(--line); }
+  .modal-head h2 { font-size: 16px; margin: 0; }
+  .modal-head .icon { margin-left: auto; }
+  .modal-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 230px 1fr; }
+  .provider-list { border-right: 1px solid var(--line); padding: 10px;
+                   display: flex; flex-direction: column; gap: 6px; overflow: auto; }
+  .provider-item { padding: 8px 10px; border-radius: 8px; cursor: pointer;
+                   border: 1px solid transparent; }
+  .provider-item:hover { background: #f2f5f9; }
+  .provider-item.active { background: #e8f1ff; border-color: #cfe0ff; }
+  .provider-item b { display: block; font-size: 13px; }
+  .provider-item span { color: var(--muted); font-size: 11px; word-break: break-all; }
+  .provider-list > button { margin-top: auto; padding: 7px; border-radius: 8px;
+                            border: 1px dashed var(--line); background: #fff; cursor: pointer; }
+  .provider-panel { padding: 14px 16px; overflow: auto; }
+  #provider-form { display: flex; flex-direction: column; gap: 10px; max-width: 520px; }
+  #provider-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+                         color: var(--muted); }
+  #provider-form input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+                         font: inherit; }
+  .form-actions { display: flex; gap: 8px; }
+  .form-actions button, .provider-actions button { padding: 6px 12px; border-radius: 8px;
+                         border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  .form-actions .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .provider-actions .danger { color: var(--error); border-color: #f0c7c2; }
+  .provider-head { display: flex; align-items: flex-start; gap: 12px; }
+  .provider-actions { margin-left: auto; display: flex; gap: 6px; }
+  .provider-head .muted { display: block; color: var(--muted); font-size: 12px; }
+  #pv-status { margin: 8px 0; font-size: 12px; }
+  #model-search { width: 100%; padding: 8px 10px; border: 1px solid var(--line);
+                  border-radius: 8px; font: inherit; margin-bottom: 10px; }
+  .model-group { margin-bottom: 12px; }
+  .model-group h3 { font-size: 12px; color: var(--muted); margin: 0 0 4px;
+                    text-transform: uppercase; letter-spacing: .04em; }
+  .model-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+               border-radius: 7px; cursor: pointer; }
+  .model-row:hover { background: #f2f5f9; }
+  .model-row.active { background: #e8f1ff; }
+  .model-row .name { font-size: 13px; }
+  .model-row .meta { color: var(--muted); font-size: 11px; margin-left: auto; }
+  .model-row .tag { font-size: 10px; padding: 1px 5px; border-radius: 6px;
+                    background: #eef2f7; color: #475569; }
 </style>
 </head>
 <body>
@@ -115,8 +166,51 @@ PAGE = """<!DOCTYPE html>
     <option value="medium">思考: 中</option>
     <option value="high">思考: 高</option>
   </select>
+  <button id="settings-btn" class="icon" title="供应商与模型">⚙</button>
   <span class="status" id="status">idle</span>
 </header>
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h2>供应商与模型</h2>
+      <button id="settings-close" class="icon">×</button>
+    </div>
+    <div class="modal-body">
+      <aside class="provider-list">
+        <div id="provider-items"></div>
+        <button id="provider-add-toggle">+ 添加供应商</button>
+      </aside>
+      <section class="provider-panel">
+        <div id="provider-form" class="hidden">
+          <label>名称<input id="pf-name" placeholder="我的网关"></label>
+          <label>API 地址<input id="pf-base" placeholder="http://127.0.0.1:3425/v1"></label>
+          <label>API Key<input id="pf-key" type="password" placeholder="留空沿用当前内存中的 Key"></label>
+          <label>默认模型<input id="pf-model" placeholder="group/auto-balance"></label>
+          <div class="form-actions">
+            <button id="pf-save" class="primary">保存并切换</button>
+            <button id="pf-cancel">取消</button>
+          </div>
+        </div>
+        <div id="provider-view">
+          <div class="provider-head">
+            <div>
+              <b id="pv-name">-</b>
+              <span id="pv-base" class="muted"></span>
+            </div>
+            <div class="provider-actions">
+              <button id="pv-test">检测连接</button>
+              <button id="pv-refresh">同步模型</button>
+              <button id="pv-remove" class="danger">删除</button>
+            </div>
+          </div>
+          <div id="pv-status" class="muted"></div>
+          <input id="model-search" placeholder="搜索模型…">
+          <div id="model-groups"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
 <main>
   <section id="left">
     <div id="chat"><div class="empty" id="chat-empty">发一条消息开始。思考、工具调用与内核事件在右侧。</div></div>
@@ -531,6 +625,185 @@ source.onmessage = (event) => {
     resetLive();
   }
 };
+// -- provider / model settings -------------------------------------
+const settingsBtn = document.getElementById('settings-btn');
+const settingsModal = document.getElementById('settings-modal');
+const settingsClose = document.getElementById('settings-close');
+const providerItems = document.getElementById('provider-items');
+const providerView = document.getElementById('provider-view');
+const providerForm = document.getElementById('provider-form');
+const modelGroups = document.getElementById('model-groups');
+const modelSearch = document.getElementById('model-search');
+const pvStatus = document.getElementById('pv-status');
+let providerData = {active: '', providers: []};
+
+function openSettings() {
+  settingsModal.classList.remove('hidden');
+  loadProviders();
+}
+function closeSettings() { settingsModal.classList.add('hidden'); }
+
+async function loadProviders() {
+  const res = await fetch('/api/providers');
+  providerData = await res.json();
+  renderProviders();
+  const active = providerData.providers.find((p) => p.id === providerData.active);
+  if (active && (!active.models || !active.models.length)) {
+    await refreshProvider(active.id, false);
+  } else {
+    renderProviderView();
+  }
+}
+function renderProviders() {
+  providerItems.innerHTML = '';
+  providerData.providers.forEach((provider) => {
+    const item = el('div', 'provider-item' + (provider.id === providerData.active ? ' active' : ''));
+    item.appendChild(el('b', '', provider.name));
+    item.appendChild(el('span', '', provider.base_url));
+    item.onclick = async () => {
+      await fetch('/api/providers', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: 'select', provider_id: provider.id})
+      });
+      loadProviders(); refresh();
+    };
+    providerItems.appendChild(item);
+  });
+}
+function currentProvider() {
+  return providerData.providers.find((p) => p.id === providerData.active);
+}
+function renderProviderView() {
+  const provider = currentProvider();
+  if (!provider) return;
+  document.getElementById('pv-name').textContent = provider.name;
+  document.getElementById('pv-base').textContent = provider.base_url +
+    (provider.api_key_hint ? ' · key ' + provider.api_key_hint : ' · 无 key');
+  document.getElementById('pv-remove').style.display =
+    provider.id === 'default' ? 'none' : '';
+  const status = provider.last_test;
+  pvStatus.textContent = status
+    ? (status.ok ? '检测通过：' + status.models + ' 个模型，' + status.seconds + 's'
+                 : '检测失败：' + status.error)
+    : '尚未检测';
+  renderModels(provider);
+}
+function renderModels(provider) {
+  const query = modelSearch.value.trim().toLowerCase();
+  const groups = {};
+  (provider.models || []).forEach((model) => {
+    if (query && !(model.id + ' ' + model.display_name).toLowerCase().includes(query)) return;
+    (groups[model.provider] = groups[model.provider] || []).push(model);
+  });
+  modelGroups.innerHTML = '';
+  const names = Object.keys(groups).sort();
+  if (!names.length) {
+    modelGroups.appendChild(el('div', 'empty', '没有模型。点「同步模型」拉取目录。'));
+    return;
+  }
+  names.forEach((name) => {
+    const group = el('div', 'model-group');
+    group.appendChild(el('h3', '', name));
+    groups[name].sort((a, b) => a.id.localeCompare(b.id)).forEach((model) => {
+      const row = el('div', 'model-row' + (model.id === provider.model ? ' active' : ''));
+      const tags = [];
+      if (model.vision) tags.push('👁');
+      if (model.reasoning) tags.push('🧠');
+      if (model.tools) tags.push('🔧');
+      row.appendChild(el('span', 'name', model.display_name));
+      tags.forEach((tag) => row.appendChild(el('span', 'tag', tag)));
+      row.appendChild(el('span', 'meta',
+        'ctx ' + (model.context_window || '-') + ' · out ' + (model.max_output_tokens || '-')));
+      row.onclick = () => selectModel(model.id);
+      group.appendChild(row);
+    });
+    modelGroups.appendChild(group);
+  });
+}
+async function selectModel(modelId) {
+  await fetch('/api/models/select', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({model_id: modelId})
+  });
+  closeSettings();
+  refresh();
+}
+async function refreshProvider(providerId, announce) {
+  pvStatus.textContent = '正在同步…';
+  const res = await fetch('/api/providers', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'refresh', provider_id: providerId})
+  });
+  const data = await res.json();
+  if (!data.ok) { pvStatus.textContent = '同步失败：' + (data.error || ''); return; }
+  const provider = currentProvider();
+  if (provider) { provider.models = data.provider.models; provider.last_test = data.provider.last_test; }
+  renderProviderView();
+  if (announce) refresh();
+}
+async function testProvider() {
+  const provider = currentProvider();
+  if (!provider) return;
+  const res = await fetch('/api/providers', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'test', provider_id: provider.id})
+  });
+  const data = await res.json();
+  if (data.ok) {
+    provider.models = data.provider.models;
+    provider.last_test = data.provider.last_test;
+    renderProviderView();
+  } else {
+    pvStatus.textContent = '检测失败：' + (data.error || '');
+  }
+}
+async function removeProvider() {
+  const provider = currentProvider();
+  if (!provider || provider.id === 'default') return;
+  await fetch('/api/providers', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'remove', provider_id: provider.id})
+  });
+  loadProviders(); refresh();
+}
+async function saveProvider() {
+  const name = document.getElementById('pf-name').value.trim();
+  const baseUrl = document.getElementById('pf-base').value.trim();
+  const apiKey = document.getElementById('pf-key').value;
+  const model = document.getElementById('pf-model').value.trim();
+  if (!baseUrl) { pvStatus.textContent = 'API 地址不能为空'; return; }
+  const res = await fetch('/api/providers', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'add', name: name || baseUrl, base_url: baseUrl,
+                          api_key: apiKey, model: model})
+  });
+  const data = await res.json();
+  if (data.error) { pvStatus.textContent = data.error; return; }
+  providerForm.classList.add('hidden');
+  providerView.classList.remove('hidden');
+  document.getElementById('pf-key').value = '';
+  loadProviders(); refresh();
+}
+
+settingsBtn.onclick = openSettings;
+settingsClose.onclick = closeSettings;
+settingsModal.onclick = (event) => { if (event.target === settingsModal) closeSettings(); };
+modelSearch.oninput = () => { const provider = currentProvider(); if (provider) renderModels(provider); };
+document.getElementById('pv-test').onclick = testProvider;
+document.getElementById('pv-refresh').onclick = () => {
+  const provider = currentProvider(); if (provider) refreshProvider(provider.id, true);
+};
+document.getElementById('pv-remove').onclick = removeProvider;
+document.getElementById('provider-add-toggle').onclick = () => {
+  providerForm.classList.remove('hidden');
+  providerView.classList.add('hidden');
+};
+document.getElementById('pf-cancel').onclick = () => {
+  providerForm.classList.add('hidden');
+  providerView.classList.remove('hidden');
+};
+document.getElementById('pf-save').onclick = saveProvider;
+
 renderSubagents();
 refresh();
 </script>

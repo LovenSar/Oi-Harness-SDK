@@ -31,6 +31,7 @@ from oi_core.tools import TOOL_SPECS, ToolSpec
 
 from .model import OpenAIChatAdapter
 from .page import PAGE
+from .providers import ProviderStore, fetch_models
 from .subagents import SUBAGENT_TOOL_SPEC, WebSubagentBridge
 from .tools import WebToolExecutor
 
@@ -132,6 +133,16 @@ class ChatSession:
         self.executor.subagent_bridge = self.subagent_bridge
         self.subagent_max_turns = 6
         self.active_run_id = ""
+        self.providers = ProviderStore(
+            self.workspace, default_base_url=getattr(self.adapter, "base_url", ""),
+            default_model=getattr(self.adapter, "model", ""))
+        active = self.providers.active
+        if not active.api_key:
+            active.api_key = str(getattr(self.adapter, "api_key", "") or "")
+        if active.base_url:
+            self.adapter.base_url = active.base_url
+        if active.model:
+            self.adapter.model = active.model
         discover = getattr(self.adapter, "discover", None)
         self.capabilities = discover() if callable(discover) else None
         self._ensure_session()
@@ -382,6 +393,104 @@ class ChatSession:
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
 
+    # -- providers ----------------------------------------------------
+    def _capabilities_payload(self) -> dict[str, Any] | None:
+        capabilities = self.capabilities
+        if capabilities is None:
+            return None
+        return {
+            "context_window_tokens": capabilities.context_window_tokens,
+            "max_output_tokens": capabilities.max_output_tokens,
+            "supports_tools": capabilities.supports_tools,
+            "supports_reasoning": capabilities.supports_reasoning,
+            "reasoning_levels": list(capabilities.reasoning_levels),
+            "supports_streaming": capabilities.supports_streaming,
+            "source": capabilities.source.value,
+        }
+
+    def apply_provider(self, provider_id: str) -> dict[str, Any]:
+        provider = self.providers.select(provider_id)
+        if provider is None:
+            return {"error": "unknown provider"}
+        self.adapter.base_url = provider.base_url
+        if provider.model:
+            self.adapter.model = provider.model
+        self.adapter.api_key = provider.api_key
+        discover = getattr(self.adapter, "discover", None)
+        self.capabilities = discover() if callable(discover) else None
+        levels = (tuple(self.capabilities.reasoning_levels)
+                  if self.capabilities is not None else ())
+        if (self.reasoning_effort not in {"", "auto"} and levels
+                and self.reasoning_effort not in levels):
+            self.reasoning_effort = "auto"
+        self.hub.publish("provider_changed", provider=provider.id,
+                         base_url=provider.base_url, model=self.adapter.model)
+        return {"ok": True, "provider": provider.public(),
+                "model": getattr(self.adapter, "model", ""),
+                "capabilities": self._capabilities_payload()}
+
+    def select_model(self, model_id: str) -> dict[str, Any]:
+        model_id = str(model_id or "").strip()
+        if not model_id:
+            return {"error": "model_id is required"}
+        provider = self.providers.active
+        provider.model = model_id
+        self.providers.save()
+        return self.apply_provider(provider.id)
+
+    def add_provider(self, name: str, base_url: str, api_key: str = "",
+                     model: str = "") -> dict[str, Any]:
+        if not base_url.strip():
+            return {"error": "base_url is required"}
+        provider = self.providers.add(name, base_url, api_key, model)
+        return self.apply_provider(provider.id)
+
+    def remove_provider(self, provider_id: str) -> dict[str, Any]:
+        if not self.providers.remove(provider_id):
+            return {"error": "cannot remove this provider"}
+        return self.apply_provider(self.providers.active_id)
+
+    def test_provider(self, provider_id: str = "") -> dict[str, Any]:
+        provider = self.providers.get(provider_id) if provider_id else self.providers.active
+        if provider is None:
+            return {"error": "unknown provider"}
+        try:
+            models, elapsed = fetch_models(provider.base_url, provider.api_key)
+        except Exception as exc:
+            provider.last_test = {"ok": False,
+                                  "error": f"{type(exc).__name__}: {exc}"[:300],
+                                  "at": time.time()}
+            return {"ok": False, "error": provider.last_test["error"],
+                    "provider": provider.public()}
+        provider.models = models
+        provider.last_test = {"ok": True, "models": len(models),
+                              "seconds": round(elapsed, 3), "at": time.time()}
+        return {"ok": True, "models": len(models), "seconds": round(elapsed, 3),
+                "provider": provider.public()}
+
+    def provider_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action") or "")
+        provider_id = str(payload.get("provider_id") or "")
+        if action == "select":
+            return self.apply_provider(provider_id)
+        if action == "add":
+            return self.add_provider(
+                str(payload.get("name") or ""), str(payload.get("base_url") or ""),
+                str(payload.get("api_key") or ""), str(payload.get("model") or ""))
+        if action == "remove":
+            return self.remove_provider(provider_id)
+        if action in {"test", "refresh"}:
+            return self.test_provider(provider_id)
+        if action == "update":
+            provider = self.providers.update(
+                provider_id, name=payload.get("name"),
+                base_url=payload.get("base_url"), api_key=payload.get("api_key"),
+                model=payload.get("model"))
+            if provider is None:
+                return {"error": "unknown provider"}
+            return self.apply_provider(provider_id)
+        return {"error": "unknown action"}
+
     # -- subagents ----------------------------------------------------
     def new_child_adapter(self) -> Any:
         """A non-streaming adapter for a child; tests may inject a fake parent."""
@@ -517,15 +626,8 @@ class ChatSession:
                 "workspace": str(self.workspace),
                 "stream": bool(getattr(self.adapter, "stream", False)),
                 "reasoning_effort": self.reasoning_effort,
-                "capabilities": (None if self.capabilities is None else {
-                    "context_window_tokens": self.capabilities.context_window_tokens,
-                    "max_output_tokens": self.capabilities.max_output_tokens,
-                    "supports_tools": self.capabilities.supports_tools,
-                    "supports_reasoning": self.capabilities.supports_reasoning,
-                    "reasoning_levels": list(self.capabilities.reasoning_levels),
-                    "supports_streaming": self.capabilities.supports_streaming,
-                    "source": self.capabilities.source.value,
-                }),
+                "capabilities": self._capabilities_payload(),
+                "providers": self.providers.snapshot(),
                 "journal": str(self.journal_dir) if self.store else "",
                 "usage": {
                     "input_tokens": getattr(self.adapter, "input_tokens", 0),
@@ -652,6 +754,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._json(self.session.snapshot())
             return
+        if path == "/api/providers":
+            self._json(self.session.providers.snapshot())
+            return
         if path == "/api/events":
             self._stream_events()
             return
@@ -671,6 +776,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._json(self.session.set_settings(body))
+            return
+        if path == "/api/providers":
+            self._json(self.session.provider_action(body))
+            return
+        if path == "/api/models/select":
+            self._json(self.session.select_model(str(body.get("model_id") or "")))
             return
         if path == "/api/approve":
             self._json(self.session.approve(

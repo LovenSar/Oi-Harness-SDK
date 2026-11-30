@@ -27,6 +27,19 @@ python -m tools.web_chat --port 8767 --workspace _temp/web_chat
 - 右下角固定浮层显示：实时 `tok/s`（2 秒滑动窗口）、本任务累计估算 token
   （字符数 / 4）、上次运行的真实 `input/output`（网关 usage）。
 
+## 供应商与模型
+
+页头 ⚙ 打开配置面板：
+
+- 左栏：供应商列表，可添加、切换、删除（默认供应商不可删）。
+- 右栏：检测连接、同步模型、按 provider 分组搜索。
+- 模型行显示能力标签：👁 多模态、🧠 思考、🔧 工具；点击即切换当前模型。
+- 切换模型会重新读取 `/v1/models`，同步上下文上限、输出上限、思考档位；
+  当前档位不被新模型支持时自动退回「自动」。
+
+API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址与当前模型；
+重启后需要重新输入 Key（或通过 `OI_WEB_API_KEY` 提供）。
+
 ## 思考强度
 
 页头下拉框切换 `auto/low/medium/high`，通过 `POST /api/settings` 写入适配器，
