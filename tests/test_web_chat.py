@@ -635,6 +635,37 @@ class QueueTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_queue_state_reflects_busy_and_ready(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
+                                  executor=FakeExecutor())
+            try:
+                self.assertFalse(session.queue_state()["can_start"])
+                item = session.enqueue("later")["item"]
+                self.assertTrue(session.queue_state()["can_start"])
+                self.assertTrue(session.snapshot()["queue_state"]["can_start"])
+
+                session.busy = True
+                try:
+                    paused = session.start_next_queued()
+                finally:
+                    session.busy = False
+                self.assertFalse(paused["ok"])
+                self.assertEqual(paused["queue_state"]["code"], "running")
+                self.assertEqual(session.queue_snapshot()["queue"][0]["id"],
+                                 item["id"])
+
+                self.assertTrue(session.start_next_queued()["ok"])
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not session.busy and not session.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(session.busy)
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+            finally:
+                session.close()
+
     def test_queue_and_steer_survive_a_new_session_instance(self):
         with TemporaryDirectory() as tmp:
             first = ChatSession(Path(tmp), adapter=FakeModel(),

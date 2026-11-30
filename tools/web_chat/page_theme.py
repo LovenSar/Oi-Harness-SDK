@@ -401,6 +401,13 @@ button.expand:hover { text-decoration: underline; }
   font: var(--fs-micro)/1.5 var(--mono);
 }
 .queue-head .queue-start:hover { border-color: #93c5fd; background: var(--accent-soft); }
+.queue-head .queue-start:disabled, .queue-head .queue-start.blocked {
+  color: var(--warn); border-color: #f5d9a8; background: var(--warn-soft);
+  cursor: not-allowed;
+}
+.queue-head .queue-start:disabled:hover, .queue-head .queue-start.blocked:hover {
+  color: var(--warn); border-color: #f5d9a8; background: var(--warn-soft);
+}
 .queue-item {
   display: flex; align-items: center; gap: 6px; padding: 5px 8px;
   margin-bottom: 4px; border: 1px solid var(--line); border-radius: 8px;

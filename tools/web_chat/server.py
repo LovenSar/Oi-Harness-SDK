@@ -202,6 +202,8 @@ class ChatSession:
         self._run_output_tokens = 0
         self._run_started = 0.0
         self._attach_log_handler()
+        if self.store is not None:
+            self.pending_approvals = self._pending_approval_records()
 
     # -- journal ------------------------------------------------------
     def _ensure_session(self) -> None:
@@ -412,6 +414,46 @@ class ChatSession:
             return {"queue": [dict(item) for item in self.queue],
                     "steers": [dict(item) for item in self.steers]}
 
+    def _store_status(self) -> str:
+        if self.store is None:
+            return ""
+        try:
+            record = self.store.get_session(self.session_id)
+        except Exception:
+            return ""
+        return str(record["status"]) if record is not None else ""
+
+    def queue_state(self) -> dict[str, Any]:
+        """Explain whether the pending queue may start, and why not."""
+        store_status = self._store_status()
+        status = store_status or self.status
+        base = {"store_status": store_status, "session_status": status}
+        if self.busy:
+            return {**base, "code": "running", "reason": "运行中",
+                    "detail": "当前运行尚未结束", "can_start": False}
+        if not self.queue:
+            return {**base, "code": "empty", "reason": "队列为空",
+                    "detail": "没有待发送的队列消息", "can_start": False}
+        if status == "waiting_approval":
+            return {**base, "code": "waiting_approval", "reason": "待审批",
+                    "detail": "有工具调用等待审批，批准或拒绝后队列才会继续",
+                    "can_start": False}
+        if status == "needs_reconciliation":
+            return {**base, "code": "needs_reconciliation", "reason": "需先对账",
+                    "detail": "上次运行有副作用未知的工具，需先对账再继续",
+                    "can_start": False}
+        if status in {"interrupted", "running", "exception", "persistence_error",
+                      "protocol_error", "runtime_error"}:
+            return {**base, "code": status, "reason": "需先恢复",
+                    "detail": f"会话状态为 {status}，需先恢复或新建会话",
+                    "can_start": False}
+        if status not in {"idle", "completed", "cancelled", "max_turns",
+                          "budget_exceeded", "deadline_exceeded"}:
+            return {**base, "code": status, "reason": "暂不可继续",
+                    "detail": f"会话状态为 {status}", "can_start": False}
+        return {**base, "code": "ready", "reason": "继续",
+                "detail": "继续执行队列中的第一条消息", "can_start": True}
+
     def enqueue(self, text: str) -> dict[str, Any]:
         item = {"id": uuid4().hex, "text": text}
         if self.store is not None:
@@ -551,11 +593,12 @@ class ChatSession:
         return {"ok": True, "item": dict(item), **self.queue_snapshot()}
 
     def _start_next_queued(self) -> None:
-        if self.status not in {"idle", "completed", "cancelled", "max_turns",
-                               "budget_exceeded", "deadline_exceeded",
-                               "waiting_approval"}:
+        if not self.queue:
+            return
+        state = self.queue_state()
+        if not state["can_start"]:
             self.hub.publish("log", level="warning",
-                             message=f"queue paused after status={self.status}")
+                             message=f"queue paused: {state['detail']}")
             return
         with self.lock:
             if self.busy or not self.queue:
@@ -569,15 +612,14 @@ class ChatSession:
 
     def start_next_queued(self) -> dict[str, Any]:
         """Resume the first pending queue item after a restart or a pause."""
-        with self.lock:
-            if self.busy:
-                return {"ok": False, "error": "a run is active",
-                        **self.queue_snapshot()}
-            if not self.queue:
-                return {"ok": False, "error": "queue is empty",
-                        **self.queue_snapshot()}
+        state = self.queue_state()
+        if not state["can_start"]:
+            return {"ok": False, "error": state["reason"],
+                    "detail": state["detail"], "queue_state": state,
+                    **self.queue_snapshot()}
         self._start_next_queued()
-        return {"ok": True, **self.queue_snapshot()}
+        return {"ok": True, "queue_state": self.queue_state(),
+                **self.queue_snapshot()}
 
     def _splice_steers(self, messages: list[dict[str, Any]]) -> None:
         """Append pending steer messages before the next model request."""
@@ -1051,6 +1093,8 @@ class ChatSession:
                 "last_run": dict(self.last_run),
                 "queue": [dict(item) for item in self.queue],
                 "steers": [dict(item) for item in self.steers],
+                "store_status": self._store_status(),
+                "queue_state": self.queue_state(),
             }
 
     def reset(self) -> None:
@@ -1192,7 +1236,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._trajectory_json()
             return
         if path == "/api/queue":
-            self._json(self.session.queue_snapshot())
+            payload = self.session.queue_snapshot()
+            payload["queue_state"] = self.session.queue_state()
+            self._json(payload)
             return
         if path == "/api/sessions":
             self._json(self.manager.snapshot())

@@ -165,6 +165,7 @@ const queueList = document.getElementById('queue-list');
 const queueCount = document.getElementById('queue-count');
 const queueStart = document.getElementById('queue-start');
 let queueData = {queue: [], steers: []};
+let queueState = {code: 'empty', reason: '', detail: '', can_start: false};
 let busy = false;
 let stopping = false;
 let toolCards = {};
@@ -877,12 +878,24 @@ function applyQueue(data) {
     queue: Array.isArray(data && data.queue) ? data.queue : [],
     steers: Array.isArray(data && data.steers) ? data.steers : []
   };
+  if (data && data.queue_state) queueState = data.queue_state;
   renderQueue();
 }
 function updateQueueStartButton() {
   if (!queueStart) return;
   const hasQueue = (queueData.queue || []).length > 0;
-  queueStart.classList.toggle('hidden', busy || !hasQueue);
+  if (busy || !hasQueue) {
+    queueStart.classList.add('hidden');
+    return;
+  }
+  queueStart.classList.remove('hidden');
+  const canStart = !!queueState.can_start;
+  queueStart.disabled = !canStart;
+  queueStart.classList.toggle('blocked', !canStart);
+  queueStart.textContent = canStart
+    ? '继续' : (queueState.reason || '暂不可继续');
+  queueStart.title = queueState.detail
+    || (canStart ? '继续执行队列中的第一条消息' : '当前会话状态不允许继续队列');
 }
 function renderQueue() {
   if (!queueList) return;
@@ -923,12 +936,13 @@ async function refreshQueue() {
 }
 if (queueStart) {
   queueStart.onclick = async () => {
+    if (queueStart.disabled) return;
     const response = await fetch('/api/queue/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
     });
     const data = await response.json().catch(() => ({}));
     if (data.queue) applyQueue(data);
-    if (!data.ok && data.error) addLog('error', data.error);
+    if (!data.ok) addLog('error', data.detail || data.error || '队列无法继续');
   };
 }
 async function takeQueued(id) {
