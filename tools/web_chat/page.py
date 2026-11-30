@@ -94,12 +94,16 @@ PAGE = """<!DOCTYPE html>
       <span class="stat"><i>本任务</i><b id="tasktok">0</b><em>est tok</em></span>
       <span class="stat last-run" id="last-run"></span>
     </div>
+    <div id="queue-dock" class="queue-dock hidden">
+      <div class="queue-head"><span>待发送</span><span id="queue-count" class="queue-count"></span></div>
+      <div id="queue-list"></div>
+    </div>
     <div id="compose">
       <div class="compose-box">
-        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送/排队，Ctrl+Enter Steer"></textarea>
         <button id="send">发送</button>
       </div>
-      <div class="compose-hint">Enter 发送 · Shift+Enter 换行 · Ctrl+K 聚焦</div>
+      <div class="compose-hint">Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行</div>
     </div>
   </section>
   <div class="splitter" id="split-aside" title="拖动调整右侧面板宽度"></div>
@@ -156,6 +160,10 @@ const eventFilter = document.getElementById('event-filter');
 const eventClear = document.getElementById('event-clear');
 const logFilter = document.getElementById('log-filter');
 const logClear = document.getElementById('log-clear');
+const queueDock = document.getElementById('queue-dock');
+const queueList = document.getElementById('queue-list');
+const queueCount = document.getElementById('queue-count');
+let queueData = {queue: [], steers: []};
 let busy = false;
 let stopping = false;
 let toolCards = {};
@@ -190,8 +198,19 @@ function clearEmpty() {
 function nearBottom(threshold) {
   return chat.scrollHeight - chat.scrollTop - chat.clientHeight < (threshold || 96);
 }
+function updateScrollButtonPosition() {
+  if (!scrollBottom) return;
+  const compose = document.getElementById('compose');
+  const statusbar = document.getElementById('statusbar');
+  const dock = document.getElementById('queue-dock');
+  const offset = (compose ? compose.offsetHeight : 0)
+    + (statusbar ? statusbar.offsetHeight : 0)
+    + (dock && !dock.classList.contains('hidden') ? dock.offsetHeight : 0);
+  scrollBottom.style.bottom = (offset + 14) + 'px';
+}
 function updateScrollButton() {
   if (scrollBottom) scrollBottom.classList.toggle('hidden', nearBottom());
+  updateScrollButtonPosition();
 }
 function scrollChat(force) {
   if (force || nearBottom(200)) chat.scrollTop = chat.scrollHeight;
@@ -211,10 +230,10 @@ function clampBubble(wrap, bubble) {
   };
   wrap.appendChild(button);
 }
-function addUser(text) {
+function addUser(text, steer) {
   clearEmpty();
-  const wrap = el('div', 'msg user');
-  wrap.appendChild(el('div', 'role', 'you'));
+  const wrap = el('div', 'msg user' + (steer ? ' steer' : ''));
+  wrap.appendChild(el('div', 'role', steer ? 'steer' : 'you'));
   const bubble = el('div', 'bubble', text);
   wrap.appendChild(bubble);
   chat.appendChild(wrap);
@@ -704,6 +723,7 @@ function resetView() {
   document.querySelectorAll('.approval').forEach((node) => node.remove());
   renderSubagents();
   if (typeof trajectoryReset === 'function') trajectoryReset();
+  applyQueue({queue: [], steers: []});
   resetLive();
   chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
 }
@@ -721,6 +741,7 @@ async function switchSession(request) {
   const data = await refresh();
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
+  refreshQueue();
   if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
   return true;
 }
@@ -747,7 +768,7 @@ async function deleteSession(session) {
   if (!confirm('删除会话「' + session.name + '」？会话目录会移到 trash。')) return;
   const response = await fetch('/api/sessions/delete', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_id: session.id})
+    body: JSON.stringify({session_id: session.id, name: session.name})
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.error) {
@@ -836,6 +857,7 @@ async function refresh() {
       }
       eventsPane.dataset.seeded = '1';
     }
+    if (data.queue || data.steers) applyQueue(data);
     if (data.pending_approvals && data.pending_approvals.length) {
       if (!document.querySelector('.approval')) {
         data.pending_approvals.forEach(addApproval);
@@ -848,23 +870,104 @@ async function refresh() {
     return null;
   }
 }
-async function sendMessage() {
+function applyQueue(data) {
+  queueData = {
+    queue: Array.isArray(data && data.queue) ? data.queue : [],
+    steers: Array.isArray(data && data.steers) ? data.steers : []
+  };
+  renderQueue();
+}
+function renderQueue() {
+  if (!queueList) return;
+  const queued = queueData.queue || [];
+  const steers = queueData.steers || [];
+  const total = queued.length + steers.length;
+  if (queueDock) queueDock.classList.toggle('hidden', total === 0);
+  if (queueCount) queueCount.textContent = total ? total + ' 条' : '';
+  queueList.replaceChildren();
+  queued.forEach((item) => {
+    const row = el('div', 'queue-item');
+    row.appendChild(el('span', 'qt', item.text));
+    const edit = el('button', 'qedit', '编辑');
+    edit.title = '从队列取出并填入输入框';
+    edit.onclick = () => takeQueued(item.id);
+    const remove = el('button', 'qdel', '×');
+    remove.title = '移除这条队列消息';
+    remove.onclick = () => removeQueued(item.id);
+    row.appendChild(edit);
+    row.appendChild(remove);
+    queueList.appendChild(row);
+  });
+  steers.forEach((item) => {
+    const row = el('div', 'queue-item');
+    row.appendChild(el('span', 'qkind', 'STEER'));
+    row.appendChild(el('span', 'qt', item.text));
+    queueList.appendChild(row);
+  });
+  updateScrollButtonPosition();
+}
+async function refreshQueue() {
+  try {
+    const response = await fetch('/api/queue');
+    if (!response.ok) return;
+    applyQueue(await response.json());
+  } catch (error) { /* keep the current queue */ }
+}
+async function takeQueued(id) {
+  const response = await fetch('/api/queue/take', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: id})
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!data.ok || !data.item) { refreshQueue(); return; }
+  input.value = data.item.text;
+  input.focus();
+  input.style.height = 'auto';
+  input.style.height = Math.min(160, input.scrollHeight) + 'px';
+  applyQueue(data);
+}
+async function removeQueued(id) {
+  const response = await fetch('/api/queue/remove', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: id})
+  });
+  const data = await response.json().catch(() => ({}));
+  applyQueue(data);
+}
+async function steerLastQueued() {
+  const queued = queueData.queue || [];
+  const item = queued[queued.length - 1];
+  if (!item) return;
+  const response = await fetch('/api/queue/take', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: item.id})
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!data.ok || !data.item) { refreshQueue(); return; }
+  applyQueue(data);
+  await postChat(data.item.text, 'steer');
+}
+async function postChat(text, mode) {
+  if (!busy) mode = 'send';
+  if (mode === 'send' && busy) mode = 'queue';
+  if (mode === 'send') resetLive();
+  const response = await fetch('/api/chat', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({message: text, mode: mode})
+  });
+  const data = await response.json().catch(() => ({}));
+  if (data.queue) applyQueue(data);
+  if (!response.ok && data.error) addLog('error', data.error);
+}
+async function sendMessage(mode) {
   const text = input.value.trim();
-  if (!text || busy) return;
+  if (!text) return;
   input.value = '';
   input.style.height = 'auto';
-  resetLive();
-  const res = await fetch('/api/chat', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: text})
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    addLog('error', data.error || ('HTTP ' + res.status));
-  }
+  await postChat(text, mode || (busy ? 'queue' : 'send'));
 }
 
-send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage(); });
+send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage('send'); });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
@@ -957,15 +1060,28 @@ if (eventClear) eventClear.onclick = () => eventsPane.replaceChildren();
 if (logClear) logClear.onclick = () => logsPane.replaceChildren();
 
 input.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  if (event.ctrlKey || event.metaKey) {
     event.preventDefault();
-    if (!busy) sendMessage();
+    if (busy) {
+      if (input.value.trim()) sendMessage('steer');
+      else steerLastQueued();
+    } else {
+      sendMessage('send');
+    }
+    return;
+  }
+  if (!event.shiftKey) {
+    event.preventDefault();
+    sendMessage(busy ? 'queue' : 'send');
   }
 });
 input.addEventListener('input', () => {
   input.style.height = 'auto';
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
+  updateScrollButtonPosition();
 });
+window.addEventListener('resize', updateScrollButtonPosition);
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
@@ -1053,11 +1169,13 @@ function onEvent(event) {
   else if (kind === 'log') { addLog(data.level || 'info', data.message || ''); }
   else if (kind === 'run_started') {
     setBusy(true, 'running');
+    refreshQueue();
     addEvent('run_started', data.run_id, {messages: data.messages,
              workspace: data.workspace, journal: data.journal}, data.ts);
   }
   else if (kind === 'run_finished') {
     finishActivity(data.status || '');
+    refreshQueue();
     if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
     renderLastRun({status: data.status, seconds: data.seconds,
                    input_tokens: data.input_tokens,
@@ -1106,6 +1224,11 @@ function onEvent(event) {
     document.querySelectorAll('.approval').forEach((node) => node.remove());
     refresh();
   }
+  else if (kind === 'queue_updated') { applyQueue(data); }
+  else if (kind === 'steer_injected') {
+    addUser(data.text, true);
+    refreshQueue();
+  }
   else if (kind === 'state') {
     if (!data.busy) finishActivity(data.status || '');
     setBusy(!!data.busy, data.status); refresh();
@@ -1119,6 +1242,7 @@ function onEvent(event) {
     activityChars = 0;
     activityTools = 0;
     if (typeof trajectoryReset === 'function') trajectoryReset();
+    applyQueue({queue: [], steers: []});
     resetLive();
   }
 }
@@ -1206,11 +1330,15 @@ function renderModels(provider) {
     groups[name].sort((a, b) => a.id.localeCompare(b.id)).forEach((model) => {
       const row = el('div', 'model-row' + (model.id === provider.model ? ' active' : ''));
       const tags = [];
-      if (model.vision) tags.push('👁');
-      if (model.reasoning) tags.push('🧠');
-      if (model.tools) tags.push('🔧');
+      if (model.vision) tags.push({text: '视', title: '多模态'});
+      if (model.reasoning) tags.push({text: '思', title: '思考'});
+      if (model.tools) tags.push({text: '具', title: '工具'});
       row.appendChild(el('span', 'name', model.display_name));
-      tags.forEach((tag) => row.appendChild(el('span', 'tag', tag)));
+      tags.forEach((tag) => {
+        const node = el('span', 'tag', tag.text);
+        node.title = tag.title;
+        row.appendChild(node);
+      });
       row.appendChild(el('span', 'meta',
         'ctx ' + (model.context_window || '-') + ' · out ' + (model.max_output_tokens || '-')));
       row.onclick = () => selectModel(model.id);

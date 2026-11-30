@@ -127,6 +127,11 @@ class PageTests(unittest.TestCase):
                        "trajectoryOnKernelEvent", "Step "):
             self.assertIn(marker, PAGE)
 
+    def test_page_has_queue_and_steer_controls(self):
+        for marker in ("queue-dock", "/api/queue", "steerLastQueued",
+                       "queue_updated", "steer_injected", "Ctrl+Enter Steer"):
+            self.assertIn(marker, PAGE)
+
 
 class SessionTests(unittest.TestCase):
     def test_one_turn_appends_assistant_and_emits_events(self):
@@ -571,6 +576,62 @@ class ApprovalTests(unittest.TestCase):
                 session.close()
 
 
+class QueueTests(unittest.TestCase):
+    def test_queue_edit_take_and_remove(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                item = session.enqueue("later")
+                self.assertEqual(session.queue_snapshot()["queue"][0]["text"], "later")
+                edited = session.edit_queued(item["id"], "edited")
+                self.assertTrue(edited["ok"])
+                taken = session.take_queued(item["id"])
+                self.assertTrue(taken["ok"])
+                self.assertEqual(taken["item"]["text"], "edited")
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+                self.assertFalse(session.remove_queued(item["id"])["ok"])
+            finally:
+                session.close()
+
+    def test_steers_are_spliced_before_the_next_model_request(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                session.add_steer("go left")
+                messages = []
+                session._splice_steers(messages)
+                self.assertEqual(messages[-1],
+                                 {"role": "user", "content": "go left"})
+                self.assertIn({"role": "user", "content": "go left"},
+                              session.messages)
+                self.assertEqual(session.queue_snapshot()["steers"], [])
+            finally:
+                session.close()
+
+    def test_queued_message_starts_after_the_current_run(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
+                                  executor=FakeExecutor())
+            try:
+                session.enqueue("second")
+                session.start_run("first")
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not session.busy and not session.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(session.busy)
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+                contents = [message.get("content") for message in session.messages
+                            if message.get("role") == "user"]
+                self.assertIn("first", contents)
+                self.assertIn("second", contents)
+            finally:
+                session.close()
+
+
 class HttpTests(unittest.TestCase):
     def test_chat_round_trip_over_http(self):
         with TemporaryDirectory() as tmp:
@@ -626,6 +687,33 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(len(tools), 1)
                 self.assertEqual(tools[0]["name"], "bash")
                 self.assertIn(tools[0]["status"], {"approval_required", "completed"})
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+    def test_queue_endpoint_lists_and_takes_items(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                item = session.enqueue("later")
+                payload = json.loads(
+                    urllib.request.urlopen(base + "/api/queue", timeout=5).read())
+                self.assertEqual(payload["queue"][0]["text"], "later")
+
+                request = urllib.request.Request(
+                    base + "/api/queue/take", method="POST",
+                    data=json.dumps({"id": item["id"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"})
+                taken = json.loads(urllib.request.urlopen(request, timeout=5).read())
+                self.assertTrue(taken["ok"])
+                self.assertEqual(taken["item"]["text"], "later")
+                self.assertEqual(taken["queue"], [])
             finally:
                 server.shutdown()
                 server.server_close()

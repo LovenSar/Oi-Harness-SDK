@@ -4,8 +4,10 @@ Routes:
   GET  /              single-page UI
   GET  /api/state     current messages, run status, live token counters
   GET  /api/trajectory  read-only run/turn/tool projection from the journal
+  GET  /api/queue     queued and steer messages for the session
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
-  POST /api/chat      {"message": "..."} starts one run in a worker thread
+  POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
+  POST /api/queue/take|remove|edit  queue editing for the browser
   POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
   POST /api/approve   {"run_id", "call_id", "remember": true|false}
   POST /api/reject    {"run_id", "call_id"}
@@ -187,6 +189,10 @@ class ChatSession:
         self.context_window = context_window
         self.compact_budget = compact_budget
         self.pending_approvals: list[dict[str, Any]] = []
+        # Queue entries wait for the next run; steers are spliced into the
+        # next model request of the active run. Both are session-local.
+        self.queue: list[dict[str, str]] = []
+        self.steers: list[dict[str, str]] = []
         self._run_count = 0
         self._delta_chars = 0
         self._delta_events: deque[tuple[float, int]] = deque()
@@ -380,6 +386,94 @@ class ChatSession:
         self.thread.start()
         return True
 
+    # -- queue and steering -------------------------------------------
+    def queue_snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {"queue": [dict(item) for item in self.queue],
+                    "steers": [dict(item) for item in self.steers]}
+
+    def enqueue(self, text: str) -> dict[str, str]:
+        item = {"id": uuid4().hex, "text": text}
+        with self.lock:
+            self.queue.append(item)
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        return dict(item)
+
+    def add_steer(self, text: str) -> dict[str, str]:
+        item = {"id": uuid4().hex, "text": text}
+        with self.lock:
+            self.steers.append(item)
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        return dict(item)
+
+    def take_queued(self, input_id: str) -> dict[str, Any]:
+        item = None
+        with self.lock:
+            for index, candidate in enumerate(self.queue):
+                if candidate["id"] == input_id:
+                    item = self.queue.pop(index)
+                    break
+        if item is not None:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": item is not None, "item": item, **self.queue_snapshot()}
+
+    def remove_queued(self, input_id: str) -> dict[str, Any]:
+        with self.lock:
+            before = len(self.queue)
+            self.queue = [item for item in self.queue if item["id"] != input_id]
+            changed = len(self.queue) != before
+        if changed:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": changed, **self.queue_snapshot()}
+
+    def edit_queued(self, input_id: str, text: str) -> dict[str, Any]:
+        item = None
+        with self.lock:
+            for candidate in self.queue:
+                if candidate["id"] == input_id:
+                    candidate["text"] = text
+                    item = dict(candidate)
+                    break
+        if item is not None:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": item is not None, "item": item, **self.queue_snapshot()}
+
+    def _start_next_queued(self) -> None:
+        with self.lock:
+            if self.busy or not self.queue:
+                return
+            item = self.queue.pop(0)
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        if not self.start_run(item["text"]):
+            with self.lock:
+                self.queue.insert(0, item)
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+
+    def _splice_steers(self, messages: list[dict[str, Any]]) -> None:
+        """Append queued steer messages before the next model request."""
+        with self.lock:
+            items = list(self.steers)
+            self.steers.clear()
+        for item in items:
+            message = {"role": "user", "content": item["text"]}
+            messages.append(message)
+            if self.messages is not messages:
+                self.messages.append(message)
+            if self.store is not None and self.active_run_id:
+                try:
+                    self.store.append_messages(
+                        self.session_id, [message],
+                        run_id=self.active_run_id, source="steer")
+                except Exception as exc:
+                    self.hub.publish(
+                        "log", level="warning",
+                        message=f"steer was injected but not persisted: "
+                                f"{type(exc).__name__}: {exc}")
+            self.hub.publish("steer_injected", text=item["text"],
+                             input_id=item["id"])
+        if items:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+
     def stop_run(self) -> dict[str, Any]:
         """Cancel the active run at the kernel's next boundary.
 
@@ -410,6 +504,7 @@ class ChatSession:
             hooks=RuntimeHooks(on_event=self._on_event,
                                on_response=self._on_response,
                                on_stop=self._on_stop,
+                               before_model=self._splice_steers,
                                before_compact=lambda ctx: self._on_compact("before", ctx),
                                after_compact=lambda ctx: self._on_compact("after", ctx)),
             session_id=self.session_id,
@@ -493,6 +588,7 @@ class ChatSession:
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+            self._start_next_queued()
 
     # -- providers ----------------------------------------------------
     def _capabilities_payload(self) -> dict[str, Any] | None:
@@ -690,6 +786,7 @@ class ChatSession:
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+            self._start_next_queued()
 
     def reject(self, run_id: str, call_id: str) -> dict[str, Any]:
         if self.store is None:
@@ -713,6 +810,7 @@ class ChatSession:
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+            self._start_next_queued()
 
     # -- settings -----------------------------------------------------
     def set_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -799,6 +897,8 @@ class ChatSession:
                 "pending_approvals": self.pending_approvals,
                 "subagents": self.subagent_bridge.snapshot(),
                 "last_run": dict(self.last_run),
+                "queue": [dict(item) for item in self.queue],
+                "steers": [dict(item) for item in self.steers],
             }
 
     def reset(self) -> None:
@@ -821,7 +921,10 @@ class ChatSession:
                 self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
             self.status = "idle"
             self.pending_approvals = []
+            self.queue = []
+            self.steers = []
         self.hub.publish("reset")
+        self.hub.publish("queue_updated", queue=[], steers=[])
         self.hub.publish("state", busy=False, status=self.status,
                          messages=len(self.messages))
 
@@ -936,6 +1039,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/trajectory":
             self._trajectory_json()
             return
+        if path == "/api/queue":
+            self._json(self.session.queue_snapshot())
+            return
         if path == "/api/sessions":
             self._json(self.manager.snapshot())
             return
@@ -972,9 +1078,27 @@ class ChatHandler(BaseHTTPRequestHandler):
             if not text:
                 self._json({"error": "message is required"}, 400)
                 return
+            mode = str(body.get("mode") or "send").lower()
+            if mode in {"queue", "steer"} and self.session.busy:
+                item = (self.session.enqueue(text) if mode == "queue"
+                        else self.session.add_steer(text))
+                payload = self.session.queue_snapshot()
+                payload.update({"accepted": True, "mode": mode, "item": item})
+                self._json(payload, 202)
+                return
             accepted = self.session.start_run(text)
-            self._json({"accepted": accepted, "busy": self.session.busy},
-                       202 if accepted else 409)
+            self._json({"accepted": accepted, "busy": self.session.busy,
+                        "mode": "send"}, 202 if accepted else 409)
+            return
+        if path == "/api/queue/take":
+            self._json(self.session.take_queued(str(body.get("id") or "")))
+            return
+        if path == "/api/queue/remove":
+            self._json(self.session.remove_queued(str(body.get("id") or "")))
+            return
+        if path == "/api/queue/edit":
+            self._json(self.session.edit_queued(
+                str(body.get("id") or ""), str(body.get("message") or "")))
             return
         if path == "/api/stop":
             self._json(self.session.stop_run())
@@ -1042,7 +1166,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             if not callable(delete):
                 self._json({"error": "session deletion is not available"}, 400)
                 return
-            result = delete(str(body.get("session_id") or ""))
+            result = delete(str(body.get("session_id") or ""),
+                            str(body.get("name") or ""))
             if not result.get("ok"):
                 self._json(result, 400)
                 return

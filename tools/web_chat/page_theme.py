@@ -183,7 +183,7 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 }
 .session-item .copy {
   border: 0; background: transparent; color: var(--faint);
-  font-size: var(--fs-base); padding: 0 2px; opacity: 0; transition: .12s ease;
+  font-size: var(--fs-base); padding: 0 2px; opacity: .45; transition: .12s ease;
 }
 .session-item:hover .copy, .session-item.active .copy { opacity: 1; }
 .session-item .copy:hover { color: var(--accent); }
@@ -211,6 +211,10 @@ body.split-dragging { cursor: col-resize; user-select: none; }
   background: linear-gradient(135deg, #e8f1ff, #dbeafe); border: 1px solid #bfdbfe;
   white-space: pre-wrap; word-break: break-word;
 }
+.msg.user.steer .bubble {
+  background: linear-gradient(135deg, #ecfeff, #cffafe); border-color: #a5f3fc;
+}
+.msg.user.steer .role { color: #0e7490; }
 .msg.assistant .bubble { padding: 0; border: 0; background: transparent; }
 .bubble { word-break: break-word; }
 .bubble.clamped { max-height: 440px; overflow: hidden; position: relative; }
@@ -382,6 +386,34 @@ button.expand:hover { text-decoration: underline; }
 .stat b { color: var(--text); font-weight: 650; }
 .stat em { font-style: normal; color: var(--faint); }
 .stat.last-run { margin-left: auto; color: var(--muted); }
+.queue-dock {
+  flex: 0 0 auto; max-height: 156px; overflow: auto;
+  padding: 6px 20px 0; background: var(--panel); border-top: 1px solid var(--line);
+}
+.queue-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
+  color: var(--muted); font: 600 var(--fs-micro)/1.4 var(--mono);
+}
+.queue-count { color: var(--faint); font-weight: 400; }
+.queue-item {
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  margin-bottom: 4px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); font-size: var(--fs-sm);
+}
+.queue-item .qt {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue-item .qkind {
+  flex: 0 0 auto; padding: 0 5px; border-radius: 4px;
+  background: #cffafe; color: #0e7490; font: var(--fs-micro)/1.6 var(--mono);
+}
+.queue-item button {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: var(--fs-sm); padding: 1px 4px; border-radius: 4px;
+}
+.queue-item button:hover { color: var(--accent); background: var(--accent-soft); }
+.queue-item button.qdel:hover { color: var(--error); background: var(--error-soft); }
 #compose { flex: 0 0 auto; padding: 9px 20px 12px; background: var(--panel); }
 .compose-box {
   display: flex; align-items: flex-end; gap: 8px; padding: 7px;
@@ -658,7 +690,7 @@ button.expand:hover { text-decoration: underline; }
 .model-row .meta { color: var(--muted); font-size: var(--fs-micro); margin-left: auto; font-family: var(--mono); }
 .model-row .tag {
   font-size: var(--fs-micro); padding: 0 5px; border-radius: 5px;
-  background: var(--panel-3); color: #475569;
+  background: var(--panel-3); color: #475569; min-width: 18px; text-align: center;
 }
 
 /* ---- responsive --------------------------------------------------- */
@@ -690,6 +722,13 @@ button.expand:hover { text-decoration: underline; }
   .drawer-backdrop { display: none; }
 }
 @media (max-width: 680px) {
+  header { gap: 8px; padding: 0 10px; }
+  .header-actions { gap: 4px; }
+  header select { max-width: 112px; }
+  .status { display: none; }
+  .brand-text b {
+    max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  }
   main { grid-template-columns: minmax(0, 1fr); }
   #sessions, #split-sessions { display: none; }
   .brand-text span { display: none; }
@@ -699,5 +738,14 @@ button.expand:hover { text-decoration: underline; }
   #statusbar { padding: 6px 12px; }
   .stat.last-run { display: none; }
   .msg.user .bubble { max-width: 88%; }
+  .modal-body { grid-template-columns: minmax(0, 1fr); }
+  .provider-list {
+    border-right: 0; border-bottom: 1px solid var(--line); max-height: 170px;
+  }
+}
+@media (max-width: 440px) {
+  .brand-text { display: none; }
+  header select { max-width: 96px; }
+  .icon { min-width: 28px; }
 }
 """
