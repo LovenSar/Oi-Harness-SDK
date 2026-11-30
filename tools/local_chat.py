@@ -84,6 +84,7 @@ from agent_runtime.domains.programming import (PROGRAMMING_TOOL_HELP,
                                                programming_policy,
                                                programming_prompt,
                                                programming_tool_specs)
+from adapters.ctf.tools import merged_tool_specs
 from local_chat_approvals import ChatApprovalMixin
 from local_chat_inputs import ChatInputMixin
 from local_chat_reconciliation import ChatReconciliationMixin
@@ -946,8 +947,13 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
         if not valid_timeout:
             raise ValueError("run_timeout_seconds must be a positive finite number or None")
         self.run_timeout_seconds = run_timeout_seconds
-        self.tool_specs = subagent_tool_specs(
-            programming_tool_specs() if domain == "programming" else TOOL_SPECS)
+        # The CTF domain owns submit_flag, record_answer and the case dossier;
+        # they live in adapters/ctf and are merged onto the kernel table here.
+        # Without them the executor rejects every CTF call as an unknown tool
+        # and the model loop keeps asking for the same rejected call.
+        base_specs = (programming_tool_specs() if domain == "programming"
+                      else merged_tool_specs(TOOL_SPECS))
+        self.tool_specs = subagent_tool_specs(base_specs)
         self.tool_help = (PROGRAMMING_TOOL_HELP if domain == "programming"
                           else TOOL_HELP) + "\n" + SUBAGENT_HELP
         self.policy = local_chat_policy(work, domain)

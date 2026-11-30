@@ -92,6 +92,10 @@ class _RunTotals:
     # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
     pending_terminal: tuple[RunStatus, str, str] | None = None
     needs_followup: bool = False
+    # Tool calls that already failed in a way a retry cannot fix, keyed by
+    # name and arguments. The model may re-issue the same call with a new
+    # call id; without this the loop keeps asking until the budget runs out.
+    failing_calls: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def finish_model_call(self, started_at: float,
                           response: ModelResponse | None = None) -> float:
@@ -238,6 +242,22 @@ def _latest_user_text(messages: Sequence[Mapping[str, Any]]) -> str:
         if isinstance(content, str) and content.strip():
             return content
     return ""
+
+
+def _call_arguments_key(arguments: Any) -> str:
+    """Stable identity for one tool call's arguments.
+
+    Two calls with the same name and the same arguments are the same request
+    even when the provider gave them different call ids.
+    """
+    if not isinstance(arguments, Mapping):
+        return ""
+    try:
+        return json.dumps(dict(arguments), ensure_ascii=False, sort_keys=True,
+                          default=str)
+    except (TypeError, ValueError):
+        return str(sorted((str(key), str(value))
+                          for key, value in arguments.items()))
 
 
 def _preview(value: Any, limit: int) -> str:
@@ -1357,7 +1377,7 @@ class RunLoopMixin:
             return "break", status, error, error_kind, needs_followup
         needs_followup = True
         return self._tool_batch_terminal(
-            results, turns, unfinished_ids, status, error, error_kind,
+            calls, results, turns, unfinished_ids, status, error, error_kind,
             needs_followup)
 
     def _execute_tool_batch(self, calls, results_seen, status, error
@@ -1432,7 +1452,8 @@ class RunLoopMixin:
             return "break", status, error
         return "continue", status, error
 
-    def _tool_batch_terminal(self, results: list[ToolResult], turns: int,
+    def _tool_batch_terminal(self, calls: Sequence[ToolCall],
+                             results: list[ToolResult], turns: int,
                              unfinished_ids, status: RunStatus, error: str,
                              error_kind: str, needs_followup: bool
                              ) -> tuple[str, RunStatus, str, str, bool]:
@@ -1441,9 +1462,11 @@ class RunLoopMixin:
         approval_ids = [r.call_id for r in results if r.status == "approval_required"]
         failed_approval_records = [r for r in results if r.status == "not_started"
             and r.error.startswith("approval request persistence failed:")]
+        repeated = self._repeated_failing_call(calls, results)
         decision = self._decide(ControlEvent.TOOLS_COMPLETED,
             side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
-            approval_persist_failed=bool(failed_approval_records))
+            approval_persist_failed=bool(failed_approval_records),
+            repeated_failing_call=repeated is not None)
         if decision.status is RunStatus.NEEDS_RECONCILIATION:
             status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
             self._emit("needs_reconciliation", calls=unknown_ids)
@@ -1463,10 +1486,42 @@ class RunLoopMixin:
             self._emit("run_waiting_approval", calls=approval_ids)
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
+        if repeated is not None:
+            status, error = RunStatus.RUNTIME_ERROR, repeated
+            self._emit("runtime_error", category="tool", error=error)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
         status = self._stop_status() or RunStatus.COMPLETED
         if status != RunStatus.COMPLETED:
             return "break", status, error, error_kind, needs_followup
         return "continue", status, error, error_kind, needs_followup
+
+    def _repeated_failing_call(self, calls: Sequence[ToolCall],
+                               results: list[ToolResult]) -> str | None:
+        """Detect a call the model re-issues after it already failed for good.
+
+        A model may re-issue a rejected call under a fresh call id, so the
+        call id cannot identify the repetition. Name and arguments do. Only
+        failures a retry cannot fix count: an unknown side effect needs
+        reconciliation and a cancelled call may succeed on a later attempt.
+        """
+        arguments_by_id = {call.id: call.arguments for call in calls}
+        for result in results:
+            if result.status not in {"rejected", "failed", "not_started"}:
+                continue
+            if result.side_effect_unknown:
+                continue
+            if not result.error:
+                continue
+            key = (result.name,
+                   _call_arguments_key(arguments_by_id.get(result.call_id)))
+            previous = self._failing_calls.get(key)
+            if previous is None:
+                self._failing_calls[key] = result.error
+                continue
+            return (f"the model repeated a tool call that already failed: "
+                    f"{result.name}: {result.error}")[:1000]
+        return None
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({
         RunStatus.MODEL_ERROR,

@@ -627,6 +627,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._tool_seconds = 0.0
         # 崩溃兜底路径用于报告已跑轮次；正常路径每轮覆盖。
         self._turns_seen = 0
+        # Tool calls that already failed in a way a retry cannot fix, keyed by
+        # name and arguments. A model may re-issue the same call under a new
+        # call id; without this the loop keeps asking until the budget ends.
+        self._failing_calls: dict[tuple[str, str], str] = {}
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""
