@@ -266,7 +266,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         stop_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload):
+        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
             self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started

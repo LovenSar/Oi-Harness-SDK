@@ -80,7 +80,7 @@ class ResponseTests(unittest.TestCase):
 
     def test_streaming_events_are_accumulated(self):
         adapter = make_adapter(stream=True)
-        adapter._stream_chunks = lambda payload: iter([
+        adapter._stream_chunks = lambda payload, cancel_event=None: iter([
             {"type": "message_start",
              "message": {"usage": {"input_tokens": 9, "output_tokens": 0}}},
             {"type": "content_block_start", "index": 0,
@@ -156,7 +156,7 @@ class CitationTests(unittest.TestCase):
 
     def test_streaming_citations_delta_is_collected(self):
         adapter = make_adapter(stream=True)
-        adapter._stream_chunks = lambda payload: iter([
+        adapter._stream_chunks = lambda payload, cancel_event=None: iter([
             {"type": "message_start", "message": {"usage": {"input_tokens": 1}}},
             {"type": "content_block_start", "index": 0,
              "content_block": {"type": "text"}},

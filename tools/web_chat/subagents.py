@@ -55,6 +55,7 @@ class WebSubagentBridge:
         self._budget: Any = None
         self._lock = threading.Lock()
         self.records: dict[str, dict[str, Any]] = {}
+        self._child_adapters: dict[str, Any] = {}
 
     # -- lifecycle ----------------------------------------------------
     def bind(self, budget: Any, parent_run_id: str) -> None:
@@ -77,11 +78,30 @@ class WebSubagentBridge:
         dispatcher = self._dispatcher
         if dispatcher is None:
             return False
-        return dispatcher.cancel(child_id)
+        cancelled = dispatcher.cancel(child_id)
+        with self._lock:
+            adapter = self._child_adapters.get(child_id)
+        interrupt = getattr(adapter, "interrupt", None)
+        if callable(interrupt):
+            try:
+                interrupt()
+            except Exception:
+                pass
+        return cancelled
 
     def cancel_all(self) -> int:
         dispatcher = self._dispatcher
-        return dispatcher.cancel_all() if dispatcher is not None else 0
+        count = dispatcher.cancel_all() if dispatcher is not None else 0
+        with self._lock:
+            adapters = list(self._child_adapters.values())
+        for adapter in adapters:
+            interrupt = getattr(adapter, "interrupt", None)
+            if callable(interrupt):
+                try:
+                    interrupt()
+                except Exception:
+                    pass
+        return count
 
     def snapshot(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -148,8 +168,11 @@ class WebSubagentBridge:
                     {"role": "user", "content": request.task}]
         child_specs = {name: spec for name, spec in self._tool_specs.items()
                        if name != "subagent"}
+        child_adapter = session.new_child_adapter()
+        with self._lock:
+            self._child_adapters[child_id] = child_adapter
         runtime = AgentRuntime(
-            session.new_child_adapter(),
+            child_adapter,
             self._executor,
             messages,
             tool_specs=child_specs,

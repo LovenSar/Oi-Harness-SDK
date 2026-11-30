@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
+import tempfile
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
@@ -53,6 +56,72 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """Kill the command and every child it spawned."""
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                           capture_output=True, timeout=10)
+        else:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except Exception:
+        pass
+    try:
+        process.kill()
+    except Exception:
+        pass
+
+
+def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
+                 cancel: Any | None = None
+                 ) -> tuple[bytes, bytes, int | None, bool, bool]:
+    """Run a command, polling for cancel/timeout; return (out, err, code, timed_out, cancelled)."""
+    if bash:
+        argv, shell = [bash, "-lc", command], False
+    else:
+        argv, shell = command, True
+    # File-backed streams: a surviving grandchild may keep inherited pipe
+    # handles open, which makes communicate() block long after the tree is dead.
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        options: dict[str, Any] = {
+            "cwd": str(cwd), "stdout": stdout_file, "stderr": stderr_file,
+            "shell": shell,
+        }
+        if os.name == "nt":
+            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            options["start_new_session"] = True
+        process = subprocess.Popen(argv, **options)
+        deadline = time.monotonic() + timeout
+        timed_out = cancelled = False
+        while True:
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                _kill_process_tree(process)
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                _kill_process_tree(process)
+                break
+            try:
+                process.wait(timeout=max(0.01, min(0.1, remaining)))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if timed_out or cancelled:
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        return (stdout_file.read(), stderr_file.read(), process.returncode,
+                timed_out, cancelled)
+
+
 def _fail(call: ToolCall, error: str, status: str = "failed") -> ToolResult:
     return ToolResult(call_id=call.id, name=call.name, output="",
                       status=status, error=error)
@@ -96,29 +165,35 @@ class WebToolExecutor:
         except Exception as exc:  # the kernel records the message as the result
             return _fail(call, f"{type(exc).__name__}: {exc}")
 
-    def _bash(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+    def execute_with_cancel(self, call: ToolCall, cancel: Any) -> ToolResult:
+        """Kernel entry point that lets a running bash command be interrupted."""
+        if call.name == "bash":
+            return self._bash(call, call.arguments, cancel=cancel)
+        return self.execute(call)
+
+    def _bash(self, call: ToolCall, args: Mapping[str, Any],
+              cancel: Any | None = None) -> ToolResult:
         command = str(args.get("command") or "").strip()
         if not command:
             return _fail(call, "command is required")
         timeout = int(args.get("timeout") or DEFAULT_TIMEOUT)
         timeout = max(1, min(timeout, 600))
-        bash = _bash_executable()
-        if bash:
-            finished = subprocess.run(
-                [bash, "-lc", command], cwd=str(self.workspace),
-                timeout=timeout, capture_output=True)
-        else:
-            finished = subprocess.run(
-                command, shell=True, cwd=str(self.workspace), timeout=timeout,
-                capture_output=True)
-        body = _decode(finished.stdout or b"")
-        stderr = _decode(finished.stderr or b"")
+        stdout, stderr_bytes, code, timed_out, cancelled = _run_process(
+            command, self.workspace, timeout, _bash_executable(), cancel)
+        body = _decode(stdout or b"")
+        stderr = _decode(stderr_bytes or b"")
         if stderr:
             body += ("\n[stderr]\n" if body else "[stderr]\n") + stderr
+        if cancelled:
+            return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
+                              status="cancelled", error="cancelled by user")
+        if timed_out:
+            return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
+                              status="failed", error=f"timeout after {timeout}s")
         return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
-                          status="completed" if finished.returncode == 0 else "failed",
-                          error="" if finished.returncode == 0 else f"exit {finished.returncode}",
-                          exit_code=finished.returncode)
+                          status="completed" if code == 0 else "failed",
+                          error="" if code == 0 else f"exit {code}",
+                          exit_code=code)
 
     def _read_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         path = self._resolve(args.get("path"))

@@ -67,7 +67,7 @@ class ScriptedStream(OpenAIChatAdapter):
         super().__init__(stream=True, base_url="http://unused", model="fake")
         self.deltas: list[tuple[str, str]] = []
 
-    def _stream_chunks(self, payload):
+    def _stream_chunks(self, payload, cancel_event=None):
         yield {"choices": [{"delta": {"reasoning_content": "think "}}]}
         yield {"choices": [{"delta": {"content": "he"}}]}
         yield {"choices": [{"delta": {"content": "llo"}, "finish_reason": "stop"}]}
@@ -200,6 +200,19 @@ class HistoryPreviewTests(unittest.TestCase):
                 session.close()
 
 
+class ToolSchemaTests(unittest.TestCase):
+    def test_bash_timeout_is_declared_as_integer(self):
+        from oi_core.tools import TOOL_SPECS
+        from tools.web_chat.model import tool_schemas
+
+        schema = {item["function"]["name"]: item for item in tool_schemas(TOOL_SPECS)}
+        properties = schema["bash"]["function"]["parameters"]["properties"]
+
+        self.assertEqual(properties["timeout"]["type"], "integer")
+        self.assertIn("1-300", properties["timeout"]["description"])
+        self.assertEqual(properties["command"]["type"], "string")
+
+
 class BashToolTests(unittest.TestCase):
     def _run(self, command: str):
         with TemporaryDirectory() as tmp:
@@ -221,6 +234,41 @@ class BashToolTests(unittest.TestCase):
 
     def test_gbk_output_is_decoded(self):
         self.assertEqual(_decode("中文".encode("gbk")), "中文")
+
+    def test_timeout_kills_child_processes(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+        with TemporaryDirectory() as tmp:
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {
+                "command": "(sleep 1.2; echo leaked > leaked.txt) & sleep 10",
+                "timeout": 1}))
+            self.assertEqual(result.status, "failed")
+            self.assertIn("timeout", result.error)
+            time.sleep(1.4)
+            self.assertFalse((Path(tmp) / "leaked.txt").exists())
+
+    def test_execute_with_cancel_kills_a_running_command(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+
+        class CancelAfter:
+            def __init__(self, seconds):
+                self.deadline = time.monotonic() + seconds
+
+            def is_set(self):
+                return time.monotonic() >= self.deadline
+
+        with TemporaryDirectory() as tmp:
+            executor = WebToolExecutor(Path(tmp))
+            started = time.monotonic()
+            result = executor.execute_with_cancel(
+                ToolCall("c1", "bash", {"command": "sleep 10"}),
+                CancelAfter(0.3))
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result.status, "cancelled")
+            self.assertLess(elapsed, 3.0)
 
 
 class ToolEventTests(unittest.TestCase):
@@ -268,6 +316,37 @@ class StopTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_stop_interrupts_the_model_adapter(self):
+        class BlockingModel(FakeModel):
+            def __init__(self):
+                super().__init__()
+                self.interrupted = False
+                self.release = threading.Event()
+
+            def complete_with_context(self, messages, request_context):
+                self.calls += 1
+                self.release.wait(3)
+                return self._response()
+
+            def interrupt(self):
+                self.interrupted = True
+                self.release.set()
+                return True
+
+        with TemporaryDirectory() as tmp:
+            model = BlockingModel()
+            session = ChatSession(Path(tmp), adapter=model,
+                                  executor=FakeExecutor())
+            try:
+                self.assertTrue(session.start_run("hello"))
+                time.sleep(0.05)
+                self.assertTrue(session.stop_run().get("ok"))
+                self.assertTrue(model.interrupted)
+                _wait_idle(session)
+                self.assertEqual(session.status, "cancelled")
+            finally:
+                session.close()
+
     def test_stop_without_a_run_is_rejected(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
@@ -276,6 +355,59 @@ class StopTests(unittest.TestCase):
                 self.assertFalse(session.stop_run().get("ok"))
             finally:
                 session.close()
+
+
+class StreamInterruptTests(unittest.TestCase):
+    def test_interrupt_unblocks_a_stalled_stream(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class StallHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(
+                    b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n')
+                self.wfile.flush()
+                time.sleep(5)
+
+            def log_message(self, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StallHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        adapter = OpenAIChatAdapter(
+            base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
+            model="fake", stream=True, timeout=10)
+        cancel = threading.Event()
+        errors = []
+
+        def consume():
+            try:
+                adapter.complete_with_context(
+                    [{"role": "user", "content": "x"}],
+                    ModelRequestContext(cancel, None))
+            except Exception as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=consume, daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 3
+            while adapter._active_response is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIsNotNone(adapter._active_response)
+
+            cancel.set()
+            started = time.monotonic()
+            self.assertTrue(adapter.interrupt())
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertLess(time.monotonic() - started, 2.0)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class StreamingTests(unittest.TestCase):
@@ -295,7 +427,7 @@ class StreamingTests(unittest.TestCase):
         adapter = ScriptedStream()
         adapter.captured = {}
 
-        def capture(payload):
+        def capture(payload, cancel_event=None):
             adapter.captured = dict(payload)
             yield {"choices": [{"delta": {"content": "x"}, "finish_reason": "stop"}]}
             yield {"usage": {"prompt_tokens": 1, "completion_tokens": 1}}
@@ -311,7 +443,7 @@ class StreamingTests(unittest.TestCase):
         adapter.reasoning_effort = "auto"
         adapter.captured = {}
 
-        def stream(payload):
+        def stream(payload, cancel_event=None):
             adapter.captured = dict(payload)
             yield {"choices": [{"delta": {"content": "x"}, "finish_reason": "stop"}]}
             yield {"usage": {}}
@@ -329,11 +461,26 @@ class StreamingTests(unittest.TestCase):
         self.assertEqual(adapter.deltas,
                          [("reasoning", "think "), ("content", "he"), ("content", "llo")])
 
+    def test_interrupt_closes_the_active_response(self):
+        class StubResponse:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        adapter = ScriptedStream()
+        response = StubResponse()
+        adapter._active_response = response
+
+        self.assertTrue(adapter.interrupt())
+        self.assertTrue(response.closed)
+        self.assertFalse(adapter.interrupt())
+
     def test_cancel_stops_a_stream_between_chunks(self):
         adapter = ScriptedStream()
         cancel = threading.Event()
 
-        def chunks(payload):
+        def chunks(payload, cancel_event=None):
             yield {"choices": [{"delta": {"content": "a"}}]}
             cancel.set()
             yield {"choices": [{"delta": {"content": "b"}}]}

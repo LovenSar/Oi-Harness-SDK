@@ -54,6 +54,7 @@ WEB_TOOL_SPECS = {
 SYSTEM_PROMPT = (
     "You are a debugging assistant running on the oi_core execution kernel. "
     "Use tools when they help. Keep answers short. "
+    "bash runs in Git Bash; pass timeout as seconds (integer, 1-300). "
     "The workspace is the current directory; paths outside it are rejected."
 )
 
@@ -387,6 +388,12 @@ class ChatSession:
             self.cancel_event.set()
             self.status = "cancelling"
             run_id = self.active_run_id
+        interrupt = getattr(self.adapter, "interrupt", None)
+        if callable(interrupt):
+            try:
+                interrupt()
+            except Exception:
+                pass
         self.hub.publish("stop_requested", run_id=run_id)
         self.subagent_bridge.cancel_all()
         return {"ok": True, "stopping": True, "run_id": run_id}

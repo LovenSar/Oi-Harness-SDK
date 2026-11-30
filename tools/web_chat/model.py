@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -39,6 +41,28 @@ TOOL_DESCRIPTIONS = {
     "list_dir": "List entries of a directory inside the workspace.",
 }
 
+# The kernel validates these as numbers. Declaring them as strings makes models
+# send "120" and the call is rejected before the executor ever sees it.
+INTEGER_ARGUMENTS = frozenset({
+    "timeout", "max_chars", "max_turns",
+    "max_request_attempts", "max_model_tokens",
+})
+
+ARGUMENT_DESCRIPTIONS = {
+    "command": "Shell command to run.",
+    "timeout": "Timeout in seconds (integer, 1-300); default 60.",
+    "path": "Path inside the workspace.",
+    "content": "UTF-8 text to write.",
+    "max_chars": "Maximum characters to return (integer, default 20000).",
+    "expected_sha256": "Expected SHA-256 of the current file; "
+                       "use 'missing' for a new file.",
+    "task": "Task for the child agent.",
+    "label": "Short label for the child.",
+    "max_turns": "Maximum model turns for the child (integer).",
+    "max_request_attempts": "Maximum model request attempts for the child (integer).",
+    "max_model_tokens": "Maximum model tokens for the child (integer).",
+}
+
 DeltaCallback = Callable[[str, str], None]
 
 
@@ -52,8 +76,12 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Build OpenAI function schemas from kernel ToolSpec objects."""
     schemas: list[dict[str, Any]] = []
     for name, spec in specs.items():
-        properties = {field: {"type": "string"}
-                      for field in (*spec.required, *spec.optional)}
+        properties = {}
+        for field in (*spec.required, *spec.optional):
+            entry = {"type": "integer" if field in INTEGER_ARGUMENTS else "string"}
+            if field in ARGUMENT_DESCRIPTIONS:
+                entry["description"] = ARGUMENT_DESCRIPTIONS[field]
+            properties[field] = entry
         schemas.append({
             "type": "function",
             "function": {
@@ -117,6 +145,42 @@ class OpenAIChatAdapter:
         self.last_payload: dict[str, Any] | None = None
         self.last_request_messages: list[dict[str, Any]] = []
         self.last_streamed = False
+        # The HTTP response currently being read. Closing it from another
+        # thread is the only way to unblock a stream that sends no chunks.
+        self._active_lock = threading.Lock()
+        self._active_response: Any | None = None
+
+    def _track_response(self, response: Any) -> None:
+        with self._active_lock:
+            self._active_response = response
+
+    def _untrack_response(self, response: Any) -> None:
+        with self._active_lock:
+            if self._active_response is response:
+                self._active_response = None
+
+    def interrupt(self) -> bool:
+        """Close the in-flight HTTP response; a stalled read unblocks at once.
+
+        ``response.close()`` alone can block on the buffered reader's lock held
+        by the reading thread.  Closing the raw socket bypasses that lock and
+        makes the pending ``recv`` return immediately; the reading thread's own
+        context manager then closes the response.
+        """
+        with self._active_lock:
+            response = self._active_response
+            self._active_response = None
+        if response is None:
+            return False
+        try:
+            sock = response.fp.raw._sock
+            sock.close()
+        except Exception:
+            try:
+                response.close()
+            except Exception:
+                pass
+        return True
 
     # -- catalog ------------------------------------------------------
     def _get_json(self, path: str) -> dict[str, Any]:
@@ -183,29 +247,71 @@ class OpenAIChatAdapter:
     def _post(self, payload: Mapping[str, Any],
               path: str | None = None) -> dict[str, Any]:
         with self._open(payload, path) as response:
-            return json.loads(response.read().decode("utf-8"))
+            self._track_response(response)
+            try:
+                return json.loads(response.read().decode("utf-8"))
+            finally:
+                self._untrack_response(response)
 
-    def _stream_chunks(self, payload: Mapping[str, Any]):
-        """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body."""
-        with self._open(payload) as response:
-            content_type = (response.headers.get("Content-Type") or "").lower()
-            if "text/event-stream" not in content_type:
-                body = json.loads(response.read().decode("utf-8"))
-                yield {"__blocking__": body}
-                return
-            for raw in response:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    return
+    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None):
+        """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body.
+
+        Reads happen on a helper thread so the consumer can poll for
+        cancellation even when the server sends no bytes for a long time.
+        """
+        items: queue.Queue[tuple[str, Any]] = queue.Queue()
+        stop = threading.Event()
+
+        def read() -> None:
+            try:
+                with self._open(payload) as response:
+                    self._track_response(response)
+                    try:
+                        content_type = (response.headers.get("Content-Type") or "").lower()
+                        if "text/event-stream" not in content_type:
+                            body = json.loads(response.read().decode("utf-8"))
+                            items.put(("chunk", {"__blocking__": body}))
+                            return
+                        for raw in response:
+                            if stop.is_set():
+                                return
+                            line = raw.decode("utf-8", "replace").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                return
+                            try:
+                                chunk = json.loads(data)
+                            except ValueError:
+                                continue
+                            if isinstance(chunk, Mapping):
+                                items.put(("chunk", chunk))
+                    finally:
+                        self._untrack_response(response)
+            except BaseException as exc:
+                items.put(("error", exc))
+            finally:
+                items.put(("done", None))
+
+        reader = threading.Thread(target=read, daemon=True,
+                                  name="web-chat-stream")
+        reader.start()
+        try:
+            while True:
                 try:
-                    chunk = json.loads(data)
-                except ValueError:
+                    kind, value = items.get(timeout=0.2)
+                except queue.Empty:
+                    self._raise_if_cancelled(cancel_event)
                     continue
-                if isinstance(chunk, Mapping):
-                    yield chunk
+                if kind == "chunk":
+                    yield value
+                elif kind == "error":
+                    raise value
+                else:
+                    return
+        finally:
+            stop.set()
 
     def _emit_delta(self, stream: str, text: str) -> None:
         if self.on_delta is None or not text:
@@ -296,7 +402,7 @@ class OpenAIChatAdapter:
         finish_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload):
+        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
             self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started
