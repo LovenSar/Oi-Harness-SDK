@@ -83,6 +83,21 @@ class TestForkSession:
         assert store.get_session("fork-4")["status"] == "running"
         assert len(store.list_runs("fork-4")) == 1
 
+    def test_fork_rejects_a_prefix_that_splits_a_native_tool_call(self, store):
+        store.create_session("tool-session", {}, [
+            {"role": "user", "content": "run the tool"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call-1", "type": "function",
+                 "function": {"name": "bash", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call-1", "content": "done"},
+            {"role": "assistant", "content": "finished"},
+        ])
+        with pytest.raises(RuntimeStoreError, match="unresolved tool calls"):
+            store.fork_session("tool-session", "unsafe-prefix", up_to_ordinal=2)
+        store.fork_session("tool-session", "complete-prefix", up_to_ordinal=3)
+        assert len(store.load_messages("complete-prefix")) == 3
+
     def test_duplicate_target_is_rejected(self, store):
         _seed(store)
         store.fork_session("s1", "fork-5")

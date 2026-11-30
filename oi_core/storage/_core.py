@@ -442,23 +442,66 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             metadata = dict(metadata)
             if metadata_updates:
                 metadata.update(dict(metadata_updates))
-            rows = db.execute(
-                "SELECT ordinal, source, message_json, created_at FROM messages "
+            all_rows = db.execute(
+                "SELECT ordinal, run_id, source, message_json, created_at FROM messages "
                 "WHERE session_id=? ORDER BY ordinal",
                 (source_session_id,)).fetchall()
+            rows = all_rows
             if up_to_ordinal is not None:
-                rows = [row for row in rows if row["ordinal"] < up_to_ordinal]
+                rows = [row for row in all_rows if row["ordinal"] < up_to_ordinal]
+            messages = []
+            pending_tool_ids: set[str] = set()
+            for row in rows:
+                try:
+                    message = json.loads(row["message_json"])
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeStoreError(
+                        f"session {source_session_id} has corrupt message data") from exc
+                if isinstance(message, dict):
+                    role = message.get("role")
+                    content = message.get("content")
+                    if role == "assistant":
+                        for call in message.get("tool_calls") or ():
+                            if isinstance(call, Mapping) and call.get("id"):
+                                pending_tool_ids.add(str(call["id"]))
+                        if isinstance(content, list):
+                            for block in content:
+                                if (isinstance(block, Mapping)
+                                        and block.get("type") == "tool_use"
+                                        and block.get("id")):
+                                    pending_tool_ids.add(str(block["id"]))
+                    elif role == "tool" and message.get("tool_call_id"):
+                        pending_tool_ids.discard(str(message["tool_call_id"]))
+                    elif role == "user" and isinstance(content, list):
+                        for block in content:
+                            if (isinstance(block, Mapping)
+                                    and block.get("type") == "tool_result"
+                                    and block.get("tool_use_id")):
+                                pending_tool_ids.discard(str(block["tool_use_id"]))
+                messages.append(message)
+            if pending_tool_ids:
+                raise RuntimeStoreError(
+                    "fork boundary contains unresolved tool calls")
+            if up_to_ordinal is not None:
+                prefix_model_runs = {row["run_id"] for row in rows
+                                     if row["run_id"] and row["source"] == "model"}
+                suffix_tool_runs = {row["run_id"] for row in all_rows
+                                    if row["run_id"] and row["source"] == "tool_result"
+                                    and row["ordinal"] >= up_to_ordinal}
+                archived_tool_runs = {row[0] for row in db.execute(
+                    "SELECT DISTINCT run_id FROM messages_archive "
+                    "WHERE session_id=? AND run_id IS NOT NULL "
+                    "AND source='tool_result' AND ordinal>=?",
+                    (source_session_id, up_to_ordinal)).fetchall()}
+                if prefix_model_runs & (suffix_tool_runs | archived_tool_runs):
+                    raise RuntimeStoreError(
+                        "fork boundary splits a model/tool-result run")
             ordinal_map = {row["ordinal"]: ordinal
                            for ordinal, row in enumerate(rows)}
             db.execute("INSERT INTO sessions VALUES (?, 'idle', ?, ?, ?)",
                        (new_session_id, _json(metadata), now, now))
-            for ordinal, row in enumerate(rows):
+            for ordinal, (row, message) in enumerate(zip(rows, messages)):
                 message_json = row["message_json"]
-                try:
-                    message = json.loads(message_json)
-                except (TypeError, ValueError) as exc:
-                    raise RuntimeStoreError(
-                        f"session {source_session_id} has corrupt message data") from exc
                 scope = message.get("_summary_scope") if isinstance(message, dict) else None
                 if isinstance(scope, dict) and type(scope.get("end")) is int:
                     # Summary scopes refer to the source session's DB ordinals.
