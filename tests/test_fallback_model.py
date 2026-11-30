@@ -62,6 +62,18 @@ class FallbackConfigTests(unittest.TestCase):
             cwd=str(root), env=environment, text=True)
         self.assertEqual(output.strip(), "5")
 
+    def test_invalid_threshold_uses_default_and_non_positive_is_clamped(self):
+        root = Path(__file__).parent.parent
+        for raw_value, expected in (("invalid", "3"), ("0", "1"), ("-2", "1")):
+            environment = dict(os.environ)
+            environment["LLM_FALLBACK_THRESHOLD"] = raw_value
+            with self.subTest(raw_value=raw_value):
+                output = subprocess.check_output(
+                    [sys.executable, "-c",
+                     "import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
+                    cwd=str(root), env=environment, text=True)
+                self.assertEqual(output.strip(), expected)
+
     def test_broker_entries_are_removed_from_the_fallback_overlay(self):
         with mock.patch.dict(os.environ, {
                 "CORTEX_AGENT_URL": "http://broker.example",

@@ -633,6 +633,15 @@ def record_trial(bb: dict, pattern: str, assigned: str, reward: float, worked: s
 # P-23：max_tokens 是"思考+输出"总预算；D2：刻意不传 tools 参数（文本协议工具调用）。
 # 传输/脱敏/日志/时间/计时/配置在每次调用时从本模块当前取值，保留既有
 # patch.object(agent, ...) 注入点；core 装配经 DomainServices 注入客户端。
+def _positive_environment_int(name: str, default: int) -> int:
+    """Read a positive integer setting; malformed values use the safe default."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return max(1, value)
+
+
 LLM_RETRIES = max(1, int(os.environ.get("LLM_RETRIES", "3")))
 LLM_MAX_RETRY_DELAY = 60
 # 备用模型：主模型连接/超时连续失败达阈值后切换。默认指向本机 auto-balance
@@ -642,8 +651,8 @@ LLM_FALLBACK_BASE_URL = os.environ.get(
 LLM_FALLBACK_MODEL = os.environ.get(
     "LLM_FALLBACK_MODEL", "group/auto-balance").strip()
 LLM_FALLBACK_API_KEY = os.environ.get("LLM_FALLBACK_API_KEY", "").strip()
-LLM_FALLBACK_THRESHOLD = max(
-    1, int(os.environ.get("LLM_FALLBACK_THRESHOLD", "3")))
+LLM_FALLBACK_THRESHOLD = _positive_environment_int(
+    "LLM_FALLBACK_THRESHOLD", 3)
 _FALLBACK_MODEL_CLIENT = None
 
 if _ctf_model_client is not None:
