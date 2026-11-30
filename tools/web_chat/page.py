@@ -490,7 +490,7 @@ function sessionCopyText(session) {
     'journal: ' + (session.journal || ''),
     'status: ' + (session.status || ''),
     'messages: ' + (session.messages || 0),
-  ].join('\n');
+  ].join('\\n');
 }
 async function copyText(text) {
   try {
@@ -629,7 +629,8 @@ async function refresh() {
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     stateEl.textContent = JSON.stringify({
-      busy: data.busy, status: data.status, messages: data.messages.length,
+      busy: data.busy, status: data.status,
+      messages: data.message_count ?? data.messages.length,
       model: data.model, base_url: data.base_url, stream: data.stream,
       reasoning_effort: data.reasoning_effort, journal: data.journal,
       usage: data.usage, live: data.live,

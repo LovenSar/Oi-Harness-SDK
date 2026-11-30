@@ -63,6 +63,10 @@ SYSTEM_PROMPT = (
 APPROVAL_CAPABILITIES = frozenset({"filesystem.write", "shell.exec"})
 GRANTED_CAPABILITIES = frozenset({"filesystem.read", "subagent.dispatch"})
 LIVE_WINDOW_SECONDS = 2.0
+# State preview caps: the page keeps the full history in the journal and only
+# needs a small tail to paint the panel; unbounded payloads make the UI crawl.
+STATE_MESSAGE_LIMIT = 100
+STATE_EVENT_LIMIT = 200
 
 
 class EventHub:
@@ -649,11 +653,15 @@ class ChatSession:
                       if stamp >= now - LIVE_WINDOW_SECONDS]
             window_chars = sum(size for _, size in window)
             window_seconds = max(0.2, now - window[0][0]) if window else 0.0
+            # The state payload is a preview: the UI renders live events and
+            # only needs the recent tail.  Full history stays in the journal.
+            recent_messages = self.messages[-STATE_MESSAGE_LIMIT:]
             return {
                 "busy": self.busy,
                 "status": self.status,
-                "messages": [dict(item) for item in self.messages],
-                "events": self.hub.snapshot(),
+                "messages": [dict(item) for item in recent_messages],
+                "message_count": len(self.messages),
+                "events": self.hub.snapshot(STATE_EVENT_LIMIT),
                 "model": getattr(self.adapter, "model", type(self.adapter).__name__),
                 "base_url": getattr(self.adapter, "base_url", ""),
                 "workspace": str(self.workspace),

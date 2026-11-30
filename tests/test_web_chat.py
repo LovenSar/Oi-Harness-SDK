@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -86,6 +89,21 @@ class FakeToolModel(FakeModel):
                      "function": {"name": "bash", "arguments": "{\"command\":\"echo hi\"}"}}]},),
                 finish_reason="tool_calls")
         return super()._response()
+
+
+class PageScriptTests(unittest.TestCase):
+    def test_page_script_is_valid_javascript(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        match = re.search(r"<script>(.*?)</script>", PAGE, re.S)
+        self.assertIsNotNone(match)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "page.js"
+            path.write_text(match.group(1), encoding="utf-8")
+            result = subprocess.run([node, "--check", str(path)],
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[:800])
 
 
 class PageTests(unittest.TestCase):
