@@ -28,6 +28,7 @@ from .platform import (
     ERROR_NETWORK, ERROR_RATE_LIMIT, ERROR_UNKNOWN, PlatformError,
     _http_error, _redact,
 )
+from .supervisor_support import safe_float as _float, safe_int as _int
 
 # The new API gives no point value. These difficulty proxies preserve the
 # scheduler's ordering and the board's existing point scale.
@@ -691,24 +692,6 @@ class CtfyPlatformClient:
 # ----------------------------------------------------------------------
 def _text(value: Any) -> str:
     return str(value or "").strip()
-
-
-def _int(value: Any, default: int) -> int:
-    if isinstance(value, bool):
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _float(value: Any, default: float) -> float:
-    if isinstance(value, bool):
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _difficulty(value: Any) -> str:

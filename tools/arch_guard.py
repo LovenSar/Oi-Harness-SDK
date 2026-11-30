@@ -64,11 +64,9 @@ RATCHET: dict[str, dict[str, int]] = {
     },
     "agent_runtime_freeze": {
         "agent_runtime/contracts.py": 1,
-        "agent_runtime/domains/capability_router.py": 3,
         "agent_runtime/domains/ctf_blackboard.py": 7,
         "agent_runtime/domains/ctf_config.py": 12,
         "agent_runtime/domains/ctf_context.py": 3,
-        "agent_runtime/domains/ctf_gateway_reconciliation.py": 2,
         "agent_runtime/domains/ctf_journal.py": 3,
         "agent_runtime/domains/ctf_model_client.py": 8,
         "agent_runtime/domains/ctf_planner.py": 11,
@@ -83,9 +81,9 @@ RATCHET: dict[str, dict[str, int]] = {
         "agent_runtime/domains/ctf_router/commander.py": 3,
         "agent_runtime/domains/ctf_router/context.py": 9,
         "agent_runtime/domains/ctf_router/contracts.py": 19,
-        "agent_runtime/domains/ctf_router/ctfy.py": 15,
+        "agent_runtime/domains/ctf_router/ctfy.py": 13,
         "agent_runtime/domains/ctf_router/handoff.py": 8,
-        "agent_runtime/domains/ctf_router/import_session.py": 6,
+        "agent_runtime/domains/ctf_router/import_session.py": 5,
         "agent_runtime/domains/ctf_router/platform.py": 11,
         "agent_runtime/domains/ctf_router/scheduler.py": 2,
         "agent_runtime/domains/ctf_router/stagnation.py": 4,
@@ -93,12 +91,12 @@ RATCHET: dict[str, dict[str, int]] = {
         "agent_runtime/domains/ctf_router/supervisor.py": 3,
         "agent_runtime/domains/ctf_router/supervisor_support.py": 10,
         "agent_runtime/domains/ctf_router/verifier.py": 5,
-        "agent_runtime/domains/ctf_router/watchdog.py": 6,
-        "agent_runtime/domains/ctf_router/worker.py": 23,
+        "agent_runtime/domains/ctf_router/watchdog.py": 5,
+        "agent_runtime/domains/ctf_router/worker.py": 20,
         "agent_runtime/domains/ctf_run_adapter.py": 10,
         "agent_runtime/domains/ctf_runtime.py": 5,
         "agent_runtime/domains/ctf_strategy.py": 5,
-        "agent_runtime/domains/ctf_submission.py": 8,
+        "agent_runtime/domains/ctf_submission.py": 5,
         "agent_runtime/domains/ctf_tool_calls.py": 18,
         "agent_runtime/domains/ctf_tools/_support.py": 3,
         "agent_runtime/domains/ctf_tools/browser.py": 17,
@@ -145,7 +143,6 @@ RATCHET: dict[str, dict[str, int]] = {
     },
     "ci_and_doc_refs": {},
 }
-
 
 @dataclass(frozen=True)
 class Violation:

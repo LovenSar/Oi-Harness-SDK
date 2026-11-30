@@ -198,16 +198,6 @@ def _select_weighted(lines: list[str], budget: int,
     return [chosen[index] for index in sorted(chosen)], len(lines) - len(chosen)
 
 
-def _text_parts(message: Mapping) -> list[str]:
-    content = message.get("content")
-    if isinstance(content, str):
-        return [content]
-    if isinstance(content, list):
-        return [part["text"] for part in content
-                if isinstance(part, dict) and isinstance(part.get("text"), str)]
-    return []
-
-
 def _call_ids(message: dict) -> set[str]:
     ids = set()
     if message.get("type") == "function_call" and isinstance(message.get("call_id"), str):

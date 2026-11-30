@@ -20,6 +20,7 @@ import signal
 import subprocess
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -30,6 +31,9 @@ from oi_core.tasks.protocol import (
 from .contracts import (
     Fact, FlagCandidate, REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_PROGRESS,
     REPORT_SOLVED, REPORT_STATUSES, REPORT_STUCK, WorkerReport,
+)
+from .supervisor_support import (
+    read_json_file, safe_float as _float, safe_int as _int,
 )
 
 DEFAULT_PARENT_ID = "ctf-router"
@@ -700,13 +704,7 @@ def _write_json(path: Path, value: Any) -> None:
     temporary.replace(path)
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        if not path.is_file() or path.stat().st_size > MAX_STRUCTURED_FILE:
-            return None
-        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return None
+_read_json = partial(read_json_file, max_bytes=MAX_STRUCTURED_FILE)
 
 
 def _read_flags(work_dir: Path, result: Mapping[str, Any]) -> list[FlagCandidate]:
@@ -785,24 +783,6 @@ def _artifacts(work_dir: Path, result: Mapping[str, Any]) -> set[str]:
         artifacts.add(path.name)
         artifacts.add(path.as_posix())
     return artifacts
-
-
-def _int(value: Any, default: int) -> int:
-    if isinstance(value, bool):
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _float(value: Any, default: float) -> float:
-    if isinstance(value, bool):
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 __all__ = [

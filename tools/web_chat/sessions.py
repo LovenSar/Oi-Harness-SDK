@@ -20,12 +20,14 @@ import shutil
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .model import DEFAULT_BASE_URL, DEFAULT_MODEL
 from .providers import ProviderStore
-from .server import ChatSession
+
+if TYPE_CHECKING:
+    from .server import ChatSession
 
 
 def _new_id() -> str:
@@ -102,6 +104,8 @@ class SessionManager:
         record = self._record(session_id)
         if record is None:
             return None
+        from .server import ChatSession
+
         session = ChatSession(
             Path(record["workspace"]), providers=self.providers,
             model=self._model, base_url=self._base_url,

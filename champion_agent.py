@@ -73,7 +73,6 @@ try:
         build_run_limits as _config_build_limits,
         context_window_limit as _config_context_window_limit,
         model_token_limit as _config_model_token_limit,
-        positive_context_window as _config_positive_context_window,
         turn_limit as _config_turn_limit,
     )
     from agent_runtime.domains import ctf_prompt as _ctf_prompt  # noqa: F401
@@ -144,7 +143,7 @@ except ImportError:  # degraded image or an incomplete local install
     ctf_planner_message = has_ctf_planner_message = run_ctf_planner = None
     pick_technique = strategy_record_trial = None
     _config_build_limits = _config_context_window_limit = None
-    _config_model_token_limit = _config_positive_context_window = None
+    _config_model_token_limit = None
     _config_turn_limit = None
     _ctf_prompt = None
     _ctf_result = None
@@ -359,18 +358,6 @@ else:
 _mcp_client = None
 _oob_proc = None
 _oob_raw = Path("/tmp/oob_raw.txt")
-
-
-def start_oob():
-    """§9 工具面：interactsh 带外检测（盲 SSRF/SQLi/XSS）。不可用则优雅降级。"""
-    global _oob_proc, _oob_raw
-    if _ctf_tools_browser is None:
-        return
-    state = _ctf_tools_browser.OobState(proc=_oob_proc, raw_path=_oob_raw)
-    _ctf_tools_browser.start_oob_state(state, environ=os.environ,
-                                       raw_path=_oob_raw)
-    _oob_proc = state.proc
-    _oob_raw = state.raw_path
 
 
 def oob_tool(action):
@@ -797,11 +784,6 @@ def cancellation_stop_reason():
     return "cancelled"
 
 
-def _platform_client():
-    """平台客户端已移除：平台端点与凭据契约属于运行时，由模型自行适配。"""
-    return None
-
-
 def ctfy_api(method, path, body=None, timeout=30):
     """底座不再代为请求平台接口；模型用 bash(curl) 自行调用。"""
     return {"error": "no_platform", "not_started": True}
@@ -1221,18 +1203,6 @@ def context_window_limit(task) -> int | None:
     return _config_context_window_limit(
         task, resolve_context_window=resolve_context_window,
         fallback_tokens=FALLBACK_CONTEXT_WINDOW_TOKENS)
-
-
-def _positive_context_window(value) -> int:
-    if _config_positive_context_window is None:
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("context_window_tokens must be a positive integer") from exc
-        if isinstance(value, bool) or parsed < 1 or str(parsed) != str(value).strip():
-            raise ValueError("context_window_tokens must be a positive integer")
-        return parsed
-    return _config_positive_context_window(value)
 
 
 def _ctf_core_result(stop_reason: str, started: float,

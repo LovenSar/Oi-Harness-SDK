@@ -37,6 +37,7 @@ from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
 from .providers import ProviderStore, fetch_models
+from .sessions import SingleSessionManager
 from .subagents import SUBAGENT_TOOL_SPEC, WebSubagentBridge
 from .tools import WebToolExecutor
 
@@ -870,24 +871,7 @@ class WebApprovalPolicy(CapabilityPolicy):
         return decision
 
 
-class _SingleSessionManager:
-    """Manager facade for callers that still pass one ChatSession to serve()."""
-
-    def __init__(self, session: ChatSession) -> None:
-        self._session = session
-        self.active_id = getattr(session, "session_id", "default")
-
-    @property
-    def active(self) -> ChatSession:
-        return self._session
-
-    def snapshot(self) -> dict[str, Any]:
-        return {"active": self.active_id,
-                "sessions": [{"id": self.active_id, "name": "default",
-                              "workspace": str(self._session.workspace),
-                              "status": self._session.status,
-                              "busy": self._session.busy,
-                              "messages": len(self._session.messages)}]}
+_SingleSessionManager = SingleSessionManager
 
 
 class ChatHandler(BaseHTTPRequestHandler):
@@ -1015,7 +999,11 @@ class ChatHandler(BaseHTTPRequestHandler):
             if not callable(handler):
                 self._json({"error": "session creation is not available"}, 400)
                 return
-            session = handler(str(body.get("name") or ""))
+            try:
+                session = handler(str(body.get("name") or ""))
+            except RuntimeError as exc:
+                self._json({"error": str(exc)}, 400)
+                return
             payload = session.snapshot()
             payload["sessions"] = self.manager.snapshot()
             self._json(payload)

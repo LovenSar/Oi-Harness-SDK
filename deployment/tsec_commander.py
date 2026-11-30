@@ -34,47 +34,26 @@ from tsec_benchmark import (  # noqa: E402
     TSecError, VpnCheckError,
 )
 
+try:  # noqa: E402
+    from ._commander_common import (
+        _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
+        truthy, write_json,
+    )
+except ImportError:  # noqa: E402
+    try:
+        from deployment._commander_common import (
+            _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
+            truthy, write_json,
+        )
+    except ImportError:
+        sys.path.insert(0, str(SELF / "deployment"))
+        from _commander_common import (
+            _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
+            truthy, write_json,
+        )
+
 KNOWN_CATEGORIES = {"web", "pwn", "binary", "crypto", "reverse", "misc",
                     "cloud", "intranet", "forensics", "mobile", "iot"}
-
-
-def load_env(path: Path) -> None:
-    """Load the runtime env; systemd only gives the startup snapshot."""
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        key, value = line.split("=", 1)
-        if key.strip():
-            os.environ[key.strip()] = value.strip().strip('"').strip("'")
-
-
-def env(name: str, default: str = "") -> str:
-    return (os.environ.get(name) or default).strip()
-
-
-def truthy(name: str, default: bool = False) -> bool:
-    raw = env(name)
-    if not raw:
-        return default
-    return raw.lower() not in {"0", "false", "no", "off"}
-
-
-def safe_name(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)[:80] or "task"
-
-
-def write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{time.monotonic_ns()}")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def client() -> TSecBenchmark:
@@ -85,14 +64,6 @@ def client() -> TSecBenchmark:
     # VPN pre-flight is explicit (ensure_vpn runs first); skip the SDK probe
     # here so --list/--dry-run work before the range link exists.
     return TSecBenchmark(base_url=base, token=token, auto_check_vpn=False)
-
-
-def _run(args: list[str], timeout: int = 8) -> bool:
-    try:
-        return subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
 
 
 def ensure_vpn() -> dict[str, Any]:
@@ -132,17 +103,6 @@ def ensure_vpn() -> dict[str, Any]:
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         state["error"] = f"{type(exc).__name__}: {exc}"
     return state
-
-
-def difficulty_rank(challenge: Any) -> int:
-    raw = str(getattr(challenge, "difficulty", "") or "").lower()
-    if raw in {"easy", "1", "beginner", "intro"}:
-        return 0
-    if raw in {"medium", "2"}:
-        return 2
-    if raw in {"hard", "3"}:
-        return 4
-    return 3
 
 
 def pick_challenge(challenges: list[Any], wanted: str = "") -> Any | None:
@@ -220,18 +180,6 @@ def build_task(challenge: Any, started: Any, work: Path, max_turns: int,
     }
     write_json(work / "task.json", task)
     return task
-
-
-def _openai_provider() -> tuple[str, str, str]:
-    """Pick an OpenAI-compatible endpoint; the OI env defaults to Anthropic paths."""
-    key = env("OI_SELF_LLM_API_KEY") or env("LLM_FALLBACK_API_KEY") or env("LLM_API_KEY")
-    base = env("OI_SELF_LLM_BASE_URL") or env("LLM_FALLBACK_BASE_URL") or env("LLM_BASE_URL")
-    model = env("OI_SELF_LLM_MODEL") or env("LLM_FALLBACK_MODEL") or env("LLM_MODEL")
-    if "/anthropic" in base:
-        base = base.split("/anthropic", 1)[0]
-    if not key or not base or not model:
-        raise RuntimeError("no OpenAI-compatible LLM_API_KEY/LLM_BASE_URL/LLM_MODEL")
-    return key, base.rstrip("/"), model
 
 
 def worker_env(work: Path, timeout: int) -> dict[str, str]:

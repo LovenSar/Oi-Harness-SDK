@@ -13,21 +13,12 @@ import urllib.request
 from typing import Any
 
 from .gateway_headers import gateway_session_headers
+from .model_capabilities import positive_int as _positive_int
 
 _CACHE: dict[tuple[str, str], int | None] = {}
 # Used only when the catalog is unavailable; an explicit numeric override still
 # wins. Keeping a bounded fallback is safer than silently disabling compaction.
 FALLBACK_CONTEXT_WINDOW_TOKENS = 262_144
-
-
-def _positive_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return parsed if parsed > 0 else None
 
 
 def _catalog_value(item: dict[str, Any]) -> int | None:

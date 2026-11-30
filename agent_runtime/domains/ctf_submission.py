@@ -5,10 +5,7 @@ testable pieces so the platform and local verifiers share one submission path.
 """
 from __future__ import annotations
 
-import json
 import os
-import re
-import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
@@ -19,8 +16,6 @@ from adapters.ctf.verifier import (
     normalize_ctf_answer,
 )
 from .ctf import CTFModelAdapter  # noqa: F401  (compat re-export surface)
-
-_RATE_LIMIT = re.compile(r"(?:HTTP Error 429\b|\b429\s+Too Many Requests\b)", re.IGNORECASE)
 
 DEFAULT_MAX_REJECTIONS = 3
 _UNLIMITED = {"", "0", "none", "off", "unlimited"}
@@ -53,14 +48,6 @@ def submission_rejection_limit(task: Mapping[str, Any], *, environ=None) -> int 
     if value < 1:
         raise ValueError("max_rejections must be a positive integer or 0/null")
     return value
-
-
-def is_rate_limited(response: Any) -> bool:
-    if not isinstance(response, Mapping):
-        return False
-    status = response.get("status_code", response.get("status"))
-    return bool(status == 429 or str(status) == "429"
-                or _RATE_LIMIT.search(str(response.get("error", ""))))
 
 
 @dataclass
@@ -112,18 +99,6 @@ class SubmissionState:
             question_id = (question_id.strip() if isinstance(question_id, str)
                            and question_id.strip() else default_question)
             self.record_rejection(question_id)
-
-
-def post_submission(*_args, **_kwargs) -> dict:
-    """平台提交不由底座发起：端点、字段与凭据由模型按平台文档适配。"""
-    return {"error": "the harness does not post platform submissions.",
-            "not_started": True}
-
-
-def submission_receipt_text(*_args, **_kwargs) -> str:
-    """底座不再解释平台回执；模型自行读取 HTTP 状态与响应体。"""
-    return ("Error: the harness does not interpret platform receipts. "
-            "Submit through the platform endpoint and read its response yourself.")
 
 
 def adjudicate_answer(task: Mapping[str, Any], question_id: str, answer: Any, *,

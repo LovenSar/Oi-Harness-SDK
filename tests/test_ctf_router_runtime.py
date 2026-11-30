@@ -390,21 +390,6 @@ def test_capacity_error_clamps_slots_to_the_platform_limit(board):
     assert len([task for task in worker.starts if task.mode == "solve"]) == 2
 
 
-def test_submission_waits_during_platform_backoff(board):
-    seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
-    worker = FakeWorker(_idle)
-    clock = FakeClock()
-    supervisor = make_supervisor(board, platform, worker, clock)
-    supervisor._capacity_until = clock.now + 60
-
-    assert supervisor._prepare_submission("C1") is False
-    assert platform.start_calls == []
-    assert any(event["kind"] == "submission_deferred"
-               and event["payload"]["reason"] == "platform_backoff"
-               for event in board.events())
-
-
 def test_competition_pause_waits_without_parking_challenges(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
@@ -1678,20 +1663,6 @@ def test_qa_only_challenge_runs_without_starting_an_instance(board):
     assert supervisor._local_first_reason(challenge) == "qa_only_no_instance"
 
 
-def test_qa_submission_does_not_need_a_platform_slot(board):
-    seed(board, ["QA1", "C1", "C2", "C3"])
-    platform = FakePlatform(board.list_challenges())
-    platform.metadata["QA1"] = {"category": "misc", "is_qa_only": True}
-    worker = FakeWorker(_idle)
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
-    for code in ("C1", "C2", "C3"):
-        board.acquire_lease(code, "worker-1", ttl_seconds=600)
-    supervisor._local_codes.add("QA1")
-
-    assert supervisor._prepare_submission("QA1") is True
-    assert len(board.active_leases()) == 3
-
-
 def test_remote_pwn_keeps_a_lease_and_starts_a_container(board):
     seed(board, ["PWN1"])
     platform = FakePlatform(board.list_challenges())
@@ -1737,46 +1708,6 @@ def test_a_local_flag_candidate_is_recorded_without_a_router_submission(board):
         "REV1", "flag", "flag{local123}") == "recorded"
     assert board.get_challenge("REV1").status != "solved"
     assert board.active_leases() == []
-
-
-def test_a_local_flag_preempts_a_quiet_interactive_solver(board, tmp_path):
-    seed(board, ["WEB1", "REV1"])
-    platform = FakePlatform(board.list_challenges())
-    platform.metadata["WEB1"] = {
-        "category": "web", "description": "connect to the web service",
-    }
-    platform.metadata["REV1"] = {
-        "category": "reverse",
-        "description": "offline binary attachment; recover the flag locally",
-        "attachments": ["rev1.zip"],
-    }
-    worker = FakeWorker(_idle, auto_stop=False)
-    clock = FakeClock()
-    supervisor = make_supervisor(board, platform, worker, clock,
-                                 active_slots=1, workers=5)
-    lease = board.acquire_lease("WEB1", "worker-1")
-    task = WorkerTask(
-        worker_id="worker-1", challenge_code="WEB1", intent_id="intent-web",
-        work_dir=tmp_path / "work" / "WEB1", budget_seconds=300)
-    supervisor._handles["worker-1"] = worker.start(task)
-    current = board.get_challenge("WEB1")
-    board.upsert_challenges([replace(
-        current, container_status="available",
-        container_addr="nc 127.0.0.1 10001")])
-    supervisor._leases_started[lease.lease_id] = clock()
-    supervisor._progress_at["WEB1"] = clock() - 120
-    supervisor._last_report["WEB1"] = "no_progress"
-    supervisor._no_progress["WEB1"] = 2
-    supervisor._local_codes.add("REV1")
-
-    assert supervisor._prepare_submission("REV1") is True
-
-    assert "worker-1" not in supervisor._handles
-    assert worker.handles[0].stopped is True
-    assert platform.close_calls == ["WEB1"]
-    assert platform.start_calls == ["REV1"]
-    assert board.get_challenge("WEB1").status == "open"
-    assert {item.challenge_code for item in board.active_leases()} == {"REV1"}
 
 
 def test_local_worker_can_promote_to_a_live_slot_from_its_evidence(board):
@@ -2015,39 +1946,6 @@ def test_parked_retry_respects_the_cooldown(board):
 
     assert not any(event["kind"] == "challenge_resumed" for event in board.events())
     assert board.get_challenge("C1").status == "parked"
-
-
-def test_non_local_claim_defers_submission_without_a_container(board):
-    seed(board, ["S1"])
-    platform = FakePlatform(board.list_challenges())
-    worker = FakeWorker(_idle)
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
-
-    assert supervisor._prepare_submission("S1") is False
-    assert board.active_leases() == []
-    assert any(event["kind"] == "submission_deferred"
-               for event in board.events())
-
-
-def test_scout_flag_can_start_a_temporary_submission_instance(board):
-    seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
-    worker = FakeWorker([{
-        "status": "solved",
-        "flags": [{"value": "flag{scout}", "question_id": "flag",
-                   "evidence_ref": "notes.md"}],
-        "artifacts": ["notes.md"],
-    }])
-    supervisor = make_supervisor(board, platform, worker, FakeClock(),
-                                 active_slots=1, workers=1)
-
-    assert supervisor._fill_scouts() == 1
-    assert worker.starts[0].mode == "scout"
-    supervisor.poll_workers()
-
-    assert "C1" in supervisor._submission_recovery
-    assert supervisor._prepare_submission("C1") is True
-    assert platform.start_calls == ["C1"]
 
 
 def test_a_ready_instance_without_an_address_can_still_record_a_candidate(board):

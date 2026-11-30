@@ -2,8 +2,7 @@ import unittest
 
 from agent_runtime.domains.ctf_submission import (
     SubmissionState, adjudicate_answer, local_answer_verifier,
-    post_submission, record_answer_text, submission_receipt_text,
-    submission_rejection_limit)
+    record_answer_text, submission_rejection_limit)
 from agent_runtime.verifier import LocalVerifier, normalize_answer, submission_value
 
 
@@ -52,79 +51,6 @@ class SubmissionStateTests(unittest.TestCase):
         # attempts_remaining 属于平台运行时字段，底座不再据此推断配额耗尽。
         state.restore({"questions": [{"id": "flag", "attempts_remaining": 0}]}, [])
         self.assertEqual(state.exhausted, set())
-
-
-class PostSubmissionTests(unittest.TestCase):
-    """平台提交不由底座发起：这里只保证不会替模型发请求或重试。"""
-
-    def test_harness_does_not_post_or_retry_platform_submissions(self):
-        calls = []
-
-        def post(method, path, payload, timeout=30):
-            calls.append(payload)
-            return {"error": "HTTP Error 429: Too Many Requests",
-                    "status_code": 429, "retry_after": 0}
-
-        receipt = post_submission(post, instance_id="i", question_id="flag",
-                                  answer="FLAG{x}", max_retry_delay=60,
-                                  sleep=lambda _: None)
-        self.assertEqual(calls, [])
-        self.assertTrue(receipt["not_started"])
-        self.assertIn("does not post platform submissions", receipt["error"])
-
-    def test_cancel_prevents_any_request(self):
-        class Cancel:
-            def is_set(self):
-                return True
-
-        def post(*args, **kwargs):
-            raise AssertionError("must not post")
-
-        receipt = post_submission(post, instance_id="i", question_id="flag",
-                                  answer="x", cancel_event=Cancel())
-        self.assertTrue(receipt["not_started"])
-        self.assertIn("does not post platform submissions", receipt["error"])
-
-    def test_deadline_prevents_any_request(self):
-        def post(*args, **kwargs):
-            raise AssertionError("must not post")
-
-        receipt = post_submission(post, instance_id="i", question_id="flag",
-                                  answer="x", deadline=0)
-        self.assertTrue(receipt["not_started"])
-        self.assertIn("does not post platform submissions", receipt["error"])
-
-
-class ReceiptTextTests(unittest.TestCase):
-    def test_receipt_text_is_an_explicit_error_for_any_response(self):
-        state = SubmissionState()
-        texts = [
-            submission_receipt_text(
-                {"error": "submission not started because the run was cancelled.",
-                 "not_started": True}, "flag", state),
-            submission_receipt_text(
-                {"error": "HTTP Error 429: Too Many Requests", "status_code": 429},
-                "flag", state),
-            submission_receipt_text({"error": "timeout"}, "flag", state),
-        ]
-        for text in texts:
-            self.assertTrue(text.startswith("Error:"))
-            self.assertIn("does not interpret platform receipts", text)
-            self.assertIn("read its response yourself", text)
-        self.assertEqual(state.attempt_counts, {})
-
-    def test_third_rejection_stops_the_question(self):
-        state = SubmissionState()
-        for _ in range(2):
-            self.assertFalse(state.record_rejection("flag"))
-            self.assertTrue(state.can_submit("flag"))
-        self.assertTrue(state.record_rejection("flag"))
-        self.assertFalse(state.can_submit("flag"))
-        self.assertEqual(state.attempt_counts, {"flag": 3})
-        # 回执文案不再承担计数，只声明底座不解释平台回执。
-        text = submission_receipt_text({"correct": False}, "flag", state)
-        self.assertTrue(text.startswith("Error:"))
-        self.assertIn("does not interpret platform receipts", text)
 
 
 class AdjudicationTests(unittest.TestCase):
