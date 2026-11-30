@@ -403,6 +403,16 @@ function finishActivity(status) {
   activityChars = 0;
   activityTools = 0;
 }
+function addActivityText(text) {
+  const activity = ensureActivity();
+  const wrap = el('div', 'msg assistant');
+  wrap.appendChild(el('div', 'role', 'assistant'));
+  const bubble = el('div', 'bubble', text);
+  wrap.appendChild(bubble);
+  activity.body.appendChild(wrap);
+  clampBubble(wrap, bubble);
+  scrollChat();
+}
 function ensureThink() {
   if (currentThink) return currentThink;
   const activity = ensureActivity();
@@ -924,9 +934,14 @@ function onEvent(event) {
     updateActivitySummary();
   }
   else if (kind === 'model_response') {
-    if (!currentAnswerWrap && data.text) addAssistant(data.text);
+    const hasTools = Number(data.tool_calls || 0) > 0;
+    if (!currentAnswerWrap && data.text) {
+      if (hasTools) addActivityText(data.text);
+      else addAssistant(data.text);
+    }
     if (currentAnswerWrap) {
-      clampBubble(currentAnswerWrap.wrap, currentAnswerWrap.bubble);
+      if (hasTools) ensureActivity().body.appendChild(currentAnswerWrap.wrap);
+      else clampBubble(currentAnswerWrap.wrap, currentAnswerWrap.bubble);
     }
     addEvent('model_response',
       data.finish_reason + (data.citation_count ? ' · ' + data.citation_count + ' citations' : ''),

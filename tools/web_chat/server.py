@@ -318,6 +318,7 @@ class ChatSession:
             "model_response",
             text=str(getattr(response, "text", "") or ""),
             finish_reason=str(getattr(response, "finish_reason", "") or ""),
+            tool_calls=len(getattr(response, "tool_calls", ()) or ()),
             input_tokens=getattr(response, "input_tokens", None),
             output_tokens=getattr(response, "output_tokens", None),
             reasoning_chars=len(reasoning),

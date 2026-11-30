@@ -290,6 +290,10 @@ class ToolEventTests(unittest.TestCase):
                              and event.get("event_kind") == "tool_completed"]
                 self.assertTrue(completed)
                 self.assertEqual(completed[0]["payload"]["output_preview"], "ok")
+                responses = [event for event in events
+                             if event["kind"] == "model_response"]
+                self.assertEqual(responses[0]["tool_calls"], 1)
+                self.assertEqual(responses[-1]["tool_calls"], 0)
             finally:
                 session.close()
 
