@@ -19,7 +19,7 @@ from oi_core.tasks.subagent import (
     SubagentReceipt,
     SubagentRequest,
 )
-from oi_core.tools import ToolSpec
+from oi_core.tools import ToolEffect, ToolSpec
 
 SUBAGENT_INSTRUCTION = """
 You are a sub-agent. You run in this process with your own conversation and
@@ -30,7 +30,11 @@ and report what you found; do not ask the user anything.
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
     ("label", "max_turns", "max_request_attempts", "max_model_tokens"),
-    capabilities=("subagent.dispatch",), max_output_chars=8000)
+    effect=ToolEffect.WRITE, capabilities=("subagent.dispatch",),
+    max_output_chars=8000,
+    # Every call owns its own child session, so several children may run at
+    # the same time inside one batch. This matches the local chat surface.
+    concurrent_safe=True)
 
 
 def subagent_receipt_text(receipt: SubagentReceipt) -> str:
