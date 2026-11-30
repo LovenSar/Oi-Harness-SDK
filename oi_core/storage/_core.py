@@ -422,9 +422,9 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             if source is None:
                 raise RuntimeStoreError(
                     f"session {source_session_id} does not exist")
-            if source["status"] == "running":
+            if source["status"] != "idle":
                 raise RuntimeStoreError(
-                    "cannot fork a session while a run is active")
+                    "cannot fork a session unless it is idle")
             if db.execute("SELECT 1 FROM sessions WHERE id=?",
                           (new_session_id,)).fetchone() is not None:
                 raise RuntimeStoreError(f"session {new_session_id} already exists")
@@ -449,13 +449,39 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 (source_session_id,)).fetchall()
             if up_to_ordinal is not None:
                 rows = [row for row in rows if row["ordinal"] < up_to_ordinal]
+            ordinal_map = {row["ordinal"]: ordinal
+                           for ordinal, row in enumerate(rows)}
             db.execute("INSERT INTO sessions VALUES (?, 'idle', ?, ?, ?)",
                        (new_session_id, _json(metadata), now, now))
             for ordinal, row in enumerate(rows):
+                message_json = row["message_json"]
+                try:
+                    message = json.loads(message_json)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeStoreError(
+                        f"session {source_session_id} has corrupt message data") from exc
+                scope = message.get("_summary_scope") if isinstance(message, dict) else None
+                if isinstance(scope, dict) and type(scope.get("end")) is int:
+                    # Summary scopes refer to the source session's DB ordinals.
+                    # Forked messages are renumbered densely, so translate the
+                    # folded boundary or resume would discard later messages.
+                    source_end = min(scope["end"], row["ordinal"] - 1)
+                    mapped = [new_ordinal for old_ordinal, new_ordinal
+                              in ordinal_map.items()
+                              if old_ordinal <= source_end]
+                    target_end = max(mapped, default=-1)
+                    source_start = scope.get("start")
+                    mapped_start = [new_ordinal for old_ordinal, new_ordinal
+                                    in ordinal_map.items()
+                                    if type(source_start) is int
+                                    and source_start <= old_ordinal <= source_end]
+                    scope["start"] = min(mapped_start, default=target_end)
+                    scope["end"] = target_end
+                    message_json = _json(message)
                 db.execute(
                     "INSERT INTO messages VALUES (?, ?, NULL, ?, ?, ?)",
                     (new_session_id, ordinal, row["source"],
-                     row["message_json"], row["created_at"]))
+                     message_json, row["created_at"]))
         return {"session_id": new_session_id,
                 "source_session_id": source_session_id,
                 "message_count": len(rows),

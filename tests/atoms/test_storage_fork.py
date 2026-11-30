@@ -47,6 +47,35 @@ class TestForkSession:
         assert store.load_messages("s1") == messages
         assert store.message_max_ordinal("s1") == 2
 
+    def test_fork_remaps_compact_summary_scope_when_source_ordinals_have_gaps(self, store):
+        _seed(store, count=5)
+        store.append_messages("s1", [{
+            "role": "assistant", "content": "[COMPACTED CONTEXT]\\nsummary",
+            "_summary_scope": {"start": 0, "end": 4},
+        }], source="summary")
+        store.append_messages("s1", [{
+            "role": "user", "content": "message after the summary",
+        }])
+        # Simulate messages moved from the hot table to messages_archive.
+        with store._transaction() as db:
+            rows = db.execute(
+                "SELECT session_id, ordinal, run_id, source, message_json, created_at "
+                "FROM messages WHERE session_id=? AND ordinal IN (0,1)",
+                ("s1",)).fetchall()
+            for row in rows:
+                db.execute(
+                    "INSERT INTO messages_archive "
+                    "(session_id, ordinal, run_id, source, message_json, created_at, archived_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (*tuple(row), 0.0))
+            db.execute("DELETE FROM messages WHERE session_id=? AND ordinal IN (0,1)",
+                       ("s1",))
+
+        store.fork_session("s1", "fork-summary")
+        resumed = store.load_messages_for_resume("fork-summary")
+        assert [item.get("content") for item in resumed] == [
+            "[COMPACTED CONTEXT]\\nsummary", "message after the summary"]
+
     def test_a_fork_can_start_a_run(self, store):
         _seed(store)
         store.fork_session("s1", "fork-4")
@@ -65,6 +94,31 @@ class TestForkSession:
         store.begin_run("s2", "r2", [{"role": "user", "content": "working"}])
         with pytest.raises(RuntimeStoreError):
             store.fork_session("s2", "fork-6")
+
+    def test_waiting_approval_source_is_rejected(self, store):
+        store.create_session("s-waiting", {})
+        with store._transaction() as db:
+            db.execute("UPDATE sessions SET status='waiting_approval' WHERE id=?",
+                       ("s-waiting",))
+        with pytest.raises(RuntimeStoreError, match="unless it is idle"):
+            store.fork_session("s-waiting", "fork-waiting")
+
+    def test_concurrent_forks_with_same_target_have_one_winner(self, store):
+        from concurrent.futures import ThreadPoolExecutor
+
+        _seed(store, count=3)
+
+        def fork():
+            try:
+                return store.fork_session("s1", "fork-race")["session_id"]
+            except RuntimeStoreError:
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _index: fork(), range(2)))
+        assert results.count("fork-race") == 1
+        assert results.count("rejected") == 1
+        assert store.load_messages("fork-race") == store.load_messages("s1")
 
 
 class TestRewindSession:
