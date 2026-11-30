@@ -44,6 +44,15 @@ python -m tools.web_chat --port 8767 --workspace _temp/web_chat
 - 右下角固定浮层显示：实时 `tok/s`（2 秒滑动窗口）、本任务累计估算 token
   （字符数 / 4）、上次运行的真实 `input/output`（网关 usage）。
 
+## 会话与工作区
+
+- 左侧栏列出所有会话；「+ 新会话」新建一个并切换过去；双击会话名可重命名。
+- 每个会话在 `<workspace>/sessions/<id>/` 下有独立目录：
+  - `journal/runtime.db`、`journal/events.jsonl`
+  - 该会话里 `bash` / `read_file` / `write_file` 产生的所有文件
+- 切换会话时，对话、事件流、工具沙箱一起切换；旧会话的 journal 不受影响。
+- 索引在 `<workspace>/sessions/index.json`，重启后恢复。
+
 ## 供应商与模型
 
 页头 ⚙ 打开配置面板：

@@ -116,7 +116,8 @@ class ChatSession:
                  base_url: str | None = None, context_window: int = 32000,
                  compact_budget: int = 16000, adapter: Any | None = None,
                  executor: Any | None = None, use_journal: bool = True,
-                 session_id: str = "web-chat") -> None:
+                 session_id: str = "web-chat",
+                 providers: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.hub = EventHub()
@@ -134,7 +135,7 @@ class ChatSession:
         self.executor.subagent_bridge = self.subagent_bridge
         self.subagent_max_turns = 6
         self.active_run_id = ""
-        self.providers = ProviderStore(
+        self.providers = providers if providers is not None else ProviderStore(
             self.workspace, default_base_url=getattr(self.adapter, "base_url", ""),
             default_model=getattr(self.adapter, "model", ""))
         active = self.providers.active
@@ -744,8 +745,32 @@ class WebApprovalPolicy(CapabilityPolicy):
         return decision
 
 
+class _SingleSessionManager:
+    """Manager facade for callers that still pass one ChatSession to serve()."""
+
+    def __init__(self, session: ChatSession) -> None:
+        self._session = session
+        self.active_id = getattr(session, "session_id", "default")
+
+    @property
+    def active(self) -> ChatSession:
+        return self._session
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"active": self.active_id,
+                "sessions": [{"id": self.active_id, "name": "default",
+                              "workspace": str(self._session.workspace),
+                              "status": self._session.status,
+                              "busy": self._session.busy,
+                              "messages": len(self._session.messages)}]}
+
+
 class ChatHandler(BaseHTTPRequestHandler):
-    session: ChatSession
+    manager: Any = None
+
+    @property
+    def session(self) -> ChatSession:
+        return self.manager.active
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
@@ -779,7 +804,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._send(200, PAGE, "text/html; charset=utf-8")
             return
         if path == "/api/state":
-            self._json(self.session.snapshot())
+            payload = self.session.snapshot()
+            payload["sessions"] = self.manager.snapshot()
+            self._json(payload)
+            return
+        if path == "/api/sessions":
+            self._json(self.manager.snapshot())
             return
         if path == "/api/providers":
             self._json(self.session.providers.snapshot())
@@ -832,6 +862,33 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.session.reset()
             self._json({"ok": True})
             return
+        if path == "/api/sessions":
+            handler = getattr(self.manager, "create", None)
+            if not callable(handler):
+                self._json({"error": "session creation is not available"}, 400)
+                return
+            session = handler(str(body.get("name") or ""))
+            payload = session.snapshot()
+            payload["sessions"] = self.manager.snapshot()
+            self._json(payload)
+            return
+        if path == "/api/sessions/select":
+            session_id = str(body.get("session_id") or "")
+            selector = getattr(self.manager, "select", None)
+            session = selector(session_id) if callable(selector) else None
+            if session is None:
+                self._json({"error": "unknown session"}, 404)
+                return
+            payload = session.snapshot()
+            payload["sessions"] = self.manager.snapshot()
+            self._json(payload)
+            return
+        if path == "/api/sessions/rename":
+            rename = getattr(self.manager, "rename", None)
+            ok = bool(rename(str(body.get("session_id") or ""),
+                             str(body.get("name") or ""))) if callable(rename) else False
+            self._json({"ok": ok, "sessions": self.manager.snapshot()})
+            return
         self._json({"error": "not found"}, 404)
 
     def _stream_events(self) -> None:
@@ -847,9 +904,17 @@ class ChatHandler(BaseHTTPRequestHandler):
                 cursor = max(0, int(last_event_id))
             except ValueError:
                 cursor = 0
+        current = self.session
+        current_id = self.manager.active_id
         try:
             while True:
-                events = self.session.hub.wait(cursor, 15)
+                if self.manager.active_id != current_id:
+                    current_id = self.manager.active_id
+                    current = self.manager.active
+                    cursor = 0
+                    self.wfile.write(b": switched\n\n")
+                    self.wfile.flush()
+                events = current.hub.wait(cursor, 15)
                 if not events:
                     self.wfile.write(b": ping\n\n")
                 for event in events:
@@ -862,8 +927,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
 
 
-def serve(session: ChatSession, host: str = "127.0.0.1", port: int = 8767) -> ThreadingHTTPServer:
-    ChatHandler.session = session
+def serve(target: Any, host: str = "127.0.0.1", port: int = 8767) -> ThreadingHTTPServer:
+    """Accept a SessionManager or a single ChatSession (wrapped for tests)."""
+    if hasattr(target, "active") and hasattr(target, "snapshot"):
+        ChatHandler.manager = target
+    else:
+        ChatHandler.manager = _SingleSessionManager(target)
     return ThreadingHTTPServer((host, port), ChatHandler)
 
 

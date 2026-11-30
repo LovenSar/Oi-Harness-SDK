@@ -264,21 +264,22 @@ def run(args: argparse.Namespace) -> int:
         return 1
     atexit.register(release_lock, port)
 
-    from tools.web_chat.server import ChatSession, serve
+    from tools.web_chat.server import serve
+    from tools.web_chat.sessions import SessionManager
 
-    session = ChatSession(
+    manager = SessionManager(
         workspace, model=args.model, base_url=args.base_url,
         context_window=args.context_window, compact_budget=args.compact_budget)
-    server = serve(session, host, port)
+    server = serve(manager, host, port)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
     url = f"http://{host}:{port}/"
     print("")
     print(f"Oi Web Console  {url}")
-    print(f"workspace={workspace}")
-    print(f"model={getattr(session.adapter, 'model', '')} "
-          f"journal={session.journal_dir}")
+    print(f"workspace={workspace}  sessions={manager.sessions_dir}")
+    print(f"model={getattr(manager.active.adapter, 'model', '')} "
+          f"active={manager.active_id}")
     print("Ctrl+C to stop (or `python main.py --stop` from another terminal)")
     if not args.no_browser:
         webbrowser.open(url)
@@ -298,7 +299,7 @@ def run(args: argparse.Namespace) -> int:
         except Exception:
             pass
         try:
-            session.close()
+            manager.close_all()
         except Exception:
             pass
         release_lock(port)

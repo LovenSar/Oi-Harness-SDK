@@ -27,7 +27,21 @@ PAGE = """<!DOCTYPE html>
            border-radius: 8px; border: 1px solid var(--line); background: #fff; }
   header .status { background: #eef2f7; }
   header .status.running { background: #e8f1ff; color: var(--accent); }
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 460px; }
+  main { flex: 1; min-height: 0; display: grid;
+         grid-template-columns: 210px 1fr 440px; }
+  #sessions { border-right: 1px solid var(--line); background: var(--panel);
+              display: flex; flex-direction: column; min-height: 0; }
+  #new-session { margin: 10px; padding: 8px; border-radius: 8px;
+                 border: 1px dashed var(--line); background: #fff; cursor: pointer; }
+  #new-session:hover { background: #f2f5f9; }
+  #session-list { flex: 1; overflow: auto; padding: 0 8px 8px; }
+  .session-item { padding: 8px 10px; border-radius: 8px; cursor: pointer;
+                  border: 1px solid transparent; margin-bottom: 4px; }
+  .session-item:hover { background: #f2f5f9; }
+  .session-item.active { background: #e8f1ff; border-color: #cfe0ff; }
+  .session-item b { display: block; font-size: 12.5px; font-weight: 600;
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .session-item span { color: var(--muted); font-size: 11px; }
   #left { display: flex; flex-direction: column; min-height: 0; }
   #chat { flex: 1; overflow: auto; padding: 16px 16px 74px; }
   .msg { margin: 0 0 12px; max-width: 860px; }
@@ -100,8 +114,10 @@ PAGE = """<!DOCTYPE html>
            box-shadow: 0 4px 14px rgba(0,0,0,.18); min-width: 190px; }
   #stats .row { display: flex; justify-content: space-between; gap: 12px; }
   #stats b { color: #93c5fd; font-weight: 650; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; }
+  @media (max-width: 1100px) { main { grid-template-columns: 170px 1fr; }
     aside { display: none; } }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; }
+    #sessions { display: none; } }
   button.icon { border: 1px solid var(--line); background: #fff; border-radius: 8px;
                 width: 30px; height: 26px; cursor: pointer; font-size: 14px; }
   .modal { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 50;
@@ -216,6 +232,10 @@ PAGE = """<!DOCTYPE html>
   </div>
 </div>
 <main>
+  <nav id="sessions">
+    <button id="new-session">+ 新会话</button>
+    <div id="session-list"></div>
+  </nav>
   <section id="left">
     <div id="chat"><div class="empty" id="chat-empty">发一条消息开始。思考、工具调用与内核事件在右侧。</div></div>
     <div id="compose">
@@ -259,6 +279,8 @@ const runTokEl = document.getElementById('runtok');
 let busy = false;
 let toolCards = {};
 let agentRecords = {};
+const sessionList = document.getElementById('session-list');
+let sessionsData = {active: '', sessions: []};
 let currentThink = null;
 let currentAnswer = null;
 let currentAnswerWrap = null;
@@ -445,6 +467,65 @@ function setBusy(value, text) {
   statusEl.textContent = text || (value ? 'running' : 'idle');
   statusEl.className = 'status' + (value ? ' running' : '');
 }
+function renderSessions() {
+  sessionList.innerHTML = '';
+  (sessionsData.sessions || []).forEach((session) => {
+    const item = el('div', 'session-item' +
+      (session.id === sessionsData.active ? ' active' : ''));
+    item.appendChild(el('b', '', session.name));
+    item.appendChild(el('span', '',
+      (session.busy ? 'running · ' : '') + (session.messages || 0) + ' 条消息'));
+    item.title = session.workspace || '';
+    item.onclick = () => selectSession(session.id);
+    item.ondblclick = () => renameSession(session);
+    sessionList.appendChild(item);
+  });
+}
+function resetView() {
+  chat.innerHTML = '';
+  eventsPane.innerHTML = '';
+  logsPane.innerHTML = '';
+  agentRecords = {};
+  toolCards = {};
+  currentThink = null;
+  currentAnswer = null;
+  currentAnswerWrap = null;
+  document.querySelectorAll('.approval').forEach((node) => node.remove());
+  renderSubagents();
+  resetLive();
+  chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
+}
+async function switchSession(request) {
+  const response = await fetch(request.path, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(request.body)
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    addLog('error', data.error || ('HTTP ' + response.status));
+    return false;
+  }
+  resetView();
+  await refresh();
+  connectEvents();
+  return true;
+}
+function selectSession(sessionId) {
+  return switchSession({path: '/api/sessions/select', body: {session_id: sessionId}});
+}
+function newSession() {
+  return switchSession({path: '/api/sessions', body: {name: ''}});
+}
+async function renameSession(session) {
+  const name = prompt('会话名称', session.name);
+  if (!name || name === session.name) return;
+  await fetch('/api/sessions/rename', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({session_id: session.id, name: name})
+  });
+  refresh();
+}
+
 function resetLive() {
   currentThink = null;
   currentAnswer = null;
@@ -474,6 +555,8 @@ async function refresh() {
   try {
     const res = await fetch('/api/state');
     const data = await res.json();
+    sessionsData = data.sessions || sessionsData;
+    renderSessions();
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     stateEl.textContent = JSON.stringify({
@@ -526,10 +609,15 @@ document.querySelectorAll('.tabs button').forEach((button) => {
   });
 });
 
-const source = new EventSource('/api/events');
-source.onopen = () => { metaEl.textContent = 'connected'; refresh(); };
-source.onerror = () => { metaEl.textContent = 'reconnecting…'; };
-source.onmessage = (event) => {
+let source = null;
+function connectEvents() {
+  if (source) source.close();
+  source = new EventSource('/api/events');
+  source.onopen = () => { metaEl.textContent = 'connected'; refresh(); };
+  source.onerror = () => { metaEl.textContent = 'reconnecting…'; };
+  source.onmessage = onEvent;
+}
+function onEvent(event) {
   let data;
   try { data = JSON.parse(event.data); } catch (err) { return; }
   const kind = data.kind || '';
@@ -630,7 +718,7 @@ source.onmessage = (event) => {
     chat.appendChild(note);
     resetLive();
   }
-};
+}
 // -- provider / model settings -------------------------------------
 const settingsBtn = document.getElementById('settings-btn');
 const settingsModal = document.getElementById('settings-modal');
@@ -812,9 +900,11 @@ document.getElementById('pf-cancel').onclick = () => {
   providerView.classList.remove('hidden');
 };
 document.getElementById('pf-save').onclick = saveProvider;
+document.getElementById('new-session').onclick = newSession;
 
 renderSubagents();
 refresh();
+connectEvents();
 </script>
 </body>
 </html>

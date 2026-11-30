@@ -1,0 +1,198 @@
+"""Conversation sessions: one directory per session, switchable from the UI.
+
+Layout::
+
+    <base>/providers.json          # global provider layout (no keys)
+    <base>/sessions/index.json     # session records + active id
+    <base>/sessions/<id>/          # one session
+        journal/runtime.db
+        journal/events.jsonl
+        ... tool files created by bash/read_file/write_file
+
+Every session owns its journal and working directory, so switching a session
+switches the conversation, the tool sandbox and the event stream together.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from .model import DEFAULT_BASE_URL, DEFAULT_MODEL
+from .providers import ProviderStore
+from .server import ChatSession
+
+
+def _new_id() -> str:
+    return time.strftime("s-%Y%m%d-%H%M%S-") + uuid4().hex[:6]
+
+
+class SessionManager:
+    """Owns every open ChatSession plus the on-disk index."""
+
+    def __init__(self, base_workspace: Path, *, providers: ProviderStore | None = None,
+                 model: str | None = None, base_url: str | None = None,
+                 context_window: int = 32000, compact_budget: int = 16000) -> None:
+        self.base = Path(base_workspace).resolve()
+        self.base.mkdir(parents=True, exist_ok=True)
+        self.sessions_dir = self.base / "sessions"
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        self.index_path = self.sessions_dir / "index.json"
+        default_base = (base_url or os.environ.get("OI_WEB_BASE_URL")
+                        or DEFAULT_BASE_URL)
+        default_model = (model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL)
+        self.providers = providers or ProviderStore(
+            self.base, default_base_url=default_base, default_model=default_model)
+        self._model = model
+        self._base_url = base_url
+        self._context_window = context_window
+        self._compact_budget = compact_budget
+        self.records: list[dict[str, Any]] = []
+        self._sessions: dict[str, ChatSession] = {}
+        self.active_id = ""
+        self._load()
+
+    # -- index --------------------------------------------------------
+    def _load(self) -> None:
+        if self.index_path.is_file():
+            try:
+                data = json.loads(self.index_path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+            self.records = [record for record in data.get("sessions") or []
+                            if isinstance(record, dict) and record.get("id")]
+            self.active_id = str(data.get("active") or "")
+        if not self.records:
+            record = self._new_record("会话 1")
+            self.records = [record]
+            self.active_id = record["id"]
+        if self.active_id not in {record["id"] for record in self.records}:
+            self.active_id = self.records[0]["id"]
+        self._save_index()
+        self._instantiate(self.active_id)
+
+    def _save_index(self) -> None:
+        payload = {"active": self.active_id,
+                   "sessions": [{"id": record["id"], "name": record["name"],
+                                 "created": record["created"],
+                                 "workspace": record["workspace"]}
+                                for record in self.records]}
+        self.index_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def _new_record(self, name: str) -> dict[str, Any]:
+        session_id = _new_id()
+        workspace = self.sessions_dir / session_id
+        workspace.mkdir(parents=True, exist_ok=True)
+        return {"id": session_id, "name": name.strip() or session_id,
+                "created": time.time(), "workspace": str(workspace)}
+
+    # -- sessions -----------------------------------------------------
+    def _instantiate(self, session_id: str) -> ChatSession | None:
+        if session_id in self._sessions:
+            return self._sessions[session_id]
+        record = self._record(session_id)
+        if record is None:
+            return None
+        session = ChatSession(
+            Path(record["workspace"]), providers=self.providers,
+            model=self._model, base_url=self._base_url,
+            context_window=self._context_window,
+            compact_budget=self._compact_budget)
+        self._sessions[session_id] = session
+        return session
+
+    def _record(self, session_id: str) -> dict[str, Any] | None:
+        return next((record for record in self.records
+                     if record["id"] == session_id), None)
+
+    @property
+    def active(self) -> ChatSession:
+        session = self._sessions.get(self.active_id)
+        if session is None:
+            session = self._instantiate(self.active_id)
+        assert session is not None
+        return session
+
+    def create(self, name: str = "") -> ChatSession:
+        record = self._new_record(name or f"会话 {len(self.records) + 1}")
+        self.records.append(record)
+        self.active_id = record["id"]
+        self._save_index()
+        session = self._instantiate(record["id"])
+        assert session is not None
+        return session
+
+    def select(self, session_id: str) -> ChatSession | None:
+        if self._record(session_id) is None:
+            return None
+        self.active_id = session_id
+        self._save_index()
+        return self._instantiate(session_id)
+
+    def rename(self, session_id: str, name: str) -> bool:
+        record = self._record(session_id)
+        if record is None or not name.strip():
+            return False
+        record["name"] = name.strip()
+        self._save_index()
+        return True
+
+    def snapshot(self) -> dict[str, Any]:
+        items = []
+        for record in self.records:
+            session = self._sessions.get(record["id"])
+            items.append({
+                "id": record["id"], "name": record["name"],
+                "created": record["created"], "workspace": record["workspace"],
+                "status": session.status if session is not None else "idle",
+                "busy": bool(session.busy) if session is not None else False,
+                "messages": len(session.messages) if session is not None else 0,
+            })
+        return {"active": self.active_id, "sessions": items}
+
+    def close_all(self) -> None:
+        for session in list(self._sessions.values()):
+            try:
+                session.close()
+            except Exception:
+                pass
+        self._sessions.clear()
+
+
+class SingleSessionManager:
+    """Adapter so ``serve(session)`` keeps working for tests and scripts."""
+
+    def __init__(self, session: ChatSession) -> None:
+        self._session = session
+        self.active_id = getattr(session, "session_id", "default")
+
+    @property
+    def active(self) -> ChatSession:
+        return self._session
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"active": self.active_id,
+                "sessions": [{"id": self.active_id, "name": "default",
+                              "workspace": str(self._session.workspace),
+                              "status": self._session.status,
+                              "busy": self._session.busy,
+                              "messages": len(self._session.messages)}]}
+
+    def create(self, name: str = "") -> ChatSession:
+        raise RuntimeError("this server runs a single fixed session")
+
+    def select(self, session_id: str) -> ChatSession | None:
+        return self._session if session_id == self.active_id else None
+
+    def rename(self, session_id: str, name: str) -> bool:
+        return False
+
+    def close_all(self) -> None:
+        self._session.close()
+
+
+__all__ = ["SessionManager", "SingleSessionManager"]
