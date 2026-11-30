@@ -34,6 +34,15 @@ PAGE = """<!DOCTYPE html>
     <span class="status" id="status">idle</span>
   </div>
 </header>
+<div id="reconcile-modal" class="modal hidden">
+  <div class="modal-box reconcile-box">
+    <div class="modal-head">
+      <h2>工具调用对账</h2>
+      <button id="reconcile-close" class="icon">×</button>
+    </div>
+    <div class="reconcile-body" id="reconcile-list"></div>
+  </div>
+</div>
 <div id="settings-modal" class="modal hidden">
   <div class="modal-box">
     <div class="modal-head">
@@ -87,6 +96,11 @@ PAGE = """<!DOCTYPE html>
   </nav>
   <div class="splitter" id="split-sessions" title="拖动调整会话栏宽度"></div>
   <section id="left">
+    <div id="recovery" class="recovery hidden">
+      <b id="recovery-title">会话需要处理</b>
+      <span id="recovery-message" class="recovery-message"></span>
+      <button id="recovery-action" class="recovery-action">恢复会话</button>
+    </div>
     <div id="chat"><div class="empty" id="chat-empty">发一条消息开始。思考、工具调用与内核事件在右侧。</div></div>
     <button id="scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">↓</button>
     <div id="statusbar">
@@ -164,8 +178,16 @@ const queueDock = document.getElementById('queue-dock');
 const queueList = document.getElementById('queue-list');
 const queueCount = document.getElementById('queue-count');
 const queueStart = document.getElementById('queue-start');
+const recoveryEl = document.getElementById('recovery');
+const recoveryTitle = document.getElementById('recovery-title');
+const recoveryMessage = document.getElementById('recovery-message');
+const recoveryAction = document.getElementById('recovery-action');
+const reconcileModal = document.getElementById('reconcile-modal');
+const reconcileList = document.getElementById('reconcile-list');
+const reconcileClose = document.getElementById('reconcile-close');
 let queueData = {queue: [], steers: []};
 let queueState = {code: 'empty', reason: '', detail: '', can_start: false};
+let recoveryData = {kind: 'none', operations: []};
 let busy = false;
 let stopping = false;
 let toolCards = {};
@@ -727,6 +749,7 @@ function resetView() {
   renderSubagents();
   if (typeof trajectoryReset === 'function') trajectoryReset();
   applyQueue({queue: [], steers: []});
+  applyRecovery({kind: 'none', operations: []});
   resetLive();
   chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
 }
@@ -861,6 +884,7 @@ async function refresh() {
       eventsPane.dataset.seeded = '1';
     }
     if (data.queue || data.steers) applyQueue(data);
+    if (data.recovery) applyRecovery(data.recovery);
     if (data.pending_approvals && data.pending_approvals.length) {
       if (!document.querySelector('.approval')) {
         data.pending_approvals.forEach(addApproval);
@@ -977,6 +1001,138 @@ async function steerLastQueued() {
   const data = await response.json().catch(() => ({}));
   applyQueue(data);
   if (!data.ok && data.error) addLog('error', data.error);
+}
+function applyRecovery(data) {
+  recoveryData = data || {kind: 'none', operations: []};
+  const kind = recoveryData.kind || 'none';
+  if (kind === 'interrupted' || kind === 'stale_running') {
+    recoveryEl.classList.remove('hidden');
+    recoveryTitle.textContent = '会话已中断';
+    recoveryMessage.textContent = recoveryData.message || '';
+    recoveryAction.textContent = '恢复会话';
+    recoveryAction.dataset.action = 'recover';
+    recoveryAction.disabled = false;
+  } else if (kind === 'needs_reconciliation') {
+    recoveryEl.classList.remove('hidden');
+    recoveryTitle.textContent = '需要人工对账';
+    recoveryMessage.textContent = recoveryData.message || '';
+    recoveryAction.textContent = '打开对账';
+    recoveryAction.dataset.action = 'reconcile';
+    recoveryAction.disabled = false;
+    if (reconcileModal && !reconcileModal.classList.contains('hidden')) {
+      renderReconcile();
+    }
+  } else {
+    recoveryEl.classList.add('hidden');
+    if (reconcileModal) reconcileModal.classList.add('hidden');
+  }
+}
+async function recoverSession() {
+  if (recoveryAction.dataset.action === 'reconcile') {
+    openReconcile();
+    return;
+  }
+  recoveryAction.disabled = true;
+  const response = await fetch('/api/session/recover', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+  });
+  const data = await response.json().catch(() => ({}));
+  recoveryAction.disabled = false;
+  if (data.recovery) applyRecovery(data.recovery);
+  if (!data.ok) {
+    addLog('error', data.error || '恢复失败');
+    return;
+  }
+  await refresh();
+}
+function openReconcile() {
+  if (reconcileModal) reconcileModal.classList.remove('hidden');
+  renderReconcile();
+}
+function renderReconcile() {
+  if (!reconcileList) return;
+  reconcileList.replaceChildren();
+  const ops = recoveryData.operations || [];
+  if (!ops.length) {
+    reconcileList.appendChild(el('div', 'reconcile-empty', '没有待对账的工具调用。'));
+    return;
+  }
+  ops.forEach((op) => reconcileList.appendChild(reconcileOperation(op)));
+}
+function reconcileOperation(op) {
+  const card = el('div', 'reconcile-op');
+  const head = el('div', 'op-head');
+  head.appendChild(el('span', 'op-name', op.tool_name || 'tool'));
+  head.appendChild(el('span', 'op-state', op.state || ''));
+  head.appendChild(el('span', 'op-meta',
+    String(op.call_id || '').slice(0, 12) + ' · ' + String(op.run_id || '').slice(0, 8)));
+  card.appendChild(head);
+  card.appendChild(el('pre', '', JSON.stringify(op.arguments || {}, null, 2)));
+  if (op.last_result) {
+    const last = op.last_result;
+    card.appendChild(el('div', 'reconcile-empty',
+      '上次结果：' + (last.status || 'unknown')
+      + (last.output_preview ? ' · ' + String(last.output_preview).slice(0, 120) : '')));
+  }
+  const form = el('div', 'reconcile-form');
+  form.appendChild(el('label', '', '结果'));
+  const select = document.createElement('select');
+  select.className = 'op-outcome';
+  [['completed', '已完成'], ['not_executed', '未执行']].forEach(([value, text]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  });
+  form.appendChild(select);
+  form.appendChild(el('label', '', '证据'));
+  const evidence = document.createElement('textarea');
+  evidence.className = 'op-evidence';
+  evidence.placeholder = '粘贴平台记录、命令输出或复核说明（必填）';
+  form.appendChild(evidence);
+  const confirm = el('label', 'confirm');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.className = 'op-confirm';
+  confirm.appendChild(checkbox);
+  confirm.appendChild(document.createTextNode(' 我确认以上是人工核对结果'));
+  form.appendChild(confirm);
+  const submit = el('button', '', '提交对账');
+  submit.onclick = () => submitReconcile(op, form, submit);
+  form.appendChild(submit);
+  card.appendChild(form);
+  return card;
+}
+async function submitReconcile(op, form, button) {
+  const outcome = form.querySelector('.op-outcome').value;
+  const evidence = form.querySelector('.op-evidence').value.trim();
+  const confirmed = form.querySelector('.op-confirm').checked;
+  if (!evidence) { addLog('warning', '请填写对账证据'); return; }
+  if (!confirmed) { addLog('warning', '请勾选确认'); return; }
+  button.disabled = true;
+  const response = await fetch('/api/session/reconcile', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      run_id: op.run_id, call_id: op.call_id,
+      outcome: outcome, evidence: evidence, confirmed: confirmed
+    })
+  });
+  const data = await response.json().catch(() => ({}));
+  button.disabled = false;
+  if (!data.ok) {
+    addLog('error', data.error || '对账失败');
+    return;
+  }
+  if (data.recovery) applyRecovery(data.recovery);
+  await refresh();
+  renderReconcile();
+}
+if (recoveryAction) recoveryAction.onclick = recoverSession;
+if (reconcileClose) reconcileClose.onclick = () => reconcileModal.classList.add('hidden');
+if (reconcileModal) {
+  reconcileModal.onclick = (event) => {
+    if (event.target === reconcileModal) reconcileModal.classList.add('hidden');
+  };
 }
 async function postChat(text, mode) {
   if (!busy) mode = 'send';

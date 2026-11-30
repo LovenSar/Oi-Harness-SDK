@@ -5,9 +5,11 @@ Routes:
   GET  /api/state     current messages, run status, live token counters
   GET  /api/trajectory  read-only run/turn/tool projection from the journal
   GET  /api/queue     queued and steer messages for the session
+  GET  /api/session/recovery  interrupted / reconciliation state
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
+  POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
   POST /api/approve   {"run_id", "call_id", "remember": true|false}
   POST /api/reject    {"run_id", "call_id"}
@@ -422,6 +424,98 @@ class ChatSession:
         except Exception:
             return ""
         return str(record["status"]) if record is not None else ""
+
+    def recovery_state(self) -> dict[str, Any]:
+        """Describe whether this session needs recovery or reconciliation."""
+        if self.store is None:
+            return {"kind": "none", "status": self.status,
+                    "can_recover": False, "operations": [], "message": ""}
+        status = self._store_status() or self.status
+        if status == "interrupted":
+            return {"kind": "interrupted", "status": status, "can_recover": True,
+                    "message": "会话已中断，可尝试恢复为 idle", "operations": []}
+        if status == "running" and not self.busy:
+            return {"kind": "stale_running", "status": status, "can_recover": True,
+                    "message": "上次运行未正常收尾，可尝试恢复", "operations": []}
+        if status == "needs_reconciliation":
+            try:
+                operations = self.store.list_reconciliation_operations(self.session_id)
+            except Exception:
+                operations = []
+            return {"kind": "needs_reconciliation", "status": status,
+                    "can_recover": False,
+                    "message": f"有 {len(operations)} 个工具调用需要人工对账",
+                    "operations": operations}
+        if status == "waiting_approval":
+            return {"kind": "waiting_approval", "status": status,
+                    "can_recover": False,
+                    "message": "有工具调用等待审批，批准或拒绝后继续",
+                    "operations": []}
+        return {"kind": "none", "status": status, "can_recover": False,
+                "message": "", "operations": []}
+
+    def recover_session(self) -> dict[str, Any]:
+        """Recover a stale running or interrupted session back to a runnable state."""
+        if self.store is None:
+            return {"ok": False, "error": "journal disabled",
+                    "recovery": self.recovery_state()}
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "a run is active",
+                        "recovery": self.recovery_state()}
+        state = self.recovery_state()
+        if state["kind"] == "needs_reconciliation":
+            return {"ok": False, "error": "需要人工对账",
+                    "recovery": state, **self.queue_snapshot()}
+        if state["kind"] not in {"interrupted", "stale_running"}:
+            return {"ok": False, "error": "nothing to recover",
+                    "recovery": state, **self.queue_snapshot()}
+        try:
+            if state["kind"] == "stale_running":
+                self.store.recover_interrupted(self.session_id)
+            if self._store_status() == "interrupted":
+                reset = self.store.reset_interrupted_session(self.session_id)
+                if not reset.get("ok"):
+                    return {"ok": False,
+                            "error": reset.get("reason_code") or "reset refused",
+                            "recovery": self.recovery_state(),
+                            **self.queue_snapshot()}
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                    "recovery": self.recovery_state(), **self.queue_snapshot()}
+        self._refresh_from_journal()
+        self.status = self._store_status() or self.status
+        self.pending_approvals = self._pending_approval_records()
+        self.hub.publish("state", busy=False, status=self.status,
+                         messages=len(self.messages))
+        return {"ok": True, "status": self.status,
+                "recovery": self.recovery_state(),
+                "queue_state": self.queue_state(), **self.queue_snapshot()}
+
+    def reconcile_session(self, run_id: str, call_id: str, outcome: str,
+                          evidence: str, confirmed: bool) -> dict[str, Any]:
+        """Record one human reconciliation decision for an uncertain tool call."""
+        if self.store is None:
+            return {"ok": False, "error": "journal disabled",
+                    "recovery": self.recovery_state()}
+        if not confirmed:
+            return {"ok": False, "error": "explicit confirmation is required",
+                    "recovery": self.recovery_state()}
+        try:
+            result = self.store.reconcile_tool_call(
+                self.session_id, run_id, call_id, outcome, evidence,
+                True, "web-user")
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                    "recovery": self.recovery_state(), **self.queue_snapshot()}
+        self._refresh_from_journal()
+        self.status = self._store_status() or self.status
+        self.pending_approvals = self._pending_approval_records()
+        self.hub.publish("state", busy=False, status=self.status,
+                         messages=len(self.messages))
+        return {"ok": True, "result": result,
+                "recovery": self.recovery_state(),
+                "queue_state": self.queue_state(), **self.queue_snapshot()}
 
     def queue_state(self) -> dict[str, Any]:
         """Explain whether the pending queue may start, and why not."""
@@ -1095,6 +1189,7 @@ class ChatSession:
                 "steers": [dict(item) for item in self.steers],
                 "store_status": self._store_status(),
                 "queue_state": self.queue_state(),
+                "recovery": self.recovery_state(),
             }
 
     def reset(self) -> None:
@@ -1240,6 +1335,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             payload["queue_state"] = self.session.queue_state()
             self._json(payload)
             return
+        if path == "/api/session/recovery":
+            self._json(self.session.recovery_state())
+            return
         if path == "/api/sessions":
             self._json(self.manager.snapshot())
             return
@@ -1307,6 +1405,17 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/queue/start":
             self._json(self.session.start_next_queued())
+            return
+        if path == "/api/session/recover":
+            self._json(self.session.recover_session())
+            return
+        if path == "/api/session/reconcile":
+            self._json(self.session.reconcile_session(
+                str(body.get("run_id") or ""),
+                str(body.get("call_id") or ""),
+                str(body.get("outcome") or ""),
+                str(body.get("evidence") or ""),
+                bool(body.get("confirmed"))))
             return
         if path == "/api/stop":
             self._json(self.session.stop_run())

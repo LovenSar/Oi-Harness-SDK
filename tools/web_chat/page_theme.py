@@ -621,6 +621,74 @@ button.expand:hover { text-decoration: underline; }
 .traj-diag summary { cursor: pointer; color: var(--muted); }
 .traj-diag-row { padding: 3px 0; border-bottom: 1px solid var(--line); }
 
+/* ---- recovery / reconciliation ---------------------------------- */
+.recovery {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px; background: var(--warn-soft);
+  border-bottom: 1px solid #f5d9a8; color: #6b5310; font-size: var(--fs-sm);
+}
+.recovery.hidden { display: none; }
+.recovery b { font-size: var(--fs-sm); white-space: nowrap; }
+.recovery-message {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--muted);
+}
+.recovery-action {
+  margin-left: auto; padding: 4px 10px; border-radius: 7px;
+  border: 1px solid #f5d9a8; background: var(--panel); color: var(--warn);
+  font-size: var(--fs-sm); white-space: nowrap;
+}
+.recovery-action:hover { background: #fff; border-color: var(--warn); }
+.recovery-action:disabled { opacity: .6; cursor: default; }
+.reconcile-box { width: min(780px, 94vw); height: min(720px, 88vh); }
+.reconcile-body {
+  flex: 1; min-height: 0; overflow: auto; padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.reconcile-op {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  background: var(--panel-2);
+}
+.reconcile-op .op-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.reconcile-op .op-name { font-weight: 650; color: #1e40af; font-family: var(--mono); }
+.reconcile-op .op-state { color: var(--warn); font: var(--fs-micro)/1.4 var(--mono); }
+.reconcile-op .op-meta {
+  margin-left: auto; color: var(--faint); font: var(--fs-micro)/1.4 var(--mono);
+}
+.reconcile-op pre {
+  margin: 6px 0; padding: 7px 9px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 7px;
+  font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
+  max-height: 140px; overflow: auto;
+}
+.reconcile-form {
+  display: grid; grid-template-columns: 120px minmax(0, 1fr);
+  gap: 8px; align-items: center; margin-top: 8px;
+}
+.reconcile-form label { font-size: var(--fs-sm); color: var(--muted); }
+.reconcile-form select, .reconcile-form input[type="text"],
+.reconcile-form textarea {
+  width: 100%; padding: 6px 8px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--panel); font-size: var(--fs-sm);
+}
+.reconcile-form textarea { min-height: 52px; resize: vertical; }
+.reconcile-form .confirm {
+  grid-column: 1 / -1; display: flex; align-items: center;
+  gap: 6px; color: var(--muted); font-size: var(--fs-sm);
+}
+.reconcile-form .confirm input { width: auto; }
+.reconcile-form button {
+  grid-column: 1 / -1; justify-self: start; padding: 5px 12px;
+  border: 1px solid var(--accent); border-radius: 7px;
+  background: var(--accent); color: #fff; font-size: var(--fs-sm);
+}
+.reconcile-form button:disabled { opacity: .55; cursor: default; }
+.reconcile-empty { color: var(--muted); font-size: var(--fs-sm); }
+@media (max-width: 680px) {
+  .reconcile-form { grid-template-columns: 1fr; }
+  .recovery-message { display: none; }
+}
+
 /* ---- settings modal ---------------------------------------------- */
 .modal {
   position: fixed; inset: 0; background: rgba(2, 6, 23, .55); z-index: 60;

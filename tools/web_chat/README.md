@@ -133,6 +133,17 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
   重新加载。
 - Steer 消息被消费时写入 journal，历史里作为普通 user 消息出现。
 
+## 会话恢复与对账
+
+- `interrupted` 或僵尸 `running`：页面顶部出现「会话已中断」，点「恢复会话」调用
+  `reset_interrupted_session`；成功后会话回到 `idle`，队列的「继续」恢复可用。
+- `needs_reconciliation`：顶部出现「需要人工对账」，点「打开对账」列出不确定的
+  工具调用；选择「已完成 / 未执行」，填写证据并勾选确认，提交后写入 journal。
+  全部对账完成后会话回到 `idle`。
+- `waiting_approval`：由聊天里的审批卡片处理，队列按钮显示「待审批」。
+- 恢复入口只调用内核已有的安全检查；`prepared`、已执行未提交等阻止状态会被
+  拒绝并显示原因，不会静默改状态。
+
 ## 会话删除
 
 会话项右侧的 × 会把该会话目录移到 `<workspace>/trash/`，并从 index 移除；
@@ -161,4 +172,6 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
 2. 审批通过后只执行该条工具，不会自动继续模型对话；再发一条消息即可继续。
 3. journal 与 `trash/` 都不自动清理；旧会话会持续累积。
 4. 队列/Steer 会持久化，但会话处于 `interrupted` / `needs_reconciliation` 时
-   队列暂停，需要先恢复会话再续跑。
+   队列暂停，需要先在顶部恢复或对账再续跑。
+5. 恢复/对账沿用内核前置条件；`reset_interrupted_session` 拒绝的阻止状态
+   （prepared、已执行未提交等）只显示原因，不自动降级处理。

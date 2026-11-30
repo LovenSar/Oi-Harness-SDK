@@ -130,7 +130,9 @@ class PageTests(unittest.TestCase):
     def test_page_has_queue_and_steer_controls(self):
         for marker in ("queue-dock", "/api/queue", "steerLastQueued",
                        "queue_updated", "steer_injected", "Ctrl+Enter Steer",
-                       "/api/queue/start", "继续"):
+                       "/api/queue/start", "继续", "recovery",
+                       "/api/session/recover", "/api/session/reconcile",
+                       "reconcile-modal"):
             self.assertIn(marker, PAGE)
 
 
@@ -663,6 +665,61 @@ class QueueTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertFalse(session.busy)
                 self.assertEqual(session.queue_snapshot()["queue"], [])
+            finally:
+                session.close()
+
+    def test_recover_session_resets_interrupted_and_releases_queue(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                session.store.begin_run(
+                    session.session_id, "r1",
+                    [{"role": "user", "content": "go"}])
+                session.enqueue("later")
+                session.store._leases.release(session.session_id)
+                session.store.recover_interrupted(session.session_id)
+
+                state = session.recovery_state()
+                self.assertEqual(state["kind"], "interrupted")
+                self.assertTrue(state["can_recover"])
+
+                result = session.recover_session()
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    session.store.get_session(session.session_id)["status"],
+                    "idle")
+                self.assertTrue(result["queue_state"]["can_start"])
+            finally:
+                session.close()
+
+    def test_reconcile_session_resolves_unknown_call(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                sid = session.session_id
+                session.store.begin_run(sid, "r1")
+                call = ToolCall("c1", "bash", {"command": "echo hi"})
+                session.store.commit_model_response(
+                    sid, "r1", "t1",
+                    ModelResponse(tool_calls=(call,),
+                                  history_items=({"role": "assistant"},)))
+                session.store.start_tool_calls("r1", [call])
+                session.store._leases.release(sid)
+                session.store.recover_interrupted(sid)
+
+                state = session.recovery_state()
+                self.assertEqual(state["kind"], "needs_reconciliation")
+                self.assertEqual(len(state["operations"]), 1)
+                operation = state["operations"][0]
+                result = session.reconcile_session(
+                    operation["run_id"], operation["call_id"],
+                    "completed", "checked by the console test", True)
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    session.store.get_session(sid)["status"], "idle")
+                self.assertEqual(session.recovery_state()["kind"], "none")
             finally:
                 session.close()
 
