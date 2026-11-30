@@ -108,6 +108,25 @@ class RuntimeTaskTests(unittest.TestCase):
         with self.assertRaises(RuntimeStoreError):
             self.store.renew_task_generation("task-1")
 
+    def test_a_domain_may_start_another_generation_of_a_finished_task(self):
+        """Several turns may share one task identity.
+
+        A branch that keeps calling tools runs each turn as a new generation
+        of the same work unit. The generation check still holds: a result
+        from the older generation cannot overwrite the newer state.
+        """
+        self.store.create_task("s1", "task-1", "request-1", self._budget())
+        self.store.commit_task_turn("task-1", 1, "completed")
+
+        renewed = self.store.renew_task_generation("task-1", allow_finished=True)
+
+        self.assertEqual(renewed["generation"], 2)
+        stale = self.store.commit_task_turn("task-1", 1, "completed", "cp-old")
+        self.assertFalse(stale)
+        current = self.store.commit_task_turn("task-1", 2, "completed", "cp-new")
+        self.assertTrue(current)
+        self.assertEqual(self.store.get_task("task-1")["checkpoint_ref"], "cp-new")
+
     def test_list_tasks_returns_one_session_only(self):
         self.store.create_session("s2", {})
         self.store.create_task("s1", "task-1", "request-1", self._budget())
