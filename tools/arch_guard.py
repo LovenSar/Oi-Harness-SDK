@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shlex
 import sys
@@ -35,7 +36,10 @@ SKIP_DIRS: frozenset[str] = frozenset({
     ".ruff_cache",
     ".venv",
     "__pycache__",
+    "_temp",
+    ".imported",
     "archive",
+    "backups",
     "knowledge",
     "legacy",
     "node_modules",
@@ -143,22 +147,22 @@ def _parse_ast(path: Path) -> ast.Module:
 def _iter_py_files(directory: Path, root: Path) -> Iterable[tuple[str, Path]]:
     if not directory.is_dir():
         return
-    for path in sorted(directory.rglob("*.py")):
-        rel = path.relative_to(root)
-        if any(part in SKIP_DIRS for part in rel.parts):
-            continue
-        yield rel.as_posix(), path
+    for current, dirs, filenames in os.walk(directory):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+        current_path = Path(current)
+        for name in sorted(filenames):
+            if not name.endswith(".py"):
+                continue
+            path = current_path / name
+            rel = path.relative_to(root)
+            yield rel.as_posix(), path
 
 
 def _iter_production_py_files(root: Path) -> Iterable[tuple[str, Path]]:
-    for path in sorted(root.rglob("*.py")):
-        rel = path.relative_to(root)
-        parts = rel.parts
-        if any(part in SKIP_DIRS for part in parts):
-            continue
+    for rel_posix, path in _iter_py_files(root, root):
+        parts = Path(rel_posix).parts
         if parts[0] == "tests" or parts[:2] == ("brain", "tests"):
             continue
-        rel_posix = rel.as_posix()
         if rel_posix == "tools/arch_guard.py":
             continue
         yield rel_posix, path

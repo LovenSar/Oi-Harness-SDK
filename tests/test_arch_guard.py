@@ -186,9 +186,14 @@ class ArchGuardTests(unittest.TestCase):
             "brain/tests/test_http.py",
             "knowledge/sample.py",
             "vendor/lib.py",
+            "_temp/reindent.py",
+            "backups/snapshot.py",
+            ".imported/legacy.py",
             "tools/arch_guard.py",
         ):
             _write(root, ignored, "import urllib.request\nurllib.request.urlopen('http://x')\n")
+        # Ignored temporary scripts can be malformed and must not be parsed.
+        _write(root, "_temp/reindent.py", "def broken(:\n")
 
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["raw_urlopen_ban"])
         self.assertFalse(report["passed"])
