@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from functools import lru_cache
@@ -17,6 +18,12 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from oi_core.contracts import ToolCall, ToolResult
+
+try:
+    from oi_core.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
+except ImportError:
+    WINDOWS_SHELL_GATE = None
+    WindowsProcessJob = None
 
 DEFAULT_TIMEOUT = 60
 OUTPUT_LIMIT = 12_000
@@ -57,16 +64,17 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _kill_process_tree(process: subprocess.Popen) -> None:
-    """Kill the command and every child it spawned."""
+def _kill_process_tree(process: subprocess.Popen, process_job: Any | None = None) -> None:
+    """Kill the command and every child in its platform process scope."""
+    if os.name == "nt":
+        if process_job is None:
+            raise RuntimeError("Windows process cleanup job is unavailable")
+        process_job.close()
+        return
     if process.poll() is not None:
         return
     try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)],
-                           capture_output=True, timeout=10)
-        else:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
     except Exception:
         pass
     try:
@@ -79,7 +87,13 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
                  cancel: Any | None = None
                  ) -> tuple[bytes, bytes, int | None, bool, bool]:
     """Run a command, polling for cancel/timeout; return (out, err, code, timed_out, cancelled)."""
-    if bash:
+    if os.name == "nt":
+        if not bash:
+            raise RuntimeError("bash is unavailable; Windows command was not started")
+        if WINDOWS_SHELL_GATE is None or WindowsProcessJob is None or not sys.executable:
+            raise RuntimeError("Windows process isolation is unavailable; command was not started")
+        argv, shell = [sys.executable, "-c", WINDOWS_SHELL_GATE, bash, command], False
+    elif bash:
         argv, shell = [bash, "-lc", command], False
     else:
         argv, shell = command, True
@@ -91,32 +105,80 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
             "shell": shell,
         }
         if os.name == "nt":
+            options["stdin"] = subprocess.PIPE
             options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             options["start_new_session"] = True
         process = subprocess.Popen(argv, **options)
-        deadline = time.monotonic() + timeout
+        process_job = None
         timed_out = cancelled = False
-        while True:
-            if cancel is not None and cancel.is_set():
-                cancelled = True
+        try:
+            if os.name == "nt":
+                try:
+                    process_job = WindowsProcessJob.attach(process.pid)
+                except Exception as exc:
+                    raise RuntimeError("unable to attach Windows process cleanup job; command was not started") from exc
+                if process_job is None:
+                    raise RuntimeError("unable to attach Windows process cleanup job; command was not started")
+                if process.stdin is None:
+                    raise RuntimeError("Windows shell gate has no input pipe; command was not started")
+                process.stdin.write(b"\n")
+                process.stdin.close()
+
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancel is not None and cancel.is_set():
+                    cancelled = True
+                    _kill_process_tree(process, process_job)
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    _kill_process_tree(process, process_job)
+                    break
+                try:
+                    process.wait(timeout=max(0.01, min(0.1, remaining)))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if timed_out or cancelled:
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if os.name == "nt":
+                if process.stdin is not None and not process.stdin.closed:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+                if process_job is not None:
+                    process_job.close()
+                if process.poll() is None:
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired as exc:
+                            raise RuntimeError("unable to stop the Windows shell gate process") from exc
+                        if process_job is not None:
+                            raise RuntimeError(
+                                "Windows process job did not stop the shell; the gate was killed, "
+                                "but descendant cleanup is unconfirmed")
+            elif process.poll() is None:
                 _kill_process_tree(process)
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                _kill_process_tree(process)
-                break
-            try:
-                process.wait(timeout=max(0.01, min(0.1, remaining)))
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if timed_out or cancelled:
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
         stdout_file.seek(0)
         stderr_file.seek(0)
         return (stdout_file.read(), stderr_file.read(), process.returncode,
@@ -172,7 +234,10 @@ class WebToolExecutor:
     def execute_with_cancel(self, call: ToolCall, cancel: Any) -> ToolResult:
         """Kernel entry point that lets a running bash command be interrupted."""
         if call.name == "bash":
-            return self._bash(call, call.arguments, cancel=cancel)
+            try:
+                return self._bash(call, call.arguments, cancel=cancel)
+            except Exception as exc:
+                return _fail(call, f"{type(exc).__name__}: {exc}")
         return self.execute(call)
 
     def _bash(self, call: ToolCall, args: Mapping[str, Any],

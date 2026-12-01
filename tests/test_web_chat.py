@@ -1,6 +1,8 @@
 """Web console smoke tests: page, session run, HTTP chat round-trip."""
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
 from oi_core.errors import ModelRequestError
@@ -60,6 +63,23 @@ def _wait_idle(session: ChatSession, timeout: float = 5.0) -> None:
             return
         time.sleep(0.01)
     raise AssertionError("session did not become idle")
+
+
+def _tasklist_pids(image_name: str) -> set[int]:
+    result = subprocess.run(
+        ["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/FO", "CSV", "/NH"],
+        capture_output=True, text=True, timeout=5, check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"tasklist exited {result.returncode}: {result.stderr or result.stdout}"
+        )
+    return {
+        int(row[1])
+        for row in csv.reader(io.StringIO(result.stdout))
+        if len(row) > 1 and row[0].casefold() == image_name.casefold()
+        and row[1].isdigit()
+    }
 
 
 class ScriptedStream(OpenAIChatAdapter):
@@ -253,13 +273,82 @@ class BashToolTests(unittest.TestCase):
             self.skipTest("no bash installed, cannot verify POSIX semantics")
         with TemporaryDirectory() as tmp:
             executor = WebToolExecutor(Path(tmp))
+            existing_sleep_pids = _tasklist_pids("sleep.exe") if os.name == "nt" else set()
             result = executor.execute(ToolCall("c1", "bash", {
                 "command": "(sleep 1.2; echo leaked > leaked.txt) & sleep 10",
                 "timeout": 1}))
             self.assertEqual(result.status, "failed")
             self.assertIn("timeout", result.error)
+            if os.name == "nt":
+                remaining_sleep_pids = _tasklist_pids("sleep.exe") - existing_sleep_pids
+                self.assertFalse(
+                    remaining_sleep_pids,
+                    "execute returned while new sleep.exe processes were alive; "
+                    f"tasklist PIDs: {sorted(remaining_sleep_pids)}",
+                )
             time.sleep(1.4)
             self.assertFalse((Path(tmp) / "leaked.txt").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
+    def test_bash_fails_closed_when_windows_job_attach_fails(self):
+        with TemporaryDirectory() as tmp:
+            executor = WebToolExecutor(Path(tmp))
+            with patch("tools.web_chat.tools.WindowsProcessJob.attach", return_value=None):
+                result = executor.execute(ToolCall("c1", "bash", {
+                    "command": "echo started > started.txt",
+                    "timeout": 1,
+                }))
+
+            self.assertEqual(result.status, "failed")
+            self.assertIn("unable to attach Windows process cleanup job", result.error)
+            self.assertFalse((Path(tmp) / "started.txt").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
+    def test_bash_closes_windows_job_after_normal_shell_exit(self):
+        with TemporaryDirectory() as tmp:
+            existing_sleep_pids = _tasklist_pids("sleep.exe")
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {
+                "command": "(sleep 10) & sleep 0.2; echo complete",
+                "timeout": 3,
+            }))
+            remaining_sleep_pids = _tasklist_pids("sleep.exe") - existing_sleep_pids
+
+            self.assertEqual(result.status, "completed", result.error)
+            self.assertEqual(result.output.strip(), "complete")
+            self.assertFalse(
+                remaining_sleep_pids,
+                "normal shell exit left sleep.exe processes alive; "
+                f"tasklist PIDs: {sorted(remaining_sleep_pids)}",
+            )
+
+    @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
+    def test_bash_exception_closes_windows_job(self):
+        with TemporaryDirectory() as tmp:
+            started_path = Path(tmp) / "started.txt"
+            existing_sleep_pids = _tasklist_pids("sleep.exe")
+            executor = WebToolExecutor(Path(tmp))
+
+            class RaiseAfterChildStarts:
+                def is_set(self):
+                    if started_path.exists():
+                        raise RuntimeError("cancel check failed")
+                    return False
+
+            result = executor.execute_with_cancel(ToolCall("c1", "bash", {
+                "command": "sleep 10 & echo started > started.txt; wait",
+                "timeout": 3,
+            }), RaiseAfterChildStarts())
+            remaining_sleep_pids = _tasklist_pids("sleep.exe") - existing_sleep_pids
+
+            self.assertEqual(result.status, "failed")
+            self.assertIn("cancel check failed", result.error)
+            self.assertTrue(started_path.exists())
+            self.assertFalse(
+                remaining_sleep_pids,
+                "exception path left sleep.exe processes alive; "
+                f"tasklist PIDs: {sorted(remaining_sleep_pids)}",
+            )
 
     def test_execute_with_cancel_kills_a_running_command(self):
         if os.name == "nt" and _bash_executable() is None:
@@ -273,6 +362,7 @@ class BashToolTests(unittest.TestCase):
                 return time.monotonic() >= self.deadline
 
         with TemporaryDirectory() as tmp:
+            existing_sleep_pids = _tasklist_pids("sleep.exe") if os.name == "nt" else set()
             executor = WebToolExecutor(Path(tmp))
             started = time.monotonic()
             result = executor.execute_with_cancel(
@@ -282,6 +372,13 @@ class BashToolTests(unittest.TestCase):
 
             self.assertEqual(result.status, "cancelled")
             self.assertLess(elapsed, 3.0)
+            if os.name == "nt":
+                remaining_sleep_pids = _tasklist_pids("sleep.exe") - existing_sleep_pids
+                self.assertFalse(
+                    remaining_sleep_pids,
+                    "cancel path left sleep.exe processes alive; "
+                    f"tasklist PIDs: {sorted(remaining_sleep_pids)}",
+                )
 
 
 class ToolEventTests(unittest.TestCase):
