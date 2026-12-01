@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     logs = ROOT / 'verification';logs.mkdir(exist_ok=True)
     report = {'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'checks': []}
-    env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1'}
+    pythonpath = os.pathsep.join([str(ROOT), *(p for p in [os.environ.get('PYTHONPATH')] if p)])
+    env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1', 'PYTHONPATH': pythonpath}
     def command(name, args, cwd=ROOT):
         start=time.monotonic()
         with (logs / (name + '.txt')).open('w', encoding='utf-8') as log:
@@ -42,9 +43,47 @@ def main():
         for path in (ROOT/'brain'/'aovs'/'static').glob('*.js'):
             command('syntax-'+path.stem,[node,'--check',str(path)])
     else: report['checks'].append({'name':'frontend-tests','status':'unavailable','detail':'Node.js required'})
-    shell=os.getenv('BASH') or shutil.which('bash') or shutil.which('sh')
-    if shell: command('shell-syntax',[shell,'-n','solve_one.sh'])
-    else: report['checks'].append({'name':'shell-syntax','status':'unavailable','detail':'Bash required'})
+    shell = os.getenv('BASH') or shutil.which('bash') or shutil.which('sh')
+    shell_excluded = {'vendor', 'verification', 'backups', '_temp', '.venv', '.git'}
+    shell_files = sorted(
+        p for p in ROOT.rglob('*.sh')
+        if not any(part in shell_excluded for part in p.relative_to(ROOT).parts)
+    )
+    if not shell:
+        report['checks'].append({'name': 'shell-syntax', 'status': 'unavailable', 'detail': 'Bash required'})
+    elif not shell_files:
+        report['checks'].append({'name': 'shell-syntax', 'status': 'passed', 'files': 0})
+        print('shell-syntax: passed (0 files)', flush=True)
+    else:
+        start = time.monotonic()
+        failed = False
+        with (logs / 'shell-syntax.txt').open('w', encoding='utf-8') as log:
+            for path in shell_files:
+                rel = path.relative_to(ROOT).as_posix()
+                log.write(f'$ {shell} -n {rel}\n')
+                log.flush()
+                try:
+                    code = subprocess.run(
+                        [shell, '-n', str(path)],
+                        cwd=ROOT,
+                        env=env,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        timeout=1200,
+                    ).returncode
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    log.write(type(exc).__name__ + ': ' + str(exc) + '\n')
+                    code = 1
+                if code != 0:
+                    failed = True
+        report['checks'].append({
+            'name': 'shell-syntax',
+            'status': 'failed' if failed else 'passed',
+            'files': len(shell_files),
+            'seconds': round(time.monotonic() - start, 2),
+            'log': 'shell-syntax.txt',
+        })
+        print('shell-syntax: ' + ('FAILED' if failed else 'passed'), flush=True)
     if shutil.which('docker'):
         command('compose-config',['docker','compose','--profile','build','config','--quiet'])
     else: report['checks'].append({'name':'docker-acceptance','status':'unavailable','detail':'Docker not installed; build and integration must run on Linux'})
