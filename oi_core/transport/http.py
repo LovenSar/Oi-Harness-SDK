@@ -759,9 +759,6 @@ def stream_request(
 ) -> Iterator[httpx.Response]:
     """Open a streaming ``httpx.Response`` bounded by wall-clock deadline and cancel."""
     effective_timeout = http_request_timeout(timeout, deadline=deadline)
-    effective_deadline = time.monotonic() + effective_timeout
-    if deadline is not None:
-        effective_deadline = min(effective_deadline, float(deadline))
 
     req_headers: dict[str, str] = {"User-Agent": _DEFAULT_USER_AGENT}
     if headers:
@@ -793,6 +790,16 @@ def stream_request(
                 follow_redirects=follow_redirects,
                 trust_env=False,
             )
+
+    # 网络阶段的截止时间从「真正收发网络数据」起算，不含客户端与 TLS 上下文构建。
+    # 准备连接是一次性开销（Windows 上首次加载 CA 证书包约 300ms），把它算进请求
+    # 超时会让 timeout=.18 在还没发出 CONNECT 时就已到期，代理握手根本发不出去。
+    # 与 httpx 语义一致：timeout 约束网络读写，不约束客户端准备。
+    # 调用方给的 deadline 是「整个请求」的绝对上限（含准备阶段），始终照常生效。
+    network_start = time.monotonic()
+    effective_deadline = network_start + effective_timeout
+    if deadline is not None:
+        effective_deadline = min(effective_deadline, float(deadline))
 
     tracker = _RequestDeadline(deadline=effective_deadline, cancel_event=cancel_event)
     token = _DEADLINE_STATE.set(tracker)
@@ -843,6 +850,11 @@ def read_bounded_bytes(
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("max_bytes must be a positive integer")
     tracker = _DEADLINE_STATE.get()
+    if tracker is not None and tracker.deadline is not None:
+        # 请求内的 tracker 持有网络阶段的截止时间，是这里最紧的上界。
+        # 调用方传的绝对时间戳可能是在准备阶段之前算出来的，两者取更紧的一个。
+        deadline = (tracker.deadline if deadline is None
+                    else min(float(deadline), tracker.deadline))
 
     def _check() -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -908,10 +920,10 @@ def request_bytes(
     """Execute a bounded HTTP request and return ``(status, headers, body)``."""
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("max_bytes must be a positive integer")
+    # timeout 是网络读写预算，不含连接准备。调用方的 deadline 是整个请求的绝对
+    # 上限，原样传下去；网络阶段的截止时间由 stream_request 在准备完成后计算，
+    # 避免准备开销吃掉请求预算。
     effective_timeout = http_request_timeout(timeout, deadline=deadline)
-    effective_deadline = time.monotonic() + effective_timeout
-    if deadline is not None:
-        effective_deadline = min(effective_deadline, float(deadline))
 
     req_headers = dict(headers) if headers else {}
     if json_body is not None:
@@ -935,7 +947,7 @@ def request_bytes(
             headers=req_headers,
             content=req_body,
             timeout=effective_timeout,
-            deadline=effective_deadline,
+            deadline=deadline,
             cancel_event=cancel_event,
             proxy=proxy,
             follow_redirects=follow_redirects,
@@ -954,7 +966,7 @@ def request_bytes(
             body = read_bounded_bytes(
                 response,
                 max_bytes=max_bytes,
-                deadline=effective_deadline,
+                deadline=deadline,
                 cancel_event=cancel_event,
                 _timing=None if is_error else timing,
             )

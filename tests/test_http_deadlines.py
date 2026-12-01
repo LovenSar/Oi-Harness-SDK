@@ -271,6 +271,30 @@ class HttpDeadlineTests(unittest.TestCase):
         self.assertEqual(self.server.requests, [('fixture.invalid:443', None)])
         self.assert_no_deadline_thread()
 
+    def test_connection_setup_cost_is_not_charged_to_the_request_budget(self):
+        # 准备连接（构建客户端与 TLS 上下文）是一次性开销，不是网络读写。
+        # Windows 上首次加载 CA 证书包约 300ms；若把它算进请求预算，180ms 的
+        # 请求会在 CONNECT 发出前就已到期，代理根本收不到请求。
+        original = ssl.create_default_context
+
+        def slow_context(*args, **kwargs):
+            time.sleep(.3)
+            return original(*args, **kwargs)
+
+        # 两个名字必须指向同一个慢函数：``ssl._create_default_https_context`` 决定
+        # 走池化客户端路径，``ssl.create_default_context`` 决定 TLS 上下文构建。
+        with patch('urllib.request.getproxies', return_value={'https': self.base}), \
+                patch('urllib.request.proxy_bypass', return_value=False), \
+                patch('ssl.create_default_context', slow_context), \
+                patch('ssl._create_default_https_context', slow_context):
+            start = time.monotonic()
+            with self.assertRaises((TimeoutError, urllib.error.URLError)):
+                request_json('https://fixture.invalid/path', 'scoped-token', timeout=.18)
+            self.assertLess(time.monotonic() - start, 1.5)
+        # 代理必须真的收到了 CONNECT：预算只约束网络阶段，不约束准备阶段。
+        self.assertEqual(self.server.requests, [('fixture.invalid:443', None)])
+        self.assert_no_deadline_thread()
+
     def test_tls_handshake_stall_obeys_deadline(self):
         # A plain HTTP peer never answers the TLS ClientHello.
         start = time.monotonic()

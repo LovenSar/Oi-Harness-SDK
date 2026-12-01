@@ -85,7 +85,11 @@ def _request(url, token, method, body, timeout, maximum, accept, extra_headers=N
         timing["request_started_at"] = time.monotonic()
         timing["request_bytes"] = len(data or b"")
 
-    deadline = time.monotonic() + float(timeout)
+    # timeout 是「网络读写预算」：约束连接、TLS、响应头与响应体，不约束连接
+    # 准备（构建连接池客户端与 TLS 上下文）。准备是一次性开销，Windows 上首次
+    # 加载 CA 证书包约 300ms，把它算进预算会让 180ms 的请求在 CONNECT 还没
+    # 发出时就已经到期。stream_request 拥有网络阶段的截止时间，并通过请求
+    # tracker 暴露给响应体读取，所以这里不再自己造一个绝对时间戳。
     try:
         with stream_request(
             method,
@@ -93,7 +97,6 @@ def _request(url, token, method, body, timeout, maximum, accept, extra_headers=N
             headers=headers,
             content=data,
             timeout=float(timeout),
-            deadline=deadline,
             follow_redirects=False,
         ) as response:
             status = response.status_code
@@ -126,7 +129,6 @@ def _request(url, token, method, body, timeout, maximum, accept, extra_headers=N
             raw = read_bounded_bytes(
                 response,
                 max_bytes=maximum,
-                deadline=deadline,
                 _timing=timing,
             )
             if timing is not None:
