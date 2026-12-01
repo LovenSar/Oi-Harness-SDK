@@ -17,11 +17,9 @@ leases without repeating start, close, or submit calls.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -31,6 +29,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from adapters.ctf.router_archiver import archive_solved_case, redact_case_text
+from adapters.ctf.router_vpn import (
+    VpnState, contains_hostname, ensure_vpn, reset_vpn_challenge,
+    resolve_vpn_address, resolve_vpn_host, rewrite_wireguard_endpoint,
+    teardown_vpn_tunnels, vpn_dns_server, vpn_pending,
+)
 from oi_core.tasks.protocol import (
     SUBTASK_CONTRACT_VERSION, SubtaskGrant, SubtaskLimits, SubtaskReceipt,
 )
@@ -141,12 +145,9 @@ _PROMOTE_HINT_RE = re.compile(
     r"\b(?:connect|nc\s|listening|service|port|remote|instance|vpn|socket|"
     r"endpoint|url|https?://)\b",
     re.IGNORECASE)
-_CASE_FLAG_RE = re.compile(r"\b[A-Za-z0-9_]{2,32}\{[^}\n]{4,256}\}")
-
-
 def _redact_case_text(value: str) -> str:
     """Case cards record method, never a live flag value."""
-    return _CASE_FLAG_RE.sub("[REDACTED]", str(value or ""))
+    return redact_case_text(value)
 
 
 class RouterSupervisor:
@@ -284,14 +285,14 @@ class RouterSupervisor:
         self._ticks = 0
         self._provisioning: dict[str, Future] = {}
         self._provision_started: dict[str, float] = {}
-        self._vpn_ready: set[str] = set()
-        self._vpn_tunnels: dict[str, Path] = {}
-        self._vpn_failed: dict[str, str] = {}
-        self._vpn_dns: dict[str, str] = {}
-        self._vpn_config_hash: dict[str, str] = {}
-        self._vpn_setup_budget = 1
-        self._vpn_attempts: dict[str, int] = {}
-        self._dns_cache: dict[tuple[str, str], str] = {}
+        self._vpn = VpnState()
+        self._vpn_ready = self._vpn.ready
+        self._vpn_tunnels = self._vpn.tunnels
+        self._vpn_failed = self._vpn.failed
+        self._vpn_dns = self._vpn.dns
+        self._vpn_config_hash = self._vpn.config_hash
+        self._vpn_attempts = self._vpn.attempts
+        self._dns_cache = self._vpn.dns_cache
         self._local_codes: set[str] = set()
         # A scout can discover a flag without a live instance. Remember that
         # challenge so the submission path may start a temporary instance
@@ -412,21 +413,7 @@ class RouterSupervisor:
                     self.platform.close(code)
                 except PlatformError as exc:
                     self._handle_platform_error("close", exc, code=code)
-        for path in list(self._vpn_tunnels.values()):
-            try:
-                if os.name == "nt":
-                    executable = (shutil.which("wireguard.exe")
-                                  or r"C:\Program Files\WireGuard\wireguard.exe")
-                    subprocess.run(
-                        [executable, "/uninstalltunnelservice", path.stem],
-                        capture_output=True, timeout=20, check=False)
-                else:
-                    subprocess.run(
-                        ["wg-quick", "down", str(path)],
-                        capture_output=True, timeout=20, check=False)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        self._vpn_tunnels.clear()
+        teardown_vpn_tunnels(self._vpn, run_command=subprocess.run)
         self._emit("router_shutdown", {"close_containers": bool(close_containers)})
         self._set_phase("stopped")
         self._write_status()
@@ -557,11 +544,7 @@ class RouterSupervisor:
         self._stop_workers(challenge_code, reason=reason, release_lease=False)
         # A stopped instance may come back with a different VPN network.
         # Reinstall and re-resolve on the next start.
-        self._vpn_ready.discard(challenge_code)
-        self._vpn_failed.pop(challenge_code, None)
-        self._vpn_dns.pop(challenge_code, None)
-        self._vpn_config_hash.pop(challenge_code, None)
-        self._vpn_attempts.pop(challenge_code, None)
+        reset_vpn_challenge(self._vpn, challenge_code)
         self._emit("lease_released", {"challenge_code": challenge_code,
                                       "reason": reason})
         return True
@@ -757,221 +740,58 @@ class RouterSupervisor:
         self._set_phase("fill")
         return True
 
+    @property
+    def _vpn_setup_budget(self) -> int:
+        return self._vpn.setup_budget
+
+    @_vpn_setup_budget.setter
+    def _vpn_setup_budget(self, value: int) -> None:
+        self._vpn.setup_budget = value
+
     @staticmethod
     def _vpn_dns_server(config: str) -> str:
-        match = re.search(r"^\s*DNS\s*=\s*([^,\n]+)", config, re.MULTILINE)
-        return match.group(1).strip() if match else ""
+        return vpn_dns_server(config)
 
     def _resolve_vpn_host(self, host: str, server: str) -> str:
-        """Resolve one challenge host through its tunnel's private DNS.
-
-        Windows keeps using the physical interface's DNS for ``.internal``
-        names even after a WireGuard tunnel is installed, so the host name
-        must be resolved explicitly and replaced with the tunnel IP before
-        it is handed to a worker.
-        """
-        key = (host, server)
-        if key in self._dns_cache:
-            return self._dns_cache[key]
-        command = ["nslookup"]
-        if os.name == "nt":
-            command += ["-timeout=2", "-retry=1"]
-        command += [host, server]
-        try:
-            result = subprocess.run(
-                command, capture_output=True, text=True, timeout=10,
-                check=False)
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        text = result.stdout or ""
-        for address in reversed(re.findall(
-                r"Address(?:es)?:\s*([0-9a-fA-F:.]+)", text)):
-            if address != server and re.fullmatch(
-                    r"\d{1,3}(?:\.\d{1,3}){3}", address):
-                self._dns_cache[key] = address
-                return address
-        return ""
+        """Resolve one challenge host through its tunnel's private DNS."""
+        return resolve_vpn_host(
+            host, server, dns_cache=self._dns_cache, run_command=subprocess.run)
 
     @staticmethod
     def _contains_hostname(value: Any) -> bool:
-        values = value if isinstance(value, (list, tuple)) else [value]
-        for item in values:
-            text = str(item or "")
-            match = re.match(r"^(?:nc\s+)?([^:\s]+)(?::\d+|\s+\d+)$", text)
-            host = match.group(1) if match else text.split()[0] if text else ""
-            if host and not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
-                return True
-        return False
+        return contains_hostname(value)
 
     def _rewrite_wireguard_endpoint(self, config: str) -> str:
-        """Resolve the peer endpoint before handing the config to WireGuard.
-
-        The local resolver occasionally cannot resolve ``node*.tpctf.ctfy.run``
-        while a public resolver can. WireGuard refuses to start the tunnel
-        service when its endpoint name does not resolve, so replace the host
-        with an IP when possible.
-        """
-        match = re.search(r"^Endpoint\s*=\s*([^:\s]+):(\d+)\s*$",
-                          config, re.MULTILINE)
-        if match is None:
-            return config
-        host, port = match.group(1), match.group(2)
-        if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
-            return config
-        address = self._resolve_vpn_host(host, "1.1.1.1")
-        if not address:
-            return config
-        return (config[:match.start()]
-                + f"Endpoint = {address}:{port}"
-                + config[match.end():])
+        """Resolve the peer endpoint before handing the config to WireGuard."""
+        return rewrite_wireguard_endpoint(
+            config, dns_cache=self._dns_cache, run_command=subprocess.run)
 
     def _resolve_vpn_address(self, value: Any, server: str) -> Any:
-        if isinstance(value, (list, tuple)):
-            return [self._resolve_vpn_address(item, server) for item in value]
-        text = str(value or "")
-        if not text:
-            return value
-        match = re.match(r"^(nc\s+)(\S+)(\s+\d+)$", text)
-        if match:
-            host = self._resolve_vpn_host(match.group(2), server)
-            return (f"{match.group(1)}{host or match.group(2)}"
-                    f"{match.group(3)}")
-        match = re.match(r"^([^:\s]+):(\d+)$", text)
-        if match:
-            host = self._resolve_vpn_host(match.group(1), server)
-            return f"{host or match.group(1)}:{match.group(2)}"
-        return value
+        return resolve_vpn_address(
+            value, server, dns_cache=self._dns_cache, run_command=subprocess.run)
 
     def _ensure_vpn(self, challenge):
         """Install the tunnel and return a challenge with tunnel-resolved hosts."""
-        code = str(getattr(challenge, "code", ""))
-        if (not code or code in self._vpn_failed
-                or self._local_first_reason(challenge)):
-            return challenge
-        getter = getattr(self.platform, "vpn_config", None)
-        if not callable(getter):
-            return challenge
-        config: str | None = None
-        if code in self._vpn_ready:
-            # A later platform listing restores the original .internal host.
-            # Reapply the cached resolver result so every worker gets the IP.
-            server = self._vpn_dns.get(code, "")
-            resolved = (self._resolve_vpn_address(
-                challenge.container_addr, server) if server
-                else challenge.container_addr)
-            if resolved != challenge.container_addr:
-                updated = replace(challenge, container_addr=resolved)
-                self.board.upsert_challenges([updated])
-                self._emit("vpn_address_resolved", {
-                    "challenge_code": code,
-                    "container_addr": resolved})
-                return updated
-            # The instance may have been recreated with a new VPN network
-            # while the challenge kept the same code. Compare the live
-            # config before trusting the old tunnel.
-            if self._vpn_setup_budget <= 0:
-                return challenge
-            try:
-                config = str(getter(code) or "")
-            except Exception:
-                return challenge
-            config = self._rewrite_wireguard_endpoint(config)
-            config_hash = hashlib.sha256(
-                config.encode("utf-8")).hexdigest()[:8]
-            if config_hash == self._vpn_config_hash.get(code):
-                return challenge
-            self._vpn_ready.discard(code)
-            self._vpn_dns.pop(code, None)
-            self._vpn_attempts.pop(code, None)
-        if config is None:
-            if self._vpn_setup_budget <= 0:
-                return challenge
-            try:
-                config = str(getter(code) or "")
-            except Exception as exc:
-                self._vpn_failed[code] = str(exc)[:200]
-                self._emit("vpn_setup_failed", {
-                    "challenge_code": code, "reason": str(exc)[:200]})
-                return challenge
-        self._vpn_setup_budget -= 1
-        if "[Interface]" not in config or "[Peer]" not in config:
-            self._vpn_failed[code] = "platform returned no WireGuard config"
-            self._emit("vpn_setup_failed", {
-                "challenge_code": code,
-                "reason": "platform returned no WireGuard config"})
-            return challenge
-        config = self._rewrite_wireguard_endpoint(config)
-        digest = hashlib.sha256(config.encode("utf-8")).hexdigest()[:8]
-        name = ("vpn-" + safe_challenge_dir_name(code)[:32] + "-" + digest)
-        path = Path(self.work_root) / "vpn" / f"{name}.conf"
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(config, encoding="utf-8")
-        except OSError as exc:
-            self._vpn_failed[code] = str(exc)[:200]
-            self._emit("vpn_setup_failed", {
-                "challenge_code": code, "reason": str(exc)[:200]})
-            return challenge
-        if os.name == "nt":
-            executable = (shutil.which("wireguard.exe")
-                          or r"C:\Program Files\WireGuard\wireguard.exe")
-            command = [executable, "/installtunnelservice", str(path)]
-        else:
-            command = ["wg-quick", "up", str(path)]
-        detail = ""
-        try:
-            result = subprocess.run(
-                command, capture_output=True, text=True, timeout=20, check=False)
-            if result.returncode != 0:
-                detail = (result.stderr or result.stdout or "").strip()[:200]
-        except (OSError, subprocess.SubprocessError) as exc:
-            detail = str(exc)[:200]
-        server = self._vpn_dns_server(config)
-        original = challenge.container_addr
-        resolved = (self._resolve_vpn_address(original, server)
-                    if server else original)
-        needs_dns = bool(server) and self._contains_hostname(original)
-        if needs_dns and resolved == original:
-            # The tunnel service may still be coming up when the install
-            # command returns. Keep the worker parked and retry with the next
-            # tick's setup budget instead of handing it an unresolvable host.
-            attempts = self._vpn_attempts.get(code, 0) + 1
-            self._vpn_attempts[code] = attempts
-            denied = detail and any(
-                marker in detail.lower()
-                for marker in ("access is denied", "permission", "拒绝访问"))
-            if attempts >= 3 or denied:
-                self._vpn_failed[code] = detail or "vpn dns resolution failed"
-                self._emit("vpn_setup_failed", {
-                    "challenge_code": code,
-                    "reason": detail or "vpn dns resolution failed"})
-            return challenge
-        if detail and resolved == original:
-            self._vpn_failed[code] = detail or "vpn setup failed"
-            self._emit("vpn_setup_failed", {
-                "challenge_code": code, "reason": detail or "vpn setup failed"})
-            return challenge
-        updated = challenge
-        if resolved != original:
-            updated = replace(challenge, container_addr=resolved)
-            self.board.upsert_challenges([updated])
-            self._emit("vpn_address_resolved", {
-                "challenge_code": code,
-                "container_addr": resolved})
-        self._vpn_ready.add(code)
-        self._vpn_dns[code] = server
-        self._vpn_config_hash[code] = digest
-        self._vpn_tunnels[code] = path
-        self._emit("vpn_ready", {"challenge_code": code, "tunnel": name})
-        return updated
+        return ensure_vpn(
+            challenge,
+            state=self._vpn,
+            platform=self.platform,
+            board=self.board,
+            work_root=self.work_root,
+            local_first_reason=self._local_first_reason,
+            emit=self._emit,
+            safe_dir_name=safe_challenge_dir_name,
+            run_command=subprocess.run,
+        )
 
     def _vpn_pending(self, challenge) -> bool:
         """True when a worker must wait for this challenge's tunnel setup."""
-        code = str(getattr(challenge, "code", "") or "")
-        if (not code or code in self._vpn_ready or code in self._vpn_failed
-                or self._local_first_reason(challenge)):
-            return False
-        return callable(getattr(self.platform, "vpn_config", None))
+        return vpn_pending(
+            challenge,
+            state=self._vpn,
+            platform=self.platform,
+            local_first_reason=self._local_first_reason,
+        )
 
     def _run_provision(self, code: str, future: Future) -> None:
         try:
@@ -2382,81 +2202,15 @@ class RouterSupervisor:
 
     def _archive_solved_case(self, challenge_code: str) -> None:
         """Write or refresh a reusable case card, without copying flag values."""
-        challenge = self.board.get_challenge(challenge_code)
-        if challenge is None:
-            return
-        configured = os.environ.get("CTFY_KB_DIR", "").strip()
-        if not configured:
-            return
-        root = Path(configured).expanduser()
-        if not root.is_absolute():
-            # main.py resolves this path, but the local console starts the
-            # router directly, so a relative value must still anchor at the
-            # repository root. Tests use an absolute tmp path; skip a
-            # relative value under pytest so a test run never edits knowledge/.
-            if os.environ.get("PYTEST_CURRENT_TEST"):
-                return
-            root = (_REPO_ROOT / root).resolve()
-        target = root / "ctf_cases" / f"{safe_challenge_dir_name(challenge_code)}.md"
-        facts = []
-        try:
-            facts = list(self.board.facts(challenge_code))
-        except BoardError:
-            facts = []
-        reports = list(self._reports.get(challenge_code, ()))
-        if target.exists():
-            try:
-                existing = target.read_text(encoding="utf-8")
-            except OSError:
-                return
-            marker = re.search(
-                r"router auto-archive \((\d+) reports\)", existing)
-            # Preserve manually written cards and do not replace a richer
-            # archive with the empty report list of a fresh router process.
-            if marker is None or len(reports) <= int(marker.group(1)):
-                return
-        lines = [
-            f"# {challenge.code}",
-            "",
-            f"- difficulty: {challenge.difficulty}",
-            f"- points: {challenge.points}",
-            f"- flags: {challenge.correct_flags}/{challenge.flag_count}",
-            f"- source: router auto-archive ({len(reports)} reports)",
-            "",
-            "## Description",
-            _redact_case_text(challenge.description or "(none)")[:1600],
-            "",
-            "## Confirmed facts",
-        ]
-        for fact in facts[:40]:
-            statement = _redact_case_text(str(getattr(fact, "statement", "")))
-            lines.append(f"- [{getattr(fact, 'kind', 'fact')}] {statement[:500]}")
-        if not facts:
-            lines.append("- (none recorded)")
-        lines += ["", "## Reports"]
-        for report in reports[-6:]:
-            lines.append(
-                f"- {report.status}: "
-                f"{_redact_case_text(str(report.output_summary or ''))[:500]}")
-            if report.next_hypothesis:
-                lines.append(
-                    "  next: "
-                    + _redact_case_text(str(report.next_hypothesis))[:300])
-        if not reports:
-            lines.append("- (none recorded)")
-        lines += ["", f"_archived_at: {time.strftime('%Y-%m-%dT%H:%M:%S')}_", ""]
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_name(target.name + ".tmp")
-            temporary.write_text("\n".join(lines), encoding="utf-8")
-            temporary.replace(target)
-        except OSError as exc:
-            self._emit("case_archive_failed", {
-                "challenge_code": challenge_code, "error": str(exc)[:200]})
-            return
-        self._emit("case_archived", {
-            "challenge_code": challenge_code, "path": str(target),
-            "facts": len(facts)})
+        archive_solved_case(
+            challenge_code,
+            board=self.board,
+            reports=self._reports.get(challenge_code, ()),
+            repo_root=_REPO_ROOT,
+            emit=self._emit,
+            safe_dir_name=safe_challenge_dir_name,
+            board_error_types=(BoardError,),
+        )
 
     def _park(self, challenge_code: str, reason: str) -> None:
         challenge = self.board.get_challenge(challenge_code)

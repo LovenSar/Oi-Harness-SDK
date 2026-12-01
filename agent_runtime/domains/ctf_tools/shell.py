@@ -389,7 +389,8 @@ def run_bash(command: Any, timeout: Any = 60, *,
                         reason = "[CANCELLED]"
                         cancelled = True
                         break
-                    if time.monotonic() >= run_deadline:
+                    remaining = run_deadline - time.monotonic()
+                    if remaining <= 0:
                         label_seconds = (
                             int(timeout)
                             if (type(timeout) is int or float(timeout).is_integer())
@@ -400,7 +401,14 @@ def run_bash(command: Any, timeout: Any = 60, *,
                     if os.fstat(output.fileno()).st_size > cap:
                         reason = "[OUTPUT LIMIT]"
                         break
-                    time.sleep(0.025)
+                    # Event-driven wait on process exit; short slice when cancel_event
+                    # is attached so cancellation wakes promptly without busy polling.
+                    wait_slice = 0.02 if cancel_event is not None else 0.25
+                    try:
+                        proc.wait(timeout=min(wait_slice, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
             finally:
                 if os.name != "nt":
                     try:

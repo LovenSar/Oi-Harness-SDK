@@ -3,13 +3,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-import json
 import os
 import time
 from typing import Any, Mapping, Sequence
 from ..budget import (
     budget_warn_level,
-    payload_utf8_bytes,
     record_provider_tokens,
 )
 from ..context import (
@@ -17,6 +15,8 @@ from ..context import (
     MICRO_COMPACT_CLEARED,
     provider_input_tokens,
 )
+from ..context._core import payload_utf8_bytes
+from ..transport.json_codec import dumps
 from ..contracts import (
     ModelRequestContext,
     ModelResponse,
@@ -224,9 +224,36 @@ TOOL_OUTPUT_PREVIEW = 2000
 ANSWER_PREVIEW = 8000
 
 
+_IMMUTABLE_PRIMITIVES = (str, int, float, bool, type(None))
+
+
+def _clone_json_value(value: Any) -> Any:
+    vtype = type(value)
+    if vtype in _IMMUTABLE_PRIMITIVES:
+        return value
+    if vtype is dict:
+        return {k: _clone_json_value(v) for k, v in value.items()}
+    if vtype is list:
+        return [_clone_json_value(item) for item in value]
+    return deepcopy(value)
+
+
+def _clone_message(message: Any) -> Any:
+    """Fast CoW-friendly message clone avoiding deepcopy overhead for JSON values."""
+    if type(message) is dict:
+        cloned: dict[Any, Any] = {}
+        for key, value in message.items():
+            if type(value) in _IMMUTABLE_PRIMITIVES:
+                cloned[key] = value
+            else:
+                cloned[key] = _clone_json_value(value)
+        return cloned
+    return deepcopy(message)
+
+
 def _preview_arguments(arguments: Mapping[str, Any]) -> str:
     try:
-        text = json.dumps(dict(arguments), ensure_ascii=False, sort_keys=True)
+        text = dumps(dict(arguments), sort_keys=True)
     except (TypeError, ValueError):
         text = str(arguments)
     return text if len(text) <= TOOL_ARGUMENT_PREVIEW else (
@@ -286,6 +313,20 @@ def _raised_output_limit(model: Any, *, current: int | None,
 
 
 class RunLoopMixin:
+    def _has_active_hook(self, event: str) -> bool:
+        """Return False when *event* only has no-op builtin registrations."""
+        hooks = getattr(self, "hooks", None)
+        chains = getattr(hooks, "_chains", None)
+        if not isinstance(chains, Mapping):
+            return True
+        regs = chains.get(event)
+        if not regs:
+            return False
+        skips = getattr(hooks, "_skips_registration", None)
+        if not callable(skips):
+            return True
+        return any(not skips(event, reg.hook) for reg in regs)
+
     def _observe_hook(self, event: str, context) -> None:
         """运行观察类钩子链。异常只记事件，不改变运行结果。"""
         try:
@@ -450,28 +491,30 @@ class RunLoopMixin:
             workspace=self.workspace if isinstance(self.workspace, str) else "",
             turns=0,
         ))
-        user_text = _latest_user_text(self.messages)
-        if user_text:
-            self._observe_hook("on_user_submit", UserPromptHookContext(
-                session_id=self.session_id,
-                run_id=self.run_id,
-                text=user_text,
-                messages=tuple(deepcopy(dict(item)) for item in self.messages
-                               if isinstance(item, Mapping)),
-            ))
+        if self._has_active_hook("on_user_submit"):
+            user_text = _latest_user_text(self.messages)
+            if user_text:
+                self._observe_hook("on_user_submit", UserPromptHookContext(
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    text=user_text,
+                    messages=tuple(_clone_message(dict(item)) for item in self.messages
+                                   if isinstance(item, Mapping)),
+                ))
 
         while self.max_turns == 0 or totals.turns < self.max_turns:
             if not self._begin_turn(totals):
                 break
             original_shape = message_shape(self.messages)
-            request_messages = deepcopy(self.messages)
+            request_messages = [_clone_message(item) for item in self.messages]
             turn_context = self._prepare_turn_context(
                 request_messages, original_shape, calls_seen, results_seen, totals)
             if not self._adopt_turn_context(turn_context, totals):
                 break
             request_messages = turn_context.request_messages
             context_output_limit = turn_context.context_output_limit
-            if self._journal_error: break
+            if self._journal_error:
+                break
             action, request_output_tokens, token_reservation = self._reserve_request_tokens(
                 request_messages, context_output_limit, totals)
             if action == "break":
@@ -724,8 +767,10 @@ class RunLoopMixin:
         """发出一次模型请求。返回 break 表示 attempt 预算已耗尽。"""
         contextual_complete = getattr(self.model, "complete_with_context", None)
         if uses_request_context:
-            reserve_attempt = (lambda: self.request_budget.reserve_attempt(token_reservation)
-                               if tracks_request_budget else None)
+            def _reserve():
+                return self.request_budget.reserve_attempt(token_reservation)
+
+            reserve_attempt = _reserve if tracks_request_budget else None
             response = contextual_complete(
                 request_messages,
                 ModelRequestContext(self.cancel_event, reserve_attempt if tracks_request_budget else None,
