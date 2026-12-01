@@ -7,15 +7,25 @@ retry cannot fix count, and a run that repeats one stops with that failure.
 """
 from __future__ import annotations
 
+import threading
 import unittest
 
 from oi_core.contracts import ModelResponse, RunStatus, ToolCall, ToolResult
 from oi_core.engine.runtime import AgentRuntime
-from oi_core.policy import AllowAllPolicy
-from oi_core.tools import ToolSpec
+from oi_core.policy import AllowAllPolicy, CapabilityPolicy
+from oi_core.tools import ToolEffect, ToolSpec
 
 PROBE = ToolSpec(name="probe", read_only=True, parallel_safe=True)
 SPECS = {"probe": PROBE}
+PARALLEL_PROBE = ToolSpec(name="probe", optional=("query", "attempt"), read_only=True,
+                          parallel_safe=True, effect=ToolEffect.READ)
+PARALLEL_SPECS = {"probe": PARALLEL_PROBE}
+DENIED_PROBE = ToolSpec(name="probe", read_only=True, parallel_safe=True,
+                        effect=ToolEffect.READ, capabilities=("probe.inspect",))
+DENIED_SPECS = {"probe": DENIED_PROBE}
+ATTEMPT_PROBE = ToolSpec(name="probe", optional=("attempt",), read_only=True,
+                         parallel_safe=True, effect=ToolEffect.READ)
+ATTEMPT_SPECS = {"probe": ATTEMPT_PROBE}
 
 
 def _call(call_id: str, name: str = "probe", **arguments) -> ToolCall:
@@ -78,6 +88,75 @@ class _SucceedingTools:
         return ToolResult(call.id, call.name, "ok")
 
 
+class _ScriptedCallModel:
+    output_token_limit = 100
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def estimate_request_tokens(self, messages, output_tokens=0):
+        return 10
+
+    def complete(self, messages):
+        return self.complete_with_context(messages, None)
+
+    def complete_with_context(self, messages, request_context):
+        self.calls += 1
+        if request_context is not None and request_context.reserve_attempt:
+            request_context.reserve_attempt()
+        if self.calls > len(self.responses):
+            raise AssertionError("runtime requested an unexpected model response")
+        return ModelResponse(
+            text="",
+            tool_calls=tuple(self.responses[self.calls - 1]),
+            history_items=({"role": "assistant", "content": ""},))
+
+    def format_tool_results(self, results):
+        return ({"role": "user", "content": "result"},)
+
+
+class _ConcurrentRejectingTools:
+    def __init__(self):
+        self.calls: list[ToolCall] = []
+        self._lock = threading.Lock()
+        self._barrier = threading.Barrier(2)
+        self.barrier_passed = False
+
+    def execute(self, call: ToolCall) -> ToolResult:
+        with self._lock:
+            self.calls.append(call)
+        try:
+            self._barrier.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            return ToolResult(call.id, call.name, "parallel execution was not observed",
+                              status="failed", error="parallel execution was not observed")
+        with self._lock:
+            self.barrier_passed = True
+        return ToolResult(call.id, call.name, "Error: probe refused",
+                          status="failed", error="Error: probe refused")
+
+
+class _MixedOutcomeTools:
+    def execute(self, call: ToolCall) -> ToolResult:
+        if call.id in {"c1", "c2"}:
+            return ToolResult(call.id, call.name, "Error: probe refused",
+                              status="failed", error="Error: probe refused")
+        return ToolResult(call.id, call.name, "outcome unknown",
+                          status="failed", error="outcome unknown",
+                          side_effect_unknown=True)
+
+
+class _VariantCapAndUnknownTools:
+    def execute(self, call: ToolCall) -> ToolResult:
+        if call.id == "c4":
+            return ToolResult(call.id, call.name, "outcome unknown",
+                              status="failed", error="outcome unknown",
+                              side_effect_unknown=True)
+        return ToolResult(call.id, call.name, "Error: probe refused",
+                          status="failed", error="Error: probe refused")
+
+
 class RepeatedFailingCallTests(unittest.TestCase):
     def test_repeating_a_failed_call_stops_the_run(self):
         model = _AlwaysSameCallModel()
@@ -92,6 +171,168 @@ class RepeatedFailingCallTests(unittest.TestCase):
         # The guard fires on the second identical call, not later.
         self.assertEqual(model.calls, 2)
 
+    def test_unknown_tool_retries_stop_after_two_requests_in_100_runs(self):
+        for iteration in range(100):
+            model = _AlwaysSameCallModel(
+                lambda call_id: _call(call_id, "missing", query="same"))
+            tools = _RejectingTools()
+            runtime = AgentRuntime(
+                model, tools, [], policy=AllowAllPolicy(), tool_specs=SPECS,
+                max_turns=20, max_request_attempts=8)
+
+            result = runtime.run()
+
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+                self.assertIn("unknown tool", result.error)
+                self.assertEqual(model.calls, 2)
+                self.assertEqual(result.request_attempts, 2)
+                self.assertEqual(tools.calls, [])
+
+    def test_rotating_unknown_tool_names_stop_in_100_runs(self):
+        for iteration in range(100):
+            counter = {"n": 0}
+
+            def factory(call_id: str) -> ToolCall:
+                counter["n"] += 1
+                return _call(call_id, f"missing-{iteration}-{counter['n']}",
+                             query="same")
+
+            model = _AlwaysSameCallModel(call_factory=factory)
+            tools = _RejectingTools()
+            runtime = AgentRuntime(
+                model, tools, [], policy=AllowAllPolicy(), tool_specs=SPECS,
+                max_request_attempts=8)
+
+            result = runtime.run()
+
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+                self.assertIn(f"missing-{iteration}-2", result.error)
+                self.assertEqual(model.calls, 2)
+                self.assertEqual(result.request_attempts, 2)
+                self.assertEqual(tools.calls, [])
+
+    def test_rotating_unknown_names_and_arguments_stop_at_shared_cap_in_100_runs(self):
+        for iteration in range(100):
+            counter = {"n": 0}
+
+            def factory(call_id: str) -> ToolCall:
+                counter["n"] += 1
+                return _call(call_id, f"missing-{iteration}-{counter['n']}",
+                             query=f"variant-{counter['n']}")
+
+            model = _AlwaysSameCallModel(call_factory=factory)
+            runtime = AgentRuntime(
+                model, _RejectingTools(), [], policy=AllowAllPolicy(),
+                tool_specs=SPECS, max_request_attempts=8)
+
+            result = runtime.run()
+
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+                self.assertIn("3 distinct failed argument sets", result.error)
+                self.assertEqual(model.calls, 3)
+                self.assertEqual(result.request_attempts, 3)
+
+    def test_policy_refusals_stop_after_two_requests_in_100_runs(self):
+        for iteration in range(100):
+            model = _AlwaysSameCallModel(
+                lambda call_id: _call(call_id, "probe"))
+            tools = _RejectingTools()
+            runtime = AgentRuntime(
+                model, tools, [], policy=CapabilityPolicy(frozenset()),
+                tool_specs=DENIED_SPECS, max_turns=20, max_request_attempts=8)
+
+            result = runtime.run()
+
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+                self.assertIn("capability not granted", result.error)
+                self.assertEqual(model.calls, 2)
+                self.assertEqual(result.request_attempts, 2)
+                self.assertEqual(tools.calls, [])
+
+    def test_changed_arguments_cannot_bypass_the_failure_guard_in_100_runs(self):
+        for iteration in range(100):
+            counter = {"n": 0}
+
+            def factory(call_id: str) -> ToolCall:
+                counter["n"] += 1
+                return _call(call_id, "probe", attempt=counter["n"])
+
+            model = _AlwaysSameCallModel(call_factory=factory)
+            tools = _RejectingTools()
+            runtime = AgentRuntime(
+                model, tools, [], policy=AllowAllPolicy(),
+                tool_specs=ATTEMPT_SPECS, max_request_attempts=8)
+
+            result = runtime.run()
+
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+                self.assertIn("3 distinct failed argument sets", result.error)
+                self.assertEqual(model.calls, 3)
+                self.assertEqual(result.request_attempts, 3)
+                self.assertEqual(len(tools.calls), 3)
+                self.assertEqual(
+                    [call.arguments["attempt"] for call in tools.calls], [1, 2, 3])
+
+    def test_same_argument_failures_in_a_parallel_batch_stop_immediately(self):
+        for iteration in range(25):
+            model = _ScriptedCallModel([[
+                _call("c-a", "probe", query="same"),
+                _call("c-b", "probe", query="same"),
+            ]])
+            tools = _ConcurrentRejectingTools()
+            runtime = AgentRuntime(
+                model, tools, [], policy=AllowAllPolicy(),
+                tool_specs=PARALLEL_SPECS, max_turns=10,
+                max_request_attempts=5, max_parallel_tools=2)
+
+            result = runtime.run()
+
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+                self.assertEqual(model.calls, 1)
+                self.assertEqual(len(tools.calls), 2)
+                self.assertTrue(tools.barrier_passed)
+
+    def test_unknown_side_effect_keeps_priority_over_repeated_failure(self):
+        model = _ScriptedCallModel([
+            [_call("c1", "probe", query="same")],
+            [_call("c2", "probe", query="same"),
+             _call("c3", "probe", query="same")],
+        ])
+        runtime = AgentRuntime(
+            model, _MixedOutcomeTools(), [], policy=AllowAllPolicy(),
+            tool_specs=PARALLEL_SPECS, max_turns=10,
+            max_request_attempts=5, max_parallel_tools=2)
+
+        result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.NEEDS_RECONCILIATION)
+        self.assertEqual(model.calls, 2)
+        self.assertIn("unknown outcome", result.error)
+
+    def test_unknown_side_effect_keeps_priority_at_the_variant_limit(self):
+        model = _ScriptedCallModel([
+            [_call("c1", "probe", attempt=1)],
+            [_call("c2", "probe", attempt=2)],
+            [_call("c3", "probe", attempt=3),
+             _call("c4", "probe", attempt=4)],
+        ])
+        runtime = AgentRuntime(
+            model, _VariantCapAndUnknownTools(), [], policy=AllowAllPolicy(),
+            tool_specs=PARALLEL_SPECS, max_turns=10,
+            max_request_attempts=5, max_parallel_tools=2)
+
+        result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.NEEDS_RECONCILIATION)
+        self.assertEqual(model.calls, 3)
+        self.assertIn("unknown outcome", result.error)
+
     def test_the_same_call_with_different_arguments_is_not_a_repeat(self):
         counter = {"n": 0}
 
@@ -102,25 +343,30 @@ class RepeatedFailingCallTests(unittest.TestCase):
         model = _AlwaysSameCallModel(call_factory=factory)
         tools = _RejectingTools()
         runtime = AgentRuntime(model, tools, [], policy=AllowAllPolicy(),
-                               tool_specs=SPECS, max_turns=3)
+                               tool_specs=ATTEMPT_SPECS, max_turns=2)
 
         result = runtime.run()
 
-        # Different arguments are a different request, so the guard does not
-        # fire; the turn limit ends the run instead.
+        # Two distinct failure variants are allowed; the cap applies on the
+        # third distinct failing argument set.
         self.assertEqual(result.status, RunStatus.MAX_TURNS)
-        self.assertEqual(model.calls, 3)
+        self.assertEqual(model.calls, 2)
+        self.assertEqual(len(tools.calls), 2)
 
     def test_a_successful_call_is_never_treated_as_a_repeat(self):
-        model = _AlwaysSameCallModel()
-        tools = _SucceedingTools()
-        runtime = AgentRuntime(model, tools, [], policy=AllowAllPolicy(),
-                               tool_specs=SPECS, max_turns=3)
+        for iteration in range(100):
+            model = _AlwaysSameCallModel()
+            tools = _SucceedingTools()
+            runtime = AgentRuntime(
+                model, tools, [], policy=AllowAllPolicy(),
+                tool_specs=SPECS, max_turns=3)
 
-        result = runtime.run()
+            result = runtime.run()
 
-        self.assertEqual(result.status, RunStatus.MAX_TURNS)
-        self.assertEqual(len(tools.calls), 3)
+            with self.subTest(iteration=iteration):
+                self.assertEqual(result.status, RunStatus.MAX_TURNS)
+                self.assertEqual(model.calls, 3)
+                self.assertEqual(len(tools.calls), 3)
 
     def test_an_unknown_side_effect_goes_to_reconciliation_not_the_guard(self):
         model = _AlwaysSameCallModel()

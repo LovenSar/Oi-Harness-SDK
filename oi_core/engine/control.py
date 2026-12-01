@@ -76,9 +76,9 @@ class ControlState:
     # Default False: a caller that does not supply a value must not land in an
     # unbounded retry loop; the loop explicitly passes True on a viable path.
     retry_permitted: bool = False
-    # Whether the model asked for the same tool with the same arguments again
-    # after that call already failed in a way a retry cannot fix. Facts only;
-    # the loop fills it, the decision table maps it to a terminal status.
+    # Whether deterministic failures for one normalized failure-name bucket
+    # reached the loop's guard: an exact argument repeat or the distinct-argument
+    # cap. Facts only; the loop fills it and the table maps it to a terminal status.
     repeated_failing_call: bool = False
 
 
@@ -218,9 +218,9 @@ _EVENT_RULES: dict[ControlEvent, tuple[_Rule, ...]] = {
               "approval request persistence failed"),
         _Rule(_approval_required, NextAction.STOP, RunStatus.WAITING_APPROVAL,
               "one or more tool calls require explicit authorization"),
-        # A model that keeps asking for the same call after it failed for a
-        # reason a retry cannot fix would loop until the budget ran out. Stop
-        # with the tool's own error instead of burning the remaining budget.
+        # Deterministic failures can loop when the model changes arguments or
+        # rotates unknown tool names. The loop normalizes unknown names, stops
+        # exact bucket repeats, and caps distinct arguments; unknown effects win above.
         _Rule(_repeated_failing_call, NextAction.STOP, RunStatus.RUNTIME_ERROR,
               "the model repeated a tool call that already failed"),
         _Rule(_always, NextAction.CONTINUE),

@@ -92,10 +92,9 @@ class _RunTotals:
     # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
     pending_terminal: tuple[RunStatus, str, str] | None = None
     needs_followup: bool = False
-    # Tool calls that already failed in a way a retry cannot fix, keyed by
-    # name and arguments. The model may re-issue the same call with a new
-    # call id; without this the loop keeps asking until the budget runs out.
-    failing_calls: dict[tuple[str, str], str] = field(default_factory=dict)
+    # Deterministic failures keyed by normalized failure-name bucket and args.
+    # Unknown-tool names share a bucket; other tools keep their registered name.
+    failing_calls: dict[tuple[tuple[str, str], str], str] = field(default_factory=dict)
 
     def finish_model_call(self, started_at: float,
                           response: ModelResponse | None = None) -> float:
@@ -223,6 +222,8 @@ _OUTPUT_CONTINUATION_PROMPT = (
 TOOL_ARGUMENT_PREVIEW = 1200
 TOOL_OUTPUT_PREVIEW = 2000
 ANSWER_PREVIEW = 8000
+MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL = 3
+_UNKNOWN_TOOL_FAILURE_BUCKET = ("unknown_tool", "")
 
 
 def _preview_arguments(arguments: Mapping[str, Any]) -> str:
@@ -1498,12 +1499,15 @@ class RunLoopMixin:
 
     def _repeated_failing_call(self, calls: Sequence[ToolCall],
                                results: list[ToolResult]) -> str | None:
-        """Detect a call the model re-issues after it already failed for good.
+        """Bound deterministic failures for one tool without blocking correction.
 
-        A model may re-issue a rejected call under a fresh call id, so the
-        call id cannot identify the repetition. Name and arguments do. Only
-        failures a retry cannot fix count: an unknown side effect needs
-        reconciliation and a cancelled call may succeed on a later attempt.
+        An exact failure-name bucket/argument repeat stops on its second
+        failure. Unknown-tool rejections share one bucket even when the model
+        rotates names; the original name remains in the reported error.
+        Different arguments may fix the problem, so the model gets up to
+        MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL distinct failing variants per
+        bucket in this run. Unknown effects are excluded and still take
+        reconciliation priority; cancelled calls are not cached.
         """
         arguments_by_id = {call.id: call.arguments for call in calls}
         for result in results:
@@ -1513,14 +1517,25 @@ class RunLoopMixin:
                 continue
             if not result.error:
                 continue
-            key = (result.name,
+            if (result.status == "rejected"
+                    and result.error.startswith("Error: unknown tool ")):
+                failure_name = _UNKNOWN_TOOL_FAILURE_BUCKET
+            else:
+                failure_name = ("tool", result.name)
+            key = (failure_name,
                    _call_arguments_key(arguments_by_id.get(result.call_id)))
             previous = self._failing_calls.get(key)
-            if previous is None:
-                self._failing_calls[key] = result.error
-                continue
-            return (f"the model repeated a tool call that already failed: "
-                    f"{result.name}: {result.error}")[:1000]
+            if previous is not None:
+                return (f"the model repeated a tool call that already failed: "
+                        f"{result.name}: {result.error}")[:1000]
+            self._failing_calls[key] = result.error
+            distinct_failures = sum(
+                1 for failed_name, _arguments in self._failing_calls
+                if failed_name == failure_name)
+            if distinct_failures >= MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL:
+                return (f"the model produced {distinct_failures} distinct failed "
+                        f"argument sets for tool {result.name}; stopping: "
+                        f"{result.error}")[:1000]
         return None
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({
