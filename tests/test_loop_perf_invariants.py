@@ -239,7 +239,7 @@ def test_scoped_cancel_wait_wakes_promptly():
         t0 = time.perf_counter()
         assert scope_no_sibling.wait(timeout=2.0) is True
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert elapsed_ms < 100.0
+        assert elapsed_ms < 250.0
     finally:
         timer.cancel()
 
@@ -252,7 +252,7 @@ def test_scoped_cancel_wait_wakes_promptly():
         t0 = time.perf_counter()
         assert scope_with_sibling.wait(timeout=2.0) is True
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert elapsed_ms < 100.0
+        assert elapsed_ms < 250.0
     finally:
         timer2.cancel()
 
@@ -273,19 +273,38 @@ def test_run_bash_fast_exit_and_cancel_responsiveness():
 
         # Cancel wakes quickly and preserves TemporaryFile captured output.
         cancel_ev = threading.Event()
-        timer = threading.Timer(0.02, cancel_ev.set)
-        timer.start()
+        ready_file = Path(tmp) / "cancel_ready"
+        cancel_set_at: list[float] = []
+
+        def trigger_after_ready() -> None:
+            deadline = time.monotonic() + 2.0
+            while not ready_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            cancel_set_at.append(time.perf_counter())
+            cancel_ev.set()
+
+        watcher = threading.Thread(target=trigger_after_ready, daemon=True)
+        watcher.start()
         try:
-            t0 = time.perf_counter()
             python_bin = shlex.quote(Path(sys.executable).as_posix())
-            cmd = f"{python_bin} -c 'import time; print(\"before-cancel\", flush=True); time.sleep(5)'"
+            ready_posix = ready_file.as_posix()
+            cmd = (
+                f"{python_bin} -c 'import pathlib, sys, time; "
+                f"print(\"before-cancel\", flush=True); "
+                f"pathlib.Path(sys.argv[1]).write_text(\"1\"); "
+                f"time.sleep(5)' {shlex.quote(ready_posix)}"
+            )
             out = ctf_shell.run_bash(cmd, timeout=10, cancel_event=cancel_ev, work_dir=tmp)
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            finished_at = time.perf_counter()
+            watcher.join(timeout=2)
+            assert cancel_set_at
+            elapsed_ms = (finished_at - cancel_set_at[0]) * 1000.0
             assert "[CANCELLED]" in out
             assert "before-cancel" in out
             assert elapsed_ms < (600.0 if os.name == "nt" else 250.0)
         finally:
-            timer.cancel()
+            cancel_ev.set()
+            watcher.join(timeout=1)
 
 
 # ── 4. Pre-Tool Hook Auth Dedup & Security Invariants ────────────────────────

@@ -178,16 +178,19 @@ class SingletonTests(unittest.TestCase):
     def test_port_owner_is_stopped_without_optional_psutil(self):
         with tempfile.TemporaryDirectory() as temporary:
             port = free_port()
-            ss_bound_ok = (
-                os.name != "nt"
-                and bool(shutil.which("ss"))
-                and subprocess.run(
-                    ["ss", "-H", "-B", "-n", "-t", "-p"],
-                    capture_output=True,
-                    check=False,
-                ).returncode == 0
-            )
-            listen = "" if os.name == "nt" or ss_bound_ok else "s.listen(); "
+            linux_bound_works = False
+            if os.name != "nt":
+                probe = socket.socket()
+                try:
+                    probe.bind(("127.0.0.1", 0))
+                    probe_port = probe.getsockname()[1]
+                    try:
+                        linux_bound_works = os.getpid() in singleton._linux_bound(probe_port)
+                    except singleton.StartupError:
+                        linux_bound_works = False
+                finally:
+                    probe.close()
+            listen = "" if os.name == "nt" or linux_bound_works else "s.listen(); "
             code = ("import socket, sys, time; s=socket.socket(); "
                     "s.bind(('127.0.0.1', int(sys.argv[1]))); " + listen + "time.sleep(120)")
             blocker = subprocess.Popen([sys.executable, "-c", code, str(port)],

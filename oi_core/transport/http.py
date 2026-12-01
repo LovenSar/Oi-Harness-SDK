@@ -299,6 +299,11 @@ class _RequestDeadline:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+            if os.name == "nt":
+                try:
+                    sock.close()
+                except OSError:
+                    pass
         for stream in streams:
             try:
                 stream.close()
@@ -368,11 +373,34 @@ class _DeadlineNetworkStream(httpcore.NetworkStream):
         remaining = tracker.remaining()
         if remaining is not None:
             timeout = remaining if timeout is None else min(float(timeout), remaining)
+        read_end = None if timeout is None else time.monotonic() + float(timeout)
         sock = self._sock()
         if sock is not None:
             tracker.track_socket(sock)
         try:
-            data = self._inner.read(max_bytes, timeout=timeout)
+            if os.name == "nt" and tracker.cancel_event is not None:
+                while True:
+                    tracker.raise_if_aborted()
+                    step = 0.05
+                    if read_end is not None:
+                        left = read_end - time.monotonic()
+                        if left <= 0:
+                            data = self._inner.read(max_bytes, timeout=0.0)
+                            break
+                        step = min(step, left)
+                    rem = tracker.remaining()
+                    if rem is not None:
+                        step = min(step, rem)
+                    try:
+                        data = self._inner.read(max_bytes, timeout=step)
+                        break
+                    except httpcore.ReadTimeout:
+                        tracker.raise_if_aborted()
+                        if read_end is not None and time.monotonic() >= read_end:
+                            raise
+                        continue
+            else:
+                data = self._inner.read(max_bytes, timeout=timeout)
         except BaseException:
             tracker.raise_if_aborted()
             raise
