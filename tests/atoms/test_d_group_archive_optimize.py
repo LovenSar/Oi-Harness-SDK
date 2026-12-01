@@ -6,6 +6,7 @@ transaction before hot rows are deleted; restore copies values byte-for-byte.
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -206,6 +207,36 @@ def test_restore_keeps_archive_copy_of_rows_already_present_in_hot_events(tmp_pa
     assert restored == 2
     assert _count(store, "events_archive") == 1
     store.close()
+
+
+def test_consecutive_archives_in_same_clock_tick_do_not_collide(tmp_path):
+    """同一时间刻度内的连续归档不能互相误判计数。
+
+    原缺陷：归档计数用 ``SELECT COUNT(*) ... WHERE archived_at=?`` 核对。``archived_at``
+    是秒级浮点时间戳，Windows 上 ``time.time()`` 分辨率约 15ms，同一刻度内的两次
+    归档共用同一时间戳，第二次会把上一次的行也数进来，误报「计数不符」并回滚整笔
+    事务。修法：改用 ``total_changes`` 增量核对本次写入条数。
+
+    这里把归档模块的 ``time.time`` 钉成同一值，强制复现「同一刻度」这一前提，
+    否则要靠真实时钟碰运气，测不出来。
+    """
+    store = _seed_store(tmp_path / "r.sqlite3", history=["m1", "m2", "m3", "m4"])
+    store.save_checkpoint("s1", "r1", {
+        "message_position": _count(store, "messages"),
+        "unfinished_calls": [], "pending_approvals": [], "subtask_refs": [],
+        "budget": {},
+    })
+    try:
+        with patch("oi_core.storage.archive.time.time", return_value=1000.0):
+            first = store.archive_cold_data("s1", before_ordinal=3, dry_run=False)
+            assert first["archived"]["messages"] >= 1
+            # 同一时间戳下第二次归档：计数必须各自独立，不能把上一次的行算进来。
+            second = store.archive_cold_data("s1", before_ordinal=5, dry_run=False)
+        assert second["archived"]["messages"] >= 1
+        assert _count(store, "messages_archive") == (
+            first["archived"]["messages"] + second["archived"]["messages"])
+    finally:
+        store.close()
 
 
 def test_archive_and_restore_events_roundtrip(tmp_path):

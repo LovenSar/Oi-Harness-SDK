@@ -224,13 +224,16 @@ class ArchiveMixin:
                     continue
                 placeholders = ", ".join("?" for _ in cols)
                 archive_cols = ", ".join(cols + ["archived_at"])
+                changes_before = db.total_changes
                 db.executemany(
                     f"INSERT INTO {spec['archive']} ({archive_cols}) "
                     f"VALUES ({placeholders}, ?)",
                     [tuple(row[c] for c in cols) + (now,) for row in rows])
-                inserted = db.execute(
-                    f"SELECT COUNT(*) FROM {spec['archive']} WHERE archived_at=?",
-                    (now,)).fetchone()[0]
+                # 核对本次写入条数：用 total_changes 增量，不按 archived_at 过滤。
+                # archived_at 是秒级浮点时间戳，Windows 上 time.time() 分辨率约 15ms，
+                # 同一 tick 内的连续归档会共用同一时间戳，按时间戳计数会把上一次的行
+                # 也数进来，导致误判计数不符并回滚整笔事务。
+                inserted = db.total_changes - changes_before
                 if inserted != len(rows):
                     raise RuntimeStoreError(
                         f"archive count mismatch for {kind}: candidate {len(rows)} "
