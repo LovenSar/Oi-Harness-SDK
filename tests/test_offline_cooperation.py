@@ -8,8 +8,11 @@ children in parallel.
 """
 from __future__ import annotations
 
+import time
 import unittest
+from unittest import mock
 
+from tools.offline_acceptance import cooperation
 from tools.offline_acceptance.cooperation import (
     CHILD_COUNT,
     CHILD_DELAY_SECONDS,
@@ -36,6 +39,40 @@ class CooperationMeasurementTests(unittest.TestCase):
         # child count rather than drifting between runs.
         self.assertGreater(first["speedup"], 1.5)
         self.assertGreater(second["speedup"], 1.5)
+
+    def test_a_fast_parallel_failure_cannot_pass_on_speedup_alone(self):
+        """The grade also requires every child receipt to complete.
+
+        A broken parallel path that returns failed receipts immediately could
+        otherwise look faster than the serial path and receive grade 1.
+        """
+        def serial_succeeds():
+            time.sleep(0.01)
+            return True
+
+        with (mock.patch.object(cooperation, "_run_serial", serial_succeeds),
+              mock.patch.object(cooperation, "_run_parallel", return_value=False)):
+            report = cooperation_report(samples=3)
+
+        self.assertGreater(report["speedup"], 1.0)
+        self.assertEqual(report["serial"]["all_completed"], 1)
+        self.assertEqual(report["parallel"]["all_completed"], 0)
+        self.assertEqual(report["passed"], 0)
+
+    def test_nearest_rank_p95_selects_the_nineteenth_of_twenty_samples(self):
+        timestamps = []
+        start = 0.0
+        for duration_ms in range(1, 21):
+            timestamps.extend((start, start + duration_ms / 1000))
+            start += 1.0
+        ticks = iter(timestamps)
+        fake_time = mock.Mock()
+        fake_time.perf_counter = lambda: next(ticks)
+
+        with mock.patch.object(cooperation, "time", fake_time):
+            report = cooperation._measure(lambda: True, samples=20)
+
+        self.assertAlmostEqual(report["p95_ms"], 19.0)
 
     def test_the_child_delay_dominates_the_thread_start_cost(self):
         # A delay that is too small measures only the scheduler.

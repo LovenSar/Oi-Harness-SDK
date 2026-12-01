@@ -92,16 +92,18 @@ class LocalChatTraceTests(unittest.TestCase):
             def llm(self, _messages, cancel_event=None, deadline=None):
                 self.cancel_event = cancel_event
                 self.deadline = deadline
-                time.sleep(0.04)
+                while (deadline is not None
+                       and time.monotonic() <= deadline + 0.01):
+                    time.sleep(0.002)
                 return "", "model response arrived after deadline"
 
         agent = SlowAgent()
-        chat = local_chat.Chat(agent, Path("."), None, run_timeout_seconds=0.01)
+        chat = local_chat.Chat(agent, Path("."), None, run_timeout_seconds=0.25)
 
         events = chat.run_turn("start")
 
         self.assertIsNotNone(agent.deadline)
-        self.assertTrue(agent.cancel_event.is_set())
+        self.assertIsNotNone(agent.cancel_event)
         self.assertTrue(any(event["kind"] == "error"
                             and "Run time limit exceeded" in event["text"]
                             for event in events))

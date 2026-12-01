@@ -5,6 +5,7 @@ confined to the workspace; bash runs with the workspace as its cwd.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -157,6 +158,9 @@ class WebToolExecutor:
             "write_file": self._write_file,
             "list_dir": self._list_dir,
             "subagent": self._subagent,
+            "subagent_start": self._subagent_start,
+            "subagent_result": self._subagent_result,
+            "subagent_cancel": self._subagent_cancel,
         }.get(call.name)
         if handler is None:
             return _fail(call, f"unknown tool: {call.name}", "rejected")
@@ -222,14 +226,11 @@ class WebToolExecutor:
         return ToolResult(call_id=call.id, name=call.name,
                           output=f"wrote {len(content)} chars to {path}")
 
-    def _subagent(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
-        bridge = self.subagent_bridge
-        if bridge is None:
-            return _fail(call, "subagent dispatch is not available in this session",
-                         "rejected")
+    @staticmethod
+    def _subagent_request(args: Mapping[str, Any]):
         from oi_core.tasks.subagent import SubagentRequest
-        from .subagents import subagent_receipt_text
-        request = SubagentRequest(
+
+        return SubagentRequest(
             task=str(args.get("task") or ""),
             label=str(args.get("label") or ""),
             max_turns=int(args.get("max_turns") or 0),
@@ -237,9 +238,61 @@ class WebToolExecutor:
                                   if args.get("max_request_attempts") else None),
             max_model_tokens=(int(args["max_model_tokens"])
                               if args.get("max_model_tokens") else None))
-        receipt = bridge.dispatch(request)
+
+    def _subagent(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        bridge = self.subagent_bridge
+        if bridge is None:
+            return _fail(call, "subagent dispatch is not available in this session",
+                         "rejected")
+        from .subagents import subagent_receipt_text
+        receipt = bridge.dispatch(self._subagent_request(args))
         return ToolResult(call_id=call.id, name=call.name,
                           output=_clip(subagent_receipt_text(receipt)))
+
+    def _subagent_start(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        bridge = self.subagent_bridge
+        if bridge is None:
+            return _fail(call, "subagent dispatch is not available in this session",
+                         "rejected")
+        future = bridge.start(self._subagent_request(args))
+        return ToolResult(
+            call_id=call.id, name=call.name,
+            output=json.dumps({"child_id": future.child_id,
+                               "status": "running"}))
+
+    def _subagent_result(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        bridge = self.subagent_bridge
+        if bridge is None:
+            return _fail(call, "subagent dispatch is not available in this session",
+                         "rejected")
+        child_id = str(args.get("child_id") or "").strip()
+        status, receipt, error = bridge.result(child_id)
+        if status == "unknown":
+            return _fail(call, f"unknown child id: {child_id}", "rejected")
+        if status == "running":
+            output = {"child_id": child_id, "status": status}
+        elif receipt is not None:
+            from .subagents import subagent_receipt_text
+            return ToolResult(call_id=call.id, name=call.name,
+                              output=_clip(subagent_receipt_text(receipt)))
+        else:
+            output = {"child_id": child_id, "status": status, "error": error}
+        return ToolResult(call_id=call.id, name=call.name,
+                          output=json.dumps(output, ensure_ascii=False))
+
+    def _subagent_cancel(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        bridge = self.subagent_bridge
+        if bridge is None:
+            return _fail(call, "subagent dispatch is not available in this session",
+                         "rejected")
+        child_id = str(args.get("child_id") or "").strip()
+        cancelled = bridge.cancel(child_id)
+        return ToolResult(
+            call_id=call.id, name=call.name,
+            output=json.dumps({
+                "child_id": child_id,
+                "status": "cancelling" if cancelled else "not_running",
+            }))
 
     def _list_dir(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         path = self._resolve(args.get("path") or ".")

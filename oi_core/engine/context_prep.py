@@ -253,7 +253,13 @@ class ContextPrepMixin:
         budget.begin_request()
         response = None
         try:
-            reserve_attempt = lambda: budget.reserve_attempt(reservation)
+            def reserve_attempt() -> bool:
+                # An adapter may wait before admitting a retry. Recheck the run
+                # stop gate at each admission, not only before entering it.
+                if self._stop_status() is not None:
+                    return False
+                return budget.reserve_attempt(reservation)
+
             contextual = getattr(self.model, "complete_with_context", None)
             if callable(contextual):
                 response = contextual(
@@ -274,36 +280,42 @@ class ContextPrepMixin:
                             if callable(cancellable) else self.model.complete(messages))
             if not isinstance(response, ModelResponse):
                 raise ProtocolError("compaction model must return ModelResponse")
-            budget.settle_request(response.input_tokens, response.output_tokens)
+            attempts = budget.attempts_used - attempts_before
+            # A successful retry only reports the final response's usage.
+            # Charge each attempt's reservation and keep aggregate usage unknown.
+            attempt_usage = (None, None) if attempts > 1 else (
+                response.input_tokens, response.output_tokens)
+            budget.settle_request(*attempt_usage)
         except Exception as exc:
+            attempts = budget.attempts_used - attempts_before
+            # A later retry error can report only its own usage. Earlier
+            # attempts remain unknown, so settle the full reservation instead.
+            attempt_usage = ((None, None) if attempts > 1 else (
+                getattr(exc, "input_tokens", None),
+                getattr(exc, "output_tokens", None)))
             try:
-                budget.settle_request(getattr(exc, "input_tokens", None),
-                                      getattr(exc, "output_tokens", None))
+                budget.settle_request(*attempt_usage)
             finally:
                 totals = getattr(self, "_active_run_totals", None)
                 if totals is not None:
                     totals.finish_model_call(started)
-                    attempts = budget.attempts_used - attempts_before
-                    # 预算拒绝发生在发出请求之前：没有 provider 用量可记，
-                    # 也不能因此把整轮 usage 标成不完整。与主循环同口径。
-                    denied_before_dispatch = (
-                        attempts == 0
-                        and getattr(exc, "kind", None) in {
-                            ModelErrorKind.BUDGET_EXCEEDED,
-                            ModelErrorKind.INVALID_REQUEST}
-                        and getattr(exc, "input_tokens", None) is None
-                        and getattr(exc, "output_tokens", None) is None)
-                    if not denied_before_dispatch:
-                        totals.record_usage(
-                            attempts,
-                            getattr(exc, "input_tokens", None),
-                            getattr(exc, "output_tokens", None))
+                    no_usage_reported = all(value is None for value in attempt_usage)
+                    stopped_before_dispatch = (
+                        attempts == 0 and self._stop_status() is not None)
+                    known_not_dispatched = (
+                        attempts == 0 and no_usage_reported and (
+                            getattr(exc, "kind", None) in {
+                                ModelErrorKind.BUDGET_EXCEEDED,
+                                ModelErrorKind.INVALID_REQUEST}
+                            or stopped_before_dispatch))
+                    if not known_not_dispatched:
+                        totals.record_usage(attempts, *attempt_usage)
             raise
         totals = getattr(self, "_active_run_totals", None)
         if totals is not None:
             totals.finish_model_call(started, response)
-            totals.record_usage(budget.attempts_used - attempts_before,
-                                response.input_tokens, response.output_tokens)
+            totals.record_usage(
+                attempts, *attempt_usage)
             totals.record_cache_usage(response)
         return response
 

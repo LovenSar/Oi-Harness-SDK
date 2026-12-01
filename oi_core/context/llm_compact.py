@@ -145,7 +145,9 @@ class LlmAutoCompactor:
         except CompactionError:
             raise
         except Exception:
-            # Degrade to the deterministic summary instead of losing context.
+            # Cancellation is terminal even when the provider call itself fails.
+            self._check_cancelled(should_cancel)
+            # Otherwise degrade to the deterministic summary instead of losing context.
             return ""
         self._check_cancelled(should_cancel)
         if isinstance(result, str):
@@ -169,6 +171,7 @@ class LlmAutoCompactor:
         except CompactionError:
             raise
         except Exception:
+            self._check_cancelled(should_cancel)
             return ""
         self._check_cancelled(should_cancel)
         if isinstance(result, str):

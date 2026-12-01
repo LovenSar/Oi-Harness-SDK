@@ -42,8 +42,15 @@ from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
 from .providers import ProviderStore, fetch_models
+from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
-from .subagents import SUBAGENT_TOOL_SPEC, WebSubagentBridge
+from .subagents import (
+    SUBAGENT_CANCEL_TOOL_SPEC,
+    SUBAGENT_RESULT_TOOL_SPEC,
+    SUBAGENT_START_TOOL_SPEC,
+    SUBAGENT_TOOL_SPEC,
+    WebSubagentBridge,
+)
 from .tools import WebToolExecutor
 
 WEB_TOOL_SPECS = {
@@ -58,13 +65,20 @@ WEB_TOOL_SPECS = {
     "list_dir": ToolSpec("list_dir", ("path",), read_only=True, parallel_safe=True,
                          capabilities=("filesystem.read",), micro_compactable=True),
     "subagent": SUBAGENT_TOOL_SPEC,
+    "subagent_start": SUBAGENT_START_TOOL_SPEC,
+    "subagent_result": SUBAGENT_RESULT_TOOL_SPEC,
+    "subagent_cancel": SUBAGENT_CANCEL_TOOL_SPEC,
 }
 
 SYSTEM_PROMPT = (
     "You are a debugging assistant running on the oi_core execution kernel. "
     "Use tools when they help. Keep answers short. "
     "bash runs in Git Bash; pass timeout as seconds (integer, 1-300). "
-    "The workspace is the current directory; paths outside it are rejected."
+    "The workspace is the current directory; paths outside it are rejected. "
+    "For background child work, use subagent_start, keep working, then poll "
+    "subagent_result with its child_id; use subagent_cancel to stop a child. "
+    "Poll every started child to a terminal result or cancel it before your final answer. "
+    "Handles expire at run end; unfinished children are cancelled then."
 )
 
 # Write and shell calls need a human decision; reads are always allowed.
@@ -823,6 +837,7 @@ class ChatSession:
                              workspace=str(self.workspace),
                              journal=str(self.journal_dir) if self.store else "")
             result = runtime.run()
+            self.subagent_bridge.finish_run()
             self.status = str(getattr(result.status, "value", result.status))
             self._run_input_tokens = int(result.input_tokens or 0)
             self._run_output_tokens = int(result.output_tokens or 0)
@@ -853,6 +868,7 @@ class ChatSession:
                 seconds=seconds,
                 messages=len(self.messages))
         except Exception as exc:
+            self.subagent_bridge.finish_run()
             self.status = "exception"
             seconds = round(time.monotonic() - started, 3)
             self.last_run = {
@@ -867,6 +883,10 @@ class ChatSession:
                              seconds=seconds,
                              traceback=traceback.format_exc()[:4000])
         finally:
+            try:
+                self.subagent_bridge.finish_run()
+            except Exception:
+                pass
             with self.lock:
                 self.busy = False
             if input_id and self.store is not None:
@@ -1011,8 +1031,7 @@ class ChatSession:
             base_url=adapter.base_url, model=adapter.model,
             api_key=adapter.api_key, timeout=adapter.timeout,
             stream=False,
-            tool_specs={name: spec for name, spec in WEB_TOOL_SPECS.items()
-                        if name != "subagent"})
+            tool_specs=child_tool_specs(WEB_TOOL_SPECS))
         if self.capabilities is not None:
             child.apply_capabilities(self.capabilities)
         return child

@@ -69,6 +69,11 @@ TABLE_ROWS = [
                  NextAction.STOP, RunStatus.WAITING_APPROVAL,
                  "one or more tool calls require explicit authorization",
                  id="tools-approval-required"),
+    pytest.param(ControlEvent.TOOLS_COMPLETED,
+                 {"repeated_failing_call": True},
+                 NextAction.STOP, RunStatus.RUNTIME_ERROR,
+                 "the model repeated a tool call that already failed",
+                 id="tools-repeated-failure"),
     pytest.param(ControlEvent.TOOLS_COMPLETED, {}, *CONTINUE,
                  id="tools-default"),
     # MODEL_PROTOCOL_ERROR rows.
@@ -204,6 +209,15 @@ def test_tools_unknown_side_effect_outranks_persist_and_approval():
         ControlEvent.TOOLS_COMPLETED,
         ControlState(side_effect_unknown=True, approval_persist_failed=True,
                      approval_required=True))
+    assert decision.status is RunStatus.NEEDS_RECONCILIATION
+    assert decision.reason == (
+        "one or more tool side effects have an unknown outcome")
+
+
+def test_tools_unknown_side_effect_outranks_repeated_failure():
+    decision = decide_next(
+        ControlEvent.TOOLS_COMPLETED,
+        ControlState(side_effect_unknown=True, repeated_failing_call=True))
     assert decision.status is RunStatus.NEEDS_RECONCILIATION
     assert decision.reason == (
         "one or more tool side effects have an unknown outcome")

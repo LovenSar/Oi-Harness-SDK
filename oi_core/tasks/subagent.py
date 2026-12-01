@@ -112,16 +112,19 @@ class SubagentFuture:
                 return
             self._receipt = receipt
             self._error = error
-        self._done.set()
+            self._done.set()
 
     def done(self) -> bool:
         """True once the child has finished, successfully or not."""
         return self._done.is_set()
 
     def cancel(self) -> bool:
-        """Ask the child to stop at its next cooperative checkpoint."""
-        self._cancel_event.set()
-        return True
+        """Ask a still-running child to stop at its next checkpoint."""
+        with self._lock:
+            if self._done.is_set():
+                return False
+            self._cancel_event.set()
+            return True
 
     def result(self, timeout: float | None = None) -> SubagentReceipt:
         """Block until the child finishes and return its receipt.
@@ -176,8 +179,9 @@ class SubagentDispatcher:
         self._parent_run_id = parent_run_id
         self._emit_fn = emit
         self._child_cancels: dict[str, Any] = {}
-        # Labels currently occupied by a running child. Finished children stay
-        # in ``_child_cancels`` for tracing, but their labels become reusable.
+        # Every child id this dispatcher has accepted. The kernel keys child
+        # records and budgets by child_id, so an id stays reserved for the
+        # dispatcher's lifetime; finished children remain for tracing.
         self._active_children: set[str] = set()
         self._cancel_lock = threading.Lock()
         self._kernel = SubtaskKernel(parent_budget,
@@ -205,26 +209,30 @@ class SubagentDispatcher:
             return tuple(self._child_cancels)
 
     def cancel(self, child_id: str) -> bool:
-        """Ask one child to stop at its next cooperative checkpoint.
+        """Ask one active child to stop at its next cooperative checkpoint.
 
         The parent keeps running; the child runtime observes its own event at
-        turn boundaries and request checkpoints.  Returns False for an unknown
-        child id.
+        turn boundaries and request checkpoints. Returns False for an unknown
+        or already-finished child.
         """
         with self._cancel_lock:
+            if child_id not in self._active_children:
+                return False
             event = self._child_cancels.get(child_id)
-        if event is None:
-            return False
-        event.set()
+            if event is None:
+                return False
+            event.set()
         self._emit("subagent_cancelled", child_id=child_id)
         return True
 
     def cancel_all(self) -> int:
-        """Cancel every child started by this dispatcher; returns how many."""
+        """Cancel every active child; returns how many requests were sent."""
         with self._cancel_lock:
-            events = list(self._child_cancels.values())
-        for event in events:
-            event.set()
+            child_ids = [child_id for child_id in self._active_children
+                         if child_id in self._child_cancels]
+            events = [self._child_cancels[child_id] for child_id in child_ids]
+            for event in events:
+                event.set()
         if events:
             self._emit("subagent_cancelled", child_id="*", count=len(events))
         return len(events)
@@ -345,7 +353,11 @@ class SubagentDispatcher:
         try:
             try:
                 result = prepared.child.runtime.run()
+                with self._cancel_lock:
+                    self._active_children.discard(child_id)
             except BaseException as exc:
+                with self._cancel_lock:
+                    self._active_children.discard(child_id)
                 # The run raised before producing a result; release the
                 # reservation so the parent can start another child.
                 try:
