@@ -72,6 +72,18 @@ class _RejectingTools:
                           status="failed", error="Error: probe refused")
 
 
+class _RefusedTools:
+    """Executor whose call is refused in a way a retry cannot fix."""
+
+    def __init__(self):
+        self.calls: list[ToolCall] = []
+
+    def execute(self, call: ToolCall) -> ToolResult:
+        self.calls.append(call)
+        return ToolResult(call.id, call.name, "Error: probe refused",
+                          status="rejected", error="Error: probe refused")
+
+
 class _UnknownOutcomeTools:
     def execute(self, call: ToolCall) -> ToolResult:
         return ToolResult(call.id, call.name, "outcome unknown",
@@ -154,7 +166,7 @@ class _VariantCapAndUnknownTools:
                               status="failed", error="outcome unknown",
                               side_effect_unknown=True)
         return ToolResult(call.id, call.name, "Error: probe refused",
-                          status="failed", error="Error: probe refused")
+                          status="rejected", error="Error: probe refused")
 
 
 class RepeatedFailingCallTests(unittest.TestCase):
@@ -231,7 +243,7 @@ class RepeatedFailingCallTests(unittest.TestCase):
 
             with self.subTest(iteration=iteration):
                 self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
-                self.assertIn("3 distinct failed argument sets", result.error)
+                self.assertIn("3 distinct rejected argument sets", result.error)
                 self.assertEqual(model.calls, 3)
                 self.assertEqual(result.request_attempts, 3)
 
@@ -253,7 +265,7 @@ class RepeatedFailingCallTests(unittest.TestCase):
                 self.assertEqual(result.request_attempts, 2)
                 self.assertEqual(tools.calls, [])
 
-    def test_changed_arguments_cannot_bypass_the_failure_guard_in_100_runs(self):
+    def test_changed_arguments_cannot_bypass_the_refusal_guard_in_100_runs(self):
         for iteration in range(100):
             counter = {"n": 0}
 
@@ -262,7 +274,7 @@ class RepeatedFailingCallTests(unittest.TestCase):
                 return _call(call_id, "probe", attempt=counter["n"])
 
             model = _AlwaysSameCallModel(call_factory=factory)
-            tools = _RejectingTools()
+            tools = _RefusedTools()
             runtime = AgentRuntime(
                 model, tools, [], policy=AllowAllPolicy(),
                 tool_specs=ATTEMPT_SPECS, max_request_attempts=8)
@@ -271,7 +283,7 @@ class RepeatedFailingCallTests(unittest.TestCase):
 
             with self.subTest(iteration=iteration):
                 self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
-                self.assertIn("3 distinct failed argument sets", result.error)
+                self.assertIn("3 distinct rejected argument sets", result.error)
                 self.assertEqual(model.calls, 3)
                 self.assertEqual(result.request_attempts, 3)
                 self.assertEqual(len(tools.calls), 3)
@@ -352,6 +364,26 @@ class RepeatedFailingCallTests(unittest.TestCase):
         self.assertEqual(result.status, RunStatus.MAX_TURNS)
         self.assertEqual(model.calls, 2)
         self.assertEqual(len(tools.calls), 2)
+
+    def test_distinct_execution_failures_do_not_hit_the_refusal_cap(self):
+        counter = {"n": 0}
+
+        def factory(call_id: str) -> ToolCall:
+            counter["n"] += 1
+            return _call(call_id, "probe", attempt=counter["n"])
+
+        model = _AlwaysSameCallModel(call_factory=factory)
+        tools = _RejectingTools()
+        runtime = AgentRuntime(model, tools, [], policy=AllowAllPolicy(),
+                               tool_specs=ATTEMPT_SPECS, max_turns=4)
+
+        result = runtime.run()
+
+        # A failing command or missing file is data-dependent: the model may
+        # fix it with new arguments. Only exact repeats are bounded.
+        self.assertEqual(result.status, RunStatus.MAX_TURNS)
+        self.assertEqual(model.calls, 4)
+        self.assertEqual(len(tools.calls), 4)
 
     def test_a_successful_call_is_never_treated_as_a_repeat(self):
         for iteration in range(100):

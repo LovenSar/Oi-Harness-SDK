@@ -218,9 +218,11 @@ _EVENT_RULES: dict[ControlEvent, tuple[_Rule, ...]] = {
               "approval request persistence failed"),
         _Rule(_approval_required, NextAction.STOP, RunStatus.WAITING_APPROVAL,
               "one or more tool calls require explicit authorization"),
-        # Deterministic failures can loop when the model changes arguments or
+        # Deterministic refusals can loop when the model changes arguments or
         # rotates unknown tool names. The loop normalizes unknown names, stops
-        # exact bucket repeats, and caps distinct arguments; unknown effects win above.
+        # exact bucket repeats, and caps distinct refused argument sets. Ordinary
+        # execution failures are only cached for an exact repeat because changed
+        # arguments may fix them. Unknown effects win above.
         _Rule(_repeated_failing_call, NextAction.STOP, RunStatus.RUNTIME_ERROR,
               "the model repeated a tool call that already failed"),
         _Rule(_always, NextAction.CONTINUE),

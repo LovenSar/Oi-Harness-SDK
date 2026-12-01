@@ -12,13 +12,15 @@
  *     original name for error reporting.
  *   - PolicyDenied abstracts ToolExecutionMixin._authorize_preflight
  *     (status=rejected); registered tools retain their own failure bucket.
- *   - KnownFailure abstracts a deterministic result in {rejected, failed,
- *     not_started} with an error and side_effect_unknown=FALSE. failedKeys
- *     represents RunLoopMixin._failing_calls keyed by failure-name bucket and
+ *   - KnownFailure abstracts a deterministic refusal (status=rejected) with an
+ *     error and side_effect_unknown=FALSE. failedKeys represents
+ *     RunLoopMixin._failing_calls keyed by failure-name bucket and
  *     _call_arguments_key(arguments).
  *   - An exact bucket/argument repeat stops under a new call id. New argument
- *     keys are allowed until MaxDistinctArguments failures accumulate in the
- *     bucket; the cap then selects RUNTIME_ERROR.
+ *     keys are allowed until MaxDistinctArguments refusals accumulate in the
+ *     bucket; the cap then selects RUNTIME_ERROR. Ordinary execution failures
+ *     (status=failed) are outside this cap: the implementation caches only an
+ *     exact repeated failure, because changed arguments may fix it.
  *   - UnknownSideEffect abstracts _repeated_failing_call's skip for
  *     side_effect_unknown=TRUE. MixedRepeatedFailureAndUnknown abstracts a
  *     batch with both facts; TOOLS_COMPLETED must choose NEEDS_RECONCILIATION.

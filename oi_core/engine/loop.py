@@ -1499,19 +1499,21 @@ class RunLoopMixin:
 
     def _repeated_failing_call(self, calls: Sequence[ToolCall],
                                results: list[ToolResult]) -> str | None:
-        """Bound deterministic failures for one tool without blocking correction.
+        """Bound deterministic refusals and exact execution-failure repeats.
 
         An exact failure-name bucket/argument repeat stops on its second
-        failure. Unknown-tool rejections share one bucket even when the model
-        rotates names; the original name remains in the reported error.
-        Different arguments may fix the problem, so the model gets up to
-        MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL distinct failing variants per
-        bucket in this run. Unknown effects are excluded and still take
-        reconciliation priority; cancelled calls are not cached.
+        failure. Unknown-tool and policy rejections share their normal buckets;
+        a refusal bucket admits at most
+        MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL distinct argument sets in this
+        run. Execution failures are different: a failing command or missing
+        file may succeed with different arguments, so those results are cached
+        only for an exact repeat and never count toward the variant cap.
+        Infrastructure failures (``not_started``) and unknown effects are not
+        cached; unknown effects still take reconciliation priority.
         """
         arguments_by_id = {call.id: call.arguments for call in calls}
         for result in results:
-            if result.status not in {"rejected", "failed", "not_started"}:
+            if result.status not in {"rejected", "failed"}:
                 continue
             if result.side_effect_unknown:
                 continue
@@ -1529,11 +1531,13 @@ class RunLoopMixin:
                 return (f"the model repeated a tool call that already failed: "
                         f"{result.name}: {result.error}")[:1000]
             self._failing_calls[key] = result.error
+            if result.status != "rejected":
+                continue
             distinct_failures = sum(
                 1 for failed_name, _arguments in self._failing_calls
                 if failed_name == failure_name)
             if distinct_failures >= MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL:
-                return (f"the model produced {distinct_failures} distinct failed "
+                return (f"the model produced {distinct_failures} distinct rejected "
                         f"argument sets for tool {result.name}; stopping: "
                         f"{result.error}")[:1000]
         return None
