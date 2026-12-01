@@ -165,10 +165,11 @@ def read_files(paths: Any, *, work_dir: Any = None, max_chars: int = 12000,
         if not isinstance(path, str) or not path.strip():
             blocks.append(f"=== [file {index + 1}] ===\nError: path must be text")
             continue
-        blocks.append(f"=== [file {index + 1}] {path} ===\n"
-                      f"{read_file(path, work_dir=work_root, include_version=False,
-                                  default_work_dir=default_work_dir, redact_fn=redact_fn,
-                                  version_manager=version_manager, resolver=resolver)}")
+        content = read_file(
+            path, work_dir=work_root, include_version=False,
+            default_work_dir=default_work_dir, redact_fn=redact_fn,
+            version_manager=version_manager, resolver=resolver)
+        blocks.append(f"=== [file {index + 1}] {path} ===\n{content}")
     combined = "\n\n".join(blocks)
     artifact = _support.write_tool_artifact(
         work_root, f"read_files_{time.time_ns()}.log", combined)

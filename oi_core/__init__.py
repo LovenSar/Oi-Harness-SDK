@@ -16,7 +16,14 @@ own notes supplies a callable; it does not get imported into the kernel.
 """
 from __future__ import annotations
 
-__version__ = "0.1.0"
+from .versions import (
+    HARNESS_VERSION,
+    SCHEMA_VERSIONS,
+    SDK_VERSION,
+    version_info,
+)
+
+__version__ = SDK_VERSION
 
 from .adapter_contract import assert_adapter_contract, validate_adapter
 from .adapter_protocol import AdapterProtocol
@@ -105,6 +112,7 @@ from .verifier import (
 
 __all__ = [
     "__version__",
+    "SDK_VERSION", "HARNESS_VERSION", "SCHEMA_VERSIONS", "version_info",
     "AdapterProtocol", "validate_adapter", "assert_adapter_contract",
     "ADAPTER_ENTRY_POINT_GROUP", "discover_adapters", "load_adapter",
     "validate_discovered", "AdapterDiscoveryError", "AdapterLoadError",

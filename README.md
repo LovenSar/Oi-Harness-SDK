@@ -1,24 +1,62 @@
 # Oi-CTF-Harness
 
-Oi-CTF-Harness 是面向独立 Linux Docker 主机的研究工作台与 CTF 任务编排系统。工作台持久保存项目、证据、预算和研究记录；网关排队执行任务；代码与解题工具运行在短生命周期容器中。
+Oi-CTF-Harness 是面向独立 Linux Docker 主机的研究工作台与 CTF 任务编排系统。工作台持久保存项目、证据、预算和研究记录；网关排队执行任务；代码与解题工具运行在短生命周期容器中；底层运行时由领域无关的 `oi-sdk`（`oi_core`）执行内核驱动。
 
-**交付版本：1.0.0-rc1。源码已完成本轮修复与离线回归；真实镜像构建、平台联调、恢复演练和长期稳定性验收仍待执行。** 当前环境没有 Docker，不能把离线测试等同于生产验收。
+**交付版本：Oi-CTF-Harness `1.0.0-rc2` / `oi-sdk` `0.2.0`。源码已完成 PR 1–7 架构对齐、统一传输层重构与离线回归；真实镜像构建、平台联调、恢复演练和长期稳定性验收仍待执行。** 当前环境没有 Docker，不能把离线测试等同于生产验收。
 
-## 目录
+## 三轨版本（Versioning）
+
+仓库通过 [`oi_core/versions.py`](oi_core/versions.py) 与 `pyproject.toml` 维护统一的三轨版本声明（可经 `oi_core.version_info()` 读取）：
+
+| 轨道 | 标识 | 当前版本 | 来源 |
+| --- | --- | --- | --- |
+| SDK 内核 | `SDK_VERSION` / `oi-sdk` | `0.2.0` | `pyproject.toml`、`oi_core/__init__.py`、`oi_core/versions.py` |
+| 整套 Harness | `HARNESS_VERSION` | `1.0.0-rc2` | `oi_core/versions.py` |
+| 持久化/协议 Schema | `SCHEMA_VERSIONS` | `runtime_store=9`、`manifest=1`、`checkpoint=1` 等 | `oi_core/versions.py` 与各存储/契约常量 |
+
+## 架构与目录
+
+```mermaid
+flowchart TB
+    subgraph L1["运行内核层（oi-sdk / oi_core，零领域依赖）"]
+        K["oi_core/engine/ · contracts.py · policy/ · tasks/ · verifier.py"]
+        S["oi_core/storage/ (SQLite WAL, schema v9) · observability/"]
+        T["oi_core/transport/ (httpx>=0.27 · orjson>=3.10 · SSE)"]
+    end
+    subgraph L2["领域适配层（adapters / agent_runtime）"]
+        A["adapters/ctf/ · agent_runtime/domains/ · 领域工具与提交适配器"]
+    end
+    subgraph L3["编排与工作台层（Harness）"]
+        H["gateway.py · cortex.py · champion_agent.py · main.py · brain/aovs/"]
+        C["tools/ (arch_guard.py · kb_build.py · local_harness.py · web_chat/) · bench/"]
+    end
+    H --> A --> K
+    K --> S
+    K --> T
+    H --> T
+    C --> K
+```
 
 | 路径 | 用途 |
 | --- | --- |
+| `oi_core/` | 领域无关执行内核（`oi-sdk` `0.2.0`）：轮次循环、契约、权限、SQLite 状态账本、可观测性、`httpx`+`orjson` 传输层与版本声明 |
+| `adapters/`、`agent_runtime/` | 领域适配器与兼容层（CTF 路由器/工具/提交适配器等） |
 | `brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
 | `gateway.py`、`cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
-| `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、解题循环 |
+| `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
+| `tools/` | 架构棘轮门禁（`arch_guard.py`）、知识库构建与索引（`kb_build.py` / `kb_index.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
+| `bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
+| `specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `knowledge/`、`vendor/` | 技能资料和镜像构建资源，已随源码保留 |
-| `tests/`、`brain/tests/` | 核心、工作台、协议、恢复和权限回归 |
+| `tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
 | `docs/` | 运维、架构、开发入口、修复报告和验收要求 |
 | `MANIFEST.json`、`verify_package.py` | 交付文件哈希；检测遗漏或意外修改 |
 | `verification/` | 在交付目录重新运行的验证结果，不作为程序输入 |
 
 旧启动脚本、旧报告、缓存、真实密钥和运行数据库不进入这个交付目录。功能所需的研究示例位于 `brain/examples/`，其中历史材料有明确标签，不代表本版验证结果。
+
+传输层统一基于 `oi_core/transport/`（`httpx>=0.27` 连接池客户端、`orjson>=3.10` 编解码与有界 SSE 解析），生产代码禁止裸用 `urllib.request.urlopen`。
 
 本地网页对话可用 `python main.py` 启动，默认端口为8766。启动时会结束旧网页实例及其路由器后台，也会强制结束占用所选端口的其他进程；清理失败时启动会报错，不会自动切换端口。网页控制台退出时会停止 watchdog、Router 和仍在运行的 Worker。可加 `--keep-router` 让 Router 继续运行。
 
@@ -59,15 +97,36 @@ python3 deployment/release.py access
 
 ## 验证与维护
 
-内核可作为 `oi-sdk` 本地安装（`python -m pip install -e .`），仅包含 `oi_core` 包。
+内核可作为 `oi-sdk`（`0.2.0`）本地安装（`python -m pip install -e .`），仅包含 `oi_core` 包（依赖 `httpx>=0.27`、`orjson>=3.10`）。
 
 运行完整测试前执行 `python -m pip install -r requirements-dev.txt` 安装测试依赖。
 
 ```bash
+# L2 架构棘轮门禁（oi_core 隔离/零域泄漏/零裸 urlopen/agent_runtime 冻结/CI 引用）
+python3 tools/arch_guard.py
+ruff check tools/arch_guard.py
+
+# 包完整性、离线验收与发布维护
 python3 verify_package.py
 python3 deployment/validate.py
 python3 deployment/release.py status
 python3 deployment/release.py backup /absolute/path/to/new-backup
+```
+
+### 知识库独立构建与离线基准
+
+```bash
+# 独立构建本地语料与 SQLite FTS5 混合双语索引（无外部 SlowDatabase_AB 时自动回退仓库内 knowledge/）
+python3 tools/kb_build.py --out knowledge_local
+
+# 知识库检索四象限评测与防泄漏四臂消融
+python3 -m bench.kb_benchmark --auto-build
+python3 -m bench.kb_ablation --mock
+python3 -m bench.kb_ablation --auto-build
+
+# 运行时热路径微基准与 5 因子 SDK 消融
+python3 bench/loop_perf.py
+python3 -m bench.ablation --quick
 ```
 
 备份会短暂停止服务，恢复原先运行的服务。恢复要求空数据卷，并暂停恢复后的自动授权。详细步骤见 [运维手册](docs/OPERATIONS.md)。

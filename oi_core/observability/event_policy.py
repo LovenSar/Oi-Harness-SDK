@@ -1,9 +1,14 @@
 """Event persistence policy: which kinds must survive a crash flush.
 
-本组（B3）只定义清单与判定函数，不做批量刷写。**消费方**是将来性能组
-B1/B2 的事件批量提交：批量落盘时，``must_flush`` 返回 True 的关键 kind 必须
-同步写库（不能随整批延迟），其余观测流可以攒批。当前没有批量通路，本模块仅被
-测试与运行时引用，不改变既有逐条落盘行为。
+本模块定义关键事件清单与 ``must_flush`` 判定函数。当前由
+``oi_core/engine/runtime.py``（``AgentRuntime._emit`` / ``_flush_event_buffer``）
+与 ``oi_core/observability/store_events.py``（``EventLogMixin.append_events``）消费：
+
+- 默认 ``event_batch_size == 1`` 时，所有事件仍逐条同步落盘。
+- 启用事件批处理（``event_batch_size > 1``）时，``must_flush(kind)`` 返回
+  ``True`` 的关键事件会先刷新待写缓冲并同步直写库（失败 fail-closed 记入
+  ``_journal_error``）；其余观测流事件进入 ``_event_buffer``，按批次经
+  ``append_events`` 合并提交。
 
 关键 kind 的判定标准：**一旦丢失，终态对账或恢复结论就无法解释**——例如运行
 是否结束、卡在审批还是待对账、是否降级、预算是否耗尽、检查点是否落失败。
