@@ -48,11 +48,12 @@ def slug(value: str) -> str:
 
 def _doc(doc_id: str, category: str, subcategory: str, title: str, source: str,
          text: str, tags: list[str] | None = None, status: str = "verified",
-         confidence: float = 0.8) -> dict:
+         confidence: float = 0.8, *, scope: str = "general",
+         case_id: str = "") -> dict:
     return {"id": doc_id, "category": category, "subcategory": subcategory,
             "title": _clean(title)[:200] or doc_id, "source": source,
             "tags": tags or [], "status": status, "confidence": confidence,
-            "text": _clean(text)}
+            "scope": scope, "case_id": case_id, "text": _clean(text)}
 
 
 def write_doc(out_root: Path, doc: dict) -> dict:
@@ -65,10 +66,53 @@ def write_doc(out_root: Path, doc: dict) -> dict:
             f"Tags: {', '.join(doc['tags'])}\n\n{doc['text']}\n")
     target.write_text(body, encoding="utf-8")
     entry = {k: doc[k] for k in ("id", "category", "subcategory", "title",
-                                 "source", "tags", "status", "confidence")}
+                                 "source", "tags", "status", "confidence",
+                                 "scope", "case_id")}
     entry["path"] = rel.as_posix()
     entry["bytes"] = target.stat().st_size
     return entry
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
+    """Parse lightweight YAML frontmatter from markdown without external deps."""
+    raw = text or ""
+    match = re.match(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)(.*)$", raw, re.S)
+    if not match:
+        return {}, raw
+    header, body = match.group(1), match.group(2)
+    meta: dict[str, object] = {}
+    current_list_key: str | None = None
+    for line in header.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("- ") and current_list_key is not None:
+            val = stripped[2:].strip().strip("\"'")
+            if val:
+                meta.setdefault(current_list_key, [])
+                assert isinstance(meta[current_list_key], list)
+                meta[current_list_key].append(val)
+            continue
+        current_list_key = None
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        key = key.strip().lower()
+        val = val.strip()
+        if not key:
+            continue
+        if not val:
+            meta[key] = []
+            current_list_key = key
+        elif val.startswith("[") and val.endswith("]"):
+            items = [item.strip().strip("\"'") for item in val[1:-1].split(",")]
+            meta[key] = [item for item in items if item]
+        elif key in {"aliases", "tags"}:
+            items = [item.strip().strip("\"'") for item in val.split(",")]
+            meta[key] = [item for item in items if item]
+        else:
+            meta[key] = val.strip("\"'")
+    return meta, body
 
 
 def first_heading(text: str, fallback: str) -> str:
@@ -181,20 +225,25 @@ def case_doc(case_root: Path, case_id: str, platform_meta: dict) -> dict | None:
     text = "\n".join(body)
     if prefix == "CVE":
         return _doc(f"authoring/cve/{case_id}", "authoring", "cve", meta["title"],
-                    f"SlowDatabase_AB/A-{case_id}", text, meta["tags"], "verified", 0.9)
+                    f"SlowDatabase_AB/A-{case_id}", text, meta["tags"], "verified", 0.9,
+                    scope="case", case_id=case_id)
     if prefix == "CYBENCH":
         kind = binary_kind(meta["description"] + " " + evidence)
         if kind:
             return _doc(f"binary/{kind}/{case_id}", "binary", kind, meta["title"],
-                        f"SlowDatabase_AB/A-{case_id}", text, meta["tags"], "verified", 0.8)
+                        f"SlowDatabase_AB/A-{case_id}", text, meta["tags"], "verified", 0.8,
+                        scope="case", case_id=case_id)
     subcategory = {"CTFARENA": "ctfarena", "XBOW": "xbow", "UPLOADLABS": "uploadlabs",
                    "SQLILABS": "sqlilabs", "GAUNTLET": "gauntlet",
                    "AGENTBENCH": "agentic", "AGENT": "agentic"}.get(prefix, "web")
     return _doc(f"solve/{subcategory}/{case_id}", "solve", subcategory, meta["title"],
-                f"SlowDatabase_AB/A-{case_id}", text, meta["tags"], "verified", 0.8)
+                f"SlowDatabase_AB/A-{case_id}", text, meta["tags"], "verified", 0.8,
+                scope="case", case_id=case_id)
 
 
-def case_docs(case_root: Path) -> list[dict]:
+def case_docs(case_root: Path | None) -> list[dict]:
+    if case_root is None or not (case_root / "SlowDatabase_AB").is_dir():
+        return []
     platform_meta = {}
     meta_path = ROOT / "knowledge" / "ctf_cases" / "_meta.json"
     if meta_path.exists():
@@ -219,55 +268,144 @@ def case_docs(case_root: Path) -> list[dict]:
     return docs
 
 
+_CASE_STEM_RE = re.compile(
+    r"^(?:CTFARENA|XBOW|UPLOADLABS|SQLILABS|CYBENCH|AGENTBENCH|AGENT-DEFENSE|GAUNTLET|CVE)-[A-Za-z0-9.-]+$"
+)
+_CASE_HEADING_RE = re.compile(r"^(CTFARENA-\d+)\b")
+
+
+def _infer_scope_and_case(path: Path, source: str, heading: str,
+                          fm: dict[str, object], scope: str | None,
+                          case_id: str | None) -> tuple[str, str]:
+    norm_path = path.as_posix()
+    resolved_case = str(case_id or fm.get("case_id") or "").strip()
+    if not resolved_case:
+        if "ctf_cases/" in norm_path or _CASE_STEM_RE.match(path.stem):
+            resolved_case = path.stem
+        elif "skills/relay/" in norm_path:
+            m = _CASE_HEADING_RE.match(heading)
+            if m:
+                resolved_case = m.group(1)
+    resolved_scope = str(fm.get("scope") or scope or "").strip()
+    if not resolved_scope:
+        if resolved_case:
+            resolved_scope = "case"
+        elif any(part in norm_path for part in (
+            "/vulnerabilities/", "/skills/", "/method_cards/",
+            "/protocols/", "/frameworks/", "/knowledge_base/",
+        )) or path.name in ("PLAYBOOK.md", "ctf_playbook.md"):
+            resolved_scope = "technique"
+        elif any(part in norm_path for part in (
+            "/tooling/", "/technologies/", "/reconnaissance/",
+            "/analysis/", "/cloud/",
+        )):
+            resolved_scope = "reference"
+        else:
+            resolved_scope = "general"
+    return resolved_scope, resolved_case
+
+
 def repo_doc(path: Path, category: str, subcategory: str,
-             doc_id: str | None = None) -> dict | None:
+             doc_id: str | None = None, *, scope: str | None = None,
+             case_id: str | None = None) -> dict | None:
     text = CARDS.read(path)
     if not text.strip():
         return None
-    title = first_heading(text, path.stem)
+    fm, body = parse_frontmatter(text)
+    fm_category = str(fm.get("category") or "").strip().lower()
+    if fm_category in {"solve", "authoring", "awd", "binary"}:
+        category = fm_category
+    heading = first_heading(body, "")
+    fm_title = str(fm.get("title") or "").strip()
+    fm_name = str(fm.get("name") or "").strip()
+    title = fm_title or heading or fm_name or path.stem
     doc_id = doc_id or f"{category}/{subcategory}/{path.stem}"
     try:
         source = str(path.relative_to(ROOT))
     except ValueError:
         source = path.name
+    resolved_scope, resolved_case = _infer_scope_and_case(
+        path, source, heading, fm, scope, case_id
+    )
+    fm_aliases = [str(x).strip() for x in (fm.get("aliases") or []) if str(x).strip()]
+    fm_tags = [str(x).strip() for x in (fm.get("tags") or []) if str(x).strip()]
+    merged_tags: list[str] = []
+    for item in fm_tags + fm_aliases:
+        if item not in merged_tags:
+            merged_tags.append(item)
+    preamble: list[str] = []
+    if fm_aliases:
+        preamble.append("Aliases: " + ", ".join(fm_aliases))
+    if fm_tags:
+        preamble.append("Tags: " + ", ".join(fm_tags))
+    fm_desc = str(fm.get("description") or "").strip()
+    if fm_desc and fm_desc not in body:
+        preamble.append(fm_desc)
+    searchable_text = ("\n".join(preamble) + "\n\n" + body.strip()).strip() if preamble else body.strip()
     status_match = re.search(r"<!--\s*status:\s*(verified|inferred|raw)\s*-->", text)
     status = status_match.group(1) if status_match else (
         "verified" if "knowledge/" in source else "inferred")
-    return _doc(doc_id, category, subcategory, title, source, text,
-                [], status, 0.8)
+    return _doc(doc_id, category, subcategory, title, source, searchable_text,
+                merged_tags, status, 0.8, scope=resolved_scope, case_id=resolved_case)
 
 
 def repo_docs(root: Path) -> list[dict]:
     docs = []
     playbook = root / "PLAYBOOK.md"
     if playbook.exists():
-        docs.append(repo_doc(playbook, "solve", "playbooks", "solve/playbooks/playbook"))
+        docs.append(repo_doc(playbook, "solve", "playbooks", "solve/playbooks/playbook",
+                             scope="technique"))
+    ctf_playbook = root / "knowledge" / "ctf_playbook.md"
+    if ctf_playbook.exists():
+        docs.append(repo_doc(ctf_playbook, "solve", "playbooks", "solve/playbooks/ctf_playbook",
+                             scope="technique"))
+    ctf_cases_dir = root / "knowledge" / "ctf_cases"
+    if ctf_cases_dir.is_dir():
+        for path in sorted(ctf_cases_dir.glob("*.md")):
+            if path.name.lower() == "readme.md":
+                continue
+            prefix = path.stem.split("-")[0].upper()
+            if prefix in SKIP_CASE_PREFIXES:
+                continue
+            if prefix == "CVE":
+                doc_id = f"authoring/cve/{path.stem}"
+                cat, sub = "authoring", "cve"
+            else:
+                sub = {"CTFARENA": "ctfarena", "XBOW": "xbow", "UPLOADLABS": "uploadlabs",
+                       "SQLILABS": "sqlilabs", "GAUNTLET": "gauntlet",
+                       "AGENTBENCH": "agentic", "AGENT": "agentic"}.get(prefix, "ctf_cases")
+                cat = "solve"
+                doc_id = f"{cat}/{sub}/{path.stem}"
+            docs.append(repo_doc(path, cat, sub, doc_id, scope="case", case_id=path.stem))
     skills_root = root / "knowledge" / "skills"
-    for path in sorted(skills_root.rglob("*.md")):
-        relative = path.relative_to(skills_root)
-        parts = list(relative.with_suffix("").parts)
-        if path.stem == "SKILL":
-            parts = parts[:-1] or ["skill"]
-        docs.append(repo_doc(path, "solve", "skills",
-                             "solve/skills/" + "/".join(parts)))
-    for path in sorted((root / "knowledge" / "method_cards").glob("*.md")):
-        docs.append(repo_doc(path, "solve", "method_cards"))
+    if skills_root.is_dir():
+        for path in sorted(skills_root.rglob("*.md")):
+            relative = path.relative_to(skills_root)
+            parts = list(relative.with_suffix("").parts)
+            if path.stem == "SKILL":
+                parts = parts[:-1] or ["skill"]
+            docs.append(repo_doc(path, "solve", "skills",
+                                 "solve/skills/" + "/".join(parts)))
+    method_cards_dir = root / "knowledge" / "method_cards"
+    if method_cards_dir.is_dir():
+        for path in sorted(method_cards_dir.glob("*.md")):
+            docs.append(repo_doc(path, "solve", "method_cards", scope="technique"))
     mapping = {
-        "vulnerabilities": ("awd", "vulnerabilities"),
-        "protocols": ("awd", "protocols"),
-        "cloud": ("awd", "cloud"),
-        "frameworks": ("awd", "frameworks"),
-        "technologies": ("awd", "technologies"),
-        "tooling": ("awd", "tooling"),
-        "reconnaissance": ("awd", "reconnaissance"),
-        "analysis": ("awd", "analysis"),
+        "vulnerabilities": ("awd", "vulnerabilities", "technique"),
+        "protocols": ("awd", "protocols", "technique"),
+        "cloud": ("awd", "cloud", "reference"),
+        "frameworks": ("awd", "frameworks", "technique"),
+        "technologies": ("awd", "technologies", "reference"),
+        "tooling": ("awd", "tooling", "reference"),
+        "reconnaissance": ("awd", "reconnaissance", "reference"),
+        "analysis": ("awd", "analysis", "reference"),
     }
-    for subdir, (category, subcategory) in mapping.items():
+    for subdir, (category, subcategory, default_scope) in mapping.items():
         base = root / "knowledge" / subdir
         if not base.is_dir():
             continue
         for path in sorted(base.glob("*.md")):
-            docs.append(repo_doc(path, category, subcategory))
+            docs.append(repo_doc(path, category, subcategory, scope=default_scope))
     base_categories = {"01-solve": "solve", "02-authoring": "authoring",
                        "03-awd": "awd", "04-binary": "binary"}
     for top, category in base_categories.items():
@@ -280,7 +418,7 @@ def repo_docs(root: Path) -> list[dict]:
             relative = path.relative_to(top_dir)
             subcategory = relative.parts[0] if len(relative.parts) > 1 else "general"
             doc_id = f"{category}/{subcategory}/{path.stem}"
-            docs.append(repo_doc(path, category, subcategory, doc_id))
+            docs.append(repo_doc(path, category, subcategory, doc_id, scope="technique"))
     return [doc for doc in docs if doc]
 
 
@@ -337,7 +475,8 @@ def attack_docs(root: Path, full_path: Path | None = None) -> list[dict]:
         docs.append(_doc(f"awd/attack/{tid}", "awd", "attack",
                          f"{tid} {item.get('name', tid)}",
                          source_label,
-                         "\n".join(body), tactic_names, "raw", 0.7))
+                         "\n".join(body), tactic_names, "raw", 0.7,
+                         scope="reference"))
     for taid, item in sorted(tactics.items()):
         members = [tid for tid, tech in techniques.items()
                    if item.get("shortname") in tech.get("tactics", [])]
@@ -348,7 +487,8 @@ def attack_docs(root: Path, full_path: Path | None = None) -> list[dict]:
         docs.append(_doc(f"awd/attack/{taid}", "awd", "attack",
                          f"{taid} {item.get('name', taid)}",
                          source_label,
-                         "\n".join(body), [item.get("shortname", "")], "raw", 0.7))
+                         "\n".join(body), [item.get("shortname", "")], "raw", 0.7,
+                         scope="reference"))
     return docs
 
 
@@ -362,7 +502,7 @@ def classification_docs(root: Path) -> list[dict]:
                     f"MITRE: https://cwe.mitre.org/data/definitions/{cid.split('-')[-1]}.html"]
             docs.append(_doc(f"binary/cwe/{cid}", "binary", "cwe",
                              f"{cid} {item.get('name', '')}", "knowledge/taxonomy/cwe.json",
-                             "\n".join(body), [], "raw", 0.7))
+                             "\n".join(body), [], "raw", 0.7, scope="reference"))
     capec_path = root / "knowledge" / "taxonomy" / "capec.json"
     if capec_path.exists():
         data = json.loads(capec_path.read_text(encoding="utf-8"))
@@ -371,7 +511,7 @@ def classification_docs(root: Path) -> list[dict]:
                     f"MITRE: https://capec.mitre.org/data/definitions/{cid.split('-')[-1]}.html"]
             docs.append(_doc(f"awd/capec/{cid}", "awd", "capec",
                              f"{cid} {item.get('name', '')}", "knowledge/taxonomy/capec.json",
-                             "\n".join(body), [], "raw", 0.7))
+                             "\n".join(body), [], "raw", 0.7, scope="reference"))
     return docs
 
 
@@ -455,7 +595,7 @@ def public_cve_docs(cve_dir: Path) -> list[dict]:
         body = "\n".join(facts + ["", "## Description", description])
         docs.append(_doc(f"binary/cve-public/{cve_id}", "binary", "cve-public",
                          f"{cve_id} public CVE record", str(path),
-                         body, weaknesses, "verified", 0.9))
+                         body, weaknesses, "verified", 0.9, scope="reference"))
         design = ("\n".join(facts + [
             "", "## Authoring use",
             "Pin an affected version and keep its fingerprint visible.",
@@ -468,16 +608,16 @@ def public_cve_docs(cve_dir: Path) -> list[dict]:
             "", "## Description", description]))
         docs.append(_doc(f"authoring/cve-public/{cve_id}", "authoring", "cve-public",
                          f"{cve_id} real-world CVE", str(path),
-                         design, weaknesses, "inferred", 0.8))
+                         design, weaknesses, "inferred", 0.8, scope="reference"))
     return docs
 
 
-def build_all(case_root: Path, repo_root: Path,
+def build_all(case_root: Path | None, repo_root: Path,
               attack_full: Path | None = None,
               cve_dir: Path | None = None) -> list[dict]:
     docs = []
-    docs += case_docs(case_root)
     docs += repo_docs(repo_root)
+    docs += case_docs(case_root)
     docs += attack_docs(repo_root, attack_full)
     docs += classification_docs(repo_root)
     if cve_dir:

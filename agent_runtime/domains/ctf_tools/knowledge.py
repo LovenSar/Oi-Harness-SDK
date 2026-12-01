@@ -15,6 +15,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from oi_core.storage.sqlite_util import open_sqlite
+
+try:
+    from tools.kb_index import normalize_query as _kb_normalize_query
+except ImportError:  # pragma: no cover - 精简安装环境
+    _kb_normalize_query = None
+
 try:
     from runtime_support import read_artifact as _read_artifact
     from runtime_support import resolve_env_path as _resolve_env_path
@@ -178,7 +185,8 @@ def _kb_cards(kb_root: Any = None) -> dict[str, Path]:
 
 def load_relevant_knowledge(tags, description, category, *,
                             kb_root: Any = None,
-                            knowledge_chars: int = KNOWLEDGE_CHARS) -> str:
+                            knowledge_chars: int = KNOWLEDGE_CHARS,
+                            exclude_case_ids: Any = None) -> str:
     """Load the cards the challenge advertises, then inferred ones.
 
     Explicit tags come first and a word match in the description only fills
@@ -190,11 +198,105 @@ def load_relevant_knowledge(tags, description, category, *,
     desc = (description or "").lower()
     ordered: list[str] = []
 
+    raw_excl: list[str] = []
+    for src in (exclude_case_ids, os.environ.get("OI_KB_EXCLUDE_CASE_IDS", "")):
+        if not src:
+            continue
+        items = re.split(r"[\s,;]+", src) if isinstance(src, str) else list(src)
+        raw_excl.extend(str(item).strip().lower() for item in items if str(item or "").strip())
+    excluded_lower = set(raw_excl)
+
+    def _parse_fm(raw: str) -> dict[str, Any]:
+        m = re.match(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)", raw, re.S)
+        if not m:
+            return {}
+        meta: dict[str, Any] = {}
+        list_key: str | None = None
+        for line in m.group(1).splitlines():
+            st = line.strip()
+            if not st or st.startswith("#"):
+                continue
+            if st.startswith("- ") and list_key is not None:
+                val = st[2:].strip().strip("\"'")
+                if val:
+                    meta.setdefault(list_key, []).append(val)
+                continue
+            list_key = None
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            k, v = k.strip().lower(), v.strip()
+            if not k:
+                continue
+            if not v:
+                meta[k] = []
+                list_key = k
+            elif v.startswith("[") and v.endswith("]"):
+                meta[k] = [x.strip().strip("\"'") for x in v[1:-1].split(",") if x.strip()]
+            elif k in {"aliases", "tags"}:
+                meta[k] = [x.strip().strip("\"'") for x in v.split(",") if x.strip()]
+            else:
+                meta[k] = v.strip("\"'")
+        return meta
+
+    def _prioritize_sections(raw: str, max_chars: int = 2500) -> str:
+        if len(raw) <= max_chars:
+            return raw
+        parts = re.split(r"(?m)(?=^##\s+)", raw)
+        if len(parts) <= 1:
+            return raw[:max_chars]
+        preamble, sections = parts[0], parts[1:]
+        priority = [s for s in sections
+                    if re.match(r"^##\s+(?:Quick Probes|Key Vulnerabilities)\b", s, re.I)]
+        if not priority:
+            return raw[:max_chars]
+        rest = [s for s in sections
+                if not re.match(r"^##\s+(?:Quick Probes|Key Vulnerabilities)\b", s, re.I)]
+        reordered = "".join([preamble, *priority, *rest])
+        return reordered[:max_chars]
+
+    card_texts: dict[str, str] = {}
+    excluded_cards: set[str] = set()
+    alias_to_cards: dict[str, list[str]] = {}
+    card_aliases: dict[str, list[str]] = {}
+
+    for key, path in cards.items():
+        if path.stem.lower() in excluded_lower:
+            excluded_cards.add(key)
+            continue
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        card_texts[key] = raw_text
+        fm = _parse_fm(raw_text)
+        fm_case = str(fm.get("case_id") or "").strip().lower()
+        if fm_case and fm_case in excluded_lower:
+            excluded_cards.add(key)
+            continue
+        aliases = [str(x).strip() for x in (fm.get("aliases") or []) if str(x).strip()]
+        fm_tags = [str(x).strip() for x in (fm.get("tags") or []) if str(x).strip()]
+        if aliases:
+            card_aliases[key] = aliases
+        for item in aliases + fm_tags:
+            for norm in (item.lower(), _kb_key(item)):
+                if norm:
+                    alias_to_cards.setdefault(norm, [])
+                    if key not in alias_to_cards[norm]:
+                        alias_to_cards[norm].append(key)
+
     def add(value) -> bool:
-        key = _resolve_card(_kb_key(value), cards)
-        if key and key not in ordered:
+        raw_val = str(value or "").strip().lower()
+        norm_val = _kb_key(value)
+        key = _resolve_card(norm_val, cards)
+        if key and key not in excluded_cards and key not in ordered:
             ordered.append(key)
             return True
+        for lookup in (raw_val, norm_val):
+            for candidate in alias_to_cards.get(lookup, ()):
+                if candidate not in excluded_cards and candidate not in ordered:
+                    ordered.append(candidate)
+                    return True
         return False
 
     tag_hit = False
@@ -202,6 +304,27 @@ def load_relevant_knowledge(tags, description, category, *,
         tag_hit = add(tag) or tag_hit
     for word in re.findall(r"[a-z][a-z0-9_-]{2,}", desc):
         add(word)
+    if desc and card_aliases:
+        alias_scores: list[tuple[int, str]] = []
+        for key, aliases in card_aliases.items():
+            if key in ordered or key in excluded_cards:
+                continue
+            hits = 0
+            for alias in aliases:
+                al = alias.lower()
+                if re.search(r"[\u4e00-\u9fff]", al):
+                    if len(al) >= 2 and al in desc:
+                        hits += 1
+                elif len(al) >= 3:
+                    if (" " in al or "-" in al) and al in desc:
+                        hits += 1
+                    elif re.search(r"\b" + re.escape(al) + r"\b", desc):
+                        hits += 1
+            if hits:
+                alias_scores.append((hits, key))
+        for _score, key in sorted(alias_scores, key=lambda item: (-item[0], item[1])):
+            if key not in ordered:
+                ordered.append(key)
     if not tag_hit:
         auth_words = ("admin", "member", "role", "privileg", "permission",
                       "authoriz", "owner", "tenant", "管理员", "普通用户", "权限")
@@ -221,10 +344,15 @@ def load_relevant_knowledge(tags, description, category, *,
     loaded = []
     used = 0
     for key in ordered:
-        try:
-            text = cards[key].read_text(encoding="utf-8")[:2500]
-        except OSError:
+        if key in excluded_cards:
             continue
+        raw_text = card_texts.get(key)
+        if raw_text is None:
+            try:
+                raw_text = cards[key].read_text(encoding="utf-8")
+            except OSError:
+                continue
+        text = _prioritize_sections(raw_text, 2500)
         if loaded and used + len(text) + 7 > knowledge_chars:
             break
         loaded.append(text)
@@ -232,9 +360,17 @@ def load_relevant_knowledge(tags, description, category, *,
     return "\n\n---\n\n".join(loaded)
 
 
-def load_case_card(challenge_id, *, kb_root: Any = None) -> str:
+def load_case_card(challenge_id, *, kb_root: Any = None,
+                   exclude_case_ids: Any = None) -> str:
     """Prior-run notes for this exact challenge id, if the image carries them."""
     if not challenge_id:
+        return ""
+    excl: set[str] = set()
+    for src in (exclude_case_ids, os.environ.get("OI_KB_EXCLUDE_CASE_IDS", "")):
+        if src:
+            items = re.split(r"[\s,;]+", src) if isinstance(src, str) else list(src)
+            excl.update(str(x).strip().lower() for x in items if str(x or "").strip())
+    if str(challenge_id).strip().lower() in excl:
         return ""
     root = Path(kb_root) if kb_root is not None else kb_dir()
     path = root / "ctf_cases" / f"{challenge_id}.md"
@@ -272,7 +408,7 @@ def log_kb_status(*, log: Callable[[str], None] | None = None,
         return
     con: sqlite3.Connection | None = None
     try:
-        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        con = open_sqlite(path, read_only=True)
         tables = _kb_tables(con)
         docs = con.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
         if "chunks" in tables:
@@ -290,26 +426,42 @@ def log_kb_status(*, log: Callable[[str], None] | None = None,
             con.close()
 
 
-def _kb_terms(query: str) -> str:
-    terms = re.findall(r"[A-Za-z0-9][A-Za-z0-9_.:/{}-]*|[一-鿿]{2,}", query or "")
-    safe = []
+def _kb_terms(query: str, *, expand_synonyms: bool = True) -> str:
+    if _kb_normalize_query is not None:
+        return _kb_normalize_query(query, expand_synonyms=expand_synonyms)
+    terms = re.findall(r"[A-Za-z0-9][A-Za-z0-9_.:/{}-]*|[\u4e00-\u9fff]{2,}", query or "")
+    safe: list[str] = []
+    seen: set[str] = set()
     for term in terms:
-        term = term.replace('"', "").strip()
-        if len(term) >= 2 and term not in safe:
-            safe.append(term)
+        cleaned = term.replace('"', "").strip()
+        if len(cleaned) >= 2 and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            safe.append(cleaned)
+        if expand_synonyms and re.fullmatch(r"[\u4e00-\u9fff]{3,}", cleaned):
+            capped = cleaned[:16]
+            for n in (2, 3):
+                for i in range(len(capped) - n + 1):
+                    sub = capped[i:i + n]
+                    if sub not in seen:
+                        seen.add(sub)
+                        safe.append(sub)
     return " OR ".join(f'"{term}"' for term in safe)
 
 
 def kb_search(query, category: str = "auto", limit: Any = 5, *,
               index_path: Any = None,
-              redact_fn: Callable[[Any], Any] | None = None) -> str:
+              redact_fn: Callable[[Any], Any] | None = None,
+              scope: str | None = None,
+              case_id: str | None = None,
+              exclude_case_ids: Any = None,
+              lexical_only: bool = False) -> str:
     """Search the local four-category FTS5 index (solve/authoring/awd/binary)."""
     path = Path(index_path) if index_path is not None else kb_index_path()
     redact = redact_fn or _identity
     if not path.exists():
         return (f"Knowledge index unavailable at {path}. "
                 "Use the built-in case card and the field playbook.")
-    match = _kb_terms(query)
+    match = _kb_terms(query, expand_synonyms=not lexical_only)
     if not match:
         return "Error: kb_search needs a non-empty query."
     if category not in ("", "auto", "solve", "authoring", "awd", "binary"):
@@ -318,49 +470,129 @@ def kb_search(query, category: str = "auto", limit: Any = 5, *,
         limit = max(1, min(int(limit), 10))
     except (TypeError, ValueError):
         limit = 5
+
+    excluded: list[str] = []
+    seen_excl: set[str] = set()
+    for src in (exclude_case_ids, os.environ.get("OI_KB_EXCLUDE_CASE_IDS", "")):
+        if not src:
+            continue
+        items = re.split(r"[\s,;]+", src) if isinstance(src, str) else src
+        for item in items:
+            cid = str(item or "").strip()
+            if cid and cid.lower() not in seen_excl:
+                seen_excl.add(cid.lower())
+                excluded.append(cid)
+
+    def _esc(val: str) -> str:
+        return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     con: sqlite3.Connection | None = None
     try:
-        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
-        con.row_factory = sqlite3.Row
+        con = open_sqlite(path, read_only=True)
         tables = _kb_tables(con)
         if "chunks" in tables:
-            sql = ("SELECT chunks.doc_id, chunks.category, chunks.subcategory, chunks.title, "
-                   "snippet(chunks,4,'<<','>>',' … ',20) AS snippet, bm25(chunks) AS score, "
-                   "docs.status, docs.source FROM chunks JOIN docs ON docs.id = chunks.doc_id "
-                   "WHERE chunks MATCH ?")
-            params: list = [match]
-            if category and category != "auto":
-                sql += " AND chunks.category = ?"
-                params.append(category)
-            sql += " ORDER BY score LIMIT ?"
-            params.append(limit)
+            doc_cols = {str(info[1]) for info in con.execute("PRAGMA table_info(docs)")}
+            has_scope = "scope" in doc_cols
+            has_case_id = "case_id" in doc_cols
+
+            def _add_filters(clauses: list[str], params: list[Any]) -> None:
+                if category and category != "auto":
+                    clauses.append("chunks.category = ?")
+                    params.append(category)
+                if scope:
+                    clauses.append("docs.scope = ?" if has_scope else "'general' = ?")
+                    params.append(scope)
+                if case_id:
+                    if has_case_id:
+                        clauses.append("LOWER(docs.case_id) = LOWER(?)")
+                        params.append(case_id)
+                    else:
+                        esc = _esc(case_id.lower())
+                        clauses.append(
+                            "(LOWER(chunks.doc_id) LIKE ? ESCAPE '\\' "
+                            "OR LOWER(docs.path) LIKE ? ESCAPE '\\')"
+                        )
+                        params.extend([f"%/{esc}", f"%{esc}%"])
+                for ex_id in excluded:
+                    ex_low = ex_id.lower()
+                    esc = _esc(ex_low)
+                    if has_case_id:
+                        clauses.append("LOWER(docs.case_id) != ?")
+                        params.append(ex_low)
+                    clauses.append("LOWER(chunks.doc_id) NOT LIKE ? ESCAPE '\\'")
+                    params.append(f"%{esc}%")
+                    clauses.append("LOWER(docs.path) NOT LIKE ? ESCAPE '\\'")
+                    params.append(f"%{esc}%")
+
+            clauses = ["chunks MATCH ?"]
+            params: list[Any] = [match]
+            _add_filters(clauses, params)
+            sql = (
+                "SELECT chunks.doc_id, chunks.category, chunks.subcategory, chunks.title, "
+                "snippet(chunks,4,'<<','>>',' … ',20) AS snippet, bm25(chunks) AS score, "
+                "docs.status, docs.source FROM chunks JOIN docs ON docs.id = chunks.doc_id "
+                f"WHERE {' AND '.join(clauses)} ORDER BY score LIMIT ?"
+            )
+            params.append(max(limit * 4, 20))
+            rows = con.execute(sql, params).fetchall()
+            if len(rows) < limit and (query or "").strip():
+                q_pat = f"%{_esc(query.strip())}%"
+                like_clauses = ["(chunks.text LIKE ? ESCAPE '\\' OR chunks.title LIKE ? ESCAPE '\\')"]
+                like_params: list[Any] = [q_pat, q_pat]
+                _add_filters(like_clauses, like_params)
+                like_sql = (
+                    "SELECT chunks.doc_id, chunks.category, chunks.subcategory, chunks.title, "
+                    "substr(chunks.text,1,360) AS snippet, 0.0 AS score, "
+                    "docs.status, docs.source FROM chunks JOIN docs ON docs.id = chunks.doc_id "
+                    f"WHERE {' AND '.join(like_clauses)} LIMIT ?"
+                )
+                like_params.append(max(limit * 4, 20))
+                try:
+                    rows += con.execute(like_sql, like_params).fetchall()
+                except sqlite3.Error:
+                    pass
         elif "docs_fts" in tables:
             # 旧索引：docs_fts(path,title,category,body) 是 docs 的外部内容表，
             # 正文在 body（第 3 列，0 起算），字段名对齐上面的行结构。
-            sql = ("SELECT docs.path AS doc_id, docs.category, 'legacy' AS subcategory, "
-                   "docs.title, snippet(docs_fts,3,'<<','>>',' … ',20) AS snippet, "
-                   "bm25(docs_fts) AS score, 'raw' AS status, docs.path AS source "
-                   "FROM docs_fts JOIN docs ON docs.id = docs_fts.rowid "
-                   "WHERE docs_fts MATCH ?")
+            clauses = ["docs_fts MATCH ?"]
             params = [match]
             if category and category != "auto":
-                sql += " AND docs.category = ?"
+                clauses.append("docs.category = ?")
                 params.append(category)
-            sql += " ORDER BY score LIMIT ?"
+            for ex_id in excluded:
+                clauses.append("LOWER(docs.path) NOT LIKE ? ESCAPE '\\'")
+                params.append(f"%{_esc(ex_id.lower())}%")
+            sql = (
+                "SELECT docs.path AS doc_id, docs.category, 'legacy' AS subcategory, "
+                "docs.title, snippet(docs_fts,3,'<<','>>',' … ',20) AS snippet, "
+                "bm25(docs_fts) AS score, 'raw' AS status, docs.path AS source "
+                "FROM docs_fts JOIN docs ON docs.id = docs_fts.rowid "
+                f"WHERE {' AND '.join(clauses)} ORDER BY score LIMIT ?"
+            )
             params.append(limit)
+            rows = con.execute(sql, params).fetchall()
         else:
             return ("Knowledge index has no searchable tables at "
                     f"{path}; use the built-in case card and the field playbook.")
-        rows = con.execute(sql, params).fetchall()
     except Exception as exc:
         return "Knowledge search failed: " + redact(str(exc))[:200]
     finally:
         if con is not None:
             con.close()
-    if not rows:
+    best: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = dict(row)
+        doc_id_low = str(item.get("doc_id") or "").lower()
+        src_low = str(item.get("source") or "").lower()
+        if any(ex in doc_id_low or ex in src_low for ex in seen_excl):
+            continue
+        if item["doc_id"] not in best or item["score"] < best[item["doc_id"]]["score"]:
+            best[item["doc_id"]] = item
+    deduped = sorted(best.values(), key=lambda item: item["score"])[:limit]
+    if not deduped:
         return "No knowledge match."
     lines = []
-    for row in rows:
+    for row in deduped:
         lines.append(f"[{row['score']:.3f}] {row['doc_id']} "
                      f"({row['category']}/{row['subcategory']}, {row['status']})")
         lines.append(row["title"])
@@ -395,7 +627,8 @@ def read_case_dossier(challenge_id, *, index_path: Any = None,
                       kb_root_dir: Any = None,
                       current_task_id: str | None = None,
                       redact_fn: Callable[[Any], Any] | None = None,
-                      case_card_fn: Callable[[str], str] | None = None) -> str:
+                      case_card_fn: Callable[[str], str] | None = None,
+                      exclude_case_ids: Any = None) -> str:
     """Read the full local dossier for a challenge (solve preferred, binary next)."""
     challenge_id = (challenge_id or "").strip()
     match = re.search(r"(?:CTFARENA|XBOW|UPLOADLABS|SQLILABS|CYBENCH|"
@@ -404,6 +637,15 @@ def read_case_dossier(challenge_id, *, index_path: Any = None,
         challenge_id = match.group(0)
     if not challenge_id:
         return "Error: challenge_id is required."
+
+    excl: set[str] = set()
+    for src in (exclude_case_ids, os.environ.get("OI_KB_EXCLUDE_CASE_IDS", "")):
+        if src:
+            items = re.split(r"[\s,;]+", src) if isinstance(src, str) else list(src)
+            excl.update(str(x).strip().lower() for x in items if str(x or "").strip())
+    if challenge_id.lower() in excl:
+        return f"No dossier for {challenge_id}."
+
     path = Path(index_path) if index_path is not None else kb_index_path()
     redact = redact_fn or _identity
     case_card = case_card_fn or load_case_card
@@ -411,11 +653,10 @@ def read_case_dossier(challenge_id, *, index_path: Any = None,
         return case_card(challenge_id) or f"No dossier for {challenge_id}."
     con: sqlite3.Connection | None = None
     try:
-        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
-        con.row_factory = sqlite3.Row
+        con = open_sqlite(path, read_only=True)
         row = _dossier_row(con, challenge_id)
         if not row and current_task_id:
-            if current_task_id != challenge_id:
+            if current_task_id != challenge_id and current_task_id.strip().lower() not in excl:
                 row = _dossier_row(con, current_task_id)
                 if row:
                     challenge_id = current_task_id
@@ -426,6 +667,10 @@ def read_case_dossier(challenge_id, *, index_path: Any = None,
             con.close()
     if not row:
         return case_card(challenge_id) or f"No dossier for {challenge_id}."
+    row_id_low = str(row["id"] or "").lower()
+    row_path_low = str(row["path"] or "").lower()
+    if any(ex in row_id_low or ex in row_path_low for ex in excl):
+        return f"No dossier for {challenge_id}."
     dossier_path = Path(row["path"])
     if not dossier_path.is_absolute():
         root = Path(kb_root_dir) if kb_root_dir is not None else kb_root()
@@ -457,22 +702,31 @@ def _service(ctx: Any, name: str, default: Any = None) -> Any:
 
 def kb_search_tool(ctx: Any, call: Mapping[str, Any], *,
                    cancel_event: Any = None, deadline: Any = None) -> str:
+    task = ctx.task if isinstance(getattr(ctx, "task", None), Mapping) else {}
+    excl = (getattr(ctx, "exclude_case_ids", None)
+            or _service(ctx, "exclude_case_ids")
+            or task.get("exclude_case_ids"))
     return kb_search(call.get("query", ""), call.get("category", "auto"),
                      call.get("limit", 5),
                      index_path=kb_index_path(),
-                     redact_fn=_service(ctx, "redact"))
+                     redact_fn=_service(ctx, "redact"),
+                     exclude_case_ids=excl)
 
 
 def read_case_dossier_tool(ctx: Any, call: Mapping[str, Any], *,
                            cancel_event: Any = None, deadline: Any = None) -> str:
-    task = ctx.task if isinstance(ctx.task, dict) else {}
+    task = ctx.task if isinstance(getattr(ctx, "task", None), Mapping) else {}
     challenge = task.get("challenge")
     current_id = ""
     if isinstance(challenge, dict):
         current_id = str(challenge.get("id") or "")
+    excl = (getattr(ctx, "exclude_case_ids", None)
+            or _service(ctx, "exclude_case_ids")
+            or task.get("exclude_case_ids"))
     return read_case_dossier(
         call.get("challenge_id", ""),
         index_path=kb_index_path(),
         kb_root_dir=kb_root(),
         current_task_id=current_id,
-        redact_fn=_service(ctx, "redact"))
+        redact_fn=_service(ctx, "redact"),
+        exclude_case_ids=excl)
