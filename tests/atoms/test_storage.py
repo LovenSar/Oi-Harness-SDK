@@ -230,6 +230,21 @@ def test_promote_queued_input(store):
     assert store.pending_session_inputs("s1")[0]["kind"] == "steer"
 
 
+def test_take_remove_and_update_pending_queue_input(store):
+    store.create_session("s1", {})
+    store.append_session_input("s1", "q1", "queue", "one", {"kind": "input"})
+    store.append_session_input("s1", "q2", "queue", "two", {"kind": "input"})
+
+    updated = store.update_pending_session_input("s1", "q1", "one-edited")
+    assert updated["text"] == "one-edited"
+    taken = store.take_pending_session_input("s1", "q1")
+    assert taken["text"] == "one-edited"
+    assert store.remove_pending_session_input("s1", "q2") is True
+    assert store.pending_session_inputs("s1") == []
+    assert store.take_pending_session_input("s1", "q1") is None
+    assert store.update_pending_session_input("s1", "q1", "x") is None
+
+
 def test_append_input_message_steer(store):
     _start(store)
     store.append_session_input("s1", "i1", "steer", "shift", {"kind": "input"},

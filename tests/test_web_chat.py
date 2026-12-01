@@ -67,7 +67,7 @@ class ScriptedStream(OpenAIChatAdapter):
         super().__init__(stream=True, base_url="http://unused", model="fake")
         self.deltas: list[tuple[str, str]] = []
 
-    def _stream_chunks(self, payload, cancel_event=None):
+    def _stream_chunks(self, payload, cancel_event=None, attempt_guard=None):
         yield {"choices": [{"delta": {"reasoning_content": "think "}}]}
         yield {"choices": [{"delta": {"content": "he"}}]}
         yield {"choices": [{"delta": {"content": "llo"}, "finish_reason": "stop"}]}
@@ -125,6 +125,14 @@ class PageTests(unittest.TestCase):
     def test_page_has_trajectory_tab(self):
         for marker in ("轨迹", "/api/trajectory", "trajectoryRefresh",
                        "trajectoryOnKernelEvent", "Step "):
+            self.assertIn(marker, PAGE)
+
+    def test_page_has_queue_and_steer_controls(self):
+        for marker in ("queue-dock", "/api/queue", "steerLastQueued",
+                       "queue_updated", "steer_injected", "Ctrl+Enter Steer",
+                       "/api/queue/start", "继续", "recovery",
+                       "/api/session/recover", "/api/session/reconcile",
+                       "reconcile-modal"):
             self.assertIn(marker, PAGE)
 
 
@@ -571,6 +579,186 @@ class ApprovalTests(unittest.TestCase):
                 session.close()
 
 
+class QueueTests(unittest.TestCase):
+    def test_queue_edit_take_and_remove(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                item = session.enqueue("later")["item"]
+                self.assertEqual(session.queue_snapshot()["queue"][0]["text"], "later")
+                edited = session.edit_queued(item["id"], "edited")
+                self.assertTrue(edited["ok"])
+                taken = session.take_queued(item["id"])
+                self.assertTrue(taken["ok"])
+                self.assertEqual(taken["item"]["text"], "edited")
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+                self.assertFalse(session.remove_queued(item["id"])["ok"])
+            finally:
+                session.close()
+
+    def test_steers_are_spliced_before_the_next_model_request(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                session.add_steer("go left")
+                messages = []
+                session._splice_steers(messages)
+                self.assertEqual(messages[-1],
+                                 {"role": "user", "content": "go left"})
+                self.assertIn({"role": "user", "content": "go left"},
+                              session.messages)
+                self.assertEqual(session.queue_snapshot()["steers"], [])
+            finally:
+                session.close()
+
+    def test_queued_message_starts_after_the_current_run(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
+                                  executor=FakeExecutor())
+            try:
+                queued = session.enqueue("second")["item"]
+                session.start_run("first")
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not session.busy and not session.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(session.busy)
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+                contents = [message.get("content") for message in session.messages
+                            if message.get("role") == "user"]
+                self.assertIn("first", contents)
+                self.assertIn("second", contents)
+                saved = session.store.get_session_input(
+                    session.session_id, queued["id"])
+                self.assertEqual(saved["status"], "consumed")
+            finally:
+                session.close()
+
+    def test_queue_state_reflects_busy_and_ready(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
+                                  executor=FakeExecutor())
+            try:
+                self.assertFalse(session.queue_state()["can_start"])
+                item = session.enqueue("later")["item"]
+                self.assertTrue(session.queue_state()["can_start"])
+                self.assertTrue(session.snapshot()["queue_state"]["can_start"])
+
+                session.busy = True
+                try:
+                    paused = session.start_next_queued()
+                finally:
+                    session.busy = False
+                self.assertFalse(paused["ok"])
+                self.assertEqual(paused["queue_state"]["code"], "running")
+                self.assertEqual(session.queue_snapshot()["queue"][0]["id"],
+                                 item["id"])
+
+                self.assertTrue(session.start_next_queued()["ok"])
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not session.busy and not session.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(session.busy)
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+            finally:
+                session.close()
+
+    def test_recover_session_resets_interrupted_and_releases_queue(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                session.store.begin_run(
+                    session.session_id, "r1",
+                    [{"role": "user", "content": "go"}])
+                session.enqueue("later")
+                session.store._leases.release(session.session_id)
+                session.store.recover_interrupted(session.session_id)
+
+                state = session.recovery_state()
+                self.assertEqual(state["kind"], "interrupted")
+                self.assertTrue(state["can_recover"])
+
+                result = session.recover_session()
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    session.store.get_session(session.session_id)["status"],
+                    "idle")
+                self.assertTrue(result["queue_state"]["can_start"])
+            finally:
+                session.close()
+
+    def test_reconcile_session_resolves_unknown_call(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                sid = session.session_id
+                session.store.begin_run(sid, "r1")
+                call = ToolCall("c1", "bash", {"command": "echo hi"})
+                session.store.commit_model_response(
+                    sid, "r1", "t1",
+                    ModelResponse(tool_calls=(call,),
+                                  history_items=({"role": "assistant"},)))
+                session.store.start_tool_calls("r1", [call])
+                session.store._leases.release(sid)
+                session.store.recover_interrupted(sid)
+
+                state = session.recovery_state()
+                self.assertEqual(state["kind"], "needs_reconciliation")
+                self.assertEqual(len(state["operations"]), 1)
+                operation = state["operations"][0]
+                result = session.reconcile_session(
+                    operation["run_id"], operation["call_id"],
+                    "completed", "checked by the console test", True)
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    session.store.get_session(sid)["status"], "idle")
+                self.assertEqual(session.recovery_state()["kind"], "none")
+            finally:
+                session.close()
+
+    def test_queue_and_steer_survive_a_new_session_instance(self):
+        with TemporaryDirectory() as tmp:
+            first = ChatSession(Path(tmp), adapter=FakeModel(),
+                                executor=FakeExecutor())
+            try:
+                self.assertTrue(first.enqueue("later")["ok"])
+                self.assertTrue(first.add_steer("shift")["ok"])
+            finally:
+                first.close()
+            second = ChatSession(Path(tmp), adapter=FakeModel(),
+                                 executor=FakeExecutor())
+            try:
+                snapshot = second.queue_snapshot()
+                self.assertEqual([item["text"] for item in snapshot["queue"]],
+                                 ["later"])
+                self.assertEqual([item["text"] for item in snapshot["steers"]],
+                                 ["shift"])
+                steer_id = snapshot["steers"][0]["id"]
+
+                started = second.start_next_queued()
+                self.assertTrue(started["ok"])
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not second.busy and not second.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(second.busy)
+                self.assertEqual(second.queue_snapshot()["queue"], [])
+                self.assertEqual(
+                    second.store.get_session_input(
+                        second.session_id, steer_id)["status"],
+                    "consumed")
+            finally:
+                second.close()
+
+
 class HttpTests(unittest.TestCase):
     def test_chat_round_trip_over_http(self):
         with TemporaryDirectory() as tmp:
@@ -626,6 +814,33 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(len(tools), 1)
                 self.assertEqual(tools[0]["name"], "bash")
                 self.assertIn(tools[0]["status"], {"approval_required", "completed"})
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+    def test_queue_endpoint_lists_and_takes_items(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                item = session.enqueue("later")["item"]
+                payload = json.loads(
+                    urllib.request.urlopen(base + "/api/queue", timeout=5).read())
+                self.assertEqual(payload["queue"][0]["text"], "later")
+
+                request = urllib.request.Request(
+                    base + "/api/queue/take", method="POST",
+                    data=json.dumps({"id": item["id"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"})
+                taken = json.loads(urllib.request.urlopen(request, timeout=5).read())
+                self.assertTrue(taken["ok"])
+                self.assertEqual(taken["item"]["text"], "later")
+                self.assertEqual(taken["queue"], [])
             finally:
                 server.shutdown()
                 server.server_close()

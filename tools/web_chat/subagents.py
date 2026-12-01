@@ -10,6 +10,7 @@ import threading
 from typing import Any, Mapping
 from uuid import uuid4
 
+from oi_core.context import LlmAutoCompactor
 from oi_core.contracts import ToolResult
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.tasks.subagent import (
@@ -18,7 +19,7 @@ from oi_core.tasks.subagent import (
     SubagentReceipt,
     SubagentRequest,
 )
-from oi_core.tools import ToolSpec
+from oi_core.tools import ToolEffect, ToolSpec
 
 SUBAGENT_INSTRUCTION = """
 You are a sub-agent. You run in this process with your own conversation and
@@ -29,7 +30,11 @@ and report what you found; do not ask the user anything.
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
     ("label", "max_turns", "max_request_attempts", "max_model_tokens"),
-    capabilities=("subagent.dispatch",), max_output_chars=8000)
+    effect=ToolEffect.WRITE, capabilities=("subagent.dispatch",),
+    max_output_chars=8000,
+    # Every call owns its own child session, so several children may run at
+    # the same time inside one batch. This matches the local chat surface.
+    concurrent_safe=True)
 
 
 def subagent_receipt_text(receipt: SubagentReceipt) -> str:
@@ -191,6 +196,10 @@ class WebSubagentBridge:
             reasoning_effort=(session.reasoning_effort
                               if session.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=session.capabilities,
+            auto_compact=LlmAutoCompactor(
+                child_adapter.complete,
+                complete_with_context=getattr(
+                    child_adapter, "complete_with_context", None)),
         )
         return ChildRuntime(runtime=runtime, session_id=child_session_id)
 

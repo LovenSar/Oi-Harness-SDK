@@ -36,7 +36,9 @@ class PromptSegmentTests(unittest.TestCase):
         lines = ctf_prompt.platform_tool_lines(_deps(worker=False))
         joined = "\n".join(lines)
         self.assertIn("fleet_status", joined)
-        self.assertIn("configure_platform", joined)
+        # configure_platform was removed from the registry: the platform
+        # endpoint and credential contract belong to the runtime.
+        self.assertNotIn("configure_platform", joined)
 
     def test_worker_prompt_excludes_platform_tools(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -53,9 +55,11 @@ class PromptSegmentTests(unittest.TestCase):
             prompt = ctf_prompt.build_system_prompt(
                 {"challenge": {"name": "C1", "category": "web"}}, {}, {},
                 work_dir=temporary, deps=_deps(worker=False))
-        self.assertIn("configure_platform", prompt)
         self.assertIn("fleet_status", prompt)
-        self.assertIn("submit_flag", prompt)
+        # submit_flag is not advertised: the model submits through the
+        # platform endpoint itself, so the harness names no submission tool.
+        self.assertNotIn("submit_flag", prompt)
+        self.assertIn("record_answer", prompt)
 
     def test_challenge_section_carries_challenge_name(self):
         with tempfile.TemporaryDirectory() as temporary:

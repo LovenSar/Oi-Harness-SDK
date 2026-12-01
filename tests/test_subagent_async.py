@@ -1,0 +1,217 @@
+"""Background sub-agent dispatch: non-blocking handles and slot release."""
+from __future__ import annotations
+
+import threading
+import unittest
+from unittest import mock
+
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import RunResult, RunStatus
+from oi_core.tasks import (
+    ChildRuntime,
+    SubagentDispatcher,
+    SubagentFuture,
+    SubagentRequest,
+    SubtaskLimitError,
+)
+
+
+def _completed(text: str, run_id: str) -> RunResult:
+    return RunResult(RunStatus.COMPLETED,
+                     [{"role": "assistant", "content": text}],
+                     1, (), (), run_id=run_id)
+
+
+class AsyncDispatchTests(unittest.TestCase):
+    def test_dispatch_async_returns_before_the_child_finishes(self):
+        release = threading.Event()
+        observed = {}
+
+        class Child:
+            def run(self):
+                observed["started"] = True
+                release.wait(10)
+                return _completed("child done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child)
+        future = dispatcher.dispatch_async(SubagentRequest(task="work", label="one"))
+        self.assertIsInstance(future, SubagentFuture)
+        self.assertTrue(observed.get("started"), "the child should start at once")
+        self.assertFalse(future.done())
+        release.set()
+        receipt = future.result(timeout=10)
+        self.assertEqual(receipt.status, "completed")
+        self.assertEqual(receipt.summary, "child done")
+        self.assertTrue(future.done())
+
+    def test_dispatch_many_preserves_handles_when_a_later_request_is_rejected(self):
+        release = threading.Event()
+
+        class Child:
+            def run(self):
+                release.wait(10)
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child, max_children=1)
+        futures = dispatcher.dispatch_many([
+            SubagentRequest(task="one", label="one"),
+            SubagentRequest(task="two", label="two"),
+        ])
+        self.assertEqual(len(futures), 2)
+        with self.assertRaises(SubtaskLimitError):
+            futures[1].result(timeout=1)
+        release.set()
+        self.assertEqual(futures[0].result(timeout=10).status, "completed")
+
+    def test_thread_start_failure_releases_budget_and_active_label(self):
+        class Child:
+            def run(self):
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child, max_children=1)
+        with mock.patch("oi_core.tasks.subagent.threading.Thread.start",
+                        side_effect=RuntimeError("thread unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                dispatcher.dispatch_async(
+                    SubagentRequest(task="one", label="failed-start"))
+        future = dispatcher.dispatch_async(
+            SubagentRequest(task="two", label="next"))
+        self.assertEqual(future.result(timeout=10).status, "completed")
+
+    def test_dispatch_many_runs_children_at_the_same_time(self):
+        barrier = threading.Barrier(2, timeout=10)
+
+        class Child:
+            def __init__(self, name):
+                self.name = name
+
+            def run(self):
+                barrier.wait(timeout=10)
+                return _completed(f"done {self.name}", f"run-{self.name}")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(child_id),
+                                session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child)
+        futures = dispatcher.dispatch_many([
+            SubagentRequest(task="one", label="one"),
+            SubagentRequest(task="two", label="two"),
+        ])
+        receipts = [future.result(timeout=15) for future in futures]
+        self.assertEqual(sorted(receipt.status for receipt in receipts),
+                         ["completed", "completed"])
+        self.assertEqual(sorted(receipt.child_id for receipt in receipts),
+                         ["one", "two"])
+
+    def test_future_cancel_reaches_the_child_cancel_event(self):
+        started = threading.Event()
+
+        def build_child(budget, child_id, request):
+            class Runtime:
+                def run(self):
+                    started.set()
+                    request.cancel_event.wait(10)
+                    return RunResult(RunStatus.CANCELLED,
+                                     [{"role": "assistant", "content": "stopped"}],
+                                     0, (), (), run_id="run-child")
+
+            return ChildRuntime(runtime=Runtime(),
+                                session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child)
+        future = dispatcher.dispatch_async(SubagentRequest(task="work", label="one"))
+        self.assertTrue(started.wait(10))
+        self.assertTrue(future.cancel())
+        receipt = future.result(timeout=10)
+        self.assertEqual(receipt.status, "cancelled")
+
+    def test_failed_child_raises_through_the_future_and_releases_the_slot(self):
+        class Child:
+            def run(self):
+                raise RuntimeError("child exploded")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child, max_children=1)
+        future = dispatcher.dispatch_async(SubagentRequest(task="work", label="one"))
+        with self.assertRaises(RuntimeError):
+            future.result(timeout=10)
+        # The failed child must not keep the only concurrency slot.
+        second = dispatcher.dispatch_async(SubagentRequest(task="work", label="two"))
+        with self.assertRaises(RuntimeError):
+            second.result(timeout=10)
+
+    def test_a_finished_child_releases_the_concurrency_slot(self):
+        release = threading.Event()
+
+        class Child:
+            def run(self):
+                release.wait(10)
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child, max_children=1)
+        first = dispatcher.dispatch_async(SubagentRequest(task="one", label="one"))
+        with self.assertRaises(SubtaskLimitError):
+            dispatcher.dispatch_async(SubagentRequest(task="two", label="two"))
+        release.set()
+        first.result(timeout=10)
+        second = dispatcher.dispatch_async(SubagentRequest(task="three", label="three"))
+        self.assertEqual(second.result(timeout=10).status, "completed")
+
+    def test_a_label_cannot_be_reused_while_the_child_is_running(self):
+        release = threading.Event()
+
+        class Child:
+            def run(self):
+                release.wait(10)
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child)
+        dispatcher.dispatch_async(SubagentRequest(task="one", label="same"))
+        with self.assertRaises(ValueError):
+            dispatcher.dispatch_async(SubagentRequest(task="two", label="same"))
+        release.set()
+
+    def test_a_completed_label_cannot_be_reused(self):
+        class Child:
+            def run(self):
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
+                                        build_child=build_child)
+        first = dispatcher.dispatch_async(SubagentRequest(task="one", label="same"))
+        self.assertEqual(first.result(timeout=10).status, "completed")
+        with self.assertRaisesRegex(ValueError, "already been used"):
+            dispatcher.dispatch_async(SubagentRequest(task="two", label="same"))
+
+
+if __name__ == "__main__":
+    unittest.main()

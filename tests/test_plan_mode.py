@@ -15,6 +15,7 @@ from agent_runtime.plan_mode import (
 from agent_runtime.policy import CapabilityPolicy, PolicyAction, PolicyRequest
 from agent_runtime.state import PlanStep, RuntimeState
 from agent_runtime.tools import TOOL_SPECS
+from adapters.ctf.tools import merged_tool_specs
 
 
 class PlanPhaseStateTests(unittest.TestCase):
@@ -62,9 +63,11 @@ class PlanPhaseEntryTests(unittest.TestCase):
             workspace="C:/work")
 
     def _request(self, name, arguments):
+        # The CTF tools live in adapters/ctf; the kernel table holds only the
+        # domain-neutral ones.
         return PolicyRequest(
             "session", "run", "C:/work", ToolCall("call", name, arguments),
-            TOOL_SPECS[name])
+            merged_tool_specs(TOOL_SPECS)[name])
 
     def test_switch_defaults_off_and_keeps_the_same_policy(self):
         state = RuntimeState()

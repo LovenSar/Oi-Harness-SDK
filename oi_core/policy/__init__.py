@@ -11,10 +11,19 @@ from ._core import (
     ToolPolicy,
     arguments_digest,
 )
-from .deny_rules import DenyRule, command_matches, deny_rule_from_expression
+from .deny_rules import (
+    DenyRule,
+    command_matches,
+    command_variants,
+    command_variants_for_request,
+    default_deny_rules,
+    deny_rule_from_expression,
+)
 
 __all__ = [
     "AllowAllPolicy", "ApprovalGrant", "CapabilityPolicy", "DenyRule",
     "PolicyAction", "PolicyDecision", "PolicyRequest", "ToolPolicy",
-    "arguments_digest", "command_matches", "deny_rule_from_expression",
+    "arguments_digest", "command_matches", "command_variants",
+    "command_variants_for_request", "default_deny_rules",
+    "deny_rule_from_expression",
 ]

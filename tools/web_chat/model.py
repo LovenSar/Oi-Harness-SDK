@@ -151,10 +151,10 @@ def _coerce_kind(status: int, body: str = "") -> tuple[ModelErrorKind, bool]:
     return _classify_http_error(status, body)
 
 
-def _sleep_cancel_aware(
+def _sleep_with_cancel(
     delay: float,
     cancel_event: Any,
-    deadline: float | None,
+    deadline: float | None = None,
 ) -> bool:
     """Sleep *delay* seconds while supporting both ``Event`` and duck-typed cancels."""
     if cancel_event is None or hasattr(cancel_event, "wait"):
@@ -169,6 +169,9 @@ def _sleep_cancel_aware(
         if remaining <= 0:
             return deadline is None or time.monotonic() < float(deadline)
         time.sleep(min(0.05, remaining))
+
+
+_sleep_cancel_aware = _sleep_with_cancel
 
 
 def _stream_error_from_payload(
@@ -229,13 +232,18 @@ class OpenAIChatAdapter:
                  stream: bool | None = None,
                  reasoning_effort: str | None = None,
                  on_delta: DeltaCallback | None = None,
-                 max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> None:
+                 max_attempts: int | None = None) -> None:
         raw_base = base_url or os.environ.get("OI_WEB_BASE_URL") or DEFAULT_BASE_URL
         self.base_url = openai_chat_base(raw_base)
         self.model = model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL
         self.api_key = api_key if api_key is not None else os.environ.get("OI_WEB_API_KEY", "")
         self.timeout = float(timeout or os.environ.get("OI_WEB_TIMEOUT") or 180.0)
-        self.max_attempts = max(1, int(max_attempts))
+        raw_attempts = (
+            max_attempts
+            if max_attempts is not None
+            else (os.environ.get("OI_WEB_RETRIES") or DEFAULT_MAX_ATTEMPTS)
+        )
+        self.max_attempts = max(1, int(raw_attempts))
         self._explicit_output_limit = max_output_tokens is not None
         self.output_token_limit = max_output_tokens or DEFAULT_OUTPUT_TOKENS
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
@@ -261,6 +269,14 @@ class OpenAIChatAdapter:
         self._active_lock = threading.Lock()
         self._active_response: Any | None = None
         self._interrupted_ids: set[int] = set()
+
+    @property
+    def retries(self) -> int:
+        return self.max_attempts
+
+    @retries.setter
+    def retries(self, value: int) -> None:
+        self.max_attempts = max(1, int(value))
 
     def _url(self, path: str) -> str:
         return f"{self.base_url.rstrip('/')}{path}"
@@ -436,7 +452,13 @@ class OpenAIChatAdapter:
         deadline: float | None,
         reserve: Callable[[], bool] | None,
     ) -> None:
-        if not err.retryable or attempt_index + 1 >= self.max_attempts:
+        # HTTP 429 is returned immediately to the core with Retry-After so the
+        # outer runner can coordinate backoff vs fallback-model selection.
+        if (
+            not err.retryable
+            or err.status_code == 429
+            or attempt_index + 1 >= self.max_attempts
+        ):
             raise err
         if cancel_event is not None and cancel_event.is_set():
             raise ModelRequestError(
@@ -455,7 +477,7 @@ class OpenAIChatAdapter:
             retry_after=err.retry_after,
             deadline=deadline,
         )
-        if not _sleep_cancel_aware(delay, cancel_event, deadline):
+        if not _sleep_with_cancel(delay, cancel_event):
             if cancel_event is not None and cancel_event.is_set():
                 raise ModelRequestError(
                     "request cancelled by user",
@@ -465,7 +487,12 @@ class OpenAIChatAdapter:
                 ) from err
             raise err
         if callable(reserve) and not reserve():
-            raise err
+            raise ModelRequestError(
+                "request attempt budget exhausted",
+                kind=ModelErrorKind.BUDGET_EXCEEDED,
+                retryable=False,
+                request_attempts=err.request_attempts,
+            ) from err
 
     def _request_headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         merged = dict(self.extra_headers)
@@ -483,11 +510,12 @@ class OpenAIChatAdapter:
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
         cancel_event: Any | None = None,
+        attempt_guard: Callable[[], bool] | None = None,
         timeout: float | None = None,
         max_attempts: int | None = None,
     ) -> bytes:
         deadline = _REQUEST_DEADLINE.get()
-        reserve = _REQUEST_RESERVE.get()
+        reserve = attempt_guard if attempt_guard is not None else _REQUEST_RESERVE.get()
         attempts_box = _REQUEST_ATTEMPTS.get()
         effective_cancel = cancel_event if cancel_event is not None else _REQUEST_CANCEL.get()
         merged = self._request_headers(headers)
@@ -557,12 +585,21 @@ class OpenAIChatAdapter:
         )
 
     def _post(self, payload: Mapping[str, Any],
-              path: str | None = None) -> dict[str, Any]:
+              path: str | None = None,
+              cancel_event: Any | None = None,
+              attempt_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
+        request_path = path or self.endpoint
+        # Non-inference POST endpoints (e.g. batch creation/cancellation) are not
+        # safe to replay after an ambiguous 5xx or transport failure.
+        max_attempts = None if request_path == self.endpoint else 1
         raw = self._request_bytes_with_retry(
             "POST",
-            path or self.endpoint,
+            request_path,
             body=dumps_bytes(payload),
             headers={"Content-Type": "application/json", "Accept": "application/json"},
+            cancel_event=cancel_event,
+            attempt_guard=attempt_guard,
+            max_attempts=max_attempts,
         )
         try:
             return loads(raw or b"{}")
@@ -576,10 +613,11 @@ class OpenAIChatAdapter:
                 request_attempts=attempts,
             ) from exc
 
-    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None):
+    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None,
+                       attempt_guard: Callable[[], bool] | None = None):
         """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body."""
         deadline = _REQUEST_DEADLINE.get()
-        reserve = _REQUEST_RESERVE.get()
+        reserve = attempt_guard if attempt_guard is not None else _REQUEST_RESERVE.get()
         attempts_box = _REQUEST_ATTEMPTS.get()
         effective_cancel = cancel_event if cancel_event is not None else _REQUEST_CANCEL.get()
         headers = self._request_headers(
@@ -648,7 +686,6 @@ class OpenAIChatAdapter:
 
                     if timing is not None:
                         timing["headers_at"] = time.monotonic()
-
                     self._track_response(response)
                     try:
                         content_type = (response.headers.get("Content-Type") or "").lower()
@@ -829,13 +866,15 @@ class OpenAIChatAdapter:
             )
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
+        allow_tool_calls = getattr(request_context, "allow_tool_calls", True)
         self._raise_if_cancelled(cancel_event, request_attempts=0)
         deadline_token = _REQUEST_DEADLINE.set(deadline)
         reserve_token = _REQUEST_RESERVE.set(reserve)
         cancel_token = _REQUEST_CANCEL.set(cancel_event)
         try:
             return self._complete(messages, limit, effort=effort,
-                                  cancel_event=cancel_event)
+                                  cancel_event=cancel_event,
+                                  allow_tool_calls=allow_tool_calls)
         finally:
             _REQUEST_CANCEL.reset(cancel_token)
             _REQUEST_RESERVE.reset(reserve_token)
@@ -844,7 +883,9 @@ class OpenAIChatAdapter:
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: Any | None = None) -> ModelResponse:
+                  cancel_event: Any | None = None,
+                  attempt_guard: Callable[[], bool] | None = None,
+                  allow_tool_calls: bool = True) -> ModelResponse:
         def run() -> ModelResponse:
             self._raise_if_cancelled(cancel_event, request_attempts=0)
             started = time.monotonic()
@@ -860,25 +901,46 @@ class OpenAIChatAdapter:
             self.last_request_messages = payload["messages"]
             supports_tools = (self.capabilities.supports_tools
                               if self.capabilities is not None else True)
-            if self.tool_schemas and supports_tools:
+            if self.tool_schemas and supports_tools and allow_tool_calls:
                 payload["tools"] = self.tool_schemas
                 payload["tool_choice"] = "auto"
             selected_effort = effort if effort is not None else self.reasoning_effort
             if selected_effort and selected_effort != "auto":
                 payload["reasoning_effort"] = selected_effort
             if not self.stream:
-                return self._blocking_response(payload, started,
-                                               cancel_event=cancel_event)
-            return self._stream_response(payload, started,
-                                         cancel_event=cancel_event)
+                return self._blocking_response(
+                    payload, started, cancel_event=cancel_event,
+                    attempt_guard=attempt_guard,
+                )
+            return self._stream_response(
+                payload, started, cancel_event=cancel_event,
+                attempt_guard=attempt_guard,
+            )
 
         return self._invoke_with_timing(run)
 
     def _blocking_response(self, payload: Mapping[str, Any],
                            started: float,
-                           cancel_event: Any | None = None) -> ModelResponse:
+                           cancel_event: Any | None = None,
+                           attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         self._raise_if_cancelled(cancel_event, request_attempts=0)
-        body = self._post(payload)
+        cancel_token = (
+            _REQUEST_CANCEL.set(cancel_event)
+            if cancel_event is not None and _REQUEST_CANCEL.get() is None
+            else None
+        )
+        reserve_token = (
+            _REQUEST_RESERVE.set(attempt_guard)
+            if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+            else None
+        )
+        try:
+            body = self._post(payload)
+        finally:
+            if reserve_token is not None:
+                _REQUEST_RESERVE.reset(reserve_token)
+            if cancel_token is not None:
+                _REQUEST_CANCEL.reset(cancel_token)
         self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
         elapsed = time.monotonic() - started
         self.last_payload = body
@@ -887,7 +949,8 @@ class OpenAIChatAdapter:
 
     def _stream_response(self, payload: Mapping[str, Any],
                          started: float,
-                         cancel_event: Any | None = None) -> ModelResponse:
+                         cancel_event: Any | None = None,
+                         attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         stream_payload["stream_options"] = {"include_usage": True}
@@ -902,86 +965,95 @@ class OpenAIChatAdapter:
         first_chunk_at: float | None = None
         emitted_partial = False
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
-            self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
-            if "__blocking__" in chunk:
-                elapsed = time.monotonic() - started
-                self.last_payload = chunk["__blocking__"]
-                self.last_streamed = False
-                return self._response_from_blocking(chunk["__blocking__"], elapsed)
-            if chunk.get("error") is not None:
-                raise _stream_error_from_payload(
-                    chunk["error"],
-                    emitted_partial=emitted_partial,
-                    request_attempts=self._current_attempts(),
-                )
-            if first_chunk_at is None:
-                first_chunk_at = time.monotonic()
-            if isinstance(chunk.get("usage"), Mapping):
-                usage = dict(chunk["usage"])
-            for choice in chunk.get("choices") or []:
-                if not isinstance(choice, Mapping):
-                    continue
-                if choice.get("finish_reason"):
-                    finish_reason = str(choice["finish_reason"])
-                delta = choice.get("delta") or {}
-                if not isinstance(delta, Mapping):
-                    continue
-                content = delta.get("content")
-                if content:
-                    text_parts.append(str(content))
-                    emitted_partial = True
-                    self._emit_delta("content", str(content))
-                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                if reasoning:
-                    reasoning_parts.append(str(reasoning))
-                    emitted_partial = True
-                    self._emit_delta("reasoning", str(reasoning))
-                for item in delta.get("tool_calls") or []:
-                    if not isinstance(item, Mapping):
+        reserve_token = (
+            _REQUEST_RESERVE.set(attempt_guard)
+            if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+            else None
+        )
+        try:
+            for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+                self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
+                if "__blocking__" in chunk:
+                    elapsed = time.monotonic() - started
+                    self.last_payload = chunk["__blocking__"]
+                    self.last_streamed = False
+                    return self._response_from_blocking(chunk["__blocking__"], elapsed)
+                if chunk.get("error") is not None:
+                    raise _stream_error_from_payload(
+                        chunk["error"],
+                        emitted_partial=emitted_partial,
+                        request_attempts=self._current_attempts(),
+                    )
+                if first_chunk_at is None:
+                    first_chunk_at = time.monotonic()
+                if isinstance(chunk.get("usage"), Mapping):
+                    usage = dict(chunk["usage"])
+                for choice in chunk.get("choices") or []:
+                    if not isinstance(choice, Mapping):
                         continue
-                    function = item.get("function") or {}
-                    raw_index = item.get("index")
-                    index: int | None = None
-                    if raw_index is not None and not isinstance(raw_index, bool):
-                        try:
-                            index = int(raw_index)
-                        except (TypeError, ValueError):
-                            index = None
-                    if index is not None:
-                        if index >= next_tool_index:
-                            next_tool_index = index + 1
-                    else:
-                        call_id = str(item.get("id") or "")
-                        if call_id and call_id in call_id_to_index:
-                            index = call_id_to_index[call_id]
-                        elif call_id:
-                            index = next_tool_index
-                            next_tool_index += 1
-                        elif (
-                            isinstance(function, Mapping)
-                            and function.get("name")
-                            and last_tool_index is not None
-                            and calls.get(last_tool_index, {}).get("name")
-                        ):
-                            index = next_tool_index
-                            next_tool_index += 1
-                        elif last_tool_index is not None:
-                            index = last_tool_index
+                    if choice.get("finish_reason"):
+                        finish_reason = str(choice["finish_reason"])
+                    delta = choice.get("delta") or {}
+                    if not isinstance(delta, Mapping):
+                        continue
+                    content = delta.get("content")
+                    if content:
+                        text_parts.append(str(content))
+                        emitted_partial = True
+                        self._emit_delta("content", str(content))
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                    if reasoning:
+                        reasoning_parts.append(str(reasoning))
+                        emitted_partial = True
+                        self._emit_delta("reasoning", str(reasoning))
+                    for item in delta.get("tool_calls") or []:
+                        if not isinstance(item, Mapping):
+                            continue
+                        function = item.get("function") or {}
+                        raw_index = item.get("index")
+                        index: int | None = None
+                        if raw_index is not None and not isinstance(raw_index, bool):
+                            try:
+                                index = int(raw_index)
+                            except (TypeError, ValueError):
+                                index = None
+                        if index is not None:
+                            if index >= next_tool_index:
+                                next_tool_index = index + 1
                         else:
-                            index = next_tool_index
-                            next_tool_index += 1
+                            call_id = str(item.get("id") or "")
+                            if call_id and call_id in call_id_to_index:
+                                index = call_id_to_index[call_id]
+                            elif call_id:
+                                index = next_tool_index
+                                next_tool_index += 1
+                            elif (
+                                isinstance(function, Mapping)
+                                and function.get("name")
+                                and last_tool_index is not None
+                                and calls.get(last_tool_index, {}).get("name")
+                            ):
+                                index = next_tool_index
+                                next_tool_index += 1
+                            elif last_tool_index is not None:
+                                index = last_tool_index
+                            else:
+                                index = next_tool_index
+                                next_tool_index += 1
 
-                    last_tool_index = index
-                    entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                    if item.get("id"):
-                        entry["id"] = str(item["id"])
-                        call_id_to_index[entry["id"]] = index
-                    if isinstance(function, Mapping):
-                        if function.get("name"):
-                            entry["name"] += str(function["name"])
-                        if function.get("arguments"):
-                            entry["arguments"] += str(function["arguments"])
+                        last_tool_index = index
+                        entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                        if item.get("id"):
+                            entry["id"] = str(item["id"])
+                            call_id_to_index[entry["id"]] = index
+                        if isinstance(function, Mapping):
+                            if function.get("name"):
+                                entry["name"] += str(function["name"])
+                            if function.get("arguments"):
+                                entry["arguments"] += str(function["arguments"])
+        finally:
+            if reserve_token is not None:
+                _REQUEST_RESERVE.reset(reserve_token)
         elapsed = time.monotonic() - started
         text = _clean_text("".join(text_parts))
         reasoning = _clean_text("".join(reasoning_parts))
