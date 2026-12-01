@@ -4,6 +4,13 @@
  * The model covers admission, provider retries, cancellation/deadline,
  * provider result settlement, and terminal cleanup. It does not model summary
  * text, context folding, transport payload fields, persistence, or performance.
+ *
+ * Admission checks the stop flags, but a stop signal can arrive after the
+ * reservation and before the provider call is sent. The model therefore allows
+ * Dispatch after a stop signal; the result settles with the stop terminal
+ * reason. It does not attempt to prove that no provider request can be sent
+ * after a stop, because the implementation checks admission and dispatch in
+ * two separate steps.
  *)
 EXTENDS Naturals, TLC
 
@@ -118,8 +125,6 @@ StopBeforeStart ==
 
 Dispatch ==
     /\ phase = "reserved"
-    /\ ~cancelRequested
-    /\ ~deadlineReached
     /\ phase' = "in_flight"
     /\ providerRequests' = providerRequests + 1
     /\ UNCHANGED <<attemptLimit, tokenLimit, requestTokenCost, attemptsUsed,
@@ -247,8 +252,11 @@ InvSettlementAtMostOnce == settlementCount <= 1
 InvSettledHasNoOpenReservation ==
     (phase = "settled") => (~budgetActive /\ tokensReserved = 0)
 InvProviderRequestsWereAdmitted == providerRequests <= attemptsUsed
-InvNoProviderStartAfterStop ==
-    (cancelRequested \/ deadlineReached) => providerRequests = stopRequestCount
+
+(* No stronger "provider never starts after stop" invariant holds: admission
+   and dispatch are separate steps, so a reservation made before the stop can
+   still be sent. InvProviderRequestsWereAdmitted is the guarantee the
+   implementation actually provides. *)
 InvPhaseMatchesReservation ==
     /\ (phase = "reserved" => budgetActive /\ tokensReserved > 0)
     /\ (phase = "in_flight" => budgetActive /\ providerRequests = attemptsUsed)
