@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from ..budget import CheckpointedRequestBudget
-from ..context import OverflowRecovery
+from ..context import LlmAutoCompactor, OverflowRecovery
 from ..note_memory import ledger_weights, read_note_summary
 from ..plan_mode import apply_saved_plan_phase
+from ..policy import default_deny_rules
 from ..contracts import RunStatus, ToolCall, ToolResult
 from ..orchestration import MailboxError, MailboxStore
 from ..task_driver import TaskAdapter, TurnDecision
@@ -463,8 +464,14 @@ class CTFRunAdapter(TaskAdapter):
             for capability in spec.capabilities)
         self.policy = services.policy_cls(
             ctf_capabilities, workspace=str(self.work_dir.resolve()),
-            version="ctf-core-v1")
+            version="ctf-core-v1", deny_rules=default_deny_rules())
         self.policy = apply_saved_plan_phase(self.state, self.policy, self.task)
+        # 上下文压缩由大模型写摘要；模型失败时 LlmAutoCompactor 内部退回
+        # 确定性摘要，保证 run 不因压缩调用失败而丢历史。
+        self.auto_compact = LlmAutoCompactor(
+            self.model.complete,
+            complete_with_context=getattr(
+                self.model, "complete_with_context", None))
         # submit_flag / record_answer 依赖 adapter 运行状态（question 解析、
         # 已录答案队列、候选发布），由 adapter 闭包绑定；其余工具由装配层
         # 经 ctx.registry 注册。
@@ -530,6 +537,9 @@ class CTFRunAdapter(TaskAdapter):
             "question_id", "expects one of", "placeholder flag", "attempts remaining",
             "submission not started", "path resolves outside the workspace",
             "path could not be resolved safely",
+            # The harness refuses to post submissions: nothing was sent, so
+            # there is no side effect to reconcile.
+            "does not model platform submission",
             # run_bash marks validation and process-creation failures this way:
             # the command never ran, so the failure has no side effect.
             "[not started]",
@@ -681,6 +691,9 @@ class CTFRunAdapter(TaskAdapter):
             tool_specs=self.tool_specs,
             task_id=self.task_id, overflow_recovery=self.overflow_recovery,
             capabilities=_ctf_domain_capabilities(),
+            auto_compact=self.auto_compact,
+            fallback_model=services.fallback_model,
+            fallback_threshold=services.fallback_threshold,
             micro_compact_window_ratio=MICRO_COMPACT_WINDOW_RATIO,
             compact_keep_recent_tokens=COMPACT_KEEP_RECENT_TOKENS,
             micro_compact_tool_allowlist=MICRO_COMPACT_TOOL_ALLOWLIST)

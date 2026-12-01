@@ -61,6 +61,8 @@ class DomainServices:
     session_metadata: Callable[[Mapping[str, Any]], dict[str, Any]]
     task_status: Callable[[str], str]
     # 可选装配项：缺省时调用方按 None 分支处理
+    fallback_model: Any = None
+    fallback_threshold: int = 3
     compact_messages: Any = None
     planner_message: Any = None
     has_planner_message: Any = None

@@ -189,7 +189,7 @@ class ClientGateTests(unittest.TestCase):
                 request=httpx.Request(method, url),
             )
 
-        with mock.patch("adapters.ctf.mcp_http.stream_request",
+        with mock.patch("oi_core.extensions.mcp_http.stream_request",
                         side_effect=fake_stream):
             with self.assertRaises(Exception):
                 client.initialize()

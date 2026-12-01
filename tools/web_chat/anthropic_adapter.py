@@ -16,14 +16,19 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from oi_core.contracts import ToolCall
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 from oi_core.transport import loads
 
-from .model import OpenAIChatAdapter, _stream_error_from_payload
+from .model import (
+    _REQUEST_CANCEL,
+    _REQUEST_RESERVE,
+    OpenAIChatAdapter,
+    _stream_error_from_payload,
+)
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -187,7 +192,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         return system, converted
 
     def _payload(self, messages: Sequence[Mapping[str, Any]],
-                 max_tokens: int | None, effort: str | None) -> dict[str, Any]:
+                 max_tokens: int | None, effort: str | None,
+                 allow_tool_calls: bool = True) -> dict[str, Any]:
         system, converted = self._convert_messages(messages)
         requested = max_tokens or self.output_token_limit
         ceiling = self.capabilities.max_output_tokens if self.capabilities else None
@@ -202,7 +208,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             payload["system"] = "\n\n".join(system)
         supports_tools = (self.capabilities.supports_tools
                           if self.capabilities is not None else True)
-        if self.tool_schemas and supports_tools:
+        if self.tool_schemas and supports_tools and allow_tool_calls:
             payload["tools"] = self._anthropic_tools()
         selected = effort if effort is not None else self.reasoning_effort
         budget = THINKING_BUDGETS.get(selected or "")
@@ -214,23 +220,48 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: "Any" = None) -> "Any":
-        def run() -> "Any":
+                  cancel_event: Any = None,
+                  attempt_guard: Callable[[], bool] | None = None,
+                  allow_tool_calls: bool = True) -> Any:
+        def run() -> Any:
             self._raise_if_cancelled(cancel_event, request_attempts=0)
             started = time.monotonic()
-            payload = self._payload(messages, max_tokens, effort)
+            payload = self._payload(
+                messages, max_tokens, effort, allow_tool_calls=allow_tool_calls
+            )
             self.last_request_messages = [
                 {"role": item["role"], "content": item["content"]}
                 for item in payload["messages"]]
             if not self.stream:
-                body = self._post(payload)
+                cancel_token = (
+                    _REQUEST_CANCEL.set(cancel_event)
+                    if cancel_event is not None and _REQUEST_CANCEL.get() is None
+                    else None
+                )
+                reserve_token = (
+                    _REQUEST_RESERVE.set(attempt_guard)
+                    if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+                    else None
+                )
+                try:
+                    body = self._post(payload)
+                finally:
+                    if reserve_token is not None:
+                        _REQUEST_RESERVE.reset(reserve_token)
+                    if cancel_token is not None:
+                        _REQUEST_CANCEL.reset(cancel_token)
                 self._raise_if_cancelled(
                     cancel_event, request_attempts=self._current_attempts()
                 )
                 self.last_payload = body
                 self.last_streamed = False
                 return self._from_message(body, time.monotonic() - started, False)
-            return self._stream_response(payload, started, cancel_event=cancel_event)
+            return self._stream_response(
+                payload,
+                started,
+                cancel_event=cancel_event,
+                attempt_guard=attempt_guard,
+            )
 
         return self._invoke_with_timing(run)
 
@@ -278,7 +309,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             request_attempts=self._current_attempts())
 
     def _stream_response(self, payload: Mapping[str, Any], started: float,
-                         cancel_event: Any = None) -> "Any":
+                         cancel_event: Any = None,
+                         attempt_guard: Callable[[], bool] | None = None) -> "Any":
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         blocks: dict[int, dict[str, Any]] = {}
@@ -288,67 +320,76 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         first_chunk_at: float | None = None
         emitted_partial = False
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
-            self._raise_if_cancelled(
-                cancel_event, request_attempts=self._current_attempts()
-            )
-            if "__blocking__" in chunk:
-                elapsed = time.monotonic() - started
-                self.last_payload = chunk["__blocking__"]
-                self.last_streamed = False
-                return self._from_message(chunk["__blocking__"], elapsed, False)
-            kind = chunk.get("type")
-            if kind == "error" or chunk.get("error") is not None:
-                err_obj = chunk.get("error") if chunk.get("error") is not None else chunk
-                raise _stream_error_from_payload(
-                    err_obj,
-                    emitted_partial=emitted_partial,
-                    request_attempts=self._current_attempts(),
+        reserve_token = (
+            _REQUEST_RESERVE.set(attempt_guard)
+            if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+            else None
+        )
+        try:
+            for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+                self._raise_if_cancelled(
+                    cancel_event, request_attempts=self._current_attempts()
                 )
-            if first_chunk_at is None:
-                first_chunk_at = time.monotonic()
-            if kind == "message_start":
-                usage.update((chunk.get("message") or {}).get("usage") or {})
-            elif kind == "content_block_start":
-                index = int(chunk.get("index") or 0)
-                block = chunk.get("content_block") or {}
-                blocks[index] = {
-                    "type": block.get("type"),
-                    "text": str(block.get("text") or ""),
-                    "thinking": str(block.get("thinking") or ""),
-                    "id": str(block.get("id") or ""),
-                    "name": str(block.get("name") or ""),
-                    "json": "",
-                }
-            elif kind == "content_block_delta":
-                index = int(chunk.get("index") or 0)
-                delta = chunk.get("delta") or {}
-                target = blocks.setdefault(index, {"type": "text", "text": "",
-                                                   "thinking": "", "id": "",
-                                                   "name": "", "json": ""})
-                delta_type = delta.get("type")
-                if delta_type == "text_delta":
-                    piece = str(delta.get("text") or "")
-                    target["text"] += piece
-                    if piece:
-                        emitted_partial = True
-                        self._emit_delta("content", piece)
-                elif delta_type == "thinking_delta":
-                    piece = str(delta.get("thinking") or "")
-                    target["thinking"] += piece
-                    if piece:
-                        emitted_partial = True
-                        self._emit_delta("reasoning", piece)
-                elif delta_type == "input_json_delta":
-                    target["json"] += str(delta.get("partial_json") or "")
-                elif delta_type == "citations_delta":
-                    citation = delta.get("citation")
-                    if isinstance(citation, Mapping):
-                        citations.append(dict(citation))
-            elif kind == "message_delta":
-                delta = chunk.get("delta") or {}
-                stop_reason = str(delta.get("stop_reason") or stop_reason)
-                usage.update(chunk.get("usage") or {})
+                if "__blocking__" in chunk:
+                    elapsed = time.monotonic() - started
+                    self.last_payload = chunk["__blocking__"]
+                    self.last_streamed = False
+                    return self._from_message(chunk["__blocking__"], elapsed, False)
+                kind = chunk.get("type")
+                if kind == "error" or chunk.get("error") is not None:
+                    err_obj = chunk.get("error") if chunk.get("error") is not None else chunk
+                    raise _stream_error_from_payload(
+                        err_obj,
+                        emitted_partial=emitted_partial,
+                        request_attempts=self._current_attempts(),
+                    )
+                if first_chunk_at is None:
+                    first_chunk_at = time.monotonic()
+                if kind == "message_start":
+                    usage.update((chunk.get("message") or {}).get("usage") or {})
+                elif kind == "content_block_start":
+                    index = int(chunk.get("index") or 0)
+                    block = chunk.get("content_block") or {}
+                    blocks[index] = {
+                        "type": block.get("type"),
+                        "text": str(block.get("text") or ""),
+                        "thinking": str(block.get("thinking") or ""),
+                        "id": str(block.get("id") or ""),
+                        "name": str(block.get("name") or ""),
+                        "json": "",
+                    }
+                elif kind == "content_block_delta":
+                    index = int(chunk.get("index") or 0)
+                    delta = chunk.get("delta") or {}
+                    target = blocks.setdefault(index, {"type": "text", "text": "",
+                                                       "thinking": "", "id": "",
+                                                       "name": "", "json": ""})
+                    delta_type = delta.get("type")
+                    if delta_type == "text_delta":
+                        piece = str(delta.get("text") or "")
+                        target["text"] += piece
+                        if piece:
+                            emitted_partial = True
+                            self._emit_delta("content", piece)
+                    elif delta_type == "thinking_delta":
+                        piece = str(delta.get("thinking") or "")
+                        target["thinking"] += piece
+                        if piece:
+                            emitted_partial = True
+                            self._emit_delta("reasoning", piece)
+                    elif delta_type == "input_json_delta":
+                        target["json"] += str(delta.get("partial_json") or "")
+                    elif delta_type == "citations_delta":
+                        citation = delta.get("citation")
+                        if isinstance(citation, Mapping):
+                            citations.append(dict(citation))
+                elif kind == "message_delta":
+                    delta = chunk.get("delta") or {}
+                    stop_reason = str(delta.get("stop_reason") or stop_reason)
+                    usage.update(chunk.get("usage") or {})
+        finally:
+            if reserve_token is not None:
+                _REQUEST_RESERVE.reset(reserve_token)
         elapsed = time.monotonic() - started
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -387,11 +428,14 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
     def _request_raw(self, method: str, path: str, *,
                      body: bytes | None = None,
                      headers: Mapping[str, str] | None = None) -> _BufferedResponse:
+        # File uploads and batch operations are not safe to replay after an
+        # ambiguous 5xx: the server may have committed the resource first.
         raw = self._request_bytes_with_retry(
             method,
             path,
             body=body,
             headers=headers,
+            max_attempts=1,
         )
         return _BufferedResponse(raw)
 

@@ -6,10 +6,13 @@ from .hooks import (
     LifecycleHookContext,
     invoke_hook_with_timeout,
 )
-from .mcp_client import MCPClient, MCPError
+from .mcp_client import MCPClient, MCPError, open_mcp_client
+from oi_core.extensions.mcp_errors import MCPSessionError
+from oi_core.extensions.mcp_http import MCPHttpClient, MCPHttpError
 from ..skills import format_skills, select_skills
 
 __all__ = [
     "HookTimeoutError", "LifecycleHookContext", "invoke_hook_with_timeout",
-    "MCPClient", "MCPError", "format_skills", "select_skills",
+    "MCPClient", "MCPError", "MCPSessionError", "MCPHttpClient",
+    "MCPHttpError", "open_mcp_client", "format_skills", "select_skills",
 ]

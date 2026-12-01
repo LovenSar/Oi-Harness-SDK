@@ -409,6 +409,154 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 "metadata": metadata,
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
+    def fork_session(self, source_session_id: str, new_session_id: str, *,
+                     up_to_ordinal: int | None = None,
+                     metadata_updates: Mapping[str, Any] | None = None
+                     ) -> dict[str, Any]:
+        """Create a new idle session from a prefix of another conversation.
+
+        ``up_to_ordinal`` is exclusive: messages with ``ordinal < it`` are
+        copied and renumbered from 0; ``None`` copies the whole conversation.
+        Runs, events, tool invocations and pending inputs are not copied, so
+        the fork starts clean and its first run gets a fresh run id. The
+        source session is never mutated, which keeps the ledger append-only.
+        """
+        if not isinstance(source_session_id, str) or not source_session_id.strip():
+            raise ValueError("source_session_id must be non-empty text")
+        if not isinstance(new_session_id, str) or not new_session_id.strip():
+            raise ValueError("new_session_id must be non-empty text")
+        if source_session_id == new_session_id:
+            raise ValueError("a fork needs a different session id")
+        if up_to_ordinal is not None and (
+                type(up_to_ordinal) is not int or up_to_ordinal < 0):
+            raise ValueError("up_to_ordinal must be a non-negative integer or None")
+        now = time.time()
+        with self._transaction() as db:
+            source = db.execute("SELECT * FROM sessions WHERE id=?",
+                                (source_session_id,)).fetchone()
+            if source is None:
+                raise RuntimeStoreError(
+                    f"session {source_session_id} does not exist")
+            if source["status"] != "idle":
+                raise RuntimeStoreError(
+                    "cannot fork a session unless it is idle")
+            if db.execute("SELECT 1 FROM sessions WHERE id=?",
+                          (new_session_id,)).fetchone() is not None:
+                raise RuntimeStoreError(f"session {new_session_id} already exists")
+            try:
+                metadata = json.loads(source["metadata_json"])
+            except (TypeError, ValueError) as exc:
+                raise RuntimeStoreError(
+                    f"session {source_session_id} has corrupt metadata") from exc
+            if not isinstance(metadata, dict):
+                raise RuntimeStoreError(
+                    f"session {source_session_id} metadata is not an object")
+            # Preserve the domain metadata exactly by default. Some adapters
+            # validate it against the task identity on resume; fork provenance
+            # is returned separately instead of injected into that contract.
+            metadata = dict(metadata)
+            if metadata_updates:
+                metadata.update(dict(metadata_updates))
+            all_rows = db.execute(
+                "SELECT ordinal, run_id, source, message_json, created_at FROM messages "
+                "WHERE session_id=? ORDER BY ordinal",
+                (source_session_id,)).fetchall()
+            rows = all_rows
+            if up_to_ordinal is not None:
+                rows = [row for row in all_rows if row["ordinal"] < up_to_ordinal]
+            messages = []
+            pending_tool_ids: set[str] = set()
+            for row in rows:
+                try:
+                    message = json.loads(row["message_json"])
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeStoreError(
+                        f"session {source_session_id} has corrupt message data") from exc
+                if isinstance(message, dict):
+                    role = message.get("role")
+                    content = message.get("content")
+                    if role == "assistant":
+                        for call in message.get("tool_calls") or ():
+                            if isinstance(call, Mapping) and call.get("id"):
+                                pending_tool_ids.add(str(call["id"]))
+                        if isinstance(content, list):
+                            for block in content:
+                                if (isinstance(block, Mapping)
+                                        and block.get("type") == "tool_use"
+                                        and block.get("id")):
+                                    pending_tool_ids.add(str(block["id"]))
+                    elif role == "tool" and message.get("tool_call_id"):
+                        pending_tool_ids.discard(str(message["tool_call_id"]))
+                    elif role == "user" and isinstance(content, list):
+                        for block in content:
+                            if (isinstance(block, Mapping)
+                                    and block.get("type") == "tool_result"
+                                    and block.get("tool_use_id")):
+                                pending_tool_ids.discard(str(block["tool_use_id"]))
+                messages.append(message)
+            if pending_tool_ids:
+                raise RuntimeStoreError(
+                    "fork boundary contains unresolved tool calls")
+            if up_to_ordinal is not None:
+                prefix_model_runs = {row["run_id"] for row in rows
+                                     if row["run_id"] and row["source"] == "model"}
+                suffix_tool_runs = {row["run_id"] for row in all_rows
+                                    if row["run_id"] and row["source"] == "tool_result"
+                                    and row["ordinal"] >= up_to_ordinal}
+                archived_tool_runs = {row[0] for row in db.execute(
+                    "SELECT DISTINCT run_id FROM messages_archive "
+                    "WHERE session_id=? AND run_id IS NOT NULL "
+                    "AND source='tool_result' AND ordinal>=?",
+                    (source_session_id, up_to_ordinal)).fetchall()}
+                if prefix_model_runs & (suffix_tool_runs | archived_tool_runs):
+                    raise RuntimeStoreError(
+                        "fork boundary splits a model/tool-result run")
+            ordinal_map = {row["ordinal"]: ordinal
+                           for ordinal, row in enumerate(rows)}
+            db.execute("INSERT INTO sessions VALUES (?, 'idle', ?, ?, ?)",
+                       (new_session_id, _json(metadata), now, now))
+            for ordinal, (row, message) in enumerate(zip(rows, messages)):
+                message_json = row["message_json"]
+                scope = message.get("_summary_scope") if isinstance(message, dict) else None
+                if isinstance(scope, dict) and type(scope.get("end")) is int:
+                    # Summary scopes refer to the source session's DB ordinals.
+                    # Forked messages are renumbered densely, so translate the
+                    # folded boundary or resume would discard later messages.
+                    source_end = min(scope["end"], row["ordinal"] - 1)
+                    mapped = [new_ordinal for old_ordinal, new_ordinal
+                              in ordinal_map.items()
+                              if old_ordinal <= source_end]
+                    target_end = max(mapped, default=-1)
+                    source_start = scope.get("start")
+                    mapped_start = [new_ordinal for old_ordinal, new_ordinal
+                                    in ordinal_map.items()
+                                    if type(source_start) is int
+                                    and source_start <= old_ordinal <= source_end]
+                    scope["start"] = min(mapped_start, default=target_end)
+                    scope["end"] = target_end
+                    message_json = _json(message)
+                db.execute(
+                    "INSERT INTO messages VALUES (?, ?, NULL, ?, ?, ?)",
+                    (new_session_id, ordinal, row["source"],
+                     message_json, row["created_at"]))
+        return {"session_id": new_session_id,
+                "source_session_id": source_session_id,
+                "message_count": len(rows),
+                "up_to_ordinal": up_to_ordinal,
+                "created_at": now}
+
+    def rewind_session(self, session_id: str, up_to_ordinal: int, *,
+                       new_session_id: str | None = None) -> dict[str, Any]:
+        """Rewind non-destructively: fork the conversation prefix.
+
+        The original session keeps every message. Callers switch to the
+        returned session id to continue from the earlier point.
+        """
+        if new_session_id is None:
+            new_session_id = f"{session_id}-rewind-{uuid4().hex}"
+        return self.fork_session(session_id, new_session_id,
+                                 up_to_ordinal=up_to_ordinal)
+
     def try_acquire_run_lease(self, lease_key: str) -> bool:
         """Reserve a domain workflow scope across multiple runtime runs."""
         if not isinstance(lease_key, str) or not lease_key:

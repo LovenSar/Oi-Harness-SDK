@@ -18,6 +18,7 @@ from ._core import (  # 从同一包内的 _core 模块引入实现。
     provider_input_tokens,  # 读取模型服务报告的输入 token 数，无法取得有效值时返回 None。
     summary_budget_chars,  # 按窗口大小计算摘要的字符预算。
 )  # 结束从 _core 导入的名称列表。
+from .llm_compact import LlmAutoCompactor  # 大模型摘要压缩器。
 # 包的公开导出
 __all__ = [  # 显式声明此包的公开名称，供星号导入使用。
     "DEFAULT_AUTO_COMPACT_RATIO",  # 调用方可引用此默认值来统一自动压缩配置。
@@ -35,4 +36,5 @@ __all__ = [  # 显式声明此包的公开名称，供星号导入使用。
     "micro_compact_messages",  # 仅需缩减旧工具输出时可以单独调用。
     "provider_input_tokens",  # 有模型服务的用量回执时可用于替代本地估算。
     "summary_budget_chars",  # 生成摘要前可用它确定字符预算。
+    "LlmAutoCompactor",  # 需要模型撰写摘要时注入给运行时。
 ]  # 结束包的公开名称声明。

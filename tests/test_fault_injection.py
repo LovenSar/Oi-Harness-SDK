@@ -110,17 +110,16 @@ class FaultInjectionTests(unittest.TestCase):
         error = ModelRequestError(
             "rate limited", kind=ModelErrorKind.RATE_LIMIT,
             retryable=True, request_attempts=1)
-        # Provider-side retries stop at 3 attempts, leaving one attempt of
-        # headroom so the run ends as a classified model error instead of a
-        # budget-exhausted terminal.
-        model = ScriptedModel(error=error, internal_attempts=3)
+        # The provider retries inside one attempt and reports the failure;
+        # the kernel then retries the request a bounded number of times and
+        # ends with a classified model error, not an unbounded loop.
+        model = ScriptedModel(error=error, internal_attempts=1)
         result = AgentRuntime(
             model, RecordingTools(), [],
-            policy=AllowAllPolicy(),
-            max_request_attempts=4).run()
+            policy=AllowAllPolicy()).run()
         self.assertEqual(result.status, RunStatus.MODEL_ERROR)
         self.assertEqual(result.error_kind, "rate_limit")
-        self.assertEqual(result.request_attempts, 3)
+        self.assertEqual(len(model.requests), 3)
 
     def test_cancel_does_not_start_tool(self):
         cancel = threading.Event()

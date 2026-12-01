@@ -17,6 +17,7 @@ import local_chat  # noqa: E402
 from agent_runtime.budget import estimate_request_tokens  # noqa: E402
 from agent_runtime.storage import SQLiteRuntimeStore  # noqa: E402
 from local_chat_fakes import FakeAgent  # noqa: E402
+from oi_core.budget import reset_token_ratio  # noqa: E402
 
 SYSTEM_MARKER = "SYSTEM MARKER: resume context"
 TASK_MARKER = "TASK MARKER: investigate the resumed challenge"
@@ -39,6 +40,13 @@ def build_history() -> list[dict]:
 
 
 class ResumeContextTests(unittest.TestCase):
+    def setUp(self):
+        # The bytes-to-token calibration pool is process-wide: a provider
+        # reply recorded by an earlier test moves the estimate, and this
+        # case depends on the estimate to decide whether folding happens.
+        reset_token_ratio()
+        self.addCleanup(reset_token_ratio)
+
     def test_oversized_history_is_compacted_before_the_first_model_request(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -51,8 +59,11 @@ class ResumeContextTests(unittest.TestCase):
                 store.create_session("resume-long", template._session_metadata(), history)
 
                 agent = FakeAgent()
+                # The budget must sit below the history's own estimate: the
+                # estimator reports tokens, not bytes, so a 20k budget no
+                # longer fits this history and nothing would be folded.
                 with mock.patch.dict(os.environ,
-                                     {"CHAT_RESUME_MAX_INPUT_TOKENS": "20000"}):
+                                     {"CHAT_RESUME_MAX_INPUT_TOKENS": "12000"}):
                     chat = local_chat.Chat(agent, work, None, store=store,
                                            session_id="resume-long")
                     with redirect_stdout(io.StringIO()):
@@ -60,7 +71,7 @@ class ResumeContextTests(unittest.TestCase):
 
                 self.assertTrue(agent.seen)
                 first_request = json.loads(agent.seen[0])
-                self.assertLessEqual(estimate_request_tokens(first_request, 0), 20000)
+                self.assertLessEqual(estimate_request_tokens(first_request, 0), 12000)
                 self.assertEqual(first_request[0],
                                  {"role": "system", "content": SYSTEM_MARKER})
                 self.assertEqual(first_request[1]["role"], "user")

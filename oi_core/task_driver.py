@@ -88,7 +88,17 @@ class TaskDriver:
         self.adapter = adapter
         self.cancel_event = cancel_event
 
-    def run(self, *, resume: bool = False) -> dict[str, Any]:
+    def run(self, *, resume: bool = False,
+            allow_finished: bool = False) -> dict[str, Any]:
+        """Drive one task, optionally re-entering it for another turn.
+
+        ``resume`` re-dispatches a task that was left in a non-terminal state.
+        ``allow_finished`` additionally permits a new generation of a task that
+        already finished, which a domain needs when several turns share one
+        task identity (a branch that keeps calling tools, for example). It
+        does not relax the conditional write: a result from an older
+        generation still cannot overwrite a newer state.
+        """
         adapter = self.adapter
         task = self.store.task_by_request(adapter.session_id, adapter.request_id)
         if task is None:
@@ -96,7 +106,8 @@ class TaskDriver:
                 adapter.session_id, adapter.task_id, adapter.request_id,
                 adapter.task_budget(), deadline=adapter.task_deadline())
         elif resume:
-            task = self.store.renew_task_generation(task["task_id"])
+            task = self.store.renew_task_generation(
+                task["task_id"], allow_finished=allow_finished)
         task_id = task["task_id"]
         generation = task["generation"]
 

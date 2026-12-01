@@ -440,7 +440,11 @@ class LocalChatTraceTests(unittest.TestCase):
             self.assertTrue(chat.wait_until_idle(3))
 
         self.assertEqual(len(agent.seen), 1)
-        self.assertTrue(any(event["kind"] == "error" for event in chat.snapshot()["events"]))
+        # A user-requested cancellation is a normal outcome, not a failure:
+        # the trace records the request and a note, not an error.
+        kinds = [event["kind"] for event in chat.snapshot()["events"]]
+        self.assertIn("cancel_requested", kinds)
+        self.assertNotIn("error", kinds)
 
     def test_shutdown_cancels_active_work_and_does_not_start_queued_input(self):
         agent = FakeAgent()

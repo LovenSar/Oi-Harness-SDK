@@ -32,7 +32,9 @@ from ..deadlines import schedule_deadline_cancellation
 from ..errors import ModelErrorKind, ModelRequestError
 from .hooks import (
     LifecycleHookContext,
+    SessionEndHookContext,
     SessionStartHookContext,
+    TurnHookContext,
     UserPromptHookContext,
 )
 from ..observability.probes import message_shape, safe_metrics
@@ -90,6 +92,10 @@ class _RunTotals:
     # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
     pending_terminal: tuple[RunStatus, str, str] | None = None
     needs_followup: bool = False
+    # Tool calls that already failed in a way a retry cannot fix, keyed by
+    # name and arguments. The model may re-issue the same call with a new
+    # call id; without this the loop keeps asking until the budget runs out.
+    failing_calls: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def finish_model_call(self, started_at: float,
                           response: ModelResponse | None = None) -> float:
@@ -270,6 +276,22 @@ def _latest_user_text(messages: Sequence[Mapping[str, Any]]) -> str:
     return ""
 
 
+def _call_arguments_key(arguments: Any) -> str:
+    """Stable identity for one tool call's arguments.
+
+    Two calls with the same name and the same arguments are the same request
+    even when the provider gave them different call ids.
+    """
+    if not isinstance(arguments, Mapping):
+        return ""
+    try:
+        return json.dumps(dict(arguments), ensure_ascii=False, sort_keys=True,
+                          default=str)
+    except (TypeError, ValueError):
+        return str(sorted((str(key), str(value))
+                          for key, value in arguments.items()))
+
+
 def _preview(value: Any, limit: int) -> str:
     text = str(value or "")
     return text if len(text) <= limit else text[:limit] + "…"
@@ -440,7 +462,19 @@ class RunLoopMixin:
                 totals.status, totals.error)
             return False
         totals.status = self._stop_status() or RunStatus.COMPLETED
+        if totals.status == RunStatus.COMPLETED:
+            self._call_turn_hook("start", totals)
         return totals.status == RunStatus.COMPLETED
+
+    def _call_turn_hook(self, phase: str, totals: _RunTotals) -> None:
+        """Fire a turn boundary hook; a failing turn hook never stops a run."""
+        try:
+            self.hooks.call(
+                "turn_start" if phase == "start" else "turn_end",
+                TurnHookContext(self.session_id, self.run_id,
+                                totals.turns, phase))
+        except Exception:
+            return
 
     @staticmethod
     def _adopt_turn_context(turn_context: _TurnContext,
@@ -460,6 +494,9 @@ class RunLoopMixin:
         calls_seen: list[ToolCall] = []
         results_seen: list[ToolResult] = []
         totals = _RunTotals()
+        # Context compaction can issue an auxiliary model request before the
+        # primary turn. Share the same run counters so usage remains visible.
+        self._active_run_totals = totals
         invocation_ids: set[str] = set()
         journal_started = False
         run_started_at = time.monotonic()
@@ -530,6 +567,8 @@ class RunLoopMixin:
                 response, model_elapsed, attempts, request_messages,
                 request_output_tokens, context_output_limit,
                 calls_seen, results_seen, invocation_ids, totals)
+            if action in {"continue", "next"}:
+                self._call_turn_hook("end", totals)
             if action == "continue":
                 continue
             if action == "break":
@@ -856,13 +895,17 @@ class RunLoopMixin:
         totals.error = str(exc)[:1000]
         totals.error_kind = exc.kind.value
         totals.retryable = exc.retryable
-        is_connection = exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION)
-        # D5：连续连接/超时失败计数；是否切 fallback、是否重试由 control 决策表给出。
-        self._runtime_conn_streak = self._runtime_conn_streak + 1 if is_connection else 0
-        retry_permitted = (self._fallback_model is not None
-                           and not getattr(self, "_fallback_used", False))
+        transient = exc.kind in (ModelErrorKind.TIMEOUT, ModelErrorKind.CONNECTION,
+                                 ModelErrorKind.RATE_LIMIT)
+        # D5：连续瞬态失败计数；是否切 fallback、是否重试由 control 决策表给出。
+        self._runtime_conn_streak = self._runtime_conn_streak + 1 if transient else 0
+        retries_left = (exc.kind is ModelErrorKind.RATE_LIMIT
+                        and self._runtime_retry_streak < self._max_transient_retries)
+        retry_permitted = retries_left or (
+            self._fallback_model is not None
+            and not getattr(self, "_fallback_used", False))
         decision = self._decide(
-            ControlEvent.MODEL_CONNECTION_FAILURE if is_connection else ControlEvent.MODEL_OTHER_ERROR,
+            ControlEvent.MODEL_CONNECTION_FAILURE if transient else ControlEvent.MODEL_OTHER_ERROR,
             connection_streak=self._runtime_conn_streak,
             fallback_threshold=self._fallback_threshold,
             fallback_available=self._fallback_model is not None,
@@ -871,12 +914,16 @@ class RunLoopMixin:
         if decision.action is NextAction.SWITCH_FALLBACK:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
             self.model, self._runtime_conn_streak = self._fallback_model, 0
+            self._runtime_retry_streak = 0
             self._fallback_used = True
             self._emit("model_fallback", reason="connection_failures",
                        threshold=self._fallback_threshold, error_kind=totals.error_kind)
             return "continue"
         if decision.action is NextAction.RETRY:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
+            self._runtime_retry_streak += 1
+            if exc.retry_after is not None and exc.retry_after > 0:
+                time.sleep(min(float(exc.retry_after), 5.0))
             return "continue"
         # 终态归类由 control 决策表给出；loop 只传事实，不再按错误 kind
         # 覆盖 status。事件 kind 选择仍按最终 status，保持既有文案。
@@ -997,6 +1044,7 @@ class RunLoopMixin:
         _emit_budget_warn(self)
         self._last_assistant_at = _runtime_monotonic(self)
         self._runtime_conn_streak = 0
+        self._runtime_retry_streak = 0
         return "reply", response, model_elapsed, attempts
 
     def _apply_micro_compact(self, request_messages: list[dict[str, Any]]
@@ -1197,6 +1245,13 @@ class RunLoopMixin:
             self._journal_finish_run(totals, calls_seen, results_seen, usage)
         self._close_lifecycle(totals.status)
         self._run_lifecycle_hooks(totals.status, totals.error, totals.error_kind, totals.turns)
+        try:
+            status_text = getattr(totals.status, "value", totals.status)
+            self.hooks.call("session_end", SessionEndHookContext(
+                self.session_id, self.run_id, str(status_text),
+                str(totals.error or ""), totals.turns))
+        except Exception:
+            pass
         return RunResult(
             totals.status, self.messages, totals.turns, tuple(calls_seen), tuple(results_seen), totals.error,
             run_id=self.run_id, error_kind=totals.error_kind, retryable=totals.retryable,
@@ -1372,7 +1427,7 @@ class RunLoopMixin:
             return "break", status, error, error_kind, needs_followup
         needs_followup = True
         return self._tool_batch_terminal(
-            results, turns, unfinished_ids, status, error, error_kind,
+            calls, results, turns, unfinished_ids, status, error, error_kind,
             needs_followup)
 
     def _execute_tool_batch(self, calls, results_seen, status, error
@@ -1447,7 +1502,8 @@ class RunLoopMixin:
             return "break", status, error
         return "continue", status, error
 
-    def _tool_batch_terminal(self, results: list[ToolResult], turns: int,
+    def _tool_batch_terminal(self, calls: Sequence[ToolCall],
+                             results: list[ToolResult], turns: int,
                              unfinished_ids, status: RunStatus, error: str,
                              error_kind: str, needs_followup: bool
                              ) -> tuple[str, RunStatus, str, str, bool]:
@@ -1456,9 +1512,11 @@ class RunLoopMixin:
         approval_ids = [r.call_id for r in results if r.status == "approval_required"]
         failed_approval_records = [r for r in results if r.status == "not_started"
             and r.error.startswith("approval request persistence failed:")]
+        repeated = self._repeated_failing_call(calls, results)
         decision = self._decide(ControlEvent.TOOLS_COMPLETED,
             side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
-            approval_persist_failed=bool(failed_approval_records))
+            approval_persist_failed=bool(failed_approval_records),
+            repeated_failing_call=repeated is not None)
         if decision.status is RunStatus.NEEDS_RECONCILIATION:
             status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
             self._emit("needs_reconciliation", calls=unknown_ids)
@@ -1478,10 +1536,42 @@ class RunLoopMixin:
             self._emit("run_waiting_approval", calls=approval_ids)
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
+        if repeated is not None:
+            status, error = RunStatus.RUNTIME_ERROR, repeated
+            self._emit("runtime_error", category="tool", error=error)
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
         status = self._stop_status() or RunStatus.COMPLETED
         if status != RunStatus.COMPLETED:
             return "break", status, error, error_kind, needs_followup
         return "continue", status, error, error_kind, needs_followup
+
+    def _repeated_failing_call(self, calls: Sequence[ToolCall],
+                               results: list[ToolResult]) -> str | None:
+        """Detect a call the model re-issues after it already failed for good.
+
+        A model may re-issue a rejected call under a fresh call id, so the
+        call id cannot identify the repetition. Name and arguments do. Only
+        failures a retry cannot fix count: an unknown side effect needs
+        reconciliation and a cancelled call may succeed on a later attempt.
+        """
+        arguments_by_id = {call.id: call.arguments for call in calls}
+        for result in results:
+            if result.status not in {"rejected", "failed", "not_started"}:
+                continue
+            if result.side_effect_unknown:
+                continue
+            if not result.error:
+                continue
+            key = (result.name,
+                   _call_arguments_key(arguments_by_id.get(result.call_id)))
+            previous = self._failing_calls.get(key)
+            if previous is None:
+                self._failing_calls[key] = result.error
+                continue
+            return (f"the model repeated a tool call that already failed: "
+                    f"{result.name}: {result.error}")[:1000]
+        return None
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({
         RunStatus.MODEL_ERROR,

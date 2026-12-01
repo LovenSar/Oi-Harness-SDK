@@ -154,7 +154,7 @@ class MessageLedgerMixin:
             actual_max = self._db.execute(
                 "SELECT COALESCE(MAX(ordinal), -1) FROM messages WHERE session_id=?",
                 (session_id,)).fetchone()[0]
-            if type(end) is not int or end < 0:
+            if type(end) is not int or end < -1:
                 end = actual_max
             clamped = end > actual_max
             if clamped:
