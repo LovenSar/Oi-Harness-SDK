@@ -10,8 +10,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import kb_index
-import kb_sources
+import kb_index  # noqa: E402
+import kb_sources  # noqa: E402
 
 
 def main() -> int:
@@ -21,11 +21,18 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=HERE.parent / "knowledge_local")
     parser.add_argument("--attack-full", type=Path, default=None)
     parser.add_argument("--no-index", action="store_true")
+    parser.add_argument("--strict", action="store_true",
+                        help="Fail if external SlowDatabase_AB case archive is absent")
     args = parser.parse_args()
 
-    case_root = args.case_root
-    if not (case_root / "SlowDatabase_AB").is_dir():
-        raise SystemExit(f"case archive not found: {case_root}")
+    case_root: Path | None = args.case_root
+    has_case_archive = bool(case_root and (case_root / "SlowDatabase_AB").is_dir())
+    if not has_case_archive:
+        if args.strict:
+            raise SystemExit(f"case archive not found: {case_root}")
+        print(f"note: case archive absent at {case_root}; building standalone from in-repo knowledge/",
+              file=sys.stderr)
+        case_root = None
     out = args.out
     corpus = out / "corpus"
     corpus.mkdir(parents=True, exist_ok=True)
@@ -38,8 +45,8 @@ def main() -> int:
     entries = []
     for doc in docs:
         entries.append(kb_sources.write_doc(out, doc))
-    manifest = {"generated_from": str(case_root), "root": str(out),
-                "docs": entries, "counts": {}}
+    manifest = {"generated_from": str(case_root) if case_root else "in-repo",
+                "root": str(out), "docs": entries, "counts": {}}
     for entry in entries:
         manifest["counts"][entry["category"]] = manifest["counts"].get(entry["category"], 0) + 1
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1),

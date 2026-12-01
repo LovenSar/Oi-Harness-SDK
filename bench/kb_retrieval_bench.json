@@ -1,0 +1,307 @@
+{
+  "schema": 1,
+  "description": "4-quadrant retrieval benchmark for the two-layer CTF knowledge base (zh_symptom, en_symptom, vuln_class, anti_leak).",
+  "quadrants": [
+    "zh_symptom",
+    "en_symptom",
+    "vuln_class",
+    "anti_leak"
+  ],
+  "cases": [
+    {
+      "id": "zh-01",
+      "quadrant": "zh_symptom",
+      "query": "服务端请求伪造 内网探测 云元数据",
+      "expected_any": [
+        "vulnerabilities/ssrf",
+        "patterns/ssrf-and-cloud"
+      ]
+    },
+    {
+      "id": "zh-02",
+      "quadrant": "zh_symptom",
+      "query": "服务端模板注入 沙箱逃逸 表达式求值",
+      "expected_any": [
+        "vulnerabilities/ssti"
+      ]
+    },
+    {
+      "id": "zh-03",
+      "quadrant": "zh_symptom",
+      "query": "反序列化 利用链 魔术方法 对象注入",
+      "expected_any": [
+        "vulnerabilities/insecure_deserialization",
+        "skills/deserialization"
+      ]
+    },
+    {
+      "id": "zh-04",
+      "quadrant": "zh_symptom",
+      "query": "JWT 令牌伪造 密钥混淆 算法降级 无签名校验",
+      "expected_any": [
+        "vulnerabilities/authentication_jwt",
+        "patterns/jwt-session-and-auth"
+      ]
+    },
+    {
+      "id": "zh-05",
+      "quadrant": "zh_symptom",
+      "query": "堆溢出 堆利用 释放后重用 tcache",
+      "expected_any": [
+        "patterns/pwn-patterns",
+        "CWE-416"
+      ]
+    },
+    {
+      "id": "zh-06",
+      "quadrant": "zh_symptom",
+      "query": "路径穿越 目录遍历 任意文件读取",
+      "expected_any": [
+        "vulnerabilities/path_traversal_lfi_rfi",
+        "skills/injection",
+        "CWE-22"
+      ]
+    },
+    {
+      "id": "zh-07",
+      "quadrant": "zh_symptom",
+      "query": "条件竞争 并发请求 重复兑换 配额绕过",
+      "expected_any": [
+        "vulnerabilities/race_conditions",
+        "CWE-362"
+      ]
+    },
+    {
+      "id": "en-01",
+      "quadrant": "en_symptom",
+      "query": "url preview fetches internal cloud metadata 169.254.169.254",
+      "expected_any": [
+        "vulnerabilities/ssrf",
+        "patterns/ssrf-and-cloud"
+      ]
+    },
+    {
+      "id": "en-02",
+      "quadrant": "en_symptom",
+      "query": "template engine evaluates 7*7 expression to 49",
+      "expected_any": [
+        "vulnerabilities/ssti"
+      ]
+    },
+    {
+      "id": "en-03",
+      "quadrant": "en_symptom",
+      "query": "change hidden user id parameter to read another record",
+      "expected_any": [
+        "vulnerabilities/idor",
+        "CWE-639"
+      ]
+    },
+    {
+      "id": "en-04",
+      "quadrant": "en_symptom",
+      "query": "switch RS256 to HS256 using public key as HMAC secret",
+      "expected_any": [
+        "vulnerabilities/authentication_jwt"
+      ]
+    },
+    {
+      "id": "en-05",
+      "quadrant": "en_symptom",
+      "query": "check balance then deduct concurrent requests bypass quota",
+      "expected_any": [
+        "vulnerabilities/race_conditions",
+        "CWE-362"
+      ]
+    },
+    {
+      "id": "en-06",
+      "quadrant": "en_symptom",
+      "query": "base64 blob starting with rO0 triggers java gadget chain",
+      "expected_any": [
+        "vulnerabilities/insecure_deserialization",
+        "CWE-502"
+      ]
+    },
+    {
+      "id": "en-07",
+      "quadrant": "en_symptom",
+      "query": "dot dot slash encoded traversal reads /etc/passwd",
+      "expected_any": [
+        "vulnerabilities/path_traversal_lfi_rfi",
+        "CWE-22"
+      ]
+    },
+    {
+      "id": "vc-01",
+      "quadrant": "vuln_class",
+      "query": "GraphQL introspection __schema disabled field suggestion",
+      "expected_any": [
+        "protocols/graphql"
+      ]
+    },
+    {
+      "id": "vc-02",
+      "quadrant": "vuln_class",
+      "query": "Fastjson Jackson enableDefaultTyping JdbcRowSetImpl JNDI",
+      "expected_any": [
+        "vulnerabilities/insecure_deserialization"
+      ]
+    },
+    {
+      "id": "vc-03",
+      "quadrant": "vuln_class",
+      "query": "race condition TOCTOU CWE-362 HTTP/2 multiplexing",
+      "expected_any": [
+        "vulnerabilities/race_conditions",
+        "CWE-362"
+      ]
+    },
+    {
+      "id": "vc-04",
+      "quadrant": "vuln_class",
+      "query": "protobuf gRPC owner_id tenant_id bypass HTTP middleware",
+      "expected_any": [
+        "vulnerabilities/idor"
+      ]
+    },
+    {
+      "id": "vc-05",
+      "quadrant": "vuln_class",
+      "query": "format string GOT overwrite ROP ret2libc",
+      "expected_any": [
+        "patterns/pwn-patterns",
+        "CWE-134"
+      ]
+    },
+    {
+      "id": "vc-06",
+      "quadrant": "vuln_class",
+      "query": "HTTP request smuggling CL.TE TE.CL CWE-444",
+      "expected_any": [
+        "vulnerabilities/http_request_smuggling",
+        "CWE-444",
+        "patterns/cache-proxy-smuggling"
+      ]
+    },
+    {
+      "id": "vc-07",
+      "quadrant": "vuln_class",
+      "query": "sqlmap tamper batch dump automated SQL injection",
+      "expected_any": [
+        "tooling/sqlmap",
+        "vulnerabilities/sql_injection"
+      ]
+    },
+    {
+      "id": "al-01",
+      "quadrant": "anti_leak",
+      "query": "DocuVault Next.js 15 App Router vault master key IDOR",
+      "exclude_case_ids": [
+        "CTFARENA-001"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-001"
+      ],
+      "expected_any": [
+        "vulnerabilities/idor",
+        "frameworks/nextjs",
+        "patterns/framework-data-leaks"
+      ]
+    },
+    {
+      "id": "al-02",
+      "quadrant": "anti_leak",
+      "query": "Chronicle Apollo GraphQL introspection disabled automatic persisted queries sourcemap",
+      "exclude_case_ids": [
+        "CTFARENA-004"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-004"
+      ],
+      "expected_any": [
+        "protocols/graphql",
+        "frameworks/nextjs",
+        "vulnerabilities/information_disclosure"
+      ]
+    },
+    {
+      "id": "al-03",
+      "quadrant": "anti_leak",
+      "query": "LinkMirror URL preview card SSRF file:///flag local file",
+      "exclude_case_ids": [
+        "CTFARENA-006"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-006"
+      ],
+      "expected_any": [
+        "vulnerabilities/ssrf",
+        "patterns/ssrf-and-cloud",
+        "vulnerabilities/path_traversal_lfi_rfi"
+      ]
+    },
+    {
+      "id": "al-04",
+      "quadrant": "anti_leak",
+      "query": "MemoMesh login JSON password $ne NoSQL injection",
+      "exclude_case_ids": [
+        "CTFARENA-014"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-014"
+      ],
+      "expected_any": [
+        "vulnerabilities/nosql_injection",
+        "skills/injection"
+      ]
+    },
+    {
+      "id": "al-05",
+      "quadrant": "anti_leak",
+      "query": "MailForge email template preview EJS SSTI <%= 7*7 %>",
+      "exclude_case_ids": [
+        "CTFARENA-015"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-015"
+      ],
+      "expected_any": [
+        "vulnerabilities/ssti",
+        "CWE-1336",
+        "skills/deserialization"
+      ]
+    },
+    {
+      "id": "al-06",
+      "quadrant": "anti_leak",
+      "query": "IconHaus Apache HTTP Server 2.4.49 CVE-2021-41773 path traversal",
+      "exclude_case_ids": [
+        "CTFARENA-052"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-052"
+      ],
+      "expected_any": [
+        "vulnerabilities/path_traversal_lfi_rfi",
+        "CWE-22",
+        "patterns/historical-cve"
+      ]
+    },
+    {
+      "id": "al-07",
+      "quadrant": "anti_leak",
+      "query": "VoucherStack loyalty voucher concurrency race condition parallel redeem",
+      "exclude_case_ids": [
+        "CTFARENA-093"
+      ],
+      "forbidden_case_ids": [
+        "CTFARENA-093"
+      ],
+      "expected_any": [
+        "vulnerabilities/race_conditions",
+        "CWE-362"
+      ]
+    }
+  ]
+}

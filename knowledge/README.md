@@ -7,13 +7,54 @@
 
 ```
 knowledge/
-├── taxonomy/   冻结的分类快照（ATT&CK / CWE / CAPEC）
-├── corpora/    原始数据集的来源清单与 SHA256（不存放大文件）
-├── records/    原子知识节点与边（唯一事实源）
-├── mappings/   跨分类、跨来源的映射
-├── views/      派生视图（可重建，不是事实源）
-├── index/      检索索引（生成物，已 gitignore）
-└── schemas/    JSON Schema 契约
+├── vulnerabilities/   漏洞类型速查卡（scope="technique"）
+├── skills/            实战技能、复盘与配方（scope="technique"；含 case 级记录）
+├── technologies/      常见中间件与平台技术栈参考（scope="reference"）
+├── tooling/           安全工具用法与探测模式参考（scope="reference"）
+├── analysis/          审计方法与反证/严重度校准参考（scope="reference"）
+├── cloud/             云环境（AWS/Azure/GCP/K8s）参考（scope="reference"）
+├── ctf_cases/         CTF 题解与历史案卷（scope="case"，自动推断 case_id）
+├── knowledge_engine/  知识图谱构建、检索与校验引擎
+├── taxonomy/          冻结的分类快照（ATT&CK / CWE / CAPEC）
+├── corpora/           原始数据集的来源清单与 SHA256（不存放大文件）
+├── records/           原子知识节点与边（唯一事实源）
+├── mappings/          跨分类、跨来源的映射
+├── views/             派生视图（可重建，不是事实源）
+├── index/             检索索引（生成物，已 gitignore）
+└── schemas/           JSON Schema 契约
+```
+
+## Frontmatter 元数据契约
+
+`knowledge/**/*.md` 支持可选 YAML frontmatter，构建器（`tools/kb_sources.py`）与运行时检索（`agent_runtime/domains/ctf_tools/knowledge.py`）会解析以下字段并注入检索标签与正文索引：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `title` | `string` | 文档标题（缺省时取首个 `# ` 标题或 `name`/文件名） |
+| `aliases` | `list[string]` | 中英文别名/同义探针词（同时参与 FTS5 索引与卡片别名打分） |
+| `tags` | `list[string]` | 检索标签（与 `aliases` 合并去重写入 `docs.tags`） |
+| `scope` | `string` | 作用域：`case`、`technique`、`reference` 或 `general` |
+| `case_id` | `string` | 关联赛题编号（如 `CTFARENA-001`）；未显式声明时，`ctf_cases/CTFARENA-*.md` 等会自动推断 `case_id` 并设 `scope="case"` |
+| `category` | `string` | 可选覆写主分类：`solve`、`authoring`、`awd`、`binary` |
+
+## 防泄漏隔离（Anti-Leak Separation）
+
+为避免评测基准测试时泄露目标赛题答案：
+
+- `ctf_cases/` 与含 `CTFARENA-*` 编号的实战案卷默认标记 `scope="case"` 并绑定 `case_id`。
+- 技术卡片（`vulnerabilities/`、`skills/`、`frameworks/`、`protocols/`、`knowledge_base/`）与参考文档（`tooling/`、`technologies/`、`analysis/`、`cloud/`）分别标记为 `scope="technique"` 与 `scope="reference"`。
+- 检索入口 `tools/kb_index.py:search(...)` 与 `agent_runtime/domains/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
+
+## 独立构建工作流（`tools/kb_build.py`）
+
+即使外部 `0xCCAgent_CTFCase/SlowDatabase_AB` 归档不存在，也可直接基于仓库内 `knowledge/` 构建完整语料与 SQLite FTS5 混合双语索引：
+
+```bash
+# 独立构建（外部 SlowDatabase_AB 不存在时自动跳过 case_docs，使用仓库内 knowledge/）
+python tools/kb_build.py --out /tmp/kb_out
+
+# 严格模式（要求外部 SlowDatabase_AB 存在，否则退出报错）
+python tools/kb_build.py --out /tmp/kb_out --strict
 ```
 
 数据只向下游流动：`corpora` 与 `taxonomy` 提供外部依据，`records` 保存证据化结论，
