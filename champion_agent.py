@@ -290,7 +290,11 @@ LLM_SESSION_ID = os.environ.get("LLM_SESSION_ID") or uuid.uuid4().hex
 WORK_DIR = Path(os.environ.get("CTFY_WORK_DIR", "/ctfy/work"))
 RESULT_PATH = WORK_DIR / "result.json"
 BLACKBOARD = WORK_DIR / "blackboard.json"
-KB_DIR = _env_path("CTFY_KB_DIR", "/app/knowledge")
+KB_DIR = (
+    _ctf_tools_knowledge.kb_dir()
+    if _ctf_tools_knowledge is not None
+    else _env_path("CTFY_KB_DIR", "/app/knowledge")
+)
 # flag 形状正则归 ctf_tool_calls；这里仅再导出供 signal/harvest/提交侧复用。
 FLAG_RE = (_ctf_tool_calls.FLAG_RE if _ctf_tool_calls is not None
            else re.compile(r'(?:FLAG|flag|CTF|ctf|HTB|htb)\{[^}\s{}"\']{4,200}\}'))

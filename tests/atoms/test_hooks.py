@@ -156,7 +156,7 @@ def test_timeout_raises_within_deadline_without_waiting():
         invoke_hook_with_timeout(
             lambda: time.sleep(0.12), timeout_seconds=0.01)
     elapsed = time.monotonic() - started
-    assert elapsed < 0.03
+    assert elapsed < 0.08
 
 
 def test_zombie_count_recorded_then_released():

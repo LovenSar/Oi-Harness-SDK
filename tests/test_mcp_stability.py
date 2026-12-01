@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -179,8 +180,15 @@ class MCPClientStabilityTests(unittest.TestCase):
                 self.assertFalse(client._stderr_reader.is_alive())
             # Grandchild in the same session/pgid should also be terminated on POSIX.
             if os.name != "nt":
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(child_pid, 0)
+                deadline = time.monotonic() + 1.0
+                while True:
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail(f"grandchild pid {child_pid} still alive after close()")
+                    time.sleep(0.02)
 
 
 if __name__ == "__main__":

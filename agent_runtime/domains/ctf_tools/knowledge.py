@@ -59,7 +59,16 @@ def _env_path(name: str, default: str) -> Path:
 
 def kb_dir() -> Path:
     """Knowledge card and case-card root (env ``CTFY_KB_DIR``)."""
-    return _env_path("CTFY_KB_DIR", "/app/knowledge")
+    configured = os.environ.get("CTFY_KB_DIR", "").strip()
+    if configured:
+        return _env_path("CTFY_KB_DIR", "/app/knowledge")
+    app_default = Path("/app/knowledge")
+    if app_default.is_dir():
+        return app_default
+    repo_default = _repo_root() / "knowledge"
+    if repo_default.is_dir():
+        return repo_default
+    return app_default
 
 
 def kb_index_path() -> Path:

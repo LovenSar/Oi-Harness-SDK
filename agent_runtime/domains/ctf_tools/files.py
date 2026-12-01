@@ -40,9 +40,13 @@ def decode_file_text(data: bytes) -> str:
 
     encodings = ["utf-8-sig", "utf-8"]
     preferred = locale.getpreferredencoding(False)
-    if preferred and preferred.lower().replace("-", "_") not in {"utf_8", "utf8"}:
+    norm = preferred.lower().replace("-", "_") if preferred else ""
+    western = {"cp1252", "windows_1252", "latin_1", "latin1", "iso8859_1", "iso_8859_1", "ascii"}
+    if norm and norm not in {"utf_8", "utf8"} and norm not in western:
         encodings.append(preferred)
     encodings.append("gb18030")
+    if norm in western:
+        encodings.append(preferred)
     for encoding in encodings:
         try:
             return data.decode(encoding)

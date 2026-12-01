@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import math
+import os
 import random
 import socket
 import ssl
@@ -80,8 +81,13 @@ def proxy_for_url(url: str) -> str | None:
     host = parsed.hostname or ""
     if scheme not in {"http", "https"} or not host:
         return None
+    bypass_host = f"[{host}]" if ":" in host else host
+    if parsed.port is not None:
+        bypass_target = f"{bypass_host}:{parsed.port}"
+    else:
+        bypass_target = bypass_host
     try:
-        if urllib.request.proxy_bypass(host):
+        if urllib.request.proxy_bypass(bypass_target):
             return None
     except Exception:
         pass
@@ -277,6 +283,12 @@ class _RequestDeadline:
         self.remaining()
         with self._lock:
             self._streams.add(stream)
+
+    def untrack_stream(self, stream: Any) -> None:
+        if stream is None:
+            return
+        with self._lock:
+            self._streams.discard(stream)
 
     def _abort(self) -> None:
         with self._lock:
@@ -510,7 +522,45 @@ class _DeadlineNetworkBackend(httpcore.SyncBackend):
 
 _CLIENT_POOL_LOCK = threading.Lock()
 _CLIENT_POOL: dict[tuple[Any, ...], httpx.Client] = {}
+_SSL_CONTEXT_LOCK = threading.Lock()
+_SSL_CONTEXT_CACHE: dict[tuple[str, str], ssl.SSLContext] = {}
+_ORIG_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
 _NETWORK_BACKEND = _DeadlineNetworkBackend()
+
+
+def _resolve_verify_context(
+    verify: ssl.SSLContext | str | bool,
+) -> ssl.SSLContext | str | bool:
+    if verify is not True:
+        return verify
+    cert_file = os.environ.get("SSL_CERT_FILE") or ""
+    cert_dir = os.environ.get("SSL_CERT_DIR") or ""
+    if ssl.create_default_context is not _ORIG_CREATE_DEFAULT_CONTEXT:
+        if cert_file or cert_dir:
+            return ssl.create_default_context(
+                cafile=cert_file or None,
+                capath=cert_dir or None,
+            )
+        return ssl.create_default_context()
+    cache_key = (cert_file, cert_dir)
+    with _SSL_CONTEXT_LOCK:
+        cached = _SSL_CONTEXT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        if cert_file or cert_dir:
+            ctx = ssl.create_default_context(
+                cafile=cert_file or None,
+                capath=cert_dir or None,
+            )
+        else:
+            try:
+                import certifi
+
+                ctx = ssl.create_default_context(cafile=certifi.where())
+            except ImportError:
+                ctx = ssl.create_default_context()
+        _SSL_CONTEXT_CACHE[cache_key] = ctx
+        return ctx
 
 
 def _install_deadline_backend(client: httpx.Client) -> None:
@@ -533,6 +583,7 @@ def _build_client(
     trust_env: bool,
     verify: ssl.SSLContext | str | bool,
 ) -> httpx.Client:
+    effective_verify = _resolve_verify_context(verify)
     try:
         client = httpx.Client(
             timeout=httpx.Timeout(timeout),
@@ -541,7 +592,7 @@ def _build_client(
             http2=http2,
             limits=_DEFAULT_LIMITS,
             trust_env=trust_env,
-            verify=verify,
+            verify=effective_verify,
         )
     except ImportError as exc:
         if "socksio" not in str(exc) or not trust_env or proxy is not None:
@@ -552,7 +603,7 @@ def _build_client(
                 mounts[pattern] = None
             elif not target.startswith(("socks5://", "socks5h://")):
                 mounts[pattern] = httpx.HTTPTransport(
-                    verify=verify,
+                    verify=effective_verify,
                     trust_env=False,
                     http2=http2,
                     limits=_DEFAULT_LIMITS,
@@ -565,7 +616,7 @@ def _build_client(
             limits=_DEFAULT_LIMITS,
             trust_env=False,
             mounts=mounts,
-            verify=verify,
+            verify=effective_verify,
         )
     _install_deadline_backend(client)
     return client
@@ -592,13 +643,18 @@ def get_client(
             trust_env=use_trust_env,
             verify=verify,
         )
+    cert_key = (
+        (os.environ.get("SSL_CERT_FILE") or "", os.environ.get("SSL_CERT_DIR") or "")
+        if verify is True
+        else ("", "")
+    )
     key = (
-        round(validated_timeout, 6),
         proxy,
         bool(follow_redirects),
         bool(http2),
         use_trust_env,
         verify,
+        cert_key,
     )
     with _CLIENT_POOL_LOCK:
         client = _CLIENT_POOL.get(key)
@@ -621,6 +677,8 @@ def close_pooled_clients() -> None:
     with _CLIENT_POOL_LOCK:
         clients = list(_CLIENT_POOL.values())
         _CLIENT_POOL.clear()
+    with _SSL_CONTEXT_LOCK:
+        _SSL_CONTEXT_CACHE.clear()
     for client in clients:
         try:
             client.close()
@@ -689,7 +747,6 @@ def stream_request(
             owns_client = True
         else:
             active_client = get_client(
-                timeout=effective_timeout,
                 proxy=resolved_proxy,
                 follow_redirects=follow_redirects,
                 trust_env=False,
@@ -708,9 +765,13 @@ def stream_request(
                     timeout=httpx.Timeout(effective_timeout),
                     follow_redirects=follow_redirects,
                 ) as response:
-                    tracker.track_stream(response.extensions.get("network_stream"))
+                    net_stream = response.extensions.get("network_stream")
+                    tracker.track_stream(net_stream)
                     tracker.remaining()
-                    yield response
+                    try:
+                        yield response
+                    finally:
+                        tracker.untrack_stream(net_stream)
             except httpx.TimeoutException as exc:
                 tracker.raise_if_aborted()
                 raise TimeoutError(str(exc)) from exc
@@ -750,22 +811,27 @@ def read_bounded_bytes(
             tracker.remaining()
 
     _check()
+    net_stream = response.extensions.get("network_stream")
     chunks: list[bytes] = []
     total = 0
     saw_first_byte = False
     try:
-        for chunk in response.iter_bytes():
-            _check()
-            if not chunk:
-                continue
-            if not saw_first_byte:
-                saw_first_byte = True
-                if _timing is not None:
-                    _timing["first_byte_at"] = time.monotonic()
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError("API response exceeds size limit")
-            chunks.append(chunk)
+        try:
+            for chunk in response.iter_bytes():
+                _check()
+                if not chunk:
+                    continue
+                if not saw_first_byte:
+                    saw_first_byte = True
+                    if _timing is not None:
+                        _timing["first_byte_at"] = time.monotonic()
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError("API response exceeds size limit")
+                chunks.append(chunk)
+        finally:
+            if tracker is not None:
+                tracker.untrack_stream(net_stream)
     except httpx.TimeoutException as exc:
         if tracker is not None:
             tracker.raise_if_aborted()

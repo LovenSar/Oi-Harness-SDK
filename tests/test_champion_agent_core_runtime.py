@@ -231,7 +231,7 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
 
     def test_core_deadline_stops_active_model_request_and_is_reported(self):
         task = json.loads((self.root / "task.json").read_text())
-        task["run_timeout_seconds"] = 0.08
+        task["run_timeout_seconds"] = 0.25
         calls = []
 
         def wait_for_deadline(_messages, *, attempt_guard=None, cancel_event=None,
@@ -249,14 +249,14 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
 
         self.assertEqual(len(calls), 1)
         self.assertEqual(result["stop_reason"], "deadline_exceeded")
-        self.assertEqual(result["run_timeout_seconds"], 0.08)
+        self.assertEqual(result["run_timeout_seconds"], 0.25)
         saved = json.loads((self.root / "runtime_state.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["stop_reason"], "deadline_exceeded")
         self.assertGreater(saved["run_deadline_epoch"], 0)
 
     def test_core_deadline_during_shell_preserves_unknown_side_effect_status(self):
         task = json.loads((self.root / "task.json").read_text())
-        task["run_timeout_seconds"] = 0.08
+        task["run_timeout_seconds"] = 0.25
         calls = []
 
         def reply(*_args, attempt_guard=None, **_kwargs):

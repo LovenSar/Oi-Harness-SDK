@@ -29,7 +29,7 @@ from aovs.util import AppError,digest,dumps,safe_workspace_path
 class Base(unittest.TestCase):
     runtime_mode="core"
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve()
         self.app=Workbench(self.root,lock=False,runtime_mode=self.runtime_mode)
         self.s=self.app.store
         self.p=self.s.create_project('测试项目','不得编造来源',False)

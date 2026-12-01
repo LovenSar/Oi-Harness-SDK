@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -108,9 +109,10 @@ def test_bash_tool_and_batch_honor_deadline():
 
         # Near-term sub-second deadline stops a sleeping command quickly
         started = time.monotonic()
+        python_bin = shlex.quote(Path(sys.executable).as_posix())
         res = ctf_shell.bash_tool(
             ctx,
-            {"command": f"{sys.executable} -c 'import time; time.sleep(10)'", "timeout": 30},
+            {"command": f"{python_bin} -c 'import time; time.sleep(10)'", "timeout": 30},
             deadline=started + 0.3,
         )
         elapsed = time.monotonic() - started

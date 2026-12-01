@@ -202,9 +202,11 @@ def _linux_bound(port: int) -> set[int]:
         return set()
     try:
         run = subprocess.run(["ss", "-H", "-B", "-n", "-t", "-p"],
-                             capture_output=True, text=True, timeout=10, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise StartupError("无法查询已绑定的端口") from exc
+                             capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if run.returncode != 0:
+        return set()
     owners = set()
     for line in run.stdout.splitlines():
         fields = line.split()

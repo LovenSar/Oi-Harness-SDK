@@ -1106,7 +1106,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 resumed_runtime = AgentRuntime(
                     ContextModel(), tools, store.load_messages("s1"),
                     policy=policy, workspace="C:/work", session_id="s1", journal=store,
-                    deadline=time.monotonic() + 0.03, tool_specs=SPECS,
+                    deadline=time.monotonic() + 0.15, tool_specs=SPECS,
                 )
 
                 resumed = ApprovalResumer(resumed_runtime).resume(

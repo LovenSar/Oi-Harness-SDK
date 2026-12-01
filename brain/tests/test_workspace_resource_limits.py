@@ -32,7 +32,7 @@ class WorkspaceResourceTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = MagicMock()
         self.store.run.return_value = {"project_id": "P1"}
-        self.workspace = Workspace(Path(self.tmp.name), self.store)
+        self.workspace = Workspace(Path(self.tmp.name).resolve(), self.store)
         self.target = self.workspace.root("P1") / "source.py"
 
     def test_read_rejects_oversized_file_with_capped_read(self):

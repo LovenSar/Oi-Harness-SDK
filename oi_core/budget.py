@@ -200,7 +200,7 @@ class CheckpointedRequestBudget:
 
     ACCOUNTING_VERSION = 1
 
-    def __init__(self, state, path: Path, max_attempts: int,
+    def __init__(self, state, path: Path, max_attempts: int | None,
                  max_tokens: int | None) -> None:
         self.state = state
         self.path = Path(path)
@@ -226,7 +226,7 @@ class CheckpointedRequestBudget:
             on_reserve=self._persist_reservation,
         )
 
-    def _restore_limits(self, state, max_attempts: int,
+    def _restore_limits(self, state, max_attempts: int | None,
                         max_tokens: int | None) -> tuple[int, int | None]:
         """Validate the saved accounting version and merge saved limits."""
         has_prior_work = bool(state.turn or state.model_calls or state.request_attempts
@@ -246,7 +246,11 @@ class CheckpointedRequestBudget:
         if (saved_token_limit is None and max_tokens is not None and has_prior_work):
             raise BudgetCheckpointError(
                 "checkpoint has no token usage for its earlier model calls")
-        restored_attempts = min(saved_attempt_limit, max_attempts)
+        restored_attempts = (
+            saved_attempt_limit
+            if max_attempts is None
+            else min(saved_attempt_limit, max_attempts)
+        )
         if saved_token_limit is None:
             restored_tokens = max_tokens
         elif max_tokens is None:
