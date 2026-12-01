@@ -90,6 +90,49 @@ class ChildCancelTests(unittest.TestCase):
         self.assertEqual(result.tool_results[0].output, "stopped")
         self.assertEqual(result.tool_results[1].status, "cancelled")
 
+    def test_cancel_during_model_request_rejects_late_tool_calls(self):
+        model_started = threading.Event()
+        cancel = threading.Event()
+        executed = []
+
+        class Model:
+            def complete_with_cancel(self, _messages, cancel_event):
+                model_started.set()
+                cancel_event.wait(2)
+                return _response(
+                    ToolCall("late", "bash", {"command": "must-not-run"}),
+                    text="tool call after stop",
+                )
+
+            @staticmethod
+            def format_tool_results(_results):
+                return ({"role": "user", "content": "ok"},)
+
+        class Tools:
+            def execute_with_cancel(self, call, _cancel_event):
+                executed.append(call.id)
+                return "unexpected execution"
+
+        runtime = AgentRuntime(
+            Model(), Tools(), [{"role": "user", "content": "task"}],
+            policy=AllowAllPolicy(), cancel_event=cancel,
+        )
+        finished = {}
+        worker = threading.Thread(
+            target=lambda: finished.setdefault("result", runtime.run()),
+            daemon=True,
+        )
+        worker.start()
+        self.assertTrue(model_started.wait(2))
+        cancel.set()
+        worker.join(2)
+
+        self.assertFalse(worker.is_alive())
+        result = finished["result"]
+        self.assertEqual(result.status, RunStatus.CANCELLED)
+        self.assertEqual(executed, [])
+        self.assertEqual(result.tool_results[0].status, "cancelled")
+
     def test_sibling_cancel_does_not_survive_the_batch(self):
         class Tools:
             def execute(self, _call):
