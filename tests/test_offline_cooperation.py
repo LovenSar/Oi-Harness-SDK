@@ -59,6 +59,21 @@ class CooperationMeasurementTests(unittest.TestCase):
         self.assertEqual(report["parallel"]["all_completed"], 0)
         self.assertEqual(report["passed"], 0)
 
+    def test_nearest_rank_p95_selects_the_nineteenth_of_twenty_samples(self):
+        timestamps = []
+        start = 0.0
+        for duration_ms in range(1, 21):
+            timestamps.extend((start, start + duration_ms / 1000))
+            start += 1.0
+        ticks = iter(timestamps)
+        fake_time = mock.Mock()
+        fake_time.perf_counter = lambda: next(ticks)
+
+        with mock.patch.object(cooperation, "time", fake_time):
+            report = cooperation._measure(lambda: True, samples=20)
+
+        self.assertAlmostEqual(report["p95_ms"], 19.0)
+
     def test_the_child_delay_dominates_the_thread_start_cost(self):
         # A delay that is too small measures only the scheduler.
         self.assertGreaterEqual(CHILD_DELAY_SECONDS, 0.01)

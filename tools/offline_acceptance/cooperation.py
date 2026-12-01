@@ -76,10 +76,13 @@ def _measure(operation, samples: int) -> dict[str, float | int]:
         elapsed.append((time.perf_counter() - started) * 1000)
         completed += int(succeeded)
     ordered = sorted(elapsed)
+    # Nearest-rank p95 is the ceil(0.95 * n)th sample; integer arithmetic
+    # keeps the rank exact when n is a multiple of twenty.
+    p95_index = (95 * len(ordered) + 99) // 100 - 1
     all_completed = warmup_completed and completed == samples
     return {
         "p50_ms": statistics.median(elapsed),
-        "p95_ms": ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))],
+        "p95_ms": ordered[p95_index],
         "completed_runs": completed,
         "measured_runs": samples,
         "all_completed": int(all_completed),
