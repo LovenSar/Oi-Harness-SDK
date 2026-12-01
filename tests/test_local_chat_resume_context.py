@@ -92,9 +92,10 @@ class ResumeContextTests(unittest.TestCase):
     def test_context_window_defaults_and_explicit_priority(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
-            with mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("CHAMPION_CONTEXT_WINDOW_TOKENS", None)
-                os.environ.pop("OI_CONTEXT_WINDOW_TOKENS", None)
+            with mock.patch.dict(os.environ, {
+                "CHAMPION_CONTEXT_WINDOW_TOKENS": "",
+                "OI_CONTEXT_WINDOW_TOKENS": "",
+            }, clear=False):
                 default = local_chat.Chat(FakeAgent(), work, None)
             with mock.patch.dict(os.environ,
                                  {"CHAMPION_CONTEXT_WINDOW_TOKENS": "8192"}):
