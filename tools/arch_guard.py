@@ -96,8 +96,8 @@ RATCHET: dict[str, dict[str, int]] = {
         "agent_runtime/domains/programming.py": 6,
     },
     "raw_urlopen_ban": {
-        "adapters/ctf/mcp_http.py": 1,
         "main.py": 1,
+        "oi_core/extensions/mcp_http.py": 1,
         "oi_core/model_limits.py": 1,
         "tools/build_ctf_cards.py": 1,
         "tools/kb_fetch_cve.py": 1,

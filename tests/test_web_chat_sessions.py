@@ -76,7 +76,11 @@ class SessionManagerTests(unittest.TestCase):
                 manager.create("second")
                 manager.select(first)
 
-                result = manager.delete(first)
+                refused = manager.delete(first, "wrong-name")
+                self.assertFalse(refused["ok"])
+                self.assertTrue(first_workspace.exists())
+
+                result = manager.delete(first, "会话 1")
 
                 self.assertTrue(result["ok"])
                 self.assertNotEqual(manager.active_id, first)

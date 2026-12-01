@@ -244,8 +244,11 @@ class AOVSBranchRuntime:
             cancel_event=self.engine.cancel_events.get(run_id),
         )
         # Re-entry renews the generation; resume=True makes the driver renew an
-        # existing task. Cancellation stays with the runtime via the adapter.
-        TaskDriver(self.runtime_store, adapter).run(resume=True)
+        # existing task. A branch keeps one task identity across its tool
+        # turns, so a finished task may start another generation here.
+        # Cancellation stays with the runtime via the adapter.
+        TaskDriver(self.runtime_store, adapter).run(
+            resume=True, allow_finished=True)
         return adapter.last_result, last_text["value"], session_id
 
 

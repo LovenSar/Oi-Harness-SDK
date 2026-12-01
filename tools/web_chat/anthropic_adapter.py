@@ -26,7 +26,14 @@ from oi_core.contracts import ToolCall
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 
-from .model import OpenAIChatAdapter, _coerce_kind
+from .model import (
+    RETRYABLE_STATUS,
+    OpenAIChatAdapter,
+    _coerce_kind,
+    _retry_after_seconds,
+    _retry_delay,
+    _sleep_with_cancel,
+)
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -165,7 +172,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         return system, converted
 
     def _payload(self, messages: Sequence[Mapping[str, Any]],
-                 max_tokens: int | None, effort: str | None) -> dict[str, Any]:
+                 max_tokens: int | None, effort: str | None,
+                 allow_tool_calls: bool = True) -> dict[str, Any]:
         system, converted = self._convert_messages(messages)
         requested = max_tokens or self.output_token_limit
         ceiling = self.capabilities.max_output_tokens if self.capabilities else None
@@ -180,7 +188,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             payload["system"] = "\n\n".join(system)
         supports_tools = (self.capabilities.supports_tools
                           if self.capabilities is not None else True)
-        if self.tool_schemas and supports_tools:
+        if self.tool_schemas and supports_tools and allow_tool_calls:
             payload["tools"] = self._anthropic_tools()
         selected = effort if effort is not None else self.reasoning_effort
         budget = THINKING_BUDGETS.get(selected or "")
@@ -201,25 +209,41 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         return self._complete(
             messages, getattr(request_context, "max_output_tokens", None),
             effort=getattr(request_context, "reasoning_effort", None),
-            cancel_event=cancel_event)
+            cancel_event=cancel_event,
+            attempt_guard=reserve if callable(reserve) else None,
+            allow_tool_calls=getattr(request_context, "allow_tool_calls", True))
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: "Any" = None) -> "Any":
+                  cancel_event: "Any" = None,
+                  attempt_guard: Callable[[], bool] | None = None,
+                  allow_tool_calls: bool = True) -> "Any":
         self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
-        payload = self._payload(messages, max_tokens, effort)
+        payload = self._payload(messages, max_tokens, effort,
+                                allow_tool_calls=allow_tool_calls)
         self.last_request_messages = [
             {"role": item["role"], "content": item["content"]}
             for item in payload["messages"]]
         if not self.stream:
-            body = self._post(payload)
+            if attempt_guard is None and cancel_event is None:
+                body = self._post(payload)
+            elif attempt_guard is None:
+                body = self._post(payload, cancel_event=cancel_event)
+            else:
+                body = self._post(payload, cancel_event=cancel_event,
+                                  attempt_guard=attempt_guard)
             self._raise_if_cancelled(cancel_event)
             self.last_payload = body
             self.last_streamed = False
             return self._from_message(body, time.monotonic() - started, False)
-        return self._stream_response(payload, started, cancel_event=cancel_event)
+        if attempt_guard is None:
+            return self._stream_response(
+                payload, started, cancel_event=cancel_event)
+        return self._stream_response(
+            payload, started, cancel_event=cancel_event,
+            attempt_guard=attempt_guard)
 
     # -- response shaping ---------------------------------------------
     def _from_message(self, body: Mapping[str, Any], elapsed: float,
@@ -257,7 +281,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             extra_metrics={"citations": citations} if citations else None)
 
     def _stream_response(self, payload: Mapping[str, Any], started: float,
-                         cancel_event: Any = None) -> "Any":
+                         cancel_event: Any = None,
+                         attempt_guard: Callable[[], bool] | None = None) -> "Any":
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         blocks: dict[int, dict[str, Any]] = {}
@@ -266,7 +291,11 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         stop_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+        chunks = (self._stream_chunks(stream_payload, cancel_event=cancel_event)
+                  if attempt_guard is None else
+                  self._stream_chunks(stream_payload, cancel_event=cancel_event,
+                                      attempt_guard=attempt_guard))
+        for chunk in chunks:
             self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started
@@ -368,6 +397,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         request = urllib.request.Request(
             f"{self.base_url}{path}", data=body, headers=merged, method=method)
         try:
+            # File uploads and batch operations are not safe to replay after an
+            # ambiguous 5xx: the server may have committed the resource first.
             return urllib.request.urlopen(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             kind, retryable = _coerce_kind(exc.code)
@@ -376,9 +407,12 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 detail = exc.read().decode("utf-8", "replace")[:400]
             except Exception:
                 pass
+            retry_after = _retry_after_seconds(
+                exc.headers.get("Retry-After") if exc.headers else None)
             raise ModelRequestError(
-                f"HTTP {exc.code}: {detail}", kind=kind, retryable=retryable,
-                status_code=exc.code) from exc
+                f"HTTP {exc.code}: {detail}", kind=kind,
+                retryable=retryable, status_code=exc.code,
+                retry_after=retry_after) from exc
         except TimeoutError as exc:
             raise ModelRequestError("request timed out", kind=ModelErrorKind.TIMEOUT,
                                     retryable=True) from exc

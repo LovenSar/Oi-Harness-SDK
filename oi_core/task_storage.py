@@ -90,8 +90,18 @@ class TaskStorageMixin:
         return self._task_row(row)
 
     def renew_task_generation(self, task_id: str, *,
-                              status: str | None = None) -> dict[str, Any]:
-        """Advance to a new generation before re-dispatching a recovered task."""
+                              status: str | None = None,
+                              allow_finished: bool = False) -> dict[str, Any]:
+        """Advance to a new generation before re-dispatching a task.
+
+        ``allow_finished`` distinguishes two callers. Recovery re-dispatches a
+        task that was left in a non-terminal state, and a task that already
+        finished must not restart: its receipt is final. A domain that runs
+        several turns under one task identity (a branch that keeps calling
+        tools, for example) passes ``allow_finished=True``, because the next
+        turn is a new generation of the same work unit rather than a replay of
+        a finished one.
+        """
         self._require_identifier("task_id", task_id)
         if status is not None and status not in TASK_STATUSES:
             raise RuntimeStoreError("task status is not supported")
@@ -101,7 +111,7 @@ class TaskStorageMixin:
                              (task_id,)).fetchone()
             if row is None:
                 raise RuntimeStoreError("unknown task")
-            if row["status"] in TERMINAL_TASK_STATUSES:
+            if row["status"] in TERMINAL_TASK_STATUSES and not allow_finished:
                 raise RuntimeStoreError(
                     "a finished task cannot start another generation")
             new_status = status if status is not None else row["status"]

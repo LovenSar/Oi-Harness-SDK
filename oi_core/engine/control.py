@@ -76,6 +76,10 @@ class ControlState:
     # Default False: a caller that does not supply a value must not land in an
     # unbounded retry loop; the loop explicitly passes True on a viable path.
     retry_permitted: bool = False
+    # Whether the model asked for the same tool with the same arguments again
+    # after that call already failed in a way a retry cannot fix. Facts only;
+    # the loop fills it, the decision table maps it to a terminal status.
+    repeated_failing_call: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +151,10 @@ def _model_budget_spent(state: ControlState) -> bool:
     return state.model_budget_exhausted
 
 
+def _repeated_failing_call(state: ControlState) -> bool:
+    return state.repeated_failing_call
+
+
 def _journal_error_reason(state: ControlState) -> str:
     return state.journal_error
 
@@ -210,6 +218,11 @@ _EVENT_RULES: dict[ControlEvent, tuple[_Rule, ...]] = {
               "approval request persistence failed"),
         _Rule(_approval_required, NextAction.STOP, RunStatus.WAITING_APPROVAL,
               "one or more tool calls require explicit authorization"),
+        # A model that keeps asking for the same call after it failed for a
+        # reason a retry cannot fix would loop until the budget ran out. Stop
+        # with the tool's own error instead of burning the remaining budget.
+        _Rule(_repeated_failing_call, NextAction.STOP, RunStatus.RUNTIME_ERROR,
+              "the model repeated a tool call that already failed"),
         _Rule(_always, NextAction.CONTINUE),
     ),
     ControlEvent.MODEL_PROTOCOL_ERROR: (

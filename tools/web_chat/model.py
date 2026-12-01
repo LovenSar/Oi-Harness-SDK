@@ -12,7 +12,9 @@ Configuration comes from the environment so no credential is written to a file:
 from __future__ import annotations
 
 import json
+import math
 import os
+from email.utils import parsedate_to_datetime
 import queue
 import threading
 import time
@@ -97,6 +99,51 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     return schemas
 
 
+# 429 is retried by the core control loop so its attempt budget stays exact.
+# The adapter owns only the 5xx retry window before a stream emits any delta.
+RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
+MAX_RETRY_DELAY = 8.0
+
+
+def _retry_after_seconds(value) -> float | None:
+    """Parse numeric or HTTP-date Retry-After values, bounded to our wait cap."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    try:
+        seconds = float(text)
+    except (TypeError, ValueError):
+        try:
+            retry_at = parsedate_to_datetime(text)
+            if retry_at.tzinfo is None:
+                return None
+            seconds = retry_at.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, MAX_RETRY_DELAY)
+
+
+def _retry_delay(attempt: int, retry_after: float | None) -> float:
+    delay = min(MAX_RETRY_DELAY, float(2 ** attempt))
+    if retry_after:
+        delay = max(delay, retry_after)
+    return delay
+
+
+def _sleep_with_cancel(seconds: float, cancel_event) -> None:
+    deadline = time.monotonic() + seconds
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ModelRequestError("request cancelled by user",
+                                    kind=ModelErrorKind.UNKNOWN, retryable=False)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
+
+
 def _coerce_kind(status: int) -> tuple[ModelErrorKind, bool]:
     """Map an HTTP status to a typed failure kind and retryability."""
     if status == 401 or status == 403:
@@ -125,6 +172,7 @@ class OpenAIChatAdapter:
         self.model = model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL
         self.api_key = api_key if api_key is not None else os.environ.get("OI_WEB_API_KEY", "")
         self.timeout = float(timeout or os.environ.get("OI_WEB_TIMEOUT") or 180.0)
+        self.retries = max(1, int(os.environ.get("OI_WEB_RETRIES", "3")))
         self._explicit_output_limit = max_output_tokens is not None
         self.output_token_limit = max_output_tokens or DEFAULT_OUTPUT_TOKENS
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
@@ -213,47 +261,78 @@ class OpenAIChatAdapter:
             self.output_token_limit = limit
 
     # -- transport ----------------------------------------------------
-    def _open(self, payload: Mapping[str, Any], path: str | None = None):
+    def _open(self, payload: Mapping[str, Any], path: str | None = None,
+              cancel_event: Any | None = None,
+              attempt_guard: Callable[[], bool] | None = None):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json", **self.extra_headers}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        request = urllib.request.Request(
-            f"{self.base_url}{path or self.endpoint}", data=data,
-            headers=headers, method="POST")
-        try:
-            return urllib.request.urlopen(request, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            kind, retryable = _coerce_kind(exc.code)
-            detail = ""
+        request_path = path or self.endpoint
+        url = f"{self.base_url}{request_path}"
+        retry_allowed = request_path == self.endpoint
+        attempts = self.retries if retry_allowed else 1
+        last_error: ModelRequestError | None = None
+        for attempt in range(attempts):
+            if attempt > 0 and attempt_guard is not None and not attempt_guard():
+                raise ModelRequestError(
+                    "model request attempt budget exhausted",
+                    kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
+            if cancel_event is not None and cancel_event.is_set():
+                raise ModelRequestError("request cancelled by user",
+                                        kind=ModelErrorKind.UNKNOWN, retryable=False)
+            request = urllib.request.Request(url, data=data,
+                                             headers=headers, method="POST")
             try:
-                detail = exc.read().decode("utf-8", "replace")[:400]
-            except Exception:
-                pass
-            raise ModelRequestError(
-                f"HTTP {exc.code}: {detail}", kind=kind, retryable=retryable,
-                status_code=exc.code) from exc
-        except TimeoutError as exc:
-            raise ModelRequestError("request timed out", kind=ModelErrorKind.TIMEOUT,
-                                    retryable=True) from exc
-        except urllib.error.URLError as exc:
-            reason = getattr(exc, "reason", exc)
-            timed_out = isinstance(reason, TimeoutError) or "timed out" in str(reason)
-            raise ModelRequestError(
-                f"connection failed: {reason}",
-                kind=ModelErrorKind.TIMEOUT if timed_out else ModelErrorKind.CONNECTION,
-                retryable=True) from exc
+                return urllib.request.urlopen(request, timeout=self.timeout)
+            except urllib.error.HTTPError as exc:
+                kind, retryable = _coerce_kind(exc.code)
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", "replace")[:400]
+                except Exception:
+                    pass
+                retry_after = _retry_after_seconds(
+                    exc.headers.get("Retry-After") if exc.headers else None)
+                last_error = ModelRequestError(
+                    f"HTTP {exc.code}: {detail}", kind=kind,
+                    retryable=retryable, status_code=exc.code,
+                    retry_after=retry_after)
+                if (exc.code not in RETRYABLE_STATUS
+                        or attempt + 1 >= attempts):
+                    raise last_error from exc
+                _sleep_with_cancel(
+                    _retry_delay(attempt, retry_after), cancel_event)
+            except TimeoutError as exc:
+                raise ModelRequestError(
+                    "request timed out", kind=ModelErrorKind.TIMEOUT,
+                    retryable=True) from exc
+            except urllib.error.URLError as exc:
+                reason = getattr(exc, "reason", exc)
+                timed_out = (isinstance(reason, TimeoutError)
+                             or "timed out" in str(reason))
+                raise ModelRequestError(
+                    f"connection failed: {reason}",
+                    kind=(ModelErrorKind.TIMEOUT if timed_out
+                          else ModelErrorKind.CONNECTION),
+                    retryable=True) from exc
+        if last_error is not None:
+            raise last_error
+        raise ModelRequestError("request failed", kind=ModelErrorKind.UNKNOWN)
 
     def _post(self, payload: Mapping[str, Any],
-              path: str | None = None) -> dict[str, Any]:
-        with self._open(payload, path) as response:
+              path: str | None = None,
+              cancel_event: Any | None = None,
+              attempt_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
+        with self._open(payload, path, cancel_event, attempt_guard) as response:
             self._track_response(response)
             try:
                 return json.loads(response.read().decode("utf-8"))
             finally:
                 self._untrack_response(response)
 
-    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None):
+    def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None,
+                       attempt_guard: Callable[[], bool] | None = None):
         """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body.
 
         Reads happen on a helper thread so the consumer can poll for
@@ -264,7 +343,8 @@ class OpenAIChatAdapter:
 
         def read() -> None:
             try:
-                with self._open(payload) as response:
+                with self._open(payload, cancel_event=cancel_event,
+                                 attempt_guard=attempt_guard) as response:
                     self._track_response(response)
                     try:
                         content_type = (response.headers.get("Content-Type") or "").lower()
@@ -344,14 +424,19 @@ class OpenAIChatAdapter:
                 kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
+        allow_tool_calls = getattr(request_context, "allow_tool_calls", True)
         self._raise_if_cancelled(cancel_event)
         return self._complete(messages, limit, effort=effort,
-                              cancel_event=cancel_event)
+                              cancel_event=cancel_event,
+                              attempt_guard=reserve if callable(reserve) else None,
+                              allow_tool_calls=allow_tool_calls)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: Any | None = None) -> ModelResponse:
+                  cancel_event: Any | None = None,
+                  attempt_guard: Callable[[], bool] | None = None,
+                  allow_tool_calls: bool = True) -> ModelResponse:
         self._raise_if_cancelled(cancel_event)
         started = time.monotonic()
         requested = max_tokens or self.output_token_limit
@@ -366,23 +451,36 @@ class OpenAIChatAdapter:
         self.last_request_messages = payload["messages"]
         supports_tools = (self.capabilities.supports_tools
                           if self.capabilities is not None else True)
-        if self.tool_schemas and supports_tools:
+        if self.tool_schemas and supports_tools and allow_tool_calls:
             payload["tools"] = self.tool_schemas
             payload["tool_choice"] = "auto"
         selected_effort = effort if effort is not None else self.reasoning_effort
         if selected_effort and selected_effort != "auto":
             payload["reasoning_effort"] = selected_effort
         if not self.stream:
-            return self._blocking_response(payload, started,
-                                           cancel_event=cancel_event)
-        return self._stream_response(payload, started,
-                                     cancel_event=cancel_event)
+            if attempt_guard is None:
+                return self._blocking_response(
+                    payload, started, cancel_event=cancel_event)
+            return self._blocking_response(
+                payload, started, cancel_event=cancel_event,
+                attempt_guard=attempt_guard)
+        if attempt_guard is None:
+            return self._stream_response(
+                payload, started, cancel_event=cancel_event)
+        return self._stream_response(
+            payload, started, cancel_event=cancel_event,
+            attempt_guard=attempt_guard)
 
     def _blocking_response(self, payload: Mapping[str, Any],
                            started: float,
-                           cancel_event: Any | None = None) -> ModelResponse:
+                           cancel_event: Any | None = None,
+                           attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         self._raise_if_cancelled(cancel_event)
-        body = self._post(payload)
+        if attempt_guard is None:
+            body = self._post(payload, cancel_event=cancel_event)
+        else:
+            body = self._post(payload, cancel_event=cancel_event,
+                              attempt_guard=attempt_guard)
         self._raise_if_cancelled(cancel_event)
         elapsed = time.monotonic() - started
         self.last_payload = body
@@ -391,7 +489,8 @@ class OpenAIChatAdapter:
 
     def _stream_response(self, payload: Mapping[str, Any],
                          started: float,
-                         cancel_event: Any | None = None) -> ModelResponse:
+                         cancel_event: Any | None = None,
+                         attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         stream_payload["stream_options"] = {"include_usage": True}
@@ -402,7 +501,11 @@ class OpenAIChatAdapter:
         finish_reason = ""
         first_chunk_at: float | None = None
         self.last_streamed = True
-        for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+        chunks = (self._stream_chunks(stream_payload, cancel_event=cancel_event)
+                  if attempt_guard is None else
+                  self._stream_chunks(stream_payload, cancel_event=cancel_event,
+                                      attempt_guard=attempt_guard))
+        for chunk in chunks:
             self._raise_if_cancelled(cancel_event)
             if "__blocking__" in chunk:
                 elapsed = time.monotonic() - started
