@@ -6,11 +6,15 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from agent_runtime.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
 from agent_runtime.domains.ctf_journal import CTFRunJournal
 from agent_runtime.domains.ctf_reconciliation import (
     CTFReconciliationError, CTFReconciliationService, read_submission_history,
+)
+from agent_runtime.domains.ctf_gateway_reconciliation import (
+    gateway_domain_outcome, reconcile_gateway_submissions,
 )
 from agent_runtime.state import RuntimeState
 from agent_runtime.storage import SQLiteRuntimeStore
@@ -94,6 +98,44 @@ class CTFReconciliationTests(unittest.TestCase):
         self.assertEqual(pending[0]["question_id"], "flag")
         self.assertEqual(len(pending[0]["answer_sha256"]), 64)
         self.assertNotIn("FLAG{candidate}", json.dumps(pending))
+
+    def test_ctf_acceptance_requires_every_host_verified_question_receipt(self):
+        meta = {"questions": [{"id": "flag"}, {"id": "part2"}]}
+        result = {
+            "verification_source": "launcher_platform", "fully_solved": True,
+            "solved": ["flag", "part2"],
+            "platform_verification": {
+                "flag": {"correct": True}, "part2": {"correct": True},
+            },
+            "answers": {"flag": "FLAG{secret}", "part2": "answer"},
+        }
+
+        outcome = gateway_domain_outcome("job-42", meta, result, {"solved": True})
+
+        self.assertEqual(outcome.status, "accepted")
+        self.assertEqual(outcome.authority, "host_receipt")
+        self.assertIn("ctfy-question-receipt:flag", outcome.evidence_refs)
+        self.assertIn("ctfy-question-receipt:part2", outcome.evidence_refs)
+        self.assertNotIn("FLAG{secret}", json.dumps(outcome.to_dict()))
+
+    def test_ctf_solver_claim_cannot_replace_a_missing_platform_receipt(self):
+        meta = {"questions": [{"id": "flag"}, {"id": "part2"}]}
+        result = {
+            "verification_source": "launcher_platform", "fully_solved": True,
+            "solved": ["flag", "part2"],
+            "platform_verification": {"flag": {"correct": True}},
+        }
+
+        with self.assertRaisesRegex(CTFReconciliationError, "lacks a correct host receipt"):
+            gateway_domain_outcome("job-42", meta, result, {"solved": True})
+
+    def test_unsolved_ctf_job_remains_unaccepted(self):
+        outcome = gateway_domain_outcome(
+            "job-43", {}, {"fully_solved": True}, {"solved": False},
+        )
+
+        self.assertEqual(outcome.status, "not_evaluated")
+        self.assertNotEqual(outcome.authority, "host_receipt")
 
     def test_checkpoint_only_unknown_operation_blocks_history_reconciliation(self):
         state = json.loads(self.checkpoint.read_text(encoding="utf-8"))
@@ -288,6 +330,43 @@ class CTFReconciliationTests(unittest.TestCase):
 
         self.assertEqual(len(records), 100)
         self.assertEqual(offsets, [("C1", 100, 0), ("C1", 100, 100)])
+
+    def test_gateway_reconciliation_records_verified_receipt_before_clearing_unknown_call(self):
+        record = {
+            "id": "submission-gateway", "challenge_id": "C1", "question_id": "flag",
+            "claimed_flag": "FLAG{candidate}", "correct": True,
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        receipt_path = self.work / ".verified" / "job-test.json"
+        report = reconcile_gateway_submissions(
+            self.work, receipt_path, "C1", {"flag"},
+            lambda _challenge, **_page: {"items": [record]},
+        )
+
+        self.assertEqual(report["state"], "clear")
+        self.assertEqual(report["reconciled"][0]["record_id"], "submission-gateway")
+        self.assertEqual(self.service.list_pending(), [])
+        verified = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(verified["answers"], {"flag": "FLAG{candidate}"})
+        self.assertTrue(verified["fully_solved"])
+
+    def test_gateway_receipt_write_failure_leaves_unknown_call_pending(self):
+        record = {
+            "id": "submission-gateway", "challenge_id": "C1", "question_id": "flag",
+            "claimed_flag": "FLAG{candidate}", "correct": True,
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
+        }
+        receipt_path = self.work / ".verified" / "job-test.json"
+
+        with patch("agent_runtime.domains.ctf_gateway_reconciliation.record_submission",
+                   side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                reconcile_gateway_submissions(
+                    self.work, receipt_path, "C1", {"flag"},
+                    lambda _challenge, **_page: {"items": [record]},
+                )
+
+        self.assertEqual(len(self.service.list_pending()), 1)
 
 
 if __name__ == "__main__":

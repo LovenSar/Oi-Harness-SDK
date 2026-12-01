@@ -2,7 +2,7 @@ name: binshao
 
 services:
   workbench:
-    image: ${REGISTRY:-local}/binshao-workbench:${VERSION:-1.0.0-rc1}
+    image: ${REGISTRY:-local}/binshao-workbench:${VERSION:-1.0.0-rc2}
     build: ./brain
     init: true
     restart: unless-stopped
@@ -46,7 +46,7 @@ services:
       options: {max-size: 10m, max-file: "3"}
 
   gateway:
-    image: ${REGISTRY:-local}/binshao-gateway:${VERSION:-1.0.0-rc1}
+    image: ${REGISTRY:-local}/binshao-gateway:${VERSION:-1.0.0-rc2}
     build:
       context: .
       dockerfile: deployment/Dockerfile.gateway
@@ -78,7 +78,7 @@ services:
       CORTEX_DAILY_MODEL_CALLS: ${CORTEX_DAILY_MODEL_CALLS:-300}
       LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-128000}
       AOVS_SANDBOX_ROOT: /runs/.sandbox
-      CHAMPION_IMAGE: ${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc1}
+      CHAMPION_IMAGE: ${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc2}
       CORTEX_RETENTION_DAYS: ${CORTEX_RETENTION_DAYS:-14}
     networks: [default, agents]
     volumes:
@@ -97,7 +97,7 @@ services:
 
   champion-image:
     profiles: [build]
-    image: ${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc1}
+    image: ${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc2}
     build: .
     entrypoint: [python3, -c, "print('image build only')"]
 

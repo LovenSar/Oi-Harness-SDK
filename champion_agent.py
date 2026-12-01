@@ -22,9 +22,6 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
-from runtime_support import (atomic_json, parse_env_file, read_artifact,
-                             redact, resolve_env_path, trial_records)
-from http_support import HTTP_TIMING, current_timing, request_json
 
 _CHAMPION_TO_OI_ENV = (
     ("CHAMPION_BUDGET_WARN_THRESHOLDS", "OI_BUDGET_WARN_THRESHOLDS"),
@@ -32,6 +29,9 @@ _CHAMPION_TO_OI_ENV = (
     ("CHAMPION_CONTEXT_WINDOW_BLOCKING_RATIO", "OI_CONTEXT_WINDOW_BLOCKING_RATIO"),
     ("CHAMPION_CONTEXT_WINDOW_DANGER_RATIO", "OI_CONTEXT_WINDOW_DANGER_RATIO"),
     ("CHAMPION_CONTEXT_WINDOW_TOKENS", "OI_CONTEXT_WINDOW_TOKENS"),
+    ("CHAMPION_MICRO_COMPACT_MIN_CHARS", "OI_MICRO_COMPACT_MIN_CHARS"),
+    ("CHAMPION_MICRO_COMPACT_KEEP_RECENT", "OI_MICRO_COMPACT_KEEP_RECENT"),
+    ("CHAMPION_MICRO_COMPACT_IDLE_SECS", "OI_MICRO_COMPACT_IDLE_SECS"),
     ("CHAMPION_ANOMALY_ALERTS", "OI_ANOMALY_ALERTS"),
     ("CHAMPION_PLAN_MODE", "OI_PLAN_MODE"),
     ("CHAMPION_PLAN_SKIP", "OI_PLAN_SKIP"),
@@ -47,12 +47,17 @@ _CHAMPION_TO_OI_ENV = (
 
 def _forward_champion_oi_env() -> None:
     """Forward legacy CTF/CHAMPION_* env knobs to domain-neutral OI_* keys."""
+    os.environ.setdefault("OI_LEGACY_APP_DIR", "TPCTF-Agent")
     for src, dst in _CHAMPION_TO_OI_ENV:
         if src in os.environ and dst not in os.environ:
             os.environ[dst] = os.environ[src]
 
 
 _forward_champion_oi_env()
+
+from runtime_support import (atomic_json, parse_env_file, read_artifact,
+                             redact, resolve_env_path, trial_records)
+from http_support import HTTP_TIMING, current_timing, request_json
 
 try:
     from agent_runtime.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
@@ -391,6 +396,18 @@ else:
 _mcp_client = None
 _oob_proc = None
 _oob_raw = Path("/tmp/oob_raw.txt")
+
+
+def start_oob():
+    """§9 工具面：interactsh 带外检测（盲 SSRF/SQLi/XSS）。不可用则优雅降级。"""
+    global _oob_proc, _oob_raw
+    if _ctf_tools_browser is None:
+        return
+    state = _ctf_tools_browser.OobState(proc=_oob_proc, raw_path=_oob_raw)
+    _ctf_tools_browser.start_oob_state(state, environ=os.environ,
+                                       raw_path=_oob_raw)
+    _oob_proc = state.proc
+    _oob_raw = state.raw_path
 
 
 def oob_tool(action):

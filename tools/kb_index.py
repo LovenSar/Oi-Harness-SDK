@@ -290,7 +290,10 @@ def search(
     has_case_id = "case_id" in cols
     scope_expr = "d.scope" if has_scope else "'general' AS scope"
     case_expr = "d.case_id" if has_case_id else "'' AS case_id"
-    excluded = _normalize_excluded(exclude_case_ids)
+    excluded = _normalize_excluded([
+        *_normalize_excluded(os.environ.get("OI_KB_EXCLUDE_CASE_IDS", "")),
+        *_normalize_excluded(exclude_case_ids),
+    ])
 
     rows: list[sqlite3.Row] = []
     if match:

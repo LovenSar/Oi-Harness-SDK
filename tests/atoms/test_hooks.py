@@ -150,7 +150,7 @@ def test_custom_hook_reuses_single_shared_executor():
 
 
 def test_timeout_raises_within_deadline_without_waiting():
-    """10ms 限额、120ms 睡眠的钩子，调用方 30ms 内拿到 HookTimeoutError。"""
+    """10ms 限额、120ms 睡眠的钩子，调用方 80ms 内拿到 HookTimeoutError（含 VM 调度余量）。"""
     started = time.monotonic()
     with pytest.raises(HookTimeoutError):
         invoke_hook_with_timeout(

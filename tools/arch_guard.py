@@ -50,9 +50,11 @@ RATCHET: dict[str, dict[str, int]] = {
     "oi_core_domain_leak": {},
     "agent_runtime_freeze": {
         "agent_runtime/contracts.py": 1,
+        "agent_runtime/domains/capability_router.py": 3,
         "agent_runtime/domains/ctf_blackboard.py": 7,
         "agent_runtime/domains/ctf_config.py": 12,
         "agent_runtime/domains/ctf_context.py": 3,
+        "agent_runtime/domains/ctf_gateway_reconciliation.py": 2,
         "agent_runtime/domains/ctf_journal.py": 3,
         "agent_runtime/domains/ctf_model_client.py": 8,
         "agent_runtime/domains/ctf_planner.py": 11,

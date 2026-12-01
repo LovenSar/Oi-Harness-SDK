@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import http.cookiejar
 import math
 import os
 import random
@@ -378,7 +379,7 @@ class _DeadlineNetworkStream(httpcore.NetworkStream):
         if sock is not None:
             tracker.track_socket(sock)
         try:
-            if os.name == "nt" and tracker.cancel_event is not None:
+            if tracker.cancel_event is not None:
                 while True:
                     tracker.raise_if_aborted()
                     step = 0.05
@@ -602,6 +603,16 @@ def _install_deadline_backend(client: httpx.Client) -> None:
             pool._network_backend = _NETWORK_BACKEND
 
 
+class _StatelessCookieJar(http.cookiejar.CookieJar):
+    """Cookie jar that never stores ``Set-Cookie`` headers across callers."""
+
+    def extract_cookies(self, response: Any, request: Any) -> None:
+        return None
+
+    def set_cookie(self, cookie: Any) -> None:
+        return None
+
+
 def _build_client(
     *,
     timeout: float,
@@ -612,6 +623,7 @@ def _build_client(
     verify: ssl.SSLContext | str | bool,
 ) -> httpx.Client:
     effective_verify = _resolve_verify_context(verify)
+    cookies = _StatelessCookieJar()
     try:
         client = httpx.Client(
             timeout=httpx.Timeout(timeout),
@@ -619,6 +631,7 @@ def _build_client(
             follow_redirects=follow_redirects,
             http2=http2,
             limits=_DEFAULT_LIMITS,
+            cookies=cookies,
             trust_env=trust_env,
             verify=effective_verify,
         )
@@ -642,6 +655,7 @@ def _build_client(
             follow_redirects=follow_redirects,
             http2=http2,
             limits=_DEFAULT_LIMITS,
+            cookies=cookies,
             trust_env=False,
             mounts=mounts,
             verify=effective_verify,

@@ -319,6 +319,14 @@ class RuntimeKnowledgeTests(unittest.TestCase):
                 tool_dossier = knowledge.read_case_dossier_tool(ctx, {"challenge_id": "CTFARENA-001"})
                 self.assertNotIn("Secret DocuVault walkthrough", tool_dossier)
 
+                con = kb_index.connect(index_path)
+                try:
+                    direct_hits = kb_index.search(con, "DocuVault")
+                finally:
+                    con.close()
+                self.assertTrue(all(h.get("case_id") != "CTFARENA-001" for h in direct_hits))
+                self.assertTrue(any(h.get("doc_id") == "awd/vulnerabilities/idor" for h in direct_hits))
+
 
 class RedactionTests(unittest.TestCase):
     def test_flags_tokens_and_instance_hosts_are_redacted(self):

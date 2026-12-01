@@ -113,6 +113,9 @@ SCOUT_ANGLES = (
     "draft a concrete solve path with verification checkpoints",
     "challenge assumptions and test alternative interpretations",
 )
+# A local flag waiting for submission may reclaim an interactive slot only
+# after that solver has stopped producing progress for this long.
+SUBMISSION_PREEMPT_GRACE_SECONDS = 90.0
 # Competition sessions are separated by short pauses. Probe the next session
 # periodically without counting failed starts against every challenge.
 COMPETITION_PAUSED_RETRY_SECONDS = 60.0
@@ -866,6 +869,82 @@ class RouterSupervisor:
             return worker_id
         return None
 
+    def _preemptible_solver(self) -> str | None:
+        """Return the least productive interactive solver for submission.
+
+        Only workers that still hold an active lease can free a platform
+        slot. A worker with a pending flag, a submission lease, or a recent
+        progress report is protected. Among the rest, the one with the most
+        consecutive no-progress reports and the longest quiet period goes
+        first.
+        """
+        now = self._now()
+        leased = {lease.worker_id: lease for lease in self.board.active_leases()}
+        candidates: list[tuple[int, float, str]] = []
+        for worker_id, handle in self._handles.items():
+            task = getattr(handle, "task", None)
+            if str(getattr(task, "mode", "")) != "solve":
+                continue
+            if worker_id not in leased:
+                continue
+            code = str(getattr(handle, "challenge_code", ""))
+            if (self._pending.get(code)
+                    or self._submission_leases.get(code)
+                    or self._last_report.get(code) == REPORT_PROGRESS):
+                continue
+            quiet = now - self._progress_at.get(code, now)
+            if quiet < SUBMISSION_PREEMPT_GRACE_SECONDS:
+                continue
+            candidates.append(
+                (int(self._no_progress.get(code, 0)), quiet, worker_id))
+        if not candidates:
+            return None
+        return max(candidates)[2]
+
+    def _preempt_solver_for_submission(self, worker_id: str,
+                                       submission_code: str) -> bool:
+        """Close one quiet interactive instance and free its lease.
+
+        The container is closed before the lease is released so a platform
+        capacity limit actually sees the slot become available. If the close
+        fails, the solver keeps running and the submission stays deferred.
+        """
+        handle = self._handles.get(worker_id)
+        if handle is None:
+            return False
+        code = str(getattr(handle, "challenge_code", ""))
+        challenge = self.board.get_challenge(code)
+        if challenge is None:
+            return False
+        if container_maybe_running(challenge):
+            try:
+                receipt = self.platform.close(code)
+            except PlatformError as exc:
+                if (exc.category == ERROR_INVALID_STATE
+                        and NOT_RUNNING_RE.search(exc.message)):
+                    receipt = {"closed": True, "already_stopped": True}
+                else:
+                    self._handle_platform_error("close", exc, code=code)
+                    return False
+            self.board.upsert_challenges([replace(
+                challenge, container_status="stopped", container_addr=None)])
+            self._emit("platform_close", {
+                "challenge_code": code, "ok": True,
+                "status": challenge.status,
+                "already_stopped": bool(receipt.get("already_stopped")),
+                "reason": "submission_preemption"})
+        self._stop_handle(worker_id, "reclaimed_for_submission",
+                          release_lease=True)
+        self.metrics["preempted_for_submission"] = (
+            self.metrics.get("preempted_for_submission", 0) + 1)
+        self._emit("submission_preempted", {
+            "challenge_code": code, "worker_id": worker_id,
+            "submission_challenge": submission_code,
+            "quiet_seconds": round(
+                self._now() - self._progress_at.get(code, self._now()), 1),
+            "no_progress_reports": int(self._no_progress.get(code, 0))})
+        return True
+
     def _local_candidate_codes(self) -> set[str]:
         codes: set[str] = set()
         for challenge in self.scheduler.next_candidates():
@@ -1219,6 +1298,13 @@ class RouterSupervisor:
         return {"mode": "interactive", "preemptible": False,
                 "reason": reason, "technique": plan.technique_for(1),
                 "mission": plan.objective}
+
+    def _local_handle_for(self, challenge_code: str):
+        handle = self._handle_for_challenge(challenge_code)
+        if handle is not None and str(getattr(
+                getattr(handle, "task", None), "mode", "")) == "local":
+            return handle
+        return None
 
     def _target_for(self, challenge_code: str) -> int | None:
         """Median-derived task budget, fetched once per challenge."""
@@ -1610,6 +1696,77 @@ class RouterSupervisor:
         self._emit("worker_restart_limit", {
             "challenge_code": challenge_code, "worker_id": worker_id,
             "failures": failures, "reason": "rejected_flag_values"})
+
+    def _prepare_submission(self, challenge_code: str) -> bool:
+        """Borrow a platform slot only when a local flag is ready to submit."""
+        code = str(challenge_code or "")
+        challenge = self.board.get_challenge(code)
+        if challenge is None:
+            return True
+        if self._container_ready(challenge):
+            return True
+        if self._local_first_reason(challenge) == "qa_only_no_instance":
+            # The QA endpoint has no instance and consumes no platform slot.
+            return True
+        if self._now() < self._capacity_until:
+            # The platform is paused or out of capacity. Starting an
+            # instance now only fails and releases the submission lease
+            # every tick; keep the flag pending and retry after the backoff.
+            self._emit("submission_deferred", {
+                "challenge_code": code, "reason": "platform_backoff"})
+            return False
+        if code not in self._local_codes and code not in self._submission_recovery:
+            # A pending candidate must not be sent to an expired or stopped
+            # instance. The recovery path will provision it again. A scout
+            # flag is added to _submission_recovery because it never had an
+            # instance; it still needs a temporary one for submission.
+            self._emit("submission_deferred", {
+                "challenge_code": code, "reason": "container_not_ready"})
+            return False
+        worker_id = ""
+        handle = self._local_handle_for(code)
+        if handle is not None:
+            worker_id = str(getattr(handle, "worker_id", ""))
+        if not worker_id:
+            intents = self.board.active_intents(code)
+            worker_id = intents[0].worker_id if intents else "router-submit"
+        lease_id = self._submission_leases.get(code)
+        started_submission = False
+        if not lease_id:
+            if len(self.board.active_leases()) >= self.active_slots:
+                # A local/offline flag may reclaim a lagging interactive
+                # solver. A flag found while reading a web challenge is less
+                # certain, so wait for a free slot instead of evicting work.
+                victim = (self._preemptible_solver()
+                          if self._local_first_reason(challenge) else None)
+                if (victim is None
+                        or not self._preempt_solver_for_submission(victim, code)):
+                    self._emit("submission_deferred", {
+                        "challenge_code": code, "reason": "no_active_slot"})
+                    return False
+            try:
+                lease = self.board.acquire_lease(
+                    code, worker_id,
+                    ttl_seconds=lease_seconds(self.scheduler, challenge))
+            except (LeaseLimitError, LeaseConflictError, BoardError) as exc:
+                self._emit("submission_deferred", {
+                    "challenge_code": code, "reason": str(exc)[:200]})
+                return False
+            self._submission_leases[code] = lease.lease_id
+            self._leases_started[lease.lease_id] = self._now()
+            started_submission = True
+            self._emit("submission_slot_acquired", {
+                "challenge_code": code, "worker_id": worker_id,
+                "lease_id": lease.lease_id})
+        try:
+            ready = self._ensure_container(challenge)
+        except PlatformError as exc:
+            self._release_submission_lease(code)
+            self._handle_platform_error("start", exc, code=code)
+            return False
+        if started_submission:
+            self.metrics["submission_starts"] += 1
+        return ready
 
     def _release_submission_lease(self, challenge_code: str) -> None:
         lease_id = self._submission_leases.pop(str(challenge_code), "")

@@ -738,3 +738,47 @@ def test_constructor_checks_model_gate_before_overflow():
 def test_constructor_checks_overflow_before_event_batch():
     _expect(TypeError, "overflow_recovery must be an OverflowRecovery or None",
             _runtime, overflow_recovery="bad", event_batch_size=0)
+
+
+def test_champion_agent_forwards_env_before_runtime_init():
+    import json as _json
+    import os as _os
+    import subprocess as _subprocess
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    repo_root = str(_Path(__file__).resolve().parent.parent)
+    env = dict(_os.environ)
+    env.update({
+        "CHAMPION_CONTEXT_WINDOW_WARNING_RATIO": "0.42",
+        "CHAMPION_MICRO_COMPACT_MIN_CHARS": "1234",
+        "CHAMPION_MICRO_COMPACT_KEEP_RECENT": "99",
+        "CHAMPION_MICRO_COMPACT_IDLE_SECS": "5",
+    })
+    env.pop("OI_CONTEXT_WINDOW_WARNING_RATIO", None)
+    env.pop("OI_MICRO_COMPACT_MIN_CHARS", None)
+    env.pop("OI_MICRO_COMPACT_KEEP_RECENT", None)
+    env.pop("OI_MICRO_COMPACT_IDLE_SECS", None)
+    env.pop("OI_LEGACY_APP_DIR", None)
+
+    code = (
+        "import json, os, champion_agent, oi_core.context._core as cc, "
+        "oi_core.engine.runtime as rt; "
+        "print(json.dumps({"
+        "'ratio': cc.CONTEXT_WINDOW_WARNING_RATIO, "
+        "'mc': list(rt._resolve_micro_compact_defaults(None, None, None)), "
+        "'legacy': os.environ.get('OI_LEGACY_APP_DIR')"
+        "}))"
+    )
+    proc = _subprocess.run(
+        [_sys.executable, "-c", code],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = _json.loads(proc.stdout.strip().splitlines()[-1])
+    assert data["ratio"] == 0.42
+    assert data["mc"] == [1234, 99, 5]
+    assert data["legacy"] == "TPCTF-Agent"
