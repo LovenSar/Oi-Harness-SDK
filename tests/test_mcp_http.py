@@ -64,6 +64,49 @@ class MCPHttpTests(unittest.TestCase):
                 client.call_tool("echo", {"value": 1})
         self.assertEqual(len(calls), 1)
 
+    def test_sse_stream_enforces_byte_cap_without_newlines(self):
+        client = MCPHttpClient("https://mcp.example/rpc", maximum=1024)
+
+        class _OverSizedResponse:
+            def iter_bytes(self):
+                yield b"data: " + b"x" * 600
+                yield b"y" * 600
+                raise AssertionError("should not read past byte cap")
+
+        with self.assertRaisesRegex(MCPHttpError, "size limit"):
+            client._read_sse_stream(_OverSizedResponse(), expected_id=1)
+
+    def test_sse_rejects_duplicate_matching_request_ids(self):
+        body = (
+            'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"a":1}}\n\n'
+            'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"b":2}}\n\n'
+        )
+        with self.assertRaisesRegex(MCPHttpError, "exactly one matching request id"):
+            _decode_body(body, expected_id=2)
+
+        client = MCPHttpClient("https://mcp.example/rpc")
+
+        class _DupResponse:
+            def iter_bytes(self):
+                yield body.encode("utf-8")
+
+        with self.assertRaisesRegex(MCPHttpError, "exactly one matching request id"):
+            client._read_sse_stream(_DupResponse(), expected_id=2)
+
+    def test_sse_rejects_malformed_json_frame(self):
+        body = "event: message\ndata: {bad json\n\n"
+        with self.assertRaisesRegex(MCPHttpError, "invalid JSON"):
+            _decode_body(body, expected_id=1)
+
+        client = MCPHttpClient("https://mcp.example/rpc")
+
+        class _BadJsonResponse:
+            def iter_bytes(self):
+                yield body.encode("utf-8")
+
+        with self.assertRaisesRegex(MCPHttpError, "invalid JSON"):
+            client._read_sse_stream(_BadJsonResponse(), expected_id=1)
+
 
 if __name__ == "__main__":
     unittest.main()

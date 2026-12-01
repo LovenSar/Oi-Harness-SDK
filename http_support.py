@@ -79,7 +79,7 @@ def _request(url, token, method, body, timeout, maximum, accept, extra_headers=N
             raise ValueError("extra headers must not override request headers")
         headers[name] = value
 
-    data = dumps_bytes(body) if body is not None else None
+    data = dumps_bytes(body, allow_nan=False) if body is not None else None
     timing = HTTP_TIMING.get()
     if timing is not None:
         timing["request_started_at"] = time.monotonic()

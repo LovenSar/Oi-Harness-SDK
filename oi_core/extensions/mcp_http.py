@@ -7,6 +7,7 @@ tests never open a socket.
 """
 from __future__ import annotations
 
+import codecs
 from collections.abc import Callable, Mapping
 import threading
 from typing import Any
@@ -64,8 +65,8 @@ def _decode_messages(raw: str) -> list[dict]:
                 continue
             try:
                 value = loads(data)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise MCPHttpError("MCP SSE response contained invalid JSON") from exc
             if isinstance(value, dict):
                 messages.append(value)
         if not messages:
@@ -87,12 +88,14 @@ def _decode_body(raw: str, *, expected_id: Any = None) -> dict:
     if not messages:
         return {}
     if expected_id is not None:
-        for item in messages:
-            if _id_matches(item, expected_id):
-                return item
-        raise MCPHttpError(
-            f"MCP SSE response had no matching message for matching request id {expected_id!r}"
-        )
+        matches = [item for item in messages if _id_matches(item, expected_id)]
+        if len(matches) > 1:
+            raise MCPHttpError("MCP response must contain exactly one matching request id")
+        if not matches:
+            raise MCPHttpError(
+                f"MCP SSE response had no matching message for matching request id {expected_id!r}"
+            )
+        return matches[0]
     return messages[-1]
 
 
@@ -161,30 +164,50 @@ class MCPHttpClient:
     def _read_sse_stream(self, response: httpx.Response, expected_id: Any) -> dict:
         def _bounded_lines():
             total = 0
-            for line in response.iter_lines():
-                total += len(line.encode("utf-8", "replace")) + 1
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            pending = ""
+            raw_iter = (
+                response.iter_bytes()
+                if hasattr(response, "iter_bytes")
+                else (line.encode("utf-8", "replace") + b"\n" for line in response.iter_lines())
+            )
+            for chunk in raw_iter:
+                if not chunk:
+                    continue
+                total += len(chunk)
                 if total > self.maximum:
                     raise MCPHttpError("MCP response exceeds size limit")
-                yield line
+                pending += decoder.decode(chunk, False)
+                while "\n" in pending:
+                    line, pending = pending.split("\n", 1)
+                    yield line.rstrip("\r")
+            pending += decoder.decode(b"", True)
+            if pending:
+                yield pending.rstrip("\r")
 
         last_message: dict | None = None
+        matches: list[dict] = []
         for _event_type, data in iter_sse_events(_bounded_lines()):
             stripped = data.strip()
             if not stripped or stripped == "[DONE]":
                 continue
             try:
                 message = loads(data)
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise MCPHttpError("MCP SSE response contained invalid JSON") from exc
             if expected_id is not None:
                 if _id_matches(message, expected_id):
-                    return message
+                    matches.append(message)
             elif isinstance(message, dict):
                 last_message = message
         if expected_id is not None:
-            raise MCPHttpError(
-                f"MCP SSE response had no matching message for matching request id {expected_id!r}"
-            )
+            if len(matches) > 1:
+                raise MCPHttpError("MCP response must contain exactly one matching request id")
+            if not matches:
+                raise MCPHttpError(
+                    f"MCP SSE response had no matching message for matching request id {expected_id!r}"
+                )
+            return matches[0]
         if last_message is None:
             return {}
         return last_message

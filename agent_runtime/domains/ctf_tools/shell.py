@@ -137,6 +137,7 @@ def worker_command_boundary(command: str, work_root: Path, *,
             return ("Error: [not started] shell is restricted to the challenge "
                     f"workspace; local infrastructure reference {marker!r} is blocked.")
     ports_set = set(_HARNESS_INFRA_PORTS)
+    bare_schemes: set[str] = set()
     web_port = (os.environ.get("OI_WEB_PORT") or "").strip()
     if web_port.isdigit() and 1 <= int(web_port) <= 65535:
         ports_set.add(str(int(web_port)))
@@ -146,11 +147,30 @@ def worker_command_boundary(command: str, work_root: Path, *,
             continue
         candidate = raw if "://" in raw else f"http://{raw}"
         try:
-            parsed_port = urllib.parse.urlparse(candidate).port
+            parsed_url = urllib.parse.urlparse(candidate)
+            parsed_port = parsed_url.port
+            parsed_scheme = (parsed_url.scheme or "").lower()
         except ValueError:
             parsed_port = None
+            parsed_scheme = ""
         if parsed_port is not None and 1 <= parsed_port <= 65535:
             ports_set.add(str(parsed_port))
+        elif parsed_scheme == "http":
+            ports_set.add("80")
+            bare_schemes.add("http")
+        elif parsed_scheme == "https":
+            ports_set.add("443")
+            bare_schemes.add("https")
+    if bare_schemes:
+        scheme_group = "|".join(sorted(bare_schemes))
+        bare_match = re.search(
+            rf"(?<![.\w])(?:{scheme_group})://(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?=[/?#\s\"']|$)",
+            own,
+        )
+        if bare_match:
+            ref = bare_match.group(0)
+            return ("Error: [not started] shell is restricted to the challenge "
+                    f"workspace; local infrastructure reference {ref!r} is blocked.")
     ports = sorted(ports_set)
     if ports:
         port_group = "|".join(re.escape(port) for port in ports)

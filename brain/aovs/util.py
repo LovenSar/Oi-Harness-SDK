@@ -3,12 +3,16 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from oi_core.storage.atomic import atomic_json as _atomic_json
+try:
+    from oi_core.storage.atomic import atomic_json as _atomic_json
+except ImportError:
+    _atomic_json = None
 
 class AppError(Exception):
     def __init__(self, message: str, status: int = 400, code: str = "invalid_request"):
@@ -42,7 +46,32 @@ def read_bytes_limited(path: Path, maximum: int, message: str = "文件超出读
 
 
 def atomic_json(path: Path, value: Any) -> None:
-    _atomic_json(path, value, mode=0o600, indent=2, default=None, _os=os)
+    if _atomic_json is not None:
+        _atomic_json(path, value, mode=0o600, indent=2, default=None, _os=os)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".save-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(name, 0o600)
+        except OSError:
+            pass
+        os.replace(name, path)
+        if os.name == "posix":
+            parent_fd = os.open(
+                path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            )
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
 
 
 def require_text(value: Any, name: str, maximum: int = 10000, allow_empty: bool = False) -> str:

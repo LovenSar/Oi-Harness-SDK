@@ -82,6 +82,10 @@ def test_allows_ssrf_and_local_service_poc_while_blocking_harness_ports():
             assert "local infrastructure" in _boundary(f"curl http://127.0.0.1:{dyn_port}/")
         assert _boundary("curl http://127.0.0.1:9104/") == ""
 
+    with patch.dict(os.environ, {"CORTEX_AGENT_URL": "http://localhost"}):
+        assert "local infrastructure" in _boundary("curl http://localhost/agent/llm")
+        assert "local infrastructure" in _boundary("curl http://localhost:80/agent/llm")
+
 
 def _make_shell_ctx(work_dir: Path, tool_history: list[str] | None = None):
     services = SimpleNamespace(

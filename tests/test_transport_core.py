@@ -70,6 +70,14 @@ def loopback_server():
 
         def do_GET(self):
             state["requests"].append(("GET", self.path, b""))
+            if self.path == "/cookie-echo":
+                state.setdefault("cookies", []).append(self.headers.get("Cookie", ""))
+                self._send_json(
+                    200,
+                    b'{"ok":true}',
+                    headers={"Set-Cookie": "session=secret; Path=/"},
+                )
+                return
             if self.path == "/stall":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain")
@@ -489,3 +497,48 @@ def test_http_pool_key_ignores_timeout_and_honors_proxy_port_and_ssl_env(monkeyp
     finally:
         close_pooled_clients()
         assert _SSL_CONTEXT_CACHE == {}
+
+
+def test_pooled_client_isolates_cookies_between_callers_while_preserving_explicit_headers(loopback_server):
+    base_url, state = loopback_server
+    close_pooled_clients()
+    try:
+        request_bytes(
+            "GET",
+            f"{base_url}/cookie-echo",
+            headers={"Authorization": "Bearer caller-a"},
+        )
+        request_bytes(
+            "GET",
+            f"{base_url}/cookie-echo",
+            headers={"Authorization": "Bearer caller-b"},
+        )
+        assert state["cookies"] == ["", ""]
+
+        request_bytes(
+            "GET",
+            f"{base_url}/cookie-echo",
+            headers={"Cookie": "explicit=1"},
+        )
+        assert state["cookies"][-1] == "explicit=1"
+    finally:
+        close_pooled_clients()
+
+
+def test_json_codec_preserves_big_integers_and_rejects_nonfinite_when_disabled(loopback_server):
+    import http_support
+
+    base_url, _state = loopback_server
+    big_pos = 1208925819614629174706177
+    big_neg = -1208925819614629174706177
+    decoded = loads(dumps_bytes({"pos": big_pos, "neg": big_neg}))
+    assert isinstance(decoded["pos"], int)
+    assert isinstance(decoded["neg"], int)
+    assert decoded["pos"] == big_pos
+    assert decoded["neg"] == big_neg
+
+    with pytest.raises(ValueError):
+        dumps_bytes({"x": float("nan")}, allow_nan=False)
+
+    with pytest.raises(ValueError):
+        http_support.request_json(f"{base_url}/echo", "", method="POST", body={"x": float("inf")})
