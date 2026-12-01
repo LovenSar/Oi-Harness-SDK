@@ -45,46 +45,61 @@ def _dispatcher() -> SubagentDispatcher:
         build_child=lambda _budget, child_id, _request: _child_runtime(child_id))
 
 
-def _run_serial() -> None:
+def _run_serial() -> bool:
     dispatcher = _dispatcher()
-    for index in range(CHILD_COUNT):
-        dispatcher.dispatch(SubagentRequest(task="work", label=f"child-{index}"))
+    receipts = [dispatcher.dispatch(
+        SubagentRequest(task="work", label=f"child-{index}"))
+        for index in range(CHILD_COUNT)]
+    return (len(receipts) == CHILD_COUNT
+            and all(receipt.status == RunStatus.COMPLETED.value
+                    for receipt in receipts))
 
 
-def _run_parallel() -> None:
+def _run_parallel() -> bool:
     dispatcher = _dispatcher()
     futures = dispatcher.dispatch_many([
         SubagentRequest(task="work", label=f"child-{index}")
         for index in range(CHILD_COUNT)])
-    for future in futures:
-        future.result(timeout=60)
+    receipts = [future.result(timeout=60) for future in futures]
+    return (len(receipts) == CHILD_COUNT
+            and all(receipt.status == RunStatus.COMPLETED.value
+                    for receipt in receipts))
 
 
-def _measure(operation, samples: int) -> dict[str, float]:
-    operation()
+def _measure(operation, samples: int) -> dict[str, float | int]:
+    warmup_completed = bool(operation())
     elapsed = []
+    completed = 0
     for _ in range(samples):
         started = time.perf_counter()
-        operation()
+        succeeded = bool(operation())
         elapsed.append((time.perf_counter() - started) * 1000)
+        completed += int(succeeded)
     ordered = sorted(elapsed)
+    all_completed = warmup_completed and completed == samples
     return {
         "p50_ms": statistics.median(elapsed),
         "p95_ms": ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))],
+        "completed_runs": completed,
+        "measured_runs": samples,
+        "all_completed": int(all_completed),
     }
 
 
 def cooperation_report(samples: int = SAMPLES) -> dict[str, Any]:
-    """Measure serial and parallel child dispatch and report the speedup."""
+    """Measure dispatch speed, and require successful receipts in both modes."""
+    if type(samples) is not int or samples < 1:
+        raise ValueError("samples must be a positive integer")
     serial = _measure(_run_serial, samples)
     parallel = _measure(_run_parallel, samples)
     speedup = (serial["p50_ms"] / parallel["p50_ms"]
                if parallel["p50_ms"] > 0 else 0.0)
+    completed = bool(serial["all_completed"] and parallel["all_completed"])
     return {
         "children": CHILD_COUNT,
         "child_delay_ms": CHILD_DELAY_SECONDS * 1000,
         "serial": serial,
         "parallel": parallel,
         "speedup": speedup,
-        "passed": int(speedup > 1.0),
+        "passed": int(completed and speedup > 1.0),
     }

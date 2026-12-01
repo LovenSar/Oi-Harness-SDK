@@ -117,6 +117,44 @@ class AsyncDispatchTests(unittest.TestCase):
         self.assertEqual(sorted(receipt.child_id for receipt in receipts),
                          ["one", "two"])
 
+    def test_dispatch_many_reserves_parent_token_budget_for_active_children(self):
+        release = threading.Event()
+        parent = RequestAttemptBudget(10, 100)
+        granted = {}
+
+        class Child:
+            def run(self):
+                release.wait(10)
+                return _completed("done", "run-child")
+
+        def build_child(budget, child_id, request):
+            granted[child_id] = budget
+            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(parent, build_child=build_child,
+                                        max_children=2)
+        futures = dispatcher.dispatch_many([
+            SubagentRequest(task="one", label="one", max_request_attempts=3,
+                            max_model_tokens=80),
+            SubagentRequest(task="two", label="two", max_request_attempts=3,
+                            max_model_tokens=80),
+        ])
+        try:
+            self.assertEqual(granted["one"].max_attempts, 3)
+            self.assertEqual(granted["two"].max_attempts, 3)
+            self.assertEqual(granted["one"].max_tokens, 80)
+            self.assertEqual(granted["two"].max_tokens, 20)
+            self.assertLessEqual(
+                sum(granted[label].max_tokens for label in ("one", "two")),
+                parent.max_tokens)
+        finally:
+            release.set()
+
+        receipts = [future.result(timeout=10) for future in futures]
+        self.assertEqual([receipt.status for receipt in receipts],
+                         ["completed", "completed"])
+        self.assertEqual(parent.tokens_remaining, 100)
+
     def test_future_cancel_reaches_the_child_cancel_event(self):
         started = threading.Event()
 
@@ -140,23 +178,30 @@ class AsyncDispatchTests(unittest.TestCase):
         receipt = future.result(timeout=10)
         self.assertEqual(receipt.status, "cancelled")
 
-    def test_failed_child_raises_through_the_future_and_releases_the_slot(self):
+    def test_dispatch_many_failed_child_releases_slot_for_later_batch(self):
         class Child:
+            def __init__(self, should_fail):
+                self.should_fail = should_fail
+
             def run(self):
-                raise RuntimeError("child exploded")
+                if self.should_fail:
+                    raise RuntimeError("child exploded")
+                return _completed("done", "run-child")
 
         def build_child(budget, child_id, request):
-            return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
+            return ChildRuntime(runtime=Child(child_id == "one"),
+                                session_id=f"session-{child_id}")
 
         dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
                                         build_child=build_child, max_children=1)
-        future = dispatcher.dispatch_async(SubagentRequest(task="work", label="one"))
-        with self.assertRaises(RuntimeError):
-            future.result(timeout=10)
-        # The failed child must not keep the only concurrency slot.
-        second = dispatcher.dispatch_async(SubagentRequest(task="work", label="two"))
-        with self.assertRaises(RuntimeError):
-            second.result(timeout=10)
+        [failed] = dispatcher.dispatch_many([
+            SubagentRequest(task="work", label="one")])
+        with self.assertRaisesRegex(RuntimeError, "child exploded"):
+            failed.result(timeout=10)
+
+        [succeeding] = dispatcher.dispatch_many([
+            SubagentRequest(task="work", label="two")])
+        self.assertEqual(succeeding.result(timeout=10).status, "completed")
 
     def test_a_finished_child_releases_the_concurrency_slot(self):
         release = threading.Event()
