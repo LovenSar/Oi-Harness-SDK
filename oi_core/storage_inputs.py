@@ -103,6 +103,50 @@ class SessionInputStorageMixin:
                 raise RuntimeStoreError("queued input is missing or no longer pending")
             return self._append_ui_event_tx(db, session_id, event, created)
 
+    def take_pending_session_input(self, session_id: str, input_id: str
+                                   ) -> dict[str, Any] | None:
+        """Remove a pending queued input and return it for editing.
+
+        A ``None`` result means the input already started or was removed; the
+        caller must refresh its view instead of editing a stale row.
+        """
+        with self._transaction() as db:
+            row = db.execute("""SELECT input_id,ordinal,kind,text FROM session_inputs
+                WHERE input_id=? AND session_id=? AND kind='queue' AND status='pending'""",
+                             (input_id, session_id)).fetchone()
+            if row is None:
+                return None
+            deleted = db.execute("""DELETE FROM session_inputs
+                WHERE input_id=? AND session_id=? AND kind='queue' AND status='pending'""",
+                                 (input_id, session_id))
+            if deleted.rowcount != 1:
+                return None
+            return dict(row)
+
+    def remove_pending_session_input(self, session_id: str, input_id: str) -> bool:
+        """Discard one pending queued input without starting it."""
+        with self._transaction() as db:
+            cursor = db.execute("""DELETE FROM session_inputs
+                WHERE input_id=? AND session_id=? AND kind='queue' AND status='pending'""",
+                                (input_id, session_id))
+            return cursor.rowcount == 1
+
+    def update_pending_session_input(self, session_id: str, input_id: str, text: str
+                                     ) -> dict[str, Any] | None:
+        """Replace the text of a pending queued input; ``None`` if it moved on."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("updated input text must be non-empty")
+        now = time.time()
+        with self._transaction() as db:
+            cursor = db.execute("""UPDATE session_inputs SET text=?,updated_at=?
+                WHERE input_id=? AND session_id=? AND kind='queue' AND status='pending'""",
+                                (text, now, input_id, session_id))
+            if cursor.rowcount != 1:
+                return None
+            row = db.execute("""SELECT input_id,ordinal,kind,text FROM session_inputs
+                WHERE input_id=? AND session_id=?""", (input_id, session_id)).fetchone()
+            return dict(row) if row is not None else None
+
     def pending_session_inputs(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
             if self._db.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:

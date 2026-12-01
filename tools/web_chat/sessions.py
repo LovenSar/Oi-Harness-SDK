@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -137,6 +138,14 @@ class SessionManager:
         return {"id": session_id, "name": name.strip() or session_id,
                 "created": time.time(), "workspace": str(workspace)}
 
+    def _next_name(self) -> str:
+        highest = 0
+        for record in self.records:
+            match = re.fullmatch(r"会话\s+(\d+)", str(record.get("name") or ""))
+            if match:
+                highest = max(highest, int(match.group(1)))
+        return f"会话 {highest + 1}"
+
     # -- sessions -----------------------------------------------------
     def _instantiate(self, session_id: str) -> ChatSession | None:
         with self._lock:
@@ -195,7 +204,7 @@ class SessionManager:
 
     def create(self, name: str = "") -> ChatSession:
         with self._lock:
-            record = self._new_record(name or f"会话 {len(self.records) + 1}")
+            record = self._new_record(name or self._next_name())
             self.records.append(record)
             self.active_id = record["id"]
             self._save_index()
@@ -220,12 +229,18 @@ class SessionManager:
             self._save_index()
             return True
 
-    def delete(self, session_id: str) -> dict[str, Any]:
-        """Remove a session from the index, moving its directory to trash."""
+    def delete(self, session_id: str, expected_name: str = "") -> dict[str, Any]:
+        """Remove a session from the index, moving its directory to trash.
+
+        ``expected_name`` comes from the confirmation dialog; a mismatch means
+        the browser paired a stale name with this id, so the delete is refused.
+        """
         with self._lock:
             record = self._record(session_id)
             if record is None:
                 return {"ok": False, "error": "session not found"}
+            if expected_name and record.get("name") != expected_name:
+                return {"ok": False, "error": "session name changed; refresh and retry"}
             session = self._sessions.get(session_id)
             if session is not None and getattr(session, "busy", False):
                 return {"ok": False, "error": "session is running"}
@@ -249,7 +264,7 @@ class SessionManager:
                 if self.records:
                     self.active_id = self.records[0]["id"]
                 else:
-                    record = self._new_record("会话 1")
+                    record = self._new_record(self._next_name())
                     self.records = [record]
                     self.active_id = record["id"]
             self._save_index()
@@ -316,7 +331,7 @@ class SingleSessionManager:
     def rename(self, session_id: str, name: str) -> bool:
         return False
 
-    def delete(self, session_id: str) -> dict[str, Any]:
+    def delete(self, session_id: str, expected_name: str = "") -> dict[str, Any]:
         return {"ok": False, "error": "this server runs a single fixed session"}
 
     def close_all(self) -> None:

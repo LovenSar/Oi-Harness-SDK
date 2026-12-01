@@ -137,8 +137,11 @@ SaveCheckpoint ==
 
 (* 崩溃：可在任意点发生；进程死亡，持久化日志原样保留。 *)
 Crash ==
-    crashed' = TRUE
-    /\ UNCHANGED vars
+    /\ crashed = FALSE
+    /\ crashed' = TRUE
+    /\ UNCHANGED <<runStatus, calls, pendingApproval, checkpointExists,
+                    messagePosition, persistedMessages, budgetUsed,
+                    recoveredUnknown>>
 
 (*
  * 恢复：对应 recovery.py 的事务。

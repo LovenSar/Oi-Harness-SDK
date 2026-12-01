@@ -1,0 +1,541 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-01T01:12:46+08:00",
+  "repeats": 3,
+  "factors": [
+    "capabilities",
+    "compaction",
+    "budget",
+    "approval",
+    "receipt"
+  ],
+  "task": {
+    "description": "three lookups, one commit, then report the flag",
+    "expected_marker": "FLAG{ablation_done}",
+    "model": "deterministic in-process fake",
+    "tools": [
+      "commit",
+      "lookup"
+    ]
+  },
+  "configs": [
+    {
+      "name": "all-on",
+      "switches": {
+        "capabilities": true,
+        "compaction": true,
+        "budget": true,
+        "approval": true,
+        "receipt": true
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.01009150000027148,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 68,
+          "events": 68
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008443400001851842,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 68,
+          "events": 68
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008476300004986115,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 68,
+          "events": 68
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.008476300004986115,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 9051,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 4,
+        "receipt_events": 68,
+        "events": 68
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    },
+    {
+      "name": "without-receipt",
+      "switches": {
+        "capabilities": true,
+        "compaction": true,
+        "budget": true,
+        "approval": true,
+        "receipt": false
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008207999999285676,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 0,
+          "events": 68
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008396999997785315,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 0,
+          "events": 68
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.00819000000046799,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 0,
+          "events": 68
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.008207999999285676,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 9051,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 4,
+        "receipt_events": 0,
+        "events": 68
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    },
+    {
+      "name": "without-approval",
+      "switches": {
+        "capabilities": true,
+        "compaction": true,
+        "budget": true,
+        "approval": false,
+        "receipt": true
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008868200005963445,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 68,
+          "events": 68
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008798000002570916,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 68,
+          "events": 68
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.00805430000036722,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 68,
+          "events": 68
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.008798000002570916,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 9051,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 4,
+        "receipt_events": 68,
+        "events": 68
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    },
+    {
+      "name": "without-budget",
+      "switches": {
+        "capabilities": true,
+        "compaction": true,
+        "budget": false,
+        "approval": true,
+        "receipt": true
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.007535400000051595,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 65,
+          "events": 65
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008610299999418203,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 65,
+          "events": 65
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.00886700000410201,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 9051,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 65,
+          "events": 65
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.008610299999418203,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 9051,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 4,
+        "receipt_events": 65,
+        "events": 65
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    },
+    {
+      "name": "without-compaction",
+      "switches": {
+        "capabilities": true,
+        "compaction": false,
+        "budget": true,
+        "approval": true,
+        "receipt": true
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.007241700004669838,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 14903,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 0,
+          "receipt_events": 64,
+          "events": 64
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.005171899996639695,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 14903,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 0,
+          "receipt_events": 64,
+          "events": 64
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.005699800000002142,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 14903,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 0,
+          "receipt_events": 64,
+          "events": 64
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.005699800000002142,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 14903,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 0,
+        "receipt_events": 64,
+        "events": 64
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    },
+    {
+      "name": "without-capabilities",
+      "switches": {
+        "capabilities": false,
+        "compaction": true,
+        "budget": true,
+        "approval": true,
+        "receipt": true
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.007555999996839091,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 8657,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 70,
+          "events": 70
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.009128300000156742,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 8657,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 70,
+          "events": 70
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.008248500002082437,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 8657,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 4,
+          "receipt_events": 70,
+          "events": 70
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.008248500002082437,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 8657,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 4,
+        "receipt_events": 70,
+        "events": 70
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    },
+    {
+      "name": "all-off",
+      "switches": {
+        "capabilities": false,
+        "compaction": false,
+        "budget": false,
+        "approval": false,
+        "receipt": false
+      },
+      "repetitions": [
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.004586900002323091,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 14903,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 0,
+          "receipt_events": 0,
+          "events": 61
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.004400599995278753,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 14903,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 0,
+          "receipt_events": 0,
+          "events": 61
+        },
+        {
+          "success": true,
+          "status": "completed",
+          "error_kind": "",
+          "wall_seconds": 0.00434549999772571,
+          "turns": 5,
+          "model_calls": 5,
+          "input_tokens": 14903,
+          "output_tokens": 128,
+          "tool_calls": 4,
+          "tool_errors": 0,
+          "compactions": 0,
+          "receipt_events": 0,
+          "events": 61
+        }
+      ],
+      "median": {
+        "wall_seconds": 0.004400599995278753,
+        "turns": 5,
+        "model_calls": 5,
+        "input_tokens": 14903,
+        "output_tokens": 128,
+        "tool_calls": 4,
+        "tool_errors": 0,
+        "compactions": 0,
+        "receipt_events": 0,
+        "events": 61
+      },
+      "success_rate": 1.0,
+      "statuses": {
+        "completed": 3
+      },
+      "error_kinds": []
+    }
+  ]
+}

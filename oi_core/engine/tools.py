@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 
 from ..resources.spill import spill_output
 from ..contracts import ProtocolError, ToolCall, ToolHookContext, ToolHookDecision, ToolResult
+from ..extensions.hooks import PermissionHookContext
 from ..policy import (
     AllowAllPolicy,
     CapabilityPolicy,
@@ -290,6 +291,13 @@ class ToolExecutionMixin:
                     call.id, call.name,
                     "Approval request could not be stored; tool was not executed",
                     "not_started", error)
+        try:
+            self.hooks.call("permission_request", PermissionHookContext(
+                self.session_id, self.run_id, call.id, call.name,
+                str(decision.reason or ""),
+                tuple(decision.required_capabilities or ())))
+        except Exception:
+            pass
         return ToolResult(call.id, call.name, "Approval required; tool was not executed",
                           "approval_required", decision.reason)
 

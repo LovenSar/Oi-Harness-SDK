@@ -16,6 +16,9 @@ from oi_core.policy import (
     ToolPolicy,
     arguments_digest,
     command_matches,
+    command_variants,
+    command_variants_for_request,
+    default_deny_rules,
     deny_rule_from_expression,
 )
 
@@ -30,5 +33,8 @@ __all__ = [
     "ToolPolicy",
     "arguments_digest",
     "command_matches",
+    "command_variants",
+    "command_variants_for_request",
+    "default_deny_rules",
     "deny_rule_from_expression",
 ]

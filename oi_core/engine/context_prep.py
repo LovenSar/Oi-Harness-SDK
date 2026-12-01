@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from typing import Any, Mapping
 
 from ..context._core import (
@@ -12,7 +13,9 @@ from ..context._core import (
     context_window_grade,
     summary_budget_chars,
 )
-from ..contracts import ProtocolError, RunStatus
+from ..contracts import ModelRequestContext, ModelResponse, ProtocolError, RunStatus
+from ..errors import ModelErrorKind, ModelRequestError
+from ..context.llm_compact import LlmAutoCompactor
 from .adapters import _context_output_limit, _estimate_request_tokens
 from .hooks import CompactHookContext
 
@@ -200,6 +203,8 @@ class ContextPrepMixin:
             estimate_input=estimate_input,
             cancelled=cancelled,
         )
+        if isinstance(self._auto_compact, LlmAutoCompactor):
+            auto_kwargs["complete_override"] = self._compaction_model_caller(summary_chars)
         try:
             compacted, auto_compacted, provenance = self._auto_compact(
                 request_messages, **auto_kwargs)
@@ -215,6 +220,92 @@ class ContextPrepMixin:
         # Runtime（新 run）时由 runtime 初值 0 复位，不另发事件。
         self._auto_compact_failure_streak = 0
         return compacted, auto_compacted, provenance
+
+    def _compaction_model_caller(self, summary_chars: int):
+        """Bind one LLM summary request to this run's budget and cancellation.
+
+        The compactor asks for a text summary, not tool calls, so the request
+        must go through the same admission path as a normal turn: one budget
+        attempt, the run's cancel event, the run deadline, and the run's usage
+        totals. Otherwise a compaction call is an invisible provider request
+        that neither the budget nor the run summary accounts for.
+        """
+        def call(messages: list[dict[str, Any]]) -> ModelResponse:
+            return self._complete_compaction_model(messages, summary_chars)
+        return call
+
+    def _complete_compaction_model(self, messages: list[dict[str, Any]],
+                                   summary_chars: int | None = None) -> ModelResponse:
+        """Run an LLM summary through this run's budget and cancellation contract."""
+        if self._stop_status() is not None:
+            raise CompactionError("run stopped before model compaction")
+        if summary_chars is None:
+            summary_chars = getattr(self._auto_compact, "max_summary_chars", 6_000)
+        output_limit = max(1, min(
+            getattr(self.model, "output_token_limit", max(1, summary_chars // 3)),
+            max(1, summary_chars // 3)))
+        reservation = _estimate_request_tokens(self.model, messages, output_limit)
+        if type(reservation) is not int or reservation < 0:
+            raise ProtocolError("compaction token estimate must be non-negative")
+        budget = self.request_budget
+        attempts_before = budget.attempts_used
+        started = time.monotonic()
+        budget.begin_request()
+        response = None
+        try:
+            reserve_attempt = lambda: budget.reserve_attempt(reservation)
+            contextual = getattr(self.model, "complete_with_context", None)
+            if callable(contextual):
+                response = contextual(
+                    messages,
+                    ModelRequestContext(
+                        self.cancel_event, reserve_attempt, self.deadline,
+                        output_limit,
+                        capabilities=getattr(self, "_model_capabilities", None),
+                        reasoning_effort=getattr(self, "reasoning_effort", None),
+                        allow_tool_calls=False))
+            else:
+                if not reserve_attempt():
+                    raise ModelRequestError(
+                        "model request attempt budget exhausted",
+                        kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
+                cancellable = getattr(self.model, "complete_with_cancel", None)
+                response = (cancellable(messages, self.cancel_event)
+                            if callable(cancellable) else self.model.complete(messages))
+            if not isinstance(response, ModelResponse):
+                raise ProtocolError("compaction model must return ModelResponse")
+            budget.settle_request(response.input_tokens, response.output_tokens)
+        except Exception as exc:
+            try:
+                budget.settle_request(getattr(exc, "input_tokens", None),
+                                      getattr(exc, "output_tokens", None))
+            finally:
+                totals = getattr(self, "_active_run_totals", None)
+                if totals is not None:
+                    totals.finish_model_call(started)
+                    attempts = budget.attempts_used - attempts_before
+                    # 预算拒绝发生在发出请求之前：没有 provider 用量可记，
+                    # 也不能因此把整轮 usage 标成不完整。与主循环同口径。
+                    denied_before_dispatch = (
+                        attempts == 0
+                        and getattr(exc, "kind", None) in {
+                            ModelErrorKind.BUDGET_EXCEEDED,
+                            ModelErrorKind.INVALID_REQUEST}
+                        and getattr(exc, "input_tokens", None) is None
+                        and getattr(exc, "output_tokens", None) is None)
+                    if not denied_before_dispatch:
+                        totals.record_usage(
+                            attempts,
+                            getattr(exc, "input_tokens", None),
+                            getattr(exc, "output_tokens", None))
+            raise
+        totals = getattr(self, "_active_run_totals", None)
+        if totals is not None:
+            totals.finish_model_call(started, response)
+            totals.record_usage(budget.attempts_used - attempts_before,
+                                response.input_tokens, response.output_tokens)
+            totals.record_cache_usage(response)
+        return response
 
     def _merge_compact_provenance(
         self, auto_provenance, compact_provenance, request_messages,

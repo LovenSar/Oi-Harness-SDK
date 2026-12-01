@@ -61,8 +61,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agent_runtime.budget import estimate_request_tokens
-from agent_runtime.context import (OverflowRecovery, compact_messages_to_fit,
-                                   summary_budget_chars)
+from agent_runtime.context import (LlmAutoCompactor, OverflowRecovery,
+                                   compact_messages_to_fit, summary_budget_chars)
 from agent_runtime.contracts import (ProtocolError, RunRequest, RunStatus, SessionSpec, ToolCall,
                                      ToolResult)
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
@@ -72,7 +72,7 @@ from agent_runtime.model_limits import resolve_context_window
 from agent_runtime.observability.probes import (CHALLENGE_ID_RE,
                                                 benchmark_command_action,
                                                 ctf_action_probe)
-from agent_runtime.policy import CapabilityPolicy
+from agent_runtime.policy import CapabilityPolicy, default_deny_rules
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 from agent_runtime.storage_common import RequestIdConflict
 from agent_runtime.tasks import SubagentRequest
@@ -84,6 +84,7 @@ from agent_runtime.domains.programming import (PROGRAMMING_TOOL_HELP,
                                                programming_policy,
                                                programming_prompt,
                                                programming_tool_specs)
+from adapters.ctf.tools import merged_tool_specs
 from local_chat_approvals import ChatApprovalMixin
 from local_chat_inputs import ChatInputMixin
 from local_chat_reconciliation import ChatReconciliationMixin
@@ -129,6 +130,7 @@ def local_chat_policy(workspace: Path, domain: str = "ctf") -> CapabilityPolicy:
         tool_capabilities={"submit_flag": ("answer.record",)},
         workspace=str(workspace.resolve()),
         version="local-chat-v1",
+        deny_rules=default_deny_rules(),
     )
 
 TOOL_HELP = """\
@@ -577,8 +579,9 @@ class LocalChatTaskAdapter(TaskAdapter):
     def build_runtime(self, *, cancel_event=None):
         context_messages = (deepcopy(self.chat.messages) if self.chat.store
                             else self.chat.messages)
+        model_adapter = LegacyModelAdapter(self.chat.runtime_model())
         runtime = AgentRuntime(
-            LegacyModelAdapter(self.chat.runtime_model()),
+            model_adapter,
             ChatToolExecutor(self.chat, self.calls_by_id, self.results_by_id),
             context_messages,
             tool_specs=self.chat.tool_specs,
@@ -607,6 +610,10 @@ class LocalChatTaskAdapter(TaskAdapter):
             cancel_event=cancel_event,
             task_id=self.task_id,
             overflow_recovery=self.chat.overflow_recovery,
+            auto_compact=LlmAutoCompactor(
+                model_adapter.complete,
+                complete_with_context=getattr(
+                    model_adapter, "complete_with_context", None)),
         )
         self._runtime = runtime
         self.chat._active_budget = runtime.request_budget
@@ -940,8 +947,13 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
         if not valid_timeout:
             raise ValueError("run_timeout_seconds must be a positive finite number or None")
         self.run_timeout_seconds = run_timeout_seconds
-        self.tool_specs = subagent_tool_specs(
-            programming_tool_specs() if domain == "programming" else TOOL_SPECS)
+        # The CTF domain owns submit_flag, record_answer and the case dossier;
+        # they live in adapters/ctf and are merged onto the kernel table here.
+        # Without them the executor rejects every CTF call as an unknown tool
+        # and the model loop keeps asking for the same rejected call.
+        base_specs = (programming_tool_specs() if domain == "programming"
+                      else merged_tool_specs(TOOL_SPECS))
+        self.tool_specs = subagent_tool_specs(base_specs)
         self.tool_help = (PROGRAMMING_TOOL_HELP if domain == "programming"
                           else TOOL_HELP) + "\n" + SUBAGENT_HELP
         self.policy = local_chat_policy(work, domain)

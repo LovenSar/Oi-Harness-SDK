@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..contracts import DomainOutcome, RunResult, RunStatus
-from ..policy import CapabilityPolicy
+from ..policy import CapabilityPolicy, default_deny_rules
 from ..tools import TOOL_SPECS
 from ..tools.shell_status import is_abnormal_termination, parse_exit_code
 
@@ -31,6 +31,7 @@ def programming_policy(workspace: Path) -> CapabilityPolicy:
         PROGRAMMING_CAPABILITIES,
         workspace=str(workspace.resolve()),
         version="programming-local-v1",
+        deny_rules=default_deny_rules(),
     )
 
 

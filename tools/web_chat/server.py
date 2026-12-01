@@ -4,8 +4,12 @@ Routes:
   GET  /              single-page UI
   GET  /api/state     current messages, run status, live token counters
   GET  /api/trajectory  read-only run/turn/tool projection from the journal
+  GET  /api/queue     queued and steer messages for the session
+  GET  /api/session/recovery  interrupted / reconciliation state
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
-  POST /api/chat      {"message": "..."} starts one run in a worker thread
+  POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
+  POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
+  POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
   POST /api/approve   {"run_id", "call_id", "remember": true|false}
   POST /api/reject    {"run_id", "call_id"}
@@ -27,6 +31,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
+from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
@@ -188,6 +193,12 @@ class ChatSession:
         self.context_window = context_window
         self.compact_budget = compact_budget
         self.pending_approvals: list[dict[str, Any]] = []
+        # Queue entries wait for the next run; steers are spliced into the
+        # next model request of the active run. Both are mirrored into the
+        # journal's session_inputs table and restored on construction.
+        self.queue: list[dict[str, str]] = []
+        self.steers: list[dict[str, str]] = []
+        self._restore_pending_inputs()
         self._run_count = 0
         self._delta_chars = 0
         self._delta_events: deque[tuple[float, int]] = deque()
@@ -195,6 +206,8 @@ class ChatSession:
         self._run_output_tokens = 0
         self._run_started = 0.0
         self._attach_log_handler()
+        if self.store is not None:
+            self.pending_approvals = self._pending_approval_records()
 
     # -- journal ------------------------------------------------------
     def _ensure_session(self) -> None:
@@ -355,7 +368,7 @@ class ChatSession:
             summary=summary[:2000])
 
     # -- run ----------------------------------------------------------
-    def start_run(self, user_text: str) -> bool:
+    def start_run(self, user_text: str, *, input_id: str = "") -> bool:
         with self.lock:
             if self.busy:
                 return False
@@ -377,9 +390,366 @@ class ChatSession:
         self.messages.append({"role": "user", "content": user_text})
         self.hub.publish("user_message", text=user_text)
         self.thread = threading.Thread(target=self._run_once,
-                                       args=(user_text,), daemon=True)
+                                       args=(user_text, input_id), daemon=True)
         self.thread.start()
         return True
+
+    # -- queue and steering -------------------------------------------
+    def _restore_pending_inputs(self) -> None:
+        """Reload durable queue/steer rows after a console restart."""
+        if self.store is None:
+            return
+        try:
+            items = self.store.pending_session_inputs(self.session_id)
+        except Exception as exc:
+            self.hub.publish("log", level="warning",
+                             message=f"pending inputs were not restored: "
+                                     f"{type(exc).__name__}: {exc}")
+            return
+        for item in items:
+            entry = {"id": item["input_id"], "text": item["text"]}
+            if item["kind"] == "steer":
+                self.steers.append(entry)
+            elif item["kind"] == "queue":
+                self.queue.append(entry)
+
+    def queue_snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {"queue": [dict(item) for item in self.queue],
+                    "steers": [dict(item) for item in self.steers]}
+
+    def _store_status(self) -> str:
+        if self.store is None:
+            return ""
+        try:
+            record = self.store.get_session(self.session_id)
+        except Exception:
+            return ""
+        return str(record["status"]) if record is not None else ""
+
+    def recovery_state(self) -> dict[str, Any]:
+        """Describe whether this session needs recovery or reconciliation."""
+        if self.store is None:
+            return {"kind": "none", "status": self.status,
+                    "can_recover": False, "operations": [], "message": ""}
+        status = self._store_status() or self.status
+        if status == "interrupted":
+            return {"kind": "interrupted", "status": status, "can_recover": True,
+                    "message": "会话已中断，可尝试恢复为 idle", "operations": []}
+        if status == "running" and not self.busy:
+            return {"kind": "stale_running", "status": status, "can_recover": True,
+                    "message": "上次运行未正常收尾，可尝试恢复", "operations": []}
+        if status == "needs_reconciliation":
+            try:
+                operations = self.store.list_reconciliation_operations(self.session_id)
+            except Exception:
+                operations = []
+            return {"kind": "needs_reconciliation", "status": status,
+                    "can_recover": False,
+                    "message": f"有 {len(operations)} 个工具调用需要人工对账",
+                    "operations": operations}
+        if status == "waiting_approval":
+            return {"kind": "waiting_approval", "status": status,
+                    "can_recover": False,
+                    "message": "有工具调用等待审批，批准或拒绝后继续",
+                    "operations": []}
+        return {"kind": "none", "status": status, "can_recover": False,
+                "message": "", "operations": []}
+
+    def recover_session(self) -> dict[str, Any]:
+        """Recover a stale running or interrupted session back to a runnable state."""
+        if self.store is None:
+            return {"ok": False, "error": "journal disabled",
+                    "recovery": self.recovery_state()}
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "a run is active",
+                        "recovery": self.recovery_state()}
+        state = self.recovery_state()
+        if state["kind"] == "needs_reconciliation":
+            return {"ok": False, "error": "需要人工对账",
+                    "recovery": state, **self.queue_snapshot()}
+        if state["kind"] not in {"interrupted", "stale_running"}:
+            return {"ok": False, "error": "nothing to recover",
+                    "recovery": state, **self.queue_snapshot()}
+        try:
+            if state["kind"] == "stale_running":
+                self.store.recover_interrupted(self.session_id)
+            if self._store_status() == "interrupted":
+                reset = self.store.reset_interrupted_session(self.session_id)
+                if not reset.get("ok"):
+                    return {"ok": False,
+                            "error": reset.get("reason_code") or "reset refused",
+                            "recovery": self.recovery_state(),
+                            **self.queue_snapshot()}
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                    "recovery": self.recovery_state(), **self.queue_snapshot()}
+        self._refresh_from_journal()
+        self.status = self._store_status() or self.status
+        self.pending_approvals = self._pending_approval_records()
+        self.hub.publish("state", busy=False, status=self.status,
+                         messages=len(self.messages))
+        return {"ok": True, "status": self.status,
+                "recovery": self.recovery_state(),
+                "queue_state": self.queue_state(), **self.queue_snapshot()}
+
+    def reconcile_session(self, run_id: str, call_id: str, outcome: str,
+                          evidence: str, confirmed: bool) -> dict[str, Any]:
+        """Record one human reconciliation decision for an uncertain tool call."""
+        if self.store is None:
+            return {"ok": False, "error": "journal disabled",
+                    "recovery": self.recovery_state()}
+        if not confirmed:
+            return {"ok": False, "error": "explicit confirmation is required",
+                    "recovery": self.recovery_state()}
+        try:
+            result = self.store.reconcile_tool_call(
+                self.session_id, run_id, call_id, outcome, evidence,
+                True, "web-user")
+        except Exception as exc:
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                    "recovery": self.recovery_state(), **self.queue_snapshot()}
+        self._refresh_from_journal()
+        self.status = self._store_status() or self.status
+        self.pending_approvals = self._pending_approval_records()
+        self.hub.publish("state", busy=False, status=self.status,
+                         messages=len(self.messages))
+        return {"ok": True, "result": result,
+                "recovery": self.recovery_state(),
+                "queue_state": self.queue_state(), **self.queue_snapshot()}
+
+    def queue_state(self) -> dict[str, Any]:
+        """Explain whether the pending queue may start, and why not."""
+        store_status = self._store_status()
+        status = store_status or self.status
+        base = {"store_status": store_status, "session_status": status}
+        if self.busy:
+            return {**base, "code": "running", "reason": "运行中",
+                    "detail": "当前运行尚未结束", "can_start": False}
+        if not self.queue:
+            return {**base, "code": "empty", "reason": "队列为空",
+                    "detail": "没有待发送的队列消息", "can_start": False}
+        if status == "waiting_approval":
+            return {**base, "code": "waiting_approval", "reason": "待审批",
+                    "detail": "有工具调用等待审批，批准或拒绝后队列才会继续",
+                    "can_start": False}
+        if status == "needs_reconciliation":
+            return {**base, "code": "needs_reconciliation", "reason": "需先对账",
+                    "detail": "上次运行有副作用未知的工具，需先对账再继续",
+                    "can_start": False}
+        if status in {"interrupted", "running", "exception", "persistence_error",
+                      "protocol_error", "runtime_error"}:
+            return {**base, "code": status, "reason": "需先恢复",
+                    "detail": f"会话状态为 {status}，需先恢复或新建会话",
+                    "can_start": False}
+        if status not in {"idle", "completed", "cancelled", "max_turns",
+                          "budget_exceeded", "deadline_exceeded"}:
+            return {**base, "code": status, "reason": "暂不可继续",
+                    "detail": f"会话状态为 {status}", "can_start": False}
+        return {**base, "code": "ready", "reason": "继续",
+                "detail": "继续执行队列中的第一条消息", "can_start": True}
+
+    def enqueue(self, text: str) -> dict[str, Any]:
+        item = {"id": uuid4().hex, "text": text}
+        if self.store is not None:
+            try:
+                self.store.append_session_input(
+                    self.session_id, item["id"], "queue", text,
+                    {"kind": "queue_added", "text": text})
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}"}
+        with self.lock:
+            self.queue.append(item)
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": True, "item": dict(item)}
+
+    def add_steer(self, text: str) -> dict[str, Any]:
+        item = {"id": uuid4().hex, "text": text}
+        if self.store is not None:
+            try:
+                self.store.append_session_input(
+                    self.session_id, item["id"], "steer", text,
+                    {"kind": "steer_added", "text": text})
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}"}
+        with self.lock:
+            self.steers.append(item)
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": True, "item": dict(item)}
+
+    def take_queued(self, input_id: str) -> dict[str, Any]:
+        item = None
+        if self.store is not None:
+            try:
+                stored = self.store.take_pending_session_input(
+                    self.session_id, input_id)
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+            if stored is None:
+                return {"ok": False, "item": None,
+                        "error": "queued input already started or removed",
+                        **self.queue_snapshot()}
+            item = {"id": stored["input_id"], "text": stored["text"]}
+            with self.lock:
+                self.queue = [candidate for candidate in self.queue
+                              if candidate["id"] != input_id]
+        else:
+            with self.lock:
+                for index, candidate in enumerate(self.queue):
+                    if candidate["id"] == input_id:
+                        item = self.queue.pop(index)
+                        break
+        if item is not None:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": item is not None, "item": item, **self.queue_snapshot()}
+
+    def remove_queued(self, input_id: str) -> dict[str, Any]:
+        if self.store is not None:
+            try:
+                removed = self.store.remove_pending_session_input(
+                    self.session_id, input_id)
+            except Exception as exc:
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+            with self.lock:
+                self.queue = [candidate for candidate in self.queue
+                              if candidate["id"] != input_id]
+        else:
+            with self.lock:
+                before = len(self.queue)
+                self.queue = [candidate for candidate in self.queue
+                              if candidate["id"] != input_id]
+                removed = len(self.queue) != before
+        if removed:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": removed, **self.queue_snapshot()}
+
+    def edit_queued(self, input_id: str, text: str) -> dict[str, Any]:
+        if not text.strip():
+            return {"ok": False, "item": None,
+                    "error": "updated message must be non-empty",
+                    **self.queue_snapshot()}
+        item = None
+        if self.store is not None:
+            try:
+                stored = self.store.update_pending_session_input(
+                    self.session_id, input_id, text)
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+            if stored is None:
+                return {"ok": False, "item": None,
+                        "error": "queued input already started or removed",
+                        **self.queue_snapshot()}
+            item = {"id": stored["input_id"], "text": stored["text"]}
+            with self.lock:
+                for candidate in self.queue:
+                    if candidate["id"] == input_id:
+                        candidate["text"] = text
+                        break
+        else:
+            with self.lock:
+                for candidate in self.queue:
+                    if candidate["id"] == input_id:
+                        candidate["text"] = text
+                        item = dict(candidate)
+                        break
+        if item is not None:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": item is not None, "item": item, **self.queue_snapshot()}
+
+    def promote_queued(self, input_id: str) -> dict[str, Any]:
+        """Atomically move a queued input into the steer lane."""
+        with self.lock:
+            item = next((candidate for candidate in self.queue
+                         if candidate["id"] == input_id), None)
+        if item is None:
+            return {"ok": False, "item": None,
+                    "error": "queued input not found", **self.queue_snapshot()}
+        if self.store is not None:
+            try:
+                self.store.promote_session_input(
+                    self.session_id, input_id,
+                    {"kind": "queue_promoted", "text": item["text"]})
+            except Exception as exc:
+                return {"ok": False, "item": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        **self.queue_snapshot()}
+        with self.lock:
+            self.queue = [candidate for candidate in self.queue
+                          if candidate["id"] != input_id]
+            self.steers.append(dict(item))
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        return {"ok": True, "item": dict(item), **self.queue_snapshot()}
+
+    def _start_next_queued(self) -> None:
+        if not self.queue:
+            return
+        state = self.queue_state()
+        if not state["can_start"]:
+            self.hub.publish("log", level="warning",
+                             message=f"queue paused: {state['detail']}")
+            return
+        with self.lock:
+            if self.busy or not self.queue:
+                return
+            item = self.queue.pop(0)
+        self.hub.publish("queue_updated", **self.queue_snapshot())
+        if not self.start_run(item["text"], input_id=item["id"]):
+            with self.lock:
+                self.queue.insert(0, item)
+            self.hub.publish("queue_updated", **self.queue_snapshot())
+
+    def start_next_queued(self) -> dict[str, Any]:
+        """Resume the first pending queue item after a restart or a pause."""
+        state = self.queue_state()
+        if not state["can_start"]:
+            return {"ok": False, "error": state["reason"],
+                    "detail": state["detail"], "queue_state": state,
+                    **self.queue_snapshot()}
+        self._start_next_queued()
+        return {"ok": True, "queue_state": self.queue_state(),
+                **self.queue_snapshot()}
+
+    def _splice_steers(self, messages: list[dict[str, Any]]) -> None:
+        """Append pending steer messages before the next model request."""
+        with self.lock:
+            items = list(self.steers)
+            self.steers.clear()
+        for item in items:
+            message = {"role": "user", "content": item["text"]}
+            messages.append(message)
+            if self.messages is not messages:
+                self.messages.append(message)
+            if self.store is not None:
+                persisted = False
+                if self.active_run_id:
+                    try:
+                        self.store.append_input_message(
+                            self.session_id, self.active_run_id,
+                            item["id"], message)
+                        persisted = True
+                    except Exception:
+                        persisted = False
+                if not persisted:
+                    try:
+                        self.store.append_messages(
+                            self.session_id, [message], source="steer")
+                    except Exception as exc:
+                        self.hub.publish(
+                            "log", level="warning",
+                            message=f"steer was injected but not persisted: "
+                                    f"{type(exc).__name__}: {exc}")
+            self.hub.publish("steer_injected", text=item["text"],
+                             input_id=item["id"])
+        if items:
+            self.hub.publish("queue_updated", **self.queue_snapshot())
 
     def stop_run(self) -> dict[str, Any]:
         """Cancel the active run at the kernel's next boundary.
@@ -404,13 +774,15 @@ class ChatSession:
         return {"ok": True, "stopping": True, "run_id": run_id}
 
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
-                 start_messages: Any = (), policy: Any = None) -> AgentRuntime:
+                 start_messages: Any = (), policy: Any = None,
+                 start_input_id: str | None = None) -> AgentRuntime:
         return AgentRuntime(
             self.adapter, self.executor, messages,
             tool_specs=WEB_TOOL_SPECS,
             hooks=RuntimeHooks(on_event=self._on_event,
                                on_response=self._on_response,
                                on_stop=self._on_stop,
+                               before_model=self._splice_steers,
                                before_compact=lambda ctx: self._on_compact("before", ctx),
                                after_compact=lambda ctx: self._on_compact("after", ctx)),
             session_id=self.session_id,
@@ -421,13 +793,17 @@ class ChatSession:
             workspace=str(self.workspace),
             journal=journal,
             start_messages=start_messages,
+            start_input_id=start_input_id,
             cancel_event=self.cancel_event,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
+            auto_compact=LlmAutoCompactor(
+                self.adapter.complete,
+                complete_with_context=self.adapter.complete_with_context),
         )
 
-    def _run_once(self, user_text: str) -> None:
+    def _run_once(self, user_text: str, input_id: str = "") -> None:
         self._run_count += 1
         run_id = ""
         started = time.monotonic()
@@ -435,7 +811,8 @@ class ChatSession:
             if self.store is not None:
                 runtime = self._runtime(
                     self.messages, journal=self.store,
-                    start_messages=({"role": "user", "content": user_text},))
+                    start_messages=({"role": "user", "content": user_text},),
+                    start_input_id=input_id or None)
             else:
                 runtime = self._runtime(self.messages)
             run_id = runtime.run_id
@@ -492,8 +869,19 @@ class ChatSession:
         finally:
             with self.lock:
                 self.busy = False
+            if input_id and self.store is not None:
+                try:
+                    record = self.store.get_session_input(self.session_id, input_id)
+                except Exception:
+                    record = None
+                if record is not None and record.get("status") == "pending":
+                    with self.lock:
+                        if all(item["id"] != input_id for item in self.queue):
+                            self.queue.insert(0, {"id": input_id, "text": user_text})
+                    self.hub.publish("queue_updated", **self.queue_snapshot())
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+            self._start_next_queued()
 
     # -- providers ----------------------------------------------------
     def _capabilities_payload(self) -> dict[str, Any] | None:
@@ -691,6 +1079,7 @@ class ChatSession:
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+            self._start_next_queued()
 
     def reject(self, run_id: str, call_id: str) -> dict[str, Any]:
         if self.store is None:
@@ -714,6 +1103,7 @@ class ChatSession:
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
+            self._start_next_queued()
 
     # -- settings -----------------------------------------------------
     def set_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -800,6 +1190,11 @@ class ChatSession:
                 "pending_approvals": self.pending_approvals,
                 "subagents": self.subagent_bridge.snapshot(),
                 "last_run": dict(self.last_run),
+                "queue": [dict(item) for item in self.queue],
+                "steers": [dict(item) for item in self.steers],
+                "store_status": self._store_status(),
+                "queue_state": self.queue_state(),
+                "recovery": self.recovery_state(),
             }
 
     def reset(self) -> None:
@@ -822,7 +1217,10 @@ class ChatSession:
                 self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
             self.status = "idle"
             self.pending_approvals = []
+            self.queue = []
+            self.steers = []
         self.hub.publish("reset")
+        self.hub.publish("queue_updated", queue=[], steers=[])
         self.hub.publish("state", busy=False, status=self.status,
                          messages=len(self.messages))
 
@@ -920,6 +1318,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/trajectory":
             self._trajectory_json()
             return
+        if path == "/api/queue":
+            payload = self.session.queue_snapshot()
+            payload["queue_state"] = self.session.queue_state()
+            self._json(payload)
+            return
+        if path == "/api/session/recovery":
+            self._json(self.session.recovery_state())
+            return
         if path == "/api/sessions":
             self._json(self.manager.snapshot())
             return
@@ -956,9 +1362,48 @@ class ChatHandler(BaseHTTPRequestHandler):
             if not text:
                 self._json({"error": "message is required"}, 400)
                 return
+            mode = str(body.get("mode") or "send").lower()
+            if mode in {"queue", "steer"} and self.session.busy:
+                result = (self.session.enqueue(text) if mode == "queue"
+                          else self.session.add_steer(text))
+                if not result.get("ok"):
+                    self._json(result, 500)
+                    return
+                payload = self.session.queue_snapshot()
+                payload.update({"accepted": True, "mode": mode,
+                                "item": result["item"]})
+                self._json(payload, 202)
+                return
             accepted = self.session.start_run(text)
-            self._json({"accepted": accepted, "busy": self.session.busy},
-                       202 if accepted else 409)
+            self._json({"accepted": accepted, "busy": self.session.busy,
+                        "mode": "send"}, 202 if accepted else 409)
+            return
+        if path == "/api/queue/take":
+            self._json(self.session.take_queued(str(body.get("id") or "")))
+            return
+        if path == "/api/queue/remove":
+            self._json(self.session.remove_queued(str(body.get("id") or "")))
+            return
+        if path == "/api/queue/edit":
+            self._json(self.session.edit_queued(
+                str(body.get("id") or ""), str(body.get("message") or "")))
+            return
+        if path == "/api/queue/promote":
+            self._json(self.session.promote_queued(str(body.get("id") or "")))
+            return
+        if path == "/api/queue/start":
+            self._json(self.session.start_next_queued())
+            return
+        if path == "/api/session/recover":
+            self._json(self.session.recover_session())
+            return
+        if path == "/api/session/reconcile":
+            self._json(self.session.reconcile_session(
+                str(body.get("run_id") or ""),
+                str(body.get("call_id") or ""),
+                str(body.get("outcome") or ""),
+                str(body.get("evidence") or ""),
+                bool(body.get("confirmed"))))
             return
         if path == "/api/stop":
             self._json(self.session.stop_run())
@@ -1030,7 +1475,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             if not callable(delete):
                 self._json({"error": "session deletion is not available"}, 400)
                 return
-            result = delete(str(body.get("session_id") or ""))
+            result = delete(str(body.get("session_id") or ""),
+                            str(body.get("name") or ""))
             if not result.get("ok"):
                 self._json(result, 400)
                 return

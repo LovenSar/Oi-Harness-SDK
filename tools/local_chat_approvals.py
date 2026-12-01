@@ -108,6 +108,10 @@ class ChatApprovalMixin:
         runtime = AgentRuntime(
             LegacyModelAdapter(self.agent), ChatToolExecutor(self, calls_by_id, results_by_id),
             deepcopy(self.messages),
+            # The resumed call is authorized against the registered spec, so the
+            # continuation runtime needs the same tool surface as the run that
+            # asked for approval.
+            tool_specs=self.tool_specs,
             hooks=RuntimeHooks(on_event=on_event, on_response=on_response,
                                after_results=after_history, history_lock=self._lock),
             session_id=self.session_id, deadline=(

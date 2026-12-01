@@ -12,6 +12,7 @@ import unittest
 from oi_core.contracts import ToolCall, ToolHookDecision, ToolResult
 from oi_core.engine.adapters import RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
+from oi_core.extensions.hooks import LifecycleHookContext
 from oi_core.engine.tools import ToolExecutionMixin
 from oi_core.policy import AllowAllPolicy, PolicyRequest
 from oi_core.tools._core import TOOL_SPECS
@@ -95,7 +96,8 @@ class RuntimeHooksSplitTests(unittest.TestCase):
     def test_default_before_tool_allows_and_before_stop_abstains(self):
         hooks = RuntimeHooks()
         self.assertTrue(hooks.call("before_tool", object()).allow)
-        self.assertIsNone(hooks.call("before_stop", object()))
+        context = LifecycleHookContext("s", "r", "stop", "completed", "", 1)
+        self.assertIsNone(hooks.call("before_stop", context))
         with self.assertRaises(ValueError):
             hooks.call("no_such_event", object())
 
@@ -103,11 +105,24 @@ class RuntimeHooksSplitTests(unittest.TestCase):
         hooks = RuntimeHooks(before_stop=lambda _context: ToolHookDecision(
             False, reason="keep going", force_continue=True))
 
-        decision = hooks.call("before_stop", object())
+        context = LifecycleHookContext("s", "r", "stop", "completed", "", 1)
+        decision = hooks.call("before_stop", context)
 
         self.assertFalse(decision.allow)
         self.assertTrue(decision.force_continue)
         self.assertEqual(decision.reason, "keep going")
+
+    def test_force_continue_survives_decision_chain_merge(self):
+        hooks = RuntimeHooks(before_stop=lambda _context: ToolHookDecision(True))
+        hooks.register("before_stop", HookRegistration(
+            "user", lambda _context: ToolHookDecision(
+                False, reason="continue", force_continue=True)))
+        context = LifecycleHookContext("s", "r", "stop", "completed", "", 1)
+
+        decision = hooks.call("before_stop", context)
+
+        self.assertFalse(decision.allow)
+        self.assertTrue(decision.force_continue)
 
 
 class ToolExecutionSplitTests(unittest.TestCase):

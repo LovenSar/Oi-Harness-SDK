@@ -123,7 +123,7 @@ def web_chat_server():
             if self.path == "/retry-429/v1/chat/completions":
                 n = self._bump(self.path)
                 if n == 1:
-                    self._send(429, "application/json", b'{"error":"rate limited"}',
+                    self._send(503, "application/json", b'{"error":"transient unavailable"}',
                                headers={"Retry-After": "0"})
                     return
                 if n == 2:
@@ -138,13 +138,19 @@ def web_chat_server():
             if self.path == "/retry-blocking-429/v1/chat/completions":
                 n = self._bump(self.path)
                 if n == 1:
-                    self._send(429, "application/json", b'{"error":"slow down"}',
+                    self._send(503, "application/json", b'{"error":"slow down"}',
                                headers={"Retry-After": "0"})
                     return
                 self._send(200, "application/json", dumps_bytes({
                     "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 5, "completion_tokens": 1},
                 }))
+                return
+
+            if self.path == "/surface-429/v1/chat/completions":
+                self._bump(self.path)
+                self._send(429, "application/json", b'{"error":"rate limited"}',
+                           headers={"Retry-After": "2"})
                 return
 
             if self.path == "/too-large/v1/chat/completions":
@@ -231,7 +237,7 @@ def web_chat_server():
             if self.path == "/anthropic-retry/v1/messages":
                 n = self._bump(self.path)
                 if n == 1:
-                    self._send(429, "application/json", b'{"error":"limit"}',
+                    self._send(503, "application/json", b'{"error":"limit"}',
                                headers={"Retry-After": "0"})
                     return
                 self._send(200, "text/event-stream", (
@@ -365,13 +371,24 @@ def test_openai_retries_429_and_529_and_honors_budget(web_chat_server):
         assert b_resp.text == "ok"
         assert b_resp.request_attempts == 2
 
-        # Budget exhaustion stops retrying on second attempt.
+        # HTTP 429 surfaces immediately as RATE_LIMIT with Retry-After so core decides backoff/fallback.
+        rl = OpenAIChatAdapter(
+            base_url=base + "/surface-429/v1", model="m", stream=True, max_attempts=3
+        )
+        with pytest.raises(ModelRequestError) as rl_exc:
+            rl.complete([{"role": "user", "content": "rate-limit"}])
+        assert rl_exc.value.kind is ModelErrorKind.RATE_LIMIT
+        assert rl_exc.value.retryable is True
+        assert rl_exc.value.retry_after == 2.0
+        assert state["attempts"]["/surface-429/v1/chat/completions"] == 1
+
+        # Budget exhaustion stops retrying on second attempt with BUDGET_EXCEEDED.
         state["attempts"]["/retry-429/v1/chat/completions"] = 0
         admissions = iter([True, False])
         ctx = ModelRequestContext(None, lambda: next(admissions))
         with pytest.raises(ModelRequestError) as exc_info:
             adapter.complete_with_context([{"role": "user", "content": "retry"}], ctx)
-        assert exc_info.value.kind is ModelErrorKind.RATE_LIMIT
+        assert exc_info.value.kind is ModelErrorKind.BUDGET_EXCEEDED
         assert state["attempts"]["/retry-429/v1/chat/completions"] == 1
 
 
@@ -518,7 +535,7 @@ def test_anthropic_omits_empty_text_blocks_and_streams_and_retries(web_chat_serv
         assert resp.reasoning == "hmm"
         assert deltas == [("reasoning", "hmm"), ("content", "clean")]
 
-        # Retry on 429.
+        # Retry on 503.
         retry_adapter = AnthropicMessagesAdapter(
             base_url=base + "/anthropic-retry/v1", model="m", stream=True, max_attempts=2
         )
