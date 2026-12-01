@@ -4,7 +4,7 @@
     ".dockerignore": "2f9d8306da38ec17ce4a64646fbcc28dc61f57049a6af5e90fd22294510fec76",
     ".env.example": "c1c424f4d0ac1593e97213d2ec44d6e56b789c99f9f972db4c9d6bad329fd53b",
     ".gitattributes": "f50bc3e9e691903123d5bcd1e35471c5ba3c650282286e2544e75dae077fd99d",
-    ".github/workflows/verify.yml": "7a8b61e8b49f35f8e73fe6807a4f2629b212bb2410f27c0bb99bc4c6c4b23a01",
+    ".github/workflows/verify.yml": "ef3cf2dd4fa4de1a595c32cd9a747a7d8c92cea44ea0488166838b4ff13104d2",
     ".gitignore": "98dba54ff147ef756723bee28f6e520461453966b99f0ce67c15d512b4e79b42",
     "AGENTS.md": "5915212c55e0cc724a451ae5882ae05482980c61ce37c4aa534208e4649e9a11",
     "CORE_MIGRATION_TODO.md": "cbe058ef0b96f05cf861185fcd831f3397127e055e34ab0c661376264862e9b3",
