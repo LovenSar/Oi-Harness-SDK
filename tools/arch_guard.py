@@ -1,17 +1,16 @@
-#!/usr/bin/env python3
 """L2 static & AST architecture guardrail (ratchet-enforced) for Oi-CTF-Harness."""
 from __future__ import annotations
 
 import argparse
 import ast
-from collections import defaultdict
-from dataclasses import asdict, dataclass
 import json
-from pathlib import Path
 import re
 import shlex
 import sys
-from typing import Callable, Iterable
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 FORBIDDEN_OI_CORE_IMPORTS: frozenset[str] = frozenset({
     "adapters",
