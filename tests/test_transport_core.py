@@ -6,7 +6,7 @@ from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -21,6 +21,9 @@ from oi_core.orchestration.commander import (
 from oi_core.transport.http import (
     RETRYABLE_STATUS_CODES,
     RequestCancelledError,
+    _RequestDeadline,
+    _SSL_CONTEXT_CACHE,
+    _resolve_verify_context,
     classify_http_status,
     close_pooled_clients,
     get_client,
@@ -28,6 +31,7 @@ from oi_core.transport.http import (
     jittered_backoff,
     openai_chat_base,
     parse_retry_after,
+    proxy_for_url,
     read_bounded_bytes,
     request_bytes,
     sleep_with_cancel,
@@ -438,3 +442,50 @@ def test_commander_retries_transient_errors_and_honors_cancel(loopback_server):
             slow_cmd.advise({}, cancel_event=cancel_inflight)
         stopper.join(timeout=1)
         assert time.monotonic() - started < 1.0
+
+
+def test_http_pool_key_ignores_timeout_and_honors_proxy_port_and_ssl_env(monkeypatch):
+    close_pooled_clients()
+    try:
+        # Shrinking deadlines / varied timeouts share one pooled client instead of leaking.
+        assert get_client(timeout=12.0) is get_client(timeout=0.35)
+
+        # Port-specific NO_PROXY rules preserve host:port without bypassing sibling ports.
+        bypassed: list[str] = []
+        monkeypatch.setattr(
+            "urllib.request.getproxies",
+            lambda: {"https": "http://127.0.0.1:8888", "http": "http://127.0.0.1:8888"},
+        )
+
+        def fake_bypass(target: str) -> bool:
+            bypassed.append(target)
+            return target in {"example.test:8000", "[::1]:8000"}
+
+        monkeypatch.setattr("urllib.request.proxy_bypass", fake_bypass)
+        assert proxy_for_url("https://example.test:8000/v1") is None
+        assert proxy_for_url("https://example.test:9000/v1") == "http://127.0.0.1:8888"
+        assert proxy_for_url("https://[::1]:8000/v1") is None
+        assert bypassed == ["example.test:8000", "example.test:9000", "[::1]:8000"]
+
+        # Private-CA SSL_CERT_FILE builds & caches a dedicated context despite trust_env=False.
+        monkeypatch.setenv("SSL_CERT_FILE", "/tmp/nonexistent-custom-ca.pem")
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        with patch("oi_core.transport.http.ssl.create_default_context") as create_ctx:
+            sentinel_ctx = object()
+            create_ctx.return_value = sentinel_ctx
+            assert _resolve_verify_context(True) is sentinel_ctx
+            create_ctx.assert_called_once_with(
+                cafile="/tmp/nonexistent-custom-ca.pem",
+                capath=None,
+            )
+
+        # _RequestDeadline.untrack_stream stops abort from closing released pooled streams.
+        stream = MagicMock()
+        tracker = _RequestDeadline(deadline=time.monotonic() + 5.0)
+        tracker.track_stream(stream)
+        tracker.untrack_stream(stream)
+        tracker._abort()
+        stream.close.assert_not_called()
+    finally:
+        close_pooled_clients()
+        assert _SSL_CONTEXT_CACHE == {}

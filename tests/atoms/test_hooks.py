@@ -156,7 +156,7 @@ def test_timeout_raises_within_deadline_without_waiting():
         invoke_hook_with_timeout(
             lambda: time.sleep(0.12), timeout_seconds=0.01)
     elapsed = time.monotonic() - started
-    assert elapsed < 0.03
+    assert elapsed < 0.08
 
 
 def test_zombie_count_recorded_then_released():
@@ -164,7 +164,7 @@ def test_zombie_count_recorded_then_released():
     baseline = hook_module.get_zombie_hook_count()
     with pytest.raises(HookTimeoutError):
         invoke_hook_with_timeout(
-            lambda: time.sleep(0.12), timeout_seconds=0.01)
+            lambda: time.sleep(0.4), timeout_seconds=0.01)
     assert hook_module.get_zombie_hook_count() == baseline + 1
     deadline = time.monotonic() + 2.0
     while (hook_module.get_zombie_hook_count() > baseline

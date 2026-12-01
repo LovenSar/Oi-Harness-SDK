@@ -16,7 +16,7 @@ from aovs.experiments import preservation_score,paired_bootstrap,PolicyRegistry,
 class Base(unittest.TestCase):
     runtime_mode="core"
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.w=Workbench(self.root,lock=False,runtime_mode=self.runtime_mode);self.s=self.w.store
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.w=Workbench(self.root,lock=False,runtime_mode=self.runtime_mode);self.s=self.w.store
         self.p=self.s.create_project('研究验收','必须保留条件与反证',False);self.pid=self.p['id']
         self.src=self.s.add_source(self.pid,'重要资料','KEYTERM 只在Linux测试。\n没有进行Windows验证。\n本例不代表通用性能。','source:A')
     def tearDown(self):self.w.close();self.tmp.cleanup()

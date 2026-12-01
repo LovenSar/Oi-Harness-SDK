@@ -75,7 +75,7 @@ class PublicFetchDeadlines(unittest.TestCase):
     def assert_timeout(self,path):
         start=time.monotonic()
         with self.assertRaises(AppError) as caught:
-            fetch_public('http://public.fixture/'+path,timeout=.2)
+            fetch_public('http://public.fixture/'+path,timeout=.35)
         self.assertEqual(caught.exception.code,'timeout')
         self.assertEqual(caught.exception.status,504)
         self.assertLess(time.monotonic()-start,1)

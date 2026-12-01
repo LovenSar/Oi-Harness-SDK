@@ -19,7 +19,7 @@ class Clock:
 class Base(unittest.TestCase):
     runtime_mode="core"
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.w=Workbench(self.root,lock=False,runtime_mode=self.runtime_mode)
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.w=Workbench(self.root,lock=False,runtime_mode=self.runtime_mode)
         self.s=self.w.store;self.m=self.w.missions;self.clock=Clock();self.m.clock=self.clock
         self.pid=self.s.create_project('托管测试','不可丢失条件与反证',False)['id']
         self.src=self.s.add_source(self.pid,'资料','只在Linux离线测试。\n没有真实模型验证。','demo:src')

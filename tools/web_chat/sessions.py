@@ -66,7 +66,7 @@ def _open_readonly_sqlite(path: Path) -> sqlite3.Connection:
     uri = f"file:{path.as_posix()}?mode=ro"
     try:
         from oi_core.storage.sqlite_util import open_sqlite
-        connection = open_sqlite(uri, uri=True, timeout=5.0)
+        connection = open_sqlite(uri, uri=True, timeout=5.0, read_only=True)
     except (ImportError, TypeError):
         connection = sqlite3.connect(uri, uri=True, timeout=5.0)
     connection.execute("PRAGMA busy_timeout=5000")

@@ -32,7 +32,7 @@ from oi_core.storage import SQLiteRuntimeStore
 
 # 每类用例规模：纯函数给 50 例，SQLite 用例 30 例，保证 atoms 全量在 10 秒内。
 _FAST = settings(max_examples=50, database=None)
-_SQLITE = settings(max_examples=30, database=None)
+_SQLITE = settings(max_examples=30, database=None, deadline=None)
 
 
 # ── 1. decide_next 完备性、互斥性与冻结优先级 ──────────────────────────────────

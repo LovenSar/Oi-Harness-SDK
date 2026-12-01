@@ -71,7 +71,7 @@ class ProfileTests(unittest.TestCase):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name);self.w=Workbench(self.path,lock=False);self.s=self.w.store;self.m=self.w.missions
+        self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name).resolve();self.w=Workbench(self.path,lock=False);self.s=self.w.store;self.m=self.w.missions
         self.pid=self.s.create_project('research','preserve conditions',False)['id'];self.s.add_source(self.pid,'evidence','This is a fixture.\nNot a real model result.','fixture:test')
         self.w.config.save_profile(research_profile());self.t=time.time();self.m.clock=lambda:self.t
     def tearDown(self):self.w.close();self.tmp.cleanup()

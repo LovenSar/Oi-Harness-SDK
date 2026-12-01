@@ -5,7 +5,10 @@ import json
 from copy import deepcopy as _copy_deepcopy
 from dataclasses import dataclass, fields as dataclass_fields, is_dataclass
 import threading
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Sequence
+
+if TYPE_CHECKING:
+    from ..policy import PolicyDecision
 
 # 确定性 deepcopy 统计（次数 + 序列化字节量），供测试度量，不用 wall time。
 # 默认关闭：生产热路径不整份拷贝、不为字节统计做 json.dumps，也不计入计数器。

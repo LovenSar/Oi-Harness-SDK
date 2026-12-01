@@ -611,3 +611,31 @@ def test_providers_fetch_models_via_httpx_transport(web_chat_server):
 
         with pytest.raises(ValueError, match="model catalog is not a list"):
             fetch_models(base + "/models-bad-shape", timeout=5.0)
+
+
+def test_openai_sse_terminates_immediately_on_done():
+    class DoneThenExplodeResponse:
+        status_code = 200
+        headers = {"Content-Type": "text/event-stream"}
+        reason_phrase = "OK"
+        extensions = {}
+
+        def iter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}'
+            yield ""
+            yield "data: [DONE]"
+            yield ""
+            raise AssertionError("must not read past [DONE] sentinel")
+
+    from contextlib import contextmanager
+    from tools.web_chat.model import OpenAIChatAdapter
+
+    @contextmanager
+    def fake_stream(*_args, **_kwargs):
+        yield DoneThenExplodeResponse()
+
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m", stream=True)
+    with patch("tools.web_chat.model.stream_request", fake_stream), \
+            patch("urllib.request.getproxies", return_value={}):
+        resp = adapter.complete([{"role": "user", "content": "x"}])
+    assert resp.text == "hello"

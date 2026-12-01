@@ -5,9 +5,10 @@ import json
 import threading
 import unittest
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 
-from tools.web_chat.sessions import SessionManager
+from tools.web_chat.sessions import SessionManager, _open_readonly_sqlite
 
 
 class SessionManagerTests(unittest.TestCase):
@@ -196,6 +197,25 @@ class SessionManagerTests(unittest.TestCase):
                 self.assertEqual(len(snapshot["sessions"]), 1 + 4 * 5)
             finally:
                 manager.close_all()
+
+    def test_open_readonly_sqlite_preserves_rollback_journal_without_writing(self):
+        with TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "journal.sqlite"
+            writer = sqlite3.connect(db_path)
+            writer.execute("PRAGMA journal_mode=DELETE")
+            writer.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)")
+            writer.execute("INSERT INTO items (val) VALUES ('ok')")
+            writer.commit()
+            writer.close()
+
+            ro = _open_readonly_sqlite(db_path)
+            try:
+                rows = ro.execute("SELECT val FROM items").fetchall()
+                self.assertEqual([r[0] for r in rows], ["ok"])
+                with self.assertRaises(sqlite3.OperationalError):
+                    ro.execute("INSERT INTO items (val) VALUES ('fail')")
+            finally:
+                ro.close()
 
 
 if __name__ == "__main__":

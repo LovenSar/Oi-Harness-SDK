@@ -12,7 +12,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..budget import CheckpointedRequestBudget
 from ..context import LlmAutoCompactor, OverflowRecovery

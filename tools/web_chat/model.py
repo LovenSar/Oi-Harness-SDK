@@ -723,7 +723,9 @@ class OpenAIChatAdapter:
                                     request_attempts=attempt,
                                 )
                             stripped = data.strip()
-                            if not stripped or stripped == "[DONE]":
+                            if stripped == "[DONE]":
+                                break
+                            if not stripped:
                                 continue
                             if timing is not None and "first_byte_at" not in timing:
                                 timing["first_byte_at"] = time.monotonic()

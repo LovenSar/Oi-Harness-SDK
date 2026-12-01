@@ -332,5 +332,20 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("FLAG{redacted}", cleaned)
 
 
+class KbDirFallbackTests(unittest.TestCase):
+    def test_kb_dir_falls_back_to_repo_knowledge_when_container_dir_missing(self):
+        orig_is_dir = Path.is_dir
+
+        def fake_is_dir(path_obj: Path) -> bool:
+            if path_obj == Path("/app/knowledge"):
+                return False
+            return orig_is_dir(path_obj)
+
+        with patch.dict(os.environ, {"CTFY_KB_DIR": ""}, clear=False), \
+                patch.object(Path, "is_dir", fake_is_dir):
+            resolved = knowledge.kb_dir()
+        self.assertEqual(resolved, knowledge._repo_root() / "knowledge")
+
+
 if __name__ == "__main__":
     unittest.main()

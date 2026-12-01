@@ -281,9 +281,13 @@ def decode_tool_output(raw: bytes, final: bool = True) -> str:
     """Decode tool output as UTF-8, then as the local ANSI code page."""
     encodings = ["utf-8"]
     preferred = locale.getpreferredencoding(False)
-    if preferred and preferred.lower().replace("-", "_") not in {"utf_8", "utf8"}:
+    norm = preferred.lower().replace("-", "_") if preferred else ""
+    western = {"cp1252", "windows_1252", "latin_1", "latin1", "iso8859_1", "iso_8859_1", "ascii"}
+    if norm and norm not in {"utf_8", "utf8"} and norm not in western:
         encodings.append(preferred)
     encodings.append("gb18030")
+    if norm in western:
+        encodings.append(preferred)
     for encoding in encodings:
         try:
             decoder = codecs.getincrementaldecoder(encoding)("strict")

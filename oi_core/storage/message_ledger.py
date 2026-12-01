@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    import sqlite3
 
 from ..storage_common import RuntimeStoreError, encode_json as _json
 

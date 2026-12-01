@@ -1019,6 +1019,13 @@ class BashToolTests(unittest.TestCase):
     def test_decode_falls_back_to_gb18030(self):
         self.assertEqual(agent._decode_tool_output("中文".encode("gbk")), "中文")
 
+    def test_decode_prefers_gb18030_over_cp1252_western_codepage(self):
+        from agent_runtime.domains.ctf_tools import files as ctf_files
+
+        with patch("locale.getpreferredencoding", return_value="cp1252"):
+            self.assertEqual(agent._decode_tool_output("中文".encode("gbk")), "中文")
+            self.assertEqual(ctf_files.decode_file_text("中文内容".encode("gbk")), "中文内容")
+
     def test_decode_drops_incomplete_trailing_character(self):
         raw = "中文".encode("utf-8")[:-1]
         self.assertEqual(agent._decode_tool_output(raw, final=False), "中")
