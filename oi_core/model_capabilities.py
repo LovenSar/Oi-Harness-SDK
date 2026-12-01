@@ -57,7 +57,7 @@ _OUTPUT_KEYS = (
 )
 
 
-def _positive_int(value: Any) -> int | None:
+def positive_int(value: Any) -> int | None:
     """Return a positive int, or None when the value is missing/invalid.
 
     Booleans are rejected on purpose: ``True`` must not be read as ``1`` for a
@@ -71,6 +71,9 @@ def _positive_int(value: Any) -> int | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return parsed if parsed > 0 else None
+
+
+_positive_int = positive_int
 
 
 def _strict_bool(value: Any) -> bool | None:
@@ -317,5 +320,6 @@ __all__ = [
     "ModelCapabilities",
     "capabilities_from_catalog",
     "catalog_entry",
+    "positive_int",
     "resolve_model_capabilities",
 ]

@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Mapping, NamedTuple
+
+from ..storage_common import bounded_after as _bounded_after, bounded_limit
 
 DEFAULT_LIMIT = 300
 MAX_LIMIT = 1000
@@ -114,20 +117,7 @@ CONTEXT_KINDS = frozenset({
 })
 
 
-def _bounded_limit(value: Any) -> int:
-    try:
-        limit = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_LIMIT
-    return max(1, min(MAX_LIMIT, limit))
-
-
-def _bounded_after(value: Any) -> int:
-    try:
-        after = int(value)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, after)
+_bounded_limit = partial(bounded_limit, default=DEFAULT_LIMIT, maximum=MAX_LIMIT)
 
 
 def _decode(value: Any, default: Any) -> Any:

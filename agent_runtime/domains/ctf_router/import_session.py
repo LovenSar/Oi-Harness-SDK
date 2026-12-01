@@ -16,19 +16,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from .board import RouterBoard
 from .contracts import Challenge, Fact, CHALLENGE_SOLVED
+from .supervisor_support import read_json_file
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
+_read_json = partial(read_json_file, dict_only=True)
 
 
 def _stable_id(session: str, kind: str, index: int, text: str) -> str:

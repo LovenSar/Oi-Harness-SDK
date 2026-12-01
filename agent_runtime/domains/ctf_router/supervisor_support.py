@@ -11,6 +11,8 @@ import re
 from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping, MutableSequence
 
+from oi_core.storage_common import read_json_file, safe_float, safe_int
+
 from .board import RouterBoard
 from .contracts import BoardError, DEFAULT_LEASE_TTL_SECONDS, WorkerReport
 
@@ -177,5 +179,5 @@ __all__ = [
     "NOT_RUNNING_RE", "add_artifacts", "capacity_limit", "challenge_metadata",
     "close_recorded", "container_maybe_running", "handoff_intent_fields",
     "handoff_recorded", "lease_seconds", "queue_report_flags",
-    "store_report_facts",
+    "read_json_file", "safe_float", "safe_int", "store_report_facts",
 ]

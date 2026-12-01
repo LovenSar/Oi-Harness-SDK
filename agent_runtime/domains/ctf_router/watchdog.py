@@ -19,8 +19,11 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
+
+from .supervisor_support import read_json_file
 
 DEFAULT_STALE_SECONDS = 180.0
 DEFAULT_POLL_SECONDS = 5.0
@@ -102,12 +105,7 @@ def terminate_tree(pid: Any) -> bool:
     return True
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
+_read_json = partial(read_json_file, dict_only=True)
 
 
 def _write_json(path: Path, value: Mapping[str, Any]) -> None:

@@ -29,47 +29,26 @@ sys.path.insert(0, str(ROOT))
 from platform_client import Platform  # noqa: E402
 from vpn_setup import configure_dns, target_hosts  # noqa: E402
 
+try:  # noqa: E402
+    from ._commander_common import (
+        _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
+        truthy, write_json,
+    )
+except ImportError:  # noqa: E402
+    try:
+        from deployment._commander_common import (
+            _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
+            truthy, write_json,
+        )
+    except ImportError:
+        sys.path.insert(0, str(SELF / "deployment"))
+        from _commander_common import (
+            _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
+            truthy, write_json,
+        )
+
 VPN_DIR = SELF / "vpn"
 _vpn_interfaces: dict[str, dict[str, Any]] = {}
-
-
-def load_env(path: Path) -> None:
-    """Load the runtime env; systemd only gives the startup snapshot."""
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return
-    for raw in lines:
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        key, value = line.split("=", 1)
-        if key.strip():
-            os.environ[key.strip()] = value.strip().strip('"').strip("'")
-
-
-def env(name: str, default: str = "") -> str:
-    return (os.environ.get(name) or default).strip()
-
-
-def truthy(name: str, default: bool = False) -> bool:
-    raw = env(name)
-    if not raw:
-        return default
-    return raw.lower() not in {"0", "false", "no", "off"}
-
-
-def safe_name(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)[:80] or "task"
-
-
-def write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{time.monotonic_ns()}")
-    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def platform() -> Platform:
@@ -91,17 +70,6 @@ def is_solved(challenge: dict[str, Any]) -> bool:
 
 def is_closed(challenge: dict[str, Any]) -> bool:
     return bool(challenge.get("closed") or challenge.get("is_closed"))
-
-
-def difficulty_rank(challenge: dict[str, Any]) -> int:
-    raw = str(challenge.get("difficulty") or "").lower()
-    if raw in {"easy", "1", "beginner", "intro"}:
-        return 0
-    if raw in {"medium", "2"}:
-        return 2
-    if raw in {"hard", "3"}:
-        return 4
-    return 3
 
 
 def pick_challenge(challenges: list[dict[str, Any]], wanted: str = "",
@@ -170,14 +138,6 @@ def endpoints(instance: dict[str, Any]) -> list[dict[str, Any]]:
 def questions_for(challenge: dict[str, Any], instance: dict[str, Any] | None) -> list[dict[str, Any]]:
     source = (instance or {}).get("questions") or challenge.get("questions") or []
     return [dict(q) for q in source if isinstance(q, dict) and q.get("id")]
-
-
-def _run(args: list[str], timeout: int = 8) -> bool:
-    try:
-        return subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
 
 
 def ensure_vpn(platform_client: Platform, instance: dict[str, Any]) -> dict[str, Any]:
@@ -278,18 +238,6 @@ def build_task(platform_client: Platform, challenge: dict[str, Any],
     }
     write_json(work / "task.json", task)
     return task
-
-
-def _openai_provider() -> tuple[str, str, str]:
-    """Pick an OpenAI-compatible endpoint; the OI env defaults to Anthropic paths."""
-    key = env("OI_SELF_LLM_API_KEY") or env("LLM_FALLBACK_API_KEY") or env("LLM_API_KEY")
-    base = env("OI_SELF_LLM_BASE_URL") or env("LLM_FALLBACK_BASE_URL") or env("LLM_BASE_URL")
-    model = env("OI_SELF_LLM_MODEL") or env("LLM_FALLBACK_MODEL") or env("LLM_MODEL")
-    if "/anthropic" in base:
-        base = base.split("/anthropic", 1)[0]
-    if not key or not base or not model:
-        raise RuntimeError("no OpenAI-compatible LLM_API_KEY/LLM_BASE_URL/LLM_MODEL")
-    return key, base.rstrip("/"), model
 
 
 def worker_env(work: Path, allow_submit: bool, timeout: int) -> dict[str, str]:
