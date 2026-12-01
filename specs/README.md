@@ -1,17 +1,101 @@
 # specs 形式化模型说明
 
-本目录为 Oi-CTF-Harness 内核补的三个轻量形式化模型，只覆盖与领域无关的运行时契约：
+本目录登记 Oi-CTF-Harness 的运行时契约模型：六个 TLA+ 状态模型与两个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
-1. **TLA+**：run 生命周期 × 崩溃点 × 恢复流程（`RunRecovery.tla` / `.cfg`）。
-2. **TLA+**：轮次内终态归集 × 轮次用尽（`TurnTermination.tla` / `.cfg`）。
-3. **Alloy**：运行账本热表 / 归档表之间的引用完整性（`LedgerIntegrity.als`）。
+当前模型索引：
 
-三个模型均不覆盖高效性：没有计时断言、没有性能阈值。模型依据仓库内真实实现抽取，对应代码：
+- **TLA+ run 恢复**：`RunRecovery.tla/.cfg`，对应 `oi_core/storage/recovery.py`、run 消息落账与 checkpoint。
+- **TLA+ 轮次终态**：`TurnTermination.tla/.cfg`，对应 `oi_core/engine/loop.py` 的终态归集。
+- **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的预算、回执和终态。
+- **TLA+ 工具失败闸门**：`ToolFailureTermination.tla/.cfg`，对应 `oi_core/engine/loop.py`、`control.py` 与 `runtime.py`。
+- **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
+- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
+- **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
+- **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
 
-- `oi_core/storage/recovery.py`（`recover_interrupted`：`running` 调用 → `unknown`，`prepared` 调用 → `not_started`；恢复落点 `needs_reconciliation` / `waiting_approval` / `interrupted`）。
-- `oi_core/engine/loop.py`（`_run`：`pending_terminal` 的设置与清除；循环因轮次用尽退出后的终态归集）。
-- `oi_core/storage/_core.py`（各热表 / 归档表结构与主键）。
-- `oi_core/storage/archive.py`（先写归档表、计数核对通过后再删热表；未完成调用不进归档表）。
+## 近期内核改动不变量登记
+
+每个 ID 唯一对应一个 `.cfg` 中的检查名；形式化表达以同名 `.tla` operator 为准，避免在登记表复制第二份公式。边界条件、实现映射、工具版本和检查结果随该行记录。`CHECK_DEADLOCK FALSE` 的模型不把死锁检查结果计作通过。
+
+### TFR：工具失败闸门
+
+实现位置：`oi_core/engine/loop.py`（失败键、拒绝上限与闸门终态）、`oi_core/engine/control.py`（决策表）、`oi_core/engine/runtime.py`（失败键账目）。正式检查名位于 `ToolFailureTermination.cfg:3-19`，表达式位于 `ToolFailureTermination.tla`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| TFR-01 | `InvStatusAllowed` | run 状态始终属于允许集合。 |
+| TFR-02 | `InvRequestBound` | 模型请求数不超过有限上界。 |
+| TFR-03 | `InvCallIdsIncrease` | call id 按模型规则递增且不复用。 |
+| TFR-04 | `InvBatchWidthBound` | 单批工具调用宽度不越界。 |
+| TFR-05 | `InvCurrentToolNameKnown` | 当前工具名属于抽象域。 |
+| TFR-06 | `InvCurrentArgumentKnown` | 当前参数键属于抽象域。 |
+| TFR-07 | `InvFailedKeysKnown` | 已失败键均来自抽象域。 |
+| TFR-08 | `InvDistinctFailureBound` | 不同拒绝参数组合数受上界约束。 |
+| TFR-09 | `InvFirstKnownFailureReturnsToModel` | 首次已知失败先回到模型纠正。 |
+| TFR-10 | `InvUnknownNameRotationTerminates` | 轮换未知工具名也能在有限次数内终止。 |
+| TFR-11 | `InvGuardFailureWithoutUnknownIsRuntimeError` | 无未知副作用时闸门失败归为运行时错误。 |
+| TFR-12 | `InvGuardFailureIsTerminal` | 闸门触发后 run 进入终态。 |
+| TFR-13 | `InvGuardFailureKeepsOriginalName` | 终态保留原始工具名证据。 |
+| TFR-14 | `InvLastFailureNameKnown` | 最近失败名仍位于抽象域。 |
+| TFR-15 | `InvUnknownOutcomeNeedsReconciliation` | 未知副作用结果转入人工对账。 |
+| TFR-L1 | `EventualTerminal` | 有限请求预算下最终到达终态。 |
+
+检查边界：`MaxModelRequests=6`、`MaxDistinctArguments=3`，并只枚举有限工具名/参数域；当前 TLC 为 12,886 generated / 6,388 distinct / depth 11，退出码 0，无反例。普通执行失败、并发和持久化不由此模型证明。
+
+### CMP：压缩请求与预算结算
+
+实现位置：`oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py`、`oi_core/budget.py`。检查名位于 `CompactionRequestLifecycle.cfg:3-12`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| CMP-01 | `InvPhaseAllowed` | 压缩阶段属于允许状态。 |
+| CMP-02 | `InvAttemptBudget` | attempt 账不超上限。 |
+| CMP-03 | `InvTokenBudget` | 在模型假设内 token 账不超上限。 |
+| CMP-04 | `InvNonnegativeAccounting` | 已用、预留和剩余额均非负。 |
+| CMP-05 | `InvSettlementAtMostOnce` | 一个请求最多结算一次。 |
+| CMP-06 | `InvSettledHasNoOpenReservation` | 已结算请求不遗留 reservation。 |
+| CMP-07 | `InvProviderRequestsWereAdmitted` | 每个 provider 请求先经过 attempt 准入。 |
+| CMP-08 | `InvPhaseMatchesReservation` | 阶段与 reservation 状态一致。 |
+| CMP-L1 | `Termination` | 有界模型中的压缩请求最终结束。 |
+
+检查边界：attempt limits `{0,1,2}`、token limits `{0,11,12,24}`、单次预留 12；当前 TLC 为 4,707 generated / 3,453 distinct / depth 10，退出码 0，无反例。`InvTokenBudget` 假定 provider 实际用量不大于单次预留；估算不足导致实际 usage 超额的情况未证明。
+
+### ASY：异步子代理桥
+
+实现位置：`oi_core/tasks/subagent.py`、local/web bridge。检查名位于 `AsyncSubagentBridgeLifecycle.cfg:3-11`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| ASY-01 | `InvParentState` | 父运行状态属于允许集合。 |
+| ASY-02 | `InvChildState` | 子任务状态属于允许集合。 |
+| ASY-03 | `InvHandlesAreStarted` | 每个句柄均对应已启动 child。 |
+| ASY-04 | `InvPollRequiresHandle` | poll 只作用于当前 run 的有效句柄。 |
+| ASY-05 | `InvObservedReceiptIsCurrent` | 已观察回执与 child 当前终态一致。 |
+| ASY-06 | `InvClosedHasNoRunningChildren` | 父 run 关闭后没有运行中 child。 |
+| ASY-07 | `InvClosedHasNoHandles` | 父 run 关闭后句柄清空。 |
+| ASY-L1 | `Termination` | 在弱公平 child resolution 假设下，closing 最终 closed。 |
+
+检查边界：单父 run、两个 child；当前 TLC 为 2,765 generated / 740 distinct / depth 9，退出码 0，无反例。弱公平假设要求 child 最终完成、失败或响应取消；不能证明 provider 永不返回时的实现收尾。该缺口的可复现工件和边界判定见 `../docs/work/20261201-OI全组件三性验收.md`。
+
+## 统一失败工件格式
+
+每个失败至少记录以下三项，并补齐复现所需上下文：
+
+```yaml
+failure_id: <stable-id>
+seed: <random seed | Hypothesis reproduction blob | deterministic model/config id>
+trace: <minimized input and ordered state/action trace>
+invariant_name: <exact cfg/operator/assertion name>
+code_commit: <git commit>
+model_or_test: <spec/test path>
+command: <exact reproduction command>
+tool_environment: <tool and runtime versions>
+expected: <required outcome>
+actual: <observed outcome>
+```
+
+Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使用确定性配置标识作为 `seed`、反例状态轨迹作为 `trace`；Alloy 使用 scope/bitwidth/solver 标识和 witness instance。没有随机数的检查应明确写 deterministic，不伪造随机种子。模型通过时记录命令、范围和未证明假设，不生成虚构失败工件。
+
 
 ## 一、环境与工具获取
 
@@ -344,7 +428,16 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\RunRecovery.cfg` | TLC 常量赋值、不变量与时序性质清单 | 随模型实跑 |
 | `C:\work\Oi-CTF-Harness\specs\TurnTermination.tla` | TLA+ 轮次内终态归集模型 | TLC 实跑通过 |
 | `C:\work\Oi-CTF-Harness\specs\TurnTermination.cfg` | TLC 常量赋值与不变量清单 | 随模型实跑 |
-| `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 实跑，7 check UNSAT |
+| `C:\work\Oi-CTF-Harness\specs\SubtaskLifecycle.tla` | TLA+ 子任务账目与终态模型 | TLC 历史结果见模型日志/验收档案 |
+| `C:\work\Oi-CTF-Harness\specs\SubtaskLifecycle.cfg` | 子任务不变量与终止性质清单 | 随模型实跑 |
+| `C:\work\Oi-CTF-Harness\specs\ToolFailureTermination.tla` | TLA+ 工具失败闸门模型 | 本轮 TLC：12,886 generated / 6,388 distinct，无反例 |
+| `C:\work\Oi-CTF-Harness\specs\ToolFailureTermination.cfg` | 工具失败闸门不变量清单 | 本轮 TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.tla` | TLA+ 压缩请求/预算生命周期模型 | 本轮 TLC：4,707 generated / 3,453 distinct，无反例 |
+| `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 本轮 TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期模型 | 本轮 TLC：2,765 generated / 740 distinct，无反例 |
+| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.cfg` | 异步桥不变量清单 | 本轮 TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
+| `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |
 | `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
 | `C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar` | TLC 工具包（本地，不入 git） | — |
 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar` | Alloy 发行包（本地，不入 git，>10MB） | — |
