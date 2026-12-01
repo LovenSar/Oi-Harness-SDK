@@ -363,18 +363,26 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 raise
 
     def close(self) -> None:
-        leases = getattr(self, "_leases", None)
-        db = getattr(self, "_db", None)
-        try:
-            if leases is not None:
-                leases.close()
-        finally:
-            if db is not None:
-                try:
-                    db.close()
-                except sqlite3.DatabaseError:
-                    pass
-                self._db = None
+        """Release the SQLite journal and the lease registry.
+
+        关闭连接前必须先拿到 ``self._lock``：所有读写路径都在同一把锁内访问
+        ``self._db``，若不持锁就 ``db.close()``，并发线程可能正在 ``execute`` 中
+        使用该连接，释放连接会直接触发进程级访问冲突（Windows 上表现为
+        0xC0000005 access violation），而非可捕获的 Python 异常。
+        """
+        with self._lock:
+            leases = getattr(self, "_leases", None)
+            db = getattr(self, "_db", None)
+            try:
+                if leases is not None:
+                    leases.close()
+            finally:
+                if db is not None:
+                    try:
+                        db.close()
+                    except sqlite3.DatabaseError:
+                        pass
+                    self._db = None
 
     def __enter__(self) -> "SQLiteRuntimeStore":
         return self

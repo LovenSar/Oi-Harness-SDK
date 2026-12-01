@@ -7,9 +7,12 @@ printed by the dedicated benchmark run, not hard-coded into product behavior.
 """
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -422,3 +425,47 @@ def test_checkpoint_lookup_does_not_grow_with_history(store):
     elapsed = time.perf_counter() - started
 
     assert elapsed < 0.5
+
+
+def test_close_while_another_thread_reads_does_not_crash(path):
+    """关闭存储时若有并发读，不能把进程带崩。
+
+    原缺陷：``close()`` 不持 ``self._lock`` 就 ``db.close()``，并发线程可能正处在
+    ``execute`` 中，释放底层连接直接触发进程级访问冲突（Windows 上是 0xC0000005
+    access violation），不是可捕获的 Python 异常，CI 上表现为整轮 pytest 崩溃。
+    修法：关闭前先取锁，与所有读写路径共用同一把锁。
+
+    崩溃是进程级的，只能在子进程里观测：父进程只断言子进程正常退出。
+    """
+    script = (
+        "import sys, threading, time\n"
+        "from oi_core.storage import SQLiteRuntimeStore\n"
+        "store = SQLiteRuntimeStore(sys.argv[1])\n"
+        "store.create_session('s1', {})\n"
+        "store.append_messages('s1', [{'role': 'user', 'content': 'm%d' % i}"
+        " for i in range(200)])\n"
+        "stop = threading.Event()\n"
+        "def reader():\n"
+        "    while not stop.is_set():\n"
+        "        try:\n"
+        "            store.load_messages('s1', limit=50)\n"
+        "        except BaseException:\n"
+        "            return\n"
+        "threads = [threading.Thread(target=reader, daemon=True) for _ in range(4)]\n"
+        "for t in threads:\n"
+        "    t.start()\n"
+        "time.sleep(0.05)\n"
+        "store.close()\n"
+        "stop.set()\n"
+        "for t in threads:\n"
+        "    t.join(timeout=5)\n"
+        "print('survived')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        capture_output=True, text=True, timeout=120,
+        cwd=Path(__file__).resolve().parents[2])
+    # 未修复时子进程以 0xC0000005 崩溃退出；修复后应正常结束并打印标记。
+    assert result.returncode == 0, (
+        f"child crashed with exit code {result.returncode}: {result.stderr[-2000:]}")
+    assert "survived" in result.stdout
