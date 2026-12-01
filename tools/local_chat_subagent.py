@@ -167,15 +167,26 @@ class SubagentBridge:
         return sum(int(self.cancel(child_id)) for child_id in child_ids)
 
     def finish_run(self) -> None:
-        """Cancel and join children before their parent budget leaves scope."""
-        self.cancel_all()
+        """Close this run's children before the parent budget leaves scope.
+
+        职责：按「取消 → 有界等 → 强制中断 → 有界等 → 抛弃并隔离」收尾。
+        前置：本 run 已进入收尾。易误解点：``finish_run`` 的契约是**一定返回**，
+        不是**一定等到子线程退出**；被抛弃的子线程已被封住预算与日志，即使它
+        日后再醒也只能自生自灭，不会把父 run 拖住或写脏父会话。
+        """
         with self._lock:
             futures = list(self._futures.values())
-        for future in futures:
-            try:
-                future.result()
-            except BaseException:
-                pass
+            dispatcher = self._dispatcher
+        if dispatcher is None:
+            for future in futures:
+                if future.done():
+                    continue
+                future.cancel()
+                future.abandon()
+            with self._lock:
+                self._futures.clear()
+            return
+        dispatcher.close_children(futures)
         with self._lock:
             self._futures.clear()
 

@@ -13,7 +13,7 @@
 - **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的预算、回执和终态。
 - **TLA+ 工具失败闸门**：`ToolFailureTermination.tla/.cfg`，对应 `oi_core/engine/loop.py`、`control.py` 与 `runtime.py`。
 - **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
-- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
+- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal`）、`oi_core/budget.py`（`revoke`）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
 - **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
 
@@ -66,20 +66,27 @@
 
 ### ASY：异步子代理桥
 
-实现位置：`oi_core/tasks/subagent.py`、local/web bridge。检查名位于 `AsyncSubagentBridgeLifecycle.cfg:3-11`。
+实现位置：`oi_core/tasks/subagent.py`、local/web bridge。检查名位于 `AsyncSubagentBridgeLifecycle.cfg:3-12`。
 
 | ID | 检查名 | 约束 |
 |---|---|---|
 | ASY-01 | `InvParentState` | 父运行状态属于允许集合。 |
-| ASY-02 | `InvChildState` | 子任务状态属于允许集合。 |
+| ASY-02 | `InvChildState` | 子任务状态属于允许集合（含 `abandoned`）。 |
 | ASY-03 | `InvHandlesAreStarted` | 每个句柄均对应已启动 child。 |
 | ASY-04 | `InvPollRequiresHandle` | poll 只作用于当前 run 的有效句柄。 |
 | ASY-05 | `InvObservedReceiptIsCurrent` | 已观察回执与 child 当前终态一致。 |
-| ASY-06 | `InvClosedHasNoRunningChildren` | 父 run 关闭后没有运行中 child。 |
+| ASY-06 | `InvClosedHasNoRunningChildren` | 父 run 关闭后没有运行中 child（被抛弃的 child 记为 `abandoned`，不再是 run 的活 child）。 |
 | ASY-07 | `InvClosedHasNoHandles` | 父 run 关闭后句柄清空。 |
-| ASY-L1 | `Termination` | 在弱公平 child resolution 假设下，closing 最终 closed。 |
+| ASY-08 | `InvAbandonImpliesForced` | 抛弃之前必须先尝试过强制中断，父不能跳过升级阶梯。 |
+| ASY-L1 | `Termination` | closing 最终 closed；公平性落在父的升级动作上，不假设 child 协作。 |
 
-检查边界：单父 run、两个 child；当前 TLC 为 2,765 generated / 740 distinct / depth 9，退出码 0，无反例。弱公平假设要求 child 最终完成、失败或响应取消；不能证明 provider 永不返回时的实现收尾。该缺口的可复现工件和边界判定见 `../docs/work/20261201-OI全组件三性验收.md`。
+检查边界：单父 run、两个 child；当前 TLC 为 5,473 generated / 1,449 distinct / depth 10，退出码 0，无反例。
+
+`childState` 是**父可观察**状态，不是线程是否仍存在：`abandoned` 表示父已停止等待并把该 child 从父预算与父日志上封掉，线程可能仍在 provider 读里打转，但它再也不能花父 run 的钱、写父 run 的日志或改父会话状态（实现见 `SealedJournal`、`RequestAttemptBudget.revoke`）。
+
+升级阶梯：请求取消 → 协作宽限（2s）→ 强制中断在飞 provider 读 → 强制宽限（1s）→ 抛弃并隔离 → `finish_run` 返回。公平性从 `WF_vars(ResolveChild)` 移到父的 `Escalate`/`Abandon`，因此 ASY-L1 不再依赖 child 协作——这正是 `ASYNC-CLOSE-001` 暴露的缺口。
+
+仍未建模：provider 超时细节、工具副作用、token 记账、进程崩溃、持久化与 UI 投递。父 run 关闭后遗留的线程本身不被消灭（Python 无法强杀线程），只能保证它被隔离；这一残余风险已记录在 `../docs/work/20261201-OI全组件三性验收.md`。
 
 ## 统一失败工件格式
 
@@ -438,7 +445,7 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\ToolFailureTermination.cfg` | 工具失败闸门不变量清单 | 本轮 TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.tla` | TLA+ 压缩请求/预算生命周期模型 | 本轮 TLC：4,707 generated / 3,453 distinct，无反例 |
 | `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 本轮 TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期模型 | 本轮 TLC：2,765 generated / 740 distinct，无反例 |
+| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期模型 | 本轮 TLC：5,473 generated / 1,449 distinct / depth 10，无反例（公平性移到父的升级阶梯，不假设 child 协作） |
 | `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.cfg` | 异步桥不变量清单 | 本轮 TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
 | `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |

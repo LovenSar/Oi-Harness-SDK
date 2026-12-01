@@ -38,6 +38,7 @@ class RequestAttemptBudget:
         self._request_tokens_reserved = 0
         self._request_active = False
         self._last_exhausted_reason = ""
+        self._revoked_reason = ""
         self._on_reserve = on_reserve
         self._on_settle = on_settle
         self._lock = threading.Lock()
@@ -46,10 +47,46 @@ class RequestAttemptBudget:
         if self.max_tokens is None:
             return
         with self._lock:
+            if self._revoked_reason:
+                return
             if self._request_active:
                 raise RuntimeError("a model token reservation is already active")
             self._request_active = True
             self._request_tokens_reserved = 0
+
+    def revoke(self, reason: str = "revoked") -> int:
+        """Seal this budget so no further model attempt can be admitted.
+
+        职责：先把在飞的令牌预留结算掉，再关闭准入。前置：无。易误解点：这里
+        不取消任何请求——在飞的 provider 读要靠 ``cancel_event`` / ``interrupt``
+        打断；本方法只保证「重启不了的账本」：已经预留的额度照旧回冲父账本
+        （保守记账），此后 ``reserve_attempt`` 一律拒绝，``settle_request`` 不再
+        产生新的回冲，所以被父 run 抛弃的子会话无法再花父 run 的钱。
+        返回值：本次结算回冲的令牌数。
+        """
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("reason must be a non-empty string")
+        with self._lock:
+            if self._revoked_reason:
+                return 0
+            self._revoked_reason = reason.strip()[:120]
+            charged = 0
+            if self.max_tokens is not None:
+                charged = (self._request_tokens_reserved
+                           if self._request_active else self._tokens_reserved)
+                self._tokens_reserved = max(0, self._tokens_reserved - charged)
+                self._tokens_used += charged
+                self._request_active = False
+                self._request_tokens_reserved = 0
+            self._last_exhausted_reason = self._revoked_reason
+        if charged and self._on_settle is not None:
+            self._on_settle(charged)
+        return charged
+
+    @property
+    def revoked_reason(self) -> str:
+        with self._lock:
+            return self._revoked_reason
 
     def reserve_attempt(self, token_reservation: int = 0) -> bool:
         """Admit one model attempt and optionally reserve estimated tokens.
@@ -62,6 +99,9 @@ class RequestAttemptBudget:
         if type(token_reservation) is not int or token_reservation < 0:
             raise ValueError("token_reservation must be a non-negative integer")
         with self._lock:
+            if self._revoked_reason:
+                self._last_exhausted_reason = self._revoked_reason
+                return False
             if self.max_attempts is not None and self._attempts_used >= self.max_attempts:
                 self._last_exhausted_reason = "request_attempts"
                 return False
@@ -104,7 +144,7 @@ class RequestAttemptBudget:
             if value is not None and (type(value) is not int or value < 0):
                 raise ValueError(f"{name} must be a non-negative integer or None")
         with self._lock:
-            if not self._request_active:
+            if not self._request_active or self._revoked_reason:
                 return 0
             reserved = self._request_tokens_reserved
             self._tokens_reserved = max(0, self._tokens_reserved - reserved)

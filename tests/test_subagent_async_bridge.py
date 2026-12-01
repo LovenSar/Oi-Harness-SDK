@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunResult, RunStatus, ToolCall
-from oi_core.tasks.subagent import ChildRuntime, SubagentRequest
+from oi_core.tasks.subagent import ChildRuntime, SealedJournal, SubagentRequest
 from tools.local_chat import Chat
 from tools.local_chat_subagent import SubagentBridge
 from tools.web_chat.subagents import WebSubagentBridge
@@ -31,6 +32,173 @@ class _Hub:
 
     def publish(self, kind, **payload):
         self.events.append((kind, payload))
+
+
+class _NonCooperativeChild:
+    """A child that ignores both cancellation and the forced abort."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def run(self):
+        self.started.set()
+        self.release.wait(30)
+        return _result(RunStatus.COMPLETED, "late", "run-late")
+
+
+class _BuildRecorder:
+    """Child builder that hands out one non-cooperative child and keeps its budget."""
+
+    def __init__(self) -> None:
+        self.budgets = []
+        self.child: _NonCooperativeChild | None = None
+
+    def __call__(self, budget, child_id, _request):
+        self.budgets.append(budget)
+        self.child = _NonCooperativeChild()
+        return ChildRuntime(self.child, f"session-{child_id}")
+
+
+class _RecordingStore:
+    """Minimal journal: records writes so sealing is observable."""
+
+    def __init__(self) -> None:
+        self.appended: list = []
+
+    def append_event(self, event):
+        self.appended.append(event)
+        return event
+
+    def append_events(self, events):
+        self.appended.extend(events)
+        return list(events)
+
+    def save_checkpoint(self, *_args, **_kwargs):
+        self.appended.append("checkpoint")
+        return 1
+
+    def message_max_ordinal(self) -> int:
+        return 7
+
+
+class AsyncCloseBoundaryTests(unittest.TestCase):
+    """ASYNC-CLOSE-001: parent close must terminate without child cooperation."""
+
+    #: The close ladder is 2s cooperative + 1s forced; this bound only has to be
+    #: larger than the ladder and much smaller than "forever".
+    CLOSE_BOUND = 8.0
+
+    @staticmethod
+    def _local_bridge(build):
+        chat = SimpleNamespace(active_budget=RequestAttemptBudget(None, None),
+                               session_id="local-session", lock=threading.Lock(),
+                               _lock=threading.Lock(),
+                               _cancel_event=threading.Event())
+        bridge = SubagentBridge(chat)
+        bridge._build_child = build
+        return bridge
+
+    @staticmethod
+    def _web_bridge(build):
+        session = SimpleNamespace(session_id="web-session", hub=_Hub(), store=None,
+                                  lock=threading.Lock(),
+                                  cancel_event=threading.Event(),
+                                  child_system_prompt=lambda instruction: instruction)
+        bridge = WebSubagentBridge(session, tool_specs={}, executor=None,
+                                   max_children=1)
+        # The dispatcher captures the builder at bind() time.
+        bridge._build_child = build
+        bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+        return bridge
+
+    def _assert_bounded_close(self, bridge, build):
+        future = bridge.start(SubagentRequest(task="work", label="hang"))
+        child = build.child
+        self.assertTrue(child.started.wait(5))
+        began = time.monotonic()
+        closer = threading.Thread(target=bridge.finish_run, daemon=True)
+        closer.start()
+        try:
+            closer.join(self.CLOSE_BOUND)
+            self.assertFalse(closer.is_alive(),
+                             "finish_run must not block on a non-cooperative child")
+        finally:
+            child.release.set()
+        self.assertLess(time.monotonic() - began, self.CLOSE_BOUND)
+        self.assertTrue(future.abandoned)
+        self.assertTrue(future.forced)
+        # The abandoned child must not be able to spend the parent ledger.
+        self.assertFalse(build.budgets[0].reserve_attempt())
+        self.assertTrue(build.budgets[0].revoked_reason)
+
+    def test_local_finish_run_bounds_a_non_cooperative_child(self):
+        build = _BuildRecorder()
+        self._assert_bounded_close(self._local_bridge(build), build)
+
+    def test_web_finish_run_bounds_a_non_cooperative_child(self):
+        build = _BuildRecorder()
+        self._assert_bounded_close(self._web_bridge(build), build)
+
+    def test_local_abandoned_child_is_recorded_killed_not_completed(self):
+        build = _BuildRecorder()
+        bridge = self._local_bridge(build)
+        future = bridge.start(SubagentRequest(task="work", label="hang"))
+        self.assertTrue(build.child.started.wait(5))
+        bridge.finish_run()
+        # The abandoned thread still finishes its own run; its late result must
+        # not overwrite the terminal outcome the parent already wrote.
+        build.child.release.set()
+        self.assertTrue(future._done.wait(5))
+        self.assertEqual(future.result(timeout=0).status, "killed")
+        records = [record for record in bridge._dispatcher._kernel.records
+                   if record.child_id == future.child_id]
+        self.assertEqual([record.kind for record in records], ["killed"])
+
+    def test_abandoned_child_cannot_write_the_parent_journal(self):
+        store = _RecordingStore()
+        sealed = SealedJournal(store)
+
+        sealed.append_event("before")
+        self.assertEqual(store.appended, ["before"])
+        self.assertTrue(sealed.seal())
+        self.assertFalse(sealed.seal(), "sealing twice must not report a change")
+
+        sealed.append_event("after")
+        self.assertEqual(sealed.append_events(["batch"]), [])
+        self.assertEqual(sealed.save_checkpoint("s", "r", {}), 0)
+        self.assertEqual(store.appended, ["before"])
+        # Sealing stops writes; it must not blind the child's own reads.
+        self.assertEqual(sealed.message_max_ordinal(), 7)
+
+    def test_child_that_finishes_first_keeps_its_own_outcome(self):
+        """A close race must not rewrite a child that already reported success.
+
+        Both bridges share this logic and only one of them got it right the
+        first time, so both are checked.
+        """
+        for make in (self._local_bridge, self._web_bridge):
+            with self.subTest(bridge=make.__name__,
+                              child_id=f"fast-{make.__name__}"):
+                build = _BuildRecorder()
+                bridge = make(build)
+                future = bridge.start(
+                    SubagentRequest(task="work", label=f"fast-{make.__name__}"))
+                self.assertTrue(build.child.started.wait(5))
+                # Let the child finish on its own *before* the run closes.
+                build.child.release.set()
+                self.assertTrue(future._done.wait(5))
+                bridge.finish_run()
+                receipt = future.result(timeout=0)
+                self.assertEqual(receipt.status, RunStatus.COMPLETED.value)
+                self.assertFalse(future.abandoned_by_parent)
+                records = [record for record in bridge._dispatcher._kernel.records
+                           if record.child_id == future.child_id]
+                self.assertEqual([record.kind for record in records],
+                                 ["completed"])
+                if make is self._web_bridge:
+                    self.assertEqual(bridge.snapshot()[0]["status"],
+                                     RunStatus.COMPLETED.value)
 
 
 class AsyncSubagentBridgeTests(unittest.TestCase):

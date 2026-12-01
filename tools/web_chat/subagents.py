@@ -92,7 +92,7 @@ class WebSubagentBridge:
                 budget, build_child=self._build_child,
                 parent_session_id=self.session.session_id,
                 parent_run_id=parent_run_id, max_children=self._max_children,
-                emit=self._emit)
+                emit=self._emit, interrupt_child=self._interrupt_child)
 
     @property
     def dispatcher(self) -> SubagentDispatcher | None:
@@ -110,6 +110,7 @@ class WebSubagentBridge:
                      else future.cancel())
         if not cancelled:
             return False
+        future.force_cancel()
         # Non-OpenAI child adapters may alias the parent adapter. Its interrupt
         # method is global, so only interrupt a genuinely separate child object.
         if adapter is not getattr(self.session, "adapter", None):
@@ -127,21 +128,75 @@ class WebSubagentBridge:
                        if not future.done()]
         return sum(int(self.cancel(child_id)) for child_id in pending)
 
+    def _interrupt_child(self, child_id: str) -> bool:
+        """Force-abort one child's in-flight provider read.
+
+        职责：把「取消」从请求升级成能真正打断阻塞读的动作。前置：子会话正
+        在读 provider 响应。易误解点：非 OpenAI 子适配器可能与父会话共用同一个
+        对象，而 ``interrupt()`` 是全局的——中断它会把父自己正在读的响应一起
+        打死，所以只在子会话确实持有独立对象时才中断。
+        """
+        with self._lock:
+            future = self._futures.get(child_id)
+            adapter = self._child_adapters.get(child_id)
+        if future is None or future.done():
+            return False
+        if adapter is None or adapter is getattr(self.session, "adapter", None):
+            return False
+        interrupt = getattr(adapter, "interrupt", None)
+        if not callable(interrupt):
+            return False
+        try:
+            return bool(interrupt())
+        except Exception:
+            return False
+
     def finish_run(self) -> None:
-        """Cancel and join children before releasing the parent run budget."""
-        self.cancel_all()
+        """Close this run's children before releasing the parent run budget.
+
+        职责：按「取消 → 有界等 → 强制中断 → 有界等 → 抛弃并隔离」收尾，并把
+        每个孩子的终态回填到 UI 记录。前置：本 run 已进入收尾。易误解点：
+        ``finish_run`` 的契约是**一定返回**，不是**一定等到子线程退出**；被抛弃
+        的孩子已被封住预算与日志，不会再写父会话或花父 run 的钱。
+        """
         with self._lock:
             futures = list(self._futures.items())
+            dispatcher = self._dispatcher
+        pending = [(child_id, future) for child_id, future in futures
+                   if not future.done()]
+        if dispatcher is not None:
+            dispatcher.close_children([future for _child_id, future in pending])
         for child_id, future in futures:
             try:
-                receipt = future.result()
+                receipt = future.result(timeout=0)
             except BaseException as exc:
-                self._record_failure(child_id, exc)
+                if not future.done():
+                    # Still running: the parent gave up on it, so the record is
+                    # "killed", not the wait timeout that ended the close.
+                    self._record_abandoned(child_id)
+                elif not future.abandoned_by_parent:
+                    self._record_failure(child_id, exc)
             else:
-                self._record_receipt(receipt)
+                if future.abandoned_by_parent:
+                    # The parent already recorded this child as abandoned; a
+                    # late receipt must not make a closed run look successful.
+                    self._record_abandoned(child_id)
+                else:
+                    self._record_receipt(receipt)
         with self._lock:
             self._futures.clear()
             self._child_adapters.clear()
+
+    def _record_abandoned(self, child_id: str) -> None:
+        with self._lock:
+            record = self.records.setdefault(child_id, {"child_id": child_id})
+            publish = not record.get("receipt_published", False)
+            record.update({"status": "killed", "receipt_published": True,
+                           "error": "abandoned at parent close"})
+        if publish:
+            self.session.hub.publish("subagent_receipt", child_id=child_id,
+                                     status="killed",
+                                     error="abandoned at parent close")
 
     def snapshot(self) -> list[dict[str, Any]]:
         with self._lock:
