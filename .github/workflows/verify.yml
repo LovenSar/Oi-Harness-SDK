@@ -148,7 +148,7 @@ jobs:
       - name: Check TLA+ specifications with TLC
         run: |
           cd specs
-          for spec in RunRecovery SubtaskLifecycle TurnTermination; do
+          for spec in RunRecovery SubtaskLifecycle SubagentBudgetLifecycle TurnTermination; do
             echo "=== TLC: ${spec}.tla ==="
             java -XX:+UseParallelGC -cp /tmp/formal-tools/tla2tools-1.7.4.jar tlc2.TLC \
               -metadir "/tmp/formal-tools/states-${spec}" \

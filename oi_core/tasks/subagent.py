@@ -652,7 +652,8 @@ class SubagentDispatcher:
             try:
                 self._kernel.record_failure(
                     prepared.child_id,
-                    f"child thread could not start: {type(exc).__name__}: {exc}"[:300])
+                    f"child thread could not start: {type(exc).__name__}: {exc}"[:300],
+                    usage={"attempts": 0, "tokens": 0})
             except Exception:
                 pass
             finally:
@@ -722,7 +723,8 @@ class SubagentDispatcher:
             try:
                 self._kernel.record_failure(
                     child_id,
-                    f"child could not start: {type(exc).__name__}: {exc}"[:300])
+                    f"child could not start: {type(exc).__name__}: {exc}"[:300],
+                    usage={"attempts": 0, "tokens": 0})
             finally:
                 with self._cancel_lock:
                     self._active_children.discard(child_id)
@@ -792,11 +794,14 @@ class SubagentDispatcher:
             else:
                 record = self._kernel.record_failure(child_id, detail, usage=usage_hint)
             usage = dict(record.usage or {})
+            receipt_status = (record.status or "failed"
+                              if status_value == "completed"
+                              and record.status != "completed" else status_value)
             receipt = SubagentReceipt(
                 child_id=child_id,
                 session_id=prepared.child.session_id,
                 run_id=str(getattr(result, "run_id", "") or ""),
-                status=status_value,
+                status=receipt_status,
                 summary=summary,
                 turns=int(getattr(result, "turns", 0) or 0),
                 usage=usage,
@@ -804,7 +809,7 @@ class SubagentDispatcher:
                 record=record,
             )
             self._emit("subagent_receipt", child_id=child_id, run_id=receipt.run_id,
-                       status=status_value, turns=receipt.turns, usage=usage,
+                       status=receipt_status, turns=receipt.turns, usage=usage,
                        duration_seconds=round(time.monotonic() - prepared.started, 3))
             return receipt
         finally:

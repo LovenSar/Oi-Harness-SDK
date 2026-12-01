@@ -64,7 +64,91 @@ class ParentBudgetChargeBackTests(unittest.TestCase):
 
         self.assertEqual(child.tokens_used, 60)
         self.assertEqual(parent.tokens_used, 60)
+        # The child still owns the unused 120-token ceiling until its receipt
+        # closes the reservation, so the parent cannot spend it concurrently.
+        self.assertEqual(parent.tokens_remaining, 0)
+        kernel.record_success("child", usage={"attempts": 1, "tokens": 60})
         self.assertEqual(parent.tokens_remaining, 120)
+
+    def test_parent_and_children_share_attempt_and_token_admission(self):
+        parent = RequestAttemptBudget(3, 100)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.reserve_child(
+            "child", requested_attempts=2, requested_tokens=70)
+        self.assertEqual(parent.attempts_remaining, 1)
+        self.assertEqual(parent.tokens_remaining, 30)
+
+        parent.begin_request()
+        self.assertTrue(parent.reserve_attempt(30))
+        child.budget.begin_request()
+        self.assertTrue(child.budget.reserve_attempt(70))
+        self.assertFalse(parent.reserve_attempt(0))
+        child.budget.settle_request(70, 0)
+        parent.settle_request(30, 0)
+
+        self.assertEqual(parent.attempts_used, 2)
+        self.assertEqual(parent.tokens_used, 100)
+        self.assertEqual(parent.attempts_remaining, 0)
+        self.assertEqual(parent.tokens_remaining, 0)
+
+        kernel.record_success("child", usage={"attempts": 1, "tokens": 70})
+        self.assertEqual(parent.attempts_remaining, 1)
+        self.assertEqual(parent.tokens_remaining, 0)
+        parent.begin_request()
+        self.assertTrue(parent.reserve_attempt(0))
+        self.assertEqual(parent.attempts_used, 3)
+
+    def test_unknown_child_usage_consumes_the_remaining_reservation(self):
+        parent = RequestAttemptBudget(4, 100)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.reserve_child(
+            "child", requested_attempts=3, requested_tokens=60)
+        child.budget.begin_request()
+        self.assertTrue(child.budget.reserve_attempt(20))
+        child.budget.settle_request(20, 0)
+
+        kernel.record_killed("child", "worker died before a receipt")
+
+        self.assertEqual(parent.attempts_used, 3)
+        self.assertEqual(parent.tokens_used, 60)
+        self.assertEqual(parent.attempts_remaining, 1)
+        self.assertEqual(parent.tokens_remaining, 40)
+
+    def test_nested_quota_is_persisted_before_child_provider_calls(self):
+        admissions = []
+        parent = RequestAttemptBudget(
+            4, 100,
+            on_reserve=lambda attempts, used, reserved:
+            admissions.append((attempts, used, reserved)) or True)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.reserve_child(
+            "child", requested_attempts=2, requested_tokens=70)
+
+        self.assertEqual(admissions, [(0, 0, 70)])
+        child.budget.begin_request()
+        self.assertTrue(child.budget.reserve_attempt(25))
+        self.assertEqual(admissions[-1], (1, 0, 70))
+        child.budget.settle_request(20, 0)
+        self.assertEqual(admissions[-1], (1, 20, 50))
+
+        kernel.record_success("child", usage={"attempts": 1, "tokens": 20})
+        self.assertEqual(admissions[-1], (1, 20, 0))
+
+    def test_actual_token_overrun_is_not_reported_as_child_success(self):
+        parent = RequestAttemptBudget(2, 50)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.reserve_child(
+            "child", requested_attempts=2, requested_tokens=50)
+        child.budget.begin_request()
+        self.assertTrue(child.budget.reserve_attempt(50))
+        child.budget.settle_request(75, 0)
+
+        record = kernel.record_success(
+            "child", summary="model returned", usage={"attempts": 1, "tokens": 75})
+
+        self.assertEqual(record.status, "failed")
+        self.assertEqual(parent.attempts_used, 2)
+        self.assertEqual(parent.tokens_used, 75)
 
     def test_a_running_child_keeps_its_ceiling_from_the_parent(self):
         parent = RequestAttemptBudget(10, 180)

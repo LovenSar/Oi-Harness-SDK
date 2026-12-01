@@ -79,16 +79,31 @@ class AsyncDispatchTests(unittest.TestCase):
         def build_child(budget, child_id, request):
             return ChildRuntime(runtime=Child(), session_id=f"session-{child_id}")
 
-        dispatcher = SubagentDispatcher(RequestAttemptBudget(None, None),
-                                        build_child=build_child, max_children=1)
+        parent = RequestAttemptBudget(2, 100)
+        dispatcher = SubagentDispatcher(parent, build_child=build_child, max_children=1)
         with mock.patch("oi_core.tasks.subagent.threading.Thread.start",
                         side_effect=RuntimeError("thread unavailable")):
             with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
                 dispatcher.dispatch_async(
                     SubagentRequest(task="one", label="failed-start"))
+        self.assertEqual(parent.attempts_remaining, 2)
+        self.assertEqual(parent.tokens_remaining, 100)
         future = dispatcher.dispatch_async(
             SubagentRequest(task="two", label="next"))
         self.assertEqual(future.result(timeout=10).status, "completed")
+
+    def test_child_builder_failure_releases_parent_reservation(self):
+        parent = RequestAttemptBudget(2, 100)
+
+        def build_child(_budget, _child_id, _request):
+            raise RuntimeError("factory unavailable")
+
+        dispatcher = SubagentDispatcher(parent, build_child=build_child)
+        with self.assertRaisesRegex(RuntimeError, "factory unavailable"):
+            dispatcher.dispatch_async(SubagentRequest(task="one", label="build-fail"))
+
+        self.assertEqual(parent.attempts_remaining, 2)
+        self.assertEqual(parent.tokens_remaining, 100)
 
     def test_dispatch_many_runs_children_at_the_same_time(self):
         barrier = threading.Barrier(2, timeout=10)

@@ -1,16 +1,17 @@
 > **PR 1–7 对齐核查记录（2026-12-01）**：
 > - 运行时形式化模型现状：`RunRecovery.tla`、`TurnTermination.tla`、`LedgerIntegrity.als`（2026-11-26 / 11-29 实跑通过）与后续补充的 `SubtaskLifecycle.tla`（2026-11-30，`subtask-lifecycle-run.log`，30,577 states / 10,192 distinct states）、`AdapterContract.als`（2026-11-30，`alloy-adapter-contract.log`，8 项 check `UNSAT` / 2 项 witness `SAT`）继续对应 `oi_core/` 内核契约；PR 1–7 未更改上述状态机与账本不变量。
-> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`.github/workflows/verify.yml` 同时提供 `workflow_dispatch` 触发的 `formal-specs` 作业（校验 SHA256 后使用 `tla2tools-1.7.4.jar` 运行 `RunRecovery` / `SubtaskLifecycle` / `TurnTermination` 的 TLC 检验，并使用 `alloy-dist-6.2.0.jar` 运行 `AdapterContract` / `LedgerIntegrity` 的 Alloy `check` 断言并要求全部 `UNSAT`），本地仍可通过 `specs/tools/*.jar` 手工复现。
+> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`.github/workflows/verify.yml` 同时提供 `workflow_dispatch` 触发的 `formal-specs` 作业（校验 SHA256 后使用 `tla2tools-1.7.4.jar` 运行 `RunRecovery` / `SubtaskLifecycle` / `SubagentBudgetLifecycle` / `TurnTermination` 的 TLC 检验，并使用 `alloy-dist-6.2.0.jar` 运行 `AdapterContract` / `LedgerIntegrity` 的 Alloy `check` 断言并要求全部 `UNSAT`），本地仍可通过 `specs/tools/*.jar` 手工复现。
 
 # specs 形式化模型说明
 
-本目录登记 Oi-CTF-Harness 的运行时契约模型：六个 TLA+ 状态模型与两个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
+本目录登记 Oi-CTF-Harness 的运行时契约模型：七个 TLA+ 状态模型与两个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
 当前模型索引：
 
 - **TLA+ run 恢复**：`RunRecovery.tla/.cfg`，对应 `oi_core/storage/recovery.py`、run 消息落账与 checkpoint。
 - **TLA+ 轮次终态**：`TurnTermination.tla/.cfg`，对应 `oi_core/engine/loop.py` 的终态归集。
-- **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的预算、回执和终态。
+- **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的回执和终态。
+- **TLA+ 父子预算**：`SubagentBudgetLifecycle.tla/.cfg`，检查父请求与并发子任务共享 attempt/token reservation、终态结算及未知用量保守扣账。
 - **TLA+ 工具失败闸门**：`ToolFailureTermination.tla/.cfg`，对应 `oi_core/engine/loop.py`、`control.py` 与 `runtime.py`。
 - **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
 - **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal`）、`oi_core/budget.py`（`revoke`）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
@@ -63,6 +64,21 @@
 | CMP-L1 | `Termination` | 有界模型中的压缩请求最终结束。 |
 
 检查边界：attempt limits `{0,1,2}`、token limits `{0,11,12,24}`、单次预留 12；当前 TLC 为 4,707 generated / 3,453 distinct / depth 10，退出码 0，无反例。`InvTokenBudget` 假定 provider 实际用量不大于单次预留；估算不足导致实际 usage 超额的情况未证明。
+
+### SUB-BUD：父子模型请求预算
+
+实现位置：`oi_core/budget.py` 的父侧 nested quota，`oi_core/tasks/kernel.py` 的 child reservation 与 terminal settlement。检查名位于 `SubagentBudgetLifecycle.cfg`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| SUB-BUD-01 | `InvAttemptBudget` | 已准入 attempt 与活动 child 的剩余 attempt reservation 之和不超过父上限。 |
+| SUB-BUD-02 | `InvTokenBudget` | 父已用 token、父在飞 reservation 与 child 剩余 ceiling 之和不超过上限。 |
+| SUB-BUD-03 | `InvAttemptReservationAccounting` | 每个 child 的 attempt ceiling 分解为已准入、仍预留、正常释放或未知结算。 |
+| SUB-BUD-04 | `InvTokenReservationAccounting` | 每个 child 的 token ceiling 分解为已结算、仍预留、正常释放或未知结算。 |
+| SUB-BUD-05 | `InvTerminalQuotaReleased` | child 到达 completed/unknown 后不保留额度。 |
+| SUB-BUD-L1 | `PropEveryStartedChildTerminates` | 弱公平下每个已启动 child 都能收敛到正常完成或未知结算终态。 |
+
+检查边界：两个 child、有限 attempt/token 上限；模型假定实际 token 用量不超过已经准入的预留。异常退出将剩余 child ceiling 全额记为未知用量，不据此自动重试外部副作用。模型不证明进程创建、IPC 或 OS reaping，后续由进程生命周期模型覆盖。
 
 ### ASY：异步子代理桥
 

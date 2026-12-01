@@ -64,8 +64,10 @@ class CompletionReceiptTests(unittest.TestCase):
         kernel2 = SubtaskKernel(RequestAttemptBudget(4, 50))
         child = kernel2.derive_budget(requested_tokens=50)
         kernel2.create_child("over", child, depth=1)
-        with self.assertRaises(SubtaskLimitError):
-            kernel2.record_success("over", usage={"tokens": 51})
+        record = kernel2.record_success("over", usage={"attempts": 0, "tokens": 51})
+        self.assertEqual(record.status, "failed")
+        self.assertEqual(record.usage, None)
+        self.assertEqual(kernel2._parent.tokens_used, 50)
 
     def test_result_ref_keeps_the_body_out_of_the_receipt(self):
         kernel, _budget = self._kernel()
