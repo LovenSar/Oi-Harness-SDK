@@ -24,12 +24,12 @@ def _completed(text: str, run_id: str) -> RunResult:
 
 class AsyncDispatchTests(unittest.TestCase):
     def test_dispatch_async_returns_before_the_child_finishes(self):
+        started = threading.Event()
         release = threading.Event()
-        observed = {}
 
         class Child:
             def run(self):
-                observed["started"] = True
+                started.set()
                 release.wait(10)
                 return _completed("child done", "run-child")
 
@@ -40,7 +40,7 @@ class AsyncDispatchTests(unittest.TestCase):
                                         build_child=build_child)
         future = dispatcher.dispatch_async(SubagentRequest(task="work", label="one"))
         self.assertIsInstance(future, SubagentFuture)
-        self.assertTrue(observed.get("started"), "the child should start at once")
+        self.assertTrue(started.wait(2), "the child should start promptly")
         self.assertFalse(future.done())
         release.set()
         receipt = future.result(timeout=10)
