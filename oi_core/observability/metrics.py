@@ -178,10 +178,11 @@ def detect_anomalies(samples: list[Mapping[str, Any]],
     return findings
 
 
-def alerts_enabled(environ: Mapping[str, str] | None = None) -> bool:
-    """Anomaly events stay off unless ``CHAMPION_ANOMALY_ALERTS`` is set."""
+def alerts_enabled(environ: Mapping[str, str] | None = None,
+                   env_key: str = "OI_ANOMALY_ALERTS") -> bool:
+    """Anomaly events stay off unless ``OI_ANOMALY_ALERTS`` is set."""
     env = os.environ if environ is None else environ
-    return str(env.get("CHAMPION_ANOMALY_ALERTS") or "").strip().lower() in {"1", "true", "yes"}
+    return str(env.get(env_key) or "").strip().lower() in {"1", "true", "yes"}
 
 
 def emit_anomalies(findings: list[Mapping[str, Any]],

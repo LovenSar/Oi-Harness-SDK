@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import threading
+
 import pytest
 
 from agent_runtime.orchestration import (
@@ -182,3 +185,91 @@ def test_created_at_is_recorded(store):
                         created_at=123.5)
     assert record["created_at"] == 123.5
     assert store.poll("worker-1")["messages"][0]["created_at"] == 123.5
+
+
+def test_concurrent_take_across_multiple_stores_never_duplicates(tmp_path):
+    path = tmp_path / "concurrent_mailbox.db"
+    total = 60
+    producer = MailboxStore(path)
+    try:
+        expected = [
+            producer.post("worker-1", sender="router", kind="note", payload={"i": i})["seq"]
+            for i in range(total)
+        ]
+    finally:
+        producer.close()
+
+    workers = 6
+    barrier = threading.Barrier(workers)
+
+    def drain() -> list[int]:
+        client = MailboxStore(path)
+        seqs: list[int] = []
+        try:
+            barrier.wait(timeout=5)
+            while True:
+                page = client.take("worker-1", limit=1)
+                if not page["messages"]:
+                    break
+                seqs.extend(msg["seq"] for msg in page["messages"])
+        finally:
+            client.close()
+        return seqs
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = [f.result() for f in [pool.submit(drain) for _ in range(workers)]]
+
+    taken = [seq for chunk in results for seq in chunk]
+    assert len(taken) == total
+    assert len(set(taken)) == total
+    assert sorted(taken) == expected
+
+
+def test_concurrent_take_and_post_on_shared_store(tmp_path):
+    store = MailboxStore(tmp_path / "shared_mailbox.db")
+    try:
+        producers = 2
+        per_producer = 25
+        consumers = 4
+        start = threading.Barrier(producers + consumers)
+        done_producers = threading.Event()
+        posted: list[int] = []
+        posted_lock = threading.Lock()
+
+        def produce(pid: int) -> None:
+            start.wait(timeout=5)
+            for i in range(per_producer):
+                rec = store.post(
+                    "worker-1", sender=f"p{pid}", kind="note", payload={"i": i},
+                )
+                with posted_lock:
+                    posted.append(rec["seq"])
+
+        def consume() -> list[int]:
+            start.wait(timeout=5)
+            seen: list[int] = []
+            while True:
+                page = store.take("worker-1", limit=2)
+                if page["messages"]:
+                    seen.extend(msg["seq"] for msg in page["messages"])
+                elif done_producers.is_set():
+                    tail = store.take("worker-1", limit=10)
+                    if not tail["messages"]:
+                        break
+                    seen.extend(msg["seq"] for msg in tail["messages"])
+            return seen
+
+        with ThreadPoolExecutor(max_workers=producers + consumers) as pool:
+            prod_futures = [pool.submit(produce, pid) for pid in range(producers)]
+            cons_futures = [pool.submit(consume) for _ in range(consumers)]
+            for f in prod_futures:
+                f.result()
+            done_producers.set()
+            taken = [seq for f in cons_futures for seq in f.result()]
+
+        assert len(posted) == producers * per_producer
+        assert len(taken) == len(posted)
+        assert len(set(taken)) == len(posted)
+        assert sorted(taken) == sorted(posted)
+    finally:
+        store.close()

@@ -2,11 +2,12 @@
 
 The deployment used to hardcode 262144. OpenAI-compatible model catalogs often
 publish the real limit under ``limit.context`` or a vendor-specific field; use
-that value when ``CHAMPION_CONTEXT_WINDOW_TOKENS=auto``. An explicit numeric
+that value when ``OI_CONTEXT_WINDOW_TOKENS=auto``. An explicit numeric
 value remains an override for tests and unusual providers.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 import os
 import urllib.request
@@ -104,10 +105,18 @@ def detect_context_window(*, base_url: str | None = None,
 
 def resolve_context_window(*, explicit: int | None = None,
                            default: int | None = None,
-                           detect: bool = True) -> int | None:
+                           detect: bool = True,
+                           env_names: Sequence[str] = ("OI_CONTEXT_WINDOW_TOKENS",)) -> int | None:
     if explicit is not None:
         return _positive_int(explicit)
-    configured = os.environ.get("CHAMPION_CONTEXT_WINDOW_TOKENS")
+    configured: str | None = None
+    for env_name in env_names:
+        value = os.environ.get(env_name)
+        if value is None:
+            continue
+        configured = value
+        if str(value).strip():
+            break
     if configured is not None and str(configured).strip().lower() not in {"", "auto"}:
         parsed = _positive_int(configured)
         if parsed:

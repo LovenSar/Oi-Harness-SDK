@@ -49,19 +49,8 @@ SKIP_DIRS: frozenset[str] = frozenset({
 RATCHET: dict[str, dict[str, int]] = {
     "oi_core_isolation": {
         "oi_core/orchestration/commander.py": 1,
-        "oi_core/orchestration/scratchpad.py": 1,
-        "oi_core/scheduling/jobs.py": 1,
     },
-    "oi_core_domain_leak": {
-        "oi_core/context/_core.py": 4,
-        "oi_core/engine/loop.py": 1,
-        "oi_core/engine/runtime.py": 3,
-        "oi_core/model_limits.py": 2,
-        "oi_core/observability/metrics.py": 2,
-        "oi_core/plan_mode.py": 6,
-        "oi_core/planner.py": 4,
-        "oi_core/storage/_core.py": 1,
-    },
+    "oi_core_domain_leak": {},
     "agent_runtime_freeze": {
         "agent_runtime/contracts.py": 1,
         "agent_runtime/domains/ctf_blackboard.py": 7,
@@ -107,8 +96,8 @@ RATCHET: dict[str, dict[str, int]] = {
         "agent_runtime/domains/programming.py": 6,
     },
     "raw_urlopen_ban": {
-        "adapters/ctf/mcp_http.py": 1,
         "main.py": 1,
+        "oi_core/extensions/mcp_http.py": 1,
         "oi_core/model_limits.py": 1,
         "tools/build_ctf_cards.py": 1,
         "tools/kb_fetch_cve.py": 1,
@@ -126,8 +115,7 @@ RATCHET: dict[str, dict[str, int]] = {
         "cortex.py": 1,
         "oi_core/observability/metrics.py": 1,
         "oi_core/observability/trace_stream.py": 1,
-        "oi_core/orchestration/mailbox.py": 1,
-        "oi_core/storage/_core.py": 2,
+        "oi_core/storage/_core.py": 1,
         "tools/kb_index.py": 1,
         "tools/local_chat_router.py": 6,
         "tools/loop_report.py": 1,
@@ -288,6 +276,8 @@ def check_raw_sqlite_connect_ban(root: Path) -> list[Violation]:
     """Forbid raw `sqlite3.connect(...)` calls in production Python modules."""
     findings: list[Violation] = []
     for rel, path in _iter_production_py_files(root):
+        if rel == "oi_core/storage/sqlite_util.py":
+            continue
         tree = _parse_ast(path)
         sqlite_aliases: set[str] = {"sqlite3"}
         connect_aliases: set[str] = set()

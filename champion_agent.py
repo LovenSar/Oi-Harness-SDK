@@ -26,6 +26,34 @@ from runtime_support import (atomic_json, parse_env_file, read_artifact,
                              redact, resolve_env_path, trial_records)
 from http_support import HTTP_TIMING, current_timing, request_json
 
+_CHAMPION_TO_OI_ENV = (
+    ("CHAMPION_BUDGET_WARN_THRESHOLDS", "OI_BUDGET_WARN_THRESHOLDS"),
+    ("CHAMPION_CONTEXT_WINDOW_WARNING_RATIO", "OI_CONTEXT_WINDOW_WARNING_RATIO"),
+    ("CHAMPION_CONTEXT_WINDOW_BLOCKING_RATIO", "OI_CONTEXT_WINDOW_BLOCKING_RATIO"),
+    ("CHAMPION_CONTEXT_WINDOW_DANGER_RATIO", "OI_CONTEXT_WINDOW_DANGER_RATIO"),
+    ("CHAMPION_CONTEXT_WINDOW_TOKENS", "OI_CONTEXT_WINDOW_TOKENS"),
+    ("CHAMPION_ANOMALY_ALERTS", "OI_ANOMALY_ALERTS"),
+    ("CHAMPION_PLAN_MODE", "OI_PLAN_MODE"),
+    ("CHAMPION_PLAN_SKIP", "OI_PLAN_SKIP"),
+    ("CHAMPION_PLAN_AUTO_APPROVE", "OI_PLAN_AUTO_APPROVE"),
+    ("CHAMPION_PERMISSION_MODE", "OI_PERMISSION_MODE"),
+    ("CHAMPION_AUTO_GATE_OPEN", "OI_AUTO_GATE_OPEN"),
+    ("CTF_REPLAN_MAX", "OI_REPLAN_MAX"),
+    ("CTF_REPLAN_MIN_GAP", "OI_REPLAN_MIN_GAP"),
+    ("CTF_REPLAN_STAGNATION_TURNS", "OI_REPLAN_STAGNATION_TURNS"),
+    ("CTF_REPLAN_FAILURE_COUNT", "OI_REPLAN_FAILURE_COUNT"),
+)
+
+
+def _forward_champion_oi_env() -> None:
+    """Forward legacy CTF/CHAMPION_* env knobs to domain-neutral OI_* keys."""
+    for src, dst in _CHAMPION_TO_OI_ENV:
+        if src in os.environ and dst not in os.environ:
+            os.environ[dst] = os.environ[src]
+
+
+_forward_champion_oi_env()
+
 try:
     from agent_runtime.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
 except ImportError:
@@ -250,6 +278,7 @@ def _persisted_runtime_mode(path: Path):
 
 
 _load_local_env()
+_forward_champion_oi_env()
 
 
 def _env_path(name: str, default: str) -> Path:
@@ -1286,12 +1315,23 @@ def model_token_limit(task) -> int | None:
     return _config_model_token_limit(task)
 
 
+def _ctf_resolve_context_window(**kwargs):
+    if resolve_context_window is None:
+        return None
+    try:
+        return resolve_context_window(
+            env_names=("OI_CONTEXT_WINDOW_TOKENS", "CHAMPION_CONTEXT_WINDOW_TOKENS"),
+            **kwargs)
+    except TypeError:
+        return resolve_context_window(**kwargs)
+
+
 def context_window_limit(task) -> int | None:
     """Resolve the request context limit from the upstream model catalog."""
     if _config_context_window_limit is None:
         return None
     return _config_context_window_limit(
-        task, resolve_context_window=resolve_context_window,
+        task, resolve_context_window=_ctf_resolve_context_window,
         fallback_tokens=FALLBACK_CONTEXT_WINDOW_TOKENS)
 
 
@@ -1481,6 +1521,7 @@ def build_ctf_run_adapter(task, state, messages, started, cancel_event=None,
     """
     if CTFRunAdapter is None:
         raise RuntimeError("agent runtime CTF adapter is unavailable")
+    _forward_champion_oi_env()
     seed = load_seed()
     limit = turn_limit(task)
     base_turn = state.turn
@@ -1527,7 +1568,7 @@ def build_ctf_run_adapter(task, state, messages, started, cancel_event=None,
         limits = _config_build_limits(
             task, max_turns=MAX_TURNS, llm_max_tokens=LLM_MAX_TOKENS,
             llm_retries=LLM_RETRIES,
-            resolve_context_window=resolve_context_window,
+            resolve_context_window=_ctf_resolve_context_window,
             fallback_tokens=FALLBACK_CONTEXT_WINDOW_TOKENS)
     else:
         limits = RunLimits(
@@ -1696,6 +1737,7 @@ def run_agent(task, cancel_event=None, *, workspace_lease=None) -> dict:
 
 
 def _run_agent(task, cancel_event=None, browser_state=None, run_lease=None) -> dict:
+    _forward_champion_oi_env()
     started = time.monotonic()
     _reset_usage_totals()
     saved_state = _unresolved_runtime_state(WORK_DIR / "runtime_state.json")

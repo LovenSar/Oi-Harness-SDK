@@ -149,10 +149,15 @@ class _TurnContext:
 def _emit_budget_warn(runtime) -> None:
     """D6 成本预算分级预警：档位跃迁才发，只读计算不改记账。"""
     budget = runtime.request_budget
+    raw = getattr(runtime, "_budget_warn_thresholds", None)
     try:
-        thresholds = tuple(int(v) for v in os.environ.get(
-            "CHAMPION_BUDGET_WARN_THRESHOLDS", "50,80,95").split(","))
-    except ValueError:
+        if raw is None:
+            raw = os.environ.get("OI_BUDGET_WARN_THRESHOLDS", "50,80,95")
+        if isinstance(raw, str):
+            thresholds = tuple(int(v) for v in raw.split(","))
+        else:
+            thresholds = tuple(int(v) for v in raw)
+    except (TypeError, ValueError):
         thresholds = (50, 80, 95)
     percent = budget.usage_ratio * 100
     level = budget_warn_level(percent, thresholds)

@@ -256,17 +256,20 @@ def _resolve_micro_compact_defaults(
     min_chars: int | None,
     keep_recent: int | None,
     idle_secs: int | None,
+    *,
+    env_prefix: str = "OI",
 ) -> tuple[int, int, int]:
-    """Apply the legacy environment fallbacks for the micro-compact thresholds.
+    """Apply environment fallbacks for the micro-compact thresholds.
 
     A blank/empty env var behaves like an unset one; explicit injections win.
     """
+    prefix = env_prefix.rstrip("_")
     if min_chars is None:
-        min_chars = _env_int("CHAMPION_MICRO_COMPACT_MIN_CHARS", 200_000)
+        min_chars = _env_int(f"{prefix}_MICRO_COMPACT_MIN_CHARS", 200_000)
     if keep_recent is None:
-        keep_recent = _env_int("CHAMPION_MICRO_COMPACT_KEEP_RECENT", 8)
+        keep_recent = _env_int(f"{prefix}_MICRO_COMPACT_KEEP_RECENT", 8)
     if idle_secs is None:
-        idle_secs = _env_int("CHAMPION_MICRO_COMPACT_IDLE_SECS", 300)
+        idle_secs = _env_int(f"{prefix}_MICRO_COMPACT_IDLE_SECS", 300)
     return min_chars, keep_recent, idle_secs
 
 
@@ -613,10 +616,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.policy = policy if policy is not None else CapabilityPolicy(frozenset())
         self.workspace = workspace
         self._sequence = 0
-        # 并发 emit 时 sequence 必须唯一：读-改-写不是原子操作，四个线程同时
-        # 自增会拿到同一个值（实测全部变成 4）。分配在锁内完成，只保护自增，
-        # 落盘与钩子仍在锁外执行，避免把 IO 带进临界区。
-        self._sequence_lock = threading.Lock()
+        # 并发 emit 时 sequence、缓冲队列、丢弃计数和错误标记必须原子协同，
+        # 仅在内存态更新时持锁；落盘与钩子回调始终在锁外执行，避免把 IO 带进临界区。
+        self._event_lock = threading.RLock()
         self._journal_error = ""
         _validate_event_batch_size(event_batch_size)
         self._event_batch_size = event_batch_size
@@ -658,47 +660,58 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         或显式 flush 时落库，``on_event`` 对这类事件变为「本轮末可见」。非关键落盘
         失败只累加 ``_dropped_events``，不污染 ``_journal_error``。
         """
-        with self._sequence_lock:
-            self._sequence += 1
-            event_sequence = self._sequence
+        event_id = self._uuid_factory()
         payload.setdefault("trace_id", getattr(self, "trace_id", None))
         payload.setdefault("parent_run_id", getattr(self, "parent_run_id", None))
-        event = RuntimeEvent(
-            event_id=self._uuid_factory(),
-            session_id=self.session_id,
-            run_id=self.run_id,
-            turn_id=self._turn_id,
-            sequence=event_sequence,
-            kind=kind,
-            payload=payload,
-        )
+        critical = must_flush(kind)
+        pending_batch: list[RuntimeEvent] = []
+        with self._event_lock:
+            self._sequence += 1
+            event = RuntimeEvent(
+                event_id=event_id,
+                session_id=self.session_id,
+                run_id=self.run_id,
+                turn_id=self._turn_id,
+                sequence=self._sequence,
+                kind=kind,
+                payload=payload,
+            )
+            if self.journal is not None and not critical and self._event_batch_size > 1:
+                self._event_buffer.append(event)
+                if len(self._event_buffer) >= self._event_batch_size:
+                    pending_batch = self._event_buffer
+                    self._event_buffer = []
+                else:
+                    return
         if self.journal is None:
             self._deliver_hook(event)
             return
-        if must_flush(kind):
+        if critical:
             # 关键事件：先刷出已缓冲的非关键事件，再直写；失败 fail-closed。
             self._flush_event_buffer()
             try:
                 event = self.journal.append_event(event)
             except Exception as exc:
-                self._journal_error = f"runtime journal failed: {type(exc).__name__}: {exc}"[:1000]
+                with self._event_lock:
+                    self._journal_error = f"runtime journal failed: {type(exc).__name__}: {exc}"[:1000]
                 return
-            self._sequence = event.sequence
+            with self._event_lock:
+                self._sequence = max(self._sequence, event.sequence)
             self._deliver_hook(event)
             return
-        if self._event_batch_size <= 1:
-            # 默认逐条路径：成功后立即可见；非关键失败只计数，不否决运行。
-            try:
-                event = self.journal.append_event(event)
-            except Exception:
+        if pending_batch:
+            self._persist_event_batch(pending_batch)
+            return
+        # 默认逐条路径：成功后立即可见；非关键失败只计数，不否决运行。
+        try:
+            event = self.journal.append_event(event)
+        except Exception:
+            with self._event_lock:
                 self._dropped_events += 1
-                return
-            self._sequence = event.sequence
-            self._deliver_hook(event)
             return
-        self._event_buffer.append(event)
-        if len(self._event_buffer) >= self._event_batch_size:
-            self._flush_event_buffer()
+        with self._event_lock:
+            self._sequence = max(self._sequence, event.sequence)
+        self._deliver_hook(event)
 
     def _flush_event_buffer(self) -> None:
         """Persist buffered non-critical events in one batch; failures degrade by count.
@@ -708,17 +721,23 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         非关键事件丢弃并累加 ``_dropped_events``，不重试、不进 ``_journal_error``；
         成功后把运行时序列回填为库内最后一个连续号，并对每条投递 hook。
         """
-        if not self._event_buffer:
-            return
-        pending = self._event_buffer
-        self._event_buffer = []
+        with self._event_lock:
+            if not self._event_buffer:
+                return
+            pending = self._event_buffer
+            self._event_buffer = []
+        self._persist_event_batch(pending)
+
+    def _persist_event_batch(self, pending: list[RuntimeEvent]) -> None:
         try:
             persisted = self.journal.append_events(pending)
         except Exception:
-            self._dropped_events += len(pending)
+            with self._event_lock:
+                self._dropped_events += len(pending)
             return
         if persisted:
-            self._sequence = persisted[-1].sequence
+            with self._event_lock:
+                self._sequence = max(self._sequence, persisted[-1].sequence)
         for event in persisted:
             self._deliver_hook(event)
 

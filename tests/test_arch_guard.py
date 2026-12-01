@@ -217,6 +217,7 @@ class ArchGuardTests(unittest.TestCase):
         )
         _write(root, "tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
         _write(root, "brain/tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        _write(root, "oi_core/storage/sqlite_util.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
 
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["raw_sqlite_connect_ban"])
         self.assertFalse(report["passed"])

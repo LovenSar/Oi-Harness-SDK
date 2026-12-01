@@ -11,7 +11,7 @@ import os
 import threading
 from pathlib import Path
 
-from runtime_support import atomic_json
+from ..storage.atomic import atomic_json
 
 from ..resources.spill import spill_output
 

@@ -1,8 +1,10 @@
 """D6：成本预算分级预警（软阈值），只读计算、档位跃迁才发、记账语义不变。"""
 from __future__ import annotations
 
+import os
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from agent_runtime.budget import RequestAttemptBudget, budget_warn_level
 from agent_runtime.engine.run_loop import _emit_budget_warn
@@ -62,6 +64,24 @@ class EmissionTests(unittest.TestCase):
         _emit_budget_warn(rt)
         self.assertEqual((b.tokens_used, b.tokens_reserved), (before_used, before_res))
         self.assertEqual(b.exhausted_reason, "")
+
+    def test_runtime_thresholds_and_oi_env_override(self):
+        b = RequestAttemptBudget(None, 1000, initial_tokens_used=600)
+        rt, events = self._runtime(b)
+        rt._budget_warn_thresholds = (60, 80, 95)
+        _emit_budget_warn(rt)
+        self.assertEqual(events[-1][1]["level"], "info")
+
+        rt2, events2 = self._runtime(b)
+        with patch.dict(os.environ, {"OI_BUDGET_WARN_THRESHOLDS": "55,80,95"}):
+            _emit_budget_warn(rt2)
+        self.assertEqual(events2[-1][1]["level"], "info")
+
+        rt3, events3 = self._runtime(b)
+        with patch.dict(os.environ, {"CHAMPION_BUDGET_WARN_THRESHOLDS": "10,20,30"}):
+            os.environ.pop("OI_BUDGET_WARN_THRESHOLDS", None)
+            _emit_budget_warn(rt3)
+        self.assertEqual(events3[-1][1]["level"], "info")  # default 50,80,95 used, not CHAMPION_
 
 
 if __name__ == "__main__":

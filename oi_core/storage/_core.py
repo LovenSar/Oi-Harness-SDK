@@ -27,6 +27,7 @@ from .checkpoints import (
 from .message_ledger import MessageLedgerMixin
 from .recovery import RecoveryMixin
 from .reset import SessionResetMixin
+from .sqlite_util import open_sqlite
 from ..reconciliation_storage import ReconciliationStorageMixin
 from ..storage_common import RuntimeStoreError, encode_json as _json
 from ..storage_inputs import SessionInputStorageMixin
@@ -49,16 +50,20 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._lock = threading.RLock()
         try:
-            self._db = sqlite3.connect(str(self.path), timeout=5, check_same_thread=False,
-                                       isolation_level=None)
-            self._db.row_factory = sqlite3.Row
+            self._db = open_sqlite(
+                self.path,
+                timeout=5.0,
+                busy_timeout_ms=5000,
+                wal=True,
+                synchronous="FULL",
+                foreign_keys=True,
+                check_same_thread=False,
+                isolation_level=None,
+            )
             self._leases = SessionLeaseRegistry(str(self.path) + ".leases")
-            self._db.execute("PRAGMA busy_timeout=5000")
-            self._db.execute("PRAGMA foreign_keys=ON")
-            mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            mode = self._db.execute("PRAGMA journal_mode").fetchone()[0]
             if str(mode).lower() != "wal":
                 raise RuntimeStoreError(f"SQLite WAL unavailable (journal_mode={mode})")
-            self._db.execute("PRAGMA synchronous=FULL")
             self._initialize()
             if os.name != "nt":
                 self.path.chmod(0o600)
@@ -70,7 +75,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             raise RuntimeStoreError(f"cannot open runtime journal: {exc}") from exc
 
     @classmethod
-    def default_path(cls) -> Path:
+    def default_path(cls, app_name: str = "oi-core") -> Path:
         """Return a per-user data location outside the agent's working directory.
 
         A stale process can leave the WAL file unreadable on Windows, which
@@ -78,11 +83,21 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
         works; otherwise copy the readable main database once to a stable
         recovery file and use that instead of failing every launch.
         """
-        if os.name == "nt":
-            root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        data_dir = (os.environ.get("OI_DATA_DIR") or "").strip()
+        if data_dir:
+            primary = Path(data_dir).expanduser() / "runtime.sqlite3"
         else:
-            root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-        primary = root / "TPCTF-Agent" / "runtime.sqlite3"
+            if os.name == "nt":
+                root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+            else:
+                root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+            primary = root / app_name / "runtime.sqlite3"
+            if not primary.exists():
+                legacy_app = (os.environ.get("OI_LEGACY_APP_DIR") or "").strip()
+                if legacy_app:
+                    legacy_primary = root / legacy_app / "runtime.sqlite3"
+                    if legacy_primary.exists():
+                        primary = legacy_primary
         if not primary.exists():
             return primary
         try:

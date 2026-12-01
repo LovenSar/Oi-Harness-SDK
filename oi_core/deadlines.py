@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import Any
 
 
 class DeadlineCancellation:
@@ -40,3 +41,17 @@ def schedule_deadline_cancellation(cancel_event: threading.Event,
                                    deadline: float) -> DeadlineCancellation:
     """Set the run cancellation event at or after its absolute deadline."""
     return DeadlineCancellation(cancel_event, deadline)
+
+
+def cap_timeout_for_deadline(timeout: Any,
+                             deadline: Any) -> tuple[Any, float | None, str | None]:
+    """Clamp ``timeout`` to remaining seconds before ``deadline``."""
+    if deadline is None:
+        return timeout, None, None
+    deadline_ts = float(deadline)
+    remaining = deadline_ts - time.monotonic()
+    if remaining <= 0:
+        return None, None, "Error: [not started] deadline exceeded"
+    if type(timeout) in {int, float} and 1 <= timeout <= 300:
+        timeout = max(1, min(timeout, remaining))
+    return timeout, deadline_ts, None
