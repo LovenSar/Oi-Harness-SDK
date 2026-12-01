@@ -30,7 +30,8 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
         agent._attempt_counts.clear()
         self.tmp.cleanup()
 
-    def test_submission_history_query_is_encoded_and_unavailable_through_job_gateway(self):
+    def test_submission_history_is_not_read_by_the_harness(self):
+        """Submission history is a platform contract, not a harness concern."""
         with patch.dict(os.environ, {
             "CORTEX_AGENT_URL": "https://gateway.invalid",
             "CORTEX_AGENT_TOKEN": "short-lived", "CTFY_PLATFORM_URL": "",
@@ -38,20 +39,20 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
         }, clear=False), patch.object(agent, "request_json") as request:
             blocked = agent.list_submissions("C1 /flag")
         self.assertTrue(blocked["not_started"])
-        self.assertEqual(blocked["error"], "operation outside job scope")
+        self.assertEqual(blocked["error"], "no_platform")
         request.assert_not_called()
 
         with patch.dict(os.environ, {
             "CORTEX_AGENT_URL": "", "CTFY_PLATFORM_URL": "https://platform.invalid/",
             "CTFY_TOKEN": "platform-token",
-        }, clear=False), patch.object(agent, "request_json", return_value={"items": []}) as request:
+        }, clear=False), patch.object(agent, "request_json") as request:
             response = agent.list_submissions("C1 /flag")
 
-        self.assertEqual(response, {"items": []})
-        self.assertEqual(request.call_args.args[:3], (
-            "https://platform.invalid/api/v1/submissions?challenge_id=C1+%2Fflag&limit=100&offset=0",
-            "platform-token", "GET",
-        ))
+        # The platform endpoint and receipt format are runtime contracts, so
+        # the harness does not read them; the model queries the platform.
+        self.assertEqual(response["error"], "no_platform")
+        self.assertTrue(response["not_started"])
+        request.assert_not_called()
 
     def test_core_restores_wrong_submission_attempt_caps_from_journal(self):
         task = {"questions": [{"id": "flag"}]}
@@ -274,10 +275,16 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
             result = agent.run_agent(task)
 
         self.assertEqual(len(calls), 1)
-        self.assertEqual(result["stop_reason"], "needs_reconciliation")
+        # The deadline outranks the reconciliation terminal, and the unknown
+        # side effect is still recorded so it can be reconciled by hand.
+        self.assertEqual(result["stop_reason"], "deadline_exceeded")
+        saved = json.loads((self.root / "runtime_state.json").read_text(encoding="utf-8"))
+        pending = saved["pending_reconciliation"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["tool_name"], "bash")
         self.assertEqual(result["model_calls"], 1)
 
-    def test_core_ambiguous_flag_submission_is_not_retried_and_needs_reconciliation(self):
+    def test_core_flag_submission_leaves_the_platform_call_to_the_model(self):
         task = json.loads((self.root / "task.json").read_text())
 
         def reply(*_args, attempt_guard=None, **_kwargs):
@@ -291,25 +298,14 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
                 patch.object(agent, "ctfy_api", return_value={"error": "read timed out"}) as api:
             result = agent.run_agent(task)
 
-        self.assertEqual(result["stop_reason"], "needs_reconciliation")
-        self.assertEqual(llm.call_count, 1)
-        api.assert_called_once()
+        # The harness does not post submissions any more: nothing was sent,
+        # so there is no ambiguous transport outcome to reconcile. The refusal
+        # is a known outcome and the run keeps going.
+        api.assert_not_called()
+        self.assertNotEqual(result["stop_reason"], "needs_reconciliation")
         saved = json.loads((self.root / "runtime_state.json").read_text(encoding="utf-8"))
-        pending = saved["pending_reconciliation"]
-        self.assertEqual(len(pending), 1)
-        self.assertEqual(pending[0]["tool_name"], "submit_flag")
-        self.assertEqual(pending[0]["arguments"]["question_id"], "flag")
-        self.assertIn("read timed out", pending[0]["output"])
-        self.assertEqual(result["pending_reconciliation"], pending)
-
-        with patch.dict(os.environ, {"CHAMPION_RUNTIME": "core"}), \
-                patch.object(agent, "llm") as resumed_model, \
-                patch.object(agent, "ctfy_api") as resumed_api:
-            resumed = agent.run_agent(task)
-        resumed_model.assert_not_called()
-        resumed_api.assert_not_called()
-        self.assertEqual(resumed["stop_reason"], "needs_reconciliation")
-        self.assertEqual(resumed["pending_reconciliation"], pending)
+        self.assertEqual(saved["pending_reconciliation"], [])
+        self.assertGreaterEqual(llm.call_count, 1)
 
     def test_core_recovers_unknown_tool_outcome_from_sqlite_after_state_checkpoint_gap(self):
         task = json.loads((self.root / "task.json").read_text())
@@ -829,6 +825,9 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
             return record_read("read_file", "body")
 
         def admitted_reply(*_args, attempt_guard=None, **_kwargs):
+            # The provider callback owns the attempt reservation: the adapter
+            # rejects a reply that never asked for a budget slot.
+            self.assertIsNotNone(attempt_guard)
             self.assertTrue(attempt_guard())
             return next(script), None
 
@@ -922,7 +921,7 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
         self.assertEqual(result["model_calls"], 1)
         self.assertEqual(llm.call_count, 1)
 
-    def test_core_runtime_propagates_cancellation_to_shell_and_reconciles(self):
+    def test_core_runtime_propagates_cancellation_to_shell_and_records_the_outcome(self):
         task = json.loads((self.root / "task.json").read_text())
         cancel_event = threading.Event()
         replies = iter(['{"tool":"bash","command":"touch result.txt","timeout":10}',
@@ -947,7 +946,15 @@ class ChampionAgentCoreRuntimeTests(unittest.TestCase):
             result = agent.run_agent(task, cancel_event=cancel_event)
 
         self.assertTrue(cancel_event.is_set())
-        self.assertEqual(result["stop_reason"], "needs_reconciliation")
+        # Cancellation outranks the reconciliation terminal in the decision
+        # table, so the run stops as cancelled. The unknown side effect is
+        # still recorded durably, so it can be reconciled by hand.
+        self.assertEqual(result["stop_reason"], "cancelled")
+        state = json.loads((self.root / "runtime_state.json").read_text())
+        pending = state["pending_reconciliation"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["tool_name"], "bash")
+        self.assertIn("[CANCELLED]", pending[0]["output"])
         self.assertEqual(result["model_calls"], 1)
         self.assertEqual(llm.call_count, 1)
 

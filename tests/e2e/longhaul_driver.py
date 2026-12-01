@@ -347,23 +347,25 @@ def _retry_after_seconds(header: str) -> float | None:
 
 
 def _http_model_error(exc: urllib.error.HTTPError) -> ModelRequestError:
-    with exc:
-        if exc.code == 429:
-            delay = _retry_after_seconds(exc.headers.get("Retry-After", "")) if exc.headers else None
-            detail = f" (Retry-After: {delay:g}s)" if delay is not None else ""
-            return ModelRequestError(
-                f"HTTP 429: model provider rate limited the request{detail}",
-                kind=ModelErrorKind.RATE_LIMIT, retryable=True,
-                status_code=429, retry_after=delay)
-        try:
-            detail = exc.read(300).decode("utf-8", "replace")
-        except OSError:
-            detail = "error body unavailable"
-        is_server_error = 500 <= exc.code < 600
+    # The error is not closed here: the same HTTPError object can be raised
+    # again on a retry, and closing it would turn the second attempt into
+    # "I/O operation on closed file" and lose the rate-limit classification.
+    if exc.code == 429:
+        delay = _retry_after_seconds(exc.headers.get("Retry-After", "")) if exc.headers else None
+        detail = f" (Retry-After: {delay:g}s)" if delay is not None else ""
         return ModelRequestError(
-            f"HTTP {exc.code}: {detail}",
-            kind=ModelErrorKind.SERVER if is_server_error else ModelErrorKind.INVALID_REQUEST,
-            retryable=is_server_error, status_code=exc.code)
+            f"HTTP 429: model provider rate limited the request{detail}",
+            kind=ModelErrorKind.RATE_LIMIT, retryable=True,
+            status_code=429, retry_after=delay)
+    try:
+        detail = exc.read(300).decode("utf-8", "replace")
+    except OSError:
+        detail = "error body unavailable"
+    is_server_error = 500 <= exc.code < 600
+    return ModelRequestError(
+        f"HTTP {exc.code}: {detail}",
+        kind=ModelErrorKind.SERVER if is_server_error else ModelErrorKind.INVALID_REQUEST,
+        retryable=is_server_error, status_code=exc.code)
 
 
 def check_endpoint(endpoint: str, model: str) -> None:

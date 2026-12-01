@@ -34,6 +34,15 @@ PAGE = """<!DOCTYPE html>
     <span class="status" id="status">idle</span>
   </div>
 </header>
+<div id="reconcile-modal" class="modal hidden">
+  <div class="modal-box reconcile-box">
+    <div class="modal-head">
+      <h2>工具调用对账</h2>
+      <button id="reconcile-close" class="icon">×</button>
+    </div>
+    <div class="reconcile-body" id="reconcile-list"></div>
+  </div>
+</div>
 <div id="settings-modal" class="modal hidden">
   <div class="modal-box">
     <div class="modal-head">
@@ -87,6 +96,11 @@ PAGE = """<!DOCTYPE html>
   </nav>
   <div class="splitter" id="split-sessions" title="拖动调整会话栏宽度"></div>
   <section id="left">
+    <div id="recovery" class="recovery hidden">
+      <b id="recovery-title">会话需要处理</b>
+      <span id="recovery-message" class="recovery-message"></span>
+      <button id="recovery-action" class="recovery-action">恢复会话</button>
+    </div>
     <div id="chat"><div class="empty" id="chat-empty">发一条消息开始。思考、工具调用与内核事件在右侧。</div></div>
     <button id="scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">↓</button>
     <div id="statusbar">
@@ -94,12 +108,16 @@ PAGE = """<!DOCTYPE html>
       <span class="stat"><i>本任务</i><b id="tasktok">0</b><em>est tok</em></span>
       <span class="stat last-run" id="last-run"></span>
     </div>
+    <div id="queue-dock" class="queue-dock hidden">
+      <div class="queue-head"><span>待发送</span><span id="queue-count" class="queue-count"></span><button id="queue-start" class="queue-start hidden">继续</button></div>
+      <div id="queue-list"></div>
+    </div>
     <div id="compose">
       <div class="compose-box">
-        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送/排队，Ctrl+Enter Steer"></textarea>
         <button id="send">发送</button>
       </div>
-      <div class="compose-hint">Enter 发送 · Shift+Enter 换行 · Ctrl+K 聚焦</div>
+      <div class="compose-hint">Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行</div>
     </div>
   </section>
   <div class="splitter" id="split-aside" title="拖动调整右侧面板宽度"></div>
@@ -156,6 +174,20 @@ const eventFilter = document.getElementById('event-filter');
 const eventClear = document.getElementById('event-clear');
 const logFilter = document.getElementById('log-filter');
 const logClear = document.getElementById('log-clear');
+const queueDock = document.getElementById('queue-dock');
+const queueList = document.getElementById('queue-list');
+const queueCount = document.getElementById('queue-count');
+const queueStart = document.getElementById('queue-start');
+const recoveryEl = document.getElementById('recovery');
+const recoveryTitle = document.getElementById('recovery-title');
+const recoveryMessage = document.getElementById('recovery-message');
+const recoveryAction = document.getElementById('recovery-action');
+const reconcileModal = document.getElementById('reconcile-modal');
+const reconcileList = document.getElementById('reconcile-list');
+const reconcileClose = document.getElementById('reconcile-close');
+let queueData = {queue: [], steers: []};
+let queueState = {code: 'empty', reason: '', detail: '', can_start: false};
+let recoveryData = {kind: 'none', operations: []};
 let busy = false;
 let stopping = false;
 let toolCards = {};
@@ -190,8 +222,19 @@ function clearEmpty() {
 function nearBottom(threshold) {
   return chat.scrollHeight - chat.scrollTop - chat.clientHeight < (threshold || 96);
 }
+function updateScrollButtonPosition() {
+  if (!scrollBottom) return;
+  const compose = document.getElementById('compose');
+  const statusbar = document.getElementById('statusbar');
+  const dock = document.getElementById('queue-dock');
+  const offset = (compose ? compose.offsetHeight : 0)
+    + (statusbar ? statusbar.offsetHeight : 0)
+    + (dock && !dock.classList.contains('hidden') ? dock.offsetHeight : 0);
+  scrollBottom.style.bottom = (offset + 14) + 'px';
+}
 function updateScrollButton() {
   if (scrollBottom) scrollBottom.classList.toggle('hidden', nearBottom());
+  updateScrollButtonPosition();
 }
 function scrollChat(force) {
   if (force || nearBottom(200)) chat.scrollTop = chat.scrollHeight;
@@ -211,10 +254,10 @@ function clampBubble(wrap, bubble) {
   };
   wrap.appendChild(button);
 }
-function addUser(text) {
+function addUser(text, steer) {
   clearEmpty();
-  const wrap = el('div', 'msg user');
-  wrap.appendChild(el('div', 'role', 'you'));
+  const wrap = el('div', 'msg user' + (steer ? ' steer' : ''));
+  wrap.appendChild(el('div', 'role', steer ? 'steer' : 'you'));
   const bubble = el('div', 'bubble', text);
   wrap.appendChild(bubble);
   chat.appendChild(wrap);
@@ -547,6 +590,7 @@ function setBusy(value, text) {
     stopRunClock();
     statusEl.textContent = text || 'idle';
   }
+  updateQueueStartButton();
 }
 async function stopRun() {
   if (!busy) return;
@@ -704,6 +748,8 @@ function resetView() {
   document.querySelectorAll('.approval').forEach((node) => node.remove());
   renderSubagents();
   if (typeof trajectoryReset === 'function') trajectoryReset();
+  applyQueue({queue: [], steers: []});
+  applyRecovery({kind: 'none', operations: []});
   resetLive();
   chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
 }
@@ -721,6 +767,7 @@ async function switchSession(request) {
   const data = await refresh();
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
+  refreshQueue();
   if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
   return true;
 }
@@ -747,7 +794,7 @@ async function deleteSession(session) {
   if (!confirm('删除会话「' + session.name + '」？会话目录会移到 trash。')) return;
   const response = await fetch('/api/sessions/delete', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_id: session.id})
+    body: JSON.stringify({session_id: session.id, name: session.name})
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.error) {
@@ -836,6 +883,8 @@ async function refresh() {
       }
       eventsPane.dataset.seeded = '1';
     }
+    if (data.queue || data.steers) applyQueue(data);
+    if (data.recovery) applyRecovery(data.recovery);
     if (data.pending_approvals && data.pending_approvals.length) {
       if (!document.querySelector('.approval')) {
         data.pending_approvals.forEach(addApproval);
@@ -848,23 +897,264 @@ async function refresh() {
     return null;
   }
 }
-async function sendMessage() {
-  const text = input.value.trim();
-  if (!text || busy) return;
-  input.value = '';
-  input.style.height = 'auto';
-  resetLive();
-  const res = await fetch('/api/chat', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: text})
+function applyQueue(data) {
+  queueData = {
+    queue: Array.isArray(data && data.queue) ? data.queue : [],
+    steers: Array.isArray(data && data.steers) ? data.steers : []
+  };
+  if (data && data.queue_state) queueState = data.queue_state;
+  renderQueue();
+}
+function updateQueueStartButton() {
+  if (!queueStart) return;
+  const hasQueue = (queueData.queue || []).length > 0;
+  if (busy || !hasQueue) {
+    queueStart.classList.add('hidden');
+    return;
+  }
+  queueStart.classList.remove('hidden');
+  const canStart = !!queueState.can_start;
+  queueStart.disabled = !canStart;
+  queueStart.classList.toggle('blocked', !canStart);
+  queueStart.textContent = canStart
+    ? '继续' : (queueState.reason || '暂不可继续');
+  queueStart.title = queueState.detail
+    || (canStart ? '继续执行队列中的第一条消息' : '当前会话状态不允许继续队列');
+}
+function renderQueue() {
+  if (!queueList) return;
+  const queued = queueData.queue || [];
+  const steers = queueData.steers || [];
+  const total = queued.length + steers.length;
+  if (queueDock) queueDock.classList.toggle('hidden', total === 0);
+  if (queueCount) queueCount.textContent = total ? total + ' 条' : '';
+  updateQueueStartButton();
+  queueList.replaceChildren();
+  queued.forEach((item) => {
+    const row = el('div', 'queue-item');
+    row.appendChild(el('span', 'qt', item.text));
+    const edit = el('button', 'qedit', '编辑');
+    edit.title = '从队列取出并填入输入框';
+    edit.onclick = () => takeQueued(item.id);
+    const remove = el('button', 'qdel', '×');
+    remove.title = '移除这条队列消息';
+    remove.onclick = () => removeQueued(item.id);
+    row.appendChild(edit);
+    row.appendChild(remove);
+    queueList.appendChild(row);
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    addLog('error', data.error || ('HTTP ' + res.status));
+  steers.forEach((item) => {
+    const row = el('div', 'queue-item');
+    row.appendChild(el('span', 'qkind', 'STEER'));
+    row.appendChild(el('span', 'qt', item.text));
+    queueList.appendChild(row);
+  });
+  updateScrollButtonPosition();
+}
+async function refreshQueue() {
+  try {
+    const response = await fetch('/api/queue');
+    if (!response.ok) return;
+    applyQueue(await response.json());
+  } catch (error) { /* keep the current queue */ }
+}
+if (queueStart) {
+  queueStart.onclick = async () => {
+    if (queueStart.disabled) return;
+    const response = await fetch('/api/queue/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    const data = await response.json().catch(() => ({}));
+    if (data.queue) applyQueue(data);
+    if (!data.ok) addLog('error', data.detail || data.error || '队列无法继续');
+  };
+}
+async function takeQueued(id) {
+  const response = await fetch('/api/queue/take', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: id})
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!data.ok || !data.item) { refreshQueue(); return; }
+  input.value = data.item.text;
+  input.focus();
+  input.style.height = 'auto';
+  input.style.height = Math.min(160, input.scrollHeight) + 'px';
+  applyQueue(data);
+}
+async function removeQueued(id) {
+  const response = await fetch('/api/queue/remove', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: id})
+  });
+  const data = await response.json().catch(() => ({}));
+  applyQueue(data);
+}
+async function steerLastQueued() {
+  const queued = queueData.queue || [];
+  const item = queued[queued.length - 1];
+  if (!item) return;
+  const response = await fetch('/api/queue/promote', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: item.id})
+  });
+  const data = await response.json().catch(() => ({}));
+  applyQueue(data);
+  if (!data.ok && data.error) addLog('error', data.error);
+}
+function applyRecovery(data) {
+  recoveryData = data || {kind: 'none', operations: []};
+  const kind = recoveryData.kind || 'none';
+  if (kind === 'interrupted' || kind === 'stale_running') {
+    recoveryEl.classList.remove('hidden');
+    recoveryTitle.textContent = '会话已中断';
+    recoveryMessage.textContent = recoveryData.message || '';
+    recoveryAction.textContent = '恢复会话';
+    recoveryAction.dataset.action = 'recover';
+    recoveryAction.disabled = false;
+  } else if (kind === 'needs_reconciliation') {
+    recoveryEl.classList.remove('hidden');
+    recoveryTitle.textContent = '需要人工对账';
+    recoveryMessage.textContent = recoveryData.message || '';
+    recoveryAction.textContent = '打开对账';
+    recoveryAction.dataset.action = 'reconcile';
+    recoveryAction.disabled = false;
+    if (reconcileModal && !reconcileModal.classList.contains('hidden')) {
+      renderReconcile();
+    }
+  } else {
+    recoveryEl.classList.add('hidden');
+    if (reconcileModal) reconcileModal.classList.add('hidden');
   }
 }
+async function recoverSession() {
+  if (recoveryAction.dataset.action === 'reconcile') {
+    openReconcile();
+    return;
+  }
+  recoveryAction.disabled = true;
+  const response = await fetch('/api/session/recover', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+  });
+  const data = await response.json().catch(() => ({}));
+  recoveryAction.disabled = false;
+  if (data.recovery) applyRecovery(data.recovery);
+  if (!data.ok) {
+    addLog('error', data.error || '恢复失败');
+    return;
+  }
+  await refresh();
+}
+function openReconcile() {
+  if (reconcileModal) reconcileModal.classList.remove('hidden');
+  renderReconcile();
+}
+function renderReconcile() {
+  if (!reconcileList) return;
+  reconcileList.replaceChildren();
+  const ops = recoveryData.operations || [];
+  if (!ops.length) {
+    reconcileList.appendChild(el('div', 'reconcile-empty', '没有待对账的工具调用。'));
+    return;
+  }
+  ops.forEach((op) => reconcileList.appendChild(reconcileOperation(op)));
+}
+function reconcileOperation(op) {
+  const card = el('div', 'reconcile-op');
+  const head = el('div', 'op-head');
+  head.appendChild(el('span', 'op-name', op.tool_name || 'tool'));
+  head.appendChild(el('span', 'op-state', op.state || ''));
+  head.appendChild(el('span', 'op-meta',
+    String(op.call_id || '').slice(0, 12) + ' · ' + String(op.run_id || '').slice(0, 8)));
+  card.appendChild(head);
+  card.appendChild(el('pre', '', JSON.stringify(op.arguments || {}, null, 2)));
+  if (op.last_result) {
+    const last = op.last_result;
+    card.appendChild(el('div', 'reconcile-empty',
+      '上次结果：' + (last.status || 'unknown')
+      + (last.output_preview ? ' · ' + String(last.output_preview).slice(0, 120) : '')));
+  }
+  const form = el('div', 'reconcile-form');
+  form.appendChild(el('label', '', '结果'));
+  const select = document.createElement('select');
+  select.className = 'op-outcome';
+  [['completed', '已完成'], ['not_executed', '未执行']].forEach(([value, text]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  });
+  form.appendChild(select);
+  form.appendChild(el('label', '', '证据'));
+  const evidence = document.createElement('textarea');
+  evidence.className = 'op-evidence';
+  evidence.placeholder = '粘贴平台记录、命令输出或复核说明（必填）';
+  form.appendChild(evidence);
+  const confirm = el('label', 'confirm');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.className = 'op-confirm';
+  confirm.appendChild(checkbox);
+  confirm.appendChild(document.createTextNode(' 我确认以上是人工核对结果'));
+  form.appendChild(confirm);
+  const submit = el('button', '', '提交对账');
+  submit.onclick = () => submitReconcile(op, form, submit);
+  form.appendChild(submit);
+  card.appendChild(form);
+  return card;
+}
+async function submitReconcile(op, form, button) {
+  const outcome = form.querySelector('.op-outcome').value;
+  const evidence = form.querySelector('.op-evidence').value.trim();
+  const confirmed = form.querySelector('.op-confirm').checked;
+  if (!evidence) { addLog('warning', '请填写对账证据'); return; }
+  if (!confirmed) { addLog('warning', '请勾选确认'); return; }
+  button.disabled = true;
+  const response = await fetch('/api/session/reconcile', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      run_id: op.run_id, call_id: op.call_id,
+      outcome: outcome, evidence: evidence, confirmed: confirmed
+    })
+  });
+  const data = await response.json().catch(() => ({}));
+  button.disabled = false;
+  if (!data.ok) {
+    addLog('error', data.error || '对账失败');
+    return;
+  }
+  if (data.recovery) applyRecovery(data.recovery);
+  await refresh();
+  renderReconcile();
+}
+if (recoveryAction) recoveryAction.onclick = recoverSession;
+if (reconcileClose) reconcileClose.onclick = () => reconcileModal.classList.add('hidden');
+if (reconcileModal) {
+  reconcileModal.onclick = (event) => {
+    if (event.target === reconcileModal) reconcileModal.classList.add('hidden');
+  };
+}
+async function postChat(text, mode) {
+  if (!busy) mode = 'send';
+  if (mode === 'send' && busy) mode = 'queue';
+  if (mode === 'send') resetLive();
+  const response = await fetch('/api/chat', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({message: text, mode: mode})
+  });
+  const data = await response.json().catch(() => ({}));
+  if (data.queue) applyQueue(data);
+  if (!response.ok && data.error) addLog('error', data.error);
+}
+async function sendMessage(mode) {
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  input.style.height = 'auto';
+  await postChat(text, mode || (busy ? 'queue' : 'send'));
+}
 
-send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage(); });
+send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage('send'); });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
@@ -957,15 +1247,28 @@ if (eventClear) eventClear.onclick = () => eventsPane.replaceChildren();
 if (logClear) logClear.onclick = () => logsPane.replaceChildren();
 
 input.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  if (event.ctrlKey || event.metaKey) {
     event.preventDefault();
-    if (!busy) sendMessage();
+    if (busy) {
+      if (input.value.trim()) sendMessage('steer');
+      else steerLastQueued();
+    } else {
+      sendMessage('send');
+    }
+    return;
+  }
+  if (!event.shiftKey) {
+    event.preventDefault();
+    sendMessage(busy ? 'queue' : 'send');
   }
 });
 input.addEventListener('input', () => {
   input.style.height = 'auto';
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
+  updateScrollButtonPosition();
 });
+window.addEventListener('resize', updateScrollButtonPosition);
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
@@ -1053,11 +1356,13 @@ function onEvent(event) {
   else if (kind === 'log') { addLog(data.level || 'info', data.message || ''); }
   else if (kind === 'run_started') {
     setBusy(true, 'running');
+    refreshQueue();
     addEvent('run_started', data.run_id, {messages: data.messages,
              workspace: data.workspace, journal: data.journal}, data.ts);
   }
   else if (kind === 'run_finished') {
     finishActivity(data.status || '');
+    refreshQueue();
     if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
     renderLastRun({status: data.status, seconds: data.seconds,
                    input_tokens: data.input_tokens,
@@ -1106,6 +1411,11 @@ function onEvent(event) {
     document.querySelectorAll('.approval').forEach((node) => node.remove());
     refresh();
   }
+  else if (kind === 'queue_updated') { applyQueue(data); }
+  else if (kind === 'steer_injected') {
+    addUser(data.text, true);
+    refreshQueue();
+  }
   else if (kind === 'state') {
     if (!data.busy) finishActivity(data.status || '');
     setBusy(!!data.busy, data.status); refresh();
@@ -1119,6 +1429,7 @@ function onEvent(event) {
     activityChars = 0;
     activityTools = 0;
     if (typeof trajectoryReset === 'function') trajectoryReset();
+    applyQueue({queue: [], steers: []});
     resetLive();
   }
 }
@@ -1206,11 +1517,15 @@ function renderModels(provider) {
     groups[name].sort((a, b) => a.id.localeCompare(b.id)).forEach((model) => {
       const row = el('div', 'model-row' + (model.id === provider.model ? ' active' : ''));
       const tags = [];
-      if (model.vision) tags.push('👁');
-      if (model.reasoning) tags.push('🧠');
-      if (model.tools) tags.push('🔧');
+      if (model.vision) tags.push({text: '视', title: '多模态'});
+      if (model.reasoning) tags.push({text: '思', title: '思考'});
+      if (model.tools) tags.push({text: '具', title: '工具'});
       row.appendChild(el('span', 'name', model.display_name));
-      tags.forEach((tag) => row.appendChild(el('span', 'tag', tag)));
+      tags.forEach((tag) => {
+        const node = el('span', 'tag', tag.text);
+        node.title = tag.title;
+        row.appendChild(node);
+      });
       row.appendChild(el('span', 'meta',
         'ctx ' + (model.context_window || '-') + ' · out ' + (model.max_output_tokens || '-')));
       row.onclick = () => selectModel(model.id);

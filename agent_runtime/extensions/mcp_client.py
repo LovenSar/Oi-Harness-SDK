@@ -9,10 +9,12 @@ from oi_core.extensions.mcp_client import (
     MCPClient,
     MCPError,
     MCPSessionError,
+    open_mcp_client,
 )
 
 __all__ = [
     "MCPClient",
     "MCPError",
     "MCPSessionError",
+    "open_mcp_client",
 ]

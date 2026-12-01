@@ -55,6 +55,7 @@ from .adapters import (
     _estimate_request_tokens,
 )
 from .context_prep import ContextPrepMixin
+from .hooks import CheckpointHookContext
 from .loop import RunLoopMixin
 from .tools import ToolExecutionMixin
 
@@ -550,6 +551,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._fallback_model = fallback_model
         self._fallback_threshold = max(1, int(fallback_threshold))
         self._runtime_conn_streak = 0
+        # 429 限流的统一重试预算；超时/连接仍走 fallback，5xx 由适配器重试。
+        self._runtime_retry_streak = 0
+        self._max_transient_retries = 2
         # Injected tunables: continuation budget and micro-compact thresholds
         # are per-run so they can be ablated without editing module globals.
         self._model_capabilities = model_capabilities
@@ -625,6 +629,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._tool_seconds = 0.0
         # 崩溃兜底路径用于报告已跑轮次；正常路径每轮覆盖。
         self._turns_seen = 0
+        # Tool calls that already failed in a way a retry cannot fix, keyed by
+        # name and arguments. A model may re-issue the same call under a new
+        # call id; without this the loop keeps asking until the budget ends.
+        self._failing_calls: dict[tuple[str, str], str] = {}
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""
@@ -778,6 +786,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._emit("checkpoint_saved", trigger=trigger, turn=turn,
                        unfinished_calls=len(state["unfinished_calls"]),
                        pending_approvals=len(state["pending_approvals"]))
+            try:
+                self.hooks.call("checkpoint_saved", CheckpointHookContext(
+                    self.session_id, self.run_id, trigger, turn))
+            except Exception:
+                pass
         except Exception as exc:
             self._emit("checkpoint_failed", trigger=trigger,
                        error=f"{type(exc).__name__}: {exc}"[:1000])

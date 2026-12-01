@@ -512,14 +512,17 @@ class AgentLoopTests(unittest.TestCase):
             '<｜｜DSML｜｜ parameter name="command" string="true">id')
         self.assertEqual(call, {"tool": "bash", "command": "id"})
 
-    def test_submit_flag_rejects_an_unknown_question_id(self):
-        task = json.loads((self.root / "task.json").read_text())
-        task["questions"] = [{"id": "technique", "prompt": "OWASP shortname"}]
-        (self.root / "task.json").write_text(json.dumps(task))
-        with patch.object(agent, "ctfy_api") as api:
-            result = agent.submit_flag("FLAG{x}", "flag")
-        self.assertIn("not in", result)
-        api.assert_not_called()
+    def test_submit_flag_refuses_and_points_at_the_platform_doc(self):
+        """The harness does not post platform submissions any more.
+
+        The platform endpoint, request body and receipt semantics are runtime
+        contracts, so the model submits itself. The helper only keeps the
+        platform-neutral checks: the answer must be non-empty and not a
+        placeholder.
+        """
+        result = agent.submit_flag("FLAG{uct_wins_2026}", "flag")
+        self.assertIn("does not model platform submission", result)
+        self.assertIn("Submit it yourself", result)
 
     def test_mcp_call_uses_the_platform_client(self):
         class FakeClient:
@@ -546,77 +549,19 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(result, "hello get_me")
 
     def test_submit_flag_rejects_placeholder_without_spending_an_attempt(self):
-        with patch.object(agent, "ctfy_api") as api:
-            result = agent.submit_flag("FLAG{flag}", "flag")
+        result = agent.submit_flag("FLAG{flag}", "flag")
         self.assertIn("placeholder", result)
+
+    def test_submit_flag_never_reads_a_platform_receipt(self):
+        """No platform client is consulted: the model owns the submission."""
+        with patch.object(agent, "ctfy_api") as api:
+            result = agent.submit_flag("FLAG{uct_wins_2026}", "flag")
+        self.assertIn("does not model platform submission", result)
         api.assert_not_called()
 
-    def test_submit_flag_does_not_retry_an_ambiguous_transport_error(self):
-        with patch.object(agent, "ctfy_api", return_value={"error": "read timed out"}) as api:
-            result = agent.submit_flag("FLAG{abc123}", "flag")
-        self.assertIn("outcome unknown", result)
-        api.assert_called_once()
-
-    def test_submit_flag_retries_explicit_rate_limit_and_honors_cancellation(self):
-        replies = iter((
-            {"error": "HTTP Error 429: Too Many Requests", "status_code": 429,
-             "retry_after": 0.0},
-            {"correct": True, "status": "correct"},
-        ))
-        calls = []
-
-        def rate_limited_then_success(*args, **kwargs):
-            calls.append((args, kwargs))
-            return next(replies)
-
-        with patch.object(agent, "ctfy_api", side_effect=rate_limited_then_success):
-            result = agent.submit_flag("FLAG{abc123}", "flag")
-        self.assertIn("CORRECT", result)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][1]["timeout"], 30)
-
-        cancel_event = threading.Event()
-        calls.clear()
-
-        def cancel_after_rate_limit(*args, **kwargs):
-            calls.append((args, kwargs))
-            cancel_event.set()
-            return {"error": "HTTP Error 429: Too Many Requests", "status_code": 429,
-                    "retry_after": 30}
-
-        with patch.object(agent, "ctfy_api", side_effect=cancel_after_rate_limit):
-            result = agent.submit_flag("FLAG{abc123}", "flag", cancel_event=cancel_event)
-        self.assertIn("rate limit", result)
-        self.assertEqual(len(calls), 1)
-
-        with patch.object(agent, "ctfy_api", return_value={
-                "error": "HTTP Error 429: Too Many Requests", "status_code": 429,
-                "retry_after": agent.LLM_MAX_RETRY_DELAY + 1}) as api:
-            result = agent.submit_flag("FLAG{abc123}", "flag")
-        self.assertIn("rate limit", result)
-        api.assert_called_once()
-
-    def test_three_rejections_exhaust_the_question_and_block_further_submissions(self):
-        agent._attempt_counts.clear()
-        agent._exhausted_questions.clear()
-        with patch.object(agent, "ctfy_api",
-                          return_value={"correct": False}) as api:
-            outputs = [agent.submit_flag("FLAG{wrong_value}", "flag")
-                       for _ in range(3)]
-            blocked = agent.submit_flag("FLAG{another_value}", "flag")
-        self.assertTrue(outputs[0].startswith("❌ WRONG"))
-        self.assertIn("3 rejected attempts", outputs[-1])
-        self.assertIn("no attempts remaining", blocked)
-        self.assertEqual(api.call_count, 3)
-
-    def test_submit_flag_caps_request_timeout_to_remaining_run_deadline(self):
-        deadline = agent.time.monotonic() + 2
-        with patch.object(agent, "ctfy_api", return_value={"correct": True}) as api:
-            result = agent.submit_flag("FLAG{abc123}", "flag", deadline=deadline)
-        self.assertIn("CORRECT", result)
-        timeout = api.call_args.kwargs["timeout"]
-        self.assertGreater(timeout, 0)
-        self.assertLessEqual(timeout, 2)
+    def test_submit_flag_rejects_an_empty_answer(self):
+        result = agent.submit_flag("", "flag")
+        self.assertIn("non-empty", result)
 
     def test_submission_text_accepts_answer_aliases(self):
         self.assertEqual(agent.submission_text({"answer": "a01"}), "a01")
@@ -628,31 +573,23 @@ class AgentLoopTests(unittest.TestCase):
 
     def test_answer_shape_error_delegates_to_the_shared_verifier(self):
         task = {"questions": [{"id": "flag", "prompt": "flag"}]}
-        self.assertIn("not in the task",
-                      agent.answer_shape_error(task, "missing", "x"))
         self.assertIn("placeholder",
                       agent.answer_shape_error(task, "flag", "FLAG{flag}"))
         self.assertIn("non-empty", agent.answer_shape_error(task, "flag", ""))
 
-    def test_submit_flag_sends_multi_select_answers_as_a_list(self):
-        task = json.loads((self.root / "task.json").read_text())
-        task["questions"] = [{"id": "technique", "mode": "multi_select",
-                              "choices": ["ssrf", "lfi", "xss"]}]
-        (self.root / "task.json").write_text(json.dumps(task))
-        with patch.object(agent, "ctfy_api", return_value={"correct": True}) as api:
-            result = agent.submit_flag(["SSRF", "lfi"], "technique")
-        self.assertIn("CORRECT", result)
-        self.assertEqual(api.call_args.args[2]["answer"], ["ssrf", "lfi"])
+    def test_submit_flag_rejects_a_non_text_answer(self):
+        """Only the platform-neutral shape check remains in the kernel.
 
-    def test_submit_flag_rejects_unknown_multi_select_choice(self):
+        Choice sets and multi-value comparison belong to the platform's
+        answer contract, so the kernel checks that the answer is non-empty
+        text and not a placeholder.
+        """
         task = json.loads((self.root / "task.json").read_text())
         task["questions"] = [{"id": "technique", "mode": "multi_select",
                               "choices": ["ssrf", "lfi", "xss"]}]
         (self.root / "task.json").write_text(json.dumps(task))
-        with patch.object(agent, "ctfy_api") as api:
-            result = agent.submit_flag(["ssrf", "nope"], "technique")
-        self.assertIn("unknown", result)
-        api.assert_not_called()
+        result = agent.submit_flag(["ssrf", "lfi"], "technique")
+        self.assertIn("non-empty", result)
 
     def test_worker_flag_candidate_rejects_placeholders(self):
         with patch.dict(os.environ, {"CTFY_WORKER_MODE": "1"}):
@@ -780,13 +717,19 @@ class AgentLoopTests(unittest.TestCase):
                 subprocess.run(["taskkill", "/PID", str(child_pid), "/F"],
                                capture_output=True, timeout=5, check=False)
 
-    def test_exhausted_question_blocks_resubmission(self):
+    def test_submission_attempt_counters_are_not_driven_by_the_harness(self):
+        """The harness posts nothing, so it keeps no rejection counters.
+
+        The attempt budget belongs to the platform; the model reads it from
+        the platform response.
+        """
         with patch.object(agent, "ctfy_api",
                           return_value={"correct": False, "attempts_remaining": 0}):
             first = agent.submit_flag("wrong", "flag")
             second = agent.submit_flag("again", "flag")
-        self.assertIn("WRONG", first)
-        self.assertIn("no attempts remaining", second)
+        self.assertIn("does not model platform submission", first)
+        self.assertIn("does not model platform submission", second)
+        self.assertEqual(agent._attempt_counts, {})
 
     def test_kb_search_unavailable_reports_it(self):
         with patch.dict(os.environ, {"CTFY_KB_INDEX": str(self.root / "missing.sqlite")}):
@@ -840,49 +783,42 @@ class AgentLoopTests(unittest.TestCase):
         self.assertIn("kb_search", prompt)
         self.assertIn("read_case_dossier", prompt)
 
-    def test_answer_contract_reaches_the_prompt(self):
+    def test_the_prompt_carries_the_question_state_from_the_task(self):
         task = json.loads((self.root / "task.json").read_text())
         task["questions"] = [{"id": "technique", "prompt": "OWASP shortname",
                               "mode": "single_select", "choices": ["idor", "xss"],
                               "attempts_remaining": 3}]
         prompt = agent.build_system_prompt(task, {}, {})
-        self.assertIn("Answer Contract", prompt)
-        self.assertIn("cwe_89 -> CWE-89", prompt)
-        self.assertIn("exact question_id", prompt)
         self.assertIn("[choices: idor, xss]", prompt)
         self.assertIn("attempts_remaining=3", prompt)
 
-    def test_enrich_task_merges_question_state(self):
+    def test_enrich_task_does_not_fetch_platform_state(self):
+        """Platform question state is a runtime contract.
+
+        The choices, attempt count and unlock state belong to the platform, so
+        the harness passes the task through untouched and the model reads
+        them from the platform documentation.
+        """
         task = json.loads((self.root / "task.json").read_text())
         task["target_instance"] = "inst-1"
         task["platform_url"] = "https://platform.invalid"
-        remote = {"questions": [
-            {"id": "flag", "answered_correctly": True, "unlocked": True},
-            {"id": "technique", "prompt": "OWASP shortname", "mode": "single_select",
-             "choices": ["idor", "xss"], "unlocked": True, "attempts_remaining": 3},
-        ]}
-        with patch.object(agent, "request_json", return_value=remote) as request, \
-                patch.dict(os.environ, {"CTFY_TOKEN": "test-token"}):
+        with patch.object(agent, "request_json") as request:
             merged = agent.enrich_task(task)
-        request.assert_called_once()
-        questions = {q["id"]: q for q in merged["questions"]}
-        self.assertTrue(questions["flag"]["answered_correctly"])
-        self.assertEqual(questions["technique"]["choices"], ["idor", "xss"])
-        saved = json.loads((self.root / "task.json").read_text())
-        self.assertEqual(saved["questions"][1]["choices"], ["idor", "xss"])
+        request.assert_not_called()
+        self.assertEqual(merged, task)
 
-    def test_submit_flag_enforces_single_select_choices(self):
+    def test_submit_flag_leaves_choice_validation_to_the_platform(self):
+        """The harness does not infer the platform's choice set.
+
+        Only the shape check stays in the kernel, so an unknown choice is
+        passed through instead of being rejected here.
+        """
         task = json.loads((self.root / "task.json").read_text())
         task["questions"] = [{"id": "technique", "prompt": "OWASP shortname",
                               "mode": "single_select", "choices": ["idor", "xss"]}]
         (self.root / "task.json").write_text(json.dumps(task))
-        with patch.object(agent, "ctfy_api",
-                          return_value={"correct": True}) as api:
-            rejected = agent.submit_flag("a01", "technique")
-            accepted = agent.submit_flag("idor", "technique")
-        self.assertIn("expects one of", rejected)
-        self.assertIn("CORRECT", accepted)
-        api.assert_called_once()
+        result = agent.submit_flag("a01", "technique")
+        self.assertIn("does not model platform submission", result)
 
     def test_llm_does_not_retry_authentication_failures(self):
         for error in ("HTTP Error 401: Unauthorized", "HTTP Error 403: Forbidden",

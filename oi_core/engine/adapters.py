@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy as _copy_deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, fields as dataclass_fields, is_dataclass
 import threading
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
@@ -61,13 +61,23 @@ from ..contracts import (
     ToolResult,
 )
 from .hooks import (
+    CheckpointHookContext,
+    CommandHookError,
+    CommandHookSpec,
     CompactHookContext,
+    HOOK_SLOTS,
     HOOK_SOURCE_RANK,
     HookRegistration,
+    HookSlotSpec,
+    HookTimeoutError,
     LifecycleHookContext,
+    PermissionHookContext,
+    SessionEndHookContext,
     SessionStartHookContext,
+    TurnHookContext,
     UserPromptHookContext,
     invoke_hook_with_timeout,
+    run_command_hook,
 )
 
 class ModelAdapter(Protocol):
@@ -204,6 +214,9 @@ class RuntimeHooks:
     before_compact: Callable[[CompactHookContext], None] = _noop_hook
     after_compact: Callable[[CompactHookContext], None] = _noop_hook
     hook_timeout_seconds: float = 2.0
+    # Digests of external command hooks approved for this process. A command
+    # hook stays inert until its digest is listed here or trusted explicitly.
+    trusted_hook_digests: tuple[str, ...] = ()
 
     _EVENTS = (
         "before_model", "on_event", "on_response", "after_response", "after_results",
@@ -213,7 +226,13 @@ class RuntimeHooks:
     _DECISION_EVENTS = frozenset({"before_tool", "before_stop"})
 
     def __post_init__(self) -> None:
-        chains: dict[str, list[HookRegistration]] = {}
+        self._slot_specs: dict[str, HookSlotSpec] = dict(HOOK_SLOTS)
+        self._decision_slots = {name for name, spec in self._slot_specs.items()
+                                if spec.policy == "decide"}
+        self._trusted_digests = set(self.trusted_hook_digests)
+        self._pending_command_hooks: list[CommandHookSpec] = []
+        chains: dict[str, list[HookRegistration]] = {
+            name: [] for name in self._slot_specs}
         for event in self._EVENTS:
             hook = getattr(self, event)
             if not callable(hook):
@@ -221,12 +240,84 @@ class RuntimeHooks:
             chains[event] = [HookRegistration("builtin", hook)]
         self._chains = chains
 
+    def register_slot(self, spec: HookSlotSpec) -> None:
+        """Declare a new named extension point at runtime.
+
+        A domain adapter can call this during assembly and then register
+        in-process or command hooks against the slot; the kernel is untouched.
+        """
+        if not isinstance(spec, HookSlotSpec):
+            raise TypeError("spec must be a HookSlotSpec")
+        existing = self._slot_specs.get(spec.name)
+        if existing is not None:
+            if existing != spec:
+                raise ValueError(f"hook slot {spec.name!r} already exists")
+            return
+        self._slot_specs[spec.name] = spec
+        self._chains[spec.name] = []
+        if spec.policy == "decide":
+            self._decision_slots.add(spec.name)
+
     def register(self, event: str, registration: HookRegistration) -> None:
-        if event not in self._EVENTS:
+        if event not in self._slot_specs:
             raise ValueError(f"unknown hook event {event}")
         if not isinstance(registration, HookRegistration):
             raise TypeError("registration must be a HookRegistration")
         self._chains[event].append(registration)
+
+    def register_command_hook(
+            self, slot: str, argv: Sequence[str], *, source: str = "user",
+            timeout_seconds: float = 5.0,
+            env: Mapping[str, str] | None = None,
+            trusted: bool = False) -> CommandHookSpec:
+        """Attach an external command hook to a slot.
+
+        Untrusted hooks are recorded but never executed. Re-register with
+        ``trusted=True`` or call ``trust_command_hook`` with the returned
+        digest to activate one.
+        """
+        if slot not in self._slot_specs:
+            raise ValueError(f"unknown hook slot {slot!r}")
+        spec = CommandHookSpec(
+            slot=slot, argv=tuple(str(item) for item in argv),
+            source=source, timeout_seconds=timeout_seconds,
+            env=tuple(sorted((str(key), str(value))
+                             for key, value in (env or {}).items())))
+        if not trusted and spec.digest not in self._trusted_digests:
+            self._pending_command_hooks.append(spec)
+            return spec
+        self.register(slot, HookRegistration(
+            spec.source, self._command_callable(spec),
+            timeout_seconds=spec.timeout_seconds + 1.0))
+        return spec
+
+    def trust_command_hook(self, digest: str) -> None:
+        """Trust one command-hook digest and activate matching pending hooks."""
+        if not isinstance(digest, str) or not digest.strip():
+            raise ValueError("digest must be non-empty text")
+        self._trusted_digests.add(digest)
+        for spec in list(self._pending_command_hooks):
+            if spec.digest != digest:
+                continue
+            self._pending_command_hooks.remove(spec)
+            self.register(spec.slot, HookRegistration(
+                spec.source, self._command_callable(spec),
+                timeout_seconds=spec.timeout_seconds + 1.0))
+
+    @property
+    def pending_command_hooks(self) -> tuple[CommandHookSpec, ...]:
+        """Command hooks recorded but not yet trusted (never executed)."""
+        return tuple(self._pending_command_hooks)
+
+    def _command_callable(self, spec: CommandHookSpec) -> Callable:
+        decide = self._slot_specs[spec.slot].policy == "decide"
+
+        def invoke(*args: Any) -> Any:
+            payload = {"slot": spec.slot,
+                       "arguments": [_jsonable(arg) for arg in args]}
+            return run_command_hook(spec, payload, decide=decide)
+
+        return invoke
 
     def _ordered(self, event: str) -> list[HookRegistration]:
         indexed = list(enumerate(self._chains[event]))
@@ -235,8 +326,13 @@ class RuntimeHooks:
 
     def call(self, event: str, *args: Any) -> ToolHookDecision | None:
         """按来源优先级执行责任链。block 优先，context/arguments 高优先级覆盖低优先级。"""
-        if event not in self._EVENTS:
+        if event not in self._slot_specs:
             raise ValueError(f"unknown hook event {event}")
+        expected_context = self._slot_specs[event].context_type
+        if expected_context is not None and (
+                len(args) != 1 or not isinstance(args[0], expected_context)):
+            raise ProtocolError(
+                f"{event} hook requires one {expected_context.__name__} context")
         merged, first_error = self._invoke_chain(event, args)
         self._raise_chain_error(event, merged, first_error)
         return self._final_decision(event, merged)
@@ -252,7 +348,7 @@ class RuntimeHooks:
                 if first_error is None:
                     first_error = error
                 continue
-            if skip or event not in self._DECISION_EVENTS:
+            if skip or event not in self._decision_slots:
                 continue
             merged = _merge_hook_decision(merged, result)
         return merged, first_error
@@ -263,12 +359,16 @@ class RuntimeHooks:
         hook = registration.hook
         if self._skips_registration(event, hook):
             return True, None, None
+        slot_spec = self._slot_specs.get(event)
+        timeout = (registration.timeout_seconds
+                   or (slot_spec.timeout_seconds if slot_spec else None)
+                   or self.hook_timeout_seconds)
         try:
             result = invoke_hook_with_timeout(
-                lambda: hook(*args), timeout_seconds=self.hook_timeout_seconds)
+                lambda: hook(*args), timeout_seconds=timeout)
         except Exception as exc:
             return False, None, exc
-        if event not in self._DECISION_EVENTS:
+        if event not in self._decision_slots:
             return False, None, None
         if event == "before_stop" and result is None:
             return True, None, None
@@ -278,18 +378,19 @@ class RuntimeHooks:
                 + (" or None" if event == "before_stop" else ""))
         return False, result, None
 
-    @classmethod
-    def _skips_registration(cls, event: str, hook: Callable) -> bool:
+    def _skips_registration(self, event: str, hook: Callable) -> bool:
         """空操作钩子和决策事件上的默认放行钩子不参与责任链。"""
         if hook is _noop_hook:
             return True
-        return event in cls._DECISION_EVENTS and hook is _allow_all_hook
+        return event in self._decision_slots and hook is _allow_all_hook
 
-    @staticmethod
-    def _raise_chain_error(event: str, merged: ToolHookDecision | None,
+    def _raise_chain_error(self, event: str, merged: ToolHookDecision | None,
                            first_error: Exception | None) -> None:
         """错误收口：block 决策优先；before_tool 只有最终放行时才报错。"""
         if first_error is None:
+            return
+        slot_spec = self._slot_specs.get(event)
+        if slot_spec is not None and slot_spec.error_policy == "swallow":
             return
         if event == "before_tool":
             if merged is None or merged.allow:
@@ -306,6 +407,20 @@ class RuntimeHooks:
         if event == "before_tool" and merged is None:
             return ToolHookDecision(True)
         return merged
+
+
+def _jsonable(value: Any) -> Any:
+    """Best-effort JSON view of a hook payload for external command hooks."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(item) for item in value]
+    if is_dataclass(value) and not isinstance(value, type):
+        return {field.name: _jsonable(getattr(value, field.name))
+                for field in dataclass_fields(value)}
+    return repr(value)
 
 
 def _merge_hook_decision(higher: ToolHookDecision | None,
@@ -328,7 +443,7 @@ def _merge_hook_decision(higher: ToolHookDecision | None,
         reason=reason,
         arguments=higher.arguments if higher.arguments is not None else lower.arguments,
         context=higher.context if higher.context is not None else lower.context,
-        force_continue=bool(allow and (higher.force_continue or lower.force_continue)),
+        force_continue=bool(higher.force_continue or lower.force_continue),
         stop_reason=higher.stop_reason or lower.stop_reason,
     )
 

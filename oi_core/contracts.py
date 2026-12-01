@@ -488,6 +488,11 @@ class ModelRequestContext:
     # interprets the value; each adapter maps it to its own request field
     # (OpenAI ``reasoning_effort``, Anthropic thinking budget, and so on).
     reasoning_effort: str | None = None
+    # False for requests that want prose only, such as a compaction summary.
+    # Adapters that speak a native tool protocol must then omit the tool
+    # schema; a summary request that returns tool calls yields no text and
+    # silently degrades to the deterministic summary.
+    allow_tool_calls: bool = True
 
     def __post_init__(self) -> None:
         if self.reserve_attempt is not None and not callable(self.reserve_attempt):
@@ -505,6 +510,8 @@ class ModelRequestContext:
                 not isinstance(self.reasoning_effort, str)
                 or not self.reasoning_effort.strip()):
             raise ProtocolError("reasoning_effort must be a non-empty string or None")
+        if type(self.allow_tool_calls) is not bool:
+            raise ProtocolError("allow_tool_calls must be a boolean")
 
 
 def _finite_timestamp(value: int | float) -> bool:
