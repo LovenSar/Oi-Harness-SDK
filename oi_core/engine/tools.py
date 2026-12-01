@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-import json
 import threading
 import time
 from typing import Any, Mapping, Sequence
@@ -12,7 +12,14 @@ from typing import Any, Mapping, Sequence
 from ..resources.spill import spill_output
 from ..contracts import ProtocolError, ToolCall, ToolHookContext, ToolHookDecision, ToolResult
 from ..extensions.hooks import PermissionHookContext
-from ..policy import PolicyAction, PolicyDecision, PolicyRequest, arguments_digest
+from ..policy import (
+    AllowAllPolicy,
+    CapabilityPolicy,
+    PolicyAction,
+    PolicyDecision,
+    PolicyRequest,
+    arguments_digest,
+)
 from ..tools._core import (
     TOOL_SPECS,
     ToolSpec,
@@ -20,6 +27,21 @@ from ..tools._core import (
     validate_spec_call,
     validate_tool_call,
 )
+from ..transport.json_codec import dumps
+
+
+_IMMUTABLE_ARG_TYPES = (str, int, float, bool, type(None))
+
+
+def _clone_arg_value(value: Any) -> Any:
+    vtype = type(value)
+    if vtype in _IMMUTABLE_ARG_TYPES:
+        return value
+    if vtype is dict:
+        return {k: _clone_arg_value(v) for k, v in value.items()}
+    if vtype is list:
+        return [_clone_arg_value(item) for item in value]
+    return deepcopy(value)
 
 
 class _ScopedCancel:
@@ -36,6 +58,8 @@ class _ScopedCancel:
     def wait(self, timeout: float | None = None) -> bool:
         if self.is_set():
             return True
+        if self._sibling is None:
+            return self._parent.wait(timeout)
         deadline = None if timeout is None else time.monotonic() + timeout
         while not self.is_set():
             step = 0.02
@@ -44,7 +68,8 @@ class _ScopedCancel:
                 if remaining <= 0:
                     return self.is_set()
                 step = min(step, remaining)
-            self._parent.wait(step)
+            if self._parent.wait(step):
+                return True
         return True
 
     def set(self) -> None:
@@ -64,6 +89,70 @@ def _plain_hook_context(value: Any) -> Any:
 
 class ToolExecutionMixin:
     _batch_cancel: threading.Event | None = None
+
+    def _has_active_hook(self, event: str) -> bool:
+        """Return False when *event* only has no-op / allow-all builtin hooks."""
+        hooks = getattr(self, "hooks", None)
+        chains = getattr(hooks, "_chains", None)
+        if not isinstance(chains, Mapping):
+            return True
+        regs = chains.get(event)
+        if not regs:
+            return False
+        skips = getattr(hooks, "_skips_registration", None)
+        if not callable(skips):
+            return True
+        return any(not skips(event, reg.hook) for reg in regs)
+
+    def _policy_state_key(self, spec: ToolSpec) -> tuple[Any, ...] | None:
+        """Return an immutable snapshot key for built-in pure policies, else None."""
+        policy = getattr(self, "policy", None)
+        ptype = type(policy)
+        if "authorize" in getattr(policy, "__dict__", {}):
+            return None
+        if ptype is AllowAllPolicy:
+            return (
+                AllowAllPolicy,
+                id(policy),
+                policy.version,
+                policy.deny_rules,
+                self.workspace,
+                id(spec),
+            )
+        if ptype is CapabilityPolicy:
+            return (
+                CapabilityPolicy,
+                id(policy),
+                policy.version,
+                policy.capabilities,
+                policy.approval_required,
+                policy.grants,
+                tuple((k, tuple(v)) for k, v in sorted(policy.tool_capabilities.items())),
+                policy.workspace,
+                policy.read_only,
+                policy.deny_rules,
+                self.workspace,
+                id(spec),
+            )
+        return None
+
+    def _cached_allow_decision(self, call: ToolCall, spec: ToolSpec) -> PolicyDecision | None:
+        cache = getattr(self, "_auth_cache", None)
+        if not cache or self._journal_error:
+            return None
+        entry = cache.get(call.id)
+        if entry is None:
+            return None
+        cached_call, cached_args, cached_spec, cached_key, decision = entry
+        if (call.id != cached_call.id
+                or call.name != cached_call.name
+                or spec is not cached_spec
+                or call.arguments != cached_args):
+            return None
+        current_key = self._policy_state_key(spec)
+        if current_key is None or current_key != cached_key:
+            return None
+        return decision
 
     def _preflight(self, call: ToolCall) -> tuple[ToolResult | None, PolicyDecision | None]:
         if self._stop_status() is not None:
@@ -89,13 +178,17 @@ class ToolExecutionMixin:
         spec = self.tool_specs.get(call.name)
         if spec is None:
             return ToolResult(call.id, call.name, "", "rejected", "tool disappeared"), None
-        blocked, decision = self._authorize_preflight(
-            call, spec, event_kind="tool_hook_authorization_rechecked",
-        )
-        if blocked is not None:
-            return blocked, decision
+        decision = self._cached_allow_decision(call, spec)
+        if decision is None:
+            blocked, decision = self._authorize_preflight(
+                call, spec, event_kind="tool_hook_authorization_rechecked",
+            )
+            if blocked is not None:
+                return blocked, decision
         if self._stop_status() is not None or self.cancel_event.is_set():
             return ToolResult(call.id, call.name, "", "cancelled", "not started"), decision
+        if not self._has_active_hook("before_tool"):
+            return None, decision
         blocked, hook_decision = self._before_tool_result(call)
         if blocked is not None:
             return blocked, None
@@ -106,6 +199,9 @@ class ToolExecutionMixin:
         if validation:
             return ToolResult(call.id, call.name, validation, "rejected", validation), None
         self._prepared_calls[call.id] = call
+        cached = self._cached_allow_decision(call, spec)
+        if cached is not None:
+            return None, cached
         return self._authorize_preflight(call, spec)
 
     def _validated_spec(self, call: ToolCall) -> tuple[ToolSpec | None, str | None]:
@@ -125,8 +221,8 @@ class ToolExecutionMixin:
                 raise ProtocolError("before_tool hook must return ToolHookDecision")
             rendered = ""
             if hook_decision.allow and hook_decision.context:
-                rendered = json.dumps(_plain_hook_context(hook_decision.context),
-                                      ensure_ascii=False, sort_keys=True)
+                rendered = dumps(_plain_hook_context(hook_decision.context),
+                                 sort_keys=True)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"[:1000]
             self._emit("tool_hook_error", call_id=call.id, name=call.name,
@@ -153,6 +249,7 @@ class ToolExecutionMixin:
     def _authorize_preflight(self, call: ToolCall, spec: ToolSpec, *,
                              event_kind: str = "tool_authorization",
                              batch_cancel: threading.Event | None = None,
+                             cache_result: bool = True,
                              ) -> tuple[ToolResult | None, PolicyDecision | None]:
         decision, error = self._policy_decision(call, spec)
         if error:
@@ -172,6 +269,14 @@ class ToolExecutionMixin:
         if self._journal_error:
             return ToolResult(call.id, call.name, "Error: authorization could not be recorded",
                               "not_started", self._journal_error), decision
+        if cache_result:
+            cache = getattr(self, "_auth_cache", None)
+            if isinstance(cache, dict):
+                state_key = self._policy_state_key(spec)
+                if state_key is not None:
+                    cache[call.id] = (
+                        call, _clone_arg_value(dict(call.arguments)), spec, state_key, decision,
+                    )
         return None, decision
 
     def _approval_preflight(self, call: ToolCall, decision: PolicyDecision) -> ToolResult:
@@ -269,8 +374,13 @@ class ToolExecutionMixin:
                                expected_decision: PolicyDecision,
                                batch_cancel: threading.Event | None) -> ToolResult | None:
         """执行前重取授权并核对决策指纹，返回阻断结果或 None。"""
+        cached = self._cached_allow_decision(call, spec)
+        if cached is not None and cached == expected_decision:
+            self._emit_authorization("tool_authorization_rechecked", cached)
+            return None
         blocked, decision = self._authorize_preflight(
-            call, spec, event_kind="tool_authorization_rechecked", batch_cancel=batch_cancel)
+            call, spec, event_kind="tool_authorization_rechecked",
+            batch_cancel=batch_cancel, cache_result=False)
         if blocked is not None:
             return blocked
         if (decision.arguments_sha256 != expected_decision.arguments_sha256
@@ -431,6 +541,7 @@ class ToolExecutionMixin:
         # D8 入队签名预留：stream 当前不改变整批执行语义。
         self._prepared_calls = {}
         self._tool_timings = {}
+        self._auth_cache = {}
         self._sibling_cancel = threading.Event()
         # An approval hold pauses the whole batch before any extension gets control.
         preflight = [self._preflight(call) for call in calls]
@@ -451,6 +562,7 @@ class ToolExecutionMixin:
                     "blocked", "batch paused pending approval",
                 ))
             self._sibling_cancel = None
+            self._auth_cache = {}
             return results
 
         self._batch_cancel = threading.Event()
@@ -480,4 +592,5 @@ class ToolExecutionMixin:
         finished = [result for result in results if result is not None]
         self._sibling_cancel = None
         self._batch_cancel = None
+        self._auth_cache = {}
         return finished

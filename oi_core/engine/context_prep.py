@@ -28,9 +28,14 @@ def _find_compacted_summary(messages) -> str:
 
 class ContextPrepMixin:
     def _fit_context_window(self, request_messages, micro_compacted):
-        estimate_one = lambda candidate: _estimate_request_tokens(self.model, candidate, 1)
-        estimate_input = lambda candidate: _estimate_request_tokens(self.model, candidate, 0)
-        cancelled = lambda: self._stop_status() is not None
+        def estimate_one(candidate):
+            return _estimate_request_tokens(self.model, candidate, 1)
+
+        def estimate_input(candidate):
+            return _estimate_request_tokens(self.model, candidate, 0)
+
+        def cancelled():
+            return self._stop_status() is not None
         retained = self._capabilities.retained()
         summary_chars = summary_budget_chars(self.context_window_tokens,
                                             retained=retained)
@@ -494,23 +499,25 @@ class ContextPrepMixin:
             return fitted
         return self._compaction_failure(last_error)
 
-    def _window_grade(self, messages) -> str | None:
+    def _window_grade_and_estimate(self, messages) -> tuple[str | None, int | None]:
         try:
             estimated = _estimate_request_tokens(self.model, messages, 0)
         except Exception:
-            return None
+            return None, None
         if type(estimated) is not int or estimated < 0:
-            return None
+            return None, None
         try:
-            return context_window_grade(estimated, self.compact_budget_tokens)
+            return context_window_grade(estimated, self.compact_budget_tokens), estimated
         except (TypeError, ValueError):
-            return None
+            return None, None
+
+    def _window_grade(self, messages) -> str | None:
+        return self._window_grade_and_estimate(messages)[0]
 
     def _observe_window_grade(self, messages) -> None:
-        grade = self._window_grade(messages)
+        grade, estimated = self._window_grade_and_estimate(messages)
         if grade not in {"warning", "danger"}:
             return
-        estimated = _estimate_request_tokens(self.model, messages, 0)
         self._emit(
             "context_window_pressure",
             grade=grade,
@@ -523,6 +530,9 @@ class ContextPrepMixin:
         )
 
     def _observe_compact(self, slot: str, messages, trigger: str, estimate_input) -> None:
+        has_active = getattr(self, "_has_active_hook", None)
+        if callable(has_active) and not has_active(slot):
+            return
         try:
             estimated = estimate_input(messages)
         except Exception:

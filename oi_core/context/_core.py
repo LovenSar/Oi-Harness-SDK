@@ -12,8 +12,9 @@ and renders whatever the domain extracts.  See ``RetainedValuePolicy``.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from copy import deepcopy
+from functools import lru_cache
 import hashlib
+import json
 import os
 import re
 from typing import Any
@@ -21,6 +22,7 @@ from typing import Any
 from ..contracts import NullRetainedValuePolicy, RetainedValuePolicy
 from ..note_memory import line_weight
 from ..tools import micro_compactable_tool_names
+from ..transport.json_codec import dumps_bytes
 
 SUMMARY_PREFIX = "[COMPACTED CONTEXT]"
 # The summary is the only long-lived copy of folded history, so size it from
@@ -89,6 +91,93 @@ def provider_input_tokens(response: Any) -> int | None:
                 and base >= 0 and incremental >= 0):
             return base + incremental
     return None
+
+
+_MAX_CACHED_TEXT_CHARS = 16384
+_MAX_CACHED_DICT_KEYS = 12
+_ESTIMATION_CACHE_SIZE = 1024
+
+
+def _json_utf8_bytes(value: Any) -> bytes:
+    """Serialize *value* to compact UTF-8 JSON bytes via orjson with stdlib fallback."""
+    try:
+        return dumps_bytes(value)
+    except TypeError:
+        return json.dumps(
+            value, ensure_ascii=False, separators=(",", ":"), default=str
+        ).encode("utf-8")
+
+
+@lru_cache(maxsize=_ESTIMATION_CACHE_SIZE)
+def _cached_text_utf8_bytes(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
+
+
+@lru_cache(maxsize=_ESTIMATION_CACHE_SIZE)
+def _cached_flat_message_utf8_bytes(key: tuple[tuple[str, Any], ...]) -> int:
+    message = {
+        item_key: (item_val[1] if type(item_val) is tuple else item_val)
+        for item_key, item_val in key
+    }
+    return len(_json_utf8_bytes(message))
+
+
+def _flat_message_cache_key(message: Mapping[Any, Any]) -> tuple[tuple[str, Any], ...] | None:
+    """Build an immutable cache key for flat scalar dicts; return None otherwise."""
+    if type(message) is not dict or len(message) > _MAX_CACHED_DICT_KEYS:
+        return None
+    total_chars = 0
+    items: list[tuple[str, Any]] = []
+    for key, value in message.items():
+        if type(key) is not str:
+            return None
+        vtype = type(value)
+        if vtype is str:
+            total_chars += len(value)
+            if total_chars > _MAX_CACHED_TEXT_CHARS:
+                return None
+            items.append((key, value))
+        elif value is None:
+            items.append((key, None))
+        elif vtype in (int, float, bool):
+            # Include exact type so int(1), bool(True), and float(1.0) never collide.
+            items.append((key, (vtype, value)))
+        else:
+            return None
+    return tuple(items)
+
+
+def text_utf8_bytes(text: str) -> int:
+    """Return UTF-8 byte length of *text*, caching bounded immutable chunks."""
+    if type(text) is str and len(text) <= _MAX_CACHED_TEXT_CHARS:
+        return _cached_text_utf8_bytes(text)
+    return len(str(text).encode("utf-8", "replace"))
+
+
+def message_utf8_bytes(message: Mapping[Any, Any]) -> int:
+    """Return compact JSON UTF-8 byte length of a single message mapping.
+
+    Only flat dicts of immutable scalars are cached (keyed by immutable
+    typed values) so in-place dict or nested-container mutations never yield
+    stale counts.
+    """
+    cache_key = _flat_message_cache_key(message)
+    if cache_key is not None:
+        return _cached_flat_message_utf8_bytes(cache_key)
+    return len(_json_utf8_bytes(message if type(message) is dict else dict(message)))
+
+
+def messages_utf8_bytes(messages: Sequence[Mapping[Any, Any]]) -> int:
+    """Return compact JSON UTF-8 byte length for a message sequence via orjson."""
+    if not messages:
+        return 2
+    seq = messages if type(messages) is list else list(messages)
+    return len(_json_utf8_bytes(seq))
+
+
+def payload_utf8_bytes(messages: Sequence[Mapping[Any, Any]]) -> int:
+    """Return request payload UTF-8 byte count matching ``oi_core.budget``."""
+    return messages_utf8_bytes(messages) + 16
 
 
 def _message_chars(messages: Sequence[Mapping]) -> int:
@@ -284,7 +373,8 @@ def _tail_token_cutoff(
     kept = 0
     used = 0.0
     for message in reversed(rest):
-        cost = _message_chars([message]) * scale
+        chars = len(str(message.get("content") or "")) if isinstance(message, Mapping) else 0
+        cost = chars * scale
         if kept >= 1 and used + cost > budget:
             break
         kept += 1
@@ -384,6 +474,7 @@ def _clear_openai_results(candidate: list[dict], indices: set[int]) -> bool:
         body = old if isinstance(old, str) else ""
         replacement = _cleared_with_excerpt(body)
         if replacement != body:
+            candidate[index] = dict(candidate[index])
             candidate[index]["content"] = replacement
             changed = True
     return changed
@@ -449,7 +540,7 @@ def micro_compact_messages(
     """
     _validate_micro_args(keep_recent, min_saved_tokens)
     allow_tuple = None if tool_allowlist is None else tuple(tool_allowlist)
-    candidate = deepcopy(list(messages))
+    candidate = list(messages)
     compactable = _collect_compactable(candidate, tool_allowlist)
     if len(compactable) <= keep_recent:
         return candidate, False, _micro_meta(min_saved_tokens, allow_tuple)
@@ -469,7 +560,7 @@ def micro_compact_messages(
         estimate_source=estimate_source)
     if estimate_source == "estimator" and net_tokens < min_saved_tokens:
         # 收益不足以补偿丢失的细节，整批回滚到原始消息。
-        return deepcopy(list(messages)), False, {**meta, "rolled_back": True}
+        return list(messages), False, {**meta, "rolled_back": True}
     return candidate, True, meta
 
 
@@ -773,7 +864,7 @@ def compact_messages_to_fit(
         raise TypeError("fits_request must be callable")
     if type(minimum_output_tokens) is not int or minimum_output_tokens < 1:
         raise ValueError("minimum_output_tokens must be a positive integer")
-    candidate = deepcopy(list(messages))
+    candidate = list(messages)
     # Keep the original objects alive while folding.  Otherwise a dropped
     # message object can be freed and its id reused by a new summary dict,
     # which would make the folded-ordinal comparison skip a real ordinal.
@@ -1092,7 +1183,7 @@ def maybe_auto_compact_messages(
     _validate_keep_counts(keep_recent, keep_recent_tokens)
 
     _check_cancelled(should_cancel)
-    candidate = deepcopy(list(messages))
+    candidate = list(messages)
     original_candidate = candidate
     trigger_tokens, token_source = _trigger_tokens(
         provider_input_tokens, estimate_input_tokens, candidate)

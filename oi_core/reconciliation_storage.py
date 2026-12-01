@@ -1,11 +1,393 @@
 """Human resolution of tool calls whose external effects cannot be inferred."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import time
 from typing import Any
 
 from .storage_common import RuntimeStoreError, encode_json as _json
+
+_AWAITING_STATES = frozenset({"running", "unknown", "unknown_result_committed"})
+_UNRESOLVED_RUN_OTHER_STATES = ("'running'", "'executed'", "'unknown'", "'unknown_result_committed'")
+_UNRESOLVED_SESSION_STATES = (
+    "'prepared'", "'running'", "'executed'", "'unknown'", "'unknown_result_committed'"
+)
+_PLATFORM_RECEIPT_FIELDS = (
+    "source", "record_id", "challenge_id", "question_id",
+    "answer_sha256", "submitted_at", "correct",
+)
+
+
+@dataclass(frozen=True)
+class _LoadedReconciliationState:
+    """Snapshot loaded from SQLite before deciding reconciliation transitions."""
+
+    session_status: str
+    run_status: str
+    run_outcome_json: str | None
+    invocation_name: str
+    invocation_state: str
+    arguments_json: str | None
+    result_json: str | None
+    has_other_unresolved_run_calls: bool
+    has_other_unresolved_session_calls: bool
+    has_pending_approval: bool
+
+
+@dataclass(frozen=True)
+class ReconciliationDecision:
+    """Immutable decision produced by pure reconciliation evaluation."""
+
+    idempotent: bool
+    run_status: str
+    session_status: str
+    result: dict[str, Any]
+    audit: dict[str, Any] | None = None
+    close_run: bool = False
+    run_outcome: dict[str, Any] | None = None
+    ui_event_payload: dict[str, Any] | None = None
+
+    def response(self, event: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Build the public return payload for ``reconcile_tool_call``."""
+        payload: dict[str, Any] = {
+            "status": "reconciled",
+            "idempotent": self.idempotent,
+            "run_status": self.run_status,
+            "session_status": self.session_status,
+            "result": self.result,
+        }
+        if not self.idempotent and event is not None:
+            payload["event"] = event
+        return payload
+
+
+_ReconciliationDecision = ReconciliationDecision
+
+
+def _validate_reconciliation_identity(session_id: str, run_id: str, call_id: str) -> None:
+    values = (session_id, run_id, call_id)
+    if not all(isinstance(value, str) and value for value in values):
+        raise RuntimeStoreError("session_id, run_id, and call_id are required")
+
+
+def _validate_reconciliation_evidence(evidence: Any) -> str:
+    if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 8000:
+        raise RuntimeStoreError("evidence must contain 1 to 8000 characters")
+    return evidence.strip()
+
+
+def _validate_reconciliation_actor(actor: Any) -> str:
+    if not isinstance(actor, str) or not actor.strip() or len(actor.strip()) > 128:
+        raise RuntimeStoreError("actor must contain 1 to 128 characters")
+    return actor.strip()
+
+
+def _validate_reconciliation_options(ui_state: Any, continuation_message: Any) -> None:
+    if ui_state is not None and not isinstance(ui_state, dict):
+        raise RuntimeStoreError("ui_state must be an object")
+    if continuation_message is not None and not isinstance(continuation_message, dict):
+        raise RuntimeStoreError("continuation_message must be an object")
+
+
+def _validate_platform_receipt(receipt: dict[str, Any], outcome: str) -> None:
+    if outcome != "completed" or not isinstance(receipt, dict) or set(receipt) != set(_PLATFORM_RECEIPT_FIELDS):
+        raise RuntimeStoreError("invalid platform receipt fields")
+    if receipt.get("source") != "ctfy_submissions_api":
+        raise RuntimeStoreError("unsupported platform receipt source")
+    for name in _PLATFORM_RECEIPT_FIELDS[:-1]:
+        value = receipt.get(name)
+        if not isinstance(value, str) or not value.strip() or len(value) > 512:
+            raise RuntimeStoreError(f"platform receipt {name} must be non-empty text")
+    digest = receipt["answer_sha256"]
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise RuntimeStoreError("platform receipt answer_sha256 must be a SHA-256 digest")
+    if type(receipt.get("correct")) is not bool:
+        raise RuntimeStoreError("platform receipt correct must be a boolean")
+
+
+def _validate_reconciliation_inputs(
+    session_id: str,
+    run_id: str,
+    call_id: str,
+    outcome: str,
+    evidence: Any,
+    confirmed: bool,
+    actor: Any,
+    ui_state: Any,
+    continuation_message: Any,
+    platform_receipt: Any,
+) -> tuple[str, str]:
+    _validate_reconciliation_identity(session_id, run_id, call_id)
+    if not isinstance(outcome, str) or outcome not in {"completed", "not_executed"}:
+        raise RuntimeStoreError("outcome must be completed or not_executed")
+    if confirmed is not True:
+        raise RuntimeStoreError("explicit confirmation is required")
+    clean_evidence = _validate_reconciliation_evidence(evidence)
+    clean_actor = _validate_reconciliation_actor(actor)
+    _validate_reconciliation_options(ui_state, continuation_message)
+    if platform_receipt is not None:
+        _validate_platform_receipt(platform_receipt, outcome)
+    return clean_evidence, clean_actor
+
+
+def _load_reconciled_result(result_json: str | None) -> dict[str, Any]:
+    try:
+        saved = json.loads(result_json)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeStoreError("saved reconciliation result is corrupt") from exc
+    if not isinstance(saved, dict) or not (
+        saved.get("human_reconciliation") or saved.get("authoritative_receipt")
+    ):
+        raise RuntimeStoreError("saved tool result is not a reconciliation")
+    return saved
+
+
+def _same_reconciliation_report(
+    saved: dict[str, Any],
+    outcome: str,
+    evidence: str,
+    actor: str,
+    platform_receipt: Any,
+) -> bool:
+    if platform_receipt is not None:
+        return saved.get("platform_receipt") == platform_receipt
+    return (
+        saved.get("human_reconciliation") is True
+        and saved.get("human_reported_outcome") == outcome
+        and saved.get("evidence") == evidence
+        and saved.get("actor") == actor
+    )
+
+
+def _load_uncertain_call(
+    arguments_json: str | None,
+    result_json: str | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    try:
+        arguments = json.loads(arguments_json)
+        previous = json.loads(result_json) if result_json else {}
+    except (TypeError, ValueError) as exc:
+        raise RuntimeStoreError("tool call data is corrupt") from exc
+    if not isinstance(arguments, dict) or not isinstance(previous, dict):
+        raise RuntimeStoreError("tool call data is corrupt")
+    return arguments, previous
+
+
+def _reconciliation_output(receipt_correct: bool | None, outcome: str) -> str:
+    if receipt_correct is True:
+        return "✅ CORRECT — CTF platform submission history confirms this answer"
+    if receipt_correct is False:
+        return "❌ WRONG — CTF platform submission history confirms rejection"
+    return (
+        "Human reported operation completed"
+        if outcome == "completed"
+        else "Human reported operation was not executed"
+    )
+
+
+def _build_reconciliation_result(
+    call_id: str,
+    name: str,
+    outcome: str,
+    evidence: str,
+    actor: str,
+    previous: dict[str, Any],
+    platform_receipt: Any,
+    now: float,
+) -> dict[str, Any]:
+    receipt_correct = (
+        platform_receipt.get("correct") if platform_receipt is not None else None
+    )
+    result = {
+        "call_id": call_id,
+        "name": name,
+        "output": _reconciliation_output(receipt_correct, outcome),
+        "status": (
+            ("completed" if receipt_correct else "failed")
+            if platform_receipt is not None
+            else outcome
+        ),
+        "error": (
+            "platform submission history confirms rejection"
+            if receipt_correct is False
+            else ""
+        ),
+        "side_effect_unknown": False,
+        "artifact_uri": "",
+        "exit_code": None,
+        "human_reconciliation": platform_receipt is None,
+        "human_reported_outcome": outcome if platform_receipt is None else "",
+        "evidence": evidence,
+        "actor": actor,
+        "reconciled_at": now,
+        "authoritative_receipt": platform_receipt is not None,
+        "previous_uncertain_result": previous,
+    }
+    if platform_receipt is not None:
+        result["platform_receipt"] = dict(platform_receipt)
+    return result
+
+
+def _build_reconciliation_audit(
+    run_id: str,
+    call_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    outcome: str,
+    evidence: str,
+    actor: str,
+    platform_receipt: Any,
+) -> dict[str, Any]:
+    audit = {
+        "kind": (
+            "human_reconciliation"
+            if platform_receipt is None
+            else "platform_receipt_reconciliation"
+        ),
+        "operation_id": f"{run_id}:{call_id}",
+        "run_id": run_id,
+        "call_id": call_id,
+        "tool_name": tool_name,
+        "arguments": arguments,
+        "reported_outcome": outcome,
+        "evidence": evidence,
+        "actor": actor,
+        "authoritative_receipt": platform_receipt is not None,
+        "automatic_replay": False,
+        "original_batch_closed": True,
+        "note": (
+            "Authenticated platform history confirms the submission result; "
+            "the original call was not replayed."
+            if platform_receipt is not None
+            else "Audit record only; a separate explicit user request is required to continue."
+        ),
+    }
+    if platform_receipt is not None:
+        audit["platform_receipt"] = dict(platform_receipt)
+    return audit
+
+
+def _parse_run_outcome_for_close(run_outcome_json: str | None) -> dict[str, Any]:
+    try:
+        run_outcome = json.loads(run_outcome_json) if run_outcome_json else {}
+    except (TypeError, ValueError) as exc:
+        raise RuntimeStoreError("run outcome is corrupt") from exc
+    if not isinstance(run_outcome, dict):
+        raise RuntimeStoreError("run outcome is corrupt")
+    updated = dict(run_outcome)
+    updated["human_reconciliation_complete"] = True
+    return updated
+
+
+def _decide_reconciliation(
+    *,
+    session_id: str,
+    run_id: str,
+    call_id: str,
+    outcome: str,
+    evidence: Any,
+    confirmed: bool,
+    actor: Any,
+    session_status: str,
+    run_status: str,
+    run_outcome_json: str | None,
+    invocation_name: str,
+    invocation_state: str,
+    arguments_json: str | None,
+    result_json: str | None,
+    has_other_unresolved_run_calls: bool = False,
+    has_other_unresolved_session_calls: bool = False,
+    has_pending_approval: bool = False,
+    ui_state: dict[str, Any] | None = None,
+    continuation_message: dict[str, Any] | None = None,
+    platform_receipt: dict[str, Any] | None = None,
+    now: float = 0.0,
+) -> ReconciliationDecision:
+    """Pure, DB-free reconciliation decision over loaded journal state."""
+    clean_evidence, clean_actor = _validate_reconciliation_inputs(
+        session_id,
+        run_id,
+        call_id,
+        outcome,
+        evidence,
+        confirmed,
+        actor,
+        ui_state,
+        continuation_message,
+        platform_receipt,
+    )
+    if invocation_state == "reconciled_result_committed":
+        saved = _load_reconciled_result(result_json)
+        if not _same_reconciliation_report(
+            saved, outcome, clean_evidence, clean_actor, platform_receipt
+        ):
+            raise RuntimeStoreError("tool call already has a different reconciliation")
+        return ReconciliationDecision(
+            idempotent=True,
+            run_status=run_status,
+            session_status=session_status,
+            result=saved,
+        )
+
+    if (
+        session_status != "needs_reconciliation"
+        or run_status != "needs_reconciliation"
+        or invocation_state not in _AWAITING_STATES
+    ):
+        raise RuntimeStoreError("tool call is not awaiting reconciliation")
+
+    arguments, previous = _load_uncertain_call(arguments_json, result_json)
+    result = _build_reconciliation_result(
+        call_id,
+        invocation_name,
+        outcome,
+        clean_evidence,
+        clean_actor,
+        previous,
+        platform_receipt,
+        now,
+    )
+    audit = _build_reconciliation_audit(
+        run_id,
+        call_id,
+        invocation_name,
+        arguments,
+        outcome,
+        clean_evidence,
+        clean_actor,
+        platform_receipt,
+    )
+
+    close_run = not has_other_unresolved_run_calls
+    run_outcome = _parse_run_outcome_for_close(run_outcome_json) if close_run else None
+    next_run_status = "reconciled" if close_run else run_status
+    unresolved_session = has_other_unresolved_run_calls or has_other_unresolved_session_calls
+    next_session_status = (
+        "needs_reconciliation"
+        if unresolved_session
+        else "waiting_approval"
+        if has_pending_approval
+        else "idle"
+    )
+    ui_event_payload = {
+        "kind": "reconciliation_state",
+        "run_id": run_id,
+        "call_id": call_id,
+        "status": next_session_status,
+        "automatic_replay": False,
+        **(ui_state or {}),
+    }
+    return ReconciliationDecision(
+        idempotent=False,
+        run_status=next_run_status,
+        session_status=next_session_status,
+        result=result,
+        audit=audit,
+        close_run=close_run,
+        run_outcome=run_outcome,
+        ui_event_payload=ui_event_payload,
+    )
 
 
 class ReconciliationStorageMixin:
@@ -110,162 +492,59 @@ class ReconciliationStorageMixin:
                                (run_id, row["call_id"]))
 
     @staticmethod
-    def _validate_reconciliation_identity(session_id: str, run_id: str,
-                                          call_id: str) -> None:
-        values = (session_id, run_id, call_id)
-        if not all(isinstance(value, str) and value for value in values):
-            raise RuntimeStoreError("session_id, run_id, and call_id are required")
+    def _load_reconciliation_state(
+        db: Any,
+        session_id: str,
+        run_id: str,
+        call_id: str,
+    ) -> _LoadedReconciliationState:
+        session = db.execute("SELECT status FROM sessions WHERE id=?",
+                             (session_id,)).fetchone()
+        if session is None:
+            raise RuntimeStoreError(f"unknown session {session_id}")
+        run = db.execute("SELECT session_id,status,outcome_json FROM runs WHERE id=?",
+                         (run_id,)).fetchone()
+        if run is None or run["session_id"] != session_id:
+            raise RuntimeStoreError("run does not belong to this session")
+        invocation = db.execute("""SELECT ordinal,name,arguments_json,state,result_json
+            FROM tool_invocations WHERE run_id=? AND call_id=?""",
+                                (run_id, call_id)).fetchone()
+        if invocation is None:
+            raise RuntimeStoreError("tool call is not in the runtime journal")
 
-    @staticmethod
-    def _validate_reconciliation_evidence(evidence: Any) -> str:
-        if (not isinstance(evidence, str) or not evidence.strip()
-                or len(evidence) > 8000):
-            raise RuntimeStoreError("evidence must contain 1 to 8000 characters")
-        return evidence.strip()
+        other_run_states = ",".join(_UNRESOLVED_RUN_OTHER_STATES)
+        other_session_states = ",".join(_UNRESOLVED_SESSION_STATES)
+        has_other_unresolved_run_calls = db.execute(
+            f"""SELECT 1 FROM tool_invocations
+            WHERE run_id=? AND call_id!=? AND state IN ({other_run_states})
+            LIMIT 1""",
+            (run_id, call_id),
+        ).fetchone() is not None
+        has_other_unresolved_session_calls = db.execute(
+            f"""SELECT 1 FROM tool_invocations i
+            JOIN runs r ON r.id=i.run_id
+            WHERE r.session_id=? AND r.id!=? AND i.state IN ({other_session_states})
+            LIMIT 1""",
+            (session_id, run_id),
+        ).fetchone() is not None
+        has_pending_approval = db.execute(
+            """SELECT 1 FROM approval_requests
+            WHERE session_id=? AND status IN ('pending','approved') LIMIT 1""",
+            (session_id,),
+        ).fetchone() is not None
 
-    @staticmethod
-    def _validate_reconciliation_actor(actor: Any) -> str:
-        if (not isinstance(actor, str) or not actor.strip()
-                or len(actor.strip()) > 128):
-            raise RuntimeStoreError("actor must contain 1 to 128 characters")
-        return actor.strip()
-
-    @staticmethod
-    def _validate_reconciliation_options(ui_state: Any,
-                                         continuation_message: Any) -> None:
-        if ui_state is not None and not isinstance(ui_state, dict):
-            raise RuntimeStoreError("ui_state must be an object")
-        if (continuation_message is not None
-                and not isinstance(continuation_message, dict)):
-            raise RuntimeStoreError("continuation_message must be an object")
-
-    def _validate_reconciliation_inputs(self, session_id: str, run_id: str,
-                                        call_id: str, outcome: str, evidence: Any,
-                                        confirmed: bool, actor: Any, ui_state: Any,
-                                        continuation_message: Any,
-                                        platform_receipt: Any) -> tuple[str, str]:
-        self._validate_reconciliation_identity(session_id, run_id, call_id)
-        if not isinstance(outcome, str) or outcome not in {"completed", "not_executed"}:
-            raise RuntimeStoreError("outcome must be completed or not_executed")
-        if confirmed is not True:
-            raise RuntimeStoreError("explicit confirmation is required")
-        evidence = self._validate_reconciliation_evidence(evidence)
-        actor = self._validate_reconciliation_actor(actor)
-        self._validate_reconciliation_options(ui_state, continuation_message)
-        if platform_receipt is not None:
-            self._validate_platform_receipt(platform_receipt, outcome)
-        return evidence, actor
-
-    @staticmethod
-    def _load_reconciled_result(invocation: Any) -> dict[str, Any]:
-        try:
-            saved = json.loads(invocation["result_json"])
-        except (TypeError, ValueError) as exc:
-            raise RuntimeStoreError("saved reconciliation result is corrupt") from exc
-        if not isinstance(saved, dict) or not (
-                saved.get("human_reconciliation") or saved.get("authoritative_receipt")):
-            raise RuntimeStoreError("saved tool result is not a reconciliation")
-        return saved
-
-    @staticmethod
-    def _same_reconciliation_report(saved: dict[str, Any], outcome: str, evidence: str,
-                                    actor: str, platform_receipt: Any) -> bool:
-        if platform_receipt is not None:
-            return saved.get("platform_receipt") == platform_receipt
-        return (saved.get("human_reconciliation") is True and
-                saved.get("human_reported_outcome") == outcome and
-                saved.get("evidence") == evidence and
-                saved.get("actor") == actor)
-
-    def _reconciliation_replay(self, session: Any, run: Any, invocation: Any,
-                               outcome: str, evidence: str, actor: str,
-                               platform_receipt: Any) -> dict[str, Any] | None:
-        if invocation["state"] != "reconciled_result_committed":
-            return None
-        saved = self._load_reconciled_result(invocation)
-        if not self._same_reconciliation_report(saved, outcome, evidence, actor,
-                                                platform_receipt):
-            raise RuntimeStoreError("tool call already has a different reconciliation")
-        return {"status": "reconciled", "idempotent": True,
-                "run_status": run["status"],
-                "session_status": session["status"], "result": saved}
-
-    @staticmethod
-    def _ensure_awaiting_reconciliation(session: Any, run: Any, invocation: Any) -> None:
-        if (session["status"] != "needs_reconciliation" or
-                run["status"] != "needs_reconciliation" or
-                invocation["state"] not in
-                {"running", "unknown", "unknown_result_committed"}):
-            raise RuntimeStoreError("tool call is not awaiting reconciliation")
-
-    @staticmethod
-    def _load_uncertain_call(invocation: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        try:
-            arguments = json.loads(invocation["arguments_json"])
-            previous = (json.loads(invocation["result_json"])
-                        if invocation["result_json"] else {})
-        except (TypeError, ValueError) as exc:
-            raise RuntimeStoreError("tool call data is corrupt") from exc
-        if not isinstance(arguments, dict) or not isinstance(previous, dict):
-            raise RuntimeStoreError("tool call data is corrupt")
-        return arguments, previous
-
-    @staticmethod
-    def _reconciliation_output(receipt_correct: bool | None, outcome: str) -> str:
-        if receipt_correct is True:
-            return "✅ CORRECT — CTF platform submission history confirms this answer"
-        if receipt_correct is False:
-            return "❌ WRONG — CTF platform submission history confirms rejection"
-        return ("Human reported operation completed" if outcome == "completed"
-                else "Human reported operation was not executed")
-
-    def _build_reconciliation_result(self, call_id: str, name: str, outcome: str,
-                                     evidence: str, actor: str, previous: dict[str, Any],
-                                     platform_receipt: Any, now: float) -> dict[str, Any]:
-        receipt_correct = (platform_receipt.get("correct")
-                           if platform_receipt is not None else None)
-        result = {
-            "call_id": call_id, "name": name,
-            "output": self._reconciliation_output(receipt_correct, outcome),
-            "status": (("completed" if receipt_correct else "failed")
-                       if platform_receipt is not None else outcome),
-            "error": ("platform submission history confirms rejection"
-                      if receipt_correct is False else ""),
-            "side_effect_unknown": False, "artifact_uri": "",
-            "exit_code": None,
-            "human_reconciliation": platform_receipt is None,
-            "human_reported_outcome": outcome if platform_receipt is None else "",
-            "evidence": evidence, "actor": actor, "reconciled_at": now,
-            "authoritative_receipt": platform_receipt is not None,
-            "previous_uncertain_result": previous,
-        }
-        if platform_receipt is not None:
-            result["platform_receipt"] = dict(platform_receipt)
-        return result
-
-    @staticmethod
-    def _build_reconciliation_audit(run_id: str, call_id: str, tool_name: str,
-                                    arguments: dict[str, Any], outcome: str,
-                                    evidence: str, actor: str,
-                                    platform_receipt: Any) -> dict[str, Any]:
-        audit = {
-            "kind": ("human_reconciliation" if platform_receipt is None
-                     else "platform_receipt_reconciliation"),
-            "operation_id": f"{run_id}:{call_id}",
-            "run_id": run_id, "call_id": call_id,
-            "tool_name": tool_name, "arguments": arguments,
-            "reported_outcome": outcome, "evidence": evidence, "actor": actor,
-            "authoritative_receipt": platform_receipt is not None,
-            "automatic_replay": False,
-            "original_batch_closed": True,
-            "note": ("Authenticated platform history confirms the submission result; "
-                     "the original call was not replayed."
-                     if platform_receipt is not None else
-                     "Audit record only; a separate explicit user request is required to continue."),
-        }
-        if platform_receipt is not None:
-            audit["platform_receipt"] = dict(platform_receipt)
-        return audit
+        return _LoadedReconciliationState(
+            session_status=session["status"],
+            run_status=run["status"],
+            run_outcome_json=run["outcome_json"],
+            invocation_name=invocation["name"],
+            invocation_state=invocation["state"],
+            arguments_json=invocation["arguments_json"],
+            result_json=invocation["result_json"],
+            has_other_unresolved_run_calls=has_other_unresolved_run_calls,
+            has_other_unresolved_session_calls=has_other_unresolved_session_calls,
+            has_pending_approval=has_pending_approval,
+        )
 
     @staticmethod
     def _commit_reconciliation_result(db: Any, run_id: str, call_id: str,
@@ -311,41 +590,27 @@ class ReconciliationStorageMixin:
                        (session_id, ordinal + 1, run_id,
                         _json(continuation_message), now))
 
-    @staticmethod
-    def _run_has_unresolved_calls(db: Any, run_id: str) -> bool:
-        return db.execute("""SELECT 1 FROM tool_invocations
-            WHERE run_id=? AND state IN ('prepared','running','executed',
-                'unknown','unknown_result_committed')
-            LIMIT 1""", (run_id,)).fetchone() is not None
-
-    def _close_run_if_reconciled(self, db: Any, run: Any, run_id: str,
-                                 now: float) -> bool:
-        """Return True while the run still has unresolved calls."""
-        if self._run_has_unresolved_calls(db, run_id):
-            return True
-        try:
-            run_outcome = json.loads(run["outcome_json"]) if run["outcome_json"] else {}
-        except (TypeError, ValueError) as exc:
-            raise RuntimeStoreError("run outcome is corrupt") from exc
-        if not isinstance(run_outcome, dict):
-            raise RuntimeStoreError("run outcome is corrupt")
-        run_outcome["human_reconciliation_complete"] = True
-        db.execute("UPDATE runs SET status='reconciled',ended_at=?,outcome_json=? WHERE id=?",
-                   (now, _json(run_outcome), run_id))
-        return False
-
-    @staticmethod
-    def _reconciliation_session_status(db: Any, session_id: str) -> str:
-        unresolved_session = db.execute("""SELECT 1 FROM tool_invocations i
-            JOIN runs r ON r.id=i.run_id WHERE r.session_id=? AND i.state IN
-            ('prepared','running','executed','unknown',
-             'unknown_result_committed') LIMIT 1""",
-                                       (session_id,)).fetchone() is not None
-        pending_approval = db.execute("""SELECT 1 FROM approval_requests
-            WHERE session_id=? AND status IN ('pending','approved') LIMIT 1""",
-                                      (session_id,)).fetchone() is not None
-        return ("needs_reconciliation" if unresolved_session else
-                "waiting_approval" if pending_approval else "idle")
+    def _commit_reconciliation_decision(
+        self,
+        db: Any,
+        session_id: str,
+        run_id: str,
+        call_id: str,
+        decision: ReconciliationDecision,
+        continuation_message: dict[str, Any] | None,
+        now: float,
+    ) -> dict[str, Any]:
+        self._commit_reconciliation_result(db, run_id, call_id, decision.result, now)
+        self._close_prepared_calls(db, run_id, now)
+        self._repair_closed_tool_batches_tx(db, run_id, now)
+        self._append_reconciliation_messages(
+            db, session_id, run_id, decision.audit or {}, continuation_message, now)
+        if decision.close_run:
+            db.execute("UPDATE runs SET status='reconciled',ended_at=?,outcome_json=? WHERE id=?",
+                       (now, _json(decision.run_outcome), run_id))
+        db.execute("UPDATE sessions SET status=?,updated_at=? WHERE id=?",
+                   (decision.session_status, now, session_id))
+        return self._append_ui_event_tx(db, session_id, decision.ui_event_payload or {}, now)
 
     def reconcile_tool_call(self, session_id: str, run_id: str, call_id: str,
                             outcome: str, evidence: str, confirmed: bool,
@@ -354,76 +619,43 @@ class ReconciliationStorageMixin:
                             platform_receipt: dict[str, Any] | None = None,
                             ) -> dict[str, Any]:
         """Record a human report atomically; this never invokes the original tool."""
-        evidence, actor = self._validate_reconciliation_inputs(
+        _validate_reconciliation_inputs(
             session_id, run_id, call_id, outcome, evidence, confirmed, actor,
             ui_state, continuation_message, platform_receipt)
 
         now = time.time()
         with self._transaction() as db:
-            session = db.execute("SELECT status FROM sessions WHERE id=?",
-                                 (session_id,)).fetchone()
-            if session is None:
-                raise RuntimeStoreError(f"unknown session {session_id}")
-            run = db.execute("SELECT session_id,status,outcome_json FROM runs WHERE id=?",
-                             (run_id,)).fetchone()
-            if run is None or run["session_id"] != session_id:
-                raise RuntimeStoreError("run does not belong to this session")
-            invocation = db.execute("""SELECT ordinal,name,arguments_json,state,result_json
-                FROM tool_invocations WHERE run_id=? AND call_id=?""",
-                                    (run_id, call_id)).fetchone()
-            if invocation is None:
-                raise RuntimeStoreError("tool call is not in the runtime journal")
-
-            replay = self._reconciliation_replay(
-                session, run, invocation, outcome, evidence, actor, platform_receipt)
-            if replay is not None:
-                return replay
-
-            self._ensure_awaiting_reconciliation(session, run, invocation)
-            arguments, previous = self._load_uncertain_call(invocation)
-            result = self._build_reconciliation_result(
-                call_id, invocation["name"], outcome, evidence, actor, previous,
-                platform_receipt, now)
-            audit = self._build_reconciliation_audit(
-                run_id, call_id, invocation["name"], arguments, outcome, evidence,
-                actor, platform_receipt)
-
-            self._commit_reconciliation_result(db, run_id, call_id, result, now)
-            self._close_prepared_calls(db, run_id, now)
-            self._repair_closed_tool_batches_tx(db, run_id, now)
-            self._append_reconciliation_messages(
-                db, session_id, run_id, audit, continuation_message, now)
-
-            unresolved_run = self._close_run_if_reconciled(db, run, run_id, now)
-            session_status = self._reconciliation_session_status(db, session_id)
-            db.execute("UPDATE sessions SET status=?,updated_at=? WHERE id=?",
-                       (session_status, now, session_id))
-            event = self._append_ui_event_tx(db, session_id, {
-                "kind": "reconciliation_state", "run_id": run_id,
-                "call_id": call_id, "status": session_status,
-                "automatic_replay": False,
-                **(ui_state or {}),
-            }, now)
-            return {"status": "reconciled", "idempotent": False,
-                    "run_status": "reconciled" if not unresolved_run else run["status"],
-                    "session_status": session_status, "result": result,
-                    "event": event}
+            loaded = self._load_reconciliation_state(db, session_id, run_id, call_id)
+            decision = _decide_reconciliation(
+                session_id=session_id,
+                run_id=run_id,
+                call_id=call_id,
+                outcome=outcome,
+                evidence=evidence,
+                confirmed=confirmed,
+                actor=actor,
+                session_status=loaded.session_status,
+                run_status=loaded.run_status,
+                run_outcome_json=loaded.run_outcome_json,
+                invocation_name=loaded.invocation_name,
+                invocation_state=loaded.invocation_state,
+                arguments_json=loaded.arguments_json,
+                result_json=loaded.result_json,
+                has_other_unresolved_run_calls=loaded.has_other_unresolved_run_calls,
+                has_other_unresolved_session_calls=loaded.has_other_unresolved_session_calls,
+                has_pending_approval=loaded.has_pending_approval,
+                ui_state=ui_state,
+                continuation_message=continuation_message,
+                platform_receipt=platform_receipt,
+                now=now,
+            )
+            if decision.idempotent:
+                return decision.response()
+            event = self._commit_reconciliation_decision(
+                db, session_id, run_id, call_id, decision,
+                continuation_message, now)
+            return decision.response(event)
 
     @staticmethod
     def _validate_platform_receipt(receipt: dict[str, Any], outcome: str) -> None:
-        fields = ("source", "record_id", "challenge_id", "question_id",
-                  "answer_sha256", "submitted_at", "correct")
-        if outcome != "completed" or set(receipt) != set(fields):
-            raise RuntimeStoreError("invalid platform receipt fields")
-        if receipt.get("source") != "ctfy_submissions_api":
-            raise RuntimeStoreError("unsupported platform receipt source")
-        for name in fields[:-1]:
-            value = receipt.get(name)
-            if not isinstance(value, str) or not value.strip() or len(value) > 512:
-                raise RuntimeStoreError(f"platform receipt {name} must be non-empty text")
-        digest = receipt["answer_sha256"]
-        if (len(digest) != 64
-                or any(char not in "0123456789abcdef" for char in digest)):
-            raise RuntimeStoreError("platform receipt answer_sha256 must be a SHA-256 digest")
-        if type(receipt.get("correct")) is not bool:
-            raise RuntimeStoreError("platform receipt correct must be a boolean")
+        _validate_platform_receipt(receipt, outcome)
