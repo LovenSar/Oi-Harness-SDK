@@ -47,26 +47,12 @@ def test_estimator_without_method_raises_protocol_error():
         adapters._estimate_request_tokens(object(), [], 0)
 
 
-class _Response:
-    def __init__(self, payload: bytes):
-        self.payload = payload
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def read(self, limit):
-        return self.payload
-
-
 def _catalog(payload: bytes, counter: dict):
-    def fake_urlopen(request, timeout):
+    def fake_request_bytes(method, url, **_kwargs):
         counter["n"] += 1
-        return _Response(payload)
+        return 200, {"content-type": "application/json"}, payload
 
-    return fake_urlopen
+    return fake_request_bytes
 
 
 def test_detect_context_window_reads_catalog_and_caches(monkeypatch):
@@ -75,7 +61,7 @@ def test_detect_context_window_reads_catalog_and_caches(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "k")
     model_limits._CACHE.clear()
     counter = {"n": 0}
-    monkeypatch.setattr(model_limits.urllib.request, "urlopen",
+    monkeypatch.setattr(model_limits, "request_bytes",
                         _catalog(b'{"data":[{"id":"m1","limit":{"context":123456}}]}', counter))
 
     assert model_limits.detect_context_window() == 123456
@@ -97,7 +83,7 @@ def test_detect_context_window_survives_bad_payload(monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "m1")
     monkeypatch.setenv("LLM_API_KEY", "k")
     model_limits._CACHE.clear()
-    monkeypatch.setattr(model_limits.urllib.request, "urlopen",
+    monkeypatch.setattr(model_limits, "request_bytes",
                         _catalog(b"not json", {"n": 0}))
     assert model_limits.detect_context_window() is None
     model_limits._CACHE.clear()

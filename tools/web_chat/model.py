@@ -11,16 +11,14 @@ Configuration comes from the environment so no credential is written to a file:
 """
 from __future__ import annotations
 
-import json
-import math
+from contextvars import ContextVar
 import os
-from email.utils import parsedate_to_datetime
-import queue
+import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Callable, Mapping, Sequence
+
+import httpx
 
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
 from oi_core.errors import ModelErrorKind, ModelRequestError
@@ -30,10 +28,30 @@ from oi_core.model_capabilities import (
     catalog_entry,
     resolve_model_capabilities,
 )
+from oi_core.transport import (
+    HTTP_TIMING,
+    MAX_ERROR_BODY_BYTES,
+    MAX_HTTP_BODY_BYTES,
+    RequestCancelledError,
+    classify_http_status,
+    current_timing,
+    dumps,
+    dumps_bytes,
+    iter_sse_events,
+    jittered_backoff,
+    loads,
+    openai_chat_base,
+    parse_retry_after,
+    read_bounded_bytes,
+    request_bytes,
+    sleep_with_cancel,
+    stream_request,
+)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MODEL = "group/auto-balance"
 DEFAULT_OUTPUT_TOKENS = 4096
+DEFAULT_MAX_ATTEMPTS = 3
 
 TOOL_DESCRIPTIONS = {
     "bash": "Run a shell command in the workspace and return stdout/stderr.",
@@ -67,6 +85,29 @@ ARGUMENT_DESCRIPTIONS = {
 
 DeltaCallback = Callable[[str, str], None]
 
+_CATEGORY_TO_KIND = {
+    "context_limit": ModelErrorKind.CONTEXT_LIMIT,
+    "auth": ModelErrorKind.AUTHENTICATION,
+    "rate_limit": ModelErrorKind.RATE_LIMIT,
+    "timeout": ModelErrorKind.TIMEOUT,
+    "server": ModelErrorKind.SERVER,
+    "invalid_request": ModelErrorKind.INVALID_REQUEST,
+    "unknown": ModelErrorKind.UNKNOWN,
+}
+
+_REQUEST_DEADLINE: ContextVar[float | None] = ContextVar(
+    "_web_chat_request_deadline", default=None
+)
+_REQUEST_RESERVE: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "_web_chat_request_reserve", default=None
+)
+_REQUEST_CANCEL: ContextVar[Any] = ContextVar(
+    "_web_chat_request_cancel", default=None
+)
+_REQUEST_ATTEMPTS: ContextVar[list[int] | None] = ContextVar(
+    "_web_chat_request_attempts", default=None
+)
+
 
 def _clean_text(value: Any) -> str:
     """Drop lone surrogates so the string is safe for UTF-8 files and logs."""
@@ -99,62 +140,86 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     return schemas
 
 
-# 429 is retried by the core control loop so its attempt budget stays exact.
-# The adapter owns only the 5xx retry window before a stream emits any delta.
-RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
-MAX_RETRY_DELAY = 8.0
+def _classify_http_error(status: int, body: str = "") -> tuple[ModelErrorKind, bool]:
+    """Map an HTTP status and body onto ``(ModelErrorKind, retryable)``."""
+    category, retryable = classify_http_status(status, body)
+    return _CATEGORY_TO_KIND.get(category, ModelErrorKind.UNKNOWN), retryable
 
 
-def _retry_after_seconds(value) -> float | None:
-    """Parse numeric or HTTP-date Retry-After values, bounded to our wait cap."""
-    if value is None:
-        return None
-    text = str(value).strip()
-    try:
-        seconds = float(text)
-    except (TypeError, ValueError):
-        try:
-            retry_at = parsedate_to_datetime(text)
-            if retry_at.tzinfo is None:
-                return None
-            seconds = retry_at.timestamp() - time.time()
-        except (TypeError, ValueError, OverflowError):
-            return None
-    if not math.isfinite(seconds) or seconds <= 0:
-        return None
-    return min(seconds, MAX_RETRY_DELAY)
+def _coerce_kind(status: int, body: str = "") -> tuple[ModelErrorKind, bool]:
+    """Map an HTTP status to a typed failure kind and retryability."""
+    return _classify_http_error(status, body)
 
 
-def _retry_delay(attempt: int, retry_after: float | None) -> float:
-    delay = min(MAX_RETRY_DELAY, float(2 ** attempt))
-    if retry_after:
-        delay = max(delay, retry_after)
-    return delay
-
-
-def _sleep_with_cancel(seconds: float, cancel_event) -> None:
-    deadline = time.monotonic() + seconds
+def _sleep_with_cancel(
+    delay: float,
+    cancel_event: Any,
+    deadline: float | None = None,
+) -> bool:
+    """Sleep *delay* seconds while supporting both ``Event`` and duck-typed cancels."""
+    if cancel_event is None or hasattr(cancel_event, "wait"):
+        return sleep_with_cancel(delay, cancel_event, deadline=deadline)
+    end = time.monotonic() + max(0.0, float(delay))
+    if deadline is not None:
+        end = min(end, float(deadline))
     while True:
-        if cancel_event is not None and cancel_event.is_set():
-            raise ModelRequestError("request cancelled by user",
-                                    kind=ModelErrorKind.UNKNOWN, retryable=False)
-        remaining = deadline - time.monotonic()
+        if cancel_event.is_set():
+            return False
+        remaining = end - time.monotonic()
         if remaining <= 0:
-            return
+            return deadline is None or time.monotonic() < float(deadline)
         time.sleep(min(0.05, remaining))
 
 
-def _coerce_kind(status: int) -> tuple[ModelErrorKind, bool]:
-    """Map an HTTP status to a typed failure kind and retryability."""
-    if status == 401 or status == 403:
-        return ModelErrorKind.AUTHENTICATION, False
-    if status == 429:
-        return ModelErrorKind.RATE_LIMIT, True
-    if status >= 500:
-        return ModelErrorKind.SERVER, True
-    if status == 408:
-        return ModelErrorKind.TIMEOUT, True
-    return ModelErrorKind.INVALID_REQUEST, False
+_sleep_cancel_aware = _sleep_with_cancel
+
+
+def _stream_error_from_payload(
+    error_obj: Any,
+    *,
+    emitted_partial: bool = False,
+    request_attempts: int = 1,
+) -> ModelRequestError:
+    """Normalize an SSE or JSON ``error`` payload into a ``ModelRequestError``."""
+    status_code: int | None = None
+    if isinstance(error_obj, Mapping):
+        err_type = str(error_obj.get("type") or error_obj.get("code") or "")
+        err_msg = str(error_obj.get("message") or "")
+        raw_status = error_obj.get("status") or error_obj.get("status_code")
+        if isinstance(raw_status, int):
+            status_code = raw_status
+        elif isinstance(error_obj.get("code"), int):
+            status_code = error_obj["code"]
+        detail = f"{err_type}: {err_msg}".strip(": ") or dumps(dict(error_obj))
+    else:
+        err_type = ""
+        err_msg = str(error_obj or "stream error")
+        detail = err_msg
+
+    probe_status = status_code if status_code is not None else 400
+    kind, retryable = _classify_http_error(probe_status, f"{err_type} {err_msg}")
+    if kind is not ModelErrorKind.CONTEXT_LIMIT:
+        lower_type = err_type.lower()
+        if status_code is not None:
+            kind, retryable = _classify_http_error(status_code, detail)
+        elif lower_type in {"authentication_error", "permission_error"}:
+            kind, retryable = ModelErrorKind.AUTHENTICATION, False
+        elif lower_type == "rate_limit_error":
+            kind, retryable = ModelErrorKind.RATE_LIMIT, True
+        elif lower_type in {"invalid_request_error", "not_found_error", "request_too_large"}:
+            kind, retryable = ModelErrorKind.INVALID_REQUEST, False
+        else:
+            kind, retryable = ModelErrorKind.SERVER, True
+
+    if emitted_partial:
+        retryable = False
+    return ModelRequestError(
+        f"stream error: {detail}"[:500],
+        kind=kind,
+        retryable=retryable,
+        status_code=status_code,
+        request_attempts=request_attempts,
+    )
 
 
 class OpenAIChatAdapter:
@@ -166,13 +231,19 @@ class OpenAIChatAdapter:
                  tool_specs: Mapping[str, Any] | None = None,
                  stream: bool | None = None,
                  reasoning_effort: str | None = None,
-                 on_delta: DeltaCallback | None = None) -> None:
-        self.base_url = (base_url or os.environ.get("OI_WEB_BASE_URL")
-                         or DEFAULT_BASE_URL).rstrip("/")
+                 on_delta: DeltaCallback | None = None,
+                 max_attempts: int | None = None) -> None:
+        raw_base = base_url or os.environ.get("OI_WEB_BASE_URL") or DEFAULT_BASE_URL
+        self.base_url = openai_chat_base(raw_base)
         self.model = model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL
         self.api_key = api_key if api_key is not None else os.environ.get("OI_WEB_API_KEY", "")
         self.timeout = float(timeout or os.environ.get("OI_WEB_TIMEOUT") or 180.0)
-        self.retries = max(1, int(os.environ.get("OI_WEB_RETRIES", "3")))
+        raw_attempts = (
+            max_attempts
+            if max_attempts is not None
+            else (os.environ.get("OI_WEB_RETRIES") or DEFAULT_MAX_ATTEMPTS)
+        )
+        self.max_attempts = max(1, int(raw_attempts))
         self._explicit_output_limit = max_output_tokens is not None
         self.output_token_limit = max_output_tokens or DEFAULT_OUTPUT_TOKENS
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
@@ -193,10 +264,22 @@ class OpenAIChatAdapter:
         self.last_payload: dict[str, Any] | None = None
         self.last_request_messages: list[dict[str, Any]] = []
         self.last_streamed = False
-        # The HTTP response currently being read. Closing it from another
-        # thread is the only way to unblock a stream that sends no chunks.
+        # The HTTP response currently being read; closing/shutting down its
+        # network stream unblocks a stalled stream read immediately.
         self._active_lock = threading.Lock()
         self._active_response: Any | None = None
+        self._interrupted_ids: set[int] = set()
+
+    @property
+    def retries(self) -> int:
+        return self.max_attempts
+
+    @retries.setter
+    def retries(self, value: int) -> None:
+        self.max_attempts = max(1, int(value))
+
+    def _url(self, path: str) -> str:
+        return f"{self.base_url.rstrip('/')}{path}"
 
     def _track_response(self, response: Any) -> None:
         with self._active_lock:
@@ -207,36 +290,65 @@ class OpenAIChatAdapter:
             if self._active_response is response:
                 self._active_response = None
 
-    def interrupt(self) -> bool:
-        """Close the in-flight HTTP response; a stalled read unblocks at once.
+    def _was_interrupted(self, response: Any) -> bool:
+        if response is None:
+            return False
+        with self._active_lock:
+            return id(response) in self._interrupted_ids
 
-        ``response.close()`` alone can block on the buffered reader's lock held
-        by the reading thread.  Closing the raw socket bypasses that lock and
-        makes the pending ``recv`` return immediately; the reading thread's own
-        context manager then closes the response.
-        """
+    def _consume_interrupted(self, response: Any) -> bool:
+        if response is None:
+            return False
+        with self._active_lock:
+            was = id(response) in self._interrupted_ids
+            self._interrupted_ids.discard(id(response))
+            return was
+
+    def interrupt(self) -> bool:
+        """Close the in-flight HTTP response; a stalled read unblocks at once."""
         with self._active_lock:
             response = self._active_response
             self._active_response = None
-        if response is None:
-            return False
+            if response is None:
+                return False
+            self._interrupted_ids.add(id(response))
         try:
-            sock = response.fp.raw._sock
-            sock.close()
+            extensions = getattr(response, "extensions", None)
+            stream = (
+                extensions.get("network_stream")
+                if isinstance(extensions, Mapping)
+                else None
+            )
+            if stream is not None:
+                get_info = getattr(stream, "get_extra_info", None)
+                sock = get_info("socket") if callable(get_info) else None
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
         except Exception:
-            try:
-                response.close()
-            except Exception:
-                pass
+            pass
+        try:
+            response.close()
+        except Exception:
+            pass
         return True
 
     # -- catalog ------------------------------------------------------
     def _get_json(self, path: str) -> dict[str, Any]:
-        request = urllib.request.Request(f"{self.base_url}{path}", method="GET")
-        if self.api_key:
-            request.add_header("Authorization", f"Bearer {self.api_key}")
-        with urllib.request.urlopen(request, timeout=min(self.timeout, 30.0)) as response:
-            return json.loads(response.read().decode("utf-8"))
+        raw = self._request_bytes_with_retry(
+            "GET",
+            path,
+            headers={"Accept": "application/json"},
+            timeout=min(self.timeout, 30.0),
+            max_attempts=1,
+        )
+        return loads(raw or b"{}")
 
     def discover(self) -> ModelCapabilities | None:
         """Read /v1/models and adopt this model's advertised capabilities."""
@@ -261,137 +373,435 @@ class OpenAIChatAdapter:
             self.output_token_limit = limit
 
     # -- transport ----------------------------------------------------
-    def _open(self, payload: Mapping[str, Any], path: str | None = None,
-              cancel_event: Any | None = None,
-              attempt_guard: Callable[[], bool] | None = None):
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json", **self.extra_headers}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        request_path = path or self.endpoint
-        url = f"{self.base_url}{request_path}"
-        retry_allowed = request_path == self.endpoint
-        attempts = self.retries if retry_allowed else 1
-        last_error: ModelRequestError | None = None
-        for attempt in range(attempts):
-            if attempt > 0 and attempt_guard is not None and not attempt_guard():
+    @staticmethod
+    def _http_error(
+        status: int,
+        headers: Mapping[str, Any],
+        body_bytes: bytes,
+        *,
+        attempt: int,
+    ) -> ModelRequestError:
+        detail = body_bytes.decode("utf-8", "replace")[:400]
+        kind, retryable = _classify_http_error(status, detail)
+        retry_after = parse_retry_after(
+            headers.get("retry-after") or headers.get("Retry-After")
+        )
+        return ModelRequestError(
+            f"HTTP {status}: {detail}",
+            kind=kind,
+            retryable=retryable,
+            status_code=status,
+            retry_after=retry_after,
+            request_attempts=attempt,
+        )
+
+    @staticmethod
+    def _map_transport_exception(
+        exc: BaseException,
+        *,
+        attempt: int,
+        cancel_event: Any,
+        deadline: float | None,
+        interrupted: bool = False,
+    ) -> ModelRequestError:
+        if interrupted or isinstance(exc, RequestCancelledError) or (
+            cancel_event is not None and cancel_event.is_set()
+        ):
+            raise ModelRequestError(
+                "request cancelled by user",
+                kind=ModelErrorKind.UNKNOWN,
+                retryable=False,
+                request_attempts=attempt,
+            ) from exc
+        if isinstance(exc, TimeoutError):
+            if deadline is not None and time.monotonic() >= float(deadline):
                 raise ModelRequestError(
-                    "model request attempt budget exhausted",
-                    kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
+                    "model request deadline exceeded",
+                    kind=ModelErrorKind.DEADLINE_EXCEEDED,
+                    retryable=False,
+                    request_attempts=attempt,
+                ) from exc
+            return ModelRequestError(
+                f"request timed out: {exc}",
+                kind=ModelErrorKind.TIMEOUT,
+                retryable=True,
+                request_attempts=attempt,
+            )
+        if isinstance(exc, httpx.TransportError):
+            if deadline is not None and time.monotonic() >= float(deadline):
+                raise ModelRequestError(
+                    "model request deadline exceeded",
+                    kind=ModelErrorKind.DEADLINE_EXCEEDED,
+                    retryable=False,
+                    request_attempts=attempt,
+                ) from exc
+            return ModelRequestError(
+                f"connection failed: {exc}",
+                kind=ModelErrorKind.CONNECTION,
+                retryable=True,
+                request_attempts=attempt,
+            )
+        raise exc
+
+    def _handle_retry_or_raise(
+        self,
+        err: ModelRequestError,
+        *,
+        attempt_index: int,
+        cancel_event: Any,
+        deadline: float | None,
+        reserve: Callable[[], bool] | None,
+    ) -> None:
+        # HTTP 429 is returned immediately to the core with Retry-After so the
+        # outer runner can coordinate backoff vs fallback-model selection.
+        if (
+            not err.retryable
+            or err.status_code == 429
+            or attempt_index + 1 >= self.max_attempts
+        ):
+            raise err
+        if cancel_event is not None and cancel_event.is_set():
+            raise ModelRequestError(
+                "request cancelled by user",
+                kind=ModelErrorKind.UNKNOWN,
+                retryable=False,
+                request_attempts=err.request_attempts,
+            ) from err
+        if deadline is not None and time.monotonic() >= float(deadline):
+            raise err
+        if err.retry_after is not None and deadline is not None:
+            if time.monotonic() + err.retry_after >= float(deadline):
+                raise err
+        delay = jittered_backoff(
+            attempt_index,
+            retry_after=err.retry_after,
+            deadline=deadline,
+        )
+        if not _sleep_with_cancel(delay, cancel_event):
             if cancel_event is not None and cancel_event.is_set():
-                raise ModelRequestError("request cancelled by user",
-                                        kind=ModelErrorKind.UNKNOWN, retryable=False)
-            request = urllib.request.Request(url, data=data,
-                                             headers=headers, method="POST")
+                raise ModelRequestError(
+                    "request cancelled by user",
+                    kind=ModelErrorKind.UNKNOWN,
+                    retryable=False,
+                    request_attempts=err.request_attempts,
+                ) from err
+            raise err
+        if callable(reserve) and not reserve():
+            raise ModelRequestError(
+                "request attempt budget exhausted",
+                kind=ModelErrorKind.BUDGET_EXCEEDED,
+                retryable=False,
+                request_attempts=err.request_attempts,
+            ) from err
+
+    def _request_headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+        merged = dict(self.extra_headers)
+        if self.api_key:
+            merged["Authorization"] = f"Bearer {self.api_key}"
+        if extra:
+            merged.update(extra)
+        return merged
+
+    def _request_bytes_with_retry(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        cancel_event: Any | None = None,
+        attempt_guard: Callable[[], bool] | None = None,
+        timeout: float | None = None,
+        max_attempts: int | None = None,
+    ) -> bytes:
+        deadline = _REQUEST_DEADLINE.get()
+        reserve = attempt_guard if attempt_guard is not None else _REQUEST_RESERVE.get()
+        attempts_box = _REQUEST_ATTEMPTS.get()
+        effective_cancel = cancel_event if cancel_event is not None else _REQUEST_CANCEL.get()
+        merged = self._request_headers(headers)
+        url = self._url(path)
+        req_timeout = self.timeout if timeout is None else timeout
+        attempts_cap = self.max_attempts if max_attempts is None else max(1, int(max_attempts))
+
+        for attempt_index in range(attempts_cap):
+            attempt = attempt_index + 1
+            if attempts_box is not None:
+                attempts_box[0] = attempt
+            self._raise_if_cancelled(effective_cancel)
+            if deadline is not None and time.monotonic() >= float(deadline):
+                raise ModelRequestError(
+                    "model request deadline exceeded",
+                    kind=ModelErrorKind.DEADLINE_EXCEEDED,
+                    retryable=False,
+                    request_attempts=attempt - 1,
+                )
             try:
-                return urllib.request.urlopen(request, timeout=self.timeout)
-            except urllib.error.HTTPError as exc:
-                kind, retryable = _coerce_kind(exc.code)
-                detail = ""
-                try:
-                    detail = exc.read().decode("utf-8", "replace")[:400]
-                except Exception:
-                    pass
-                retry_after = _retry_after_seconds(
-                    exc.headers.get("Retry-After") if exc.headers else None)
-                last_error = ModelRequestError(
-                    f"HTTP {exc.code}: {detail}", kind=kind,
-                    retryable=retryable, status_code=exc.code,
-                    retry_after=retry_after)
-                if (exc.code not in RETRYABLE_STATUS
-                        or attempt + 1 >= attempts):
-                    raise last_error from exc
-                _sleep_with_cancel(
-                    _retry_delay(attempt, retry_after), cancel_event)
-            except TimeoutError as exc:
-                raise ModelRequestError(
-                    "request timed out", kind=ModelErrorKind.TIMEOUT,
-                    retryable=True) from exc
-            except urllib.error.URLError as exc:
-                reason = getattr(exc, "reason", exc)
-                timed_out = (isinstance(reason, TimeoutError)
-                             or "timed out" in str(reason))
-                raise ModelRequestError(
-                    f"connection failed: {reason}",
-                    kind=(ModelErrorKind.TIMEOUT if timed_out
-                          else ModelErrorKind.CONNECTION),
-                    retryable=True) from exc
-        if last_error is not None:
-            raise last_error
-        raise ModelRequestError("request failed", kind=ModelErrorKind.UNKNOWN)
+                status, resp_headers, raw = request_bytes(
+                    method,
+                    url,
+                    headers=merged,
+                    content=body,
+                    timeout=req_timeout,
+                    deadline=deadline,
+                    cancel_event=effective_cancel,
+                )
+            except (RequestCancelledError, TimeoutError, httpx.TransportError) as exc:
+                err = self._map_transport_exception(
+                    exc,
+                    attempt=attempt,
+                    cancel_event=effective_cancel,
+                    deadline=deadline,
+                )
+                if attempt_index + 1 >= attempts_cap:
+                    raise err
+                self._handle_retry_or_raise(
+                    err,
+                    attempt_index=attempt_index,
+                    cancel_event=effective_cancel,
+                    deadline=deadline,
+                    reserve=reserve,
+                )
+                continue
+
+            if 200 <= status < 300:
+                return raw
+
+            err = self._http_error(status, resp_headers, raw, attempt=attempt)
+            if attempt_index + 1 >= attempts_cap:
+                raise err
+            self._handle_retry_or_raise(
+                err,
+                attempt_index=attempt_index,
+                cancel_event=effective_cancel,
+                deadline=deadline,
+                reserve=reserve,
+            )
+
+        raise ModelRequestError(
+            "request failed after retries",
+            kind=ModelErrorKind.UNKNOWN,
+            retryable=False,
+            request_attempts=attempts_cap,
+        )
 
     def _post(self, payload: Mapping[str, Any],
               path: str | None = None,
               cancel_event: Any | None = None,
               attempt_guard: Callable[[], bool] | None = None) -> dict[str, Any]:
-        with self._open(payload, path, cancel_event, attempt_guard) as response:
-            self._track_response(response)
-            try:
-                return json.loads(response.read().decode("utf-8"))
-            finally:
-                self._untrack_response(response)
+        request_path = path or self.endpoint
+        # Non-inference POST endpoints (e.g. batch creation/cancellation) are not
+        # safe to replay after an ambiguous 5xx or transport failure.
+        max_attempts = None if request_path == self.endpoint else 1
+        raw = self._request_bytes_with_retry(
+            "POST",
+            request_path,
+            body=dumps_bytes(payload),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            cancel_event=cancel_event,
+            attempt_guard=attempt_guard,
+            max_attempts=max_attempts,
+        )
+        try:
+            return loads(raw or b"{}")
+        except ValueError as exc:
+            attempts_box = _REQUEST_ATTEMPTS.get()
+            attempts = attempts_box[0] if attempts_box is not None else 1
+            raise ModelRequestError(
+                f"provider returned non-JSON body: {exc}",
+                kind=ModelErrorKind.PROTOCOL,
+                retryable=False,
+                request_attempts=attempts,
+            ) from exc
 
     def _stream_chunks(self, payload: Mapping[str, Any], cancel_event: Any | None = None,
                        attempt_guard: Callable[[], bool] | None = None):
-        """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body.
+        """Yield decoded SSE chunks; a non-SSE reply is yielded as one blocking body."""
+        deadline = _REQUEST_DEADLINE.get()
+        reserve = attempt_guard if attempt_guard is not None else _REQUEST_RESERVE.get()
+        attempts_box = _REQUEST_ATTEMPTS.get()
+        effective_cancel = cancel_event if cancel_event is not None else _REQUEST_CANCEL.get()
+        headers = self._request_headers(
+            {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        )
+        body_bytes = dumps_bytes(payload)
+        url = self._url(self.endpoint)
 
-        Reads happen on a helper thread so the consumer can poll for
-        cancellation even when the server sends no bytes for a long time.
-        """
-        items: queue.Queue[tuple[str, Any]] = queue.Queue()
-        stop = threading.Event()
+        for attempt_index in range(self.max_attempts):
+            attempt = attempt_index + 1
+            if attempts_box is not None:
+                attempts_box[0] = attempt
+            self._raise_if_cancelled(effective_cancel)
+            if deadline is not None and time.monotonic() >= float(deadline):
+                raise ModelRequestError(
+                    "model request deadline exceeded",
+                    kind=ModelErrorKind.DEADLINE_EXCEEDED,
+                    retryable=False,
+                    request_attempts=attempt - 1,
+                )
 
-        def read() -> None:
+            timing = current_timing()
+            if timing is not None:
+                timing["request_started_at"] = time.monotonic()
+                timing["request_bytes"] = len(body_bytes)
+
+            started_yielding = False
+            response: Any = None
             try:
-                with self._open(payload, cancel_event=cancel_event,
-                                 attempt_guard=attempt_guard) as response:
+                with stream_request(
+                    "POST",
+                    url,
+                    headers=headers,
+                    content=body_bytes,
+                    timeout=self.timeout,
+                    deadline=deadline,
+                    cancel_event=effective_cancel,
+                ) as response:
+                    status = response.status_code
+                    if timing is not None:
+                        timing["status_code"] = status
+                    if status < 200 or status >= 300:
+                        if timing is not None:
+                            timing["error_at"] = time.monotonic()
+                            timing["error"] = "http_status"
+                        try:
+                            err_bytes = read_bounded_bytes(
+                                response,
+                                max_bytes=MAX_ERROR_BODY_BYTES,
+                                deadline=deadline,
+                                cancel_event=effective_cancel,
+                            )
+                        except Exception:
+                            err_bytes = b""
+                        err = self._http_error(
+                            status, response.headers, err_bytes, attempt=attempt
+                        )
+                        self._handle_retry_or_raise(
+                            err,
+                            attempt_index=attempt_index,
+                            cancel_event=effective_cancel,
+                            deadline=deadline,
+                            reserve=reserve,
+                        )
+                        continue
+
+                    if timing is not None:
+                        timing["headers_at"] = time.monotonic()
                     self._track_response(response)
                     try:
                         content_type = (response.headers.get("Content-Type") or "").lower()
                         if "text/event-stream" not in content_type:
-                            body = json.loads(response.read().decode("utf-8"))
-                            items.put(("chunk", {"__blocking__": body}))
-                            return
-                        for raw in response:
-                            if stop.is_set():
-                                return
-                            line = raw.decode("utf-8", "replace").strip()
-                            if not line.startswith("data:"):
-                                continue
-                            data = line[5:].strip()
-                            if data == "[DONE]":
-                                return
+                            raw_body = read_bounded_bytes(
+                                response,
+                                max_bytes=MAX_HTTP_BODY_BYTES,
+                                deadline=deadline,
+                                cancel_event=effective_cancel,
+                                _timing=timing,
+                            )
+                            if timing is not None:
+                                timing["ended_at"] = time.monotonic()
+                                timing["response_bytes"] = len(raw_body)
                             try:
-                                chunk = json.loads(data)
-                            except ValueError:
+                                body = loads(raw_body or b"{}")
+                            except ValueError as exc:
+                                raise ModelRequestError(
+                                    f"provider returned non-JSON body: {exc}",
+                                    kind=ModelErrorKind.PROTOCOL,
+                                    retryable=False,
+                                    request_attempts=attempt,
+                                ) from exc
+                            started_yielding = True
+                            yield {"__blocking__": body}
+                            return
+
+                        for event_type, data in iter_sse_events(response.iter_lines()):
+                            self._raise_if_cancelled(effective_cancel)
+                            if self._was_interrupted(response):
+                                raise ModelRequestError(
+                                    "request cancelled by user",
+                                    kind=ModelErrorKind.UNKNOWN,
+                                    retryable=False,
+                                    request_attempts=attempt,
+                                )
+                            stripped = data.strip()
+                            if not stripped or stripped == "[DONE]":
                                 continue
+                            if timing is not None and "first_byte_at" not in timing:
+                                timing["first_byte_at"] = time.monotonic()
+                            try:
+                                chunk = loads(data)
+                            except ValueError:
+                                if event_type == "error":
+                                    raise _stream_error_from_payload(
+                                        stripped,
+                                        emitted_partial=started_yielding,
+                                        request_attempts=attempt,
+                                    )
+                                continue
+                            if event_type == "error" and isinstance(chunk, Mapping):
+                                if "error" not in chunk and chunk.get("type") != "error":
+                                    chunk = {"type": "error", "error": chunk}
                             if isinstance(chunk, Mapping):
-                                items.put(("chunk", chunk))
+                                started_yielding = True
+                                yield chunk
+
+                        if self._was_interrupted(response):
+                            raise ModelRequestError(
+                                "request cancelled by user",
+                                kind=ModelErrorKind.UNKNOWN,
+                                retryable=False,
+                                request_attempts=attempt,
+                            )
+                        if timing is not None:
+                            if "first_byte_at" not in timing:
+                                timing["first_byte_at"] = time.monotonic()
+                            timing["ended_at"] = time.monotonic()
+                        return
                     finally:
                         self._untrack_response(response)
-            except BaseException as exc:
-                items.put(("error", exc))
-            finally:
-                items.put(("done", None))
-
-        reader = threading.Thread(target=read, daemon=True,
-                                  name="web-chat-stream")
-        reader.start()
-        try:
-            while True:
-                try:
-                    kind, value = items.get(timeout=0.2)
-                except queue.Empty:
-                    self._raise_if_cancelled(cancel_event)
-                    continue
-                if kind == "chunk":
-                    yield value
-                elif kind == "error":
-                    raise value
-                else:
-                    return
-        finally:
-            stop.set()
+                        self._consume_interrupted(response)
+            except ModelRequestError:
+                if timing is not None and "error" not in timing:
+                    timing["error_at"] = time.monotonic()
+                    timing["error"] = "ModelRequestError"
+                raise
+            except (RequestCancelledError, TimeoutError, httpx.TransportError) as exc:
+                if timing is not None and "error" not in timing:
+                    timing["error_at"] = time.monotonic()
+                    timing["error"] = type(exc).__name__
+                err = self._map_transport_exception(
+                    exc,
+                    attempt=attempt,
+                    cancel_event=effective_cancel,
+                    deadline=deadline,
+                    interrupted=self._consume_interrupted(response),
+                )
+                if started_yielding:
+                    raise ModelRequestError(
+                        str(err),
+                        kind=err.kind,
+                        retryable=False,
+                        status_code=err.status_code,
+                        request_attempts=attempt,
+                    ) from exc
+                self._handle_retry_or_raise(
+                    err,
+                    attempt_index=attempt_index,
+                    cancel_event=effective_cancel,
+                    deadline=deadline,
+                    reserve=reserve,
+                )
+            except Exception as exc:
+                if timing is not None and "error" not in timing:
+                    timing["error_at"] = time.monotonic()
+                    timing["error"] = type(exc).__name__
+                if self._consume_interrupted(response):
+                    raise ModelRequestError(
+                        "request cancelled by user",
+                        kind=ModelErrorKind.UNKNOWN,
+                        retryable=False,
+                        request_attempts=attempt,
+                    ) from exc
+                raise
 
     def _emit_delta(self, stream: str, text: str) -> None:
         if self.on_delta is None or not text:
@@ -402,10 +812,31 @@ class OpenAIChatAdapter:
             pass
 
     @staticmethod
-    def _raise_if_cancelled(cancel_event: Any) -> None:
+    def _raise_if_cancelled(cancel_event: Any, *, request_attempts: int = 1) -> None:
         if cancel_event is not None and cancel_event.is_set():
-            raise ModelRequestError("request cancelled by user",
-                                    kind=ModelErrorKind.UNKNOWN, retryable=False)
+            raise ModelRequestError(
+                "request cancelled by user",
+                kind=ModelErrorKind.UNKNOWN,
+                retryable=False,
+                request_attempts=request_attempts,
+            )
+
+    def _invoke_with_timing(self, fn: Callable[[], ModelResponse]) -> ModelResponse:
+        outer_timing = current_timing()
+        timing = outer_timing if outer_timing is not None else {}
+        timing_token = HTTP_TIMING.set(timing) if outer_timing is None else None
+        attempts_token = _REQUEST_ATTEMPTS.set([1])
+        try:
+            return fn()
+        finally:
+            _REQUEST_ATTEMPTS.reset(attempts_token)
+            if timing_token is not None:
+                HTTP_TIMING.reset(timing_token)
+
+    @staticmethod
+    def _current_attempts() -> int:
+        attempts_box = _REQUEST_ATTEMPTS.get()
+        return max(1, attempts_box[0]) if attempts_box is not None else 1
 
     # -- protocol -----------------------------------------------------
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
@@ -414,22 +845,40 @@ class OpenAIChatAdapter:
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
                               request_context) -> ModelResponse:
         cancel_event = getattr(request_context, "cancel_event", None)
-        self._raise_if_cancelled(cancel_event)
+        self._raise_if_cancelled(cancel_event, request_attempts=0)
+        deadline = getattr(request_context, "deadline", None)
+        if deadline is not None and time.monotonic() >= float(deadline):
+            raise ModelRequestError(
+                "model request deadline exceeded",
+                kind=ModelErrorKind.DEADLINE_EXCEEDED,
+                retryable=False,
+                request_attempts=0,
+            )
         reserve = getattr(request_context, "reserve_attempt", None)
         if callable(reserve) and not reserve():
             # The kernel's budget callback returned False: no request may be
             # sent, and the failure is terminal rather than retryable.
             raise ModelRequestError(
                 "model request attempt budget exhausted",
-                kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
+                kind=ModelErrorKind.BUDGET_EXCEEDED,
+                retryable=False,
+                request_attempts=0,
+            )
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
         allow_tool_calls = getattr(request_context, "allow_tool_calls", True)
-        self._raise_if_cancelled(cancel_event)
-        return self._complete(messages, limit, effort=effort,
-                              cancel_event=cancel_event,
-                              attempt_guard=reserve if callable(reserve) else None,
-                              allow_tool_calls=allow_tool_calls)
+        self._raise_if_cancelled(cancel_event, request_attempts=0)
+        deadline_token = _REQUEST_DEADLINE.set(deadline)
+        reserve_token = _REQUEST_RESERVE.set(reserve)
+        cancel_token = _REQUEST_CANCEL.set(cancel_event)
+        try:
+            return self._complete(messages, limit, effort=effort,
+                                  cancel_event=cancel_event,
+                                  allow_tool_calls=allow_tool_calls)
+        finally:
+            _REQUEST_CANCEL.reset(cancel_token)
+            _REQUEST_RESERVE.reset(reserve_token)
+            _REQUEST_DEADLINE.reset(deadline_token)
 
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
@@ -437,51 +886,62 @@ class OpenAIChatAdapter:
                   cancel_event: Any | None = None,
                   attempt_guard: Callable[[], bool] | None = None,
                   allow_tool_calls: bool = True) -> ModelResponse:
-        self._raise_if_cancelled(cancel_event)
-        started = time.monotonic()
-        requested = max_tokens or self.output_token_limit
-        ceiling = self.capabilities.max_output_tokens if self.capabilities else None
-        if ceiling:
-            requested = min(requested, ceiling)
-        payload = {
-            "model": self.model,
-            "messages": [dict(item) for item in messages],
-            "max_tokens": requested,
-        }
-        self.last_request_messages = payload["messages"]
-        supports_tools = (self.capabilities.supports_tools
-                          if self.capabilities is not None else True)
-        if self.tool_schemas and supports_tools and allow_tool_calls:
-            payload["tools"] = self.tool_schemas
-            payload["tool_choice"] = "auto"
-        selected_effort = effort if effort is not None else self.reasoning_effort
-        if selected_effort and selected_effort != "auto":
-            payload["reasoning_effort"] = selected_effort
-        if not self.stream:
-            if attempt_guard is None:
+        def run() -> ModelResponse:
+            self._raise_if_cancelled(cancel_event, request_attempts=0)
+            started = time.monotonic()
+            requested = max_tokens or self.output_token_limit
+            ceiling = self.capabilities.max_output_tokens if self.capabilities else None
+            if ceiling:
+                requested = min(requested, ceiling)
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "messages": [dict(item) for item in messages],
+                "max_tokens": requested,
+            }
+            self.last_request_messages = payload["messages"]
+            supports_tools = (self.capabilities.supports_tools
+                              if self.capabilities is not None else True)
+            if self.tool_schemas and supports_tools and allow_tool_calls:
+                payload["tools"] = self.tool_schemas
+                payload["tool_choice"] = "auto"
+            selected_effort = effort if effort is not None else self.reasoning_effort
+            if selected_effort and selected_effort != "auto":
+                payload["reasoning_effort"] = selected_effort
+            if not self.stream:
                 return self._blocking_response(
-                    payload, started, cancel_event=cancel_event)
-            return self._blocking_response(
-                payload, started, cancel_event=cancel_event,
-                attempt_guard=attempt_guard)
-        if attempt_guard is None:
+                    payload, started, cancel_event=cancel_event,
+                    attempt_guard=attempt_guard,
+                )
             return self._stream_response(
-                payload, started, cancel_event=cancel_event)
-        return self._stream_response(
-            payload, started, cancel_event=cancel_event,
-            attempt_guard=attempt_guard)
+                payload, started, cancel_event=cancel_event,
+                attempt_guard=attempt_guard,
+            )
+
+        return self._invoke_with_timing(run)
 
     def _blocking_response(self, payload: Mapping[str, Any],
                            started: float,
                            cancel_event: Any | None = None,
                            attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
-        self._raise_if_cancelled(cancel_event)
-        if attempt_guard is None:
-            body = self._post(payload, cancel_event=cancel_event)
-        else:
-            body = self._post(payload, cancel_event=cancel_event,
-                              attempt_guard=attempt_guard)
-        self._raise_if_cancelled(cancel_event)
+        self._raise_if_cancelled(cancel_event, request_attempts=0)
+        cancel_token = (
+            _REQUEST_CANCEL.set(cancel_event)
+            if cancel_event is not None and _REQUEST_CANCEL.get() is None
+            else None
+        )
+        reserve_token = (
+            _REQUEST_RESERVE.set(attempt_guard)
+            if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+            else None
+        )
+        try:
+            body = self._post(payload)
+        finally:
+            if reserve_token is not None:
+                _REQUEST_RESERVE.reset(reserve_token)
+            if cancel_token is not None:
+                _REQUEST_CANCEL.reset(cancel_token)
+        self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
         elapsed = time.monotonic() - started
         self.last_payload = body
         self.last_streamed = False
@@ -497,54 +957,103 @@ class OpenAIChatAdapter:
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
+        call_id_to_index: dict[str, int] = {}
+        last_tool_index: int | None = None
+        next_tool_index = 0
         usage: dict[str, Any] = {}
         finish_reason = ""
         first_chunk_at: float | None = None
+        emitted_partial = False
         self.last_streamed = True
-        chunks = (self._stream_chunks(stream_payload, cancel_event=cancel_event)
-                  if attempt_guard is None else
-                  self._stream_chunks(stream_payload, cancel_event=cancel_event,
-                                      attempt_guard=attempt_guard))
-        for chunk in chunks:
-            self._raise_if_cancelled(cancel_event)
-            if "__blocking__" in chunk:
-                elapsed = time.monotonic() - started
-                self.last_payload = chunk["__blocking__"]
-                self.last_streamed = False
-                return self._response_from_blocking(chunk["__blocking__"], elapsed)
-            if first_chunk_at is None:
-                first_chunk_at = time.monotonic()
-            if isinstance(chunk.get("usage"), Mapping):
-                usage = dict(chunk["usage"])
-            for choice in chunk.get("choices") or []:
-                if not isinstance(choice, Mapping):
-                    continue
-                if choice.get("finish_reason"):
-                    finish_reason = str(choice["finish_reason"])
-                delta = choice.get("delta") or {}
-                if not isinstance(delta, Mapping):
-                    continue
-                content = delta.get("content")
-                if content:
-                    text_parts.append(str(content))
-                    self._emit_delta("content", str(content))
-                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                if reasoning:
-                    reasoning_parts.append(str(reasoning))
-                    self._emit_delta("reasoning", str(reasoning))
-                for item in delta.get("tool_calls") or []:
-                    if not isinstance(item, Mapping):
+        reserve_token = (
+            _REQUEST_RESERVE.set(attempt_guard)
+            if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+            else None
+        )
+        try:
+            for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+                self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
+                if "__blocking__" in chunk:
+                    elapsed = time.monotonic() - started
+                    self.last_payload = chunk["__blocking__"]
+                    self.last_streamed = False
+                    return self._response_from_blocking(chunk["__blocking__"], elapsed)
+                if chunk.get("error") is not None:
+                    raise _stream_error_from_payload(
+                        chunk["error"],
+                        emitted_partial=emitted_partial,
+                        request_attempts=self._current_attempts(),
+                    )
+                if first_chunk_at is None:
+                    first_chunk_at = time.monotonic()
+                if isinstance(chunk.get("usage"), Mapping):
+                    usage = dict(chunk["usage"])
+                for choice in chunk.get("choices") or []:
+                    if not isinstance(choice, Mapping):
                         continue
-                    index = int(item.get("index") or 0)
-                    entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
-                    if item.get("id"):
-                        entry["id"] = str(item["id"])
-                    function = item.get("function") or {}
-                    if isinstance(function, Mapping):
-                        if function.get("name"):
-                            entry["name"] += str(function["name"])
-                        if function.get("arguments"):
-                            entry["arguments"] += str(function["arguments"])
+                    if choice.get("finish_reason"):
+                        finish_reason = str(choice["finish_reason"])
+                    delta = choice.get("delta") or {}
+                    if not isinstance(delta, Mapping):
+                        continue
+                    content = delta.get("content")
+                    if content:
+                        text_parts.append(str(content))
+                        emitted_partial = True
+                        self._emit_delta("content", str(content))
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                    if reasoning:
+                        reasoning_parts.append(str(reasoning))
+                        emitted_partial = True
+                        self._emit_delta("reasoning", str(reasoning))
+                    for item in delta.get("tool_calls") or []:
+                        if not isinstance(item, Mapping):
+                            continue
+                        function = item.get("function") or {}
+                        raw_index = item.get("index")
+                        index: int | None = None
+                        if raw_index is not None and not isinstance(raw_index, bool):
+                            try:
+                                index = int(raw_index)
+                            except (TypeError, ValueError):
+                                index = None
+                        if index is not None:
+                            if index >= next_tool_index:
+                                next_tool_index = index + 1
+                        else:
+                            call_id = str(item.get("id") or "")
+                            if call_id and call_id in call_id_to_index:
+                                index = call_id_to_index[call_id]
+                            elif call_id:
+                                index = next_tool_index
+                                next_tool_index += 1
+                            elif (
+                                isinstance(function, Mapping)
+                                and function.get("name")
+                                and last_tool_index is not None
+                                and calls.get(last_tool_index, {}).get("name")
+                            ):
+                                index = next_tool_index
+                                next_tool_index += 1
+                            elif last_tool_index is not None:
+                                index = last_tool_index
+                            else:
+                                index = next_tool_index
+                                next_tool_index += 1
+
+                        last_tool_index = index
+                        entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                        if item.get("id"):
+                            entry["id"] = str(item["id"])
+                            call_id_to_index[entry["id"]] = index
+                        if isinstance(function, Mapping):
+                            if function.get("name"):
+                                entry["name"] += str(function["name"])
+                            if function.get("arguments"):
+                                entry["arguments"] += str(function["arguments"])
+        finally:
+            if reserve_token is not None:
+                _REQUEST_RESERVE.reset(reserve_token)
         elapsed = time.monotonic() - started
         text = _clean_text("".join(text_parts))
         reasoning = _clean_text("".join(reasoning_parts))
@@ -560,10 +1069,17 @@ class OpenAIChatAdapter:
             output_tokens=usage.get("completion_tokens"),
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at else None,
-            streaming=True)
+            streaming=True,
+            request_attempts=self._current_attempts())
 
     def _response_from_blocking(self, body: Mapping[str, Any],
                                 elapsed: float) -> ModelResponse:
+        if body.get("error") is not None:
+            raise _stream_error_from_payload(
+                body["error"],
+                emitted_partial=False,
+                request_attempts=self._current_attempts(),
+            )
         choice = (body.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         usage = body.get("usage") or {}
@@ -576,13 +1092,15 @@ class OpenAIChatAdapter:
             finish_reason=str(choice.get("finish_reason") or "stop"),
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
-            elapsed=elapsed, ttft=elapsed, streaming=False)
+            elapsed=elapsed, ttft=elapsed, streaming=False,
+            request_attempts=self._current_attempts())
 
     def _assemble(self, *, text: str, reasoning: str, tool_calls: Sequence[ToolCall],
                   finish_reason: str, input_tokens: Any, output_tokens: Any,
                   elapsed: float, ttft: float | None,
                   streaming: bool,
-                  extra_metrics: Mapping[str, Any] | None = None) -> ModelResponse:
+                  extra_metrics: Mapping[str, Any] | None = None,
+                  request_attempts: int = 1) -> ModelResponse:
         message = {"content": text}
         if reasoning:
             message["reasoning_content"] = reasoning
@@ -598,7 +1116,7 @@ class OpenAIChatAdapter:
             finish_reason=finish_reason,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            request_attempts=1,
+            request_attempts=request_attempts,
             reasoning=reasoning,
             metrics={"ttft_seconds": self.last_ttft, "model": self.model,
                      "stream": streaming, "elapsed_seconds": round(elapsed, 3),
@@ -618,7 +1136,7 @@ class OpenAIChatAdapter:
             arguments = function.get("arguments")
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments or "{}")
+                    arguments = loads(arguments or "{}")
                 except ValueError:
                     arguments = {"_raw": arguments}
             if not isinstance(arguments, Mapping):
@@ -637,8 +1155,7 @@ class OpenAIChatAdapter:
             item["tool_calls"] = [
                 {"id": call.id, "type": "function",
                  "function": {"name": call.name,
-                              "arguments": json.dumps(dict(call.arguments),
-                                                      ensure_ascii=False)}}
+                              "arguments": dumps(dict(call.arguments))}}
                 for call in calls]
         if message.get("reasoning_content"):
             item["reasoning_content"] = message.get("reasoning_content")
@@ -646,7 +1163,7 @@ class OpenAIChatAdapter:
 
     def estimate_request_tokens(self, messages: Sequence[Mapping[str, Any]],
                                 output_tokens: int = 0) -> int:
-        chars = len(json.dumps([dict(item) for item in messages], ensure_ascii=False))
+        chars = len(dumps([dict(item) for item in messages]))
         return max(1, chars // 4) + max(0, int(output_tokens))
 
     def format_tool_results(self, results: Sequence[ToolResult]) -> Sequence[Mapping[str, Any]]:

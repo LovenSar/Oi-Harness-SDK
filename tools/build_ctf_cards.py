@@ -18,10 +18,14 @@ import json
 import os
 import re
 import sys
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from oi_core.transport import loads, request_bytes  # noqa: E402
+
 OUT = ROOT / "knowledge" / "ctf_cases"
 PLAYBOOK = ROOT / "PLAYBOOK.md"
 SUITE = "4394a10aa5d24f97a1ec3301ca718a45"
@@ -213,10 +217,16 @@ def fetch_meta() -> dict:
     if not token:
         raise SystemExit("CTFY_TOKEN is required when _meta.json is absent")
     url = f"{PLATFORM}/api/v1/challenges?competition_id={SUITE}&limit=200"
-    request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token,
-                                                   "User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        data = json.loads(response.read().decode())
+    status, _headers, raw = request_bytes(
+        "GET",
+        url,
+        headers={"Authorization": "Bearer " + token, "User-Agent": "Mozilla/5.0"},
+        timeout=60,
+        follow_redirects=True,
+    )
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status} fetching challenge metadata")
+    data = loads(raw)
     return {item["id"]: item for item in data.get("items", []) if item.get("id")}
 
 

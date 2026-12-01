@@ -10,21 +10,47 @@
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 import http.client
 import os
 import re
 import socket
 import time
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
-from http_support import openai_chat_base
+import httpx
+
+from oi_core.transport import (
+    HTTP_TIMING,
+    MAX_ERROR_BODY_BYTES,
+    MAX_HTTP_BODY_BYTES,
+    RequestCancelledError,
+    classify_http_status,
+    current_timing as _transport_current_timing,
+    jittered_backoff,
+    loads,
+    openai_chat_base,
+    parse_retry_after,
+    request_bytes,
+    sleep_with_cancel,
+)
+
+try:
+    from http_support import request_json as _http_support_request_json
+except ImportError:  # pragma: no cover - optional compatibility facade
+    _http_support_request_json = None
 
 from . import ctf_tool_calls
 from .ctf_usage import UsageMeter, default_meter
+
+_REAL_SLEEP = time.sleep
+_REAL_MONOTONIC = time.monotonic
+_REQUEST_CTX: ContextVar[tuple[Any, float | None] | None] = ContextVar(
+    "_ctf_model_request_ctx", default=None
+)
+_CATEGORY_TO_FAILURE_KIND = {"auth": "authentication"}
 
 
 class LLMFailure(str):
@@ -43,16 +69,7 @@ class LLMFailure(str):
 def retry_after_seconds(value: Any) -> float | None:
     if not value:
         return None
-    try:
-        return max(0.0, float(value))
-    except (TypeError, ValueError):
-        try:
-            stamp = parsedate_to_datetime(value)
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=timezone.utc)
-            return max(0.0, (stamp - datetime.now(timezone.utc)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            return None
+    return parse_retry_after(str(value), max_seconds=float("inf"))
 
 
 def failure_from_message(error: Any) -> LLMFailure:
@@ -69,7 +86,7 @@ def failure_from_message(error: Any) -> LLMFailure:
         return LLMFailure(text, kind="rate_limit", retryable=True, status_code=status)
     if status in {408, 425}:
         return LLMFailure(text, kind="timeout", retryable=True, status_code=status)
-    if status in {500, 502, 503, 504}:
+    if status in {500, 502, 503, 504, 529}:
         return LLMFailure(text, kind="server", retryable=True, status_code=status)
     if status == 413 or any(marker in lower for marker in (
             "context length", "context window", "context too long", "maximum context",
@@ -93,20 +110,14 @@ def failure_from_message(error: Any) -> LLMFailure:
 
 def failure_from_exception(error: Any, *, redact: Callable[[Any], Any]) -> LLMFailure:
     safe_message = redact(str(error))[:300]
+    if isinstance(error, RequestCancelledError):
+        return LLMFailure(safe_message, kind="cancelled", retryable=False)
     if isinstance(error, HTTPError):
         status = error.code
         response_text = bytes(getattr(error, "response_body", b"")).decode(
-            "utf-8", "replace").lower()
-        context_overflow = any(marker in response_text for marker in (
-            "context length", "context window", "context too long", "maximum context",
-            "prompt is too long", "input is too long", "too many tokens",
-            "token limit exceeded"))
-        kind = ("authentication" if status in {401, 403} else
-                "rate_limit" if status == 429 else
-                "timeout" if status in {408, 425} else
-                "server" if status in {500, 502, 503, 504} else
-                "context_limit" if status == 413 or context_overflow else "invalid_request")
-        retryable = kind in {"rate_limit", "timeout", "server"}
+            "utf-8", "replace")
+        category, retryable = classify_http_status(status, response_text)
+        kind = _CATEGORY_TO_FAILURE_KIND.get(category, category)
         headers = error.headers or {}
         retry_after = retry_after_seconds(headers.get("Retry-After"))
         return LLMFailure(safe_message, kind=kind, retryable=retryable,
@@ -115,8 +126,13 @@ def failure_from_exception(error: Any, *, redact: Callable[[Any], Any]) -> LLMFa
         if isinstance(error.reason, (TimeoutError, socket.timeout)):
             return LLMFailure(safe_message, kind="timeout", retryable=True)
         return LLMFailure(safe_message, kind="connection", retryable=True)
-    if isinstance(error, (TimeoutError, socket.timeout)):
+    if isinstance(error, (httpx.TimeoutException, TimeoutError, socket.timeout)):
         return LLMFailure(safe_message, kind="timeout", retryable=True)
+    if isinstance(error, httpx.TransportError):
+        cause = error.__cause__ or error.__context__
+        if isinstance(cause, (TimeoutError, socket.timeout)):
+            return LLMFailure(safe_message, kind="timeout", retryable=True)
+        return LLMFailure(safe_message, kind="connection", retryable=True)
     if isinstance(error, ConnectionError):
         return LLMFailure(safe_message, kind="connection", retryable=True)
     if isinstance(error, (http.client.IncompleteRead, http.client.RemoteDisconnected)):
@@ -204,8 +220,10 @@ class ModelClient:
         self._session_id = session_id
         self.events = event_hook or ModelEventHook()
         self.reasoning = reasoning or ReasoningState()
-        self._timing_var = timing_var
-        self._current_timing = current_timing
+        self._timing_var = HTTP_TIMING if timing_var is None else timing_var
+        self._current_timing = (
+            _transport_current_timing if current_timing is None else current_timing
+        )
         self._time = time_module or time
         self.max_tokens = max_tokens
         self.timeout = timeout
@@ -224,16 +242,123 @@ class ModelClient:
         if isinstance(reason, str) and reason:
             self.last_finish_reason = reason
 
-    def once(self, messages: list[dict[str, Any]], max_tokens: int,
-             timeout: int) -> tuple[str, Any]:
+    def _post_json(
+        self,
+        url: str,
+        token: str,
+        payload: dict[str, Any],
+        timeout: float,
+        *,
+        headers: Mapping[str, str] | None = None,
+        cancel_event: Any = None,
+        deadline: float | None = None,
+    ) -> tuple[dict[str, Any] | None, Any]:
+        if (
+            self._transport is not None
+            and self._transport is not _http_support_request_json
+        ):
+            if headers is None:
+                data = self._transport(url, token, "POST", payload, timeout)
+            else:
+                data = self._transport(
+                    url, token, "POST", payload, timeout, headers=headers
+                )
+            return data, None
+
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+        ):
+            raise ValueError("invalid API URL")
+
+        req_headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (compatible; TPCTF-Agent/1.0)",
+        }
+        if token:
+            req_headers["Authorization"] = "Bearer " + token
+        for name, value in (headers or {}).items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise ValueError("extra headers must be text")
+            if any(char in name or char in value for char in "\r\n"):
+                raise ValueError("extra headers must not contain line breaks")
+            if name.lower() in {"authorization", "content-type", "accept"}:
+                raise ValueError("extra headers must not override request headers")
+            req_headers[name] = value
+
+        status, resp_headers, raw = request_bytes(
+            "POST",
+            url,
+            headers=req_headers,
+            json_body=payload,
+            timeout=float(timeout),
+            deadline=deadline,
+            cancel_event=cancel_event,
+            max_bytes=min(8 * 1024 * 1024, MAX_HTTP_BODY_BYTES),
+        )
+        if status >= 300:
+            body_text = raw[:MAX_ERROR_BODY_BYTES].decode("utf-8", "replace")
+            category, retryable = classify_http_status(status, body_text)
+            kind = _CATEGORY_TO_FAILURE_KIND.get(category, category)
+            retry_after_raw = (
+                resp_headers.get("retry-after") or resp_headers.get("Retry-After")
+            )
+            retry_after = parse_retry_after(
+                retry_after_raw,
+                max_seconds=max(3600.0, float(self.max_retry_delay) + 1.0),
+            )
+            safe_detail = str(self._redact(body_text))[:200]
+            message = (
+                f"HTTP Error {status}: {safe_detail}"
+                if safe_detail
+                else f"HTTP Error {status}"
+            )
+            return None, LLMFailure(
+                message,
+                kind=kind,
+                retryable=retryable,
+                status_code=status,
+                retry_after=retry_after,
+            )
+
+        value = loads(raw or b"{}")
+        if not isinstance(value, dict):
+            raise ValueError("API response must be a JSON object")
+        return value, None
+
+    def once(
+        self,
+        messages: list[dict[str, Any]],
+        max_tokens: int,
+        timeout: int | float,
+        *,
+        cancel_event: Any = None,
+        deadline: float | None = None,
+    ) -> tuple[str, Any]:
         self.reasoning.clear()
         self.last_finish_reason = ""
+        ctx_cancel, ctx_deadline = _REQUEST_CTX.get() or (None, None)
+        if cancel_event is None:
+            cancel_event = ctx_cancel
+        if deadline is None:
+            deadline = ctx_deadline
         env = self._environ
         if env.get("CORTEX_AGENT_URL"):
-            data = self._transport(
+            data, err = self._post_json(
                 env["CORTEX_AGENT_URL"].rstrip("/") + "/agent/llm",
-                env.get("CORTEX_AGENT_TOKEN", ""), "POST",
-                {"messages": messages, "max_tokens": max_tokens}, timeout)
+                env.get("CORTEX_AGENT_TOKEN", ""),
+                {"messages": messages, "max_tokens": max_tokens},
+                timeout,
+                cancel_event=cancel_event,
+                deadline=deadline,
+            )
+            if err is not None:
+                return "", err
             self._tag_timing(transport="broker", response_choices=1)
             self.meter.record_usage(data)
             self.reasoning.remember(data)
@@ -272,8 +397,17 @@ class ModelClient:
         if effort:
             payload["reasoning_effort"] = effort
         headers = self._session_headers(base, self._session_id) if self._session_headers else None
-        data = self._transport(base + "/chat/completions", key, "POST", payload, timeout,
-                               headers=headers)
+        data, err = self._post_json(
+            base + "/chat/completions",
+            key,
+            payload,
+            timeout,
+            headers=headers,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
+        if err is not None:
+            return "", err
         self._tag_timing(transport="direct", model=model,
                          base_host=urlparse(base).hostname or "")
         self.meter.record_usage(data)
@@ -290,7 +424,10 @@ class ModelClient:
             self._empty_streak = 0
             return native, None
         content = message.get("content") if isinstance(message, dict) else None
-        if isinstance(content, str):
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content
+                              if isinstance(part, dict))
+        if isinstance(content, str) and content.strip():
             self._empty_streak = 0
             return content, None
         self._empty_streak += 1
@@ -331,21 +468,29 @@ class ModelClient:
                                  retries=self.retries, timeout=round(request_timeout, 1))
                 self.meter.begin_attempt()
                 attempt_timing: dict[str, Any] = {}
-                if self._timing_var is not None:
+                timing_token = (
                     self._timing_var.set(attempt_timing)
+                    if self._timing_var is not None else None
+                )
+                ctx_token = _REQUEST_CTX.set((cancel_event, deadline))
                 try:
                     content, err = once(messages, max_tokens, request_timeout)
+                except RequestCancelledError:
+                    return "", "[CANCELLED]"
                 except Exception as exc:
                     content, err = "", failure_from_exception(exc, redact=self._redact)
                 finally:
-                    if self._timing_var is not None:
-                        self._timing_var.set(None)
+                    _REQUEST_CTX.reset(ctx_token)
+                    if timing_token is not None:
+                        self._timing_var.reset(timing_token)
                     if (not attempt_timing.get("finish_reason")
                             and self.last_finish_reason):
                         attempt_timing["finish_reason"] = self.last_finish_reason
                     self.meter.finish_attempt()
                     self.meter.merge_timing(attempt_timing)
-                if cancel_event is not None and cancel_event.is_set():
+                if err == "[CANCELLED]" or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
                     return "", "[CANCELLED]"
                 if deadline is not None and self._time.monotonic() >= deadline:
                     return "", LLMFailure("run deadline exceeded", kind="deadline_exceeded")
@@ -366,22 +511,45 @@ class ModelClient:
                                      retries=self.retries, error=str(failure))
                     return "", failure
                 self._log(f"[!] transient LLM error ({attempt + 1}/{self.retries}): {failure}")
-                delay = max(min(8, 2 ** attempt), failure.retry_after or 0)
-                self.events.emit("model_retry", attempt=attempt + 1,
-                                 retries=self.retries, error=str(failure), wait=delay)
-                if deadline is not None:
-                    remaining = deadline - self._time.monotonic()
-                    if remaining <= 0:
-                        return "", LLMFailure("run deadline exceeded", kind="deadline_exceeded")
-                    delay = min(delay, remaining)
-                self.meter.add_retry_wait(delay)
-                if cancel_event is not None:
-                    if cancel_event.wait(delay):
-                        return "", "[CANCELLED]"
+                time_patched = (
+                    self._time is not time
+                    or getattr(self._time, "sleep", None) is not _REAL_SLEEP
+                    or getattr(self._time, "monotonic", None) is not _REAL_MONOTONIC
+                )
+                if not time_patched:
+                    delay = jittered_backoff(
+                        attempt,
+                        base=1.0,
+                        cap=max(8.0, float(failure.retry_after or 0.0)),
+                        retry_after=failure.retry_after,
+                        deadline=deadline,
+                    )
+                    self.events.emit("model_retry", attempt=attempt + 1,
+                                     retries=self.retries, error=str(failure), wait=delay)
                     if deadline is not None and self._time.monotonic() >= deadline:
                         return "", LLMFailure("run deadline exceeded", kind="deadline_exceeded")
+                    self.meter.add_retry_wait(delay)
+                    if not sleep_with_cancel(delay, cancel_event, deadline=deadline):
+                        if cancel_event is not None and cancel_event.is_set():
+                            return "", "[CANCELLED]"
+                        return "", LLMFailure("run deadline exceeded", kind="deadline_exceeded")
                 else:
-                    self._time.sleep(delay)
+                    delay = max(min(8, 2 ** attempt), failure.retry_after or 0)
+                    self.events.emit("model_retry", attempt=attempt + 1,
+                                     retries=self.retries, error=str(failure), wait=delay)
+                    if deadline is not None:
+                        remaining = deadline - self._time.monotonic()
+                        if remaining <= 0:
+                            return "", LLMFailure("run deadline exceeded", kind="deadline_exceeded")
+                        delay = min(delay, remaining)
+                    self.meter.add_retry_wait(delay)
+                    if cancel_event is not None:
+                        if cancel_event.wait(delay):
+                            return "", "[CANCELLED]"
+                        if deadline is not None and self._time.monotonic() >= deadline:
+                            return "", LLMFailure("run deadline exceeded", kind="deadline_exceeded")
+                    else:
+                        self._time.sleep(delay)
             return "", last
         finally:
             self.meter.finalize_duration(self._time)

@@ -15,6 +15,8 @@ from brain.aovs.net import json_request as aovs_json_request
 from brain.aovs.util import AppError
 from http_support import (HTTP_TIMING, current_timing, openai_chat_base,
                           request_bytes, request_json)
+from oi_core.transport.http import close_pooled_clients
+from oi_core.transport.json_codec import dumps_bytes
 
 # Public, self-signed localhost test identity; never used by the application.
 CERTIFICATE = """-----BEGIN CERTIFICATE-----
@@ -135,6 +137,7 @@ class HttpDeadlineTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .02}, daemon=True)
         self.thread.start()
         self.addCleanup(self.stop_server)
+        self.addCleanup(close_pooled_clients)
         self.enterContext(patch('urllib.request.getproxies', return_value={}))
         self.base = f'http://127.0.0.1:{self.server.server_port}'
 
@@ -183,7 +186,7 @@ class HttpDeadlineTests(unittest.TestCase):
         self.assertLessEqual(timing['headers_at'], timing['first_byte_at'])
         self.assertLessEqual(timing['first_byte_at'], timing['ended_at'])
         self.assertEqual(timing['status_code'], 200)
-        self.assertEqual(timing['request_bytes'], len(json.dumps({'a': 1})))
+        self.assertEqual(timing['request_bytes'], len(dumps_bytes({'a': 1})))
         self.assertEqual(timing['response_bytes'], len(b'{"ok":true}'))
         self.assertNotIn('error', timing)
         self.assertNotIn('error_at', timing)
@@ -280,7 +283,7 @@ class HttpDeadlineTests(unittest.TestCase):
         def lookup(*_):
             time.sleep(.08)
             return [(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('127.0.0.1', 1))]
-        with patch('socket.getaddrinfo', side_effect=lookup), patch('brain.aovs.http_transport.socket.socket') as connection:
+        with patch('socket.getaddrinfo', side_effect=lookup), patch('oi_core.transport.http.socket.socket') as connection:
             with self.assertRaises(TimeoutError):
                 request_json('http://fixture.invalid/path', '', timeout=.02)
         connection.assert_not_called()

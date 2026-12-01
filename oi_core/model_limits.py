@@ -8,13 +8,12 @@ value remains an override for tests and unusual providers.
 from __future__ import annotations
 
 from collections.abc import Sequence
-import json
 import os
-import urllib.request
 from typing import Any
 
 from .gateway_headers import gateway_session_headers
 from .model_capabilities import positive_int as _positive_int
+from .transport import loads, request_bytes
 
 _CACHE: dict[tuple[str, str], int | None] = {}
 # Used only when the catalog is unavailable; an explicit numeric override still
@@ -58,10 +57,17 @@ def _fetch_catalog_payload(base: str, key: str, timeout: float) -> Any:
     headers = {"Authorization": "Bearer " + key}
     headers.update(gateway_session_headers(
         base, os.environ.get("LLM_SESSION_ID", "") or "model-catalog"))
-    request = urllib.request.Request(base + "/models", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=max(0.5, timeout)) as response:
-            return json.loads(response.read(2_000_000).decode("utf-8", "replace"))
+        status, _resp_headers, body = request_bytes(
+            "GET",
+            base + "/models",
+            headers=headers,
+            timeout=max(0.5, timeout),
+            max_bytes=2_000_000,
+        )
+        if not 200 <= status < 300:
+            return None
+        return loads(body)
     except Exception:
         return None
 

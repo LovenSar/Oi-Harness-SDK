@@ -14,25 +14,20 @@ Thinking levels are a provider detail: the adapter maps the neutral
 """
 from __future__ import annotations
 
-import json
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from oi_core.contracts import ToolCall
-from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
+from oi_core.transport import loads
 
 from .model import (
-    RETRYABLE_STATUS,
+    _REQUEST_CANCEL,
+    _REQUEST_RESERVE,
     OpenAIChatAdapter,
-    _coerce_kind,
-    _retry_after_seconds,
-    _retry_delay,
-    _sleep_with_cancel,
+    _stream_error_from_payload,
 )
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -86,6 +81,26 @@ STATIC_CAPABILITIES: dict[str, ModelCapabilities] = {
 }
 
 
+class _BufferedResponse:
+    """Context-managed byte response wrapper preserving ``.read()``."""
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self.closed = False
+
+    def read(self) -> bytes:
+        return self._body
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self) -> "_BufferedResponse":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
 class AnthropicMessagesAdapter(OpenAIChatAdapter):
     """Kernel adapter for the Anthropic Messages protocol."""
 
@@ -119,6 +134,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         converted: list[dict[str, Any]] = []
 
         def append(role: str, blocks: list[dict[str, Any]]) -> None:
+            if not blocks:
+                return
             if converted and converted[-1]["role"] == role:
                 converted[-1]["content"].extend(blocks)
             else:
@@ -142,20 +159,24 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             content = message.get("content")
             if isinstance(content, list):
                 # Already in Anthropic block form (for example a document or
-                # image block built by the caller); pass it through.
-                passthrough = [dict(block) for block in content
-                               if isinstance(block, Mapping)]
-                if passthrough:
-                    append(role, passthrough)
-                    continue
-            if content:
-                blocks.append({"type": "text", "text": str(content)})
+                # image block built by the caller); pass it through, omitting
+                # empty text blocks that Anthropic rejects with HTTP 400.
+                blocks.extend(
+                    dict(block) for block in content
+                    if isinstance(block, Mapping)
+                    and not (block.get("type") == "text"
+                             and not str(block.get("text") or ""))
+                )
+            elif content:
+                text = str(content)
+                if text:
+                    blocks.append({"type": "text", "text": text})
             for call in message.get("tool_calls") or []:
                 function = call.get("function") or {}
                 arguments = function.get("arguments")
                 if isinstance(arguments, str):
                     try:
-                        arguments = json.loads(arguments or "{}")
+                        arguments = loads(arguments or "{}")
                     except ValueError:
                         arguments = {"_raw": arguments}
                 if not isinstance(arguments, Mapping):
@@ -166,9 +187,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     "name": str(function.get("name") or ""),
                     "input": dict(arguments),
                 })
-            if not blocks:
-                blocks = [{"type": "text", "text": ""}]
-            append("assistant" if role == "assistant" else "user", blocks)
+            if blocks:
+                append("assistant" if role == "assistant" else "user", blocks)
         return system, converted
 
     def _payload(self, messages: Sequence[Mapping[str, Any]],
@@ -197,57 +217,64 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         return payload
 
     # -- protocol -----------------------------------------------------
-    def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
-                              request_context) -> "Any":
-        cancel_event = getattr(request_context, "cancel_event", None)
-        self._raise_if_cancelled(cancel_event)
-        reserve = getattr(request_context, "reserve_attempt", None)
-        if callable(reserve) and not reserve():
-            raise ModelRequestError(
-                "model request attempt budget exhausted",
-                kind=ModelErrorKind.BUDGET_EXCEEDED, retryable=False)
-        return self._complete(
-            messages, getattr(request_context, "max_output_tokens", None),
-            effort=getattr(request_context, "reasoning_effort", None),
-            cancel_event=cancel_event,
-            attempt_guard=reserve if callable(reserve) else None,
-            allow_tool_calls=getattr(request_context, "allow_tool_calls", True))
-
     def _complete(self, messages: Sequence[Mapping[str, Any]],
                   max_tokens: int | None,
                   effort: str | None = None,
-                  cancel_event: "Any" = None,
+                  cancel_event: Any = None,
                   attempt_guard: Callable[[], bool] | None = None,
-                  allow_tool_calls: bool = True) -> "Any":
-        self._raise_if_cancelled(cancel_event)
-        started = time.monotonic()
-        payload = self._payload(messages, max_tokens, effort,
-                                allow_tool_calls=allow_tool_calls)
-        self.last_request_messages = [
-            {"role": item["role"], "content": item["content"]}
-            for item in payload["messages"]]
-        if not self.stream:
-            if attempt_guard is None and cancel_event is None:
-                body = self._post(payload)
-            elif attempt_guard is None:
-                body = self._post(payload, cancel_event=cancel_event)
-            else:
-                body = self._post(payload, cancel_event=cancel_event,
-                                  attempt_guard=attempt_guard)
-            self._raise_if_cancelled(cancel_event)
-            self.last_payload = body
-            self.last_streamed = False
-            return self._from_message(body, time.monotonic() - started, False)
-        if attempt_guard is None:
+                  allow_tool_calls: bool = True) -> Any:
+        def run() -> Any:
+            self._raise_if_cancelled(cancel_event, request_attempts=0)
+            started = time.monotonic()
+            payload = self._payload(
+                messages, max_tokens, effort, allow_tool_calls=allow_tool_calls
+            )
+            self.last_request_messages = [
+                {"role": item["role"], "content": item["content"]}
+                for item in payload["messages"]]
+            if not self.stream:
+                cancel_token = (
+                    _REQUEST_CANCEL.set(cancel_event)
+                    if cancel_event is not None and _REQUEST_CANCEL.get() is None
+                    else None
+                )
+                reserve_token = (
+                    _REQUEST_RESERVE.set(attempt_guard)
+                    if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+                    else None
+                )
+                try:
+                    body = self._post(payload)
+                finally:
+                    if reserve_token is not None:
+                        _REQUEST_RESERVE.reset(reserve_token)
+                    if cancel_token is not None:
+                        _REQUEST_CANCEL.reset(cancel_token)
+                self._raise_if_cancelled(
+                    cancel_event, request_attempts=self._current_attempts()
+                )
+                self.last_payload = body
+                self.last_streamed = False
+                return self._from_message(body, time.monotonic() - started, False)
             return self._stream_response(
-                payload, started, cancel_event=cancel_event)
-        return self._stream_response(
-            payload, started, cancel_event=cancel_event,
-            attempt_guard=attempt_guard)
+                payload,
+                started,
+                cancel_event=cancel_event,
+                attempt_guard=attempt_guard,
+            )
+
+        return self._invoke_with_timing(run)
 
     # -- response shaping ---------------------------------------------
     def _from_message(self, body: Mapping[str, Any], elapsed: float,
                       streaming: bool) -> "Any":
+        if body.get("type") == "error" or body.get("error") is not None:
+            err_obj = body.get("error") if body.get("error") is not None else body
+            raise _stream_error_from_payload(
+                err_obj,
+                emitted_partial=False,
+                request_attempts=self._current_attempts(),
+            )
         content = body.get("content") or []
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -278,7 +305,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
             elapsed=elapsed, ttft=elapsed, streaming=streaming,
-            extra_metrics={"citations": citations} if citations else None)
+            extra_metrics={"citations": citations} if citations else None,
+            request_attempts=self._current_attempts())
 
     def _stream_response(self, payload: Mapping[str, Any], started: float,
                          cancel_event: Any = None,
@@ -290,66 +318,78 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         citations: list[dict[str, Any]] = []
         stop_reason = ""
         first_chunk_at: float | None = None
+        emitted_partial = False
         self.last_streamed = True
-        chunks = (self._stream_chunks(stream_payload, cancel_event=cancel_event)
-                  if attempt_guard is None else
-                  self._stream_chunks(stream_payload, cancel_event=cancel_event,
-                                      attempt_guard=attempt_guard))
-        for chunk in chunks:
-            self._raise_if_cancelled(cancel_event)
-            if "__blocking__" in chunk:
-                elapsed = time.monotonic() - started
-                self.last_payload = chunk["__blocking__"]
-                self.last_streamed = False
-                return self._from_message(chunk["__blocking__"], elapsed, False)
-            if first_chunk_at is None:
-                first_chunk_at = time.monotonic()
-            kind = chunk.get("type")
-            if kind == "message_start":
-                usage.update((chunk.get("message") or {}).get("usage") or {})
-            elif kind == "content_block_start":
-                index = int(chunk.get("index") or 0)
-                block = chunk.get("content_block") or {}
-                blocks[index] = {
-                    "type": block.get("type"),
-                    "text": str(block.get("text") or ""),
-                    "thinking": str(block.get("thinking") or ""),
-                    "id": str(block.get("id") or ""),
-                    "name": str(block.get("name") or ""),
-                    "json": "",
-                }
-            elif kind == "content_block_delta":
-                index = int(chunk.get("index") or 0)
-                delta = chunk.get("delta") or {}
-                target = blocks.setdefault(index, {"type": "text", "text": "",
-                                                   "thinking": "", "id": "",
-                                                   "name": "", "json": ""})
-                delta_type = delta.get("type")
-                if delta_type == "text_delta":
-                    piece = str(delta.get("text") or "")
-                    target["text"] += piece
-                    if piece:
-                        self._emit_delta("content", piece)
-                elif delta_type == "thinking_delta":
-                    piece = str(delta.get("thinking") or "")
-                    target["thinking"] += piece
-                    if piece:
-                        self._emit_delta("reasoning", piece)
-                elif delta_type == "input_json_delta":
-                    target["json"] += str(delta.get("partial_json") or "")
-                elif delta_type == "citations_delta":
-                    citation = delta.get("citation")
-                    if isinstance(citation, Mapping):
-                        citations.append(dict(citation))
-            elif kind == "message_delta":
-                delta = chunk.get("delta") or {}
-                stop_reason = str(delta.get("stop_reason") or stop_reason)
-                usage.update(chunk.get("usage") or {})
-            elif kind == "error":
-                error = chunk.get("error") or {}
-                raise ModelRequestError(
-                    f"stream error: {error.get('type')}: {error.get('message')}"[:500],
-                    kind=ModelErrorKind.SERVER, retryable=True)
+        reserve_token = (
+            _REQUEST_RESERVE.set(attempt_guard)
+            if attempt_guard is not None and _REQUEST_RESERVE.get() is None
+            else None
+        )
+        try:
+            for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+                self._raise_if_cancelled(
+                    cancel_event, request_attempts=self._current_attempts()
+                )
+                if "__blocking__" in chunk:
+                    elapsed = time.monotonic() - started
+                    self.last_payload = chunk["__blocking__"]
+                    self.last_streamed = False
+                    return self._from_message(chunk["__blocking__"], elapsed, False)
+                kind = chunk.get("type")
+                if kind == "error" or chunk.get("error") is not None:
+                    err_obj = chunk.get("error") if chunk.get("error") is not None else chunk
+                    raise _stream_error_from_payload(
+                        err_obj,
+                        emitted_partial=emitted_partial,
+                        request_attempts=self._current_attempts(),
+                    )
+                if first_chunk_at is None:
+                    first_chunk_at = time.monotonic()
+                if kind == "message_start":
+                    usage.update((chunk.get("message") or {}).get("usage") or {})
+                elif kind == "content_block_start":
+                    index = int(chunk.get("index") or 0)
+                    block = chunk.get("content_block") or {}
+                    blocks[index] = {
+                        "type": block.get("type"),
+                        "text": str(block.get("text") or ""),
+                        "thinking": str(block.get("thinking") or ""),
+                        "id": str(block.get("id") or ""),
+                        "name": str(block.get("name") or ""),
+                        "json": "",
+                    }
+                elif kind == "content_block_delta":
+                    index = int(chunk.get("index") or 0)
+                    delta = chunk.get("delta") or {}
+                    target = blocks.setdefault(index, {"type": "text", "text": "",
+                                                       "thinking": "", "id": "",
+                                                       "name": "", "json": ""})
+                    delta_type = delta.get("type")
+                    if delta_type == "text_delta":
+                        piece = str(delta.get("text") or "")
+                        target["text"] += piece
+                        if piece:
+                            emitted_partial = True
+                            self._emit_delta("content", piece)
+                    elif delta_type == "thinking_delta":
+                        piece = str(delta.get("thinking") or "")
+                        target["thinking"] += piece
+                        if piece:
+                            emitted_partial = True
+                            self._emit_delta("reasoning", piece)
+                    elif delta_type == "input_json_delta":
+                        target["json"] += str(delta.get("partial_json") or "")
+                    elif delta_type == "citations_delta":
+                        citation = delta.get("citation")
+                        if isinstance(citation, Mapping):
+                            citations.append(dict(citation))
+                elif kind == "message_delta":
+                    delta = chunk.get("delta") or {}
+                    stop_reason = str(delta.get("stop_reason") or stop_reason)
+                    usage.update(chunk.get("usage") or {})
+        finally:
+            if reserve_token is not None:
+                _REQUEST_RESERVE.reset(reserve_token)
         elapsed = time.monotonic() - started
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -363,7 +403,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             elif block.get("type") == "tool_use":
                 raw = block.get("json") or ""
                 try:
-                    arguments = json.loads(raw) if raw else {}
+                    arguments = loads(raw) if raw else {}
                 except ValueError:
                     arguments = {"_raw": raw}
                 calls.append(ToolCall(
@@ -381,45 +421,23 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at else None,
             streaming=True,
-            extra_metrics={"citations": citations} if citations else None)
-
+            extra_metrics={"citations": citations} if citations else None,
+            request_attempts=self._current_attempts())
 
     # -- low-level requests ------------------------------------------
     def _request_raw(self, method: str, path: str, *,
                      body: bytes | None = None,
-                     headers: Mapping[str, str] | None = None):
-        merged = {"anthropic-version": ANTHROPIC_VERSION}
-        if self.api_key:
-            merged["x-api-key"] = self.api_key
-            merged["Authorization"] = f"Bearer {self.api_key}"
-        if headers:
-            merged.update(headers)
-        request = urllib.request.Request(
-            f"{self.base_url}{path}", data=body, headers=merged, method=method)
-        try:
-            # File uploads and batch operations are not safe to replay after an
-            # ambiguous 5xx: the server may have committed the resource first.
-            return urllib.request.urlopen(request, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            kind, retryable = _coerce_kind(exc.code)
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", "replace")[:400]
-            except Exception:
-                pass
-            retry_after = _retry_after_seconds(
-                exc.headers.get("Retry-After") if exc.headers else None)
-            raise ModelRequestError(
-                f"HTTP {exc.code}: {detail}", kind=kind,
-                retryable=retryable, status_code=exc.code,
-                retry_after=retry_after) from exc
-        except TimeoutError as exc:
-            raise ModelRequestError("request timed out", kind=ModelErrorKind.TIMEOUT,
-                                    retryable=True) from exc
-        except urllib.error.URLError as exc:
-            raise ModelRequestError(
-                f"connection failed: {exc}", kind=ModelErrorKind.CONNECTION,
-                retryable=True) from exc
+                     headers: Mapping[str, str] | None = None) -> _BufferedResponse:
+        # File uploads and batch operations are not safe to replay after an
+        # ambiguous 5xx: the server may have committed the resource first.
+        raw = self._request_bytes_with_retry(
+            method,
+            path,
+            body=body,
+            headers=headers,
+            max_attempts=1,
+        )
+        return _BufferedResponse(raw)
 
     # -- files --------------------------------------------------------
     def upload_file(self, path: str | Path, *,
@@ -445,7 +463,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 "POST", "/files", body=body,
                 headers={"Content-Type":
                          f"multipart/form-data; boundary={boundary}"}) as response:
-            return json.loads(response.read().decode("utf-8"))
+            return loads(response.read() or b"{}")
 
     def list_files(self, *, limit: int = 20) -> dict[str, Any]:
         return self._get_json(f"/files?limit={max(1, int(limit))}")
@@ -455,7 +473,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
 
     def delete_file(self, file_id: str) -> dict[str, Any]:
         with self._request_raw("DELETE", f"/files/{file_id}") as response:
-            return json.loads(response.read().decode("utf-8") or "{}")
+            return loads(response.read() or b"{}")
 
     @staticmethod
     def file_block(file_id: str, *,

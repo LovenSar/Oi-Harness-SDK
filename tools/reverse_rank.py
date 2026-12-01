@@ -12,10 +12,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import urllib.error
-import urllib.request
+import sys
 from pathlib import Path
 from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from oi_core.transport import loads, request_bytes  # noqa: E402
 
 DEFAULT_TOKEN_FILE = Path("_temp/live/.token.pf-20261112")
 DEFAULT_COMPETITION = "d35cc057773c44f79eec192b54551327"
@@ -34,14 +39,17 @@ def load_token(path: Path) -> str:
 
 
 def api(token: str, path: str) -> Any:
-    request = urllib.request.Request(
-        BASE + path, headers={"Authorization": "Bearer " + token})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
-        detail = exc.read(500).decode("utf-8", "replace")
-        raise SystemExit(f"platform request failed ({exc.code}): {detail}") from exc
+    status, _headers, raw = request_bytes(
+        "GET",
+        BASE + path,
+        headers={"Authorization": "Bearer " + token},
+        timeout=30,
+        follow_redirects=True,
+    )
+    if status >= 400:
+        detail = raw[:500].decode("utf-8", "replace")
+        raise SystemExit(f"platform request failed ({status}): {detail}")
+    return loads(raw)
 
 
 def our_team(token: str, competition_id: str) -> tuple[str, str]:

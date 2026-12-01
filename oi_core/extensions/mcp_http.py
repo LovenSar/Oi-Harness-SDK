@@ -7,11 +7,20 @@ tests never open a socket.
 """
 from __future__ import annotations
 
-import json
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping
+import threading
+from typing import Any
 
+import httpx
+
+from ..transport import (
+    MAX_ERROR_BODY_BYTES,
+    dumps_bytes,
+    iter_sse_events,
+    loads,
+    read_bounded_bytes,
+    stream_request,
+)
 from .mcp_errors import MCPError, MCPSessionError
 from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
 
@@ -32,6 +41,15 @@ def _header(headers: Mapping[str, str], name: str) -> str:
     return ""
 
 
+def _id_matches(message: Any, expected_id: Any) -> bool:
+    if not isinstance(message, dict):
+        return False
+    msg_id = message.get("id")
+    if type(expected_id) is int and type(msg_id) is not int:
+        return False
+    return msg_id == expected_id
+
+
 def _decode_messages(raw: str) -> list[dict]:
     text = raw or ""
     if not text.strip():
@@ -40,62 +58,42 @@ def _decode_messages(raw: str) -> list[dict]:
     if any(line.startswith(("event:", "data:", "id:", "retry:"))
            for line in lines):
         messages: list[dict] = []
-        data_lines: list[str] = []
-
-        def flush_event() -> None:
-            if not data_lines:
-                return
-            data = "\n".join(data_lines)
-            data_lines.clear()
-            if data == "[DONE]":
-                return
+        for _event_type, data in iter_sse_events(lines):
+            stripped = data.strip()
+            if not stripped or stripped == "[DONE]":
+                continue
             try:
-                value = json.loads(data)
-            except ValueError as exc:
-                raise MCPHttpError("MCP SSE event was not JSON") from exc
+                value = loads(data)
+            except ValueError:
+                continue
             if isinstance(value, dict):
                 messages.append(value)
-
-        for line in lines:
-            if not line:
-                flush_event()
-            elif line.startswith(":"):
-                continue
-            elif line.startswith("data:"):
-                value = line[5:]
-                data_lines.append(value[1:] if value.startswith(" ") else value)
-        flush_event()
         if not messages:
             raise MCPHttpError("MCP SSE response had no JSON data")
         return messages
     try:
-        value = json.loads(text)
+        value = loads(text)
     except ValueError as exc:
         raise MCPHttpError("MCP response was not JSON") from exc
     return [value] if isinstance(value, dict) else []
 
 
-def _decode_body(raw: str) -> dict:
-    """Return the last decoded message (compatibility helper)."""
+def _decode_body(raw: str, *, expected_id: Any = None) -> dict:
+    """Decode a plain JSON or SSE MCP response body."""
+    text = (raw or "").strip()
+    if not text:
+        return {}
     messages = _decode_messages(raw)
-    return messages[-1] if messages else {}
-
-
-def _urlopen_transport(url: str, payload: dict, headers: Mapping[str, str],
-                       timeout: float, maximum: int
-                       ) -> tuple[int, Mapping[str, str], str]:
-    request = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf-8"), method="POST",
-        headers=dict(headers))
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = getattr(response, "status", 200)
-            response_headers = dict(response.headers.items())
-            raw = response.read(maximum + 1)
-    except urllib.error.HTTPError as exc:
-        body = exc.read(maximum + 1).decode("utf-8", "replace")
-        return exc.code, dict(exc.headers.items()) if exc.headers else {}, body
-    return status, response_headers, raw.decode("utf-8", "replace")
+    if not messages:
+        return {}
+    if expected_id is not None:
+        for item in messages:
+            if _id_matches(item, expected_id):
+                return item
+        raise MCPHttpError(
+            f"MCP SSE response had no matching message for matching request id {expected_id!r}"
+        )
+    return messages[-1]
 
 
 class MCPHttpClient:
@@ -118,10 +116,11 @@ class MCPHttpClient:
         self.timeout = float(timeout)
         self.maximum = int(maximum)
         self.headers = dict(headers or {})
-        self._transport = transport or _urlopen_transport
+        self._transport = transport
         self.session_id = ""
         self._next_id = 0
         self.session_invalid = False
+        self._lock = threading.RLock()
         self.lifecycle = lifecycle or ConnectionLifecycle()
 
     @property
@@ -129,17 +128,21 @@ class MCPHttpClient:
         return self.lifecycle.state
 
     def close(self) -> None:
-        self.session_id = ""
-        self.session_invalid = True
+        with self._lock:
+            self.session_id = ""
+            self.session_invalid = True
 
     def disable(self) -> None:
+        """Drop the HTTP session and refuse calls until ``enable``."""
         self.lifecycle.disable()
         self.close()
 
     def enable(self) -> dict:
+        """Allow calls again and re-run ``initialize``."""
         self.lifecycle.enable()
-        self.session_invalid = False
-        self.session_id = ""
+        with self._lock:
+            self.session_invalid = False
+            self.session_id = ""
         return self.initialize()
 
     def _request_headers(self) -> dict[str, str]:
@@ -155,47 +158,143 @@ class MCPHttpClient:
             headers["Mcp-Session-Id"] = self.session_id
         return headers
 
-    def _post(self, payload: dict) -> list[dict]:
-        if self.session_invalid:
-            raise MCPSessionError(
-                "MCP session is invalid; refusing to replay the call")
+    def _read_sse_stream(self, response: httpx.Response, expected_id: Any) -> dict:
+        def _bounded_lines():
+            total = 0
+            for line in response.iter_lines():
+                total += len(line.encode("utf-8", "replace")) + 1
+                if total > self.maximum:
+                    raise MCPHttpError("MCP response exceeds size limit")
+                yield line
+
+        last_message: dict | None = None
+        for _event_type, data in iter_sse_events(_bounded_lines()):
+            stripped = data.strip()
+            if not stripped or stripped == "[DONE]":
+                continue
+            try:
+                message = loads(data)
+            except ValueError:
+                continue
+            if expected_id is not None:
+                if _id_matches(message, expected_id):
+                    return message
+            elif isinstance(message, dict):
+                last_message = message
+        if expected_id is not None:
+            raise MCPHttpError(
+                f"MCP SSE response had no matching message for matching request id {expected_id!r}"
+            )
+        if last_message is None:
+            return {}
+        return last_message
+
+    def _raise_http_error(self, status: int, detail: str) -> None:
+        if status in {404, 410} or "session" in detail.lower():
+            with self._lock:
+                self.session_id = ""
+                self.session_invalid = True
+            err = MCPSessionError(
+                f"MCP session invalidated: HTTP {status}: {detail[:500]}"
+            )
+            err.http_status = status
+            raise err
+        err = MCPHttpError(f"MCP HTTP {status}: {detail[:500]}")
+        err.http_status = status
+        raise err
+
+    def _read_error_detail(self, response: httpx.Response) -> str:
+        chunks: list[bytes] = []
+        total = 0
+        limit = min(self.maximum, MAX_ERROR_BODY_BYTES, 2000)
+        for chunk in response.iter_bytes():
+            if not chunk:
+                continue
+            piece = chunk[: limit - total]
+            if piece:
+                chunks.append(piece)
+                total += len(piece)
+            if total >= limit:
+                break
+        return b"".join(chunks).decode("utf-8", "replace")
+
+    def _post(self, payload: dict, *, expected_id: Any = None) -> dict:
+        with self._lock:
+            if self.session_invalid:
+                raise MCPSessionError(
+                    "MCP session is invalid; refusing to replay the call"
+                )
+            headers = self._request_headers()
+
+        if self._transport is not None:
+            try:
+                status, response_headers, body = self._transport(
+                    self.url, payload, headers, self.timeout, self.maximum
+                )
+            except (MCPHttpError, MCPSessionError):
+                raise
+            except (httpx.TransportError, TimeoutError, OSError) as exc:
+                with self._lock:
+                    self.session_invalid = True
+                raise MCPSessionError(f"MCP session invalidated: {exc}") from exc
+            session = _header(response_headers, "Mcp-Session-Id")
+            if session:
+                with self._lock:
+                    self.session_id = session
+            if len(body.encode("utf-8")) > self.maximum:
+                raise MCPHttpError("MCP response exceeds size limit")
+            if status >= 400:
+                self._raise_http_error(status, body)
+            return _decode_body(body, expected_id=expected_id)
+
+        body_bytes = dumps_bytes(payload)
         try:
-            status, response_headers, body = self._transport(
-                self.url, payload, self._request_headers(), self.timeout,
-                self.maximum)
-        except OSError as exc:
-            self.session_invalid = True
+            with stream_request(
+                "POST",
+                self.url,
+                headers=headers,
+                content=body_bytes,
+                timeout=self.timeout,
+                follow_redirects=False,
+            ) as response:
+                session = response.headers.get("Mcp-Session-Id")
+                if session:
+                    with self._lock:
+                        self.session_id = session
+                status = response.status_code
+                if status >= 400:
+                    self._raise_http_error(status, self._read_error_detail(response))
+                content_type = (response.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" in content_type and hasattr(response, "iter_lines"):
+                    return self._read_sse_stream(response, expected_id=expected_id)
+                try:
+                    raw = read_bounded_bytes(response, max_bytes=self.maximum)
+                except ValueError as exc:
+                    raise MCPHttpError("MCP response exceeds size limit") from exc
+        except (MCPHttpError, MCPSessionError):
+            raise
+        except (httpx.TransportError, TimeoutError, OSError) as exc:
+            with self._lock:
+                self.session_invalid = True
             raise MCPSessionError(f"MCP session invalidated: {exc}") from exc
-        session = _header(response_headers, "Mcp-Session-Id")
-        if session:
-            self.session_id = session
-        if len(body.encode("utf-8")) > self.maximum:
-            raise MCPHttpError("MCP response exceeds size limit")
-        if status in {404, 410} or (status >= 400 and "session" in body.lower()):
-            self.session_id = ""
-            self.session_invalid = True
-            raise MCPSessionError(
-                f"MCP session invalidated: HTTP {status}: {body[:500]}")
-        if status >= 400:
-            raise MCPHttpError(f"MCP HTTP {status}: {body[:500]}")
-        return _decode_messages(body)
+        return _decode_body(raw.decode("utf-8", "replace"), expected_id=expected_id)
 
     def request(self, method: str, params: dict | None = None) -> dict:
-        if self.session_invalid and method != "initialize":
-            raise MCPSessionError(
-                "MCP session is invalid; refusing to replay the call")
-        self._next_id += 1
-        request_id = self._next_id
-        messages = self._post({"jsonrpc": "2.0", "id": request_id,
-                               "method": method, "params": params or {}})
-        candidates = [message for message in messages
-                      if isinstance(message, dict)
-                      and type(message.get("id")) is int
-                      and message.get("id") == request_id]
-        if len(candidates) != 1:
+        with self._lock:
+            if self.session_invalid and method != "initialize":
+                raise MCPSessionError(
+                    "MCP session is invalid; refusing to replay the call"
+                )
+            self._next_id += 1
+            request_id = self._next_id
+        message = self._post(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}},
+            expected_id=request_id,
+        )
+        if not _id_matches(message, request_id):
             raise MCPHttpError(
-                "MCP response must contain exactly one matching request id")
-        message = candidates[0]
+                f"MCP response had no matching message for matching request id {request_id!r}"
+            )
         if "error" in message:
             raise MCPHttpError(str(message.get("error")))
         result = message.get("result")
@@ -205,15 +304,16 @@ class MCPHttpClient:
         self._post({"jsonrpc": "2.0", "method": method, "params": params or {}})
 
     def _initialize_raw(self) -> dict:
-        self.session_invalid = False
-        self.session_id = ""
-        result = self.request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "oi-agent", "version": "1.0"},
-        })
-        self.notify("notifications/initialized")
-        return result
+        with self._lock:
+            self.session_invalid = False
+            self.session_id = ""
+            result = self.request("initialize", {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "oi-agent", "version": "1.0"},
+            })
+            self.notify("notifications/initialized")
+            return result
 
     def initialize(self) -> dict:
         try:
@@ -222,9 +322,17 @@ class MCPHttpClient:
             raise MCPHttpError(str(exc)) from exc
 
     def _list_tools_raw(self) -> list[dict]:
-        if self.session_invalid:
-            self._initialize_raw()
-        result = self.request("tools/list")
+        with self._lock:
+            if self.session_invalid:
+                self._initialize_raw()
+        try:
+            result = self.request("tools/list")
+        except MCPSessionError:
+            with self._lock:
+                if not self.session_invalid:
+                    raise
+                self._initialize_raw()
+            result = self.request("tools/list")
         tools = result.get("tools")
         return [tool for tool in tools
                 if isinstance(tool, dict)] if isinstance(tools, list) else []

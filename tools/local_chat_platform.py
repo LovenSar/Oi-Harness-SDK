@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from oi_core.transport import stream_request  # noqa: E402
 ENV_FILE = ROOT / ".env"
 CTFY_KEYS = ("CTFY_PLATFORM_URL", "CTFY_TOKEN", "CTFY_COMPETITION_ID")
 LEGACY_KEYS = ("BENCHMARK_BASE_URL", "BENCHMARK_TOKEN")
@@ -201,13 +204,12 @@ def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _probe_url(url: str, headers: dict[str, str], timeout: float) -> tuple[int | None, str]:
     """Return the status code of a request, or None when it never answered."""
-    request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, ""
-    except urllib.error.HTTPError as exc:
-        return exc.code, ""
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+        with stream_request(
+            "GET", url, headers=headers, timeout=timeout, follow_redirects=True
+        ) as response:
+            return response.status_code, ""
+    except Exception as exc:
         return None, str(exc)[:160]
 
 

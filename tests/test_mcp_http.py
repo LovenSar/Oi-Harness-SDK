@@ -1,14 +1,14 @@
 """Streamable HTTP MCP decoding and response helpers."""
 from __future__ import annotations
 
-import io
+from contextlib import contextmanager
 import json
 import sys
 import unittest
-import urllib.error
-from email.message import Message
 from pathlib import Path
 from unittest import mock
+
+import httpx
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -19,6 +19,16 @@ class MCPHttpTests(unittest.TestCase):
     def test_decodes_sse_message(self):
         body = 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'
         self.assertEqual(_decode_body(body)["result"], {"ok": True})
+
+    def test_decodes_sse_message_matching_expected_id(self):
+        body = (
+            'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{"p":1}}\n\n'
+            'event: message\ndata: {"jsonrpc":"2.0","id":99,"result":{"wrong":true}}\n\n'
+            'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"matched":true}}\n\n'
+        )
+        self.assertEqual(_decode_body(body, expected_id=2)["result"], {"matched": True})
+        with self.assertRaises(MCPHttpError):
+            _decode_body(body, expected_id=3)
 
     def test_decodes_plain_json(self):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
@@ -40,14 +50,13 @@ class MCPHttpTests(unittest.TestCase):
         client = MCPHttpClient("https://mcp.example/rpc", token="token")
         calls = []
 
-        def urlopen(request, timeout=None):
-            calls.append(request.full_url)
-            raise urllib.error.HTTPError(
-                request.full_url, 404, "missing", Message(),
-                io.BytesIO(b"session not found"))
+        @contextmanager
+        def fake_stream(method, url, **kwargs):
+            calls.append(url)
+            yield httpx.Response(404, content=b"session not found")
 
-        with mock.patch("oi_core.extensions.mcp_http.urllib.request.urlopen",
-                        side_effect=urlopen):
+        with mock.patch("oi_core.extensions.mcp_http.stream_request",
+                        side_effect=fake_stream):
             with self.assertRaises(MCPSessionError) as first:
                 client.call_tool("echo", {"value": 1})
             self.assertTrue(first.exception.session_invalid)

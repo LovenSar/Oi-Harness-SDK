@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from oi_core.transport import loads, request_bytes
 
 DEFAULT_PROVIDER_ID = "default"
 
@@ -47,13 +47,16 @@ def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 30.0
                  ) -> tuple[list[dict[str, Any]], float]:
     """GET /v1/models and return normalized entries plus elapsed seconds."""
     url = base_url.rstrip("/") + "/models"
-    request = urllib.request.Request(url, method="GET")
+    headers = {"Accept": "application/json"}
     if api_key:
-        request.add_header("Authorization", f"Bearer {api_key}")
+        headers["Authorization"] = f"Bearer {api_key}"
     started = time.monotonic()
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        body = json.loads(response.read().decode("utf-8"))
+    status, _, raw = request_bytes("GET", url, headers=headers, timeout=timeout)
     elapsed = time.monotonic() - started
+    if status < 200 or status >= 300:
+        detail = raw.decode("utf-8", "replace")[:400]
+        raise RuntimeError(f"HTTP {status}: {detail}")
+    body = loads(raw or b"{}")
     items = body.get("data") if isinstance(body, dict) else body
     if not isinstance(items, list):
         raise ValueError("model catalog is not a list")
