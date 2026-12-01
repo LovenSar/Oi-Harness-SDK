@@ -7,8 +7,9 @@
 4. messages 归档区间主键不重叠、热表/归档表不双存、最新摘要永不归档。
 5. ``load_messages`` 分页边界（after 排他、limit 上界、ordinal 严格升序）与下标翻译。
 
-存储用例在系统临时目录打开真实 SQLite；不写计时/性能断言。``database=None``
-关闭 hypothesis 示例持久化数据库；其常量缓存目录自带 gitignore，不进版本库。
+存储用例在系统临时目录打开真实 SQLite；不写计时/性能断言。
+Hypothesis 默认示例数据库位于 `.hypothesis/examples`，CI 在各平台测试运行间缓存它，
+以重放已保存的样例和失败案例。
 """
 from __future__ import annotations
 
@@ -31,8 +32,8 @@ from oi_core.engine.control import (
 from oi_core.storage import SQLiteRuntimeStore
 
 # 每类用例规模：纯函数给 50 例，SQLite 用例 30 例，保证 atoms 全量在 10 秒内。
-_FAST = settings(max_examples=50, database=None)
-_SQLITE = settings(max_examples=30, database=None)
+_FAST = settings(max_examples=50)
+_SQLITE = settings(max_examples=30)
 
 
 # ── 1. decide_next 完备性、互斥性与冻结优先级 ──────────────────────────────────
