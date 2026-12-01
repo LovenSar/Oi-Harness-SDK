@@ -1,8 +1,10 @@
 """Subagent bridge for the web console.
 
-One model-facing tool (``subagent``) maps to a child AgentRuntime with its own
-conversation, budget and cancel event.  Child events are relayed to the parent
-SSE stream with a ``child_id`` so the UI can show and stop each child.
+Four model-facing tools map to child AgentRuntimes, each with its own
+conversation, budget and cancel event: ``subagent`` waits for one receipt,
+while ``subagent_start``/``subagent_result``/``subagent_cancel`` expose a
+run-scoped handle. Child events are relayed to the parent SSE stream with a
+``child_id`` so the UI can show and stop each child.
 """
 from __future__ import annotations
 

@@ -179,8 +179,9 @@ class SubagentDispatcher:
         self._parent_run_id = parent_run_id
         self._emit_fn = emit
         self._child_cancels: dict[str, Any] = {}
-        # Labels currently occupied by a running child. Finished children stay
-        # in ``_child_cancels`` for tracing, but their labels become reusable.
+        # Every child id this dispatcher has accepted. The kernel keys child
+        # records and budgets by child_id, so an id stays reserved for the
+        # dispatcher's lifetime; finished children remain for tracing.
         self._active_children: set[str] = set()
         self._cancel_lock = threading.Lock()
         self._kernel = SubtaskKernel(parent_budget,
