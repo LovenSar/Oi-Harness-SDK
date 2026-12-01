@@ -626,6 +626,7 @@ class LocalChatTaskAdapter(TaskAdapter):
         return self.chat.subtask_refs
 
     def handle_result(self, result) -> TurnDecision:
+        self.chat.subagents.finish_run()
         self._apply_programming_outcome(result)
         if result.status == RunStatus.NEEDS_RECONCILIATION:
             with self.chat._lock:
@@ -1228,11 +1229,12 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
         return False
 
     def cancel(self) -> str:
-        """Request cancellation of the active run and its local shell process tree."""
+        """Request cancellation of the active run, children and shell tree."""
         with self._lock:
             if not self._busy:
                 return "idle"
             self._cancel_event.set()
+            self.subagents.cancel_all()
             try:
                 self._push({"kind": "cancel_requested"})
             except Exception:
@@ -1429,6 +1431,12 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
             return self.agent.oob_tool(call.get("action", ""))
         if name == "subagent":
             return self._run_subagent(call)
+        if name == "subagent_start":
+            return self._run_subagent_start(call)
+        if name == "subagent_result":
+            return self._run_subagent_result(call)
+        if name == "subagent_cancel":
+            return self._run_subagent_cancel(call)
         if name == "mcp":
             return self.agent.mcp_call(call.get("name", ""), call.get("arguments"))
         if name == "kb_search":
@@ -1453,28 +1461,66 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
                         "answer the user or continue with the next step.")
             return (f"Recorded locally: question={qid} answer={answer!r}. "
                     "Chat mode does not contact a platform.")
-        return f"Error: unknown tool {name!r}. Tools: bash, read_file, write_file, browser, oob, mcp, kb_search, read_case_dossier, record_answer, submit_flag."
+        return (f"Error: unknown tool {name!r}. Tools: bash, read_file, write_file, "
+                "browser, oob, mcp, kb_search, read_case_dossier, subagent, "
+                "subagent_start, subagent_result, subagent_cancel, record_answer, "
+                "submit_flag.")
 
-    def _run_subagent(self, call: dict) -> str:
-        """Hand one scoped task to a child session in this process."""
+    @staticmethod
+    def _subagent_request(call: dict) -> SubagentRequest | None:
         task = str(call.get("task") or "").strip()
         if not task:
-            return "Error: [not started] subagent needs a task"
-        label = str(call.get("label") or "")[:64]
+            return None
         turns = call.get("max_turns")
-        max_turns = turns if type(turns) is int and turns > 0 else 0
         tokens = call.get("max_model_tokens")
         attempts = call.get("max_request_attempts")
-        request = SubagentRequest(
-            task=task, label=label, max_turns=max_turns,
+        return SubagentRequest(
+            task=task, label=str(call.get("label") or "")[:64],
+            max_turns=turns if type(turns) is int and turns > 0 else 0,
             max_model_tokens=(tokens if type(tokens) is int and tokens > 0 else None),
             max_request_attempts=(attempts if type(attempts) is int and attempts > 0
-                                   else None))
+                                  else None))
+
+    def _run_subagent(self, call: dict) -> str:
+        """Hand one scoped task to a child and wait for its receipt."""
+        request = self._subagent_request(call)
+        if request is None:
+            return "Error: [not started] subagent needs a task"
         try:
             receipt = self.subagents.dispatch(request)
         except Exception as exc:
             return f"Error: {type(exc).__name__}: {exc}"
         return subagent_receipt_text(receipt)
+
+    def _run_subagent_start(self, call: dict) -> str:
+        request = self._subagent_request(call)
+        if request is None:
+            return "Error: [not started] subagent needs a task"
+        try:
+            future = self.subagents.start(request)
+        except Exception as exc:
+            return f"Error: {type(exc).__name__}: {exc}"
+        return json.dumps({"child_id": future.child_id, "status": "running"})
+
+    def _run_subagent_result(self, call: dict) -> str:
+        child_id = str(call.get("child_id") or "").strip()
+        status, receipt, error = self.subagents.poll(child_id)
+        if status == "unknown":
+            return json.dumps({"child_id": child_id, "status": status})
+        if status == "running":
+            return json.dumps({"child_id": child_id, "status": status})
+        if receipt is not None:
+            return subagent_receipt_text(receipt)
+        return json.dumps({"child_id": child_id, "status": status,
+                           "error": error})
+
+    def _run_subagent_cancel(self, call: dict) -> str:
+        child_id = str(call.get("child_id") or "").strip()
+        cancelled = self.subagents.cancel(child_id)
+        return json.dumps({
+            "child_id": child_id,
+            "status": "cancelling" if cancelled else "not_running",
+        })
 
     def run_turn(self, text: str, *, input_id: str | None = None) -> list[dict]:
         """Run one user message and return think, tool, and answer events."""
@@ -1510,14 +1556,17 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
         adapter = LocalChatTaskAdapter(
             self, text, input_id, run_request, monotonic_deadline,
             request_id, user_message)
-        if self.store:
-            TaskDriver(self.store, adapter,
-                       cancel_event=self._cancel_event).run()
-        else:
-            # No journal: keep the direct path but reuse the same adapter.
-            runtime = adapter.build_runtime(cancel_event=self._cancel_event)
-            result = runtime.run()
-            adapter.handle_result(result)
+        try:
+            if self.store:
+                TaskDriver(self.store, adapter,
+                           cancel_event=self._cancel_event).run()
+            else:
+                # No journal: keep the direct path but reuse the same adapter.
+                runtime = adapter.build_runtime(cancel_event=self._cancel_event)
+                result = runtime.run()
+                adapter.handle_result(result)
+        finally:
+            self.subagents.finish_run()
         return adapter.events
 
     def _splice_steers(self, events: list[dict], run_id: str,

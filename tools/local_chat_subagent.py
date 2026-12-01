@@ -6,15 +6,19 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import threading
+from uuid import uuid4
 
 from agent_runtime.engine import AgentRuntime, RuntimeHooks
 from agent_runtime.legacy import LegacyModelAdapter
 from agent_runtime.tasks import (ChildRuntime, SubagentDispatcher,
-                                 SubagentReceipt, SubagentRequest)
+                                 SubagentFuture, SubagentReceipt,
+                                 SubagentRequest)
 from agent_runtime.tools import ToolEffect, ToolSpec
 from local_chat_tools import ChatToolExecutor
+from subagent_tools import child_tool_specs
 
 
 SUBAGENT_CAPABILITY = "agent.dispatch"
@@ -29,12 +33,26 @@ SUBAGENT_TOOL_SPEC = ToolSpec(
     # Every call owns its own child session, so several children may run at
     # the same time inside one batch.
     concurrent_safe=True)
+SUBAGENT_START_TOOL_SPEC = ToolSpec(
+    "subagent_start", ("task",),
+    ("label", "max_turns", "max_model_tokens", "max_request_attempts"),
+    effect=ToolEffect.WRITE, capabilities=(SUBAGENT_CAPABILITY,),
+    max_output_chars=1000, concurrent_safe=True)
+SUBAGENT_RESULT_TOOL_SPEC = ToolSpec(
+    "subagent_result", ("child_id",), read_only=True, parallel_safe=True,
+    effect=ToolEffect.READ, capabilities=(SUBAGENT_CAPABILITY,),
+    max_output_chars=4000)
+SUBAGENT_CANCEL_TOOL_SPEC = ToolSpec(
+    "subagent_cancel", ("child_id",), effect=ToolEffect.WRITE,
+    capabilities=(SUBAGENT_CAPABILITY,), max_output_chars=1000)
 
 SUBAGENT_HELP = (
-    'subagent          {"tool":"subagent","task":"...","label":"...","max_turns":6,'
-    '"max_model_tokens":50000} hands one scoped task to a child session in this '
-    'process; the child has its own conversation and cannot spawn another child. '
-    'Send several subagent calls in one turn to run them at the same time.')
+    'subagent          {"tool":"subagent","task":"..."} starts a child and waits '
+    'for its receipt. For background work, use subagent_start with the same task and '
+    'budget fields; it returns child_id immediately so you can continue. Poll '
+    'subagent_result with that child_id to read the receipt, or use subagent_cancel '
+    'to stop it. Poll every started child to a terminal receipt, or cancel it, '
+    'before your final answer. Handles expire at run end; unfinished children are cancelled then.')
 
 SUBAGENT_INSTRUCTION = """
 
@@ -47,7 +65,12 @@ and report what you found; do not ask the user anything.
 def subagent_tool_specs(base: dict) -> dict:
     """Extend a tool surface with the sub-agent tool."""
     specs = dict(base)
-    specs["subagent"] = SUBAGENT_TOOL_SPEC
+    specs.update({
+        "subagent": SUBAGENT_TOOL_SPEC,
+        "subagent_start": SUBAGENT_START_TOOL_SPEC,
+        "subagent_result": SUBAGENT_RESULT_TOOL_SPEC,
+        "subagent_cancel": SUBAGENT_CANCEL_TOOL_SPEC,
+    })
     return specs
 
 
@@ -58,30 +81,103 @@ class SubagentBridge:
         self.chat = chat
         self._dispatcher = None
         self._budget = None
+        self._futures: dict[str, SubagentFuture] = {}
         self._lock = threading.Lock()
 
-    def dispatcher(self, budget):
-        """当前父预算下的派发器；预算换了就换一个派发器。"""
-        with self._lock:
-            if self._dispatcher is not None and self._budget is budget:
-                return self._dispatcher
-            self._budget = budget
-            self._dispatcher = SubagentDispatcher(
-                budget, build_child=self._build_child,
-                parent_session_id=self.chat.session_id)
+    def _dispatcher_locked(self, budget):
+        if self._dispatcher is not None and self._budget is budget:
             return self._dispatcher
+        if self._futures:
+            raise RuntimeError("previous subagent run was not finalized")
+        self._budget = budget
+        self._dispatcher = SubagentDispatcher(
+            budget, build_child=self._build_child,
+            parent_session_id=self.chat.session_id)
+        return self._dispatcher
+
+    def dispatcher(self, budget):
+        """Return the dispatcher bound to the active parent run budget."""
+        with self._lock:
+            return self._dispatcher_locked(budget)
+
+    def _start_future(self, request: SubagentRequest, *,
+                      unique_label: bool = False) -> SubagentFuture:
+        budget = self.chat.active_budget
+        if budget is None:
+            raise RuntimeError("no parent budget is available for a subagent")
+        if unique_label:
+            label = str(request.label or "child").strip()[:55] or "child"
+            request = replace(request, label=f"{label}-{uuid4().hex[:8]}")
+        # Serialize child admission with Chat.cancel so cancellation cannot
+        # miss a child between the stop check and handle publication.
+        with self.chat._lock:
+            if self.chat._cancel_event.is_set():
+                raise RuntimeError("parent run is cancelling")
+            with self._lock:
+                future = self._dispatcher_locked(budget).dispatch_async(request)
+                self._futures[future.child_id] = future
+        return future
 
     def refs(self) -> tuple[str, ...]:
-        """父检查点可以引用的子运行引用。"""
+        """Child-run references for the parent checkpoint."""
         if self._dispatcher is None:
             return ()
         return self._dispatcher.refs
 
     def dispatch(self, request: SubagentRequest) -> SubagentReceipt:
-        budget = self.chat.active_budget
-        if budget is None:
-            raise RuntimeError("no parent budget is available for a subagent")
-        return self.dispatcher(budget).dispatch(request)
+        future = self._start_future(request)
+        try:
+            return future.result()
+        finally:
+            with self._lock:
+                self._futures.pop(future.child_id, None)
+
+    def start(self, request: SubagentRequest) -> SubagentFuture:
+        return self._start_future(request, unique_label=True)
+
+    def future(self, child_id: str) -> SubagentFuture | None:
+        with self._lock:
+            return self._futures.get(str(child_id or "").strip())
+
+    def poll(self, child_id: str) -> tuple[str, SubagentReceipt | None, str]:
+        future = self.future(child_id)
+        if future is None:
+            return "unknown", None, ""
+        if not future.done():
+            return "running", None, ""
+        try:
+            receipt = future.result(timeout=0)
+        except BaseException as exc:
+            return "failed", None, f"{type(exc).__name__}: {exc}"[:1000]
+        return receipt.status, receipt, ""
+
+    def cancel(self, child_id: str) -> bool:
+        future = self.future(child_id)
+        if future is None or future.done():
+            return False
+        dispatcher = self._dispatcher
+        if dispatcher is None:
+            return future.cancel()
+        return dispatcher.cancel(future.child_id)
+
+    def cancel_all(self) -> int:
+        with self._lock:
+            child_ids = [future.child_id for future in self._futures.values()
+                         if not future.done()]
+        return sum(int(self.cancel(child_id)) for child_id in child_ids)
+
+    def finish_run(self) -> None:
+        """Cancel and join children before their parent budget leaves scope."""
+        self.cancel_all()
+        with self._lock:
+            futures = list(self._futures.values())
+        for future in futures:
+            try:
+                future.result()
+            except BaseException:
+                pass
+        with self._lock:
+            self._futures.clear()
 
     def _child_system_prompt(self) -> str:
         chat = self.chat
@@ -107,8 +203,7 @@ class SubagentBridge:
         child_session_id = f"{chat.session_id}-sub-{child_id}"
         messages = [{"role": "system", "content": self._child_system_prompt()},
                     {"role": "user", "content": request.task}]
-        tool_specs = {name: spec for name, spec in chat.tool_specs.items()
-                      if name != "subagent"}
+        tool_specs = child_tool_specs(chat.tool_specs)
         hooks = RuntimeHooks(on_event=self._child_event,
                              on_response=self._child_response,
                              history_lock=chat._lock)

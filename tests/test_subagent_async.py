@@ -178,6 +178,28 @@ class AsyncDispatchTests(unittest.TestCase):
         receipt = future.result(timeout=10)
         self.assertEqual(receipt.status, "cancelled")
 
+    def test_cancel_completed_child_is_rejected_without_changing_its_receipt(self):
+        class Child:
+            @staticmethod
+            def run():
+                return _completed("done", "run-child")
+
+        def build_child(_budget, child_id, _request):
+            return ChildRuntime(Child(), f"session-{child_id}")
+
+        dispatcher = SubagentDispatcher(
+            RequestAttemptBudget(None, None), build_child=build_child)
+        future = dispatcher.dispatch_async(
+            SubagentRequest(task="work", label="finished"))
+
+        receipt = future.result(timeout=2)
+
+        self.assertEqual(receipt.status, "completed")
+        self.assertFalse(dispatcher.cancel("finished"))
+        self.assertEqual(dispatcher.cancel_all(), 0)
+        self.assertFalse(future.cancel())
+        self.assertEqual(future.result(timeout=0).status, "completed")
+
     def test_dispatch_many_failed_child_releases_slot_for_later_batch(self):
         class Child:
             def __init__(self, should_fail):

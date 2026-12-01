@@ -16,10 +16,12 @@ from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.tasks.subagent import (
     ChildRuntime,
     SubagentDispatcher,
+    SubagentFuture,
     SubagentReceipt,
     SubagentRequest,
 )
 from oi_core.tools import ToolEffect, ToolSpec
+from ..subagent_tools import child_tool_specs
 
 SUBAGENT_INSTRUCTION = """
 You are a sub-agent. You run in this process with your own conversation and
@@ -35,6 +37,18 @@ SUBAGENT_TOOL_SPEC = ToolSpec(
     # Every call owns its own child session, so several children may run at
     # the same time inside one batch. This matches the local chat surface.
     concurrent_safe=True)
+SUBAGENT_START_TOOL_SPEC = ToolSpec(
+    "subagent_start", ("task",),
+    ("label", "max_turns", "max_request_attempts", "max_model_tokens"),
+    effect=ToolEffect.WRITE, capabilities=("subagent.dispatch",),
+    max_output_chars=1000, concurrent_safe=True)
+SUBAGENT_RESULT_TOOL_SPEC = ToolSpec(
+    "subagent_result", ("child_id",), read_only=True, parallel_safe=True,
+    effect=ToolEffect.READ, capabilities=("subagent.dispatch",),
+    max_output_chars=8000)
+SUBAGENT_CANCEL_TOOL_SPEC = ToolSpec(
+    "subagent_cancel", ("child_id",), effect=ToolEffect.WRITE,
+    capabilities=("subagent.dispatch",), max_output_chars=1000)
 
 
 def subagent_receipt_text(receipt: SubagentReceipt) -> str:
@@ -58,8 +72,9 @@ class WebSubagentBridge:
         self._max_children = max_children
         self._dispatcher: SubagentDispatcher | None = None
         self._budget: Any = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.records: dict[str, dict[str, Any]] = {}
+        self._futures: dict[str, SubagentFuture] = {}
         self._child_adapters: dict[str, Any] = {}
 
     # -- lifecycle ----------------------------------------------------
@@ -68,6 +83,8 @@ class WebSubagentBridge:
         with self._lock:
             if self._dispatcher is not None and self._budget is budget:
                 return
+            if self._futures:
+                raise RuntimeError("previous subagent run was not finalized")
             self._budget = budget
             self._dispatcher = SubagentDispatcher(
                 budget, build_child=self._build_child,
@@ -80,68 +97,146 @@ class WebSubagentBridge:
         return self._dispatcher
 
     def cancel(self, child_id: str) -> bool:
-        dispatcher = self._dispatcher
-        if dispatcher is None:
+        key = str(child_id or "").strip()
+        with self._lock:
+            future = self._futures.get(key)
+            adapter = self._child_adapters.get(key)
+            dispatcher = self._dispatcher
+        if future is None or future.done():
             return False
-        cancelled = dispatcher.cancel(child_id)
-        with self._lock:
-            adapter = self._child_adapters.get(child_id)
-        interrupt = getattr(adapter, "interrupt", None)
-        if callable(interrupt):
-            try:
-                interrupt()
-            except Exception:
-                pass
-        return cancelled
-
-    def cancel_all(self) -> int:
-        dispatcher = self._dispatcher
-        count = dispatcher.cancel_all() if dispatcher is not None else 0
-        with self._lock:
-            adapters = list(self._child_adapters.values())
-        for adapter in adapters:
+        cancelled = (dispatcher.cancel(key) if dispatcher is not None
+                     else future.cancel())
+        if not cancelled:
+            return False
+        # Non-OpenAI child adapters may alias the parent adapter. Its interrupt
+        # method is global, so only interrupt a genuinely separate child object.
+        if adapter is not getattr(self.session, "adapter", None):
             interrupt = getattr(adapter, "interrupt", None)
             if callable(interrupt):
                 try:
                     interrupt()
                 except Exception:
                     pass
-        return count
+        return True
+
+    def cancel_all(self) -> int:
+        with self._lock:
+            pending = [future.child_id for future in self._futures.values()
+                       if not future.done()]
+        return sum(int(self.cancel(child_id)) for child_id in pending)
+
+    def finish_run(self) -> None:
+        """Cancel and join children before releasing the parent run budget."""
+        self.cancel_all()
+        with self._lock:
+            futures = list(self._futures.items())
+        for child_id, future in futures:
+            try:
+                receipt = future.result()
+            except BaseException as exc:
+                self._record_failure(child_id, exc)
+            else:
+                self._record_receipt(receipt)
+        with self._lock:
+            self._futures.clear()
+            self._child_adapters.clear()
 
     def snapshot(self) -> list[dict[str, Any]]:
         with self._lock:
             return [dict(record) for record in self.records.values()]
 
     # -- dispatch -----------------------------------------------------
-    def dispatch(self, request: SubagentRequest) -> SubagentReceipt:
-        dispatcher = self._dispatcher
-        if dispatcher is None:
-            raise RuntimeError("no active parent budget for a subagent")
-        child_id = request.label or f"child-{uuid4().hex[:8]}"
-        effective = SubagentRequest(
-            task=request.task, label=child_id, max_turns=request.max_turns,
-            max_request_attempts=request.max_request_attempts,
-            max_model_tokens=request.max_model_tokens)
+    def _record_receipt(self, receipt: SubagentReceipt) -> None:
         with self._lock:
-            self.records[child_id] = {
-                "child_id": child_id, "task": request.task,
-                "status": "running", "turns": 0, "usage": {},
-                "summary": "", "events": 0,
-            }
-        self.session.hub.publish("subagent_started", child_id=child_id,
-                                 task=request.task[:500])
-        receipt = dispatcher.dispatch(effective)
-        with self._lock:
-            record = self.records.setdefault(child_id, {"child_id": child_id})
+            record = self.records.setdefault(
+                receipt.child_id, {"child_id": receipt.child_id})
+            publish = not record.get("receipt_published", False)
             record.update({
                 "status": receipt.status, "turns": receipt.turns,
                 "usage": dict(receipt.usage or {}),
                 "summary": receipt.summary[:500],
+                "receipt_published": True,
             })
-        self.session.hub.publish(
-            "subagent_receipt", child_id=child_id, status=receipt.status,
-            turns=receipt.turns, usage=dict(receipt.usage or {}),
-            summary=receipt.summary[:500], run_id=receipt.run_id)
+        if publish:
+            self.session.hub.publish(
+                "subagent_receipt", child_id=receipt.child_id,
+                status=receipt.status, turns=receipt.turns,
+                usage=dict(receipt.usage or {}),
+                summary=receipt.summary[:500], run_id=receipt.run_id)
+
+    def _record_failure(self, child_id: str, error: BaseException) -> None:
+        text = f"{type(error).__name__}: {error}"[:1000]
+        with self._lock:
+            record = self.records.setdefault(child_id, {"child_id": child_id})
+            publish = not record.get("receipt_published", False)
+            record.update({"status": "failed", "error": text,
+                           "receipt_published": True})
+        if publish:
+            self.session.hub.publish("subagent_receipt", child_id=child_id,
+                                     status="failed", error=text)
+
+    def _start(self, request: SubagentRequest, *, unique_label: bool) -> SubagentFuture:
+        dispatcher = self._dispatcher
+        if dispatcher is None:
+            raise RuntimeError("no active parent budget for a subagent")
+        requested_label = str(request.label or "").strip()
+        if unique_label:
+            prefix = requested_label[:55] or "child"
+            child_id = f"{prefix}-{uuid4().hex[:8]}"
+        else:
+            child_id = requested_label or f"child-{uuid4().hex[:8]}"
+        effective = SubagentRequest(
+            task=request.task, label=child_id, max_turns=request.max_turns,
+            max_request_attempts=request.max_request_attempts,
+            max_model_tokens=request.max_model_tokens)
+        with self.session.lock:
+            if self.session.cancel_event.is_set():
+                raise RuntimeError("parent run is cancelling")
+            with self._lock:
+                self.records[child_id] = {
+                    "child_id": child_id, "task": request.task,
+                    "status": "running", "turns": 0, "usage": {},
+                    "summary": "", "events": 0,
+                }
+                self.session.hub.publish("subagent_started", child_id=child_id,
+                                         task=request.task[:500])
+                try:
+                    future = dispatcher.dispatch_async(effective)
+                except Exception as exc:
+                    self._record_failure(child_id, exc)
+                    raise
+                self._futures[child_id] = future
+        return future
+
+    def start(self, request: SubagentRequest) -> SubagentFuture:
+        return self._start(request, unique_label=True)
+
+    def result(self, child_id: str) -> tuple[str, SubagentReceipt | None, str]:
+        key = str(child_id or "").strip()
+        with self._lock:
+            future = self._futures.get(key)
+        if future is None:
+            return "unknown", None, ""
+        if not future.done():
+            return "running", None, ""
+        try:
+            receipt = future.result(timeout=0)
+        except BaseException as exc:
+            self._record_failure(key, exc)
+            return "failed", None, f"{type(exc).__name__}: {exc}"[:1000]
+        self._record_receipt(receipt)
+        return receipt.status, receipt, ""
+
+    def dispatch(self, request: SubagentRequest) -> SubagentReceipt:
+        future = self._start(request, unique_label=False)
+        try:
+            receipt = future.result()
+        except BaseException as exc:
+            self._record_failure(future.child_id, exc)
+            raise
+        self._record_receipt(receipt)
+        with self._lock:
+            self._futures.pop(future.child_id, None)
         return receipt
 
     def _emit(self, kind: str, payload: Mapping[str, Any]) -> None:
@@ -150,8 +245,14 @@ class WebSubagentBridge:
         if child_id and child_id != "*":
             with self._lock:
                 record = self.records.setdefault(child_id, {"child_id": child_id})
-                record["status"] = ("cancelling" if kind == "subagent_cancelled"
-                                    else record.get("status", "running"))
+                if kind == "subagent_cancelled":
+                    record["status"] = "cancelling"
+                elif kind == "subagent_receipt":
+                    record.update({
+                        "status": str(data.get("status") or "completed"),
+                        "turns": int(data.get("turns") or 0),
+                        "usage": dict(data.get("usage") or {}),
+                    })
         self.session.hub.publish("subagent_event", event_kind=kind,
                                  child_id=child_id, payload=data)
 
@@ -171,8 +272,7 @@ class WebSubagentBridge:
         messages = [{"role": "system",
                      "content": session.child_system_prompt(SUBAGENT_INSTRUCTION)},
                     {"role": "user", "content": request.task}]
-        child_specs = {name: spec for name, spec in self._tool_specs.items()
-                       if name != "subagent"}
+        child_specs = child_tool_specs(self._tool_specs)
         child_adapter = session.new_child_adapter()
         with self._lock:
             self._child_adapters[child_id] = child_adapter

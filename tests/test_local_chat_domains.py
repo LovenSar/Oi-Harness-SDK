@@ -245,6 +245,7 @@ class LocalChatDomainTests(unittest.TestCase):
                 self.assertEqual(chat.domain, "programming")
                 self.assertEqual(set(chat.tool_specs), {
                     "bash", "read_file", "write_file", "subagent",
+                    "subagent_start", "subagent_result", "subagent_cancel",
                 })
                 self.assertIn("relevant tests or build", chat.messages[0]["content"].lower())
                 self.assertNotIn('"tool":"submit_flag"', chat.messages[0]["content"])
