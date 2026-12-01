@@ -134,6 +134,61 @@ class ParentBudgetChargeBackTests(unittest.TestCase):
         kernel.record_success("child", usage={"attempts": 1, "tokens": 20})
         self.assertEqual(admissions[-1], (1, 20, 0))
 
+    def test_nested_reservation_persistence_veto_rolls_back_quota(self):
+        parent = RequestAttemptBudget(4, 100, on_reserve=lambda *_: False)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+
+        with self.assertRaisesRegex(RuntimeError, "could not be persisted"):
+            kernel.reserve_child(
+                "child", requested_attempts=2, requested_tokens=70)
+
+        self.assertEqual(parent.attempts_remaining, 4)
+        self.assertEqual(parent.tokens_reserved, 0)
+
+    def test_child_attempt_persistence_veto_rolls_back_admission(self):
+        calls = 0
+
+        def persist(*_args):
+            nonlocal calls
+            calls += 1
+            return calls == 1
+
+        parent = RequestAttemptBudget(4, 100, on_reserve=persist)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.reserve_child(
+            "child", requested_attempts=2, requested_tokens=70)
+        child.budget.begin_request()
+
+        self.assertFalse(child.budget.reserve_attempt(10))
+        self.assertEqual(child.budget.attempts_used, 0)
+        self.assertEqual(parent.attempts_used, 0)
+        self.assertEqual(parent.attempts_remaining, 2)
+        self.assertEqual(parent.tokens_reserved, 70)
+        kernel.record_failure("child", "provider was not started",
+                              usage={"attempts": 0, "tokens": 0})
+        self.assertEqual(parent.attempts_remaining, 4)
+        self.assertEqual(parent.tokens_reserved, 0)
+
+    def test_settlement_persistence_failure_revokes_parent_admission(self):
+        calls = 0
+
+        def persist(*_args):
+            nonlocal calls
+            calls += 1
+            return calls < 3
+
+        parent = RequestAttemptBudget(4, 100, on_reserve=persist)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        child = kernel.reserve_child(
+            "child", requested_attempts=2, requested_tokens=70)
+        child.budget.begin_request()
+        self.assertTrue(child.budget.reserve_attempt(25))
+        child.budget.settle_request(20, 0)
+
+        self.assertEqual(parent.revoked_reason, "persistence")
+        parent.begin_request()
+        self.assertFalse(parent.reserve_attempt(0))
+
     def test_actual_token_overrun_is_not_reported_as_child_success(self):
         parent = RequestAttemptBudget(2, 50)
         kernel = SubtaskKernel(parent, parent_id="parent")

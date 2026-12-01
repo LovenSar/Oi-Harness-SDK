@@ -78,7 +78,7 @@
 | SUB-BUD-05 | `InvTerminalQuotaReleased` | child 到达 completed/unknown 后不保留额度。 |
 | SUB-BUD-L1 | `PropEveryStartedChildTerminates` | 弱公平下每个已启动 child 都能收敛到正常完成或未知结算终态。 |
 
-检查边界：两个 child、有限 attempt/token 上限；模型假定实际 token 用量不超过已经准入的预留。异常退出将剩余 child ceiling 全额记为未知用量，不据此自动重试外部副作用。模型不证明进程创建、IPC 或 OS reaping，后续由进程生命周期模型覆盖。
+检查边界：两个 child、有限 attempt/token 上限；模型假定 provider 实际 token 用量不超过已准入预留。异常退出将剩余 child ceiling 全额记为未知用量，不据此自动重试外部副作用。模型未枚举 `on_reserve` 持久化回调失败；预留/attempt veto 回滚及结算失败撤销 parent admission 由 `tests/test_subagent_dispatch.py` 定向覆盖。模型也不证明进程创建、IPC 或 OS reaping，后续由进程生命周期模型覆盖。
 
 ### ASY：异步子代理桥
 

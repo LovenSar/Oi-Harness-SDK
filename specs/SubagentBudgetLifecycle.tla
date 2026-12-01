@@ -25,6 +25,7 @@ ASSUME ChildAttemptCap \in Nat
 ASSUME ChildTokenCap \in Nat
 ASSUME ParentTokenReservation \in Nat
 ASSUME ParentTokenUsage \in Nat
+ASSUME ParentTokenUsage <= ParentTokenReservation
 
 Min(a, b) == IF a <= b THEN a ELSE b
 
