@@ -3,18 +3,20 @@
  * Parent and child model-request budgets share one admission ledger.
  *
  * This model separates the parent's consumed attempts/tokens from ceilings
- * reserved for active children.  A child request consumes one parent attempt
- * before it starts.  Settled token usage moves from the child's reservation
- * to the parent total; a child that exits without a trustworthy receipt is
- * charged the remaining reservation.  Parent and child token use is abstracted
+ * reserved for active children. A child request consumes one parent attempt
+ * before it starts. Settled token usage moves from the child's reservation to
+ * the parent total; a crashed child without a trustworthy receipt is charged its
+ * remaining reservation. A needs_reconciliation child keeps unresolved quota
+ * reserved until external reconciliation. Parent and child token use is abstracted
  * as exact and no larger than its admitted reservation.  Provider usage above
  * its estimate remains an implementation boundary, as in CompactionRequestLifecycle.
  *************************************************************************** *)
 EXTENDS Naturals, FiniteSets, TLC
 
 Children == {1, 2}
-ChildStates == {"absent", "running", "completed", "unknown"}
-TerminalChildStates == {"completed", "unknown"}
+ChildStates == {"absent", "running", "completed", "unknown",
+               "needs_reconciliation"}
+TerminalChildStates == {"completed", "unknown", "needs_reconciliation"}
 
 CONSTANTS MaxAttempts, MaxTokens, ChildAttemptCap, ChildTokenCap,
           ParentTokenReservation, ParentTokenUsage
@@ -170,6 +172,17 @@ Complete(c) ==
                    childAttemptsForfeited, childTokenGrant,
                    childTokensCharged, childTokensForfeited>>
 
+NeedReconciliation(c) ==
+    /\ c \in Children
+    /\ childStatus[c] = "running"
+    /\ childStatus' = [childStatus EXCEPT ![c] = "needs_reconciliation"]
+    /\ UNCHANGED <<parentAttemptsUsed, parentTokensUsed, parentTokensReserved,
+                   childAttemptGrant, childAttemptsReserved,
+                   childAttemptsAdmitted, childAttemptsReleased,
+                   childAttemptsForfeited, childTokenGrant,
+                   childTokensReserved, childTokensCharged,
+                   childTokensReleased, childTokensForfeited>>
+
 CrashUnknown(c) ==
     /\ c \in Children
     /\ childStatus[c] = "running"
@@ -195,12 +208,14 @@ Next ==
     \/ \E c \in Children : \E amount \in 1..ChildTokenCap :
            ChildSettleTokens(c, amount)
     \/ \E c \in Children : Complete(c)
+    \/ \E c \in Children : NeedReconciliation(c)
     \/ \E c \in Children : CrashUnknown(c)
 
 ChildProgress(c) ==
     \/ ChildAttempt(c)
     \/ \E amount \in 1..ChildTokenCap : ChildSettleTokens(c, amount)
     \/ Complete(c)
+    \/ NeedReconciliation(c)
     \/ CrashUnknown(c)
 
 Spec == Init /\ [][Next]_vars
@@ -222,9 +237,13 @@ InvTokenReservationAccounting ==
         childTokensCharged[c] + childTokensReserved[c]
         + childTokensReleased[c] + childTokensForfeited[c]
 
-InvTerminalQuotaReleased ==
-    \A c \in Children : childStatus[c] \in TerminalChildStates =>
+InvResolvedQuotaReleased ==
+    \A c \in Children : childStatus[c] \in {"completed", "unknown"} =>
         childAttemptsReserved[c] = 0 /\ childTokensReserved[c] = 0
+
+InvReconciliationNotForfeited ==
+    \A c \in Children : childStatus[c] = "needs_reconciliation" =>
+        childAttemptsForfeited[c] = 0 /\ childTokensForfeited[c] = 0
 
 InvCountersNonnegative ==
     /\ parentAttemptsUsed \in 0..MaxAttempts

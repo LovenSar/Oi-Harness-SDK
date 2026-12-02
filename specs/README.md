@@ -1,20 +1,22 @@
 > **PR 1–7 对齐核查记录（2026-12-01）**：
 > - 运行时形式化模型现状：`RunRecovery.tla`、`TurnTermination.tla`、`LedgerIntegrity.als`（2026-11-26 / 11-29 实跑通过）与后续补充的 `SubtaskLifecycle.tla`（2026-11-30，`subtask-lifecycle-run.log`，30,577 states / 10,192 distinct states）、`AdapterContract.als`（2026-11-30，`alloy-adapter-contract.log`，8 项 check `UNSAT` / 2 项 witness `SAT`）继续对应 `oi_core/` 内核契约；PR 1–7 未更改上述状态机与账本不变量。
-> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`.github/workflows/verify.yml` 同时提供 `workflow_dispatch` 触发的 `formal-specs` 作业（校验 SHA256 后使用 `tla2tools-1.7.4.jar` 运行 `RunRecovery` / `SubtaskLifecycle` / `SubagentBudgetLifecycle` / `TurnTermination` 的 TLC 检验，并使用 `alloy-dist-6.2.0.jar` 运行 `AdapterContract` / `LedgerIntegrity` 的 Alloy `check` 断言并要求全部 `UNSAT`），本地仍可通过 `specs/tools/*.jar` 手工复现。
+> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`.github/workflows/verify.yml` 同时提供 `workflow_dispatch` 触发的 `formal-specs` 作业（校验 SHA256 后使用 `tla2tools-1.7.4.jar` 运行 `RunRecovery` / `SubtaskLifecycle` / `SubagentBudgetLifecycle` / `SubagentBudgetRpcLifecycle` / `AsyncSubagentBridgeLifecycle` / `SubagentProcessLifecycle` / `TurnTermination` 的 TLC 检验，并使用 `alloy-dist-6.2.0.jar` 运行 `AdapterContract` / `LedgerIntegrity` 的 Alloy `check` 断言并要求全部 `UNSAT`），本地仍可通过 `specs/tools/*.jar` 手工复现。
 
 # specs 形式化模型说明
 
-本目录登记 Oi-CTF-Harness 的运行时契约模型：七个 TLA+ 状态模型与两个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
+本目录登记 Oi-CTF-Harness 的运行时契约模型：九个 TLA+ 状态模型与两个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
 当前模型索引：
 
 - **TLA+ run 恢复**：`RunRecovery.tla/.cfg`，对应 `oi_core/storage/recovery.py`、run 消息落账与 checkpoint。
 - **TLA+ 轮次终态**：`TurnTermination.tla/.cfg`，对应 `oi_core/engine/loop.py` 的终态归集。
 - **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的回执和终态。
-- **TLA+ 父子预算**：`SubagentBudgetLifecycle.tla/.cfg`，检查父请求与并发子任务共享 attempt/token reservation、终态结算及未知用量保守扣账。
+- **TLA+ 父子预算**：`SubagentBudgetLifecycle.tla/.cfg`，检查父请求与并发子任务共享 attempt/token reservation、已结算/未知终态账目，以及 `needs_reconciliation` 时保留未决 quota。
+- **TLA+ 子代理预算 RPC**：`SubagentBudgetRpcLifecycle.tla/.cfg`，检查单调 request ID、attempt admission、有效/过期 settlement、fence 后撤销及未知 token 保守扣账，对应 `oi_core/tasks/process_worker.py` 与 `oi_core/budget.py`。
 - **TLA+ 工具失败闸门**：`ToolFailureTermination.tla/.cfg`，对应 `oi_core/engine/loop.py`、`control.py` 与 `runtime.py`。
 - **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
-- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal`）、`oi_core/budget.py`（`revoke`）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
+- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`oi_core/budget.py`（有界撤销与保留 quota）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
+- **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `oi_core/tasks/process_worker.py`。
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
 - **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
 
@@ -75,14 +77,34 @@
 | SUB-BUD-02 | `InvTokenBudget` | 父已用 token、父在飞 reservation 与 child 剩余 ceiling 之和不超过上限。 |
 | SUB-BUD-03 | `InvAttemptReservationAccounting` | 每个 child 的 attempt ceiling 分解为已准入、仍预留、正常释放或未知结算。 |
 | SUB-BUD-04 | `InvTokenReservationAccounting` | 每个 child 的 token ceiling 分解为已结算、仍预留、正常释放或未知结算。 |
-| SUB-BUD-05 | `InvTerminalQuotaReleased` | child 到达 completed/unknown 后不保留额度。 |
-| SUB-BUD-L1 | `PropEveryStartedChildTerminates` | 弱公平下每个已启动 child 都能收敛到正常完成或未知结算终态。 |
+| SUB-BUD-05 | `InvResolvedQuotaReleased` | completed/unknown 终态释放余量；未知副作用的 reconciliation 终态可以保留 quota reservation。 |
+| SUB-BUD-06 | `InvReconciliationNotForfeited` | needs_reconciliation 不伪装成已知用量或已结算 forfeiture。 |
+| SUB-BUD-L1 | `PropEveryStartedChildTerminates` | 弱公平下每个已启动 child 都能收敛到完成、未知结算或待对账终态。 |
 
-检查边界：两个 child、有限 attempt/token 上限；模型假定 provider 实际 token 用量不超过已准入预留。异常退出将剩余 child ceiling 全额记为未知用量，不据此自动重试外部副作用。模型未枚举 `on_reserve` 持久化回调失败；预留/attempt veto 回滚及结算失败撤销 parent admission 由 `tests/test_subagent_dispatch.py` 定向覆盖。模型也不证明进程创建、IPC 或 OS reaping，后续由进程生命周期模型覆盖。
+检查边界：两个 child、有限 attempt/token 上限；模型假定 provider 实际 token 用量不超过已准入预留、receipt attempts 不超过父侧 admission 计数。超额会使已用量越过配置上限，运行时阻止后续 parent/sibling 请求；对应两类 overrun 由 `tests/test_subagent_dispatch.py` 定向覆盖。
+
+worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reservation；parent-owned journal/预算回调超时或失败时进入 `needs_reconciliation`，quota reservation 保留，不进入自动重试。模型不细化持久化回调的失败时序；锁超时、部分 settle 和未知副作用路径由定向测试覆盖。模型也不证明进程创建、IPC 或 OS reaping，`SubagentProcessLifecycle` 检查受管 worker 树的抽象性质。
+
+### B-RPC：子代理模型请求预算 RPC
+
+实现位置：`oi_core/tasks/process_worker.py` 的 `budget_begin`、`budget_attempt`、`budget_settle`；父侧额度仍由 `RequestAttemptBudget` 管理。检查名位于 `SubagentBudgetRpcLifecycle.cfg`。
+
+| ID | 检查名 | 命题 |
+|---|---|---|
+| B-RPC-01 | `InvActiveRequestWasIssued` | 当前活动请求 ID 已由本 worker 单调分配。 |
+| B-RPC-02 | `InvActiveRequestNotSettled` | 活动请求不可能已经结算。 |
+| B-RPC-03 | `InvRequestIdsAccountedFor` | 已分配请求均处于活动或终态集合之一。 |
+| B-RPC-04 | `InvAttemptsWithinParentBudget` | 父侧累计准入 attempt 不超过上限。 |
+| B-RPC-05 | `InvTokensWithinParentBudget` | 已结算 token 不超过父侧上限。 |
+| B-RPC-06 | `InvTokenChargeAccounting` | 已用 token 等于已知结算与未知保守扣账之和。 |
+| B-RPC-07 | `InvFencedAdmissionsStop` | fence 后不再增加父侧 attempt 准入数。 |
+| B-RPC-L1 | `PropOpenRequestEventuallyResolves` | 弱公平下活动预算请求最终结算或被 fence 保守关闭。 |
+
+检查边界：单 worker、两个单调 request ID、最多两个 attempt、单请求预留不超过 `TokenReservation`；过期或缺失 ID 的 settlement 只增加拒绝计数，不改变 token 账。未知请求按整个 reservation 扣账。模型不证明 `RequestAttemptBudget` 的实现与该抽象等价；定向测试验证实际 stale settlement、fence 撤销与 attempt 记账。
 
 ### ASY：异步子代理桥
 
-实现位置：`oi_core/tasks/subagent.py`、local/web bridge。检查名位于 `AsyncSubagentBridgeLifecycle.cfg:3-12`。
+实现位置：`oi_core/tasks/subagent.py`、local/web bridge。检查名位于 `AsyncSubagentBridgeLifecycle.cfg`。
 
 | ID | 检查名 | 约束 |
 |---|---|---|
@@ -94,15 +116,44 @@
 | ASY-06 | `InvClosedHasNoRunningChildren` | 父 run 关闭后没有运行中 child（被抛弃的 child 记为 `abandoned`，不再是 run 的活 child）。 |
 | ASY-07 | `InvClosedHasNoHandles` | 父 run 关闭后句柄清空。 |
 | ASY-08 | `InvAbandonImpliesForced` | 抛弃之前必须先尝试过强制中断，父不能跳过升级阶梯。 |
+| ASY-09 | `InvJournalState` | journal seal、在途写入和未知副作用集合保持在有限状态域。 |
+| ASY-10 | `InvTerminalResourcesSealed` | child 到达任何终态时，journal 已封口。 |
+| ASY-11 | `InvClosedResourcesSealed` | 父 run 关闭后所有 child journal 都已封口。 |
+| ASY-12 | `InvPendingSealedWriteIsUnknown` | 封口时仍在 store 内的写入必须标记 outcome unknown。 |
+| ASY-13 | `InvUnknownSideEffectKeepsQuotaReserved` | 未知副作用未核对前，父侧 quota reservation 保持占用。 |
+| ASY-14 | `InvKnownTerminalQuotaReleased` | completed/failed/cancelled 终态释放 quota reservation。 |
 | ASY-L1 | `Termination` | closing 最终 closed；公平性落在父的升级动作上，不假设 child 协作。 |
 
-检查边界：单父 run、两个 child；当前 TLC 为 5,473 generated / 1,449 distinct / depth 10，退出码 0，无反例。
+检查边界：单父 run、两个 child；TLC 2.19 检查 10,003 generated / 2,389 distinct / depth 14，退出码 0，无反例。模型允许父在 in-flight journal write 超过封口宽限后关闭，但要求将其标记为 unknown 并保留 quota；不建模 SQLite 内部事务。
 
-`childState` 是**父可观察**状态，不是线程是否仍存在：`abandoned` 表示父已停止等待并把该 child 从父预算与父日志上封掉，线程可能仍在 provider 读里打转，但它再也不能花父 run 的钱、写父 run 的日志或改父会话状态（实现见 `SealedJournal`、`RequestAttemptBudget.revoke`）。
+`childState` 是**父可观察**状态：`abandoned` 表示父已停止等待并封住新预算准入和新 journal 写入。若写入已进入底层 store 且未在有界等待内结束，状态转为 `needs_reconciliation`，未用预算额度继续保留，不宣称清洁回收。Web/Local 进程桥还会终止受管 worker 进程树；本模型不保证任意注入的 `ChildRuntime` 使用进程隔离。
 
 升级阶梯：请求取消 → 协作宽限（2s）→ 强制中断在飞 provider 读 → 强制宽限（1s）→ 抛弃并隔离 → `finish_run` 返回。公平性从 `WF_vars(ResolveChild)` 移到父的 `Escalate`/`Abandon`，因此 ASY-L1 不再依赖 child 协作——这正是 `ASYNC-CLOSE-001` 暴露的缺口。
 
-仍未建模：provider 超时细节、工具副作用、token 记账、进程崩溃、持久化与 UI 投递。父 run 关闭后遗留的线程本身不被消灭（Python 无法强杀线程），只能保证它被隔离；这一残余风险已记录在 `../docs/work/20261201-OI全组件三性验收.md`。
+仍未建模：provider 超时细节、SQLite 事务内部、普通工具副作用与 UI 投递。token reservation 与 RPC settlement 由 `SubagentBudgetLifecycle`、`SubagentBudgetRpcLifecycle` 分别建模；worker/后代进程回收由 `SubagentProcessLifecycle` 建模。操作系统 API、结算回调和模型实现的等价性仍需平台测试与代码复核。
+
+### PROC：子代理 OS 进程生命周期
+
+实现位置：`oi_core/tasks/process_worker.py`。检查名位于 `SubagentProcessLifecycle.cfg`。
+
+| ID | 检查名 | 命题 |
+|---|---|---|
+| PROC-01 | `InvGateRequiresContainment` | worker 启动闸门只能在 OS containment 建立后释放。 |
+| PROC-02 | `InvFactoryRequiresContainment` | spawn factory 只能在 containment 与启动闸门均就绪后执行。 |
+| PROC-03 | `InvAttachFailureNeverStartsFactory` | containment attach 失败时 factory 不执行。 |
+| PROC-04 | `InvReapedHasNoProcesses` | worker 标记为 reaped 时，worker 与后代均已退出。 |
+| PROC-05 | `InvClosedHasNoProcesses` | 父任务关闭时，worker 与受管后代均已退出。 |
+| PROC-06 | `InvFenceBlocksNewAttempts` | generation fence 生效后不再准入新的 provider attempt。 |
+| PROC-07 | `InvFenceRejectsLateFrames` | fence 后收到的 worker frame 不得推进父侧已接受 frame 序号。 |
+| PROC-08 | `InvFrameAccounting` | 接收的 frame 恰好被接受或拒绝一次。 |
+| PROC-09 | `InvUnknownToolOutcome` | fence 时仍在执行的工具 RPC 标记为副作用未知。 |
+| PROC-10 | `InvTerminatedHasNoProcesses` | watchdog 终止后 worker 与受管后代均已退出。 |
+| PROC-11 | `InvResultWaitsForParentReap` | worker 报告结果后保持存活，直到父侧回收进程树。 |
+| PROC-L1 | `PropClosingEventuallyResolves` | 弱公平的终止/回收动作下，closing 最终到达 closed 或父进程崩溃终态。 |
+| PROC-L2 | `PropParentCrashEventuallyKillsTree` | 父进程崩溃后，watchdog 最终终止 worker 与后代。 |
+| PROC-L3 | `PropResultEventuallyReaped` | worker 报告结果后，父侧最终回收进程树或 watchdog 在父崩溃后终止进程树。 |
+
+检查边界：单个 worker、至多一个后代、有界 attempts 与 IPC frame；模型要求 worker 在交付结果后继续存活，由父侧回收整树，若父进程先崩溃则由 watchdog 终止整树。将 Windows Job Object/POSIX process group 抽象为 containment、整树终止与 parent-crash watchdog，不证明操作系统 API 本身正确。工具 RPC 仅抽象父侧“在执行”状态及未知副作用，未证明 handler 的终止时间、权限策略完整性或外部副作用可撤销；这些由实现审查与定向测试补充。当前 TLC 配置为 `MaxAttempts=2`、`MaxFrames=2`；实测结果随任务验收档案记录。
 
 ## 统一失败工件格式
 
@@ -461,8 +512,8 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\ToolFailureTermination.cfg` | 工具失败闸门不变量清单 | 本轮 TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.tla` | TLA+ 压缩请求/预算生命周期模型 | 本轮 TLC：4,707 generated / 3,453 distinct，无反例 |
 | `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 本轮 TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期模型 | 本轮 TLC：5,473 generated / 1,449 distinct / depth 10，无反例（公平性移到父的升级阶梯，不假设 child 协作） |
-| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.cfg` | 异步桥不变量清单 | 本轮 TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期与有界 journal 封口模型 | 2026-12-02 TLC：10,003 generated / 2,389 distinct / depth 14，无反例；包含已封口但在途写入的 unknown 状态 |
+| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.cfg` | 异步桥资源封口、未知副作用及 quota 保留不变量 | 2026-12-02 TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
 | `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |
 | `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
