@@ -9,12 +9,16 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunResult, RunStatus, ToolCall
-from oi_core.tasks.subagent import ChildRuntime, SealedJournal, SubagentRequest
+from oi_core.tasks.subagent import (
+    ChildRuntime, ParentResources, SealedJournal, SubagentRequest,
+)
+from oi_core.tasks.process_worker import ProcessWorkerRuntime
 from tools.local_chat import Chat
 from tools.local_chat_subagent import SubagentBridge
 from tools.web_chat.subagents import WebSubagentBridge
@@ -171,6 +175,138 @@ class AsyncCloseBoundaryTests(unittest.TestCase):
         # Sealing stops writes; it must not blind the child's own reads.
         self.assertEqual(sealed.message_max_ordinal(), 7)
 
+    def test_journal_seal_waits_for_an_in_flight_write(self):
+        class BlockingStore(_RecordingStore):
+            def __init__(self):
+                super().__init__()
+                self.write_entered = threading.Event()
+                self.release_write = threading.Event()
+
+            def append_event(self, event):
+                self.write_entered.set()
+                self.release_write.wait(5)
+                return super().append_event(event)
+
+        store = BlockingStore()
+        sealed = SealedJournal(store)
+        writer = threading.Thread(target=sealed.append_event, args=("in-flight",))
+        writer.start()
+        self.assertTrue(store.write_entered.wait(2))
+
+        seal_started = threading.Event()
+        seal_finished = threading.Event()
+
+        def seal_journal():
+            seal_started.set()
+            sealed.seal()
+            seal_finished.set()
+
+        sealer = threading.Thread(target=seal_journal)
+        sealer.start()
+        try:
+            self.assertTrue(seal_started.wait(2))
+            self.assertFalse(seal_finished.wait(0.05))
+        finally:
+            store.release_write.set()
+        writer.join(2)
+        sealer.join(2)
+
+        self.assertFalse(writer.is_alive())
+        self.assertFalse(sealer.is_alive())
+        self.assertTrue(seal_finished.is_set())
+        sealed.append_event("after-seal")
+        self.assertEqual(store.appended, ["in-flight"])
+
+    def test_parent_resource_close_bounds_a_blocked_journal_write(self):
+        class BlockingStore(_RecordingStore):
+            def __init__(self):
+                super().__init__()
+                self.write_entered = threading.Event()
+                self.release_write = threading.Event()
+
+            def append_event(self, event):
+                self.write_entered.set()
+                self.release_write.wait(5)
+                return super().append_event(event)
+
+        store = BlockingStore()
+        resources = ParentResources(RequestAttemptBudget(None, None))
+        sealed = resources.seal_journal(store)
+        writer = threading.Thread(target=sealed.append_event,
+                                  args=("in-flight",))
+        writer.start()
+        self.assertTrue(store.write_entered.wait(2))
+        started = time.monotonic()
+
+        try:
+            resources.revoke("test_close")
+            self.assertLess(time.monotonic() - started, 1.0)
+            self.assertTrue(resources.side_effect_unknown)
+            self.assertTrue(sealed.sealed)
+            sealed.append_event("after-seal")
+            self.assertEqual(store.appended, [])
+        finally:
+            store.release_write.set()
+            writer.join(2)
+
+        self.assertFalse(writer.is_alive())
+        self.assertEqual(store.appended, ["in-flight"])
+        self.assertTrue(resources.side_effect_unknown)
+
+    def test_abandoned_child_with_unknown_effect_needs_reconciliation(self):
+        build = _BuildRecorder()
+        bridge = self._local_bridge(build)
+        future = bridge.start(SubagentRequest(task="work", label="unknown"))
+        child = build.child
+        self.assertTrue(child.started.wait(5))
+        child.side_effect_unknown = True
+
+        bridge.finish_run()
+
+        record = next(item for item in bridge._dispatcher._kernel.records
+                      if item.child_id == future.child_id)
+        self.assertEqual(record.status, "needs_reconciliation")
+        self.assertIn("outcome is unknown", record.detail)
+        self.assertFalse(child.release.is_set())
+        child.release.set()
+        self.assertTrue(future._done.wait(5))
+
+    def test_web_abandoned_child_reports_the_ledger_outcome_not_killed(self):
+        """The Web record must not hide an unknown side effect behind 'killed'."""
+        build = _BuildRecorder()
+        bridge = self._web_bridge(build)
+        future = bridge.start(SubagentRequest(task="work", label="unknown"))
+        child = build.child
+        self.assertTrue(child.started.wait(5))
+        child.side_effect_unknown = True
+
+        bridge.finish_run()
+
+        record = next(item for item in bridge._dispatcher._kernel.records
+                      if item.child_id == future.child_id)
+        self.assertEqual(record.status, "needs_reconciliation")
+        snapshot = next(item for item in bridge.snapshot()
+                        if item["child_id"] == future.child_id)
+        self.assertEqual(snapshot["status"], "needs_reconciliation")
+        receipts = [payload for kind, payload in bridge.session.hub.events
+                    if kind == "subagent_receipt"
+                    and payload.get("child_id") == future.child_id]
+        self.assertTrue(receipts)
+        self.assertEqual(receipts[-1]["status"], "needs_reconciliation")
+        child.release.set()
+        self.assertTrue(future._done.wait(5))
+
+    def test_web_abandoned_child_without_a_ledger_record_stays_killed(self):
+        """A child the ledger never saw keeps the plain 'killed' outcome."""
+        bridge = self._web_bridge(_BuildRecorder())
+        bridge.records["orphan-child"] = {"child_id": "orphan-child"}
+
+        bridge._record_abandoned("orphan-child")
+
+        snapshot = bridge.snapshot()[0]
+        self.assertEqual(snapshot["status"], "killed")
+        self.assertEqual(snapshot["error"], "abandoned at parent close")
+
     def test_child_that_finishes_first_keeps_its_own_outcome(self):
         """A close race must not rewrite a child that already reported success.
 
@@ -297,6 +433,45 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
 
         bridge.finish_run()
         self.assertEqual(bridge.result(future.child_id), ("unknown", None, ""))
+
+    def test_web_launch_payload_keeps_automatic_compaction(self):
+        """The spawned Web child must keep the parent's auto-compaction."""
+        from tools.web_chat.model import OpenAIChatAdapter
+
+        captured = {}
+        session = SimpleNamespace(
+            session_id="web-session", hub=_Hub(), store=None,
+            lock=threading.Lock(),
+            cancel_event=threading.Event(),
+            child_system_prompt=lambda instruction: instruction,
+            new_child_adapter=lambda: OpenAIChatAdapter(
+                base_url="http://127.0.0.1:1/v1", model="compact-test",
+                api_key="", stream=False),
+            active_run_id="parent-run",
+            workspace="work",
+            subagent_max_turns=8,
+            context_window=32000,
+            compact_budget=16000,
+            reasoning_effort="",
+            capabilities=None,
+            policy=SimpleNamespace(version="1"),
+        )
+        bridge = WebSubagentBridge(session, tool_specs={}, executor=None,
+                                   max_children=1)
+        bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+
+        original = ProcessWorkerRuntime.__init__
+
+        def capture(self, spec, **kwargs):
+            captured.update(spec.payload)
+            original(self, spec, **kwargs)
+
+        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+            bridge.start(SubagentRequest(task="work", label="compact-child"))
+
+        self.assertTrue(captured.get("auto_compact"))
+        self.assertEqual(captured.get("context_window_tokens"), 32000)
+        self.assertEqual(captured.get("compact_budget_tokens"), 16000)
 
     def test_web_parent_finish_cancels_and_joins_pending_children(self):
         started = threading.Event()

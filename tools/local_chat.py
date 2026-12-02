@@ -1234,14 +1234,16 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
             if not self._busy:
                 return "idle"
             self._cancel_event.set()
-            self.subagents.cancel_all()
             try:
                 self._push({"kind": "cancel_requested"})
             except Exception:
                 # Cancellation is an in-memory safety signal even if its UI event
                 # cannot be persisted.
                 pass
-            return "requested"
+        # Child interruption may wait for the process supervisor; do not hold
+        # the chat lock while it coordinates with a child event callback.
+        self.subagents.cancel_all()
+        return "requested"
 
     def shutdown(self, timeout: float = 5) -> bool:
         """Stop accepting work, cancel the active run, and wait for safe journal use."""

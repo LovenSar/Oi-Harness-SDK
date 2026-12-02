@@ -12,9 +12,9 @@ import threading
 from typing import Any, Mapping
 from uuid import uuid4
 
-from oi_core.context import LlmAutoCompactor
-from oi_core.contracts import ToolResult
-from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.contracts import RuntimeEvent, ToolResult
+from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
+from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.tasks.subagent import (
     ChildRuntime,
     SubagentDispatcher,
@@ -23,10 +23,13 @@ from oi_core.tasks.subagent import (
     SubagentRequest,
 )
 from oi_core.tools import ToolEffect, ToolSpec
+from ..subagent_process_broker import ParentSubagentBroker
 from ..subagent_tools import child_tool_specs
+from .anthropic_adapter import AnthropicMessagesAdapter
+from .model import OpenAIChatAdapter
 
 SUBAGENT_INSTRUCTION = """
-You are a sub-agent. You run in this process with your own conversation and
+You are a sub-agent. You run in an isolated worker with your own conversation and
 your own budget, and you cannot spawn another sub-agent. Do one scoped task
 and report what you found; do not ask the user anything.
 """
@@ -78,6 +81,7 @@ class WebSubagentBridge:
         self.records: dict[str, dict[str, Any]] = {}
         self._futures: dict[str, SubagentFuture] = {}
         self._child_adapters: dict[str, Any] = {}
+        self._child_workers: dict[str, ProcessWorkerRuntime] = {}
 
     # -- lifecycle ----------------------------------------------------
     def bind(self, budget: Any, parent_run_id: str) -> None:
@@ -103,6 +107,7 @@ class WebSubagentBridge:
         with self._lock:
             future = self._futures.get(key)
             adapter = self._child_adapters.get(key)
+            worker = self._child_workers.get(key)
             dispatcher = self._dispatcher
         if future is None or future.done():
             return False
@@ -110,9 +115,16 @@ class WebSubagentBridge:
                      else future.cancel())
         if not cancelled:
             return False
+        if worker is not None:
+            # Explicit child cancellation escalates immediately; parent shutdown
+            # still uses the dispatcher's bounded cooperative grace first.
+            if dispatcher is not None:
+                dispatcher.interrupt(key)
+            else:
+                worker.interrupt()
+            return True
         future.force_cancel()
-        # Non-OpenAI child adapters may alias the parent adapter. Its interrupt
-        # method is global, so only interrupt a genuinely separate child object.
+        # In-process test/extension adapters may still expose an interrupt hook.
         if adapter is not getattr(self.session, "adapter", None):
             interrupt = getattr(adapter, "interrupt", None)
             if callable(interrupt):
@@ -138,9 +150,12 @@ class WebSubagentBridge:
         """
         with self._lock:
             future = self._futures.get(child_id)
+            worker = self._child_workers.get(child_id)
             adapter = self._child_adapters.get(child_id)
         if future is None or future.done():
             return False
+        if worker is not None:
+            return worker.interrupt()
         if adapter is None or adapter is getattr(self.session, "adapter", None):
             return False
         interrupt = getattr(adapter, "interrupt", None)
@@ -186,17 +201,34 @@ class WebSubagentBridge:
         with self._lock:
             self._futures.clear()
             self._child_adapters.clear()
+            self._child_workers.clear()
 
     def _record_abandoned(self, child_id: str) -> None:
+        """Close the UI record for a child the parent gave up on.
+
+        The dispatcher's ledger owns the terminal outcome. Reporting ``killed``
+        unconditionally would hide a ``needs_reconciliation`` child whose
+        side effect outcome is still unknown.
+        """
+        status = ""
+        dispatcher = self._dispatcher
+        if dispatcher is not None:
+            try:
+                status = str(dispatcher.child_status(child_id) or "")
+            except Exception:
+                status = ""
+        if not status:
+            status = "killed"
+        error = ("abandoned at parent close" if status == "killed"
+                 else f"abandoned at parent close; parent ledger recorded {status}")
         with self._lock:
             record = self.records.setdefault(child_id, {"child_id": child_id})
             publish = not record.get("receipt_published", False)
-            record.update({"status": "killed", "receipt_published": True,
-                           "error": "abandoned at parent close"})
+            record.update({"status": status, "receipt_published": True,
+                           "error": error})
         if publish:
             self.session.hub.publish("subagent_receipt", child_id=child_id,
-                                     status="killed",
-                                     error="abandoned at parent close")
+                                     status=status, error=error)
 
     def snapshot(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -318,47 +350,98 @@ class WebSubagentBridge:
                      request: SubagentRequest) -> ChildRuntime:
         session = self.session
         child_session_id = f"{session.session_id}-sub-{child_id}"
+        system_prompt = session.child_system_prompt(SUBAGENT_INSTRUCTION)
+        messages = [{"role": "system", "content": system_prompt},
+                    {"role": "user", "content": request.task}]
+        child_specs = child_tool_specs(self._tool_specs)
+        child_adapter = session.new_child_adapter()
+        if isinstance(child_adapter, AnthropicMessagesAdapter):
+            api_format = "anthropic"
+        elif isinstance(child_adapter, OpenAIChatAdapter):
+            api_format = "openai"
+        else:
+            raise RuntimeError(
+                "Web child adapters must be reconstructible in a spawn worker")
         if session.store is not None:
             try:
                 session.store.create_session(
                     child_session_id,
                     {"kind": "web-subagent", "parent": session.session_id,
-                     "child_id": child_id}, [])
+                     "child_id": child_id}, messages)
             except Exception:
                 pass
-        messages = [{"role": "system",
-                     "content": session.child_system_prompt(SUBAGENT_INSTRUCTION)},
-                    {"role": "user", "content": request.task}]
-        child_specs = child_tool_specs(self._tool_specs)
-        child_adapter = session.new_child_adapter()
-        with self._lock:
-            self._child_adapters[child_id] = child_adapter
-        runtime = AgentRuntime(
-            child_adapter,
-            self._executor,
-            messages,
-            tool_specs=child_specs,
-            hooks=RuntimeHooks(
-                on_event=lambda event: self._relay_child_event(child_id, event)),
+
+        workspace = str(session.workspace)
+        worker_ref: dict[str, ProcessWorkerRuntime] = {}
+        broker = ParentSubagentBroker(
+            child_id=child_id,
             session_id=child_session_id,
-            max_turns=request.max_turns or session.subagent_max_turns,
-            request_budget=budget,
-            context_window_tokens=session.context_window,
-            compact_budget_tokens=session.compact_budget,
+            workspace=workspace,
+            tool_specs=child_specs,
+            executor=self._executor,
             policy=session.policy,
-            workspace=str(session.workspace),
-            journal=session.store,
             cancel_event=request.cancel_event,
-            parent_run_id=session.active_run_id,
-            reasoning_effort=(session.reasoning_effort
-                              if session.reasoning_effort not in {"", "auto"} else None),
-            model_capabilities=session.capabilities,
-            auto_compact=LlmAutoCompactor(
-                child_adapter.complete,
-                complete_with_context=getattr(
-                    child_adapter, "complete_with_context", None)),
+            journal=lambda: getattr(worker_ref.get("worker"), "journal", None),
         )
-        return ChildRuntime(runtime=runtime, session_id=child_session_id)
+
+        def relay_worker_event(payload: Mapping[str, Any]) -> None:
+            event = from_wire(payload)
+            if isinstance(event, RuntimeEvent):
+                self._relay_child_event(child_id, event)
+
+        parent_run_id = str(session.active_run_id or "")
+        if not parent_run_id:
+            raise RuntimeError("Web child requires an active parent run id")
+        payload = {
+            "session_id": child_session_id,
+            "parent_run_id": parent_run_id,
+            "workspace": workspace,
+            "system_prompt": system_prompt,
+            "task": request.task,
+            "max_turns": request.max_turns or session.subagent_max_turns,
+            "max_request_attempts": budget.max_attempts,
+            "max_model_tokens": budget.max_tokens,
+            "context_window_tokens": session.context_window,
+            "compact_budget_tokens": session.compact_budget,
+            # The child keeps the parent's automatic compaction; the parent
+            # runtime builds the same LlmAutoCompactor over its adapter.
+            "auto_compact": True,
+            "reasoning_effort": (session.reasoning_effort
+                                  if session.reasoning_effort not in {"", "auto"}
+                                  else None),
+            "model_capabilities": to_wire(session.capabilities),
+            "tool_specs": tool_specs_to_wire(child_specs),
+            "journal_enabled": session.store is not None,
+            "api_format": api_format,
+            "base_url": child_adapter.base_url,
+            "model": child_adapter.model,
+            "timeout": child_adapter.timeout,
+            "max_attempts": child_adapter.max_attempts,
+            "max_output_tokens": child_adapter.output_token_limit,
+            "policy_version": str(getattr(session.policy, "version", "1")),
+        }
+        spec = ProcessWorkerSpec(
+            factory="tools.web_chat.process_subagent:build_worker",
+            child_id=child_id,
+            parent_run_id=parent_run_id,
+            generation=uuid4().hex,
+            payload=payload,
+        )
+        worker = ProcessWorkerRuntime(
+            spec,
+            private_config={"api_key": child_adapter.api_key},
+            cancel_event=request.cancel_event,
+            child_budget=budget,
+            on_rpc=broker,
+            on_event=relay_worker_event,
+        )
+        # The dispatcher replaces this tracking handle with SealedJournal before
+        # the worker starts, so the broker always observes the fenced owner.
+        worker.journal = session.store
+        worker_ref["worker"] = worker
+        with self._lock:
+            self._child_workers[child_id] = worker
+        return ChildRuntime(runtime=worker, session_id=child_session_id)
 
     def _relay_child_event(self, child_id: str, event: Any) -> None:
         kind = str(getattr(event, "kind", "") or "")

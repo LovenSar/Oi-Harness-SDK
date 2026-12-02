@@ -64,23 +64,25 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _kill_process_tree(process: subprocess.Popen, process_job: Any | None = None) -> None:
-    """Kill the command and every child in its platform process scope."""
+def _kill_process_tree(process: subprocess.Popen, process_job: Any | None = None) -> bool:
+    """Kill the command tree and report whether OS containment was confirmed empty."""
     if os.name == "nt":
         if process_job is None:
             raise RuntimeError("Windows process cleanup job is unavailable")
-        process_job.close()
-        return
+        return bool(process_job.close())
     if process.poll() is not None:
-        return
+        return True
     try:
         os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except Exception:
+    except ProcessLookupError:
+        pass
+    except OSError:
         pass
     try:
         process.kill()
-    except Exception:
+    except OSError:
         pass
+    return True
 
 
 def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
@@ -129,12 +131,14 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
             while True:
                 if cancel is not None and cancel.is_set():
                     cancelled = True
-                    _kill_process_tree(process, process_job)
+                    if not _kill_process_tree(process, process_job):
+                        raise RuntimeError("Windows process tree cleanup was not confirmed")
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
-                    _kill_process_tree(process, process_job)
+                    if not _kill_process_tree(process, process_job):
+                        raise RuntimeError("Windows process tree cleanup was not confirmed")
                     break
                 try:
                     process.wait(timeout=max(0.01, min(0.1, remaining)))
@@ -153,8 +157,9 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
                         process.stdin.close()
                     except OSError:
                         pass
+                job_reaped = True
                 if process_job is not None:
-                    process_job.close()
+                    job_reaped = bool(process_job.close())
                 if process.poll() is None:
                     try:
                         process.wait(timeout=2)
@@ -167,10 +172,9 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
                             process.wait(timeout=2)
                         except subprocess.TimeoutExpired as exc:
                             raise RuntimeError("unable to stop the Windows shell gate process") from exc
-                        if process_job is not None:
-                            raise RuntimeError(
-                                "Windows process job did not stop the shell; the gate was killed, "
-                                "but descendant cleanup is unconfirmed")
+                if not job_reaped:
+                    raise RuntimeError(
+                        "Windows process job closed but its process tree was not confirmed empty")
             elif process.poll() is None:
                 _kill_process_tree(process)
                 try:

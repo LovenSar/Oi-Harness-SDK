@@ -9,15 +9,23 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 import threading
+from typing import Mapping
 from uuid import uuid4
 
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.legacy import LegacyModelAdapter
-from agent_runtime.tasks import (ChildRuntime, SubagentDispatcher,
-                                 SubagentFuture, SubagentReceipt,
-                                 SubagentRequest)
-from agent_runtime.tools import ToolEffect, ToolSpec
+from oi_core.contracts import RuntimeEvent
+from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
+from oi_core.tasks.process_worker_api import from_wire, tool_specs_to_wire
+from oi_core.tasks.subagent import (
+    ChildRuntime,
+    SubagentDispatcher,
+    SubagentFuture,
+    SubagentReceipt,
+    SubagentRequest,
+)
+from oi_core.tools import ToolEffect, ToolSpec
+from local_chat_process import validate_public_model_config
 from local_chat_tools import ChatToolExecutor
+from subagent_process_broker import ParentSubagentBroker
 from subagent_tools import child_tool_specs
 
 
@@ -56,7 +64,7 @@ SUBAGENT_HELP = (
 
 SUBAGENT_INSTRUCTION = """
 
-You are a sub-agent. You run in this process with your own conversation and
+You are a sub-agent. You run in an isolated worker with your own conversation and
 your own budget, and you cannot spawn another sub-agent. Do one scoped task
 and report what you found; do not ask the user anything.
 """
@@ -82,7 +90,8 @@ class SubagentBridge:
         self._dispatcher = None
         self._budget = None
         self._futures: dict[str, SubagentFuture] = {}
-        self._lock = threading.Lock()
+        self._child_workers: dict[str, ProcessWorkerRuntime] = {}
+        self._lock = threading.RLock()
 
     def _dispatcher_locked(self, budget):
         if self._dispatcher is not None and self._budget is budget:
@@ -92,7 +101,8 @@ class SubagentBridge:
         self._budget = budget
         self._dispatcher = SubagentDispatcher(
             budget, build_child=self._build_child,
-            parent_session_id=self.chat.session_id)
+            parent_session_id=self.chat.session_id,
+            interrupt_child=self._interrupt_child)
         return self._dispatcher
 
     def dispatcher(self, budget):
@@ -158,13 +168,28 @@ class SubagentBridge:
         dispatcher = self._dispatcher
         if dispatcher is None:
             return future.cancel()
-        return dispatcher.cancel(future.child_id)
+        cancelled = dispatcher.cancel(future.child_id)
+        if not cancelled:
+            return False
+        with self._lock:
+            process_worker = future.child_id in self._child_workers
+        if process_worker:
+            dispatcher.interrupt(future.child_id)
+        return True
 
     def cancel_all(self) -> int:
         with self._lock:
             child_ids = [future.child_id for future in self._futures.values()
                          if not future.done()]
         return sum(int(self.cancel(child_id)) for child_id in child_ids)
+
+    def _interrupt_child(self, child_id: str) -> bool:
+        with self._lock:
+            worker = self._child_workers.get(child_id)
+            future = self._futures.get(child_id)
+        if worker is None or (future is not None and future.done()):
+            return False
+        return worker.interrupt()
 
     def finish_run(self) -> None:
         """Close this run's children before the parent budget leaves scope.
@@ -185,10 +210,12 @@ class SubagentBridge:
                 future.abandon()
             with self._lock:
                 self._futures.clear()
+                self._child_workers.clear()
             return
         dispatcher.close_children(futures)
         with self._lock:
             self._futures.clear()
+            self._child_workers.clear()
 
     def _child_system_prompt(self) -> str:
         chat = self.chat
@@ -212,33 +239,92 @@ class SubagentBridge:
                      request: SubagentRequest) -> ChildRuntime:
         chat = self.chat
         child_session_id = f"{chat.session_id}-sub-{child_id}"
-        messages = [{"role": "system", "content": self._child_system_prompt()},
+        parent_run_id = str(chat.active_run_id or "")
+        if not parent_run_id:
+            raise RuntimeError("Local child requires an active parent run id")
+        descriptor_factory = getattr(chat.agent, "process_worker_descriptor", None)
+        if not callable(descriptor_factory):
+            raise RuntimeError(
+                "Local child isolation requires agent.process_worker_descriptor()")
+        descriptor = descriptor_factory()
+        if not isinstance(descriptor, Mapping):
+            raise TypeError("process_worker_descriptor() must return an object")
+        model_factory = descriptor.get("factory")
+        model_config = descriptor.get("config")
+        if not isinstance(model_factory, str) or not isinstance(model_config, Mapping):
+            raise ValueError("local process worker descriptor lacks factory or config")
+        validate_public_model_config(model_config)
+
+        child_system_prompt = self._child_system_prompt()
+        messages = [{"role": "system", "content": child_system_prompt},
                     {"role": "user", "content": request.task}]
         tool_specs = child_tool_specs(chat.tool_specs)
-        hooks = RuntimeHooks(on_event=self._child_event,
-                             on_response=self._child_response,
-                             history_lock=chat._lock)
-        runtime = AgentRuntime(
-            LegacyModelAdapter(chat.runtime_model()),
-            ChatToolExecutor(chat),
-            list(messages),
-            tool_specs=tool_specs,
-            hooks=hooks,
+        workspace = str(chat.work.resolve())
+        if chat.store is not None:
+            chat.store.create_session(
+                child_session_id, self._child_metadata(child_id), messages)
+        worker_ref: dict[str, ProcessWorkerRuntime] = {}
+        broker = ParentSubagentBroker(
+            child_id=child_id,
             session_id=child_session_id,
-            max_turns=request.max_turns or DEFAULT_SUBAGENT_TURNS,
-            request_budget=budget,
-            context_window_tokens=chat.context_window_tokens,
-            journal=chat.store,
+            workspace=workspace,
+            tool_specs=tool_specs,
+            executor=ChatToolExecutor(chat),
             policy=chat.policy,
-            workspace=str(chat.work.resolve()),
-            cancel_event=getattr(request, "cancel_event", None) or chat._cancel_event,
-            task_id="",
-            parent_run_id=chat.active_run_id,
+            cancel_event=request.cancel_event,
+            journal=lambda: getattr(worker_ref.get("worker"), "journal", None),
         )
-        if chat.store:
-            chat.store.create_session(child_session_id,
-                                      self._child_metadata(child_id), [])
-        return ChildRuntime(runtime=runtime, session_id=child_session_id)
+
+        def relay_worker_event(payload):
+            if payload.get("kind") == "child_response":
+                response = from_wire(payload.get("response"))
+                self._child_response(response)
+                return
+            event = from_wire(payload)
+            if isinstance(event, RuntimeEvent):
+                self._child_event(event)
+
+        payload = {
+            "session_id": child_session_id,
+            "parent_run_id": parent_run_id,
+            "workspace": workspace,
+            "system_prompt": child_system_prompt,
+            "task": request.task,
+            "max_turns": request.max_turns or DEFAULT_SUBAGENT_TURNS,
+            "max_request_attempts": budget.max_attempts,
+            "max_model_tokens": budget.max_tokens,
+            "context_window_tokens": chat.context_window_tokens,
+            "compact_budget_tokens": None,
+            "reasoning_effort": (str(getattr(chat.agent, "reasoning_effort", "") or "")
+                                  or None),
+            "model_capabilities": None,
+            "tool_specs": tool_specs_to_wire(tool_specs),
+            "journal_enabled": chat.store is not None,
+            "policy_version": str(getattr(chat.policy, "version", "1")),
+            "model_factory": model_factory,
+            "model_config": dict(model_config),
+            "relay_response": True,
+            "auto_compact": False,
+        }
+        worker = ProcessWorkerRuntime(
+            ProcessWorkerSpec(
+                factory="local_chat_process:build_worker",
+                child_id=child_id,
+                parent_run_id=parent_run_id,
+                generation=uuid4().hex,
+                payload=payload,
+            ),
+            private_config={"model_private_config": descriptor.get("private_config")},
+            cancel_event=request.cancel_event or chat._cancel_event,
+            child_budget=budget,
+            on_rpc=broker,
+            on_event=relay_worker_event,
+        )
+        worker.journal = chat.store
+        worker_ref["worker"] = worker
+        with self._lock:
+            self._child_workers[child_id] = worker
+        return ChildRuntime(runtime=worker, session_id=child_session_id)
 
     def _child_event(self, event) -> None:
         kind = getattr(event, "kind", "")
