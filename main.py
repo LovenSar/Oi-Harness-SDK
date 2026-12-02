@@ -236,10 +236,76 @@ def _install_signal_handlers(stop_event: threading.Event) -> None:
                 pass
 
 
+def _read_prompt(path: Path) -> tuple[Path, str]:
+    """Resolve and read a UTF-8 prompt file without following a file symlink."""
+    candidate = Path(path).expanduser()
+    if candidate.is_symlink():
+        raise ValueError("prompt path must not be a symbolic link")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"cannot resolve prompt file: {exc}") from exc
+    if not resolved.is_file():
+        raise ValueError("prompt path is not a regular file")
+    try:
+        text = resolved.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"cannot read UTF-8 prompt file: {exc}") from exc
+    if not text:
+        raise ValueError("prompt file is empty")
+    return resolved, text
+
+
+def _create_prompt_workspace(prompt_path: Path, workdir: Path | None) -> Path:
+    """Create or resolve the exact tool workspace for one prompt run."""
+    if workdir is not None:
+        candidate = Path(workdir).expanduser()
+        if candidate.is_symlink():
+            raise ValueError("workdir must not be a symbolic link")
+        resolved = candidate.resolve()
+        resolved.mkdir(parents=True, exist_ok=True)
+        if not resolved.is_dir():
+            raise ValueError("workdir is not a directory")
+        return resolved
+
+    base = prompt_path.with_name(f"{prompt_path.name}.work")
+    for suffix in range(1, 10_001):
+        candidate = (base if suffix == 1 else
+                     base.with_name(f"{base.name}-{suffix}"))
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        return candidate.resolve()
+    raise FileExistsError("could not allocate a unique prompt workspace")
+
+
 def run(args: argparse.Namespace) -> int:
     host, port = args.host, args.port
-    workspace = (ROOT / args.workspace).resolve() if not Path(args.workspace).is_absolute() \
-        else Path(args.workspace)
+    prompt_text: str | None = None
+    prompt_path: Path | None = None
+    if args.prompt_path is not None:
+        if args.workdir is not None and args.workspace is not None:
+            print(f"{FAIL} choose either --workdir or --workspace with a prompt")
+            return 2
+        try:
+            prompt_path, prompt_text = _read_prompt(args.prompt_path)
+            requested_workdir = args.workdir
+            if requested_workdir is None and args.workspace is not None:
+                requested_workdir = Path(args.workspace)
+                if not requested_workdir.is_absolute():
+                    requested_workdir = ROOT / requested_workdir
+            workspace = _create_prompt_workspace(prompt_path, requested_workdir)
+        except (OSError, ValueError) as exc:
+            print(f"{FAIL} {exc}")
+            return 2
+    else:
+        if args.workdir is not None:
+            print(f"{FAIL} --workdir requires a prompt path")
+            return 2
+        workspace_arg = Path(args.workspace or DEFAULT_WORKSPACE)
+        workspace = (ROOT / workspace_arg).resolve() \
+            if not workspace_arg.is_absolute() else workspace_arg.resolve()
 
     existing = read_lock(port)
     if existing and pid_running(existing):
@@ -279,13 +345,24 @@ def run(args: argparse.Namespace) -> int:
         return 1
     atexit.register(release_lock, port)
 
-    from tools.web_chat.server import serve
+    from tools.web_chat.server import ChatSession, serve
     from tools.web_chat.sessions import SessionManager
 
-    manager = SessionManager(
-        workspace, model=args.model, base_url=args.base_url,
-        context_window=args.context_window, compact_budget=args.compact_budget,
-        approval=args.approval)
+    if prompt_text is None:
+        manager = SessionManager(
+            workspace, model=args.model, base_url=args.base_url,
+            context_window=args.context_window,
+            compact_budget=args.compact_budget, approval=args.approval)
+        active_session = manager.active
+        session_label = f"sessions={manager.sessions_dir}"
+    else:
+        manager = ChatSession(
+            workspace, model=args.model, base_url=args.base_url,
+            context_window=args.context_window,
+            compact_budget=args.compact_budget, approval=args.approval)
+        active_session = manager
+        session_label = f"session={active_session.session_id}"
+
     server = serve(manager, host, port)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -293,13 +370,21 @@ def run(args: argparse.Namespace) -> int:
     url = f"http://{host}:{port}/"
     print("")
     print(f"Oi Web Console  {url}")
-    print(f"workspace={workspace}  sessions={manager.sessions_dir}")
-    print(f"model={getattr(manager.active.adapter, 'model', '')} "
-          f"active={manager.active_id} "
+    print(f"workspace={workspace}  {session_label}")
+    print(f"model={getattr(active_session.adapter, 'model', '')} "
+          f"active={getattr(manager, 'active_id', active_session.session_id)} "
           f"approval={'on' if args.approval else 'off (allow all)'}")
+    if prompt_path is not None:
+        print(f"prompt={prompt_path}")
     print("Ctrl+C to stop (or `python main.py --stop` from another terminal)")
     if not args.no_browser:
-        webbrowser.open(url)
+        try:
+            if not webbrowser.open(url):
+                print(f"{WARN} browser did not open; visit {url}")
+        except Exception as exc:
+            print(f"{WARN} browser could not open: {type(exc).__name__}: {exc}")
+    if prompt_text is not None and not active_session.start_run(prompt_text):
+        print(f"{WARN} prompt was not started; the session may need recovery or approval")
 
     stop_event = threading.Event()
     _install_signal_handlers(stop_event)
@@ -316,7 +401,11 @@ def run(args: argparse.Namespace) -> int:
         except Exception:
             pass
         try:
-            manager.close_all()
+            close = getattr(manager, "close_all", None)
+            if not callable(close):
+                close = getattr(manager, "close", None)
+            if callable(close):
+                close()
         except Exception:
             pass
         release_lock(port)
@@ -331,9 +420,14 @@ def _default_base_url() -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Launch the Oi web console (single instance per port).")
+    parser.add_argument("prompt_path", nargs="?", type=Path, metavar="PROMPT",
+                        help="UTF-8 prompt file to run automatically")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    parser.add_argument("--workspace", type=Path, default=None,
+                        help="session root; legacy alias for --workdir with PROMPT")
+    parser.add_argument("--workdir", type=Path, default=None,
+                        help="exact tool workspace for PROMPT (default: sibling directory)")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--context-window", type=int, default=32000)
