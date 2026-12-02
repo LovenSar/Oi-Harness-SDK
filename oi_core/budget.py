@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +20,8 @@ class RequestAttemptBudget:
                  initial_tokens_used: int = 0,
                  on_reserve: Callable[[int, int, int], bool | None] | None = None,
                  on_settle: Callable[[int], None] | None = None,
-                 on_attempt_admit: Callable[[], bool | None] | None = None) -> None:
+                 on_attempt_admit: Callable[[int], bool | None] | None = None,
+                 on_begin_request: Callable[[], bool | None] | None = None) -> None:
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 0):
             raise ValueError("max_attempts must be a non-negative integer or None")
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 0):
@@ -33,8 +36,11 @@ class RequestAttemptBudget:
             raise TypeError("on_settle must be callable or None")
         if on_attempt_admit is not None and not callable(on_attempt_admit):
             raise TypeError("on_attempt_admit must be callable or None")
-        if on_reserve is not None and on_attempt_admit is not None:
-            raise ValueError("on_reserve and on_attempt_admit cannot both own admission")
+        if on_begin_request is not None and not callable(on_begin_request):
+            raise TypeError("on_begin_request must be callable or None")
+        if on_reserve is not None and (on_attempt_admit is not None
+                                       or on_begin_request is not None):
+            raise ValueError("on_reserve and parent admission hooks cannot both own admission")
         self.max_attempts = max_attempts
         self.max_tokens = max_tokens
         self._attempts_used = initial_attempts
@@ -45,6 +51,7 @@ class RequestAttemptBudget:
         self._last_exhausted_reason = ""
         self._revoked_reason = ""
         self._on_reserve = on_reserve
+        self._on_begin_request = on_begin_request
         self._settlement_hooks = [] if on_settle is None else [on_settle]
         self._attempt_admission_hooks = (
             [] if on_attempt_admit is None else [on_attempt_admit])
@@ -52,17 +59,43 @@ class RequestAttemptBudget:
         self._nested_attempts_reserved = 0
         self._nested_tokens_reserved = 0
         self._lock = threading.Lock()
+        self._revoke_requested = threading.Event()
+        self._revoke_hooks_done = threading.Event()
+        self._revoke_hooks_started = False
+        self._revoke_hooks_failed = False
+        if not self._settlement_hooks:
+            self._revoke_hooks_done.set()
 
     def begin_request(self) -> None:
-        if self.max_tokens is None:
+        if self._revoke_requested.is_set() or self.max_tokens is None:
             return
         with self._lock:
-            if self._revoked_reason:
+            if self._revoke_requested.is_set() or self._revoked_reason:
                 return
             if self._request_active:
                 raise RuntimeError("a model token reservation is already active")
             self._request_active = True
             self._request_tokens_reserved = 0
+            if self._on_begin_request is not None:
+                try:
+                    admitted = self._on_begin_request()
+                except Exception:
+                    admitted = False
+                if admitted is False:
+                    self._request_active = False
+                    self._request_tokens_reserved = 0
+                    self._revoked_reason = "parent_budget"
+                    self._last_exhausted_reason = self._revoked_reason
+            if self._revoke_requested.is_set():
+                self._request_active = False
+                self._request_tokens_reserved = 0
+                self._last_exhausted_reason = (
+                    self._revoked_reason or "revocation_pending")
+
+    @property
+    def request_active(self) -> bool:
+        with self._lock:
+            return self._request_active
 
     def _persist_locked(self) -> bool:
         """Persist aggregate usage and token reservations while holding the lock."""
@@ -79,7 +112,7 @@ class RequestAttemptBudget:
             return False
         return True
 
-    def add_nested_hooks(self, *, on_attempt_admit: Callable[[], bool | None],
+    def add_nested_hooks(self, *, on_attempt_admit: Callable[[int], bool | None],
                          on_settle: Callable[[int], None]) -> None:
         """Bind one derived budget to its parent quota before the child runs."""
         if not callable(on_attempt_admit) or not callable(on_settle):
@@ -88,10 +121,12 @@ class RequestAttemptBudget:
             if (self._attempts_used or self._tokens_used or self._tokens_reserved
                     or self._request_active):
                 raise RuntimeError("nested budget hooks must be bound before use")
-            if self._on_reserve is not None or self._attempt_admission_hooks:
+            if (self._on_reserve is not None or self._on_begin_request is not None
+                    or self._attempt_admission_hooks):
                 raise ValueError("nested budget already has an admission owner")
             self._attempt_admission_hooks.append(on_attempt_admit)
             self._settlement_hooks.append(on_settle)
+            self._revoke_hooks_done.clear()
 
     def reserve_nested_budget(self, child_id: str, *,
                               requested_attempts: int | None,
@@ -104,7 +139,7 @@ class RequestAttemptBudget:
             if value is not None and (type(value) is not int or value < 0):
                 raise ValueError(f"{name} must be a non-negative integer or None")
         with self._lock:
-            if self._revoked_reason:
+            if self._revoked_reason or self._revoke_requested.is_set():
                 raise RuntimeError("parent budget is revoked")
             if child_id in self._nested_reservations:
                 raise ValueError("child budget reservation already exists")
@@ -151,8 +186,19 @@ class RequestAttemptBudget:
         """Consume one parent's reserved attempt before a child calls its provider."""
         with self._lock:
             reservation = self._nested_reservations.get(child_id)
-            if self._revoked_reason or reservation is None or reservation["settled"]:
+            if (self._revoked_reason or self._revoke_requested.is_set()
+                    or reservation is None or reservation["settled"]):
                 self._last_exhausted_reason = self._revoked_reason or "parent_budget"
+                return False
+            if (self.max_attempts is not None
+                    and self._attempts_used + self._nested_attempts_reserved
+                    > self.max_attempts):
+                self._last_exhausted_reason = "request_attempts"
+                return False
+            if (self.max_tokens is not None
+                    and self._tokens_used + self._tokens_reserved
+                    + self._nested_tokens_reserved > self.max_tokens):
+                self._last_exhausted_reason = "model_tokens"
                 return False
             remaining = reservation["attempts_remaining"]
             if remaining is not None and remaining <= 0:
@@ -208,24 +254,25 @@ class RequestAttemptBudget:
 
             admitted = int(reservation["attempts_admitted"])
             attempts_remaining = reservation["attempts_remaining"]
-            if usage_known and attempts is not None:
-                self._attempts_used += max(0, attempts - admitted)
-            elif attempts_remaining is not None:
-                self._attempts_used += attempts_remaining
+            attempts_delta = (0 if attempts is None
+                              else max(0, attempts - admitted))
+            additional_attempts = attempts_delta
+            if not usage_known and attempts_remaining is not None:
+                additional_attempts = max(additional_attempts, attempts_remaining)
+            self._attempts_used += additional_attempts
             if attempts_remaining is not None:
                 self._nested_attempts_reserved -= attempts_remaining
                 reservation["attempts_remaining"] = 0
 
             charged_tokens = int(reservation["tokens_charged"])
             tokens_remaining = reservation["tokens_remaining"]
-            if usage_known and tokens is not None:
-                additional = max(0, tokens - charged_tokens)
-                self._tokens_used += additional
-                if tokens_remaining is not None:
-                    self._nested_tokens_reserved -= tokens_remaining
-                    reservation["tokens_remaining"] = 0
-            elif tokens_remaining is not None:
-                self._tokens_used += tokens_remaining
+            token_delta = (0 if tokens is None
+                           else max(0, tokens - charged_tokens))
+            additional_tokens = token_delta
+            if not usage_known and tokens_remaining is not None:
+                additional_tokens = max(additional_tokens, tokens_remaining)
+            self._tokens_used += additional_tokens
+            if tokens_remaining is not None:
                 self._nested_tokens_reserved -= tokens_remaining
                 reservation["tokens_remaining"] = 0
             reservation["settled"] = True
@@ -245,35 +292,92 @@ class RequestAttemptBudget:
                 "tokens": int(reservation["tokens_charged"]),
             }
 
-    def revoke(self, reason: str = "revoked") -> int:
-        """Seal this budget so no further model attempt can be admitted.
+    def _mark_revoked_locked(self, reason: str) -> tuple[int, tuple[Callable[[int], None], ...]]:
+        if self._revoked_reason:
+            if not self._revoke_hooks_started:
+                self._revoke_hooks_done.set()
+            return 0, ()
+        self._revoked_reason = reason.strip()[:120]
+        charged = 0
+        if self.max_tokens is not None:
+            charged = (self._request_tokens_reserved
+                       if self._request_active else self._tokens_reserved)
+            self._tokens_reserved = max(0, self._tokens_reserved - charged)
+            self._tokens_used += charged
+            self._request_active = False
+            self._request_tokens_reserved = 0
+        self._last_exhausted_reason = self._revoked_reason
+        hooks = tuple(self._settlement_hooks) if charged else ()
+        if hooks:
+            self._revoke_hooks_started = True
+        else:
+            self._revoke_hooks_done.set()
+        return charged, hooks
 
-        职责：先把在飞的令牌预留结算掉，再关闭准入。前置：无。易误解点：这里
-        不取消任何请求——在飞的 provider 读要靠 ``cancel_event`` / ``interrupt``
-        打断；本方法只保证「重启不了的账本」：已经预留的额度照旧回冲父账本
-        （保守记账），此后 ``reserve_attempt`` 一律拒绝，``settle_request`` 不再
-        产生新的回冲，所以被父 run 抛弃的子会话无法再花父 run 的钱。
-        返回值：本次结算回冲的令牌数。
+    def revoke(self, reason: str = "revoked") -> int:
+        """Seal admission and synchronously settle any active reservation."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("reason must be a non-empty string")
+        self._revoke_requested.set()
+        with self._lock:
+            charged, hooks = self._mark_revoked_locked(reason)
+        try:
+            for hook in hooks:
+                hook(charged)
+        except BaseException:
+            with self._lock:
+                self._revoke_hooks_failed = True
+            raise
+        finally:
+            if hooks:
+                self._revoke_hooks_done.set()
+        return charged
+
+    def revoke_bounded(self, reason: str = "revoked", *,
+                       timeout: float = 1.0) -> tuple[int, bool]:
+        """Fence admission and wait at most ``timeout`` for settlement hooks.
+
+        The reservation is charged locally before hooks run. If a parent-owned
+        hook stalls, its outstanding nested reservation remains conservative and
+        callers receive ``False`` instead of waiting without a bound.
         """
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("reason must be a non-empty string")
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or timeout < 0):
+            raise ValueError("timeout must be a finite non-negative number")
+        self._revoke_requested.set()
+        deadline = time.monotonic() + float(timeout)
+        if not self._lock.acquire(timeout=max(0.0, float(timeout))):
+            return 0, False
+        try:
+            charged, hooks = self._mark_revoked_locked(reason)
+        finally:
+            self._lock.release()
+        if hooks:
+            def settle() -> None:
+                try:
+                    for hook in hooks:
+                        hook(charged)
+                except BaseException:
+                    with self._lock:
+                        self._revoke_hooks_failed = True
+                finally:
+                    self._revoke_hooks_done.set()
+
+            thread = threading.Thread(target=settle, name="budget-settlement",
+                                      daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                with self._lock:
+                    self._revoke_hooks_failed = True
+                self._revoke_hooks_done.set()
+        remaining = max(0.0, deadline - time.monotonic())
+        completed = self._revoke_hooks_done.wait(remaining)
         with self._lock:
-            if self._revoked_reason:
-                return 0
-            self._revoked_reason = reason.strip()[:120]
-            charged = 0
-            if self.max_tokens is not None:
-                charged = (self._request_tokens_reserved
-                           if self._request_active else self._tokens_reserved)
-                self._tokens_reserved = max(0, self._tokens_reserved - charged)
-                self._tokens_used += charged
-                self._request_active = False
-                self._request_tokens_reserved = 0
-            self._last_exhausted_reason = self._revoked_reason
-        if charged:
-            for hook in tuple(self._settlement_hooks):
-                hook(charged)
-        return charged
+            successful = completed and not self._revoke_hooks_failed
+        return charged, successful
 
     @property
     def revoked_reason(self) -> str:
@@ -290,8 +394,10 @@ class RequestAttemptBudget:
         """
         if type(token_reservation) is not int or token_reservation < 0:
             raise ValueError("token_reservation must be a non-negative integer")
+        if self._revoke_requested.is_set():
+            return False
         with self._lock:
-            if self._revoked_reason:
+            if self._revoke_requested.is_set() or self._revoked_reason:
                 self._last_exhausted_reason = self._revoked_reason
                 return False
             if (self.max_attempts is not None
@@ -301,6 +407,11 @@ class RequestAttemptBudget:
                 return False
             if self.max_tokens is not None and not self._request_active:
                 raise RuntimeError("begin_request must precede token-budget admission")
+            if (self.max_tokens is not None
+                    and self._tokens_used + self._tokens_reserved
+                    + self._nested_tokens_reserved >= self.max_tokens):
+                self._last_exhausted_reason = "model_tokens"
+                return False
             if (self.max_tokens is not None
                     and self._tokens_used + self._tokens_reserved
                     + self._nested_tokens_reserved + token_reservation
@@ -323,7 +434,7 @@ class RequestAttemptBudget:
                 return False
             if self._attempt_admission_hooks:
                 try:
-                    admitted = self._attempt_admission_hooks[0]()
+                    admitted = self._attempt_admission_hooks[0](token_reservation)
                 except Exception:
                     admitted = False
                 if admitted is False:
@@ -333,6 +444,14 @@ class RequestAttemptBudget:
                         self._request_tokens_reserved -= token_reservation
                     self._last_exhausted_reason = "parent_budget"
                     return False
+            if self._revoke_requested.is_set():
+                self._attempts_used -= 1
+                if self.max_tokens is not None:
+                    self._tokens_reserved -= token_reservation
+                    self._request_tokens_reserved -= token_reservation
+                self._last_exhausted_reason = (
+                    self._revoked_reason or "revocation_pending")
+                return False
             return True
 
     def settle_request(self, input_tokens: int | None,
@@ -344,7 +463,8 @@ class RequestAttemptBudget:
             if value is not None and (type(value) is not int or value < 0):
                 raise ValueError(f"{name} must be a non-negative integer or None")
         with self._lock:
-            if not self._request_active or self._revoked_reason:
+            if (self._revoke_requested.is_set() or not self._request_active
+                    or self._revoked_reason):
                 return 0
             reserved = self._request_tokens_reserved
             self._tokens_reserved = max(0, self._tokens_reserved - reserved)

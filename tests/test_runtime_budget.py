@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -19,6 +20,45 @@ class EmptyTools:
 
 
 class ModelTokenBudgetTests(unittest.TestCase):
+    def test_bounded_revoke_keeps_the_reservation_closed_when_a_hook_stalls(self):
+        hook_entered = threading.Event()
+        release_hook = threading.Event()
+
+        def settle(_tokens):
+            hook_entered.set()
+            release_hook.wait(5)
+
+        budget = RequestAttemptBudget(2, 10, on_settle=settle)
+        budget.begin_request()
+        self.assertTrue(budget.reserve_attempt(10))
+        started = time.monotonic()
+
+        try:
+            charged, settled = budget.revoke_bounded("cancelled", timeout=0.05)
+            self.assertFalse(settled)
+            self.assertEqual(charged, 10)
+            self.assertTrue(hook_entered.wait(1))
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertEqual(budget.tokens_used, 10)
+            self.assertFalse(budget.reserve_attempt())
+        finally:
+            release_hook.set()
+        self.assertTrue(budget._revoke_hooks_done.wait(1))
+
+    def test_bounded_revoke_closes_admission_when_budget_lock_is_busy(self):
+        budget = RequestAttemptBudget(2, 20)
+        budget.begin_request()
+        self.assertTrue(budget.reserve_attempt(10))
+        budget._lock.acquire()
+        try:
+            charged, settled = budget.revoke_bounded("cancelled", timeout=0.05)
+            self.assertFalse(settled)
+            self.assertEqual(charged, 0)
+        finally:
+            budget._lock.release()
+        self.assertFalse(budget.reserve_attempt())
+        self.assertEqual(budget.tokens_reserved, 10)
+
     def test_budget_restores_cumulative_usage_and_persists_each_new_reservation(self):
         admissions = []
         budget = RequestAttemptBudget(
@@ -183,6 +223,115 @@ class ModelTokenBudgetTests(unittest.TestCase):
         self.assertEqual(result.status, RunStatus.BUDGET_EXCEEDED)
         self.assertEqual(result.request_attempts, 0)
         self.assertEqual(result.accounted_model_tokens, 0)
+
+    def test_revoked_parent_budget_refuses_a_new_nested_reservation(self):
+        """A revoked parent must not hand a fresh child any budget."""
+        budget = RequestAttemptBudget(4, 40)
+        budget.revoke("cancelled")
+
+        with self.assertRaises(RuntimeError):
+            budget.reserve_nested_budget(
+                "child-1", requested_attempts=2, requested_tokens=20)
+
+    def test_pending_revocation_closes_nested_reservation_before_the_lock_frees(self):
+        """Revocation fences admission even while the budget lock is busy.
+
+        ``revoke_bounded`` requests revocation before it takes the budget
+        lock, so a child could otherwise claim a fresh reservation inside that
+        window.
+        """
+        budget = RequestAttemptBudget(4, 40)
+        lock_held = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_lock():
+            with budget._lock:
+                lock_held.set()
+                release_lock.wait(5)
+
+        holder = threading.Thread(target=hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(lock_held.wait(2))
+        try:
+            charged, settled = budget.revoke_bounded("cancelled", timeout=0.05)
+            self.assertFalse(settled)
+            self.assertEqual(charged, 0)
+            with self.assertRaises(RuntimeError):
+                budget.reserve_nested_budget(
+                    "child-1", requested_attempts=2, requested_tokens=20)
+        finally:
+            release_lock.set()
+            holder.join(5)
+
+    def test_pending_revocation_closes_nested_attempt_admission(self):
+        """A child holding a reservation loses it while revocation pends."""
+        budget = RequestAttemptBudget(4, 40)
+        budget.reserve_nested_budget(
+            "child-1", requested_attempts=2, requested_tokens=20)
+        self.assertTrue(budget.admit_nested_attempt("child-1"))
+
+        lock_held = threading.Event()
+        release_lock = threading.Event()
+
+        def hold_lock():
+            with budget._lock:
+                lock_held.set()
+                release_lock.wait(5)
+
+        holder = threading.Thread(target=hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(lock_held.wait(2))
+        try:
+            charged, settled = budget.revoke_bounded("cancelled", timeout=0.05)
+            self.assertFalse(settled)
+            self.assertEqual(charged, 0)
+            self.assertFalse(budget.admit_nested_attempt("child-1"))
+        finally:
+            release_lock.set()
+            holder.join(5)
+
+    def test_revoked_parent_budget_refuses_a_nested_attempt_admission(self):
+        """A child that already holds a reservation loses it on revoke."""
+        budget = RequestAttemptBudget(4, 40)
+        attempts_limit, tokens_limit = budget.reserve_nested_budget(
+            "child-1", requested_attempts=2, requested_tokens=20)
+        self.assertEqual(attempts_limit, 2)
+        self.assertEqual(tokens_limit, 20)
+        self.assertTrue(budget.admit_nested_attempt("child-1"))
+
+        budget.revoke("cancelled")
+
+        self.assertFalse(budget.admit_nested_attempt("child-1"))
+        self.assertEqual(budget._last_exhausted_reason, "cancelled")
+
+    def test_bounded_revoke_closes_nested_admission_before_the_hooks_settle(self):
+        """Revocation fences admission even when settlement stalls."""
+        hook_entered = threading.Event()
+        release_hook = threading.Event()
+
+        def settle(_tokens):
+            hook_entered.set()
+            release_hook.wait(5)
+
+        budget = RequestAttemptBudget(4, 40, on_settle=settle)
+        budget.reserve_nested_budget(
+            "child-1", requested_attempts=2, requested_tokens=20)
+        # An open request gives the revoke something to charge and settle.
+        budget.begin_request()
+        self.assertTrue(budget.reserve_attempt(20))
+
+        try:
+            charged, settled = budget.revoke_bounded("cancelled", timeout=0.05)
+            self.assertFalse(settled)
+            self.assertEqual(charged, 20)
+            self.assertTrue(hook_entered.wait(1))
+            self.assertFalse(budget.admit_nested_attempt("child-1"))
+            with self.assertRaises(RuntimeError):
+                budget.reserve_nested_budget(
+                    "child-2", requested_attempts=1, requested_tokens=10)
+        finally:
+            release_hook.set()
+        self.assertTrue(budget._revoke_hooks_done.wait(1))
 
 
 if __name__ == "__main__":

@@ -10,10 +10,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
+sys.path.insert(0, str(Path(__file__).parent))
 import local_chat
 from agent_runtime.budget import RequestAttemptBudget
 from agent_runtime.contracts import RunResult, RunStatus
 from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.tasks.kernel import partition_completions
 from agent_runtime.tasks import (ChildRuntime, SubagentDispatcher,
                                  SubagentRequest, SubtaskKernel)
 from local_chat_fakes import FakeAgent
@@ -24,6 +26,13 @@ CHILD_TASK = "look at the readme and report"
 
 class SubagentAgent(FakeAgent):
     """A parent that dispatches one child, and a child that answers."""
+
+    def process_worker_descriptor(self):
+        return {
+            "factory": "subagent_process_fixture:build_local_agent",
+            "config": {"response": "child found the readme"},
+            "private_config": None,
+        }
 
     def llm(self, messages):
         self.seen.append(json.dumps(messages, ensure_ascii=False))
@@ -95,8 +104,8 @@ class ParentBudgetChargeBackTests(unittest.TestCase):
         self.assertEqual(parent.attempts_remaining, 1)
         self.assertEqual(parent.tokens_remaining, 0)
         parent.begin_request()
-        self.assertTrue(parent.reserve_attempt(0))
-        self.assertEqual(parent.attempts_used, 3)
+        self.assertFalse(parent.reserve_attempt(0))
+        self.assertEqual(parent.attempts_used, 2)
 
     def test_unknown_child_usage_consumes_the_remaining_reservation(self):
         parent = RequestAttemptBudget(4, 100)
@@ -189,21 +198,43 @@ class ParentBudgetChargeBackTests(unittest.TestCase):
         parent.begin_request()
         self.assertFalse(parent.reserve_attempt(0))
 
-    def test_actual_token_overrun_is_not_reported_as_child_success(self):
-        parent = RequestAttemptBudget(2, 50)
+    def test_actual_token_overrun_blocks_sibling_child_admission(self):
+        parent = RequestAttemptBudget(4, 100)
         kernel = SubtaskKernel(parent, parent_id="parent")
-        child = kernel.reserve_child(
-            "child", requested_attempts=2, requested_tokens=50)
-        child.budget.begin_request()
-        self.assertTrue(child.budget.reserve_attempt(50))
-        child.budget.settle_request(75, 0)
+        first = kernel.reserve_child(
+            "first", requested_attempts=2, requested_tokens=50)
+        second = kernel.reserve_child(
+            "second", requested_attempts=2, requested_tokens=50)
+        first.budget.begin_request()
+        self.assertTrue(first.budget.reserve_attempt(50))
+        first.budget.settle_request(75, 0)
 
         record = kernel.record_success(
-            "child", summary="model returned", usage={"attempts": 1, "tokens": 75})
+            "first", summary="model returned", usage={"attempts": 1, "tokens": 75})
+
+        self.assertEqual(record.status, "failed")
+        self.assertEqual(parent.tokens_used, 75)
+        second.budget.begin_request()
+        self.assertFalse(second.budget.reserve_attempt(1))
+
+    def test_actual_attempt_overrun_blocks_sibling_child_admission(self):
+        parent = RequestAttemptBudget(2, 100)
+        kernel = SubtaskKernel(parent, parent_id="parent")
+        first = kernel.reserve_child(
+            "first", requested_attempts=1, requested_tokens=50)
+        second = kernel.reserve_child(
+            "second", requested_attempts=1, requested_tokens=50)
+        first.budget.begin_request()
+        self.assertTrue(first.budget.reserve_attempt(1))
+        first.budget.settle_request(1, 0)
+
+        record = kernel.record_success(
+            "first", summary="model returned", usage={"attempts": 2, "tokens": 1})
 
         self.assertEqual(record.status, "failed")
         self.assertEqual(parent.attempts_used, 2)
-        self.assertEqual(parent.tokens_used, 75)
+        second.budget.begin_request()
+        self.assertFalse(second.budget.reserve_attempt(1))
 
     def test_a_running_child_keeps_its_ceiling_from_the_parent(self):
         parent = RequestAttemptBudget(10, 180)
@@ -260,6 +291,85 @@ class SubagentDispatcherTests(unittest.TestCase):
 
         self.assertEqual(receipt.status, "model_error")
         self.assertEqual(dispatcher.refs[0].split(":")[-1], "failed")
+
+    def test_blocked_and_reconciliation_outcomes_are_not_retryable_failures(self):
+        for status, expected in (
+                (RunStatus.WAITING_APPROVAL, "blocked"),
+                (RunStatus.NEEDS_RECONCILIATION, "needs_reconciliation")):
+            with self.subTest(status=status.value):
+                parent = RequestAttemptBudget(5, 100)
+
+                class TerminalChild:
+                    def run(self):
+                        return RunResult(status, [], 1, (), (), run_id="child-run")
+
+                dispatcher = SubagentDispatcher(
+                    parent,
+                    build_child=lambda _budget, _child_id, _request:
+                    ChildRuntime(TerminalChild(), "child-session"))
+                receipt = dispatcher.dispatch(SubagentRequest(task="inspect"))
+                completed, retry = partition_completions([receipt.record])
+
+                self.assertEqual(receipt.status, status.value)
+                self.assertEqual(receipt.payload["status"], expected)
+                self.assertEqual(receipt.record.status, expected)
+                self.assertEqual(dispatcher.refs[0].split(":")[-1], expected)
+                self.assertEqual(completed, [])
+                self.assertEqual(retry, [])
+
+    def test_unreaped_process_worker_is_marked_for_reconciliation(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class UnreapedWorker:
+            process_supervised = True
+            reaped = False
+            side_effect_unknown = False
+
+            def run(self):
+                started.set()
+                release.wait(5)
+                return RunResult(RunStatus.COMPLETED, [], 0, (), (),
+                                 run_id="late-worker-result")
+
+        dispatcher = SubagentDispatcher(
+            RequestAttemptBudget(4, 100),
+            build_child=lambda _budget, child_id, _request:
+            ChildRuntime(UnreapedWorker(), f"session-{child_id}"))
+        future = dispatcher.dispatch_async(
+            SubagentRequest(task="work", label="unreaped"))
+        self.assertTrue(started.wait(2))
+
+        dispatcher.close_children([future], cooperative_grace=0, forced_grace=0)
+
+        record = next(item for item in dispatcher._kernel.records
+                      if item.child_id == future.child_id)
+        self.assertEqual(record.status, "needs_reconciliation")
+        self.assertIn("not confirmed reaped", record.detail)
+        release.set()
+        self.assertTrue(future._done.wait(2))
+
+    def test_unknown_reconciliation_record_does_not_wait_for_parent_budget_lock(self):
+        parent = RequestAttemptBudget(10, 100)
+        kernel = SubtaskKernel(parent, parent_id="parent-unknown")
+        kernel.reserve_child("unknown-child", requested_attempts=5,
+                             requested_tokens=50)
+        records = []
+        writer = threading.Thread(target=lambda: records.append(
+            kernel.record_needs_reconciliation(
+                "unknown-child", "pending settlement",
+                settle_budget=False, capture_usage=False)))
+        parent._lock.acquire()
+        try:
+            writer.start()
+            writer.join(1)
+            self.assertFalse(writer.is_alive())
+            self.assertEqual(records[0].status, "needs_reconciliation")
+        finally:
+            parent._lock.release()
+        writer.join(1)
+        self.assertFalse(writer.is_alive())
+        self.assertEqual(parent.nested_tokens_reserved, 50)
 
     def test_emit_receives_dispatch_grant_and_receipt(self):
         parent = RequestAttemptBudget(10, 180)

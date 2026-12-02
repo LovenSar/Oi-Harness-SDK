@@ -222,6 +222,8 @@ _KIND_STATUS = {
     "parent_cancelled": "parent_cancelled",
     "completed": "completed",
     "killed": "killed",
+    "blocked": "blocked",
+    "needs_reconciliation": "needs_reconciliation",
 }
 _USAGE_FIELDS = ("attempts", "tokens", "tool_uses", "duration_ms")
 
@@ -368,8 +370,11 @@ class SubtaskKernel:
             budget.max_attempts = attempts_limit
             budget.max_tokens = tokens_limit
             try:
+                def admit_attempt(_token_reservation: int) -> bool:
+                    return self._parent.admit_nested_attempt(child_id)
+
                 budget.add_nested_hooks(
-                    on_attempt_admit=lambda: self._parent.admit_nested_attempt(child_id),
+                    on_attempt_admit=admit_attempt,
                     on_settle=self._settle_callback(child_id))
             except Exception:
                 self._parent.settle_nested_budget(
@@ -402,8 +407,12 @@ class SubtaskKernel:
         for key in _USAGE_FIELDS:
             if supplied and key in supplied and supplied[key] is not None:
                 usage[key] = supplied[key]
+        attempts = usage.get("attempts")
+        if (type(attempts) is int and spec.budget.max_attempts is not None
+                and attempts > spec.budget.max_attempts):
+            raise SubtaskLimitError("child attempts exceed the parent remainder")
         tokens = usage.get("tokens")
-        if (isinstance(tokens, int) and spec.budget.max_tokens is not None
+        if (type(tokens) is int and spec.budget.max_tokens is not None
                 and tokens > spec.budget.max_tokens):
             raise SubtaskLimitError("child usage exceeds the parent remainder")
         return usage
@@ -437,7 +446,8 @@ class SubtaskKernel:
                 record = self._record(child_id, "failed", detail, usage=None)
                 self._settled.add(child_id)
                 self._parent.settle_nested_budget(
-                    child_id, attempts=None, tokens=None, usage_known=False)
+                    child_id, attempts=supplied.get("attempts"),
+                    tokens=supplied.get("tokens"), usage_known=False)
                 return record
             record = self._record(
                 child_id, "completed", summary, summary=summary,
@@ -465,28 +475,53 @@ class SubtaskKernel:
                       usage: Mapping | None = None) -> ChildRecord:
         return self._record_outcome(child_id, "killed", detail, usage=usage)
 
+    def record_blocked(self, child_id: str, detail: str = "", *,
+                       usage: Mapping | None = None) -> ChildRecord:
+        return self._record_outcome(child_id, "blocked", detail, usage=usage)
+
+    def record_needs_reconciliation(
+            self, child_id: str, detail: str = "", *,
+            usage: Mapping | None = None, settle_budget: bool = True,
+            capture_usage: bool = True) -> ChildRecord:
+        return self._record_outcome(
+            child_id, "needs_reconciliation", detail, usage=usage,
+            settle_budget=settle_budget, capture_usage=capture_usage)
+
     def _record_outcome(self, child_id: str, kind: str,
                          detail: str = "", *,
-                         usage: Mapping | None = None) -> ChildRecord:
+                         usage: Mapping | None = None,
+                         settle_budget: bool = True,
+                         capture_usage: bool = True) -> ChildRecord:
         """Record a terminal outcome and release the child's reservation.
 
         失败路径也尽量带上用量：父账本已经按实际 token 回冲，回执不应显示为空。
         用量快照异常（例如超出父余量）时降级为 None，不阻断记账。
+        未知副作用的终态可不读取或结算可能正被回调持有的父预算锁；此时
+        reservation 保留为保守占用，待父 run 后续对账。
         """
+        if type(settle_budget) is not bool or type(capture_usage) is not bool:
+            raise TypeError("settle_budget and capture_usage must be booleans")
         with self._lock:
-            observed = self._parent.nested_usage(child_id) or {}
-            supplied = dict(observed)
-            if usage is not None:
-                supplied.update(dict(usage))
-            try:
-                snapshot = self._usage_snapshot(child_id, supplied)
-            except SubtaskLimitError:
+            if capture_usage:
+                supplied = dict(self._parent.nested_usage(child_id) or {})
+                if usage is not None:
+                    supplied.update(dict(usage))
+                try:
+                    snapshot = self._usage_snapshot(child_id, supplied)
+                except SubtaskLimitError:
+                    snapshot = None
+            else:
+                supplied = {}
                 snapshot = None
             record = self._record(child_id, kind, detail, usage=snapshot)
             self._settled.add(child_id)
-            self._parent.settle_nested_budget(
-                child_id,
-                attempts=None if snapshot is None else snapshot.get("attempts"),
-                tokens=None if snapshot is None else snapshot.get("tokens"),
-                usage_known=usage is not None and snapshot is not None)
+            if settle_budget:
+                self._parent.settle_nested_budget(
+                    child_id,
+                    attempts=(supplied.get("attempts") if snapshot is None
+                             else snapshot.get("attempts")),
+                    tokens=(supplied.get("tokens") if snapshot is None
+                            else snapshot.get("tokens")),
+                    usage_known=(capture_usage and usage is not None
+                                 and snapshot is not None))
             return record

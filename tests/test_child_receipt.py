@@ -67,7 +67,8 @@ class CompletionReceiptTests(unittest.TestCase):
         record = kernel2.record_success("over", usage={"attempts": 0, "tokens": 51})
         self.assertEqual(record.status, "failed")
         self.assertEqual(record.usage, None)
-        self.assertEqual(kernel2._parent.tokens_used, 50)
+        self.assertEqual(kernel2._parent.tokens_used, 51)
+        self.assertEqual(kernel2._parent.tokens_remaining, 0)
 
     def test_result_ref_keeps_the_body_out_of_the_receipt(self):
         kernel, _budget = self._kernel()

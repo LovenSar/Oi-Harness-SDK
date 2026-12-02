@@ -737,7 +737,8 @@ class RunLoopMixin:
 
     def _settle_model_tokens(self, input_count: int | None,
                              output_count: int | None) -> None:
-        if self.request_budget.max_tokens is not None:
+        if (self.request_budget.max_tokens is not None
+                or getattr(self.request_budget, "tracks_requests", False)):
             self.request_budget.settle_request(input_count, output_count)
 
     def _reserve_request_tokens(self, request_messages: list[dict[str, Any]],

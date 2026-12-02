@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import sys
 import tempfile
 import threading
@@ -9,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools"))
+sys.path.insert(0, str(Path(__file__).parent))
 import local_chat
 from agent_runtime.budget import RequestAttemptBudget
 from agent_runtime.contracts import RunResult, RunStatus
@@ -28,6 +30,14 @@ class ParallelSubagentAgent(FakeAgent):
         self.parent_calls = 0
         self.child_tasks: list[str] = []
         self._child_lock = threading.Lock()
+
+    def process_worker_descriptor(self):
+        return {
+            "factory": "subagent_process_fixture:build_local_agent",
+            "config": {"response": "child answered {task}",
+                       "failing_task": self.failing_task},
+            "private_config": self.barrier,
+        }
 
     def llm(self, messages):
         self.seen.append(json.dumps(messages, ensure_ascii=False))
@@ -147,7 +157,7 @@ class DispatcherConcurrencyTests(unittest.TestCase):
 
 class LocalChatParallelTests(unittest.TestCase):
     def test_one_turn_dispatches_two_children_at_the_same_time(self):
-        barrier = threading.Barrier(2, timeout=15)
+        barrier = multiprocessing.get_context("spawn").Barrier(2, timeout=15)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             work = root / "work"
@@ -162,10 +172,11 @@ class LocalChatParallelTests(unittest.TestCase):
                 subagents = [event for event in tools
                              if event.get("name") == "subagent"]
                 self.assertEqual(len(subagents), 2)
-                self.assertEqual(sorted(agent.child_tasks),
-                                 ["child task one", "child task two"])
-                for event in subagents:
-                    self.assertIn("child answered", str(event.get("output")))
+                child_outputs = [str(event.get("output")) for event in subagents]
+                self.assertTrue(any("child answered child task one" in output
+                                    for output in child_outputs))
+                self.assertTrue(any("child answered child task two" in output
+                                    for output in child_outputs))
                 checkpoint = store.load_latest_checkpoint(chat.session_id)
                 refs = checkpoint["state"]["subtask_refs"]
                 self.assertEqual(len(refs), 2)
@@ -174,7 +185,7 @@ class LocalChatParallelTests(unittest.TestCase):
                 store.close()
 
     def test_a_failing_child_does_not_stop_its_sibling(self):
-        barrier = threading.Barrier(2, timeout=15)
+        barrier = multiprocessing.get_context("spawn").Barrier(2, timeout=15)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             work = root / "work"

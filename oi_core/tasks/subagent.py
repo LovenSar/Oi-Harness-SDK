@@ -76,6 +76,9 @@ class SealedJournal:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self._sealed = False
+        self._condition = threading.Condition(threading.RLock())
+        self._write_lock = threading.RLock()
+        self._active_writes = 0
 
     def __getattr__(self, name: str) -> Any:
         # Only reads reach here: every write method is declared explicitly.
@@ -85,19 +88,53 @@ class SealedJournal:
 
     @property
     def sealed(self) -> bool:
-        return self._sealed
+        with self._condition:
+            return self._sealed
+
+    @property
+    def pending_writes(self) -> int:
+        with self._condition:
+            return self._active_writes
 
     def seal(self) -> bool:
-        """Stop all further writes. Idempotent; returns True on the first call."""
-        if self._sealed:
-            return False
-        object.__setattr__(self, "_sealed", True)
-        return True
+        """Stop new writes and wait for writes already inside the store."""
+        with self._condition:
+            if self._sealed:
+                return False
+            self._sealed = True
+            while self._active_writes:
+                self._condition.wait()
+            return True
 
-    def _write(self, name: str, *args: Any, **kwargs: Any) -> Any:
-        if self._sealed:
-            return None
-        return getattr(self._inner, name)(*args, **kwargs)
+    def seal_bounded(self, timeout: float) -> bool:
+        """Stop new writes and bound the wait for an in-flight store call."""
+        timeout = max(0.0, float(timeout))
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            self._sealed = True
+            while self._active_writes:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
+            return True
+
+    def _write(self, name: str, *args: Any, sealed_return: Any = None,
+               **kwargs: Any) -> Any:
+        with self._condition:
+            if self._sealed:
+                return sealed_return
+            self._active_writes += 1
+        try:
+            with self._write_lock:
+                with self._condition:
+                    if self._sealed:
+                        return sealed_return
+                return getattr(self._inner, name)(*args, **kwargs)
+        finally:
+            with self._condition:
+                self._active_writes -= 1
+                self._condition.notify_all()
 
     def begin_run(self, *args: Any, **kwargs: Any) -> None:
         self._write("begin_run", *args, **kwargs)
@@ -121,19 +158,15 @@ class SealedJournal:
         self._write("append_messages", *args, **kwargs)
 
     def append_event(self, event: Any = None, *args: Any, **kwargs: Any) -> Any:
-        if self._sealed:
-            return event
-        return self._inner.append_event(event, *args, **kwargs)
+        return self._write("append_event", event, *args,
+                           sealed_return=event, **kwargs)
 
     def append_events(self, events: Any = (), *args: Any, **kwargs: Any) -> list:
-        if self._sealed:
-            return []
-        return self._inner.append_events(events, *args, **kwargs)
+        return self._write("append_events", events, *args,
+                           sealed_return=[], **kwargs)
 
     def save_checkpoint(self, *args: Any, **kwargs: Any) -> int:
-        if self._sealed:
-            return 0
-        return self._inner.save_checkpoint(*args, **kwargs)
+        return self._write("save_checkpoint", *args, sealed_return=0, **kwargs)
 
     def finish_run(self, *args: Any, **kwargs: Any) -> None:
         self._write("finish_run", *args, **kwargs)
@@ -312,6 +345,11 @@ class SubagentFuture:
         """True when the parent, not the child, wrote this child's terminal outcome."""
         return self._parent_won
 
+    @property
+    def side_effect_unknown(self) -> bool:
+        resources = self._resources
+        return bool(getattr(resources, "side_effect_unknown", False))
+
     def result(self, timeout: float | None = None) -> SubagentReceipt:
         """Block until the child finishes and return its receipt.
 
@@ -335,16 +373,18 @@ class SubagentFuture:
 ChildBuilder = Callable[[RequestAttemptBudget, str, SubagentRequest], ChildRuntime]
 
 
+_RESOURCE_CLOSE_GRACE_SECONDS = 0.25
+
+
 class ParentResources:
     """What one child borrows from its parent run, and how to take it back.
 
-    A child is not an independent process: it spends the parent's budget and
-    writes the parent's journal and session store. Cancellation alone is a
-    request, so a child that never observes it keeps those resources forever.
-    This is the handle that makes giving up safe — ``revoke`` seals the child
-    budget and every registered journal, so an abandoned child can no longer
-    charge the parent ledger or append to a session that already reported its
-    final status. Registration is idempotent and revocation is one-way.
+    The child runtime borrows a parent-owned budget and journal store. Cancellation
+    alone is a request, so ``revoke`` closes admission and seals registered
+    journals. Seal waits are bounded; if a write is already inside the store when
+    the wait expires, the outcome remains unknown and its quota stays reserved.
+    No new write can start after sealing. Registration is idempotent and
+    revocation is one-way.
     """
 
     def __init__(self, budget: RequestAttemptBudget) -> None:
@@ -355,6 +395,7 @@ class ParentResources:
         self._journals: list[SealedJournal] = []
         self._revoked = False
         self._revoked_reason = ""
+        self._side_effect_unknown = False
         self._terminal_claimed = False
 
     @property
@@ -368,6 +409,11 @@ class ParentResources:
     @property
     def revoked_reason(self) -> str:
         return self._revoked_reason
+
+    @property
+    def side_effect_unknown(self) -> bool:
+        with self._lock:
+            return self._side_effect_unknown
 
     def claim_terminal(self) -> bool:
         """Claim the right to write this child's single terminal outcome.
@@ -405,21 +451,39 @@ class ParentResources:
                 self._journals.append(sealed)
             revoked = self._revoked
             reason = self._revoked_reason
-        if revoked:
-            sealed.seal()
+        if revoked and not sealed.seal_bounded(_RESOURCE_CLOSE_GRACE_SECONDS):
+            with self._lock:
+                self._side_effect_unknown = True
         return sealed
 
     def revoke(self, reason: str = "parent_closed") -> int:
-        """Seal the child budget and all registered journals; returns tokens refunded."""
+        """Fence child resources with bounded waits; return tokens charged."""
         with self._lock:
             if self._revoked:
                 return 0
             self._revoked = True
             self._revoked_reason = reason
             journals = tuple(self._journals)
+        deadline = time.monotonic() + _RESOURCE_CLOSE_GRACE_SECONDS
         for sealed in journals:
-            sealed.seal()
-        return self._budget.revoke(reason)
+            remaining = max(0.0, deadline - time.monotonic())
+            if not sealed.seal_bounded(remaining):
+                with self._lock:
+                    self._side_effect_unknown = True
+        try:
+            bounded_revoke = getattr(self._budget, "revoke_bounded", None)
+            if callable(bounded_revoke):
+                charged, settled = bounded_revoke(
+                    reason, timeout=_RESOURCE_CLOSE_GRACE_SECONDS)
+                if not settled:
+                    with self._lock:
+                        self._side_effect_unknown = True
+                return charged
+            return self._budget.revoke(reason)
+        except Exception:
+            with self._lock:
+                self._side_effect_unknown = True
+            return 0
 
 
 @dataclass(frozen=True)
@@ -465,6 +529,7 @@ class SubagentDispatcher:
         self._parent_run_id = parent_run_id
         self._emit_fn = emit
         self._child_cancels: dict[str, Any] = {}
+        self._child_runtimes: dict[str, Any] = {}
         # Futures by child_id, so the close ladder can reach a handle the
         # bridge did not keep (dispatch_many failure paths drop theirs).
         self._registry: dict[str, SubagentFuture] = {}
@@ -491,6 +556,13 @@ class SubagentDispatcher:
         """父检查点可以引用的子运行引用。"""
         return tuple(f"subtask:{record.child_id}:{record.status}"
                      for record in self._kernel.records)
+
+    def child_status(self, child_id: str) -> str:
+        """父账本为该子运行记录的终态，没有记录时返回空串。"""
+        for record in self._kernel.records:
+            if record.child_id == child_id:
+                return str(record.status or "")
+        return ""
 
     def child_ids(self) -> tuple[str, ...]:
         """Every child this dispatcher has started, in start order."""
@@ -557,17 +629,34 @@ class SubagentDispatcher:
     def abandon(self, child_id: str, reason: str = "parent_closed") -> bool:
         """Give up on one child and isolate it from parent resources.
 
-        This is the last rung: the child ignored both cancellation and the
-        forced provider abort, so the parent stops waiting, records a terminal
-        ``killed`` outcome and refunds nothing. Isolation is what makes the
-        withdrawal safe rather than merely faster — see ``SubagentFuture.abandon``.
+        This is the last rung: after cancellation and forced interruption fail,
+        the parent stops waiting. A cleanly fenced child is ``killed``; an
+        unresolved parent-side effect becomes ``needs_reconciliation`` and keeps
+        its parent quota reservation occupied. See ``SubagentFuture.abandon``.
         """
-        future = self._registry.get(child_id)
+        with self._cancel_lock:
+            future = self._registry.get(child_id)
+            runtime = self._child_runtimes.get(child_id)
         if future is None or future.done() or not future.abandon():
             return False
+        tree_unreaped = bool(
+            getattr(runtime, "process_supervised", False)
+            and not getattr(runtime, "reaped", False))
+        side_effect_unknown = bool(
+            getattr(runtime, "side_effect_unknown", False)
+            or future.side_effect_unknown or tree_unreaped)
+        detail = f"abandoned at parent close: {reason}"
+        if tree_unreaped:
+            detail += "; worker process tree was not confirmed reaped"
+        if side_effect_unknown:
+            detail += "; parent-side effect outcome is unknown"
         try:
-            self._kernel.record_killed(
-                child_id, f"abandoned at parent close: {reason}"[:300])
+            if side_effect_unknown:
+                self._kernel.record_needs_reconciliation(
+                    child_id, detail[:300], settle_budget=False,
+                    capture_usage=False)
+            else:
+                self._kernel.record_killed(child_id, detail[:300])
         except Exception:
             pass
         with self._cancel_lock:
@@ -581,11 +670,11 @@ class SubagentDispatcher:
                        forced_grace: float = _FORCED_GRACE_SECONDS) -> None:
         """Close a run's children on an escalating ladder, then return.
 
-        职责：请求取消 → 有界等协作退出 → 强制中断在飞请求 → 有界再等 →
-        抛弃并隔离。前置：``futures`` 来自本 dispatcher。易误解点：这里的
-        上界不是「等久一点」的兜底，而是把无界等待换成**确定终止**：达到上界
-        后子会话仍在跑，但它已被封住预算与日志，只能自生自灭，父 run 不会再
-        被它拖住。``abandon()`` 单独调用同样安全，顺序不敏感。
+        职责：请求取消 → 有界等协作退出 → 强制中断并回收 OS worker → 有界再等 →
+        抛弃并隔离。前置：``futures`` 来自本 dispatcher。若 parent-owned handler
+        或在途 journal 写入无法取消，worker 仍先回收，回执进入
+        ``needs_reconciliation``，并保留未结算 quota；父不会把它记作干净完成。
+        ``abandon()`` 单独调用也会封住新预算和新 journal 写入。
         """
         pending = [future for future in futures if not future.done()]
         if not pending:
@@ -660,6 +749,7 @@ class SubagentDispatcher:
                 with self._cancel_lock:
                     self._active_children.discard(prepared.child_id)
                     self._child_cancels.pop(prepared.child_id, None)
+                    self._child_runtimes.pop(prepared.child_id, None)
                     self._registry.pop(prepared.child_id, None)
             future._resolve(error=exc)
             raise
@@ -729,6 +819,8 @@ class SubagentDispatcher:
                 with self._cancel_lock:
                     self._active_children.discard(child_id)
             raise
+        with self._cancel_lock:
+            self._child_runtimes[child_id] = child.runtime
         # Isolation is enforced here, not in the bridge: whatever journal the
         # builder installed becomes sealed, so an abandoned child cannot keep
         # appending to the parent store after the parent reported its status.
@@ -754,12 +846,57 @@ class SubagentDispatcher:
             except BaseException as exc:
                 with self._cancel_lock:
                     self._active_children.discard(child_id)
-                # The run raised before producing a result; release the
-                # reservation so the parent can start another child.
+                if not prepared.resources.claim_terminal():
+                    self._emit("subagent_late_result", child_id=child_id,
+                               status="killed")
+                    return self._abandoned_receipt(prepared, "killed", "")
+                side_effect_unknown = bool(
+                    getattr(exc, "side_effect_unknown", False))
+                detail = f"child run raised {type(exc).__name__}: {exc}"
+                if side_effect_unknown:
+                    detail += "; side effect outcome is unknown"
+                if getattr(exc, "terminated", False):
+                    try:
+                        if side_effect_unknown:
+                            record = self._kernel.record_needs_reconciliation(
+                                child_id, detail[:300], settle_budget=False,
+                                capture_usage=False)
+                        elif prepared.cancel_event.is_set():
+                            record = self._kernel.record_parent_cancel(
+                                child_id, detail[:300])
+                        else:
+                            record = self._kernel.record_killed(child_id, detail[:300])
+                    except Exception:
+                        raise
+                    summary = ("child worker terminated; side effect outcome is unknown"
+                               if side_effect_unknown else
+                               "child worker terminated by its parent")
+                    receipt = SubagentReceipt(
+                        child_id=child_id,
+                        session_id=prepared.child.session_id,
+                        run_id="",
+                        status=record.status or "killed",
+                        summary=summary,
+                        turns=0,
+                        usage=dict(record.usage or {}),
+                        payload=completion_payload(record),
+                        record=record,
+                    )
+                    self._emit(
+                        "subagent_receipt", child_id=child_id, run_id="",
+                        status=receipt.status, turns=0, usage=receipt.usage,
+                        duration_seconds=round(time.monotonic() - prepared.started, 3))
+                    return receipt
+                usage_hint = ({"attempts": 0, "tokens": 0}
+                              if getattr(exc, "not_started", False) else None)
                 try:
-                    self._kernel.record_failure(
-                        child_id,
-                        f"child run raised {type(exc).__name__}: {exc}"[:300])
+                    if side_effect_unknown:
+                        self._kernel.record_needs_reconciliation(
+                            child_id, detail[:300], usage=usage_hint,
+                            settle_budget=False, capture_usage=False)
+                    else:
+                        self._kernel.record_failure(
+                            child_id, detail[:300], usage=usage_hint)
                 except Exception:
                     pass
                 raise
@@ -774,10 +911,19 @@ class SubagentDispatcher:
                            status=status_value)
                 return self._abandoned_receipt(prepared, status_value, summary)
             # canonical outcome 只决定记账口径；receipt.status 仍保留原始 RunStatus。
+            tool_uses = getattr(result, "tool_uses", None)
+            if tool_uses is None:
+                tool_uses = len(getattr(result, "tool_calls", ()) or ())
+            token_usage = getattr(result, "accounted_model_tokens", None)
+            if token_usage is None:
+                input_tokens = getattr(result, "input_tokens", None)
+                output_tokens = getattr(result, "output_tokens", None)
+                if (type(input_tokens) is int and type(output_tokens) is int):
+                    token_usage = input_tokens + output_tokens
             usage_hint = {
                 "attempts": getattr(result, "request_attempts", None),
-                "tokens": getattr(result, "accounted_model_tokens", None),
-                "tool_uses": len(getattr(result, "tool_calls", ()) or ()),
+                "tokens": token_usage,
+                "tool_uses": tool_uses,
             }
             detail = f"child run ended with {status_value}"
             outcome = outcome_for_run_status(status_value)
@@ -791,6 +937,11 @@ class SubagentDispatcher:
                 record = self._kernel.record_timeout(child_id, detail, usage=usage_hint)
             elif outcome == "killed":
                 record = self._kernel.record_killed(child_id, detail, usage=usage_hint)
+            elif outcome == "blocked":
+                record = self._kernel.record_blocked(child_id, detail, usage=usage_hint)
+            elif outcome == "needs_reconciliation":
+                record = self._kernel.record_needs_reconciliation(
+                    child_id, detail, usage=usage_hint)
             else:
                 record = self._kernel.record_failure(child_id, detail, usage=usage_hint)
             usage = dict(record.usage or {})
