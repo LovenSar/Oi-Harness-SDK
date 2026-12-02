@@ -56,7 +56,7 @@ class WindowsProcessJob:
         self._handle = handle
 
     @classmethod
-    def attach(cls, pid: int) -> WindowsProcessJob | None:
+    def attach(cls, pid: int, *, process_handle=None) -> WindowsProcessJob | None:
         if os.name != "nt":
             return None
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -71,30 +71,60 @@ class WindowsProcessJob:
         kernel.AssignProcessToJobObject.restype = wintypes.BOOL
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel.CloseHandle.restype = wintypes.BOOL
+        kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel.TerminateJobObject.restype = wintypes.BOOL
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
 
         job = kernel.CreateJobObjectW(None, None)
         if not job:
             return None
         attached = False
-        process = None
+        owned_process_handle = process_handle is None
+        handle = process_handle
         try:
             limits = _ExtendedLimits()
             limits.basic.flags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             if not kernel.SetInformationJobObject(
                     job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 return None
-            process = kernel.OpenProcess(0x0101, False, int(pid))
-            if not process or not kernel.AssignProcessToJobObject(job, process):
+            if owned_process_handle:
+                handle = kernel.OpenProcess(0x0101, False, int(pid))
+            if not handle or not kernel.AssignProcessToJobObject(job, handle):
                 return None
             attached = True
             return cls(kernel, job)
         finally:
-            if process:
-                kernel.CloseHandle(process)
+            if owned_process_handle and handle:
+                kernel.CloseHandle(handle)
             if not attached:
                 kernel.CloseHandle(job)
 
-    def close(self) -> None:
-        if self._handle:
-            self._kernel.CloseHandle(self._handle)
-            self._handle = None
+    @classmethod
+    def attach_process(cls, process) -> WindowsProcessJob | None:
+        """Attach using multiprocessing's stable process handle, not a PID lookup."""
+        if os.name != "nt":
+            return None
+        popen = getattr(process, "_popen", None)
+        handle = getattr(popen, "_handle", None)
+        pid = getattr(process, "pid", None)
+        if handle is None or pid is None:
+            return None
+        return cls.attach(int(pid), process_handle=handle)
+
+    def close(self, timeout_ms: int = 5000) -> bool:
+        """Terminate remaining members and retain the handle if wait timed out."""
+        if not self._handle:
+            return True
+        handle = self._handle
+        completed = self._kernel.WaitForSingleObject(handle, 0) == 0
+        if not completed:
+            self._kernel.TerminateJobObject(handle, 125)
+            completed = self._kernel.WaitForSingleObject(
+                handle, max(0, int(timeout_ms))) == 0
+        if not completed:
+            return False
+        if not self._kernel.CloseHandle(handle):
+            return False
+        self._handle = None
+        return True
