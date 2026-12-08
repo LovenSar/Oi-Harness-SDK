@@ -22,6 +22,7 @@ from .contracts import RouterError
 from .ctfy import CtfyPlatformClient
 from .import_session import import_sessions
 from .platform import PlatformClient, PlatformError
+from .reviewer import Reviewer, ReviewerConfig
 from .scheduler import Scheduler
 from .supervisor import RouterSupervisor
 from .verifier import FlagVerifier
@@ -106,6 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--commander-interval", type=float, default=60.0,
         help="seconds between commander requests (default: %(default)s)")
+    parser.add_argument(
+        "--reviewer", action="store_true",
+        help=("periodically audit the whole board and the shared memory; "
+              "only reverify_fact is applied, other actions are suggestions"))
+    parser.add_argument(
+        "--reviewer-interval", type=float, default=600.0,
+        help="seconds between reviewer audits (default: %(default)s)")
     parser.add_argument(
         "--duration", type=float, default=None,
         help="stop after this many seconds; default runs until interrupted")
@@ -275,6 +283,14 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
             raise ValueError(
                 "commander requires LLM_BASE_URL, LLM_MODEL, and LLM_API_KEY")
         commander = Commander(config)
+    reviewer = None
+    if args.reviewer:
+        review_config = ReviewerConfig.from_env()
+        if review_config is None:
+            raise ValueError(
+                "reviewer requires CTF_REVIEWER_* or LLM_BASE_URL, "
+                "LLM_MODEL, and LLM_API_KEY")
+        reviewer = Reviewer(review_config)
     mailbox = None
     if str(board.path) != ":memory:":
         mailbox = MailboxStore(Path(board.path).with_name("mailbox.sqlite3"))
@@ -286,6 +302,7 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
             worker_timeout_seconds=args.worker_timeout,
             status_path=status_path, keep_alive=True,
             commander=commander, commander_interval=args.commander_interval,
+            reviewer=reviewer, reviewer_interval=args.reviewer_interval,
             mailbox=mailbox)
 
         def _request_stop(_signum, _frame):

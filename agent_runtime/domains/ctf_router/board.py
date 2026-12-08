@@ -813,6 +813,42 @@ class RouterBoard:
             confidence=row["confidence"], created_at=row["created_at"],
             epoch=row["epoch"], status=row["status"])
 
+    def mark_fact_reverify(self, fact_id: str, *, reason: str = "",
+                           actor: str = "reviewer",
+                           now: float | None = None) -> bool:
+        """Age one conclusion back to ``reverify`` without touching a receipt.
+
+        A reviewer can only question an inference. A ``flag_correct`` fact is
+        the platform's verdict, so a model decision must never demote it; the
+        call raises instead of silently ignoring that attempt. Returns True
+        when the row actually changed, False when it was already reverified.
+        """
+        fact_id = str(fact_id or "").strip()
+        if not fact_id:
+            raise BoardError("fact_id is required")
+        current = time.time() if now is None else float(now)
+        with self._write() as db:
+            row = db.execute("SELECT * FROM facts WHERE fact_id=?",
+                             (fact_id,)).fetchone()
+            if row is None:
+                raise BoardError(f"unknown fact: {fact_id!r}")
+            kind = str(row["kind"])
+            if kind in PLATFORM_AUTHORITY_KINDS:
+                raise BoardError(
+                    f"fact {fact_id!r} is a platform receipt; only the platform "
+                    f"can change its standing")
+            status = str(row["status"])
+            if status == FACT_STATUS_REVERIFY:
+                return False
+            db.execute("UPDATE facts SET status=? WHERE fact_id=?",
+                       (FACT_STATUS_REVERIFY, fact_id))
+            self._insert_event(db, "fact_reverify", {
+                "fact_id": fact_id, "challenge_code": row["challenge_code"],
+                "kind": kind, "from_status": status,
+                "reason": str(reason or "")[:300], "actor": str(actor or "")[:40],
+                "epoch": int(row["epoch"])}, current)
+        return True
+
     # leases
     def _expire_leases(self, db: sqlite3.Connection, now: float) -> None:
         rows = db.execute(

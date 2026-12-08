@@ -35,6 +35,8 @@ from adapters.ctf.router_vpn import (
     resolve_vpn_address, resolve_vpn_host, rewrite_wireguard_endpoint,
     teardown_vpn_tunnels, vpn_dns_server, vpn_pending,
 )
+from oi_core.scheduling.gate import is_due
+from oi_core.scheduling.jobs import CronJob
 from oi_core.tasks.protocol import (
     SUBTASK_CONTRACT_VERSION, SubtaskGrant, SubtaskLimits, SubtaskReceipt,
 )
@@ -47,12 +49,17 @@ from .contracts import (
     CHALLENGE_OPEN, CHALLENGE_PARKED, CHALLENGE_SOLVED, DEFAULT_INPUT_TOKEN_BUDGET,
     DuplicateIntentError, Intent, INTENT_ACTIVE, INTENT_SUPERSEDED,
     LeaseConflictError, LeaseLimitError, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS,
-    MIN_RESERVE_WORKERS, REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_PROGRESS,
+    MIN_RESERVE_WORKERS, PLATFORM_AUTHORITY_KINDS, REPORT_ERROR,
+    REPORT_NO_PROGRESS, REPORT_PROGRESS,
     REPORT_SOLVED, REPORT_STUCK, RouterDecision, TERMINAL_CHALLENGE_STATUSES,
     WorkerReport,
 )
 from .commander import (
     COMMANDER_ACTIONS, Commander, CommanderAdvice, CommanderError,
+)
+from .reviewer import (
+    ADVISORY_ACTIONS, EXECUTABLE_ACTIONS, REVIEWER_ACTIONS,
+    Reviewer, ReviewerAdvice, ReviewerConfig,
 )
 from .context import RouterContextCompressor
 from .handoff import HandoffViolation, build_dossier, validate_new_intent
@@ -169,6 +176,8 @@ class RouterSupervisor:
                  keep_alive: bool = False,
                  commander: Commander | None = None,
                  commander_interval: float = 60.0,
+                 reviewer: Reviewer | None = None,
+                 reviewer_interval: float = 600.0,
                  mailbox: Any = None,
                  event_sink=None):
         max_workers = int(max_workers)
@@ -211,6 +220,18 @@ class RouterSupervisor:
         self.keep_alive = bool(keep_alive)
         self.commander = commander
         self.commander_interval = max(0.0, float(commander_interval))
+        # The reviewer runs on its own slow cadence and never shares the
+        # commander's interval: a global audit every ten minutes is cheap, an
+        # audit every tick is a token sink. ``CronJob`` + ``is_due`` is the
+        # repository's scheduling primitive; ``next_run_at`` stays in memory,
+        # so a restart simply audits once on the first tick.
+        self.reviewer = reviewer
+        self.reviewer_interval = max(0.0, float(reviewer_interval))
+        self._last_reviewer_at = 0.0
+        self._reviewer_job = CronJob(
+            job_id="ctf-router-reviewer", kind="ctf.reviewer",
+            interval_seconds=self.reviewer_interval, durable=False,
+            next_run_at=0.0)
         self.mailbox = mailbox
         self._last_commander_at = 0.0
         # Operator instructions outrank the commander, so they are kept apart
@@ -242,6 +263,9 @@ class RouterSupervisor:
             "preempted_for_submission": 0, "submission_starts": 0,
             "commander_calls": 0, "commander_failures": 0,
             "commander_decisions": 0, "directives": 0,
+            "reviewer_calls": 0, "reviewer_failures": 0,
+            "reviewer_reverified": 0, "reviewer_suggestions": 0,
+            "reviewer_rejected": 0,
             "operator_directives": 0}
         self._target_seconds: dict[str, int] = {}
         self._median_checked: set[str] = set()
@@ -351,6 +375,9 @@ class RouterSupervisor:
         summary["verified"] = len(self.verify())
         self._set_phase("decide")
         summary["decisions"] = len(self.decide())
+        self._set_phase("review")
+        review = self._reviewer_pass()
+        summary["reviewed"] = int(bool(review.get("called")))
         self._set_phase("close")
         summary["closed"] = self.close_finished()
         self._finalize_dead_handles()
@@ -2140,6 +2167,166 @@ class RouterSupervisor:
             "accepted": accepted[:8], "rejected": rejected[:8],
         })
         return updated
+
+    # ------------------------------------------------------------------
+    # periodic global reviewer (D2)
+    # ------------------------------------------------------------------
+    def _reviewer_pass(self) -> dict[str, Any]:
+        """Run one global audit at most once per reviewer interval.
+
+        The reviewer is advice-only.  ``reverify_fact`` is the one action that
+        changes durable state, and it goes through the board's own guard, so a
+        platform receipt can never be demoted.  Advisory actions are recorded
+        for the next commander pass instead of rewriting the schedule from a
+        model opinion.  Any failure leaves the tick exactly as it was.
+        """
+        if self.reviewer is None:
+            return {"called": False}
+        now = self._now()
+        if not is_due(self._reviewer_job, now):
+            return {"called": False}
+        # Advance the schedule before the blocking call: a slow reviewer must
+        # not cause a second audit on the very next tick.
+        self._reviewer_job = replace(
+            self._reviewer_job, next_run_at=now + self.reviewer_interval)
+        self._last_reviewer_at = now
+        brief = self._reviewer_brief()
+        model = str(getattr(getattr(self.reviewer, "config", None),
+                            "model", "") or "")
+        prompt = ""
+        prompt_method = getattr(self.reviewer, "system_prompt", None)
+        if callable(prompt_method):
+            try:
+                prompt = str(prompt_method())[:4000]
+            except Exception:
+                prompt = ""
+        self._emit("reviewer_requested", {
+            "tick": self._ticks, "model": model, "brief": brief,
+            "system_prompt": prompt})
+        # Publish the tick before the blocking call so the watchdog keeps
+        # seeing a live heartbeat while the reviewer thinks.
+        self._write_status()
+        started = time.monotonic()
+        try:
+            advice = self.reviewer.advise(brief)
+        except CommanderError as exc:
+            self.metrics["reviewer_failures"] += 1
+            self._emit("router_reviewer_failed", {
+                "error": str(exc)[:300],
+                "duration_seconds": round(time.monotonic() - started, 3)})
+            return {"called": False, "error": str(exc)[:300]}
+        self.metrics["reviewer_calls"] += 1
+        self._emit("router_reviewer", {
+            "model": advice.model or model,
+            "thought": advice.thought[:1200],
+            "decisions": [dict(item) for item in advice.decisions][:8],
+            "duration_seconds": (
+                advice.duration_seconds if advice.duration_seconds is not None
+                else round(time.monotonic() - started, 3)),
+            "usage": dict(advice.usage or {}),
+        })
+        applied, suggestions, rejected = self._apply_reviewer_advice(advice)
+        return {"called": True, "applied": applied,
+                "suggestions": suggestions, "rejected": rejected}
+
+    def _reviewer_brief(self) -> dict[str, Any]:
+        """Bound the audit input: conclusions first, then board and budget."""
+        facts: list[dict[str, Any]] = []
+        for fact in self.board.facts():
+            if fact.kind in PLATFORM_AUTHORITY_KINDS:
+                # A receipt is the platform's verdict; showing it would only
+                # tempt the model into an action the board will reject.
+                continue
+            facts.append({
+                "fact_id": fact.fact_id,
+                "challenge_code": fact.challenge_code,
+                "kind": fact.kind,
+                "status": fact.status,
+                "epoch": int(fact.epoch),
+                "has_evidence": bool(str(fact.evidence_ref or "").strip()),
+                "statement": str(fact.statement or "")[:160],
+                "source_worker": fact.source_worker,
+            })
+        # Newest first, capped: an old verdict matters less than a fresh one,
+        # and an unbounded list would grow the prompt every tick.
+        facts.sort(key=lambda item: (item["status"] != "active",
+                                     -int(item["epoch"])))
+        challenges: list[dict[str, Any]] = []
+        for challenge in self.board.list_challenges():
+            reports = self._reports.get(challenge.code, ())
+            last = reports[-1] if reports else None
+            challenges.append({
+                "code": challenge.code,
+                "status": challenge.status,
+                "points": challenge.points,
+                "flags": f"{challenge.correct_flags}/{challenge.flag_count}",
+                "epoch": int(challenge.epoch),
+                "instance_id": challenge.instance_id,
+                "last_report": last.status if last else "",
+                "last_summary": str(
+                    getattr(last, "output_summary", "") or "")[:160],
+            })
+        try:
+            budget = dict(self.board.budget_totals())
+        except Exception:
+            budget = {}
+        return {
+            "elapsed_seconds": round(self._now() - self._started_wall, 1),
+            "tick": self._ticks,
+            "active_slots": self.active_slots,
+            "max_workers": self.max_workers,
+            "facts": facts[:40],
+            "challenges": challenges[:20],
+            "budget": budget,
+            "metrics": {key: self.metrics.get(key, 0) for key in (
+                "solved", "submits", "handoff", "stagnated",
+                "commander_calls", "reviewer_calls")},
+        }
+
+    def _apply_reviewer_advice(
+            self, advice: ReviewerAdvice
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
+               list[dict[str, Any]]]:
+        """Apply only reverify_fact; record everything else as a suggestion."""
+        applied: list[dict[str, Any]] = []
+        suggestions: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        for item in advice.decisions:
+            action = str(item.get("action") or "")
+            target = str(item.get("target") or "")
+            reason = str(item.get("reason") or "")[:300]
+            if action == "reverify_fact":
+                try:
+                    changed = self.board.mark_fact_reverify(
+                        target, reason=reason, actor="reviewer")
+                except BoardError as exc:
+                    self.metrics["reviewer_rejected"] += 1
+                    rejected.append({"target": target, "action": action,
+                                     "reason_rejected": str(exc)[:200]})
+                    continue
+                self.metrics["reviewer_reverified"] += int(changed)
+                applied.append({"fact_id": target, "changed": bool(changed),
+                                "reason": reason})
+                continue
+            if action in ADVISORY_ACTIONS:
+                self.metrics["reviewer_suggestions"] += 1
+                suggestions.append({"target": target, "action": action,
+                                    "reason": reason})
+                continue
+            self.metrics["reviewer_rejected"] += 1
+            rejected.append({"target": target, "action": action,
+                             "reason_rejected": "unknown_action"})
+        self._emit("router_reviewer_merge", {
+            "applied": applied[:8], "suggestions": suggestions[:8],
+            "rejected": rejected[:8]})
+        # Suggestions are visible to the next commander pass through the
+        # operator-directive channel's neighbour key; keeping them in one
+        # bounded deque avoids a growing prompt.
+        if suggestions:
+            self._reviewer_suggestions = (
+                list(getattr(self, "_reviewer_suggestions", [])) + suggestions
+            )[-8:]
+        return applied, suggestions, rejected
 
     def _post_directive(self, challenge_code: str, decision: RouterDecision,
                         signals: stagnation.StagnationSignals) -> None:
