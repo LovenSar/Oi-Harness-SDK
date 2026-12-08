@@ -1,0 +1,17 @@
+=== main: SkillCardProvenance.als (sat4j, scope 5) ===
+00. check NoUndersourcedCard       0       UNSAT
+01. check NoCardWithoutApplicability     0       UNSAT
+02. check NoDanglingSource         0       UNSAT
+03. run   CompliantSample          0    1/1     SAT
+
+=== neg1: GatedCards fact removed (repo-external copy) ===
+00. check NoUndersourcedCard       0    1/1     SAT
+01. check NoCardWithoutApplicability     0       UNSAT
+02. check NoDanglingSource         0       UNSAT
+03. run   CompliantSample          0    1/1     SAT
+
+=== neg2: CardDeclaresApplicability fact removed (repo-external copy) ===
+00. check NoUndersourcedCard       0       UNSAT
+01. check NoCardWithoutApplicability     0    1/1     SAT
+02. check NoDanglingSource         0       UNSAT
+03. run   CompliantSample          0    1/1     SAT
