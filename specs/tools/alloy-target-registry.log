@@ -1,0 +1,34 @@
+=== main: TargetRegistry.als (sat4j, scope 5) ===
+00. check NoCallCarriesHost        0       UNSAT
+01. check NoCallCarriesShellString     0       UNSAT
+02. check NoUnresolvedCall         0       UNSAT
+03. check TargetIdsResolveUniquely     0       UNSAT
+04. run   CompliantSample          0    1/1     SAT
+
+=== neg: NoRawHostArgument removed (repo-external copy) ===
+00. check NoCallCarriesHost        0    1/1     SAT
+01. check NoCallCarriesShellString     0       UNSAT
+02. check NoUnresolvedCall         0       UNSAT
+03. check TargetIdsResolveUniquely     0       UNSAT
+04. run   CompliantSample          0    1/1     SAT
+
+=== neg: NoRawShellString removed (repo-external copy) ===
+00. check NoCallCarriesHost        0       UNSAT
+01. check NoCallCarriesShellString     0    1/1     SAT
+02. check NoUnresolvedCall         0       UNSAT
+03. check TargetIdsResolveUniquely     0       UNSAT
+04. run   CompliantSample          0    1/1     SAT
+
+=== neg: EveryCallResolves removed (repo-external copy) ===
+00. check NoCallCarriesHost        0       UNSAT
+01. check NoCallCarriesShellString     0       UNSAT
+02. check NoUnresolvedCall         0    1/1     SAT
+03. check TargetIdsResolveUniquely     0       UNSAT
+04. run   CompliantSample          0    1/1     SAT
+
+=== neg: TargetIdsUnique removed (repo-external copy) ===
+00. check NoCallCarriesHost        0       UNSAT
+01. check NoCallCarriesShellString     0       UNSAT
+02. check NoUnresolvedCall         0       UNSAT
+03. check TargetIdsResolveUniquely     0    1/1     SAT
+04. run   CompliantSample          0    1/1     SAT
