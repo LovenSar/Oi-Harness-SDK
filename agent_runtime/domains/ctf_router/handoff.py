@@ -7,12 +7,10 @@ from typing import Any, Mapping, Sequence
 from .board import RouterBoard
 from .context import ContextBudget, RouterContextCompressor
 from .contracts import (
-    Budget, Challenge, Fact, HandoffDossier, HandoffViolation, Intent,
+    Budget, Challenge, FACT_STATUS_ACTIVE, Fact, HandoffDossier,
+    HandoffViolation, Intent, OPEN_QUESTION_KINDS, RULED_OUT_KINDS,
     WorkerReport, budget_seconds_for, INTENT_ACTIVE,
 )
-
-RULED_OUT_KINDS = frozenset({"ruled_out", "dead_end", "excluded", "negative"})
-OPEN_QUESTION_KINDS = frozenset({"open_question", "question", "unknown"})
 
 
 def _normalize(value: Any) -> str:
@@ -30,6 +28,18 @@ def _command_text(command: Any) -> str:
             return f"{action} -> {result}"
         return str(action)
     return str(command)
+
+
+def _fact_status(fact: Fact) -> str:
+    return str(fact.status or "").strip().lower()
+
+
+def _mark_non_current(text: str, fact: Fact) -> str:
+    """Prefix a stale/reverify fact so a replacement worker cannot mistake it for fresh."""
+    status = _fact_status(fact)
+    if status and status != FACT_STATUS_ACTIVE:
+        return f"[{status}] {text}"
+    return text
 
 
 def _budget_snapshot(challenge: Challenge, budget: Budget | None) -> dict[str, Any]:
@@ -71,7 +81,13 @@ def build_dossier(board: RouterBoard, challenge_code: str, *,
         raise HandoffViolation(f"unknown challenge: {challenge_code!r}")
     intents = board.intents(challenge.code)
     avoid: list[str] = []
+    current_epoch = int(challenge.epoch)
     for intent in intents:
+        # An attempt made in an older environment says nothing about the current
+        # one: after a reset the same hypothesis may well be the correct route.
+        # Only attempts from the live epoch may block a replacement worker.
+        if int(intent.epoch) < current_epoch:
+            continue
         if intent.signature.strip():
             avoid.append(intent.signature)
         if intent.status != INTENT_ACTIVE and intent.technique.strip():
@@ -87,7 +103,9 @@ def build_dossier(board: RouterBoard, challenge_code: str, *,
             difficulty=challenge.difficulty,
             points=challenge.points,
             container_addr=challenge.container_addr,
-            confirmed_facts=context.facts,
+            confirmed_facts=tuple(
+                fact for fact in context.facts
+                if _fact_status(fact) == FACT_STATUS_ACTIVE),
             ruled_out=context.ruled_out,
             commands_tried=context.commands,
             open_questions=context.open_questions,
@@ -118,14 +136,16 @@ def build_dossier(board: RouterBoard, challenge_code: str, *,
                        key=lambda fact: (fact.created_at, fact.fact_id))
     confirmed = [fact for fact in all_facts
                  if fact.kind not in RULED_OUT_KINDS
-                 and fact.kind not in OPEN_QUESTION_KINDS]
+                 and fact.kind not in OPEN_QUESTION_KINDS
+                 and _fact_status(fact) == FACT_STATUS_ACTIVE]
     ruled_out = [
-        fact.statement if not fact.evidence_ref
-        else f"{fact.statement} [evidence: {fact.evidence_ref}]"
+        _mark_non_current(
+            fact.statement if not fact.evidence_ref
+            else f"{fact.statement} [evidence: {fact.evidence_ref}]", fact)
         for fact in all_facts if fact.kind in RULED_OUT_KINDS
     ]
     open_questions = [
-        fact.statement for fact in all_facts
+        _mark_non_current(fact.statement, fact) for fact in all_facts
         if fact.kind in OPEN_QUESTION_KINDS and fact.statement.strip()
     ]
     for report in reports:

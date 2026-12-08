@@ -25,12 +25,14 @@ from typing import Any, Iterable, Mapping
 
 from adapters.ctf.verifier import is_placeholder_flag
 from .board import RouterBoard
-from .contracts import CHALLENGE_CLOSED, CHALLENGE_SOLVED, Fact, FlagCandidate
+from .contracts import (
+    CHALLENGE_CLOSED, CHALLENGE_SOLVED, FLAG_CORRECT_KIND, Fact,
+    FlagCandidate,
+)
 from .platform import (
     ERROR_DUPLICATE, ERROR_TASK_FINISHED, PlatformError,
 )
 
-FLAG_CORRECT_KIND = "flag_correct"
 FLAG_MAX_LENGTH = 4096
 MAX_REJECTED_FLAGS_PER_QUESTION = 3
 QUESTION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")

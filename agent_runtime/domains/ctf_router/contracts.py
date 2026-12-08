@@ -81,6 +81,29 @@ CHALLENGE_STATUSES = frozenset({
 })
 TERMINAL_CHALLENGE_STATUSES = frozenset({CHALLENGE_SOLVED, CHALLENGE_CLOSED})
 
+# Fact kind vocabulary. This is the single definition in the router;
+# ``handoff`` and ``context`` import it instead of keeping private copies
+# (AGENTS.md: one behaviour, one implementation).
+RULED_OUT_KINDS = frozenset({"ruled_out", "dead_end", "excluded", "negative"})
+OPEN_QUESTION_KINDS = frozenset({"open_question", "question", "unknown"})
+FLAG_CORRECT_KIND = "flag_correct"
+# Kinds whose truth depends on the live environment. Everything in these sets,
+# plus a plain "confirmed" claim, is a conclusion and expires with the epoch.
+CONCLUSION_KINDS = RULED_OUT_KINDS | OPEN_QUESTION_KINDS
+# Platform-authoritative facts. A flag receipt keeps its truth across replays,
+# so these never age out.
+PLATFORM_AUTHORITY_KINDS = frozenset({FLAG_CORRECT_KIND})
+
+# Fact lifecycle statuses. ``active`` is the only status a consumer may treat
+# as current evidence; ``stale`` means the environment moved on and ``reverify``
+# means a reset invalidated it but the statement is kept for the next worker.
+FACT_STATUS_ACTIVE = "active"
+FACT_STATUS_STALE = "stale"
+FACT_STATUS_REVERIFY = "reverify"
+FACT_STATUSES = frozenset({
+    FACT_STATUS_ACTIVE, FACT_STATUS_STALE, FACT_STATUS_REVERIFY,
+})
+
 DIFFICULTY_SECONDS = {"easy": 300, "medium": 600, "hard": 900}
 MULTI_FLAG_SECONDS = 1200
 
@@ -147,11 +170,18 @@ class Challenge:
     status: str = CHALLENGE_OPEN
     assigned_worker: str | None = None
     lease_id: str | None = None
+    # Environment identity. ``instance_id`` is the platform instance handle last
+    # observed; ``epoch`` increments whenever that handle changes or a replay
+    # reopens the challenge, which invalidates conclusion facts recorded under
+    # the old environment.
+    instance_id: str = ""
+    epoch: int = 0
 
     def __post_init__(self) -> None:
-        for name in ("points", "flag_count", "correct_flags"):
+        for name in ("points", "flag_count", "correct_flags", "epoch"):
             object.__setattr__(self, name, int(getattr(self, name)))
         object.__setattr__(self, "code", str(self.code))
+        object.__setattr__(self, "instance_id", str(self.instance_id or ""))
         object.__setattr__(self, "difficulty",
                            str(self.difficulty).strip().lower() or "easy")
 
@@ -168,12 +198,16 @@ class Intent:
     started_at: float = 0.0
     last_progress_at: float = 0.0
     evidence_refs: tuple[str, ...] = ()
+    # Environment epoch the attempt belongs to. An attempt tried in an older
+    # environment no longer blocks a replacement worker in the current one.
+    epoch: int = 0
 
     def __post_init__(self) -> None:
         if self.status not in INTENT_STATUSES:
             raise ValueError(f"unknown intent status: {self.status!r}")
         object.__setattr__(self, "evidence_refs",
                            _as_tuple(self.evidence_refs))
+        object.__setattr__(self, "epoch", int(self.epoch))
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,9 +220,26 @@ class Fact:
     source_worker: str = ""
     confidence: float = 1.0
     created_at: float = 0.0
+    # Environment epoch the fact was observed in, and its lifecycle status.
+    # A fact is only current evidence while ``status == "active"``.
+    epoch: int = 0
+    status: str = FACT_STATUS_ACTIVE
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "confidence", float(self.confidence))
+        object.__setattr__(self, "epoch", int(self.epoch))
+        if self.status not in FACT_STATUSES:
+            raise ValueError(f"unknown fact status: {self.status!r}")
+
+    @property
+    def is_conclusion(self) -> bool:
+        """True when the statement is an inference, not a platform receipt.
+
+        Everything except a platform-authority receipt (an accepted flag) is a
+        conclusion: it was observed in one environment and must carry an
+        evidence reference and expire when that environment is replaced.
+        """
+        return str(self.kind or "").strip().lower() not in PLATFORM_AUTHORITY_KINDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,4 +422,6 @@ def _fact_dict(fact: Fact) -> dict[str, Any]:
         "source_worker": fact.source_worker,
         "confidence": fact.confidence,
         "created_at": fact.created_at,
+        "epoch": fact.epoch,
+        "status": fact.status,
     }

@@ -146,7 +146,8 @@ def simulation_script(task, index: int):
             return {
                 "status": "stuck", "artifacts": ["notes.md"],
                 "facts": [{"fact_id": f"fact-{code}-waf", "kind": "ruled_out",
-                           "statement": "sqlmap blocked by WAF"}],
+                           "statement": "sqlmap blocked by WAF",
+                           "evidence_ref": "notes.md"}],
                 "next_hypothesis": "try path traversal on the download endpoint",
             }
         return None

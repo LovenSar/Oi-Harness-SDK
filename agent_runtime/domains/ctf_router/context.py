@@ -17,13 +17,10 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from .board import RouterBoard
-from .contracts import Fact, FlagCandidate, INTENT_ACTIVE, WorkerReport
-
-# These kind sets mirror handoff.RULED_OUT_KINDS and handoff.OPEN_QUESTION_KINDS.
-# They are defined here so handoff can later import this module without a
-# cycle; a test keeps the two definitions equal.
-RULED_OUT_KINDS = frozenset({"ruled_out", "dead_end", "excluded", "negative"})
-OPEN_QUESTION_KINDS = frozenset({"open_question", "question", "unknown"})
+from .contracts import (
+    FACT_STATUS_ACTIVE, Fact, FlagCandidate, INTENT_ACTIVE,
+    OPEN_QUESTION_KINDS, RULED_OUT_KINDS, WorkerReport,
+)
 
 BLOCK_FACTS = "facts"
 BLOCK_RULED_OUT = "ruled_out"
@@ -102,20 +99,39 @@ def _kind_of(fact: Fact) -> str:
     return str(fact.kind or "").strip().lower()
 
 
+def _fact_status(fact: Fact) -> str:
+    return str(fact.status or "").strip().lower()
+
+
 def _fact_priority(fact: Fact) -> int:
-    """Confirmed facts outrank open questions, which outrank ruled-out routes."""
+    """Active facts outrank reverify/stale ones; confirmed beats question beats ruled-out.
+
+    A fact invalidated by an epoch reset is kept so the next worker can see what
+    was already tried, but it must lose every tie against a current observation.
+    """
     kind = _kind_of(fact)
     if kind in RULED_OUT_KINDS:
-        return 2
-    if kind in OPEN_QUESTION_KINDS:
-        return 1
-    return 0
+        base = 2
+    elif kind in OPEN_QUESTION_KINDS:
+        base = 1
+    else:
+        base = 0
+    return base if _fact_status(fact) == FACT_STATUS_ACTIVE else base + 3
 
 
 def _fact_rank(fact: Fact) -> tuple[int, float, float, str]:
     """Total order used to pick one representative per statement."""
     return (_fact_priority(fact), -float(fact.confidence),
             -float(fact.created_at), str(fact.fact_id))
+
+
+def _label_fact(fact: Fact) -> str:
+    """Render one fact statement, marking it when it is no longer current."""
+    text = _normalize(fact.statement)
+    status = _fact_status(fact)
+    if status and status != FACT_STATUS_ACTIVE:
+        return f"[{status}] {text}"
+    return text
 
 
 def _fact_sort_key(fact: Fact) -> tuple[float, float, str]:
@@ -151,7 +167,7 @@ class RouterContextCompressor:
             BLOCK_FACTS: self._cap(
                 BLOCK_FACTS, confirmed, budget.max_facts, dropped),
             BLOCK_RULED_OUT: self._cap(
-                BLOCK_RULED_OUT, [_normalize(fact.statement) for fact in ruled_out],
+                BLOCK_RULED_OUT, [_label_fact(fact) for fact in ruled_out],
                 budget.max_ruled_out, dropped),
             BLOCK_OPEN_QUESTIONS: self._cap(
                 BLOCK_OPEN_QUESTIONS, open_questions,
@@ -234,7 +250,7 @@ class RouterContextCompressor:
     def _collect_open_questions(
             question_facts: Sequence[Fact],
             reports: Sequence[WorkerReport], code: str) -> list[str]:
-        questions = [_normalize(fact.statement) for fact in question_facts]
+        questions = [_label_fact(fact) for fact in question_facts]
         for report in reports:
             if report.challenge_code != code:
                 continue
@@ -321,7 +337,7 @@ class RouterContextCompressor:
                 continue
             lines.append(_BLOCK_HEADERS[key] + ":")
             for item in items:
-                text = item.statement if isinstance(item, Fact) else item
+                text = _label_fact(item) if isinstance(item, Fact) else item
                 lines.append("- " + self.compress_text(text, budget.item_chars))
         return "\n".join(lines)
 

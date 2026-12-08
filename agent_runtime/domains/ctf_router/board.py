@@ -26,10 +26,12 @@ from .contracts import (
     BoardError, Budget, Challenge, CHALLENGE_OPEN, CHALLENGE_PARKED,
     CHALLENGE_SOLVED, CHALLENGE_STATUSES, DEFAULT_INPUT_TOKEN_BUDGET,
     DEFAULT_LEASE_TTL_SECONDS,
-    DEFAULT_TOOL_CALL_BUDGET, DuplicateIntentError, Fact, Intent, INTENT_ACTIVE,
+    DEFAULT_TOOL_CALL_BUDGET, DuplicateIntentError, FACT_STATUS_ACTIVE,
+    FACT_STATUS_REVERIFY, FACT_STATUSES, Fact, Intent, INTENT_ACTIVE,
     INTENT_STATUSES, Lease, LEASE_ACTIVE, LEASE_COMPLETED, LEASE_RELEASED,
     LEASE_STATUSES, LeaseConflictError, LeaseLimitError, MAX_ACTIVE_LEASES,
-    RouterError, TERMINAL_CHALLENGE_STATUSES, budget_seconds_for,
+    PLATFORM_AUTHORITY_KINDS, RouterError, TERMINAL_CHALLENGE_STATUSES,
+    budget_seconds_for,
 )
 
 _SCHEMA = (
@@ -45,7 +47,9 @@ _SCHEMA = (
         assigned_worker TEXT,
         lease_id TEXT,
         updated_at REAL NOT NULL,
-        description TEXT NOT NULL DEFAULT ''
+        description TEXT NOT NULL DEFAULT '',
+        instance_id TEXT NOT NULL DEFAULT '',
+        epoch INTEGER NOT NULL DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS intents (
         intent_id TEXT PRIMARY KEY,
@@ -57,7 +61,8 @@ _SCHEMA = (
         status TEXT NOT NULL,
         started_at REAL NOT NULL,
         last_progress_at REAL NOT NULL,
-        evidence_refs_json TEXT NOT NULL
+        evidence_refs_json TEXT NOT NULL,
+        epoch INTEGER NOT NULL DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS facts (
         fact_id TEXT PRIMARY KEY,
@@ -67,7 +72,9 @@ _SCHEMA = (
         evidence_ref TEXT NOT NULL,
         source_worker TEXT NOT NULL,
         confidence REAL NOT NULL,
-        created_at REAL NOT NULL
+        created_at REAL NOT NULL,
+        epoch INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active'
     )""",
     """CREATE TABLE IF NOT EXISTS leases (
         lease_id TEXT PRIMARY KEY,
@@ -123,6 +130,17 @@ _SCHEMA = (
     """CREATE INDEX IF NOT EXISTS facts_by_challenge
         ON facts(challenge_code, created_at)""",
     """CREATE INDEX IF NOT EXISTS events_by_kind ON events(kind, seq)""",
+)
+
+
+# Columns added after the first release, applied by ``_ensure_columns`` when an
+# existing board file is opened. Keep this list in lock-step with ``_SCHEMA``.
+_ADDED_COLUMNS = (
+    ("challenges", "instance_id", "TEXT NOT NULL DEFAULT ''"),
+    ("challenges", "epoch", "INTEGER NOT NULL DEFAULT 0"),
+    ("intents", "epoch", "INTEGER NOT NULL DEFAULT 0"),
+    ("facts", "epoch", "INTEGER NOT NULL DEFAULT 0"),
+    ("facts", "status", "TEXT NOT NULL DEFAULT 'active'"),
 )
 
 
@@ -189,6 +207,31 @@ class RouterBoard:
         with self._write() as db:
             for statement in _SCHEMA:
                 db.execute(statement)
+            self._ensure_columns(db)
+
+    def _ensure_columns(self, db: sqlite3.Connection) -> None:
+        """Widen a pre-existing board file with columns added after release.
+
+        ``CREATE TABLE IF NOT EXISTS`` leaves an old table untouched, so every
+        later column must be declared here with its backfill default. This is
+        the schema-compatibility path the Hypothesis migration test exercises.
+        """
+        for table, column, definition in _ADDED_COLUMNS:
+            existing = {row["name"] for row in
+                        db.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in existing:
+                db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                if (table, column) == ("facts", "status"):
+                    # A board written before epochs existed cannot vouch for the
+                    # environment its conclusions came from, so every legacy
+                    # conclusion starts out stale and needs re-verification. A
+                    # platform receipt keeps its authority.
+                    keep = sorted(PLATFORM_AUTHORITY_KINDS)
+                    placeholders = ",".join("?" for _ in keep)
+                    db.execute(
+                        "UPDATE facts SET status='stale' WHERE status='active'"
+                        f" AND kind NOT IN ({placeholders})", tuple(keep))
 
     def _require_db(self) -> sqlite3.Connection:
         if self._closed or self._db is None:
@@ -270,14 +313,26 @@ class RouterBoard:
                                             correct_flags=local_correct)
                     if local_flags > challenge.flag_count:
                         challenge = replace(challenge, flag_count=local_flags)
+                    # A new instance handle means a new environment: conclusions
+                    # recorded against the old container no longer hold.
+                    old_instance = str(existing["instance_id"] or "").strip()
+                    new_instance = str(challenge.instance_id or "").strip()
+                    if (old_instance and new_instance
+                            and new_instance != old_instance):
+                        self._bump_epoch(
+                            db, challenge.code,
+                            reason="platform_instance_changed", now=now,
+                            instance_id=new_instance)
+                        changed += 1
                 if existing is not None and self._same_platform_fields(existing, challenge):
                     continue
                 db.execute(
                     """INSERT INTO challenges(
                         code, difficulty, points, flag_count, correct_flags,
                         status, container_status, container_addr_json,
-                        assigned_worker, lease_id, updated_at, description)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                        assigned_worker, lease_id, updated_at, description,
+                        instance_id, epoch)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(code) DO UPDATE SET
                         difficulty=excluded.difficulty,
                         points=excluded.points,
@@ -292,22 +347,70 @@ class RouterBoard:
                      challenge.status, challenge.container_status,
                      _encode(challenge.container_addr),
                      challenge.assigned_worker, challenge.lease_id, now,
-                     challenge.description))
+                     challenge.description, str(challenge.instance_id or ""),
+                     int(challenge.epoch)))
                 changed += 1
                 self._insert_event(
                     db, "challenge_upserted",
                     {"code": challenge.code, "created": existing is None}, now)
         return changed
 
+    def _bump_epoch(self, db: sqlite3.Connection, code: str, *,
+                    reason: str, now: float,
+                    instance_id: str | None = None) -> int:
+        """Advance the environment epoch and re-arm its conclusions.
+
+        Runs inside the caller's write transaction so the epoch bump, the fact
+        invalidation, and the triggering state change commit as one unit. Every
+        conclusion fact of the old epoch becomes ``reverify``; total statements
+        of an accepted flag keep their authority and are left untouched.
+        Returns the new epoch.
+        """
+        row = db.execute(
+            "SELECT epoch FROM challenges WHERE code=?", (code,)).fetchone()
+        if row is None:
+            raise BoardError(f"unknown challenge: {code!r}")
+        epoch = int(row["epoch"] or 0) + 1
+        if instance_id is None:
+            db.execute(
+                "UPDATE challenges SET epoch=?, updated_at=? WHERE code=?",
+                (epoch, now, code))
+        else:
+            db.execute(
+                "UPDATE challenges SET epoch=?, instance_id=?, updated_at=? "
+                "WHERE code=?", (epoch, str(instance_id), now, code))
+        invalidated = 0
+        for fact in db.execute(
+                "SELECT fact_id, kind FROM facts WHERE challenge_code=?",
+                (code,)).fetchall():
+            kind = str(fact["kind"] or "").strip().lower()
+            if kind in PLATFORM_AUTHORITY_KINDS:
+                continue
+            db.execute("UPDATE facts SET status=? WHERE fact_id=?",
+                       (FACT_STATUS_REVERIFY, fact["fact_id"]))
+            invalidated += 1
+        self._insert_event(db, "epoch_bumped", {
+            "challenge_code": code, "epoch": epoch, "reason": reason,
+            "invalidated_facts": invalidated,
+            "instance_id": instance_id}, now)
+        return epoch
+
     def reset_challenge_progress(self, code: str, *, reason: str = "replay",
                                  now: float | None = None) -> Challenge:
-        """Reopen a challenge for a replay run without touching its evidence."""
+        """Reopen a challenge for a replay run, preserving evidence but aging it.
+
+        The statements survive, yet the environment they describe does not:
+        the epoch advances, every conclusion fact becomes ``reverify``, and
+        attempts made in the old epoch stop blocking replacement workers. An
+        accepted flag stays authoritative, because the platform is its witness.
+        """
         current = time.time() if now is None else float(now)
         with self._write() as db:
             row = db.execute("SELECT * FROM challenges WHERE code=?",
                              (str(code),)).fetchone()
             if row is None:
                 raise BoardError(f"unknown challenge: {code!r}")
+            self._bump_epoch(db, str(code), reason=reason, now=current)
             lease = db.execute(
                 "SELECT * FROM leases WHERE challenge_code=? AND status=?",
                 (str(code), LEASE_ACTIVE)).fetchone()
@@ -493,7 +596,8 @@ class RouterBoard:
             correct_flags=row["correct_flags"], container_status=row["container_status"],
             container_addr=_decode(row["container_addr_json"]),
             description=row["description"] or "", status=row["status"],
-            assigned_worker=row["assigned_worker"], lease_id=row["lease_id"])
+            assigned_worker=row["assigned_worker"], lease_id=row["lease_id"],
+            instance_id=row["instance_id"] or "", epoch=row["epoch"])
 
     # intents
     def create_intent(self, intent: Intent, *, fork: bool = False,
@@ -599,7 +703,8 @@ class RouterBoard:
             technique=row["technique"], signature=row["signature"],
             status=row["status"], started_at=row["started_at"],
             last_progress_at=row["last_progress_at"],
-            evidence_refs=tuple(_decode(row["evidence_refs_json"], []) or ()))
+            evidence_refs=tuple(_decode(row["evidence_refs_json"], []) or ()),
+            epoch=row["epoch"])
 
     def touch_intent(self, intent_id: str, *, progress: bool = False,
                      status: str | None = None, now: float | None = None) -> bool:
@@ -627,6 +732,16 @@ class RouterBoard:
             fact = Fact(**fact)
         fact_id = fact.fact_id or "fact-" + uuid4().hex
         created_at = fact.created_at or time.time()
+        # Evidence discipline: a conclusion must record what was observed and
+        # where. A platform receipt is exempt because the platform is the
+        # witness. Enforced at the only write gate so no caller can skip it.
+        if fact.is_conclusion and not str(fact.evidence_ref or "").strip():
+            raise BoardError(
+                f"conclusion fact {fact_id!r} needs an evidence_ref; record "
+                f"the observation, not a bare verdict")
+        status = str(fact.status or FACT_STATUS_ACTIVE).strip().lower()
+        if status not in FACT_STATUSES:
+            raise BoardError(f"unknown fact status: {status!r}")
         with self._write() as db:
             stored = db.execute(
                 "SELECT * FROM facts WHERE fact_id=?", (fact_id,)).fetchone()
@@ -635,17 +750,27 @@ class RouterBoard:
                 if self._same_fact(saved, fact):
                     return saved
                 raise BoardError(f"fact id {fact_id!r} already has different data")
+            # Facts always belong to the environment epoch they were written
+            # in; the writer cannot claim an older one, which keeps the
+            # "no active conclusion below the current epoch" invariant.
+            challenge_row = db.execute(
+                "SELECT epoch FROM challenges WHERE code=?",
+                (fact.challenge_code,)).fetchone()
+            epoch = (int(challenge_row["epoch"]) if challenge_row is not None
+                     else int(fact.epoch))
             db.execute(
                 """INSERT INTO facts(fact_id, challenge_code, kind, statement,
-                    evidence_ref, source_worker, confidence, created_at)
-                   VALUES(?,?,?,?,?,?,?,?)""",
+                    evidence_ref, source_worker, confidence, created_at,
+                    epoch, status)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (fact_id, fact.challenge_code, fact.kind, fact.statement,
                  fact.evidence_ref, fact.source_worker, fact.confidence,
-                 created_at))
+                 created_at, epoch, status))
             self._insert_event(
                 db, "fact_added",
                 {"fact_id": fact_id, "challenge_code": fact.challenge_code,
-                 "kind": fact.kind}, created_at)
+                 "kind": fact.kind, "epoch": epoch, "status": status},
+                created_at)
             row = db.execute(
                 "SELECT * FROM facts WHERE fact_id=?", (fact_id,)).fetchone()
         return self._row_to_fact(row)
@@ -685,7 +810,8 @@ class RouterBoard:
             fact_id=row["fact_id"], challenge_code=row["challenge_code"],
             kind=row["kind"], statement=row["statement"],
             evidence_ref=row["evidence_ref"], source_worker=row["source_worker"],
-            confidence=row["confidence"], created_at=row["created_at"])
+            confidence=row["confidence"], created_at=row["created_at"],
+            epoch=row["epoch"], status=row["status"])
 
     # leases
     def _expire_leases(self, db: sqlite3.Connection, now: float) -> None:

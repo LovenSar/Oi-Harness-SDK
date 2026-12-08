@@ -444,10 +444,15 @@ class RouterSupervisor:
         # listings; ``upsert_challenges`` overwrites them before the loop.
         previous_flags = {challenge.code: challenge.correct_flags
                           for challenge in self.board.list_challenges()}
-        upsert_items = [
-            replace(item, correct_flags=0)
-            if str(getattr(item, "code", "")) in replay_open else item
-            for item in remote]
+        upsert_items = []
+        for item in remote:
+            # Carry the observed instance handle so the board can detect a
+            # container replaced underneath an unchanged challenge row.
+            observed_instance = self._instance_id_for(item)
+            if str(getattr(item, "code", "")) in replay_open:
+                item = replace(item, correct_flags=0)
+            upsert_items.append(replace(
+                item, instance_id=str(observed_instance or item.instance_id)))
         changed = self.board.upsert_challenges(upsert_items)
         solved_now = 0
         for item in remote:

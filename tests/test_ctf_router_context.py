@@ -21,10 +21,18 @@ def board(tmp_path):
 
 def make_fact(fact_id: str, statement: str, kind: str = "confirmed", *,
               code: str = "C1", created_at: float = 1.0,
-              confidence: float = 1.0) -> Fact:
+              confidence: float = 1.0,
+              evidence_ref: str | None = None) -> Fact:
+    """Build a fact with a default evidence ref.
+
+    Conclusions now require evidence at the write gate; pass ``evidence_ref=""``
+    only when a test wants to exercise that rejection.
+    """
     return Fact(fact_id=fact_id, challenge_code=code, kind=kind,
-                statement=statement, created_at=created_at,
-                confidence=confidence)
+                statement=statement,
+                evidence_ref=(f"ev-{fact_id}" if evidence_ref is None
+                              else evidence_ref),
+                created_at=created_at, confidence=confidence)
 
 
 def make_report(worker_id: str, *, code: str = "C1", facts=(), flags=(),
