@@ -4,7 +4,7 @@
 
 # specs 形式化模型说明
 
-本目录登记 Oi-CTF-Harness 的运行时契约模型：九个 TLA+ 状态模型与两个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
+本目录登记 Oi-CTF-Harness 的运行时契约模型：十个 TLA+ 状态模型与三个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
 当前模型索引：
 
@@ -17,8 +17,10 @@
 - **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
 - **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`oi_core/budget.py`（有界撤销与保留 quota）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
 - **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `oi_core/tasks/process_worker.py`。
+- **TLA+ 环境 epoch 与结论失效**：`EpochLifecycle.tla/.cfg`，检查重置/实例变更后 epoch 单调、旧结论不再 active、旧签名不进 avoid 集、平台 flag 回执不被降级，对应 `agent_runtime/domains/ctf_router/board.py`（`_bump_epoch`、`reset_challenge_progress`、`add_fact`）与 `handoff.py`（`build_dossier`）。
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
 - **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
+- **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `agent_runtime/domains/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
 
 ## 近期内核改动不变量登记
 
@@ -154,6 +156,27 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 | PROC-L3 | `PropResultEventuallyReaped` | worker 报告结果后，父侧最终回收进程树或 watchdog 在父崩溃后终止进程树。 |
 
 检查边界：单个 worker、至多一个后代、有界 attempts 与 IPC frame；模型要求 worker 在交付结果后继续存活，由父侧回收整树，若父进程先崩溃则由 watchdog 终止整树。将 Windows Job Object/POSIX process group 抽象为 containment、整树终止与 parent-crash watchdog，不证明操作系统 API 本身正确。工具 RPC 仅抽象父侧“在执行”状态及未知副作用，未证明 handler 的终止时间、权限策略完整性或外部副作用可撤销；这些由实现审查与定向测试补充。当前 TLC 配置为 `MaxAttempts=2`、`MaxFrames=2`；实测结果随任务验收档案记录。
+
+### EPO：环境 epoch 与结论失效（D1）
+
+实现位置：`agent_runtime/domains/ctf_router/board.py` 的 `_bump_epoch`、`reset_challenge_progress`、`upsert_challenges`、`add_fact`，`handoff.py` 的 `build_dossier`，`context.py` 的 `_fact_priority`/`_label_fact`。检查名位于 `EpochLifecycle.cfg:6-13`，表达式位于 `EpochLifecycle.tla`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| EPO-01 | `InvFactStatusDomain` | 每个 fact 的 status 落在 `{active, stale, reverify}` 或未写入。 |
+| EPO-02 | `InvNoActiveConclusionBelowEpoch` | 不存在 `status=active` 且 `epoch<current` 的结论类 fact（I2 核心）。 |
+| EPO-03 | `InvFlagReceiptAlwaysActive` | `flag_correct` 是平台权威回执，任何可达状态下都不被降级。 |
+| EPO-04 | `InvNoStaleSignatureForbidden` | 旧 epoch 的 intent 签名不出现在当前 avoid 集（硬堵通道，I2）。 |
+| EPO-05 | `InvNoStaleTechniqueForbidden` | 旧 epoch 的非活跃 intent 技术同样不进 avoid 集。 |
+| EPO-06 | `InvForbiddenIsCurrent` | avoid 集里的每个签名都能被当前 epoch 的尝试解释（不凭空多出）。 |
+
+检查边界：`FactIds={"f1","f2"}`、`IntentIds={"i1","i2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`，`CHECK_DEADLOCK FALSE` 不计入通过。实测 TLC 2.19（`tools\tlc-epoch-lifecycle.log`）为 132,369 generated / 36,848 distinct / depth 10，退出码 0，6 条不变量无反例。模型把"结论类"抽象为 `kind ∉ {flag_correct}` 两个取值，不覆盖 `stale` 与 `reverify` 的文案呈现差异，也不覆盖并发写入与 SQLite 事务边界。
+
+阴性对照：仓库外临时副本把 avoid 集的 epoch 过滤去掉，TLC 在第 4 个状态报 `InvNoStaleSignatureForbidden` 违反（`epoch=1`、`forbidden={"sig-1"}`、`i1.at=0`），退出码 12。对照只在临时副本进行，仓库内模型未改。
+
+关系完整性由 `EpochFacts.als` 覆盖（`tools\alloy-epoch-facts.log`，solver sat4j，scope 5）：`ConclusionHasResolvableEvidence`、`NoStaleActiveConclusion`、`AvoidHoldsNoOldEpochRoute` 三条 check 全部 `UNSAT`；`SomeConclusionExists` 为 `SAT`（1/1），确认模型非空、不是靠空集放水。两条阴性对照分别去掉"结论必须带证据"与"avoid 由当前 epoch 派生"规则，对应 check 各变 `SAT`（1/1），其余断言不受影响。
+
+未接入 CI：`.github/workflows/verify.yml` 的 `formal-specs` 作业尚未登记这两个模型，本轮只在本地以 `specs\tools\*` 手工复现。接入需同步 SHA256 校验清单与作业模型列表。
 
 ## 统一失败工件格式
 
@@ -514,6 +537,9 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 本轮 TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期与有界 journal 封口模型 | 2026-12-02 TLC：10,003 generated / 2,389 distinct / depth 14，无反例；包含已封口但在途写入的 unknown 状态 |
 | `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.cfg` | 异步桥资源封口、未知副作用及 quota 保留不变量 | 2026-12-02 TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\EpochLifecycle.tla` | TLA+ 环境 epoch 与结论失效模型 | 2026-12-08 TLC：132,369 generated / 36,848 distinct / depth 10，无反例 |
+| `C:\work\Oi-CTF-Harness\specs\EpochLifecycle.cfg` | D1 六条不变量清单（EPO-01 – EPO-06） | TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\EpochFacts.als` | Alloy fact/intent/epoch/evidence 引用完整性模型 | 2026-12-08：3 check UNSAT，非空 run SAT |
 | `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
 | `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |
 | `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
@@ -527,5 +553,9 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\tools\probe2-receipt.json` | 阴性对照结构化回执（SAT） | 工具链自检证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\probe2-solution.md` | 阴性对照反例明细 | 工具链自检证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-probe2.log` | 阴性对照原始输出 | 工具链自检证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\tlc-epoch-lifecycle.log` | EpochLifecycle 的 TLC 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-epoch-facts.log` | EpochFacts 的 Alloy 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-receipt.json` | EpochFacts 结构化回执（sat4j / scope 5） | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-solution.md` | EpochFacts 非空实例（`SomeConclusionExists` SAT）明细 | 机器验证证据 |
 
 备注：Alloy CLI 每次运行会在 spec 旁边生成以模块名命名的回执目录（如 `LedgerIntegrity\`、`probe2\`）；本次已把其中证据文件归拢到 `tools\`，可再生的状态缓存与空目录未保留。
