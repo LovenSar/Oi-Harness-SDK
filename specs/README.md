@@ -4,7 +4,7 @@
 
 # specs 形式化模型说明
 
-本目录登记 Oi-CTF-Harness 的运行时契约模型：十个 TLA+ 状态模型与三个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
+本目录登记 Oi-CTF-Harness 的运行时契约模型：十一个 TLA+ 状态模型与三个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
 当前模型索引：
 
@@ -18,6 +18,7 @@
 - **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`oi_core/budget.py`（有界撤销与保留 quota）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
 - **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `oi_core/tasks/process_worker.py`。
 - **TLA+ 环境 epoch 与结论失效**：`EpochLifecycle.tla/.cfg`，检查重置/实例变更后 epoch 单调、旧结论不再 active、旧签名不进 avoid 集、平台 flag 回执不被降级，对应 `agent_runtime/domains/ctf_router/board.py`（`_bump_epoch`、`reset_challenge_progress`、`add_fact`）与 `handoff.py`（`build_dossier`）。
+- **TLA+ 周期审查员与平台回执**：`ReviewerPass.tla/.cfg`，检查 reviewer 只能降级结论、不能创建或撤销平台 solved、epoch 不回退，对应 `board.py`（`mark_fact_reverify`、`add_fact`）与 `supervisor.py`（`_reviewer_pass`、`_apply_reviewer_advice`）。
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
 - **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
 - **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `agent_runtime/domains/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
@@ -177,6 +178,26 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 关系完整性由 `EpochFacts.als` 覆盖（`tools\alloy-epoch-facts.log`，solver sat4j，scope 5）：`ConclusionHasResolvableEvidence`、`NoStaleActiveConclusion`、`AvoidHoldsNoOldEpochRoute` 三条 check 全部 `UNSAT`；`SomeConclusionExists` 为 `SAT`（1/1），确认模型非空、不是靠空集放水。两条阴性对照分别去掉"结论必须带证据"与"avoid 由当前 epoch 派生"规则，对应 check 各变 `SAT`（1/1），其余断言不受影响。
 
 未接入 CI：`.github/workflows/verify.yml` 的 `formal-specs` 作业尚未登记这两个模型，本轮只在本地以 `specs\tools\*` 手工复现。接入需同步 SHA256 校验清单与作业模型列表。
+
+### REV：周期审查员与平台回执（D2）
+
+实现位置：`agent_runtime/domains/ctf_router/reviewer.py`（动作表与角色 prompt）、`supervisor.py` 的 `_reviewer_pass`/`_reviewer_brief`/`_apply_reviewer_advice`、`board.py` 的 `mark_fact_reverify`。检查名位于 `ReviewerPass.cfg:6-12`，表达式位于 `ReviewerPass.tla`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| REV-01 | `InvFlagsStayActive` | 平台 flag 回执在 reviewer 动作与 epoch 变更下都保持 active。 |
+| REV-02 | `InvReverifyIsConclusion` | 只有结论类 fact 能进入 `reverify`；回执永远进不去。 |
+| REV-03 | `InvSolvedStaysSolved` | 平台一旦判 solved，模型内没有任何动作能撤销它。 |
+| REV-04 | `InvSolvedComesFromPlatform` | 不存在没有平台事件支撑的 solved。 |
+| REV-05 | `PropEpochNeverDecreases` | epoch 在包含 stuttering 步的任意步上都不回退。 |
+
+检查边界：`FactIds={"f1","f2"}`、`ChallengeIds={"c1","c2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`；实测 TLC 2.19（`tools\tlc-reviewer-pass.log`）为 37 generated / 18 distinct / depth 5，退出码 0，四条不变量与一条时序性质无反例。模型只表达"动作能改什么"，不覆盖响应解析、超时与 token 预算——这些由 `tests/test_ctf_router_reviewer.py` 的 13 条定向测试覆盖。
+
+阴性对照（均在仓库外临时副本）：
+1. 给 reviewer 增加一个撤销 solved 的动作 `ReviewerUnsolve`，TLC 在第 3 个状态报 `InvSolvedStaysSolved` 违反（`c1` 由 `ever_solved` 成员被改回 FALSE），退出码 12。
+2. 把 `ReviewerReverify` 的 kind 前提放宽到任意非空 fact，TLC 在第 3 个状态报回执被置 `reverify`，退出码 12。
+
+这两条对照说明"reviewer 不夺平台权威"不是靠 prompt 自律，而是动作集合本身没有那条边。
 
 ## 统一失败工件格式
 
@@ -540,6 +561,8 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\EpochLifecycle.tla` | TLA+ 环境 epoch 与结论失效模型 | 2026-12-08 TLC：132,369 generated / 36,848 distinct / depth 10，无反例 |
 | `C:\work\Oi-CTF-Harness\specs\EpochLifecycle.cfg` | D1 六条不变量清单（EPO-01 – EPO-06） | TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\EpochFacts.als` | Alloy fact/intent/epoch/evidence 引用完整性模型 | 2026-12-08：3 check UNSAT，非空 run SAT |
+| `C:\work\Oi-CTF-Harness\specs\ReviewerPass.tla` | TLA+ 周期审查员与平台回执模型 | 2026-12-08 TLC：37 generated / 18 distinct / depth 5，无反例 |
+| `C:\work\Oi-CTF-Harness\specs\ReviewerPass.cfg` | D2 四条不变量 + 一条时序性质（REV-01 – REV-05） | TLC 退出码 0 |
 | `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
 | `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |
 | `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
@@ -557,5 +580,6 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\tools\alloy-epoch-facts.log` | EpochFacts 的 Alloy 实跑原始输出 | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-receipt.json` | EpochFacts 结构化回执（sat4j / scope 5） | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-solution.md` | EpochFacts 非空实例（`SomeConclusionExists` SAT）明细 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\tlc-reviewer-pass.log` | ReviewerPass 的 TLC 实跑原始输出 | 机器验证证据 |
 
 备注：Alloy CLI 每次运行会在 spec 旁边生成以模块名命名的回执目录（如 `LedgerIntegrity\`、`probe2\`）；本次已把其中证据文件归拢到 `tools\`，可再生的状态缓存与空目录未保留。
