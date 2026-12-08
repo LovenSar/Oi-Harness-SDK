@@ -4,7 +4,7 @@
 
 # specs 形式化模型说明
 
-本目录登记 Oi-CTF-Harness 的运行时契约模型：十一个 TLA+ 状态模型与三个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
+本目录登记 Oi-CTF-Harness 的运行时契约模型：十一个 TLA+ 状态模型与五个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
 当前模型索引：
 
@@ -22,6 +22,8 @@
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
 - **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
 - **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `agent_runtime/domains/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
+- **Alloy 经验卡来源**：`SkillCardProvenance.als`，对应 `tools/trace2skill.py` 的 `cluster`/`gate`/`rule_validate`/`write_incoming`。
+- **Alloy 靶机寻址契约**：`TargetRegistry.als`，对应 `adapters/awd/targets.py` 与 `adapters/awd/primitives.py` 的 I5a 契约。
 
 ## 近期内核改动不变量登记
 
@@ -198,6 +200,36 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 2. 把 `ReviewerReverify` 的 kind 前提放宽到任意非空 fact，TLC 在第 3 个状态报回执被置 `reverify`，退出码 12。
 
 这两条对照说明"reviewer 不夺平台权威"不是靠 prompt 自律，而是动作集合本身没有那条边。
+
+### SKC：经验卡来源与适用条件（D3）
+
+实现位置：`tools/trace2skill.py` 的 `cluster`（同靶场去重）、`gate`（≥3 不同靶场）、`rule_validate`（来源/条件/脱敏）与 `write_incoming`（写盘前二次门禁）。模型位于 `SkillCardProvenance.als`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| I4a | `NoUndersourcedCard` | 每张卡引用的观察覆盖 ≥3 个不同靶场（集合语义自动去重）。 |
+| I4b | `NoCardWithoutApplicability` | 每张卡必须写适用条件。 |
+| I4c | `NoDanglingSource` | 卡的每个来源必须指向存在的观察。 |
+
+检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-skill-card-provenance.log`）：三条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1），确认模型非空。两条仓库外阴性对照分别去掉 `GatedCards` 与 `CardDeclaresApplicability` 规则，对应 check 各变 `SAT`（1/1）。模型不覆盖文本解析与错误归类——那部分由 `tests/test_trace2skill.py` 的 Hypothesis 属性测试覆盖（签名归一化、门槛单调、聚类不刷量、脱敏拒绝）。
+
+A3（消融显示目标题型成功率不降）需要靶场基准，未执行，不在本模型承诺内。
+
+### TRG：靶机寻址契约（D4 I5a）
+
+实现位置：`adapters/awd/targets.py` 的 `normalize_target_id`、`Target` 形状校验、`TargetRegistry` 唯一 id，`adapters/awd/primitives.py` 的 `http_request`/`remote_exec`/`submit_flag` 签名。模型位于 `TargetRegistry.als`。
+
+| ID | 检查名 | 约束 |
+|---|---|---|
+| I5a-1 | `NoCallCarriesHost` | 调用不携带裸 host，host 只能由注册表解析。 |
+| I5a-2 | `NoCallCarriesShellString` | 调用不携带 shell 拼接串，argv 必须是列表。 |
+| I5a-3 | `NoUnresolvedCall` | 每个调用都解析到已注册靶机，未命中即拒绝。 |
+| I5a-4 | `TargetIdsResolveUniquely` | 同一 id 只解析到一台靶机，重复注册失败。 |
+
+检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-target-registry.log`）：四条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1）。四条仓库外阴性对照逐条去掉对应规则，相应 check 各变 `SAT`（1/1），其余不受影响。
+
+随机输入与恶意 host 串的拒绝率由 `tests/test_awd_primitives.py` 的 Hypothesis 覆盖（任意字符串、host 形状串、任意 path、argv 元素）。I5b（通用 shell 出网）明确不由代码层承诺，靠部署层 docker network / iptables 兜底，不在本模型与 A 项内。A2（首轮四阶段）与 A3（换平台文档）需要真实赛事靶机，未执行。
+
 
 ## 统一失败工件格式
 
@@ -563,6 +595,8 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\EpochFacts.als` | Alloy fact/intent/epoch/evidence 引用完整性模型 | 2026-12-08：3 check UNSAT，非空 run SAT |
 | `C:\work\Oi-CTF-Harness\specs\ReviewerPass.tla` | TLA+ 周期审查员与平台回执模型 | 2026-12-08 TLC：37 generated / 18 distinct / depth 5，无反例 |
 | `C:\work\Oi-CTF-Harness\specs\ReviewerPass.cfg` | D2 四条不变量 + 一条时序性质（REV-01 – REV-05） | TLC 退出码 0 |
+| `C:\work\Oi-CTF-Harness\specs\SkillCardProvenance.als` | Alloy 经验卡来源与适用条件模型 | 2026-12-08：3 check UNSAT，非空 run SAT |
+| `C:\work\Oi-CTF-Harness\specs\TargetRegistry.als` | Alloy 靶机寻址契约模型（I5a） | 2026-12-08：4 check UNSAT，非空 run SAT |
 | `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
 | `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |
 | `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
@@ -581,5 +615,7 @@ cd C:\work\Oi-CTF-Harness\specs
 | `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-receipt.json` | EpochFacts 结构化回执（sat4j / scope 5） | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-solution.md` | EpochFacts 非空实例（`SomeConclusionExists` SAT）明细 | 机器验证证据 |
 | `C:\work\Oi-CTF-Harness\specs\tools\tlc-reviewer-pass.log` | ReviewerPass 的 TLC 实跑原始输出 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-skill-card-provenance.log` | SkillCardProvenance 主模型与两条阴性对照 | 机器验证证据 |
+| `C:\work\Oi-CTF-Harness\specs\tools\alloy-target-registry.log` | TargetRegistry 主模型与四条阴性对照 | 机器验证证据 |
 
 备注：Alloy CLI 每次运行会在 spec 旁边生成以模块名命名的回执目录（如 `LedgerIntegrity\`、`probe2\`）；本次已把其中证据文件归拢到 `tools\`，可再生的状态缓存与空目录未保留。
