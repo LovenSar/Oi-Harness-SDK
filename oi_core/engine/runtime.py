@@ -643,6 +643,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
     def _observe_lifecycle(self, previous: LifecycleState,
                            target: LifecycleState) -> None:
         """Record one legal lifecycle transition. Observation never decides."""
+        if self.journal is not None and getattr(self, "_journal_run_finished", False):
+            return
         try:
             self._emit("lifecycle_transition", previous=previous.value,
                        target=target.value, turn=getattr(self, "_turns_seen", 0))

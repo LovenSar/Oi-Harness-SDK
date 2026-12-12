@@ -1245,7 +1245,8 @@ class RunLoopMixin:
         self._turn_id = ""
         self._emit_run_summary(totals, usage)
         if journal_started:
-            self._journal_finish_run(totals, calls_seen, results_seen, usage)
+            self._journal_run_finished = self._journal_finish_run(
+                totals, calls_seen, results_seen, usage)
         self._close_lifecycle(totals.status)
         self._run_lifecycle_hooks(totals.status, totals.error, totals.error_kind, totals.turns)
         try:
@@ -1316,12 +1317,15 @@ class RunLoopMixin:
 
     def _journal_finish_run(self, totals: _RunTotals, calls_seen: list[ToolCall],
                             results_seen: list[ToolResult],
-                            usage: Mapping[str, Any]) -> None:
+                            usage: Mapping[str, Any]) -> bool:
         # 批量缓冲在 finish_run 前落库；关键事件已在 _emit 直写，此处只刷非关键。
         self._flush_event_buffer()
         # 触发点④：finish_run 之前落最后一次 checkpoint，供下次启动按 E2 顺序恢复。
         self._save_checkpoint("before_finish", totals.turns,
                               unfinished_calls=_unfinished_ids(calls_seen, results_seen))
+        totals.status, totals.error = self._persistence_override(totals.status, totals.error)
+        # checkpoint_saved 在此前 flush 后发出，须在 finish_run 结束写入前落盘。
+        self._flush_event_buffer()
         try:
             self.journal.finish_run(
                 self.session_id, self.run_id, totals.status.value,
@@ -1339,9 +1343,11 @@ class RunLoopMixin:
                                    if totals.output_usage_complete else None),
                  **usage},
             )
+            return True
         except Exception as exc:
             totals.status = RunStatus.PERSISTENCE_ERROR
             totals.error = f"runtime journal failed while finishing: {type(exc).__name__}: {exc}"[:1000]
+            return False
 
     def _finish_text_turn(self, intent, response, status, error, error_kind,
                           turns: int) -> tuple[str, RunStatus, str, str]:
