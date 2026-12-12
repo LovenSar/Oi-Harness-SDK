@@ -16,6 +16,7 @@ from ..context._core import (
 from ..contracts import ModelRequestContext, ModelResponse, ProtocolError, RunStatus
 from ..errors import ModelErrorKind, ModelRequestError
 from ..context.llm_compact import LlmAutoCompactor
+from ..observability.diagnostics import timed_phase
 from .adapters import _context_output_limit, _estimate_request_tokens
 from .hooks import CompactHookContext
 
@@ -251,14 +252,26 @@ class ContextPrepMixin:
         attempts_before = budget.attempts_used
         started = time.monotonic()
         budget.begin_request()
+        self._emit_budget_snapshot("request_prepared", token_reservation=reservation)
+        diagnostic_request = self._diagnostic_model_request_started("compaction")
         response = None
         try:
             def reserve_attempt() -> bool:
                 # An adapter may wait before admitting a retry. Recheck the run
                 # stop gate at each admission, not only before entering it.
-                if self._stop_status() is not None:
+                stopped = self._stop_status()
+                if stopped is not None:
+                    self._emit_budget_snapshot(
+                        "attempt_rejected", token_reservation=reservation,
+                        reason=stopped.value)
                     return False
-                return budget.reserve_attempt(reservation)
+                admitted = budget.reserve_attempt(reservation)
+                self._emit_budget_snapshot(
+                    "reserved" if admitted else "attempt_rejected",
+                    attempt_number=budget.attempts_used if admitted else None,
+                    token_reservation=reservation,
+                    reason="" if admitted else budget.exhausted_reason)
+                return admitted
 
             contextual = getattr(self.model, "complete_with_context", None)
             if callable(contextual):
@@ -269,7 +282,9 @@ class ContextPrepMixin:
                         output_limit,
                         capabilities=getattr(self, "_model_capabilities", None),
                         reasoning_effort=getattr(self, "reasoning_effort", None),
-                        allow_tool_calls=False))
+                        allow_tool_calls=False,
+                        on_observation=self._model_observation_callback(
+                            diagnostic_request)))
             else:
                 if not reserve_attempt():
                     raise ModelRequestError(
@@ -285,8 +300,17 @@ class ContextPrepMixin:
             # Charge each attempt's reservation and keep aggregate usage unknown.
             attempt_usage = (None, None) if attempts > 1 else (
                 response.input_tokens, response.output_tokens)
-            budget.settle_request(*attempt_usage)
+            settled = budget.settle_request(*attempt_usage)
+            self._emit_budget_snapshot(
+                "settled", input_tokens=attempt_usage[0],
+                output_tokens=attempt_usage[1], settled_tokens=settled)
+            self._diagnostic_model_request_finished(
+                diagnostic_request, "completed")
         except Exception as exc:
+            error_category = getattr(getattr(exc, "kind", None), "value", None)
+            self._diagnostic_model_request_finished(
+                diagnostic_request, "failed",
+                error_category or type(exc).__name__)
             attempts = budget.attempts_used - attempts_before
             # A later retry error can report only its own usage. Earlier
             # attempts remain unknown, so settle the full reservation instead.
@@ -294,7 +318,10 @@ class ContextPrepMixin:
                 getattr(exc, "input_tokens", None),
                 getattr(exc, "output_tokens", None)))
             try:
-                budget.settle_request(*attempt_usage)
+                settled = budget.settle_request(*attempt_usage)
+                self._emit_budget_snapshot(
+                    "settled", input_tokens=attempt_usage[0],
+                    output_tokens=attempt_usage[1], settled_tokens=settled)
             finally:
                 totals = getattr(self, "_active_run_totals", None)
                 if totals is not None:
@@ -477,6 +504,11 @@ class ContextPrepMixin:
                 "retryable": False if circuit_open else True}
 
     def _prepare_context_window(self, request_messages, micro_compacted) -> dict[str, Any]:
+        with timed_phase(self, "context_window"):
+            return self._prepare_context_window_inner(request_messages, micro_compacted)
+
+    def _prepare_context_window_inner(self, request_messages,
+                                     micro_compacted) -> dict[str, Any]:
         last_error: Exception = CompactionError("context compaction failed")
         for attempt in range(2):
             if self._stop_status() is not None:

@@ -28,6 +28,7 @@ from ..tools._core import (
     validate_tool_call,
 )
 from ..transport.json_codec import dumps
+from ..observability.diagnostics import timed_phase
 
 
 _IMMUTABLE_ARG_TYPES = (str, int, float, bool, type(None))
@@ -538,6 +539,11 @@ class ToolExecutionMixin:
 
     def _execute_calls(self, calls: Sequence[ToolCall],
                        stream: bool = False) -> list[ToolResult]:
+        with timed_phase(self, "tool_execute", call_count=len(calls)):
+            return self._execute_calls_inner(calls, stream)
+
+    def _execute_calls_inner(self, calls: Sequence[ToolCall],
+                             stream: bool = False) -> list[ToolResult]:
         # D8 入队签名预留：stream 当前不改变整批执行语义。
         self._prepared_calls = {}
         self._tool_timings = {}

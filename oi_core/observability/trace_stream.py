@@ -290,36 +290,52 @@ def _runtime_type(kind: str) -> str:
     return RUNTIME_TYPE.get(kind, kind)
 
 
-def _turn_numbers(connection: sqlite3.Connection,
-                  session_id: str) -> dict[str, int]:
-    """Map a runtime ``turn_id`` to the model-call counter carried by its start."""
-    turns: dict[str, int] = {}
-    for row in connection.execute(
-            "SELECT turn_id, payload_json FROM events "
-            "WHERE session_id=? AND kind='model_started' ORDER BY sequence",
-            (session_id,)):
-        payload = _decode(row["payload_json"], {})
-        turn = payload.get("turn")
-        if type(turn) is int:
-            turns[str(row["turn_id"] or "")] = turn
+def _turn_numbers(connection: sqlite3.Connection, session_id: str,
+                  rows: list[sqlite3.Row]) -> dict[tuple[str, str], int]:
+    """Resolve turn numbers only for the run/turn pairs on this page."""
+    keys = sorted({(str(row["run_id"] or ""), str(row["turn_id"] or ""))
+                   for row in rows if row["turn_id"]})
+    turns: dict[tuple[str, str], int] = {}
+    # Stay below SQLite builds with the traditional 999-variable limit.
+    for offset in range(0, len(keys), 400):
+        batch = keys[offset:offset + 400]
+        predicates = " OR ".join("(run_id=? AND turn_id=?)" for _ in batch)
+        parameters: list[Any] = [session_id]
+        for run_id, turn_id in batch:
+            parameters.extend((run_id, turn_id))
+        query = (
+            "SELECT run_id, turn_id, payload_json FROM events "
+            "WHERE session_id=? AND kind='model_started' AND (" + predicates + ") "
+            "ORDER BY sequence"
+        )
+        for row in connection.execute(query, parameters):
+            payload = _decode(row["payload_json"], {})
+            turn = payload.get("turn")
+            if type(turn) is int:
+                key = (str(row["run_id"] or ""), str(row["turn_id"] or ""))
+                turns[key] = turn
     return turns
 
 
-def _runtime_event(row: sqlite3.Row, turns: Mapping[str, int]) -> dict[str, Any]:
+def _runtime_event(row: sqlite3.Row,
+                   turns: Mapping[tuple[str, str], int]) -> dict[str, Any]:
     kind = str(row["kind"] or "")
     payload = _decode(row["payload_json"], {})
     turn = payload.get("turn") if isinstance(payload, Mapping) else None
+    run_id = str(row["run_id"] or "")
+    turn_id = str(row["turn_id"] or "")
     if type(turn) is not int:
-        turn = turns.get(str(row["turn_id"] or ""))
+        turn = turns.get((run_id, turn_id))
     event_type = _runtime_type(kind)
     return {
         "seq": row["sequence"],
         "time": row["created_at"],
+        "run_id": run_id,
         "type": event_type,
         "kind": kind,
         "turn": turn,
         "step": 1 if turn is not None else None,
-        "turnId": str(row["turn_id"] or ""),
+        "turnId": turn_id,
         "lane": RUNTIME_LANE.get(event_type, 0),
         "summary": _runtime_summary(kind, payload if isinstance(payload, Mapping) else {}),
         "data": payload,
@@ -327,7 +343,8 @@ def _runtime_event(row: sqlite3.Row, turns: Mapping[str, int]) -> dict[str, Any]
 
 
 def runtime_trace_page(db_path: str | Path, session_id: str = "",
-                       after: Any = 0, limit: Any = DEFAULT_LIMIT) -> dict[str, Any]:
+                       after: Any = 0, limit: Any = DEFAULT_LIMIT, *,
+                       run_id: str = "", from_start: bool = False) -> dict[str, Any]:
     """Read one page of normalized runtime events for one session.
 
     ``session_id`` selects one session; an empty value picks the most recently
@@ -335,6 +352,8 @@ def runtime_trace_page(db_path: str | Path, session_id: str = "",
     """
     after_value = _bounded_after(after)
     limit_value = _bounded_limit(limit)
+    run_id = str(run_id or "")
+    from_start = bool(from_start)
     has_older = False
     connection = _connect(db_path)
     if connection is None:
@@ -359,23 +378,38 @@ def runtime_trace_page(db_path: str | Path, session_id: str = "",
             return {"available": False, "source": "worker", "reason": "session_missing",
                     "events": [], "rows": [], "cursor": after_value,
                     "has_more": False, "has_older": False}
-        if after_value <= 0:
+        where = "session_id=?"
+        parameters: list[Any] = [session_id]
+        if run_id:
+            where += " AND run_id=?"
+            parameters.append(run_id)
+        if from_start:
+            if after_value > 0:
+                where += " AND sequence>?"
+                parameters.append(after_value)
             rows = list(connection.execute(
                 "SELECT sequence, run_id, turn_id, kind, payload_json, created_at "
-                "FROM events WHERE session_id=? ORDER BY sequence DESC LIMIT ?",
-                (session_id, limit_value + 1)))
+                f"FROM events WHERE {where} ORDER BY sequence LIMIT ?",
+                (*parameters, limit_value + 1)))
+            has_older = False
+        elif after_value <= 0:
+            rows = list(connection.execute(
+                "SELECT sequence, run_id, turn_id, kind, payload_json, created_at "
+                f"FROM events WHERE {where} ORDER BY sequence DESC LIMIT ?",
+                (*parameters, limit_value + 1)))
             rows.reverse()
             has_older = len(rows) > limit_value
             if has_older:
                 rows = rows[1:]
         else:
             has_older = False
+            where += " AND sequence>?"
+            parameters.append(after_value)
             rows = list(connection.execute(
                 "SELECT sequence, run_id, turn_id, kind, payload_json, created_at "
-                "FROM events WHERE session_id=? AND sequence>? "
-                "ORDER BY sequence LIMIT ?",
-                (session_id, after_value, limit_value + 1)))
-        turns = _turn_numbers(connection, session_id) if rows else {}
+                f"FROM events WHERE {where} ORDER BY sequence LIMIT ?",
+                (*parameters, limit_value + 1)))
+        turns = _turn_numbers(connection, session_id, rows) if rows else {}
     except sqlite3.Error as exc:
         return {"available": False, "source": "worker", "reason": "journal_invalid",
                 "error": str(exc)[:300], "events": [], "rows": [],

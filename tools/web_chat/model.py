@@ -107,6 +107,19 @@ _REQUEST_CANCEL: ContextVar[Any] = ContextVar(
 _REQUEST_ATTEMPTS: ContextVar[list[int] | None] = ContextVar(
     "_web_chat_request_attempts", default=None
 )
+_REQUEST_OBSERVE: ContextVar[Callable[[str, Mapping[str, Any]], None] | None] = ContextVar(
+    "_web_chat_request_observe", default=None
+)
+
+
+def _report_observation(kind: str, **payload: Any) -> None:
+    observer = _REQUEST_OBSERVE.get()
+    if observer is None:
+        return
+    try:
+        observer(kind, payload)
+    except Exception:
+        pass
 
 
 def _clean_text(value: Any) -> str:
@@ -493,6 +506,10 @@ class OpenAIChatAdapter:
                 retryable=False,
                 request_attempts=err.request_attempts,
             ) from err
+        _report_observation(
+            "model_retry", scope="adapter", attempt=attempt_index + 1,
+            next_attempt=attempt_index + 2, delay_seconds=delay,
+            error_category=err.kind.value)
 
     def _request_headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         merged = dict(self.extra_headers)
@@ -536,6 +553,9 @@ class OpenAIChatAdapter:
                     request_attempts=attempt - 1,
                 )
             try:
+                _report_observation(
+                    "model_attempt", scope="adapter", phase="started",
+                    attempt=attempt)
                 status, resp_headers, raw = request_bytes(
                     method,
                     url,
@@ -647,6 +667,9 @@ class OpenAIChatAdapter:
             started_yielding = False
             response: Any = None
             try:
+                _report_observation(
+                    "model_attempt", scope="adapter", phase="started",
+                    attempt=attempt)
                 with stream_request(
                     "POST",
                     url,
@@ -869,15 +892,20 @@ class OpenAIChatAdapter:
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
         allow_tool_calls = getattr(request_context, "allow_tool_calls", True)
+        observer = getattr(request_context, "on_observation", None)
+        if not callable(observer):
+            observer = None
         self._raise_if_cancelled(cancel_event, request_attempts=0)
         deadline_token = _REQUEST_DEADLINE.set(deadline)
         reserve_token = _REQUEST_RESERVE.set(reserve)
         cancel_token = _REQUEST_CANCEL.set(cancel_event)
+        observe_token = _REQUEST_OBSERVE.set(observer)
         try:
             return self._complete(messages, limit, effort=effort,
                                   cancel_event=cancel_event,
                                   allow_tool_calls=allow_tool_calls)
         finally:
+            _REQUEST_OBSERVE.reset(observe_token)
             _REQUEST_CANCEL.reset(cancel_token)
             _REQUEST_RESERVE.reset(reserve_token)
             _REQUEST_DEADLINE.reset(deadline_token)

@@ -39,6 +39,10 @@ from ..context import (
 )
 from ..errors import ModelErrorKind, ModelRequestError
 from ..observability.event_policy import must_flush
+from ..observability.diagnostics import (
+    RuntimeDiagnostics,
+    is_diagnostic_event,
+)
 from ..policy import (
     CapabilityPolicy,
     PolicyDecision,
@@ -460,6 +464,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         micro_compact_min_saved_tokens: int = 256,
         auto_compact_max_consecutive_failures: int = 3,
         reasoning_effort: str | None = None,
+        diagnostics: bool = True,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -471,6 +476,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         """
         if not isinstance(task_id, str):
             raise TypeError("task_id must be a string")
+        if type(diagnostics) is not bool:
+            raise TypeError("diagnostics must be a boolean")
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
             raise ValueError("reasoning_effort must be a non-empty string or None")
@@ -625,6 +632,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._event_buffer: list[RuntimeEvent] = []
         # 非关键事件落盘失败被丢弃的计数；可选可观测字段，不进 _journal_error。
         self._dropped_events = 0
+        self._diagnostic_journal_drops = 0
+        self._diagnostics_enabled = diagnostics
+        self._diagnostics = RuntimeDiagnostics(self._emit)
+        self._diagnostic_request_lock = threading.Lock()
+        self._diagnostic_request_count = 0
         self._tool_timings: dict[str, float] = {}
         self._tool_seconds = 0.0
         # 崩溃兜底路径用于报告已跑轮次；正常路径每轮覆盖。
@@ -639,6 +651,148 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._emit(kind, **payload)
         except Exception:
             return
+
+    def _emit_diagnostic(self, kind: str, **payload: Any) -> None:
+        """Emit one allowlisted non-critical diagnostic without affecting a run."""
+        if not self._diagnostics_enabled:
+            return
+        if must_flush(kind):
+            self._diagnostics.note_drop()
+            return
+        self._diagnostics.emit(kind, **payload)
+
+    def _emit_budget_snapshot(self, phase: str, **details: Any) -> None:
+        try:
+            if not self._diagnostics_enabled:
+                return
+            budget = self.request_budget
+            payload = dict(details)
+            payload.update({
+                "phase": phase,
+                "max_attempts": budget.max_attempts,
+                "attempts_used": budget.attempts_used,
+                "attempts_remaining": budget.attempts_remaining,
+                "max_tokens": budget.max_tokens,
+                "tokens_used": budget.tokens_used,
+                "tokens_reserved": budget.tokens_reserved,
+                "tokens_remaining": budget.tokens_remaining,
+            })
+            self._emit_diagnostic("budget_snapshot", **payload)
+        except Exception:
+            try:
+                self._diagnostics.note_drop()
+            except Exception:
+                pass
+
+    def _diagnostic_model_request_started(self, purpose: str) -> int | None:
+        try:
+            if not self._diagnostics_enabled:
+                return None
+            with self._diagnostic_request_lock:
+                self._diagnostic_request_count += 1
+                request_number = self._diagnostic_request_count
+            self._emit_diagnostic(
+                "model_attempt", scope="logical", phase="started",
+                request=request_number, purpose=purpose)
+            return request_number
+        except Exception:
+            try:
+                self._diagnostics.note_drop()
+            except Exception:
+                pass
+            return None
+
+    def _diagnostic_model_request_finished(
+            self, request_number: int | None, phase: str,
+            error_category: str | None = None) -> None:
+        if request_number is None:
+            return
+        try:
+            self._emit_diagnostic(
+                "model_attempt", scope="logical", phase=phase,
+                request=request_number, error_category=error_category)
+        except Exception:
+            try:
+                self._diagnostics.note_drop()
+            except Exception:
+                pass
+
+    def _model_observation_callback(self, request_number: int | None):
+        try:
+            if (request_number is None or type(request_number) is not int
+                    or request_number < 1 or not self._diagnostics_enabled):
+                return None
+        except Exception:
+            try:
+                self._diagnostics.note_drop()
+            except Exception:
+                pass
+            return None
+
+        def observe(kind: str, payload: Mapping[str, Any]) -> None:
+            try:
+                if (type(kind) is not str
+                        or kind not in {"model_attempt", "model_retry"}
+                        or not isinstance(payload, Mapping)):
+                    raise ValueError("unsupported model observation")
+                if kind == "model_attempt":
+                    attempt = payload.get("attempt")
+                    if (payload.get("phase") != "started"
+                            or type(attempt) is not int
+                            or not 1 <= attempt <= (1 << 53) - 1):
+                        raise ValueError("invalid model attempt observation")
+                    safe_payload = {
+                        "scope": "adapter", "request": request_number,
+                        "phase": "started", "attempt": attempt,
+                    }
+                else:
+                    attempt = payload.get("attempt")
+                    next_attempt = payload.get("next_attempt")
+                    delay = payload.get("delay_seconds")
+                    category = payload.get("error_category")
+                    error_categories = {item.value for item in ModelErrorKind}
+                    if (type(attempt) is not int or type(next_attempt) is not int
+                            or not 1 <= attempt < (1 << 53) - 1
+                            or next_attempt != attempt + 1
+                            or type(delay) not in (int, float)
+                            or not math.isfinite(delay) or not 0 <= delay <= 86_400
+                            or type(category) is not str
+                            or category not in error_categories):
+                        raise ValueError("invalid model retry observation")
+                    safe_payload = {
+                        "scope": "adapter", "request": request_number,
+                        "attempt": attempt, "next_attempt": next_attempt,
+                        "delay_seconds": delay, "error_category": category,
+                    }
+                self._emit_diagnostic(kind, **safe_payload)
+            except Exception:
+                try:
+                    self._diagnostics.note_drop()
+                except Exception:
+                    pass
+
+        return observe
+
+    def _emit_diagnostics_summary(self) -> None:
+        try:
+            if not self._diagnostics_enabled:
+                return
+            with self._event_lock:
+                total_journal_dropped = self._dropped_events
+                journal_dropped = self._diagnostic_journal_drops
+            ordinary_dropped = max(0, total_journal_dropped - journal_dropped)
+            diagnostic_dropped = self._diagnostics.dropped_events
+            self._emit_diagnostic(
+                "diagnostics_summary",
+                dropped_events=ordinary_dropped,
+                diagnostic_dropped_events=diagnostic_dropped,
+                journal_dropped_events=journal_dropped,
+            )
+        except Exception:
+            try:
+                self._diagnostics.note_drop()
+            except Exception:
+                pass
 
     def _observe_lifecycle(self, previous: LifecycleState,
                            target: LifecycleState) -> None:
@@ -709,6 +863,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         except Exception:
             with self._event_lock:
                 self._dropped_events += 1
+                if is_diagnostic_event(kind):
+                    self._diagnostic_journal_drops += 1
             return
         with self._event_lock:
             self._sequence = max(self._sequence, event.sequence)
@@ -735,6 +891,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         except Exception:
             with self._event_lock:
                 self._dropped_events += len(pending)
+                self._diagnostic_journal_drops += sum(
+                    is_diagnostic_event(event.kind) for event in pending)
             return
         if persisted:
             with self._event_lock:

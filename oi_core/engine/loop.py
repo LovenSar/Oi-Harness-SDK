@@ -39,6 +39,7 @@ from .hooks import (
     UserPromptHookContext,
 )
 from ..observability.probes import message_shape, safe_metrics
+from ..observability.diagnostics import timed_phase
 from .adapters import _estimate_request_tokens
 from .control import ControlEvent, ControlState, ControlDecision, NextAction, decide_next
 from .intent import ResponseIntent, classify_response
@@ -372,14 +373,48 @@ class RunLoopMixin:
             return self._persistence_failure()
         return status, error
 
-    def _decide(self, event: ControlEvent, **facts: Any) -> ControlDecision:
-        """采集事实交 control 纯决策表；不发事件、不改状态。输入事件+分支事实，输出 ControlDecision；
-        前置 journal/deadline/cancel/budget 已可读；reason 仅兜底，异常串与记录文案由 loop 逐字保留。"""
-        state = ControlState(journal_error=self._journal_error,
+    def _control_state(self, **facts: Any) -> ControlState:
+        return ControlState(journal_error=self._journal_error,
             deadline_reached=self._stop_status() is RunStatus.DEADLINE_EXCEEDED,
             cancelled=self.cancel_event.is_set(), budget_exhausted=self.request_budget.exhausted,
             budget_reason=self.request_budget.exhausted_reason or "", **facts)
-        return decide_next(event, state)
+
+    def _decide(self, event: ControlEvent, **facts: Any) -> ControlDecision:
+        """采集事实交 control 纯决策表；不发事件、不改状态。输入事件+分支事实，输出 ControlDecision；
+        前置 journal/deadline/cancel/budget 已可读；reason 仅兜底，异常串与记录文案由 loop 逐字保留。"""
+        return decide_next(event, self._control_state(**facts))
+
+    def _decide_with_diagnostics(self, event: ControlEvent,
+                                 **facts: Any) -> ControlDecision:
+        """Run the same pure decision table and record only its safe input facts."""
+        state = self._control_state(**facts)
+        decision = decide_next(event, state)
+        self._emit_diagnostic(
+            "control_decision", event=event.value,
+            action=decision.action.value,
+            status=decision.status.value if decision.status is not None else None,
+            facts={
+                "journal_failed": bool(state.journal_error),
+                "deadline_reached": state.deadline_reached,
+                "cancelled": state.cancelled,
+                "budget_exhausted": state.budget_exhausted,
+                "budget_reason": state.budget_reason,
+                "connection_streak": state.connection_streak,
+                "fallback_threshold": state.fallback_threshold,
+                "fallback_available": state.fallback_available,
+                "targeted_recovery_used": state.targeted_recovery_used,
+                "compaction_circuit_open": state.compaction_circuit_open,
+                "side_effect_unknown": state.side_effect_unknown,
+                "approval_required": state.approval_required,
+                "approval_persist_failed": state.approval_persist_failed,
+                "turn": state.turn,
+                "max_turns": state.max_turns,
+                "needs_followup": state.needs_followup,
+                "model_budget_exhausted": state.model_budget_exhausted,
+                "retry_permitted": state.retry_permitted,
+                "repeated_failing_call": state.repeated_failing_call,
+            })
+        return decision
 
     def run(self) -> RunResult:
         if self.lifecycle.state in _TERMINAL_LIFECYCLE_STATES:
@@ -525,6 +560,18 @@ class RunLoopMixin:
                                                          if self.request_budget.max_tokens is not None
                                                          else None))
 
+        self._emit_diagnostic(
+            "runtime_config",
+            max_turns=self.max_turns,
+            max_request_attempts=self.request_budget.max_attempts,
+            max_model_tokens=self.request_budget.max_tokens,
+            context_window_tokens=self.context_window_tokens,
+            compact_budget_tokens=self.compact_budget_tokens,
+            max_parallel_tools=self.max_parallel_tools,
+            max_output_continuations=self._max_output_continuations,
+        )
+        self._emit_budget_snapshot("initial")
+
         self._observe_hook("on_session_start", SessionStartHookContext(
             session_id=self.session_id, run_id=self.run_id, source="startup",
             workspace=self.workspace if isinstance(self.workspace, str) else "",
@@ -544,20 +591,22 @@ class RunLoopMixin:
         while self.max_turns == 0 or totals.turns < self.max_turns:
             if not self._begin_turn(totals):
                 break
-            original_shape = message_shape(self.messages)
-            request_messages = [_clone_message(item) for item in self.messages]
-            turn_context = self._prepare_turn_context(
-                request_messages, original_shape, calls_seen, results_seen, totals)
-            if not self._adopt_turn_context(turn_context, totals):
-                break
-            request_messages = turn_context.request_messages
-            context_output_limit = turn_context.context_output_limit
-            if self._journal_error:
-                break
-            action, request_output_tokens, token_reservation = self._reserve_request_tokens(
-                request_messages, context_output_limit, totals)
-            if action == "break":
-                break
+            with timed_phase(self, "turn_prepare", turn=totals.turns + 1):
+                original_shape = message_shape(self.messages)
+                request_messages = [_clone_message(item) for item in self.messages]
+                with timed_phase(self, "context_prepare", turn=totals.turns + 1):
+                    turn_context = self._prepare_turn_context(
+                        request_messages, original_shape, calls_seen, results_seen, totals)
+                if not self._adopt_turn_context(turn_context, totals):
+                    break
+                request_messages = turn_context.request_messages
+                context_output_limit = turn_context.context_output_limit
+                if self._journal_error:
+                    break
+                action, request_output_tokens, token_reservation = self._reserve_request_tokens(
+                    request_messages, context_output_limit, totals)
+                if action == "break":
+                    break
             action, response, model_elapsed, attempts = self._request_model_turn(
                 request_messages, request_output_tokens, token_reservation, totals)
             if action == "continue":
@@ -678,7 +727,7 @@ class RunLoopMixin:
                                 totals: _RunTotals) -> bool:
         """协议重复调用、缺失历史、带工具的 INCOMPLETE 一律终止本轮。"""
         if intent.kind is ResponseIntent.PROTOCOL_DUPLICATE_CALL:
-            decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+            decision = self._decide_with_diagnostics(ControlEvent.MODEL_PROTOCOL_ERROR)
             totals.status, totals.error = (
                 decision.status or RunStatus.PROTOCOL_ERROR, intent.reason)
             self._emit("runtime_error", category="protocol", error=totals.error)
@@ -692,7 +741,7 @@ class RunLoopMixin:
                 totals.status, totals.error)
             return True
         if intent.kind is ResponseIntent.PROTOCOL_MISSING_HISTORY:
-            decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+            decision = self._decide_with_diagnostics(ControlEvent.MODEL_PROTOCOL_ERROR)
             totals.status, totals.error = (
                 decision.status or RunStatus.PROTOCOL_ERROR, intent.reason)
             self._emit("runtime_error", category="protocol", error=totals.error)
@@ -739,7 +788,10 @@ class RunLoopMixin:
                              output_count: int | None) -> None:
         if (self.request_budget.max_tokens is not None
                 or getattr(self.request_budget, "tracks_requests", False)):
-            self.request_budget.settle_request(input_count, output_count)
+            settled = self.request_budget.settle_request(input_count, output_count)
+            self._emit_budget_snapshot(
+                "settled", input_tokens=input_count, output_tokens=output_count,
+                settled_tokens=settled)
 
     def _reserve_request_tokens(self, request_messages: list[dict[str, Any]],
                                 context_output_limit: int | None,
@@ -789,6 +841,9 @@ class RunLoopMixin:
                     raise ProtocolError(
                         "model token estimator must return a valid request reservation")
                 self.request_budget.begin_request()
+                self._emit_budget_snapshot(
+                    "request_prepared", token_reservation=token_reservation,
+                    output_tokens=request_output_tokens)
             except Exception as exc:
                 totals.status = RunStatus.MODEL_ERROR
                 totals.error = f"model request token estimate failed: {type(exc).__name__}: {exc}"[:1000]
@@ -805,23 +860,57 @@ class RunLoopMixin:
                       request_output_tokens: int | None,
                       token_reservation: int, totals: _RunTotals,
                       uses_request_context: bool,
-                      tracks_request_budget: bool) -> tuple[str, ModelResponse | None]:
+                      tracks_request_budget: bool,
+                      diagnostic_request: int | None = None,
+                      apply_context_controls: bool = True,
+                      ) -> tuple[str, ModelResponse | None]:
         """发出一次模型请求。返回 break 表示 attempt 预算已耗尽。"""
         contextual_complete = getattr(self.model, "complete_with_context", None)
         if uses_request_context:
             def _reserve():
-                return self.request_budget.reserve_attempt(token_reservation)
+                admitted = self.request_budget.reserve_attempt(token_reservation)
+                self._emit_budget_snapshot(
+                    "reserved" if admitted else "attempt_rejected",
+                    attempt_number=(self.request_budget.attempts_used if admitted else None),
+                    token_reservation=token_reservation,
+                    reason="" if admitted else self.request_budget.exhausted_reason)
+                return admitted
 
             reserve_attempt = _reserve if tracks_request_budget else None
+            if not tracks_request_budget and not apply_context_controls:
+                # Diagnostics alone may select the contextual adapter entry
+                # point, but retain the legacy one-logical-request admission.
+                if not self.request_budget.reserve_attempt():
+                    self._emit_budget_snapshot(
+                        "attempt_rejected", reason=self.request_budget.exhausted_reason)
+                    totals.status = RunStatus.BUDGET_EXCEEDED
+                    totals.error = "model request attempt budget exhausted"
+                    self._emit("budget_exceeded", budget="request_attempts",
+                               limit=self.request_budget.max_attempts,
+                               used=self.request_budget.attempts_used)
+                    totals.status, totals.error = self._persistence_override(
+                        totals.status, totals.error)
+                    return "break", None
+                self._emit_budget_snapshot(
+                    "reserved", attempt_number=self.request_budget.attempts_used,
+                    token_reservation=0)
             response = contextual_complete(
                 request_messages,
-                ModelRequestContext(self.cancel_event, reserve_attempt if tracks_request_budget else None,
-                    self.deadline, request_output_tokens,
-                    capabilities=getattr(self, "_model_capabilities", None),
-                    reasoning_effort=getattr(self, "reasoning_effort", None)),
+                ModelRequestContext(
+                    self.cancel_event if apply_context_controls else None,
+                    reserve_attempt if tracks_request_budget else None,
+                    self.deadline if apply_context_controls else None,
+                    request_output_tokens if apply_context_controls else None,
+                    capabilities=(getattr(self, "_model_capabilities", None)
+                                  if apply_context_controls else None),
+                    reasoning_effort=(getattr(self, "reasoning_effort", None)
+                                      if apply_context_controls else None),
+                    on_observation=self._model_observation_callback(diagnostic_request)),
             )
         else:
             if not self.request_budget.reserve_attempt():
+                self._emit_budget_snapshot(
+                    "attempt_rejected", reason=self.request_budget.exhausted_reason)
                 totals.status = RunStatus.BUDGET_EXCEEDED
                 totals.error = "model request attempt budget exhausted"
                 self._emit("budget_exceeded", budget="request_attempts",
@@ -829,6 +918,9 @@ class RunLoopMixin:
                            used=self.request_budget.attempts_used)
                 totals.status, totals.error = self._persistence_override(totals.status, totals.error)
                 return "break", None
+            self._emit_budget_snapshot(
+                "reserved", attempt_number=self.request_budget.attempts_used,
+                token_reservation=0)
             complete_with_cancel = getattr(self.model, "complete_with_cancel", None)
             response = (complete_with_cancel(request_messages, self.cancel_event)
                         if callable(complete_with_cancel) else
@@ -845,7 +937,7 @@ class RunLoopMixin:
         attempts = (self.request_budget.attempts_used - attempts_before
                     if tracks else 1)
         totals.record_usage(attempts, None, None)
-        decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+        decision = self._decide_with_diagnostics(ControlEvent.MODEL_PROTOCOL_ERROR)
         totals.status, totals.error = decision.status or RunStatus.PROTOCOL_ERROR, str(exc)
         totals.error_kind = "protocol"
         totals.retryable = False
@@ -860,7 +952,7 @@ class RunLoopMixin:
         self._settle_model_tokens(exc.input_tokens, exc.output_tokens)
         totals.finish_model_call(model_started_at)
         failure = self._compaction_failure(exc)
-        decision = self._decide(
+        decision = self._decide_with_diagnostics(
             ControlEvent.MODEL_CONTEXT_LIMIT,
             compaction_circuit_open=failure["stopped_status"] == RunStatus.BUDGET_EXCEEDED,
             targeted_recovery_used=self._overflow_recovery.targeted_recoveries > 0)
@@ -907,7 +999,7 @@ class RunLoopMixin:
         retry_permitted = retries_left or (
             self._fallback_model is not None
             and not getattr(self, "_fallback_used", False))
-        decision = self._decide(
+        decision = self._decide_with_diagnostics(
             ControlEvent.MODEL_CONNECTION_FAILURE if transient else ControlEvent.MODEL_OTHER_ERROR,
             connection_streak=self._runtime_conn_streak,
             fallback_threshold=self._fallback_threshold,
@@ -925,8 +1017,17 @@ class RunLoopMixin:
         if decision.action is NextAction.RETRY:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
             self._runtime_retry_streak += 1
+            delay = (min(float(exc.retry_after), 5.0)
+                     if exc.retry_after is not None and exc.retry_after > 0 else 0.0)
+            if self._diagnostics_enabled:
+                with self._diagnostic_request_lock:
+                    request_number = self._diagnostic_request_count
+                self._emit_diagnostic(
+                    "model_retry", scope="kernel", request=request_number,
+                    attempt=request_number, next_attempt=request_number + 1,
+                    delay_seconds=delay, error_category=totals.error_kind)
             if exc.retry_after is not None and exc.retry_after > 0:
-                time.sleep(min(float(exc.retry_after), 5.0))
+                time.sleep(delay)
             return "continue"
         # 终态归类由 control 决策表给出；loop 只传事实，不再按错误 kind
         # 覆盖 status。事件 kind 选择仍按最终 status，保持既有文案。
@@ -968,7 +1069,7 @@ class RunLoopMixin:
             self._emit("run_stopped", reason=totals.status.value, phase="model",
                        duration_seconds=round(elapsed, 3))
         else:
-            decision = self._decide(ControlEvent.MODEL_OTHER_ERROR)
+            decision = self._decide_with_diagnostics(ControlEvent.MODEL_OTHER_ERROR)
             totals.status, totals.error = decision.status or RunStatus.MODEL_ERROR, f"{type(exc).__name__}: {exc}"[:1000]
             totals.error_kind = "unknown"
             totals.retryable = False
@@ -987,27 +1088,38 @@ class RunLoopMixin:
         结束、下一轮重试，break 表示以当前 totals 终态退出。方法内部只写
         totals 与事件，不构造 RunResult。
         """
+        diagnostic_request = self._diagnostic_model_request_started("primary")
         attempts_before = self.request_budget.attempts_used
         model_started_at = time.monotonic()
         contextual_complete = getattr(self.model, "complete_with_context", None)
-        uses_request_context = (callable(contextual_complete)
-                                and (self.request_budget.max_attempts is not None
-                                     or self.request_budget.max_tokens is not None
-                                     or self.context_window_tokens is not None
-                                     or self.deadline is not None))
+        apply_context_controls = (
+            self.request_budget.max_attempts is not None
+            or self.request_budget.max_tokens is not None
+            or self.context_window_tokens is not None
+            or self.deadline is not None)
+        uses_request_context = (
+            callable(contextual_complete)
+            and (apply_context_controls or self._diagnostics_enabled))
         tracks_request_budget = (uses_request_context
                                 and (self.request_budget.max_attempts is not None
                                      or self.request_budget.max_tokens is not None))
         try:
             action, response = self._invoke_model(
                 request_messages, request_output_tokens, token_reservation,
-                totals, uses_request_context, tracks_request_budget)
+                totals, uses_request_context, tracks_request_budget,
+                diagnostic_request=diagnostic_request,
+                apply_context_controls=apply_context_controls)
             if action != "ok":
+                self._diagnostic_model_request_finished(
+                    diagnostic_request, "rejected", "budget_exceeded")
                 return action, None, 0.0, 0
         except ProtocolError as exc:
-            return self._model_protocol_failure(
+            action = self._model_protocol_failure(
                 exc, attempts_before, model_started_at,
-                tracks_request_budget, totals), None, 0.0, 0
+                tracks_request_budget, totals)
+            self._diagnostic_model_request_finished(
+                diagnostic_request, "failed", "protocol")
+            return action, None, 0.0, 0
         except ModelRequestError as exc:
             handler = (self._model_context_limit_failure
                        if exc.kind == ModelErrorKind.CONTEXT_LIMIT
@@ -1017,11 +1129,16 @@ class RunLoopMixin:
             else:
                 action = handler(exc, attempts_before, model_started_at,
                                  tracks_request_budget, totals)
+            self._diagnostic_model_request_finished(
+                diagnostic_request, "failed", exc.kind.value)
             return action, None, 0.0, 0
         except Exception as exc:
-            return self._model_unexpected_failure(
+            action = self._model_unexpected_failure(
                 exc, attempts_before, model_started_at,
-                tracks_request_budget, totals), None, 0.0, 0
+                tracks_request_budget, totals)
+            self._diagnostic_model_request_finished(
+                diagnostic_request, "failed", type(exc).__name__)
+            return action, None, 0.0, 0
 
         # 模型已成功返回完整响应：此前的重试残留不再代表终态。
         # 错误字段必须一并清除，否则 COMPLETED 会带着上一轮的失败文本。
@@ -1048,6 +1165,8 @@ class RunLoopMixin:
         self._last_assistant_at = _runtime_monotonic(self)
         self._runtime_conn_streak = 0
         self._runtime_retry_streak = 0
+        self._diagnostic_model_request_finished(
+            diagnostic_request, "completed")
         return "reply", response, model_elapsed, attempts
 
     def _apply_micro_compact(self, request_messages: list[dict[str, Any]]
@@ -1243,6 +1362,8 @@ class RunLoopMixin:
         run_seconds = max(0.0, time.monotonic() - run_started_at)
         usage = self._usage_payload(totals, calls_seen, run_seconds)
         self._turn_id = ""
+        self._emit_budget_snapshot("final")
+        self._emit_diagnostics_summary()
         self._emit_run_summary(totals, usage)
         if journal_started:
             self._journal_run_finished = self._journal_finish_run(
@@ -1271,7 +1392,7 @@ class RunLoopMixin:
 
     def _apply_turn_limit(self, totals: _RunTotals) -> None:
         """轮次用尽时把 COMPLETED 归因为 MAX_TURNS（若仍有未完成工具批）。"""
-        decision = self._decide(
+        decision = self._decide_with_diagnostics(
             ControlEvent.TURN_LIMIT,
             turn=totals.turns, max_turns=self.max_turns,
             needs_followup=totals.needs_followup)
@@ -1485,7 +1606,7 @@ class RunLoopMixin:
             if any(not isinstance(item, Mapping) for item in result_messages):
                 raise ProtocolError("tool result adapter must return message objects")
         except Exception as exc:
-            decision = self._decide(ControlEvent.MODEL_PROTOCOL_ERROR)
+            decision = self._decide_with_diagnostics(ControlEvent.MODEL_PROTOCOL_ERROR)
             status, error = decision.status or RunStatus.PROTOCOL_ERROR, f"tool result formatting failed: {exc}"[:1000]
             self._emit("runtime_error", category="protocol", error=error)
             status, error = self._persistence_override(status, error)
@@ -1522,7 +1643,7 @@ class RunLoopMixin:
         failed_approval_records = [r for r in results if r.status == "not_started"
             and r.error.startswith("approval request persistence failed:")]
         repeated = self._repeated_failing_call(calls, results)
-        decision = self._decide(ControlEvent.TOOLS_COMPLETED,
+        decision = self._decide_with_diagnostics(ControlEvent.TOOLS_COMPLETED,
             side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
             approval_persist_failed=bool(failed_approval_records),
             repeated_failing_call=repeated is not None)
