@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
@@ -261,6 +262,10 @@ class TerminalSession:
         self._operation_lock = threading.RLock()
         self._messages: deque[dict[str, str]] = deque(maxlen=_QUEUE_LIMIT)
         self._debug_previews: deque[str] = deque(maxlen=_PREVIEW_LIMIT)
+        self._event_poll_pending = False
+        self._active_run_started_monotonic: float | None = None
+        self._last_run_started_at: float | None = None
+        self._last_run_duration_seconds: float | None = None
         self._debug = False
         self._closed = False
         self._closing = False
@@ -322,6 +327,25 @@ class TerminalSession:
         return f"{self._chat.status} · Shell未沙箱，执行需逐次审批"
 
     @property
+    def run_elapsed_seconds(self) -> float | None:
+        with self._operation_lock:
+            started = self._active_run_started_monotonic
+        if started is None:
+            return None
+        elapsed = time.monotonic() - started
+        return elapsed if math.isfinite(elapsed) and elapsed >= 0 else None
+
+    @property
+    def last_run_started_at(self) -> float | None:
+        with self._operation_lock:
+            return self._last_run_started_at
+
+    @property
+    def last_run_duration_seconds(self) -> float | None:
+        with self._operation_lock:
+            return self._last_run_duration_seconds
+
+    @property
     def debug(self) -> bool:
         with self._message_lock:
             return self._debug
@@ -360,7 +384,10 @@ class TerminalSession:
             self._emit("token", text)
 
     def _on_event(self, event: Any) -> None:
-        if not self.debug:
+        with self._message_lock:
+            self._event_poll_pending = True
+            debug = self._debug
+        if not debug:
             return
         kind = str(getattr(event, "kind", "") or "")
         if kind != "tool_started":
@@ -406,7 +433,9 @@ class TerminalSession:
         with self._operation_lock:
             action = self._active_action
         if action != "send":
+            self._finish_run_timing(str(self._chat.status or ""))
             return
+        status = ""
         try:
             status = str(self._chat.status or "")
             if status == "completed":
@@ -426,6 +455,18 @@ class TerminalSession:
             with self._operation_lock:
                 if self._active_action == action:
                     self._active_action = ""
+            self._finish_run_timing(status)
+
+    def _finish_run_timing(self, status: str) -> None:
+        if status == "waiting_approval":
+            return
+        with self._operation_lock:
+            started = self._active_run_started_monotonic
+            if started is not None:
+                elapsed = time.monotonic() - started
+                self._last_run_duration_seconds = (
+                    elapsed if math.isfinite(elapsed) and elapsed >= 0 else None)
+            self._active_run_started_monotonic = None
 
     def send(self, text: str) -> bool:
         if not isinstance(text, str) or not text.strip():
@@ -435,8 +476,14 @@ class TerminalSession:
             if self._closed or self._closing or self._active_action or self._approval_thread:
                 return False
             self._active_action = "send"
+            started_monotonic = time.monotonic()
+            started_at = time.time()
             started = self._chat.start_run(text)
-            if not started:
+            if started:
+                self._active_run_started_monotonic = started_monotonic
+                self._last_run_started_at = started_at
+                self._last_run_duration_seconds = None
+            else:
                 if self._active_action == "send":
                     self._active_action = ""
         if not started:
@@ -533,6 +580,12 @@ class TerminalSession:
             messages = list(self._messages)
             self._messages.clear()
             return messages
+
+    def take_event_poll_signal(self) -> bool:
+        with self._message_lock:
+            pending = self._event_poll_pending
+            self._event_poll_pending = False
+            return pending
 
     def close(self) -> None:
         with self._operation_lock:

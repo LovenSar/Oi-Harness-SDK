@@ -1,22 +1,200 @@
 """Reusable modal and event widgets for the terminal interface."""
 from __future__ import annotations
 
+import json
+import math
 from datetime import datetime
 from typing import Any
 
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Button, Select, Static
+from textual.widgets import Button, Input, Select, Static
 
-from tools.tui.diagnostics import clean_text
+from tools.tui.diagnostics import clean_text, filter_events, panel_text
 
 
 def plain_text(value: Any, limit: int = 2000) -> str:
     return clean_text(str(value), limit=limit)
+
+
+def _finite_nonnegative(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def run_duration_seconds(events: list[dict[str, Any]], *, now: float | None = None,
+                         not_before: float | None = None,
+                         allow_running: bool = False) -> float | None:
+    """Return the newest run duration from ledger summaries or lifecycle times."""
+    lifecycle = {"run_started", "run_finished", "run_summary"}
+    latest = next((event for event in reversed(events)
+                   if str(event.get("kind", "")).casefold() in lifecycle), None)
+    if latest is None:
+        return None
+    run_id = str(latest.get("run_id") or "")
+    if run_id:
+        run_events = [event for event in events
+                      if str(event.get("run_id") or "") == run_id]
+    else:
+        latest_index = next(index for index in range(len(events) - 1, -1, -1)
+                            if events[index] is latest)
+        start_index = next((index for index in range(latest_index, -1, -1)
+                            if str(events[index].get("kind", "")).casefold()
+                            == "run_started"), 0)
+        run_events = events[start_index:]
+
+    start_event = next((event for event in reversed(run_events)
+                        if str(event.get("kind", "")).casefold() == "run_started"), None)
+    start_time = _finite_nonnegative(start_event.get("time")) if start_event else None
+    cutoff = _finite_nonnegative(not_before)
+    if cutoff is not None and (start_time is None or start_time < cutoff):
+        return None
+
+    summary = next((event for event in reversed(run_events)
+                    if str(event.get("kind", "")).casefold() == "run_summary"), None)
+    if summary is not None:
+        data = summary.get("data")
+        duration = _finite_nonnegative(
+            data.get("duration_seconds") if isinstance(data, dict) else None)
+        if duration is None:
+            duration = _finite_nonnegative(summary.get("duration_seconds"))
+        if duration is not None:
+            return duration
+
+    finish_event = next((event for event in reversed(run_events)
+                         if str(event.get("kind", "")).casefold() == "run_finished"), None)
+    finish_time = _finite_nonnegative(finish_event.get("time")) if finish_event else None
+    if start_time is not None and finish_time is not None:
+        return _finite_nonnegative(finish_time - start_time)
+    if (allow_running and start_time is not None and finish_event is None and
+            str(latest.get("kind", "")).casefold() == "run_started"):
+        current_time = _finite_nonnegative(now)
+        if current_time is not None:
+            return _finite_nonnegative(current_time - start_time)
+    return None
+
+
+def _duration_label(seconds: Any) -> str:
+    value = _finite_nonnegative(seconds)
+    if value is None:
+        return "--"
+    total = int(value)
+    if total >= 3600:
+        hours, remainder = divmod(total, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    if total >= 60:
+        minutes, seconds = divmod(total, 60)
+        return f"{minutes}:{seconds:02d}"
+    return f"{total}s"
+
+
+class StatusBar(Static):
+    """Compact status view shared by live, offline, and read-only sessions."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._last_status_text = ""
+        super().__init__(*args, **kwargs)
+
+    def update_from_state(self, *, state: str, model: str, session_id: str,
+                          events: list[dict[str, Any]], active_elapsed: Any,
+                          busy: bool, started_at: Any, recent_elapsed: Any,
+                          allow_ledger_running: bool, now: float, width: int) -> None:
+        if _finite_nonnegative(active_elapsed) is not None:
+            elapsed = active_elapsed
+        elif busy:
+            elapsed = None
+        else:
+            elapsed = run_duration_seconds(
+                events, now=now, not_before=started_at,
+                allow_running=allow_ledger_running)
+            if elapsed is None:
+                elapsed = recent_elapsed
+        turns = max((event.get("turn") or 0 for event in events), default=0)
+        duration = _duration_label(elapsed)
+        if width < 100:
+            status = f"{state} · {model} · {session_id} · {turns}轮 · 耗时 {duration}"
+        else:
+            now = datetime.now().astimezone().strftime("%H:%M:%S %Z")
+            status = (f"{state} · {now} · 模型 {model} · 第 {turns} 轮 · "
+                      f"耗时 {duration} · 会话 {session_id}")
+        if status != self._last_status_text:
+            self.update(Text(status))
+            self._last_status_text = status
+
+    def update_for_session(self, *, session: Any, fallback_model: str | None,
+                           read_only: bool, events: list[dict[str, Any]],
+                           width: int, now: float) -> None:
+        if read_only:
+            state = "只读复盘"
+        elif session is None:
+            state = "待命 · 首条消息时创建会话"
+        else:
+            state = "运行中" if session.busy else plain_text(session.status, 80)
+        model = plain_text(session.model if session is not None else
+                           (fallback_model or "未选择"), 100)
+        session_id = plain_text(session.session_id if session is not None else "新会话", 60)
+        self.update_from_state(
+            state=state, model=model, session_id=session_id, events=events,
+            active_elapsed=(session.run_elapsed_seconds if session is not None else None),
+            busy=bool(session and session.busy),
+            started_at=(session.last_run_started_at if session is not None else None),
+            recent_elapsed=(session.last_run_duration_seconds
+                            if session is not None else None),
+            allow_ledger_running=session is None and read_only,
+            now=now, width=width)
+
+
+class PageTabs(Horizontal):
+    """The five top-level page buttons and their selected state."""
+
+    class PageSelected(Message):
+        def __init__(self, page: str) -> None:
+            self.page = page
+            super().__init__()
+
+    _PAGES = (("chat", "F1 对话"), ("trace", "F2 时间线"),
+              ("budget", "F3 预算"), ("context", "F4 上下文"),
+              ("logs", "F5 日志"))
+
+    def compose(self) -> ComposeResult:
+        for page, label in self._PAGES:
+            yield Button(label, id=f"page-{page}", classes="page-tab",
+                         variant="primary" if page == "chat" else "default")
+
+    @on(Button.Pressed, ".page-tab")
+    def page_button_pressed(self, event: Button.Pressed) -> None:
+        page = str(event.button.id or "").removeprefix("page-")
+        if page in {name for name, _label in self._PAGES}:
+            self.post_message(self.PageSelected(page))
+
+    def select(self, page: str) -> None:
+        for name, _label in self._PAGES:
+            self.query_one(f"#page-{name}", Button).variant = (
+                "primary" if name == page else "default")
+
+
+class MainLayout(Horizontal):
+    """Own the two-pane layout and its narrow-screen visibility rules."""
+
+    def compose(self) -> ComposeResult:
+        yield TranscriptPanel(id="chat-pane")
+        yield DiagnosticsPanel(id="diagnostics-pane")
+
+    def apply_responsive(self, width: int, height: int, page: str) -> None:
+        self.app.set_class(width < 100, "narrow")
+        self.app.set_class(height < 30, "compact")
+        self.query_one("#chat-pane").display = width >= 100 or page == "chat"
+        self.query_one("#diagnostics-pane").display = width >= 100 or page != "chat"
 
 
 class ChoiceScreen(ModalScreen[str | None]):
@@ -139,3 +317,240 @@ class TraceCard(Static):
 
     def on_click(self, _event: Any) -> None:
         self.post_message(self.Selected(self.event))
+
+
+class TranscriptPanel(Vertical):
+    """Render the chat transcript and its recent tool activity."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._rendered_generation = -1
+        self._rendered_message_count = 0
+        self._rendered_last_message: tuple[str, str, str] | None = None
+        super().__init__(*args, **kwargs)
+
+    def compose(self) -> ComposeResult:
+        yield Static("对话", classes="section-title", markup=False)
+        yield VerticalScroll(id="chat-scroll")
+        yield Static("工具调用", id="tool-title", classes="section-title", markup=False)
+        yield VerticalScroll(id="tool-scroll")
+
+    def render_chat(self, messages: list[tuple[str, str, str]], generation: int) -> None:
+        if not self.is_mounted:
+            return
+        container = self.query_one("#chat-scroll", VerticalScroll)
+        if self._rendered_generation != generation:
+            container.remove_children()
+            self._rendered_generation = generation
+            self._rendered_message_count = 0
+            self._rendered_last_message = None
+        if self._rendered_message_count > len(messages):
+            container.remove_children()
+            self._rendered_message_count = 0
+        for title, body, style in messages[self._rendered_message_count:]:
+            label = Text(f"{title}\n{body}")
+            classes = "chat-message" + (f" chat-{style}" if style else "")
+            container.mount(Static(label, markup=False, classes=classes))
+            self._rendered_message_count += 1
+        if messages and self._rendered_last_message != messages[-1]:
+            try:
+                title, body, _style = messages[-1]
+                container.children[-1].update(Text(f"{title}\n{body}"))
+            except IndexError:
+                pass
+            self._rendered_last_message = messages[-1]
+        container.scroll_end(animate=False)
+
+    def render_tools(self, events: list[dict[str, Any]]) -> None:
+        if not self.is_mounted:
+            return
+        container = self.query_one("#tool-scroll", VerticalScroll)
+        visible = bool(events)
+        container.display = visible
+        self.query_one("#tool-title", Static).display = visible
+        container.remove_children()
+        for event in events[-30:]:
+            summary = plain_text(event.get("summary", ""), 300)
+            data = plain_text(json.dumps(event.get("data", {}), ensure_ascii=False,
+                                         default=str), 1200)
+            label = f"{event.get('kind', 'tool')} · {summary}\n{data}"
+            container.mount(Static(Text(label), markup=False, classes="tool-card"))
+
+
+class DiagnosticsPanel(Vertical):
+    """Own event filtering, selection, and rendering for the diagnostics pane."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.view = "trace"
+        self.trace_filter = ""
+        self.log_query = ""
+        self.selected_seq: Any = None
+        self.reader_error = ""
+        self.debug_messages: list[str] = []
+        self.debug_enabled = False
+        self._trace_render_key: tuple[Any, ...] | None = None
+        super().__init__(*args, **kwargs)
+
+    def compose(self) -> ComposeResult:
+        yield Static("运行诊断", classes="section-title", markup=False)
+        yield Input(placeholder="日志过滤：level:WARN kind:model turn:2 run:前缀 关键词",
+                    id="log-query")
+        yield Static("等待会话或选择 --inspect 数据库。", id="diag-summary", markup=False)
+        yield VerticalScroll(id="trace-list")
+        yield Static("选择一条事件查看详情。", id="detail-panel", markup=False)
+        yield Static("调试预览已关闭。", id="debug-panel", markup=False)
+
+    def set_data(self, events: list[dict[str, Any]], *, view: str,
+                 trace_filter: str, reader_error: str,
+                 debug_messages: list[str], debug_enabled: bool) -> None:
+        self.events = events
+        self.view = view
+        self.trace_filter = trace_filter
+        self.reader_error = reader_error
+        self.debug_messages = debug_messages
+        self.debug_enabled = debug_enabled
+        if self.selected_seq is not None and not any(
+                event.get("seq") == self.selected_seq for event in events):
+            self.selected_seq = None
+        self.render_panel()
+
+    def set_view(self, view: str) -> None:
+        self.view = view
+        self.render_panel()
+
+    def set_log_query(self, query: str) -> None:
+        self.log_query = plain_text(query, 500)
+        if self.is_mounted:
+            self.query_one("#log-query", Input).value = self.log_query
+        if self.view == "logs":
+            self.render_panel()
+
+    def set_debug(self, messages: list[str], enabled: bool) -> None:
+        self.debug_messages = messages
+        self.debug_enabled = enabled
+        self._render_debug()
+
+    @on(Button.Pressed, "#diag-trace")
+    def show_trace(self, _event: Button.Pressed) -> None:
+        self.set_view("trace")
+
+    @on(Button.Pressed, "#diag-budget")
+    def show_budget(self, _event: Button.Pressed) -> None:
+        self.set_view("budget")
+
+    @on(Button.Pressed, "#diag-context")
+    def show_context(self, _event: Button.Pressed) -> None:
+        self.set_view("context")
+
+    @on(Button.Pressed, "#diag-logs")
+    def show_logs(self, _event: Button.Pressed) -> None:
+        self.set_view("logs")
+
+    @on(Input.Changed, "#log-query")
+    def log_query_changed(self, event: Input.Changed) -> None:
+        self.log_query = plain_text(event.value, 500)
+        if self.view == "logs":
+            self.render_panel()
+
+    @on(TraceCard.Selected)
+    def trace_selected(self, message: TraceCard.Selected) -> None:
+        self._select_trace_event(message.event)
+
+    def on_key(self, event: Any) -> None:
+        focused = self.app.focused
+        if not isinstance(focused, TraceCard):
+            return
+        if event.key in {"up", "down"}:
+            event.stop()
+            self._move_trace_selection(-1 if event.key == "up" else 1)
+        elif event.key == "enter":
+            event.stop()
+            self._select_trace_event(focused.event)
+
+    def _visible_events(self) -> list[dict[str, Any]]:
+        query = " ".join(part for part in (
+            f"run:{self.trace_filter}" if self.trace_filter else "",
+            self.log_query if self.view == "logs" else "",
+        ) if part)
+        return filter_events(self.events, query)
+
+    def render_panel(self) -> None:
+        if not self.is_mounted:
+            return
+        summary_widget = self.query_one("#diag-summary", Static)
+        log_query = self.query_one("#log-query", Input)
+        log_query.display = self.view == "logs"
+        show_trace = self.view in {"trace", "logs"}
+        trace_list = self.query_one("#trace-list", VerticalScroll)
+        detail_panel = self.query_one("#detail-panel", Static)
+        trace_list.display = show_trace
+        detail_panel.display = show_trace
+        if self.view == "budget":
+            summary = panel_text(self.events, "budget")
+        elif self.view == "context":
+            summary = panel_text(self.events, "context")
+        elif self.view == "logs":
+            summary = (f"日志过滤：{self.log_query or '（无）'}\n"
+                       f"匹配事件：{len(self._visible_events())} 条")
+        else:
+            summary = (f"运行时间线 · {len(self.events)} 条事件"
+                       "（方向键浏览，Enter 查看详情）")
+            if self.reader_error:
+                summary += f"\n账本状态：{self.reader_error}"
+        summary_widget.update(Text(plain_text(summary, 4000)))
+
+        events = self._visible_events()
+        visible_events = events[-300:]
+        render_key = (self.view, self.trace_filter, self.log_query,
+                      tuple(event.get("seq") for event in visible_events))
+        if render_key != self._trace_render_key:
+            trace_list.remove_children()
+            for event in visible_events:
+                trace_list.mount(TraceCard(
+                    event, selected=event.get("seq") == self.selected_seq))
+            self._trace_render_key = render_key
+        else:
+            self._update_trace_selection()
+        selected = next((event for event in events
+                         if event.get("seq") == self.selected_seq), None)
+        detail = ("选择一条事件查看详情。" if selected is None else
+                  json.dumps(selected, ensure_ascii=False, indent=2, default=str))
+        detail_panel.update(Text(plain_text(detail, 6000)))
+        self._render_debug()
+
+    def _render_debug(self) -> None:
+        if not self.is_mounted:
+            return
+        panel = self.query_one("#debug-panel", Static)
+        panel.display = self.debug_enabled
+        if self.debug_enabled:
+            body = "调试预览（脱敏，仅内存）：\n" + "\n\n".join(
+                self.debug_messages[-20:])
+            panel.update(Text(plain_text(body, 6000)))
+
+    def _select_trace_event(self, selected: dict[str, Any]) -> None:
+        self.selected_seq = selected.get("seq")
+        self._update_trace_selection()
+        detail = json.dumps(selected, ensure_ascii=False, indent=2, default=str)
+        self.query_one("#detail-panel", Static).update(Text(plain_text(detail, 6000)))
+
+    def _update_trace_selection(self) -> None:
+        if not self.is_mounted:
+            return
+        for card in self.query_one("#trace-list", VerticalScroll).query(TraceCard):
+            card.set_class(card.event.get("seq") == self.selected_seq, "selected")
+
+    def _move_trace_selection(self, offset: int) -> None:
+        events = self._visible_events()[-300:]
+        if not events:
+            return
+        index = next((i for i, event in enumerate(events)
+                      if event.get("seq") == self.selected_seq), None)
+        target_index = (0 if offset > 0 else len(events) - 1) if index is None else min(
+            max(index + offset, 0), len(events) - 1)
+        target = events[target_index]
+        for card in self.query_one("#trace-list", VerticalScroll).query(TraceCard):
+            if card.event.get("seq") == target.get("seq"):
+                card.focus()
+                break
+        self._select_trace_event(target)

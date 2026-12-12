@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from functools import partial
-import json
 import threading
 import time
 from datetime import datetime
@@ -14,13 +13,22 @@ from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Footer, Header, Input, Static, TextArea
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, Footer, Header, Static, TextArea
 
-from tools.tui.diagnostics import TraceReader, clean_text, filter_events, panel_text
+from tools.tui.diagnostics import TraceReader, clean_text
 from tools.tui.scenarios import SCENARIOS, run_scenario
 from tools.tui.session import TerminalSession, list_sessions
-from tools.tui.views import ApprovalScreen, ChoiceScreen, TraceCard, plain_text
+from tools.tui.views import (
+    ApprovalScreen,
+    ChoiceScreen,
+    DiagnosticsPanel,
+    MainLayout,
+    PageTabs,
+    StatusBar,
+    TranscriptPanel,
+    plain_text,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,8 +82,6 @@ class OiTuiApp(App[None]):
         self._page = "chat"
         self._diag_view = "trace"
         self._trace_filter = ""
-        self._log_query = ""
-        self._selected_seq: int | None = None
         self._reader_generation = 0
         self._trace_lock = threading.Lock()
         self._trace_busy = False
@@ -90,36 +96,13 @@ class OiTuiApp(App[None]):
         self._pending_busy = False
         self._reader_path: Path | None = None
         self._chat_generation = 0
-        self._rendered_chat_generation = -1
-        self._rendered_message_count = 0
-        self._rendered_last_message: tuple[str, str, str] | None = None
         self._chat_dirty = False
-        self._trace_render_key: tuple[Any, ...] | None = None
-        self._last_status_text = ""
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        yield Static(id="status-bar", markup=False)
-        with Horizontal(id="page-tabs"):
-            yield Button("F1 对话", id="page-chat", variant="primary")
-            yield Button("F2 时间线", id="page-trace")
-            yield Button("F3 预算", id="page-budget")
-            yield Button("F4 上下文", id="page-context")
-            yield Button("F5 日志", id="page-logs")
-        with Horizontal(id="main-layout"):
-            with Vertical(id="chat-pane"):
-                yield Static("对话", classes="section-title", markup=False)
-                yield VerticalScroll(id="chat-scroll")
-                yield Static("工具调用", id="tool-title", classes="section-title", markup=False)
-                yield VerticalScroll(id="tool-scroll")
-            with Vertical(id="diagnostics-pane"):
-                yield Static("运行诊断", classes="section-title", markup=False)
-                yield Input(placeholder="日志过滤：level:WARN kind:model turn:2 run:前缀 关键词",
-                            id="log-query")
-                yield Static("等待会话或选择 --inspect 数据库。", id="diag-summary", markup=False)
-                yield VerticalScroll(id="trace-list")
-                yield Static("选择一条事件查看详情。", id="detail-panel", markup=False)
-                yield Static("调试预览已关闭。", id="debug-panel", markup=False)
+        yield StatusBar(id="status-bar", markup=False)
+        yield PageTabs(id="page-tabs")
+        yield MainLayout(id="main-layout")
         with Vertical(id="composer"):
             yield Static("", id="notice", markup=False)
             yield TextArea("", placeholder="输入消息；Enter 换行，Ctrl+Enter 或 Ctrl+S 发送。输入 /help 查看命令。",
@@ -146,34 +129,14 @@ class OiTuiApp(App[None]):
     def _apply_responsive(self, width: int) -> None:
         if not self.is_mounted:
             return
-        narrow = width < 100
-        compact = self.size.height < 30
-        self.set_class(narrow, "narrow")
-        self.set_class(compact, "compact")
-        self.query_one("#chat-pane").display = not narrow or self._page == "chat"
-        self.query_one("#diagnostics-pane").display = not narrow or self._page != "chat"
+        self.query_one(MainLayout).apply_responsive(width, self.size.height, self._page)
 
     def _update_status(self) -> None:
-        if not self.is_mounted:
+        if not self.is_mounted or not self.query(StatusBar):
             return
-        session = self.session
-        if self.read_only:
-            state = "只读复盘"
-        elif session is None:
-            state = "待命 · 首条消息时创建会话"
-        else:
-            state = "运行中" if session.busy else _plain(session.status, 80)
-        model = _plain(session.model if session is not None else (self.model or "未选择"), 100)
-        session_id = _plain(session.session_id if session is not None else "新会话", 60)
-        turns = max((event.get("turn") or 0 for event in self.events), default=0)
-        if self.size.width < 100:
-            status = f"{state} · {model} · {session_id} · {turns}轮"
-        else:
-            now = datetime.now().astimezone().strftime("%H:%M:%S %Z")
-            status = f"{state} · {now} · 模型 {model} · 第 {turns} 轮 · 会话 {session_id}"
-        if status != self._last_status_text:
-            self.query_one("#status-bar", Static).update(Text(status))
-            self._last_status_text = status
+        self.query_one(StatusBar).update_for_session(
+            session=self.session, fallback_model=self.model, read_only=self.read_only,
+            events=self.events, width=self.size.width, now=time.time())
 
     def _drain_session_messages(self) -> None:
         session = self.session
@@ -192,8 +155,16 @@ class OiTuiApp(App[None]):
                 self._check_pending()
             except Exception as exc:
                 self._set_notice(f"会话状态读取失败：{type(exc).__name__}: {_plain(exc, 200)}")
-        if self.reader is not None and not self._trace_busy and time.monotonic() >= self._next_poll:
-            self._start_trace_poll()
+        reader = self.reader
+        if reader is not None and not self._trace_busy:
+            session = self.session
+            event_ready = bool(
+                session is not None and not self.read_only and
+                self._reader_path == Path(session.db_path) and
+                reader.session_id == session.session_id and
+                session.take_event_poll_signal())
+            if event_ready or time.monotonic() >= self._next_poll:
+                self._start_trace_poll()
         self._update_status()
 
     def _consume_session_message(self, message: dict[str, Any]) -> None:
@@ -314,11 +285,9 @@ class OiTuiApp(App[None]):
         self._reader_path = Path(ledger_path) if ledger_path is not None else None
         self._reader_generation += 1
         self._trace_busy = False
-        self._trace_render_key = None
         self.events = []
         self.tool_events = []
         self.debug_messages.clear()
-        self._selected_seq = None
         self._streaming = False
         self._pending_busy = False
         if not preserve_messages:
@@ -367,7 +336,6 @@ class OiTuiApp(App[None]):
     def _apply_trace_batch(self, generation: int, batch: list[dict[str, Any]],
                            has_more: bool, error: str) -> None:
         if generation != self._reader_generation:
-            self._trace_busy = False
             return
         self._trace_busy = False
         if batch:
@@ -386,103 +354,27 @@ class OiTuiApp(App[None]):
     def _render_chat(self) -> None:
         if not self.is_mounted:
             return
-        container = self.query_one("#chat-scroll", VerticalScroll)
-        if self._rendered_chat_generation != self._chat_generation:
-            container.remove_children()
-            self._rendered_chat_generation = self._chat_generation
-            self._rendered_message_count = 0
-            self._rendered_last_message = None
-        if self._rendered_message_count > len(self.messages):
-            container.remove_children()
-            self._rendered_message_count = 0
-        for title, body, style in self.messages[self._rendered_message_count:]:
-            label = Text(f"{title}\n{body}")
-            classes = "chat-message" + (f" chat-{style}" if style else "")
-            container.mount(Static(label, markup=False, classes=classes))
-            self._rendered_message_count += 1
-        if self.messages and self._rendered_last_message != self.messages[-1]:
-            try:
-                title, body, _style = self.messages[-1]
-                container.children[-1].update(Text(f"{title}\n{body}"))
-            except IndexError:
-                pass
-            self._rendered_last_message = self.messages[-1]
-        container.scroll_end(animate=False)
+        self.query_one(TranscriptPanel).render_chat(self.messages, self._chat_generation)
 
     def _render_tools(self) -> None:
         if not self.is_mounted:
             return
-        container = self.query_one("#tool-scroll", VerticalScroll)
-        visible = bool(self.tool_events)
-        container.display = visible
-        self.query_one("#tool-title", Static).display = visible
-        container.remove_children()
-        if not self.tool_events:
-            return
-        for event in self.tool_events[-30:]:
-            summary = _plain(event.get("summary", ""), 300)
-            data = _plain(json.dumps(event.get("data", {}), ensure_ascii=False, default=str), 1200)
-            container.mount(Static(Text(f"{event.get('kind', 'tool')} · {summary}\n{data}"),
-                                    markup=False, classes="tool-card"))
+        self.query_one(TranscriptPanel).render_tools(self.tool_events)
 
     def _render_diagnostics(self) -> None:
         if not self.is_mounted:
             return
-        summary_widget = self.query_one("#diag-summary", Static)
-        log_query = self.query_one("#log-query", Input)
-        log_query.display = self._diag_view == "logs"
-        show_trace = self._diag_view in {"trace", "logs"}
-        trace_list = self.query_one("#trace-list", VerticalScroll)
-        detail_panel = self.query_one("#detail-panel", Static)
-        trace_list.display = show_trace
-        detail_panel.display = show_trace
-        if self._diag_view == "budget":
-            summary = panel_text(self.events, "budget")
-        elif self._diag_view == "context":
-            summary = panel_text(self.events, "context")
-        elif self._diag_view == "logs":
-            summary = f"日志过滤：{self._log_query or '（无）'}\n匹配事件：{len(self._visible_events())} 条"
-        else:
-            summary = f"运行时间线 · {len(self.events)} 条事件（方向键浏览，Enter 查看详情）"
-            if self.reader and self.reader.error:
-                summary += f"\n账本状态：{self.reader.error}"
-        summary_widget.update(Text(_plain(summary, 4000)))
-
-        events = self._visible_events()
-        visible_events = events[-300:]
-        render_key = (self._diag_view, self._trace_filter, self._log_query,
-                      tuple(event.get("seq") for event in visible_events))
-        if render_key != self._trace_render_key:
-            trace_list.remove_children()
-            for event in visible_events:
-                trace_list.mount(TraceCard(event, selected=event.get("seq") == self._selected_seq))
-            self._trace_render_key = render_key
-        else:
-            self._update_trace_selection()
-        selected = next((event for event in events if event.get("seq") == self._selected_seq), None)
-        if selected is None:
-            detail = "选择一条事件查看详情。"
-        else:
-            detail = json.dumps(selected, ensure_ascii=False, indent=2, default=str)
-        detail_panel.update(Text(_plain(detail, 6000)))
-        self._render_debug()
-
-    def _visible_events(self) -> list[dict[str, Any]]:
-        query = " ".join(part for part in (
-            f"run:{self._trace_filter}" if self._trace_filter else "",
-            self._log_query if self._diag_view == "logs" else "",
-        ) if part)
-        return filter_events(self.events, query)
+        self.query_one(DiagnosticsPanel).set_data(
+            self.events, view=self._diag_view, trace_filter=self._trace_filter,
+            reader_error=_plain(self.reader.error, 500) if self.reader and self.reader.error else "",
+            debug_messages=self.debug_messages,
+            debug_enabled=bool(self.session and self.session.debug))
 
     def _render_debug(self) -> None:
         if not self.is_mounted:
             return
-        enabled = bool(self.session and self.session.debug)
-        panel = self.query_one("#debug-panel", Static)
-        panel.display = enabled
-        if enabled:
-            body = "调试预览（脱敏，仅内存）：\n" + "\n\n".join(self.debug_messages[-20:])
-            panel.update(Text(_plain(body, 6000)))
+        self.query_one(DiagnosticsPanel).set_debug(
+            self.debug_messages, bool(self.session and self.session.debug))
 
     def _set_notice(self, message: str) -> None:
         if self.is_mounted:
@@ -495,102 +387,16 @@ class OiTuiApp(App[None]):
     def send_button(self, _event: Button.Pressed) -> None:
         self.action_send()
 
-    @on(Button.Pressed, "#page-chat")
-    def page_chat(self, _event: Button.Pressed) -> None:
-        self.action_switch_page("chat")
-
-    @on(Button.Pressed, "#page-trace")
-    def page_trace(self, _event: Button.Pressed) -> None:
-        self.action_switch_page("trace")
-
-    @on(Button.Pressed, "#page-budget")
-    def page_budget(self, _event: Button.Pressed) -> None:
-        self.action_switch_page("budget")
-
-    @on(Button.Pressed, "#page-context")
-    def page_context(self, _event: Button.Pressed) -> None:
-        self.action_switch_page("context")
-
-    @on(Button.Pressed, "#page-logs")
-    def page_logs(self, _event: Button.Pressed) -> None:
-        self.action_switch_page("logs")
-
-    @on(Button.Pressed, "#diag-trace")
-    def diag_trace(self, _event: Button.Pressed) -> None:
-        self._set_diag_view("trace")
-
-    @on(Button.Pressed, "#diag-budget")
-    def diag_budget(self, _event: Button.Pressed) -> None:
-        self._set_diag_view("budget")
-
-    @on(Button.Pressed, "#diag-context")
-    def diag_context(self, _event: Button.Pressed) -> None:
-        self._set_diag_view("context")
-
-    @on(Button.Pressed, "#diag-logs")
-    def diag_logs(self, _event: Button.Pressed) -> None:
-        self._set_diag_view("logs")
-
-    @on(Input.Changed, "#log-query")
-    def log_query_changed(self, event: Input.Changed) -> None:
-        self._log_query = _plain(event.value, 500)
-        if self._diag_view == "logs":
-            self._render_diagnostics()
-
-    @on(TraceCard.Selected)
-    def trace_selected(self, message: TraceCard.Selected) -> None:
-        self._select_trace_event(message.event)
-
-    def on_key(self, event: Any) -> None:
-        focused = self.focused
-        if not isinstance(focused, TraceCard):
-            return
-        if event.key in {"up", "down"}:
-            event.stop()
-            self._move_trace_selection(-1 if event.key == "up" else 1)
-        elif event.key == "enter":
-            event.stop()
-            self._select_trace_event(focused.event)
-
-    def _select_trace_event(self, selected: dict[str, Any]) -> None:
-        self._selected_seq = selected.get("seq")
-        self._update_trace_selection()
-        detail = json.dumps(selected, ensure_ascii=False, indent=2, default=str)
-        self.query_one("#detail-panel", Static).update(Text(_plain(detail, 6000)))
-
-    def _update_trace_selection(self) -> None:
-        if not self.is_mounted:
-            return
-        for card in self.query_one("#trace-list", VerticalScroll).query(TraceCard):
-            card.set_class(card.event.get("seq") == self._selected_seq, "selected")
-
-    def _move_trace_selection(self, offset: int) -> None:
-        events = self._visible_events()[-300:]
-        if not events:
-            return
-        index = next((i for i, event in enumerate(events)
-                      if event.get("seq") == self._selected_seq), None)
-        target_index = (0 if offset > 0 else len(events) - 1) if index is None else min(
-            max(index + offset, 0), len(events) - 1)
-        target = events[target_index]
-        for card in self.query_one("#trace-list", VerticalScroll).query(TraceCard):
-            if card.event.get("seq") == target.get("seq"):
-                card.focus()
-                break
-        self._select_trace_event(target)
+    @on(PageTabs.PageSelected)
+    def page_selected(self, event: PageTabs.PageSelected) -> None:
+        self.action_switch_page(event.page)
 
     def action_switch_page(self, page: str) -> None:
         self._page = page if page in {"chat", "trace", "budget", "context", "logs"} else "chat"
         self._diag_view = "trace" if self._page == "trace" else self._page
-        self._trace_render_key = None
         self._apply_responsive(self.size.width)
-        for view in ("chat", "trace", "budget", "context", "logs"):
-            self.query_one(f"#page-{view}", Button).variant = (
-                "primary" if view == self._page else "default")
+        self.query_one(PageTabs).select(self._page)
         self._render_diagnostics()
-
-    def _set_diag_view(self, view: str) -> None:
-        self.action_switch_page(view)
 
     def action_send(self) -> None:
         area = self.query_one("#prompt", TextArea)
@@ -686,7 +492,7 @@ class OiTuiApp(App[None]):
         command = parts[0].casefold()
         argument = parts[1].strip() if len(parts) > 1 else ""
         if command == "/help":
-            self._set_diag_view("trace")
+            self.action_switch_page("trace")
             self._set_notice("/new /sessions /model [名称] /context /budget /trace [run_id] /logs [过滤] /debug [on|off|clear] /scenario /stop /export [路径] /help")
         elif command == "/new":
             self._new_session()
@@ -703,8 +509,7 @@ class OiTuiApp(App[None]):
                 self._trace_filter = argument
                 self.action_switch_page("trace")
             else:
-                self._log_query = argument
-                self.query_one("#log-query", Input).value = argument
+                self.query_one(DiagnosticsPanel).set_log_query(argument)
                 self.action_switch_page("logs")
         elif command == "/debug":
             self._debug_command(argument)

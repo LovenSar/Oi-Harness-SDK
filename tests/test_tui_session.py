@@ -123,9 +123,34 @@ class TerminalSessionTests(unittest.TestCase):
                 _wait_idle(session)
                 events = session.drain()
                 self.assertIn({"kind": "answer", "text": "完整回答"}, events)
+                self.assertIsNone(session.run_elapsed_seconds)
+                self.assertIsNotNone(session.last_run_started_at)
+                self.assertGreaterEqual(session.last_run_duration_seconds, 0)
                 self.assertFalse(any("private reasoning" in item["text"] for item in events))
                 self.assertNotIn("subagent", names)
                 self.assertFalse((session.db_path.parent / "events.jsonl").exists())
+            finally:
+                session.close()
+
+    def test_runtime_event_poll_signal_is_bounded_and_independent_from_debug(self):
+        with TemporaryDirectory() as tmp:
+            session = _make_session(Path(tmp), [_answer("done")])
+            try:
+                event = type("RuntimeEvent", (), {
+                    "kind": "model_started",
+                    "payload": {"private": "must not reach the UI"},
+                })()
+                session.debug = False
+                session._on_event(event)
+                session._on_event(event)
+                self.assertTrue(session.take_event_poll_signal())
+                self.assertFalse(session.take_event_poll_signal())
+                self.assertEqual(session.drain(), [])
+
+                session.debug = True
+                session._on_event(event)
+                self.assertTrue(session.take_event_poll_signal())
+                self.assertEqual(session.drain(), [])
             finally:
                 session.close()
 

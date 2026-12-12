@@ -2,14 +2,51 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Button, Static, TextArea
+from textual.widgets import Button, Input, Static, TextArea
 
 from tools.tui.app import ApprovalScreen, OiTuiApp
+from tools.tui.views import DiagnosticsPanel, TraceCard, run_duration_seconds
+
+
+class _EventSignalSession:
+    def __init__(self, session_id: str, db_path: Path) -> None:
+        self.session_id = session_id
+        self.db_path = db_path
+        self.model = "test-model"
+        self.status = "ready"
+        self.busy = False
+        self.debug = False
+        self.run_elapsed_seconds = None
+        self.last_run_started_at = None
+        self.last_run_duration_seconds = None
+        self._event_signal = False
+
+    def drain(self) -> list[dict[str, str]]:
+        return []
+
+    def pending(self) -> list[dict[str, str]]:
+        return []
+
+    def notify_event(self) -> None:
+        self._event_signal = True
+
+    def take_event_poll_signal(self) -> bool:
+        pending = self._event_signal
+        self._event_signal = False
+        return pending
+
+
+class _ReaderProbe:
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.error = ""
 
 
 def test_pilot_switches_between_wide_and_narrow_pages() -> None:
@@ -48,6 +85,145 @@ def test_pilot_handles_help_command_without_creating_a_session() -> None:
             notice = str(app.query_one("#notice", Static).content)
             assert "/new" in notice
             assert app.session is None
+
+    asyncio.run(exercise())
+
+
+def test_pilot_polls_on_session_event_and_keeps_timer_fallback() -> None:
+    async def exercise() -> None:
+        ledger = Path("session.db")
+        session = _EventSignalSession("session-1", ledger)
+        reader = _ReaderProbe(session.session_id)
+        app = OiTuiApp()
+        app.session = session
+        app.reader = reader
+        app._reader_path = ledger
+        app._session_action_busy = True
+        app._next_poll = time.monotonic() + 30
+        calls: list[object] = []
+
+        def start_poll() -> None:
+            calls.append(app.reader)
+            app._trace_busy = True
+
+        app._start_trace_poll = start_poll
+        async with app.run_test(size=(110, 36)) as pilot:
+            await pilot.pause()
+
+            switched = _EventSignalSession("session-2", Path("other.db"))
+            app.session = switched
+            switched.notify_event()
+            app._tick()
+            assert calls == []
+            assert switched._event_signal
+
+            app.session = session
+            session.notify_event()
+            app._trace_busy = True
+            app._tick()
+            assert calls == []
+            assert session._event_signal
+
+            app._trace_busy = False
+            app._tick()
+            assert calls == [reader]
+            assert not session._event_signal
+
+            app._trace_busy = False
+            app._next_poll = 0
+            app._tick()
+            assert calls == [reader, reader]
+
+    asyncio.run(exercise())
+
+
+def test_run_duration_uses_current_run_and_handles_ledger_edge_cases() -> None:
+    events = [
+        {"kind": "run_summary", "run_id": "older",
+         "data": {"duration_seconds": 91}},
+        {"kind": "run_started", "run_id": "latest", "time": 100},
+        {"kind": "run_finished", "run_id": "latest", "time": 107.5},
+        {"kind": "run_summary", "run_id": "latest",
+         "data": {"duration_seconds": -1}},
+    ]
+    assert run_duration_seconds(events) == 7.5
+    assert run_duration_seconds([
+        {"kind": "run_started", "run_id": "active", "time": 100},
+    ], now=104, allow_running=True) == 4
+    assert run_duration_seconds([
+        {"kind": "run_summary", "run_id": "bad",
+         "data": {"duration_seconds": "unknown"}},
+    ]) is None
+
+
+def test_diagnostics_filter_keyboard_selection_and_page_button_are_preserved() -> None:
+    async def exercise() -> None:
+        app = OiTuiApp()
+        app.events = [
+            {"seq": 1, "kind": "model_started", "summary": "first"},
+            {"seq": 2, "kind": "tool_started", "summary": "second"},
+        ]
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.action_switch_page("logs")
+            query = app.query_one("#log-query", Input)
+            query.value = "kind:model"
+            await pilot.pause()
+            panel = app.query_one(DiagnosticsPanel)
+            cards = list(panel.query(TraceCard))
+            assert [card.event["seq"] for card in cards] == [1]
+
+            app.action_switch_page("trace")
+            await pilot.pause()
+            cards = list(panel.query(TraceCard))
+            assert [card.event["seq"] for card in cards] == [1, 2]
+            cards[0].focus()
+            await pilot.press("down")
+            await pilot.pause()
+            assert panel.selected_seq == 1
+            await pilot.press("down")
+            await pilot.pause()
+            assert panel.selected_seq == 2
+            await pilot.press("enter")
+            await pilot.pause()
+            assert "second" in str(app.query_one("#detail-panel", Static).content)
+
+            await pilot.click("#page-budget")
+            await pilot.pause()
+            assert app._diag_view == "budget"
+
+    asyncio.run(exercise())
+
+
+def test_status_bar_shows_current_and_read_only_run_duration_on_narrow_screen() -> None:
+    async def exercise() -> None:
+        active = _EventSignalSession("active-run", Path("active.db"))
+        active.busy = True
+        active.status = "running"
+        active.run_elapsed_seconds = 2.7
+        live = OiTuiApp()
+        live.session = active
+        live._session_action_busy = True
+        live.events = [{"kind": "run_summary", "run_id": "old",
+                        "data": {"duration_seconds": 91}}]
+        async with live.run_test(size=(76, 24)):
+            live._update_status()
+            status = str(live.query_one("#status-bar", Static).content)
+            assert "耗时 2s" in status
+            assert "91s" not in status
+
+        read_only = OiTuiApp()
+        read_only.read_only = True
+        read_only.events = [
+            {"kind": "run_started", "run_id": "recent", "time": 100},
+            {"kind": "run_finished", "run_id": "recent", "time": 108.4},
+            {"kind": "run_summary", "run_id": "recent",
+             "data": {"duration_seconds": -3}},
+        ]
+        async with read_only.run_test(size=(76, 24)):
+            read_only._update_status()
+            status = str(read_only.query_one("#status-bar", Static).content)
+            assert "只读复盘" in status
+            assert "耗时 8s" in status
 
     asyncio.run(exercise())
 
