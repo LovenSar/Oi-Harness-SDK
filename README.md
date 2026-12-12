@@ -62,6 +62,37 @@ flowchart TB
 
 一次性文本任务通过同一个本地会话入口运行：`python main.py run --prompt-file task.txt --domain programming`。也可直接运行 `python main.py task.txt --domain programming`。文件按 UTF-8 读取并作为一条 `RunRequest` 交给共享 `TaskDriver` / `AgentRuntime`；运行结束后进程退出。领域工具和权限由 `--domain` 选择，当前支持 `ctf` 与 `programming`。一次性任务默认不启动 CTF Router；需要时显式传入 `--router auto` 或 `--router on`。标准输出末尾的 `[run_result]` JSON 报告 `runtime_status`，表示运行循环是否结束，不代表领域目标已被独立验收。
 
+### 中文终端界面
+
+在仓库根目录安装可选依赖 Textual，先用离线场景检查内核，再打开对话界面。
+
+```bash
+python -m pip install -e ".[tui]"
+python main.py --tui --scenario basic
+python main.py --tui
+```
+
+首次发送消息时连接模型。可用 `OI_WEB_BASE_URL`、`OI_WEB_MODEL` 和 `OI_WEB_API_KEY` 配置现有模型适配器。默认工作区按会话隔离，`--workspace` 可指定工具访问目录。每次写文件、执行 Shell 都需要单独审批。**Shell 直接在宿主机运行，工作目录不提供沙箱隔离。**
+
+```bash
+python main.py --tui --workspace ./my-workspace --model MODEL_NAME --context-window 32000 --compact-budget 16000
+```
+
+按 Enter 换行，Ctrl+S 或 Ctrl+Enter 发送，Ctrl+C 请求中止，Ctrl+Q 退出。F1 至 F5 依次切换对话、时间线、预算、上下文和日志。输入 `/help` 查看命令。
+
+- `/new`、`/sessions`、`/model` 用于管理会话和选择模型。
+- `/scenario` 打开离线场景列表。可直接运行 `basic`、`tools`、`compaction`、`retry`、`budget`、`approval`、`cancel`、`failure`、`task_resume`、`reconciliation`。脚本模型与模拟工具驱动真实内核，后两个场景还会运行任务驱动器。
+- `/trace` 展示事件时间线。`/logs level:WARN` 过滤告警，`/context` 和 `/budget` 查看窗口与预算。`/stop` 请求中止。
+- `/debug on` 开启本进程的脱敏内容预览，`/debug off` 关闭并清除预览。`/export` 将诊断字段导出为 JSONL。原始 SQLite 账本仍保留运行历史，可能含有消息和工具原文，请勿直接对外分享。
+
+真实会话账本位于 `_temp/tui/sessions/<会话 ID>/journal/runtime.db`。用以下命令只读查看已有账本。
+
+```bash
+python main.py --tui --inspect /path/to/runtime.db
+```
+
+`AgentRuntime` 默认记录详细诊断事件。需要比较额外写入成本时，可在构造运行时传入 `diagnostics=False`。原有事件仍按账本策略保存。查询时可向 `runtime_trace_page` 传入 `run_id` 和 `from_start=True`，从指定运行的首条事件向后分页。
+
 ## 快速开始
 
 目标：Linux x86_64、Docker Engine 26+、Compose 2.24+、Python 3.12。构建机运行离线验证还需要 Node.js 和 Bash，缺少必要验证工具会阻止构建。推荐独立主机；初次构建工具镜像需要较多磁盘和外网下载能力。该交付尚未验证 ARM 或 rootless Docker。

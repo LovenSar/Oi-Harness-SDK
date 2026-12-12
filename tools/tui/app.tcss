@@ -1,0 +1,74 @@
+Screen { background: $background; color: $text; }
+#status-bar { height: 3; padding: 0 1; background: $panel;
+    border-bottom: solid $primary; content-align: left middle; }
+#page-tabs { height: 3; padding: 0 1; }
+#page-tabs Button { min-width: 12; margin-right: 1; }
+#main-layout { height: 1fr; width: 1fr; }
+#chat-pane { width: 3fr; min-width: 36; height: 1fr; padding: 0 1; }
+#diagnostics-pane { width: 2fr; min-width: 28; height: 1fr;
+    padding: 0 1; border-left: solid $surface; }
+.section-title { height: 2; padding: 0 1; color: $primary; }
+#chat-scroll { height: 1fr; min-height: 8; padding: 0 1; border: round $surface; }
+.chat-message { margin: 1 0; padding: 0 1; border-left: solid $primary; }
+.chat-user { border-left: solid $success; }
+.chat-system { border-left: solid $warning; }
+#tool-scroll { height: 9; min-height: 4; margin-top: 1; padding: 0 1;
+    border: round $surface; }
+.tool-card { margin: 0 0 1 0; padding: 0 1; border: round $warning; }
+#notice { height: 2; color: $warning; padding: 0 1; }
+#prompt { height: 6; min-height: 4; margin-top: 1; border: round $primary; }
+#send-row { height: 3; align-horizontal: right; }
+#send-row Static { width: 1fr; content-align: left middle; }
+#send-row Button { min-width: 12; }
+#diag-tabs { height: 3; }
+#diag-tabs Button { min-width: 8; margin-right: 1; }
+#log-query { height: 3; margin-bottom: 1; }
+#diag-summary { height: 8; min-height: 4; overflow-y: auto;
+    padding: 1; border: round $surface; }
+#trace-list { height: 1fr; min-height: 8; margin-top: 1; }
+.trace-card { height: auto; min-height: 4; margin-bottom: 1; padding: 0 1;
+    border: round $surface; }
+.trace-card.selected { border: round $primary; }
+#detail-panel { height: 12; min-height: 5; margin-top: 1; padding: 1;
+    border: round $surface; overflow-y: auto; }
+#debug-panel { height: 8; min-height: 3; margin-top: 1; padding: 1;
+    border: round $warning; overflow-y: auto; }
+.narrow .section-title { height: 1; }
+.narrow #chat-scroll { min-height: 4; }
+.narrow #tool-scroll { height: 5; min-height: 3; }
+.narrow #notice { height: 1; }
+.narrow #prompt { height: 4; min-height: 3; }
+.narrow #send-row { height: 2; }
+.narrow #diag-tabs { display: none; }
+.narrow #diag-summary { height: 2; min-height: 2; }
+.narrow #trace-list { min-height: 5; }
+.narrow #detail-panel { height: 3; min-height: 3; }
+.narrow #debug-panel { display: none; }
+.narrow #chat-pane { width: 1fr; min-width: 0; }
+.narrow #diagnostics-pane { width: 1fr; min-width: 0; border-left: none; }
+#status-bar { height: 1; }
+#page-tabs Button { min-width: 0; }
+.section-title { height: 1; }
+#chat-scroll { min-height: 3; }
+#tool-scroll { height: 5; min-height: 3; }
+#composer { height: 10; padding: 0 1; }
+#notice { height: 2; }
+#prompt { height: 5; min-height: 3; margin-top: 0; }
+#send-row Button { min-width: 10; }
+#diag-summary { height: 4; min-height: 2; }
+#trace-list { min-height: 3; }
+#detail-panel { height: 5; min-height: 3; }
+#debug-panel { height: 4; min-height: 3; }
+#diag-tabs, #narrow-hint { display: none; }
+#log-query, #tool-title, #tool-scroll, #debug-panel { display: none; }
+.compact #page-tabs { height: 1; padding: 0; }
+.compact #page-tabs Button { height: 1; min-height: 1; padding: 0; border: none; }
+.compact #composer { height: 6; padding: 0; }
+.compact #notice { height: 1; padding: 0 1; }
+.compact #prompt { height: 3; min-height: 3; }
+.compact #send-row { height: 2; }
+.compact #send-row Button { height: 2; min-height: 2; }
+.compact #log-query { height: 2; }
+.compact #diag-summary { height: 3; min-height: 2; }
+.compact #detail-panel { height: 4; min-height: 2; }
+.compact #debug-panel { height: 3; min-height: 2; }

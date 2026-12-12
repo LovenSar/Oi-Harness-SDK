@@ -148,6 +148,8 @@ class HubLogHandler(logging.Handler):
 class ChatSession:
     """One conversation, serialized through a single worker thread per run."""
 
+    _runtime_tool_specs = WEB_TOOL_SPECS
+
     def __init__(self, workspace: Path, *, model: str | None = None,
                  base_url: str | None = None, context_window: int = 32000,
                  compact_budget: int = 16000, adapter: Any | None = None,
@@ -792,7 +794,7 @@ class ChatSession:
                  start_input_id: str | None = None) -> AgentRuntime:
         return AgentRuntime(
             self.adapter, self.executor, messages,
-            tool_specs=WEB_TOOL_SPECS,
+            tool_specs=self._runtime_tool_specs,
             hooks=RuntimeHooks(on_event=self._on_event,
                                on_response=self._on_response,
                                on_stop=self._on_stop,
