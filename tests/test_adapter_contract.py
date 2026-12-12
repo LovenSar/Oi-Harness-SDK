@@ -13,9 +13,10 @@ from oi_core.adapter_contract import (
 
 
 class _GoodAdapter:
-    session_id = "s"
-    task_id = "t"
-    request_id = "r"
+    def __init__(self):
+        self.session_id = "s"
+        self.task_id = "t"
+        self.request_id = "r"
 
     def task_budget(self):
         return {"max_request_attempts": 1}
@@ -40,6 +41,22 @@ class _MissingMethods:
 
 def test_good_adapter_has_no_violations():
     assert validate_adapter(_GoodAdapter()) == []
+
+
+@pytest.mark.parametrize("name", ("session_id", "task_id", "request_id"))
+def test_missing_task_identity_is_reported(name):
+    adapter = _GoodAdapter()
+    delattr(adapter, name)
+
+    assert any(name in problem for problem in validate_adapter(adapter))
+
+
+@pytest.mark.parametrize("value", (None, 17))
+def test_non_text_task_identity_is_reported(value):
+    adapter = _GoodAdapter()
+    adapter.request_id = value
+
+    assert any("request_id" in problem for problem in validate_adapter(adapter))
 
 
 def test_missing_methods_are_reported():

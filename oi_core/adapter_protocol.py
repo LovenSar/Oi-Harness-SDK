@@ -20,6 +20,11 @@ class AdapterProtocol(Protocol):
     below directly. Inheriting the base class is not required.
     """
 
+    # Explicit subclasses may bind these identifiers in their constructor.
+    session_id: str
+    task_id: str
+    request_id: str
+
     def task_budget(self) -> Mapping[str, Any]:
         """Durable budget snapshot written onto the task record."""
         ...

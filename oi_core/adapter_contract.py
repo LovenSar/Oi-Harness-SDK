@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .task_driver import TurnDecision
+from .contracts import ProtocolError
+from .task_driver import TurnDecision, _require_adapter_identifier
 
 _REQUIRED_METHODS = (
     "task_budget",
@@ -29,15 +30,12 @@ _OPTIONAL_METHODS = ("on_cancelled", "on_stale_generation")
 def validate_adapter(adapter: Any) -> list[str]:
     """返回 adapter 的契约违反项；空列表表示通过。
 
-    检查项：
-    - 必需方法可调用；
-    - task_budget 返回 Mapping；
-    - task_deadline 返回 None 或 float/int；
-    - handle_result / handle_skip 在给出合法输入时返回 TurnDecision；
-    - subtask_refs（若存在）是字符串元组。
+    检查必需方法是否可调用，以及 session_id、task_id、request_id 是否为字符串。
+    task_budget 应返回 Mapping，task_deadline 应返回 None 或 float/int。
+    可选的 subtask_refs 应为字符串元组。
 
-    不检查 build_runtime 的返回值：它只在真实运行时装配时才需要，构造阶段
-    可能依赖尚未就绪的模型或工具。
+    自测只检查 build_runtime、handle_result 和 handle_skip 是否可调用。
+    后两个方法的返回值由 TaskDriver 在运行时检查。
     """
     problems: list[str] = []
     for name in _REQUIRED_METHODS:
@@ -45,6 +43,12 @@ def validate_adapter(adapter: Any) -> list[str]:
             problems.append(f"missing method: {name}")
     if problems:
         return problems
+
+    for name in ("session_id", "task_id", "request_id"):
+        try:
+            _require_adapter_identifier(adapter, name)
+        except ProtocolError as exc:
+            problems.append(str(exc))
 
     try:
         budget = adapter.task_budget()

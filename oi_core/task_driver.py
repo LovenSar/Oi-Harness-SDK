@@ -11,7 +11,7 @@ import inspect
 from dataclasses import dataclass
 from typing import Any, ClassVar, Mapping
 
-from .contracts import deadline_hard, deadline_is_cooperative
+from .contracts import ProtocolError, deadline_hard, deadline_is_cooperative
 
 
 @dataclass(frozen=True)
@@ -79,6 +79,14 @@ class TaskAdapter:
         return ()
 
 
+def _require_adapter_identifier(adapter: Any, name: str) -> str:
+    """Check the SDK type. Storage backends enforce their identifier formats."""
+    value = getattr(adapter, name, None)
+    if not isinstance(value, str):
+        raise ProtocolError(f"adapter.{name} must be a string")
+    return value
+
+
 class TaskDriver:
     """Drive durable task records while leaving one-run logic to AgentRuntime."""
 
@@ -100,10 +108,13 @@ class TaskDriver:
         generation still cannot overwrite a newer state.
         """
         adapter = self.adapter
-        task = self.store.task_by_request(adapter.session_id, adapter.request_id)
+        session_id = _require_adapter_identifier(adapter, "session_id")
+        request_id = _require_adapter_identifier(adapter, "request_id")
+        task = self.store.task_by_request(session_id, request_id)
         if task is None:
+            new_task_id = _require_adapter_identifier(adapter, "task_id")
             task = self.store.create_task(
-                adapter.session_id, adapter.task_id, adapter.request_id,
+                session_id, new_task_id, request_id,
                 adapter.task_budget(), deadline=adapter.task_deadline())
         elif resume:
             task = self.store.renew_task_generation(
@@ -114,7 +125,7 @@ class TaskDriver:
         # E2：resume 时先按权威账本构造续跑计划。未决调用/待审批直接停在对应状态，
         # 不装配 runtime；可续跑才把计划交给领域 build_runtime。无快照或 store 不提供
         # 构造方法时 resume_plan 为 None，走既有通路。
-        resume_plan = self._load_resume_plan(adapter.session_id) if resume else None
+        resume_plan = self._load_resume_plan(session_id) if resume else None
         blocked = self._blocked_status(resume_plan)
         if blocked is not None:
             committed = self.store.commit_task_turn(
@@ -156,6 +167,9 @@ class TaskDriver:
             else:
                 result = runtime.run()
                 decision = adapter.handle_result(result)
+            if not isinstance(decision, TurnDecision):
+                handler = "handle_skip" if runtime is None else "handle_result"
+                raise ProtocolError(f"adapter.{handler}() must return TurnDecision")
             decision = self._with_checkpoint(decision, runtime, result)
 
             committed = self.store.commit_task_turn(

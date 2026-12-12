@@ -25,6 +25,10 @@ class _FakeEntryPoint:
 
 
 class _GoodAdapter:
+    session_id = "session"
+    task_id = "task"
+    request_id = "request"
+
     def task_budget(self):
         return {"max_request_attempts": 1}
 

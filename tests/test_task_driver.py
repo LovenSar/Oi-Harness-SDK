@@ -3,12 +3,14 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, call
 
 from agent_runtime.contracts import ModelResponse, RunStatus, RunResult, ToolCall, ToolResult
 from agent_runtime.policy import CapabilityPolicy, PolicyRequest
 from agent_runtime.storage import SQLiteRuntimeStore
 from agent_runtime.task_driver import TaskAdapter, TaskDriver, TurnDecision
 from adapters.ctf.tools import CTF_TOOL_SPECS
+from oi_core.contracts import ProtocolError
 
 
 class FakeRuntime:
@@ -102,6 +104,53 @@ class ResumePlanAdapter(FakeAdapter):
         return runtime
 
 
+class TaskDriverContractTests(unittest.TestCase):
+    def test_missing_lookup_identifier_is_rejected_before_store_access(self):
+        for name in ("session_id", "request_id"):
+            with self.subTest(name=name):
+                store = Mock(spec=SQLiteRuntimeStore)
+                store.task_by_request.return_value = None
+                adapter = FakeAdapter([])
+                delattr(adapter, name)
+
+                with self.assertRaisesRegex(ProtocolError, name):
+                    TaskDriver(store, adapter).run()
+
+                self.assertEqual(store.mock_calls, [])
+                self.assertEqual(adapter.runtimes, [])
+
+    def test_missing_new_task_id_is_rejected_before_creation(self):
+        store = Mock(spec=SQLiteRuntimeStore)
+        store.task_by_request.return_value = None
+        adapter = FakeAdapter([])
+        del adapter.task_id
+
+        with self.assertRaisesRegex(ProtocolError, "task_id"):
+            TaskDriver(store, adapter).run()
+
+        self.assertEqual(store.mock_calls, [call.task_by_request("s1", "request-1")])
+        self.assertEqual(adapter.runtimes, [])
+
+    def test_invalid_decisions_are_rejected_before_turn_writes(self):
+        adapters = {
+            "handle_result": FakeAdapter([None]),
+            "handle_skip": SkipAdapter([None], TurnDecision(True, "completed")),
+        }
+        for handler, adapter in adapters.items():
+            with self.subTest(handler=handler):
+                store = Mock(spec=SQLiteRuntimeStore)
+                store.task_by_request.return_value = {
+                    "task_id": "task-1", "generation": 1, "status": "running",
+                    "checkpoint_ref": "",
+                }
+
+                with self.assertRaisesRegex(ProtocolError, f"{handler}.*TurnDecision"):
+                    TaskDriver(store, adapter).run()
+
+                store.save_checkpoint.assert_not_called()
+                store.commit_task_turn.assert_not_called()
+
+
 class TaskDriverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -190,6 +239,17 @@ class TaskDriverTests(unittest.TestCase):
 
         self.assertEqual(outcome["generation"], 2)
         self.assertEqual(self.store.get_task("task-1")["generation"], 2)
+
+    def test_resume_uses_saved_task_id_without_an_adapter_creation_id(self):
+        self.store.create_task("s1", "stored-task", "request-1", {}, status="running")
+        adapter = FakeAdapter([TurnDecision(True, "completed")])
+        del adapter.task_id
+
+        outcome = TaskDriver(self.store, adapter).run(resume=True)
+
+        self.assertEqual(outcome["task_id"], "stored-task")
+        self.assertEqual(outcome["generation"], 2)
+        self.assertEqual(self.store.get_task("stored-task")["status"], "completed")
 
     def test_stale_generation_worker_stops_and_does_not_claim_result(self):
         # The durable task already exists at generation 1.

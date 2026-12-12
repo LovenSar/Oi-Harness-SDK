@@ -1292,6 +1292,9 @@ _REQUIRED_ADAPTER_METHODS = ("task_budget", "task_deadline", "build_runtime",
 
 def _adapter(drop=(), **overrides):
     members = {
+        "session_id": "session",
+        "task_id": "task",
+        "request_id": "request",
         "task_budget": lambda: {},
         "task_deadline": lambda: None,
         "build_runtime": lambda **kwargs: None,
@@ -1450,6 +1453,10 @@ def test_adapter_subtask_refs_matrix(label, overrides, expected, why):
 
 
 class _RaisingRefsAdapter:
+    session_id = "session"
+    task_id = "task"
+    request_id = "request"
+
     def task_budget(self):
         return {}
 
@@ -1507,16 +1514,17 @@ def test_adapter_never_invokes_handle_or_build_methods():
     adapter = _adapter(build_runtime=build_runtime,
                        handle_result=handle_result,
                        handle_skip=handle_skip)
-    # The docstring promises handle_* return checks, but the code only checks
-    # that the attributes are callable, so raising bodies still pass cleanly.
+    # Construction and handlers may have effects, so the self-check only
+    # requires these members to be callable.
     assert validate_adapter(adapter) == []
     assert calls == []
 
 
-def test_adapter_base_class_fails_as_raising_not_missing():
-    # TaskAdapter's methods are callable, so the probe invokes them and records
-    # NotImplementedError rather than reporting a missing method.
+def test_adapter_base_class_reports_unbound_ids_and_raising_methods():
     assert validate_adapter(TaskAdapter()) == [
+        "adapter.session_id must be a string",
+        "adapter.task_id must be a string",
+        "adapter.request_id must be a string",
         "task_budget raised: NotImplementedError: ",
         "task_deadline raised: NotImplementedError: ",
     ]
