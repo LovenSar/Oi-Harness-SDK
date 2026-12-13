@@ -379,8 +379,12 @@ class TranscriptPanel(Vertical):
 class DiagnosticsPanel(Vertical):
     """Own event filtering, selection, and rendering for the diagnostics pane."""
 
+    _TRACE_WINDOW_SIZE = 300
+    _REAL_RUN_EVENTS = {"run_started", "run_finished", "run_summary"}
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.events: list[dict[str, Any]] = []
+        self.panel_events: list[dict[str, Any]] = []
         self.view = "trace"
         self.trace_filter = ""
         self.log_query = ""
@@ -406,6 +410,7 @@ class DiagnosticsPanel(Vertical):
         self.events = events
         self.view = view
         self.trace_filter = trace_filter
+        self.panel_events = self._select_run_events(events, trace_filter)
         self.reader_error = reader_error
         self.debug_messages = debug_messages
         self.debug_enabled = debug_enabled
@@ -460,7 +465,12 @@ class DiagnosticsPanel(Vertical):
         focused = self.app.focused
         if not isinstance(focused, TraceCard):
             return
-        if event.key in {"up", "down"}:
+        if event.key in {"home", "end"}:
+            event.stop()
+            events = self._visible_events()
+            if events:
+                self._select_trace_index(0 if event.key == "home" else len(events) - 1)
+        elif event.key in {"up", "down"}:
             event.stop()
             self._move_trace_selection(-1 if event.key == "up" else 1)
         elif event.key == "enter":
@@ -474,9 +484,55 @@ class DiagnosticsPanel(Vertical):
         ) if part)
         return filter_events(self.events, query)
 
+    @classmethod
+    def _select_run_events(cls, events: list[dict[str, Any]],
+                           run_filter: str) -> list[dict[str, Any]]:
+        run_ids = list(dict.fromkeys(
+            str(event.get("run_id") or "") for event in events
+            if str(event.get("run_id") or "")))
+        if run_filter:
+            selected_run = next((run_id for run_id in run_ids
+                                 if run_id == run_filter), None)
+            if selected_run is None:
+                selected_run = next((run_id for run_id in reversed(run_ids)
+                                     if run_id.startswith(run_filter)), None)
+        else:
+            selected_run = next((str(event.get("run_id") or "")
+                                 for event in reversed(events)
+                                 if str(event.get("kind", "")).casefold()
+                                 in cls._REAL_RUN_EVENTS
+                                 and event.get("run_id")), None)
+        if not selected_run:
+            return []
+        return [event for event in events
+                if str(event.get("run_id") or "") == selected_run]
+
+    def _trace_window(self, events: list[dict[str, Any]]) -> tuple[int, list[dict[str, Any]]]:
+        total = len(events)
+        if total <= self._TRACE_WINDOW_SIZE:
+            return 0, events
+        tail_start = total - self._TRACE_WINDOW_SIZE
+        selected_index = next((index for index, event in enumerate(events)
+                               if event.get("seq") == self.selected_seq), None)
+        if selected_index is None or selected_index >= tail_start:
+            start = tail_start
+        else:
+            start = max(0, min(selected_index - self._TRACE_WINDOW_SIZE // 2,
+                               tail_start))
+        return start, events[start:start + self._TRACE_WINDOW_SIZE]
+
+    @staticmethod
+    def _window_label(start: int, visible: list[dict[str, Any]], total: int) -> str:
+        if not total:
+            return "无匹配事件"
+        return f"显示 {start + 1}-{start + len(visible)}/{total} · Home/End"
+
     def render_panel(self) -> None:
         if not self.is_mounted:
             return
+        events = self._visible_events()
+        window_start, visible_events = self._trace_window(events)
+        window_label = self._window_label(window_start, visible_events, len(events))
         summary_widget = self.query_one("#diag-summary", Static)
         log_query = self.query_one("#log-query", Input)
         log_query.display = self.view == "logs"
@@ -486,21 +542,19 @@ class DiagnosticsPanel(Vertical):
         trace_list.display = show_trace
         detail_panel.display = show_trace
         if self.view == "budget":
-            summary = panel_text(self.events, "budget")
+            summary = panel_text(self.panel_events, "budget")
         elif self.view == "context":
-            summary = panel_text(self.events, "context")
+            summary = panel_text(self.panel_events, "context")
         elif self.view == "logs":
             summary = (f"日志过滤：{self.log_query or '（无）'}\n"
-                       f"匹配事件：{len(self._visible_events())} 条")
+                       f"匹配事件：{len(events)} 条 · {window_label}")
         else:
-            summary = (f"运行时间线 · {len(self.events)} 条事件"
+            summary = (f"运行时间线 · {len(events)} 条事件 · {window_label}"
                        "（方向键浏览，Enter 查看详情）")
             if self.reader_error:
                 summary += f"\n账本状态：{self.reader_error}"
         summary_widget.update(Text(plain_text(summary, 4000)))
 
-        events = self._visible_events()
-        visible_events = events[-300:]
         render_key = (self.view, self.trace_filter, self.log_query,
                       tuple(event.get("seq") for event in visible_events))
         if render_key != self._trace_render_key:
@@ -541,16 +595,26 @@ class DiagnosticsPanel(Vertical):
             card.set_class(card.event.get("seq") == self.selected_seq, "selected")
 
     def _move_trace_selection(self, offset: int) -> None:
-        events = self._visible_events()[-300:]
+        events = self._visible_events()
         if not events:
             return
         index = next((i for i, event in enumerate(events)
                       if event.get("seq") == self.selected_seq), None)
-        target_index = (0 if offset > 0 else len(events) - 1) if index is None else min(
-            max(index + offset, 0), len(events) - 1)
-        target = events[target_index]
+        if index is None:
+            start, _visible = self._trace_window(events)
+            target_index = start if offset > 0 else len(events) - 1
+        else:
+            target_index = min(max(index + offset, 0), len(events) - 1)
+        self._select_trace_index(target_index)
+
+    def _select_trace_index(self, index: int) -> None:
+        events = self._visible_events()
+        if not events:
+            return
+        target = events[min(max(index, 0), len(events) - 1)]
+        self.selected_seq = target.get("seq")
+        self.render_panel()
         for card in self.query_one("#trace-list", VerticalScroll).query(TraceCard):
-            if card.event.get("seq") == target.get("seq"):
+            if card.event.get("seq") == self.selected_seq:
                 card.focus()
                 break
-        self._select_trace_event(target)

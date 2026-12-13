@@ -194,6 +194,144 @@ def test_diagnostics_filter_keyboard_selection_and_page_button_are_preserved() -
     asyncio.run(exercise())
 
 
+def test_budget_and_context_use_the_same_selected_real_run() -> None:
+    async def exercise() -> None:
+        app = OiTuiApp()
+        app.events = [
+            {"seq": 1, "kind": "run_started", "run_id": "run-A"},
+            {"seq": 2, "kind": "context_compacted", "run_id": "run-A",
+             "data": {"trigger": "auto", "original_message_count": 30,
+                      "compacted_message_count": 10}},
+            {"seq": 3, "kind": "budget_snapshot", "run_id": "run-A",
+             "data": {"accounted_model_tokens": 111, "max_model_tokens": 1000}},
+            {"seq": 4, "kind": "run_finished", "run_id": "run-A"},
+            {"seq": 5, "kind": "run_started", "run_id": "run-B"},
+            {"seq": 6, "kind": "budget_snapshot", "run_id": "run-B",
+             "data": {"accounted_model_tokens": 222, "max_model_tokens": 1000}},
+            {"seq": 7, "kind": "model_started", "run_id": "run-B",
+             "data": {"estimated_request_tokens": 333}},
+            {"seq": 8, "kind": "run_summary", "run_id": "run-B",
+             "data": {"accounted_model_tokens": 444}},
+            {"seq": 9, "kind": "budget_snapshot", "task_id": "task-only-1",
+             "data": {"accounted_model_tokens": 999}},
+            {"seq": 10, "kind": "context_compacted", "task_id": "task-only-1",
+             "data": {"trigger": "manual", "original_message_count": 90,
+                      "compacted_message_count": 9}},
+        ]
+
+        async with app.run_test(size=(120, 40)):
+            app.action_switch_page("budget")
+            budget = str(app.query_one("#diag-summary", Static).content)
+            assert "222" in budget
+            assert "111" not in budget
+            assert "999" not in budget
+
+            app.action_switch_page("context")
+            context = str(app.query_one("#diag-summary", Static).content)
+            assert "333" in context
+            assert "30 → 10" not in context
+            assert "90 → 9" not in context
+
+            app._handle_command("/trace run-A")
+            app._handle_command("/budget")
+            budget = str(app.query_one("#diag-summary", Static).content)
+            assert "111" in budget
+            assert "222" not in budget
+            assert "999" not in budget
+
+            app._handle_command("/context")
+            context = str(app.query_one("#diag-summary", Static).content)
+            assert "30 → 10" in context
+            assert "333" not in context
+            assert "90 → 9" not in context
+
+            app._handle_command("/trace run-B")
+            app._handle_command("/budget")
+            budget = str(app.query_one("#diag-summary", Static).content)
+            assert "222" in budget
+            assert "111" not in budget
+
+            app._handle_command("/context")
+            context = str(app.query_one("#diag-summary", Static).content)
+            assert "333" in context
+            assert "30 → 10" not in context
+
+    asyncio.run(exercise())
+
+
+def test_long_timeline_home_end_and_task_filter_stay_in_scope() -> None:
+    async def exercise() -> None:
+        app = OiTuiApp()
+        app.events = [
+            {"seq": 1, "kind": "task_note", "task_id": "task-only-1",
+             "summary": "task-only marker"},
+            {"seq": 2, "kind": "run_started", "run_id": "run-A",
+             "summary": "run A started"},
+            *({"seq": seq, "kind": "task_event", "run_id": "run-A",
+               "summary": f"run A event {seq}"} for seq in range(3, 302)),
+            {"seq": 302, "kind": "run_finished", "run_id": "run-A",
+             "summary": "run A finished"},
+            {"seq": 303, "kind": "run_started", "run_id": "run-B",
+             "summary": "run B started"},
+            {"seq": 304, "kind": "run_finished", "run_id": "run-B",
+             "summary": "run B finished"},
+        ]
+
+        async with app.run_test(size=(76, 24)) as pilot:
+            app.action_switch_page("trace")
+            await pilot.pause()
+            panel = app.query_one(DiagnosticsPanel)
+            trace_list = app.query_one("#trace-list")
+            cards = list(panel.query(TraceCard))
+            assert len(cards) == 300
+            assert cards[-1].event["seq"] == 304
+            assert "Home/End" in str(app.query_one("#diag-summary", Static).content)
+
+            cards[-1].focus()
+            await pilot.press("home")
+            await pilot.pause()
+            assert panel.selected_seq == 1
+            assert any(card.event["seq"] == 1 for card in panel.query(TraceCard))
+            await pilot.press("enter")
+            await pilot.pause()
+            assert "task-only marker" in str(
+                app.query_one("#detail-panel", Static).content)
+
+            app.action_switch_page("logs")
+            query = app.query_one("#log-query", Input)
+            query.value = "task:task-only-1"
+            await pilot.pause()
+            assert [card.event["seq"] for card in panel.query(TraceCard)] == [1]
+
+            app._handle_command("/trace run-A")
+            await pilot.pause()
+            cards = list(panel.query(TraceCard))
+            assert cards
+            assert all(card.event.get("run_id") == "run-A" for card in cards)
+
+            cards[-1].focus()
+            trace_list.scroll_end(animate=False)
+            await pilot.pause()
+            await pilot.press("end")
+            await pilot.pause()
+            assert panel.selected_seq == 302
+            assert "run-A" in str(app.query_one("#detail-panel", Static).content)
+
+            await pilot.press("home")
+            await pilot.pause()
+            assert panel.selected_seq == 2
+            await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause()
+            detail = str(app.query_one("#detail-panel", Static).content)
+            assert "run A event 3" in detail
+            assert "run-B" not in detail
+            assert all(card.event.get("run_id") == "run-A"
+                       for card in panel.query(TraceCard))
+
+    asyncio.run(exercise())
+
+
 def test_status_bar_shows_current_and_read_only_run_duration_on_narrow_screen() -> None:
     async def exercise() -> None:
         active = _EventSignalSession("active-run", Path("active.db"))
