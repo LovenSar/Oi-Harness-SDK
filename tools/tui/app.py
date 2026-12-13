@@ -134,9 +134,21 @@ class OiTuiApp(App[None]):
     def _update_status(self) -> None:
         if not self.is_mounted or not self.query(StatusBar):
             return
+        reader = self.reader
+        session = self.session
+        reader_matches_session = bool(
+            reader is not None and session is not None and
+            self._reader_path is not None and
+            Path(self._reader_path) == Path(session.db_path) and
+            reader.session_id == session.session_id)
+        display_session = session if reader is None or reader_matches_session else None
         self.query_one(StatusBar).update_for_session(
-            session=self.session, fallback_model=self.model, read_only=self.read_only,
-            events=self.events, width=self.size.width, now=time.time())
+            session=display_session,
+            fallback_model=(self.model if reader is None or reader_matches_session else None),
+            read_only=self.read_only,
+            events=self.events if reader is not None else [], width=self.size.width,
+            now=time.time(),
+            ledger_session_id=reader.session_id if reader is not None else None)
 
     def _drain_session_messages(self) -> None:
         session = self.session

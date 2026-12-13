@@ -9,6 +9,7 @@ import unittest
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from oi_core.contracts import ModelResponse, ToolCall
@@ -174,6 +175,147 @@ class TerminalSessionTests(unittest.TestCase):
                 self.assertEqual(target.read_text(encoding="utf-8"), "ok")
                 self.assertEqual(session.pending(), [])
             finally:
+                session.close()
+
+    def test_approval_timing_continues_for_pending_and_stops_at_terminal(self):
+        with TemporaryDirectory() as tmp:
+            now = [100.0]
+            session_time = SimpleNamespace(
+                monotonic=lambda: now[0], time=time.time, sleep=time.sleep,
+            )
+            with patch("tools.tui.session.time", session_time):
+                session = _make_session(Path(tmp), [
+                    _tool_response("write_file", {"path": "first.txt", "content": "one"}),
+                ])
+                try:
+                    self.assertTrue(session.send("write a file"))
+                    _wait_idle(session)
+                    pending, = session.pending()
+
+                    now[0] = 105.0
+                    self.assertEqual(session.run_elapsed_seconds, 5.0)
+                    now[0] = 120.0
+                    self.assertEqual(session.run_elapsed_seconds, 20.0)
+                    self.assertEqual(session._chat.status, "waiting_approval")
+                    self.assertIsNone(session.last_run_duration_seconds)
+
+                    session.approve(pending["run_id"], pending["call_id"], True)
+                    self.assertIsNone(session.run_elapsed_seconds)
+                    self.assertEqual(session.last_run_duration_seconds, 20.0)
+
+                    now[0] = 135.0
+                    self.assertIsNone(session.run_elapsed_seconds)
+                    self.assertEqual(session.last_run_duration_seconds, 20.0)
+                finally:
+                    session.close()
+
+    def test_rejection_timing_stops_after_terminal_status(self):
+        with TemporaryDirectory() as tmp:
+            now = [200.0]
+            session_time = SimpleNamespace(
+                monotonic=lambda: now[0], time=time.time, sleep=time.sleep,
+            )
+            with patch("tools.tui.session.time", session_time):
+                session = _make_session(Path(tmp), [
+                    _tool_response("write_file", {"path": "rejected.txt", "content": "no"}),
+                ])
+                try:
+                    self.assertTrue(session.send("write a file"))
+                    _wait_idle(session)
+                    pending, = session.pending()
+
+                    now[0] = 205.0
+                    self.assertEqual(session.run_elapsed_seconds, 5.0)
+                    session.approve(pending["run_id"], pending["call_id"], False)
+                    self.assertIsNone(session.run_elapsed_seconds)
+                    self.assertEqual(session.last_run_duration_seconds, 5.0)
+
+                    now[0] = 220.0
+                    self.assertIsNone(session.run_elapsed_seconds)
+                    self.assertEqual(session.last_run_duration_seconds, 5.0)
+                finally:
+                    session.close()
+
+    def test_old_completion_cannot_clear_next_run_timing(self):
+        with TemporaryDirectory() as tmp:
+            session = _make_session(Path(tmp), [
+                _answer("first run complete"),
+                _tool_response("write_file", {"path": "second.txt", "content": "two"}),
+            ])
+            finalizer_entered = threading.Event()
+            release_finalizer = threading.Event()
+            finish_statuses = []
+            original_finish = session._finish_run_timing
+
+            def pause_first_finish(status):
+                finish_statuses.append(status)
+                if len(finish_statuses) == 1:
+                    finalizer_entered.set()
+                    if not release_finalizer.wait(5):
+                        raise AssertionError("old completion finalizer was not released")
+                original_finish(status)
+
+            class ObservedRLock:
+                def __init__(self, lock):
+                    self._lock = lock
+                    self.contender_probe_done = threading.Event()
+                    self.contender_blocked = threading.Event()
+                    self.contender_acquired_early = threading.Event()
+
+                def __enter__(self):
+                    if threading.current_thread().name == "next-run-sender":
+                        if self._lock.acquire(blocking=False):
+                            self.contender_acquired_early.set()
+                            self._lock.release()
+                        else:
+                            self.contender_blocked.set()
+                        self.contender_probe_done.set()
+                    self._lock.acquire()
+                    return self
+
+                def __exit__(self, exc_type, exc_value, traceback):
+                    self._lock.release()
+
+            session._finish_run_timing = pause_first_finish
+            observed_lock = ObservedRLock(session._operation_lock)
+            session._operation_lock = observed_lock
+            send_result = []
+            send_error = []
+            send_done = threading.Event()
+
+            def start_next_run():
+                try:
+                    send_result.append(session.send("second run"))
+                except Exception as exc:
+                    send_error.append(exc)
+                finally:
+                    send_done.set()
+
+            sender = threading.Thread(target=start_next_run, name="next-run-sender")
+            try:
+                self.assertTrue(session.send("first run"))
+                self.assertTrue(finalizer_entered.wait(5))
+                sender.start()
+                self.assertTrue(observed_lock.contender_probe_done.wait(5))
+                self.assertTrue(observed_lock.contender_blocked.is_set())
+                self.assertFalse(observed_lock.contender_acquired_early.is_set())
+                self.assertFalse(send_done.is_set())
+
+                release_finalizer.set()
+                sender.join(5)
+                self.assertFalse(sender.is_alive())
+                self.assertEqual(send_error, [])
+                self.assertEqual(send_result, [True])
+                _wait_idle(session)
+
+                self.assertEqual(finish_statuses, ["completed", "waiting_approval"])
+                self.assertEqual(len(session.pending()), 1)
+                self.assertIsNotNone(session.run_elapsed_seconds)
+                self.assertIsNone(session.last_run_duration_seconds)
+            finally:
+                release_finalizer.set()
+                if sender.ident is not None:
+                    sender.join(5)
                 session.close()
 
     def test_sensitive_parameters_are_hidden_and_cannot_be_approved(self):

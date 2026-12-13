@@ -351,6 +351,8 @@ def test_status_bar_shows_current_and_read_only_run_duration_on_narrow_screen() 
 
         read_only = OiTuiApp()
         read_only.read_only = True
+        read_only.reader = _ReaderProbe("inspect-session-id")
+        read_only._reader_path = Path("inspect.db")
         read_only.events = [
             {"kind": "run_started", "run_id": "recent", "time": 100},
             {"kind": "run_finished", "run_id": "recent", "time": 108.4},
@@ -362,6 +364,80 @@ def test_status_bar_shows_current_and_read_only_run_duration_on_narrow_screen() 
             status = str(read_only.query_one("#status-bar", Static).content)
             assert "只读复盘" in status
             assert "耗时 8s" in status
+            assert "inspect-session-id" in status
+            assert "新会话" not in status
+
+    asyncio.run(exercise())
+
+
+def test_status_bar_turns_are_scoped_to_the_current_live_run() -> None:
+    async def exercise() -> None:
+        session = _EventSignalSession("live-session", Path("live.db"))
+        session.last_run_started_at = 100
+        session.run_elapsed_seconds = 2.7
+        app = OiTuiApp()
+        app.session = session
+        app.reader = _ReaderProbe(session.session_id)
+        app._reader_path = session.db_path
+        app.events = [
+            {"kind": "run_started", "run_id": "old", "time": 90},
+            {"kind": "model_started", "run_id": "old", "turn": 8},
+            {"kind": "run_finished", "run_id": "old", "time": 99},
+            {"kind": "run_started", "run_id": "current", "time": 101},
+            {"kind": "model_started", "run_id": "current", "turn": 1},
+        ]
+        async with app.run_test(size=(76, 24)):
+            app._update_status()
+            status = str(app.query_one("#status-bar", Static).content)
+            assert "1轮" in status
+            assert "8轮" not in status
+
+            app.events = app.events[:3]
+            app._update_status()
+            status = str(app.query_one("#status-bar", Static).content)
+            assert "0轮" in status
+            assert "8轮" not in status
+
+        unattached = OiTuiApp()
+        unattached.session = session
+        async with unattached.run_test(size=(76, 24)):
+            unattached._update_status()
+            status = str(unattached.query_one("#status-bar", Static).content)
+            assert "live-session" in status
+            assert "0轮" in status
+
+    asyncio.run(exercise())
+
+
+def test_status_bar_uses_reader_when_live_session_and_ledger_do_not_match() -> None:
+    async def exercise() -> None:
+        live = _EventSignalSession("session-A", Path("session-A.db"))
+        live.model = "model-A"
+        live.status = "completed"
+        live.last_run_duration_seconds = 42.0
+        app = OiTuiApp()
+        app.session = live
+        app.model = "model-A"
+        app.events = [
+            {"kind": "run_started", "run_id": "scenario-run", "time": 100},
+            {"kind": "model_started", "run_id": "scenario-run", "turn": 1},
+            {"kind": "run_finished", "run_id": "scenario-run", "time": 103},
+            {"kind": "run_summary", "run_id": "scenario-run",
+             "data": {"duration_seconds": 3}},
+        ]
+        async with app.run_test(size=(110, 36)):
+            for reader_id, reader_path, displayed_id in (
+                    ("session-A", Path("scenario-B.db"), "session-A"),
+                    ("session-B", Path("session-A.db"), "session-B")):
+                app.reader = _ReaderProbe(reader_id)
+                app._reader_path = reader_path
+                app._update_status()
+                status = str(app.query_one("#status-bar", Static).content)
+                assert displayed_id in status
+                assert "耗时 3s" in status
+                assert "第 1 轮" in status
+                assert "model-A" not in status
+                assert "耗时 42s" not in status
 
     asyncio.run(exercise())
 

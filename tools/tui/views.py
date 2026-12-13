@@ -105,6 +105,25 @@ class StatusBar(Static):
         self._last_status_text = ""
         super().__init__(*args, **kwargs)
 
+    @staticmethod
+    def _current_run_events(events: list[dict[str, Any]],
+                            started_at: Any) -> list[dict[str, Any]]:
+        start_index = next((index for index in range(len(events) - 1, -1, -1)
+                            if str(events[index].get("kind", "")).casefold()
+                            == "run_started"), None)
+        if start_index is None:
+            return []
+        start_event = events[start_index]
+        cutoff = _finite_nonnegative(started_at)
+        start_time = _finite_nonnegative(start_event.get("time"))
+        if cutoff is not None and (start_time is None or start_time < cutoff):
+            return []
+        run_id = str(start_event.get("run_id") or "")
+        if run_id:
+            return [event for event in events
+                    if str(event.get("run_id") or "") == run_id]
+        return events[start_index:]
+
     def update_from_state(self, *, state: str, model: str, session_id: str,
                           events: list[dict[str, Any]], active_elapsed: Any,
                           busy: bool, started_at: Any, recent_elapsed: Any,
@@ -119,7 +138,13 @@ class StatusBar(Static):
                 allow_running=allow_ledger_running)
             if elapsed is None:
                 elapsed = recent_elapsed
-        turns = max((event.get("turn") or 0 for event in events), default=0)
+        run_events = self._current_run_events(events, started_at)
+        turns = 0
+        for event in run_events:
+            try:
+                turns = max(turns, int(event.get("turn") or 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
         duration = _duration_label(elapsed)
         if width < 100:
             status = f"{state} · {model} · {session_id} · {turns}轮 · 耗时 {duration}"
@@ -133,16 +158,19 @@ class StatusBar(Static):
 
     def update_for_session(self, *, session: Any, fallback_model: str | None,
                            read_only: bool, events: list[dict[str, Any]],
-                           width: int, now: float) -> None:
+                           width: int, now: float,
+                           ledger_session_id: str | None = None) -> None:
         if read_only:
             state = "只读复盘"
         elif session is None:
-            state = "待命 · 首条消息时创建会话"
+            state = "账本" if ledger_session_id else "待命 · 首条消息时创建会话"
         else:
             state = "运行中" if session.busy else plain_text(session.status, 80)
         model = plain_text(session.model if session is not None else
                            (fallback_model or "未选择"), 100)
-        session_id = plain_text(session.session_id if session is not None else "新会话", 60)
+        session_id = plain_text(
+            session.session_id if session is not None else
+            (ledger_session_id or "新会话"), 60)
         self.update_from_state(
             state=state, model=model, session_id=session_id, events=events,
             active_elapsed=(session.run_elapsed_seconds if session is not None else None),
@@ -150,7 +178,8 @@ class StatusBar(Static):
             started_at=(session.last_run_started_at if session is not None else None),
             recent_elapsed=(session.last_run_duration_seconds
                             if session is not None else None),
-            allow_ledger_running=session is None and read_only,
+            allow_ledger_running=(session is None and
+                                  (read_only or ledger_session_id is not None)),
             now=now, width=width)
 
 

@@ -455,10 +455,10 @@ class TerminalSession:
             with self._operation_lock:
                 if self._active_action == action:
                     self._active_action = ""
-            self._finish_run_timing(status)
+                self._finish_run_timing(status)
 
     def _finish_run_timing(self, status: str) -> None:
-        if status == "waiting_approval":
+        if status in {"waiting_approval", "running"}:
             return
         with self._operation_lock:
             started = self._active_run_started_monotonic
@@ -546,6 +546,9 @@ class TerminalSession:
                        if allow else self._chat.reject(run_id, call_id))
             if outcome.get("error"):
                 raise RuntimeError("ChatSession approval failed")
+            status = str(outcome.get("session_status") or outcome.get("status")
+                         or self._chat.status or "")
+            self._finish_run_timing(status)
             self._emit("notice", f"审批已提交，运行状态：{self._chat.status}。" if allow else "工具调用已拒绝。")
         finally:
             with self._operation_lock:
