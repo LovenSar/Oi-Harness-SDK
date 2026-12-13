@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 import json
+import math
 import os
 import time
 from typing import Any, Mapping, Sequence
@@ -31,6 +32,8 @@ from ..contracts import (
 )
 from ..deadlines import schedule_deadline_cancellation
 from ..errors import ModelErrorKind, ModelRequestError
+from ..model_capabilities import CapabilitySource, ModelCapabilities
+from ..observability.diagnostics import safe_diagnostic_identifier
 from .hooks import (
     LifecycleHookContext,
     SessionEndHookContext,
@@ -58,6 +61,66 @@ def _unfinished_ids(calls_seen: Sequence[ToolCall],
     """未完成调用 id：本轮已见调用减去已有结果的调用（只传 id，A2）。"""
     done = {result.call_id for result in results_seen}
     return [call.id for call in calls_seen if call.id not in done]
+
+
+def _model_capability_diagnostics(capabilities: Any) -> dict[str, Any]:
+    """Return only known, bounded fields from the configured model snapshot."""
+    if not isinstance(capabilities, ModelCapabilities):
+        return {}
+    try:
+        source = capabilities.source
+        assumed_fields = capabilities.assumed_fields
+    except Exception:
+        return {}
+    known_fields = frozenset({
+        "context_window_tokens", "max_output_tokens", "supports_tools",
+        "parallel_tool_calls", "supports_reasoning", "reasoning_levels",
+        "supports_streaming", "input_modalities",
+    })
+    if (type(assumed_fields) is not tuple or len(assumed_fields) > len(known_fields)
+            or any(type(field) is not str or field not in known_fields
+                   for field in assumed_fields)):
+        assumed_fields = tuple(known_fields)
+    result: dict[str, Any] = {}
+    if isinstance(source, CapabilitySource):
+        result["model_capability_source"] = source.value
+    for field, diagnostic_field in (
+            ("supports_tools", "model_supports_tools"),
+            ("parallel_tool_calls", "model_parallel_tool_calls"),
+            ("supports_reasoning", "model_supports_reasoning"),
+            ("supports_streaming", "model_supports_streaming")):
+        try:
+            value = getattr(capabilities, field)
+        except Exception:
+            continue
+        default_assumed = (
+            source is CapabilitySource.ASSUMED and not assumed_fields and value is False)
+        if (field not in assumed_fields and not default_assumed
+                and type(value) is bool):
+            result[diagnostic_field] = value
+    for field, diagnostic_field in (
+            ("context_window_tokens", "model_context_window_tokens"),
+            ("max_output_tokens", "model_max_output_tokens")):
+        try:
+            value = getattr(capabilities, field)
+        except Exception:
+            continue
+        if (field not in assumed_fields and type(value) is int and value > 0):
+            result[diagnostic_field] = value
+    return result
+
+
+def _deadline_remaining_seconds(deadline: Any) -> float | None:
+    """Convert a monotonic deadline into a finite, non-negative duration."""
+    if type(deadline) not in (int, float):
+        return None
+    try:
+        remaining = float(deadline) - time.monotonic()
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if not math.isfinite(remaining):
+        return None
+    return round(max(0.0, remaining), 3)
 
 
 @dataclass
@@ -560,16 +623,33 @@ class RunLoopMixin:
                                                          if self.request_budget.max_tokens is not None
                                                          else None))
 
-        self._emit_diagnostic(
-            "runtime_config",
-            max_turns=self.max_turns,
-            max_request_attempts=self.request_budget.max_attempts,
-            max_model_tokens=self.request_budget.max_tokens,
-            context_window_tokens=self.context_window_tokens,
-            compact_budget_tokens=self.compact_budget_tokens,
-            max_parallel_tools=self.max_parallel_tools,
-            max_output_continuations=self._max_output_continuations,
-        )
+        if self._diagnostics_enabled:
+            runtime_config = {
+                "max_turns": self.max_turns,
+                "max_request_attempts": self.request_budget.max_attempts,
+                "max_model_tokens": self.request_budget.max_tokens,
+                "context_window_tokens": self.context_window_tokens,
+                "compact_budget_tokens": self.compact_budget_tokens,
+                "max_parallel_tools": self.max_parallel_tools,
+                "max_output_continuations": self._max_output_continuations,
+            }
+            try:
+                runtime_config["tool_registry_count"] = len(self.tool_specs)
+            except Exception:
+                pass
+            try:
+                policy_version = safe_diagnostic_identifier(
+                    getattr(self.policy, "version", None))
+            except Exception:
+                policy_version = ""
+            if policy_version:
+                runtime_config["policy_version"] = policy_version
+            runtime_config.update(
+                _model_capability_diagnostics(self._model_capabilities))
+            deadline_remaining = _deadline_remaining_seconds(self.deadline)
+            if deadline_remaining is not None:
+                runtime_config["deadline_remaining_seconds"] = deadline_remaining
+            self._emit_diagnostic("runtime_config", **runtime_config)
         self._emit_budget_snapshot("initial")
 
         self._observe_hook("on_session_start", SessionStartHookContext(
@@ -1025,6 +1105,8 @@ class RunLoopMixin:
                 self._emit_diagnostic(
                     "model_retry", scope="kernel", request=request_number,
                     attempt=request_number, next_attempt=request_number + 1,
+                    retries_remaining=max(
+                        0, self._max_transient_retries - self._runtime_retry_streak),
                     delay_seconds=delay, error_category=totals.error_kind)
             if exc.retry_after is not None and exc.retry_after > 0:
                 time.sleep(delay)

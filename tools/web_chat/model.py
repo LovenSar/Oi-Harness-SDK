@@ -1002,6 +1002,7 @@ class OpenAIChatAdapter:
         )
         try:
             for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
+                chunk_received_at = time.monotonic()
                 self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
                 if "__blocking__" in chunk:
                     elapsed = time.monotonic() - started
@@ -1014,8 +1015,6 @@ class OpenAIChatAdapter:
                         emitted_partial=emitted_partial,
                         request_attempts=self._current_attempts(),
                     )
-                if first_chunk_at is None:
-                    first_chunk_at = time.monotonic()
                 if isinstance(chunk.get("usage"), Mapping):
                     usage = dict(chunk["usage"])
                 for choice in chunk.get("choices") or []:
@@ -1028,11 +1027,15 @@ class OpenAIChatAdapter:
                         continue
                     content = delta.get("content")
                     if content:
+                        if first_chunk_at is None:
+                            first_chunk_at = chunk_received_at
                         text_parts.append(str(content))
                         emitted_partial = True
                         self._emit_delta("content", str(content))
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     if reasoning:
+                        if first_chunk_at is None:
+                            first_chunk_at = chunk_received_at
                         reasoning_parts.append(str(reasoning))
                         emitted_partial = True
                         self._emit_delta("reasoning", str(reasoning))
@@ -1078,8 +1081,12 @@ class OpenAIChatAdapter:
                             call_id_to_index[entry["id"]] = index
                         if isinstance(function, Mapping):
                             if function.get("name"):
+                                if first_chunk_at is None:
+                                    first_chunk_at = chunk_received_at
                                 entry["name"] += str(function["name"])
                             if function.get("arguments"):
+                                if first_chunk_at is None:
+                                    first_chunk_at = chunk_received_at
                                 entry["arguments"] += str(function["arguments"])
         finally:
             if reserve_token is not None:
@@ -1098,7 +1105,7 @@ class OpenAIChatAdapter:
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
             elapsed=elapsed,
-            ttft=(first_chunk_at - started) if first_chunk_at else None,
+            ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
             request_attempts=self._current_attempts())
 
@@ -1122,7 +1129,7 @@ class OpenAIChatAdapter:
             finish_reason=str(choice.get("finish_reason") or "stop"),
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
-            elapsed=elapsed, ttft=elapsed, streaming=False,
+            elapsed=elapsed, ttft=None, streaming=False,
             request_attempts=self._current_attempts())
 
     def _assemble(self, *, text: str, reasoning: str, tool_calls: Sequence[ToolCall],
@@ -1138,7 +1145,7 @@ class OpenAIChatAdapter:
         self.calls += 1
         self.input_tokens += int(input_tokens or 0)
         self.output_tokens += int(output_tokens or 0)
-        self.last_ttft = ttft if ttft is not None else elapsed
+        self.last_ttft = ttft
         return ModelResponse(
             text=text,
             tool_calls=tuple(tool_calls),

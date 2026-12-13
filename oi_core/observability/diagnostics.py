@@ -17,7 +17,11 @@ _EVENT_FIELDS = {
     "runtime_config": frozenset({
         "max_turns", "max_request_attempts", "max_model_tokens",
         "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
-        "max_output_continuations",
+        "max_output_continuations", "tool_registry_count", "policy_version",
+        "model_capability_source", "model_supports_tools",
+        "model_parallel_tool_calls", "model_supports_reasoning",
+        "model_supports_streaming", "model_context_window_tokens",
+        "model_max_output_tokens", "deadline_remaining_seconds",
     }),
     "phase_timing": frozenset({
         "phase", "duration_seconds", "turn", "call_count", "compacted",
@@ -34,7 +38,7 @@ _EVENT_FIELDS = {
     }),
     "model_retry": frozenset({
         "scope", "request", "attempt", "next_attempt", "delay_seconds",
-        "error_category",
+        "error_category", "retries_remaining",
     }),
     "diagnostics_summary": frozenset({
         "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
@@ -127,6 +131,7 @@ DIAGNOSTIC_EVENT_KINDS = frozenset(_EVENT_FIELDS)
 
 _MAX_COUNT = (1 << 53) - 1
 _MAX_SECONDS = 86_400.0
+_MAX_RUNTIME_DEADLINE_SECONDS = 1e12
 _MODEL_ERROR_CATEGORIES = frozenset(
     {kind.value for kind in ModelErrorKind}
     | {"protocol", "budget_exceeded", "ProtocolError", "ModelRequestError",
@@ -154,6 +159,9 @@ _ENUM_FIELDS = {
     ("model_attempt", "error_category"): _MODEL_ERROR_CATEGORIES,
     ("model_retry", "scope"): frozenset({"adapter", "kernel"}),
     ("model_retry", "error_category"): _MODEL_ERROR_CATEGORIES,
+    ("runtime_config", "model_capability_source"): frozenset({
+        "declared", "catalog", "probed", "assumed",
+    }),
     ("task_generation_entered", "action"): _STRING_VALUES[
         "task_generation_entered.action"],
     ("task_resume_plan", "status"): _STRING_VALUES["task_resume_plan.status"],
@@ -169,7 +177,8 @@ _INTEGER_FIELDS = {
     "runtime_config": frozenset({
         "max_turns", "max_request_attempts", "max_model_tokens",
         "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
-        "max_output_continuations",
+        "max_output_continuations", "tool_registry_count",
+        "model_context_window_tokens", "model_max_output_tokens",
     }),
     "phase_timing": frozenset({"turn", "call_count"}),
     "budget_snapshot": frozenset({
@@ -178,7 +187,9 @@ _INTEGER_FIELDS = {
         "token_reservation", "settled_tokens", "input_tokens", "output_tokens",
     }),
     "model_attempt": frozenset({"request", "attempt"}),
-    "model_retry": frozenset({"request", "attempt", "next_attempt"}),
+    "model_retry": frozenset({
+        "request", "attempt", "next_attempt", "retries_remaining",
+    }),
     "diagnostics_summary": frozenset({
         "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
     }),
@@ -197,6 +208,12 @@ _NULLABLE_INTEGER_FIELDS = {
         "attempt_number", "input_tokens", "output_tokens",
     }),
     "task_resume_plan": frozenset({"checkpoint_version", "position", "message_count"}),
+}
+_BOOLEAN_FIELDS = {
+    "runtime_config": frozenset({
+        "model_supports_tools", "model_parallel_tool_calls",
+        "model_supports_reasoning", "model_supports_streaming",
+    }),
 }
 _FACT_BOOLEAN_FIELDS = frozenset({
     "journal_failed", "deadline_reached", "cancelled", "budget_exhausted",
@@ -261,13 +278,12 @@ def _safe_integer(value: Any, *, nullable: bool = False,
     return value
 
 
-def _safe_seconds(value: Any) -> int | float | object:
-    if (type(value) not in (int, float) or value < 0
-            or value > _MAX_SECONDS):
+def _safe_seconds(value: Any, *, maximum: float = _MAX_SECONDS) -> int | float | object:
+    if type(value) not in (int, float) or value < 0 or value > maximum:
         return _DROP
     try:
         return value if math.isfinite(value) else _DROP
-    except (OverflowError, TypeError):
+    except (OverflowError, TypeError, ValueError):
         return _DROP
 
 
@@ -296,6 +312,12 @@ def _safe_field(kind: str, key: str, value: Any) -> Any:
     enum_values = _ENUM_FIELDS.get((kind, key))
     if enum_values is not None:
         return value if type(value) is str and value in enum_values else _DROP
+    if kind == "runtime_config" and key == "policy_version":
+        return safe_diagnostic_identifier(value) or _DROP
+    if key in _BOOLEAN_FIELDS.get(kind, ()):
+        return value if type(value) is bool else _DROP
+    if kind == "runtime_config" and key == "deadline_remaining_seconds":
+        return _safe_seconds(value, maximum=_MAX_RUNTIME_DEADLINE_SECONDS)
     if kind == "model_retry" and key == "delay_seconds":
         return _safe_seconds(value)
     if kind == "phase_timing" and key == "duration_seconds":
@@ -311,6 +333,9 @@ def _safe_field(kind: str, key: str, value: Any) -> Any:
     if key in _INTEGER_FIELDS.get(kind, ()):
         minimum = (1 if kind in {"model_attempt", "model_retry"}
                    and key in {"request", "attempt", "next_attempt"} else 0)
+        if kind == "runtime_config" and key in {
+                "model_context_window_tokens", "model_max_output_tokens"}:
+            minimum = 1
         return _safe_integer(
             value,
             nullable=key in _NULLABLE_INTEGER_FIELDS.get(kind, ()),
@@ -332,6 +357,8 @@ def _safe_payload(kind: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         clean = _safe_field(kind, key, value)
         if clean is not _DROP:
             safe[key] = clean
+    if kind == "model_retry" and safe.get("scope") != "kernel":
+        safe.pop("retries_remaining", None)
     return safe
 
 

@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus
 
+from oi_core.observability.diagnostics import safe_diagnostic_identifier
 from oi_core.observability.trace_stream import runtime_trace_page
 
 
 _PAGE_SIZE = 300
 _MAX_EXPORT_PAGES = 100_000
+_MAX_RUNTIME_DEADLINE_SECONDS = 1e12
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _KIND_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 _ANSI_RE = re.compile(
@@ -67,15 +69,22 @@ _INT_FIELDS = frozenset({
     "compactions", "turns", "estimated_input_tokens", "max_turns",
     "max_parallel_tools", "max_output_continuations", "call_count",
     "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
+    "tool_registry_count", "model_context_window_tokens", "model_max_output_tokens",
+    "retries_remaining",
     "generation", "checkpoint_version", "position", "pending_approvals",
     "unfinished_calls",
 })
-_FLOAT_FIELDS = frozenset({"duration_seconds", "ttft_seconds", "delay_seconds"})
+_FLOAT_FIELDS = frozenset({
+    "duration_seconds", "ttft_seconds", "delay_seconds",
+    "deadline_remaining_seconds",
+})
 _FRACTION_FIELDS = frozenset({"cache_hit_rate", "warning_ratio", "blocking_ratio"})
 _PERCENT_FIELDS = frozenset({"occupancy"})
 _BOOL_FIELDS = frozenset({
     "blocked", "incomplete", "micro_compacted", "compacted", "history_replaced",
     "micro_rolled_back", "retryable", "usage_complete", "position_clamped",
+    "model_supports_tools", "model_parallel_tool_calls",
+    "model_supports_reasoning", "model_supports_streaming",
 })
 _IDENTIFIER_FIELDS = frozenset({
     "name", "task_id", "task_trace_id", "source_run_id",
@@ -152,18 +161,23 @@ _ENUMS: dict[str, frozenset[str]] = {
         "handle_result", "decision_validation", "checkpoint_save", "task_commit",
         "cancel_callback", "stale_callback",
     }),
+    "model_capability_source": frozenset({"declared", "catalog", "probed", "assumed"}),
 }
 _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "runtime_config": (
         "max_turns", "max_request_attempts", "max_model_tokens",
         "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
-        "max_output_continuations",
+        "max_output_continuations", "tool_registry_count", "policy_version",
+        "model_capability_source", "model_supports_tools", "model_parallel_tool_calls",
+        "model_supports_reasoning", "model_supports_streaming",
+        "model_context_window_tokens", "model_max_output_tokens",
+        "deadline_remaining_seconds",
     ),
     "phase_timing": ("phase", "duration_seconds", "turn", "call_count", "compacted"),
     "model_started": (
         "message_count", "message_chars", "tool_result_count",
         "estimated_request_tokens", "context_window_tokens", "output_token_limit",
-        "micro_compacted", "compacted",
+        "micro_compacted", "compacted", "role_counts",
     ),
     "model_completed": (
         "tool_calls", "request_attempts", "total_request_attempts", "input_tokens",
@@ -177,6 +191,7 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "model_retry": (
         "request", "attempt", "next_attempt", "max_attempts", "delay_seconds",
         "category", "error_category", "retryable", "status", "scope",
+        "retries_remaining",
     ),
     "control_decision": ("event", "action", "decision", "status", "category", "facts"),
     "budget_snapshot": (
@@ -361,9 +376,14 @@ def _safe_kind(value: Any) -> str:
 def _number(value: Any, *, integer: bool = False, maximum: float = 1e12) -> int | float | None:
     if integer:
         return value if type(value) is int and 0 <= value <= maximum else None
-    if type(value) not in {int, float} or not math.isfinite(float(value)):
+    if type(value) not in {int, float}:
         return None
     if value < 0 or value > maximum:
+        return None
+    try:
+        if not math.isfinite(float(value)):
+            return None
+    except (OverflowError, TypeError, ValueError):
         return None
     return value
 
@@ -384,6 +404,18 @@ def _safe_cache_metrics(value: Any) -> dict[str, int | float]:
         if cached is not None:
             result.setdefault("cached_tokens", cached)
     return result
+
+
+def _safe_role_counts(value: Any) -> dict[str, int]:
+    """Keep counts only for fixed chat roles and reject negative/bool values."""
+    if not isinstance(value, Mapping):
+        return {}
+    counts: dict[str, int] = {}
+    for role in ("system", "developer", "user", "assistant", "tool"):
+        number = _number(value.get(role), integer=True, maximum=1_000_000_000)
+        if number is not None:
+            counts[role] = number
+    return counts
 
 
 def _safe_facts(value: Any) -> dict[str, bool | int | str]:
@@ -434,12 +466,18 @@ def _safe_data(kind: str, payload: Any) -> dict[str, Any]:
             metrics = _safe_cache_metrics(value)
             if metrics:
                 result[field] = metrics
+        elif field == "role_counts":
+            role_counts = _safe_role_counts(value)
+            if role_counts:
+                result[field] = role_counts
         elif field in _INT_FIELDS:
             number = _number(value, integer=True)
             if number is not None:
                 result[field] = number
         elif field in _FLOAT_FIELDS:
-            number = _number(value)
+            maximum = (_MAX_RUNTIME_DEADLINE_SECONDS
+                       if field == "deadline_remaining_seconds" else 1e12)
+            number = _number(value, maximum=maximum)
             if number is not None:
                 result[field] = float(number)
         elif field in _FRACTION_FIELDS:
@@ -452,6 +490,10 @@ def _safe_data(kind: str, payload: Any) -> dict[str, Any]:
                 result[field] = number
         elif field in _BOOL_FIELDS and type(value) is bool:
             result[field] = value
+        elif field == "policy_version":
+            identifier = safe_diagnostic_identifier(value)
+            if identifier:
+                result[field] = identifier
         elif field in _IDENTIFIER_FIELDS:
             identifier = _safe_id(value)
             if identifier:
@@ -466,6 +508,8 @@ def _safe_data(kind: str, payload: Any) -> dict[str, Any]:
                 normalized = value.lower()
                 if normalized in _ENUMS["category"]:
                     result[field] = normalized
+    if kind == "model_retry" and result.get("scope") != "kernel":
+        result.pop("retries_remaining", None)
     return result
 
 
