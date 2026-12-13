@@ -12,7 +12,7 @@ Oi-CTF-Harness 是面向独立 Linux Docker 主机的研究工作台与 CTF 任�
 | --- | --- | --- | --- |
 | SDK 内核 | `SDK_VERSION` / `oi-sdk` | `0.2.0` | `pyproject.toml`、`oi_core/__init__.py`、`oi_core/versions.py` |
 | 整套 Harness | `HARNESS_VERSION` | `1.0.0-rc2` | `oi_core/versions.py` |
-| 持久化/协议 Schema | `SCHEMA_VERSIONS` | `runtime_store=9`、`manifest=1`、`checkpoint=1` 等 | `oi_core/versions.py` 与各存储/契约常量 |
+| 持久化/协议 Schema | `SCHEMA_VERSIONS` | `runtime_store=10`、`manifest=1`、`checkpoint=1` 等 | `oi_core/versions.py` 与各存储/契约常量 |
 
 ## 架构与目录
 
@@ -82,7 +82,7 @@ python main.py --tui --workspace ./my-workspace --model MODEL_NAME --context-win
 
 - `/new`、`/sessions`、`/model` 用于管理会话和选择模型。
 - `/scenario` 打开离线场景列表。可直接运行 `basic`、`tools`、`compaction`、`retry`、`budget`、`approval`、`cancel`、`failure`、`task_resume`、`reconciliation`。脚本模型与模拟工具驱动真实内核，后两个场景还会运行任务驱动器。
-- `/trace` 展示事件时间线。`/logs level:WARN` 过滤告警，`/context` 和 `/budget` 查看窗口与预算。`/stop` 请求中止。
+- `/trace` 展示事件时间线。`/logs level:WARN` 过滤告警，`/logs task:task-1 generation:2` 按任务与代次筛选并联看关联运行；`/context` 和 `/budget` 查看窗口与预算。`/stop` 请求中止。
 - `/debug on` 开启本进程的脱敏内容预览，`/debug off` 关闭并清除预览。`/export` 将诊断字段导出为 JSONL。原始 SQLite 账本仍保留运行历史，可能含有消息和工具原文，请勿直接对外分享。
 
 真实会话账本位于 `_temp/tui/sessions/<会话 ID>/journal/runtime.db`。用以下命令只读查看已有账本。
@@ -92,6 +92,8 @@ python main.py --tui --inspect /path/to/runtime.db
 ```
 
 `AgentRuntime` 默认记录详细诊断事件。需要比较额外写入成本时，可在构造运行时传入 `diagnostics=False`。原有事件仍按账本策略保存。查询时可向 `runtime_trace_page` 传入 `run_id` 和 `from_start=True`，从指定运行的首条事件向后分页。
+
+`TaskDriver` 默认记录任务代次、续跑计划、工作单元 CAS 结果及固定阶段异常诊断；关闭时传入 `TaskDriver(..., diagnostics=False)`。任务级事件使用空 `run_id`，真实运行关联事件保留实际 `run_id`，并由同一事件账本提供 TUI 时间线、任务/代次过滤和脱敏 JSONL 导出。此开关只控制 `TaskDriver` 的诊断写入，不会改变 `AgentRuntime` 自身的 `diagnostics` 设置。
 
 ## 快速开始
 

@@ -445,6 +445,8 @@ def runtime_trace_tree(events: Iterable[Mapping[str, Any]],
     for event in members:
         data = event.get("data") or {}
         run_id = str(event.get("run_id") or "")
+        if not run_id:
+            continue
         node = runs.setdefault(run_id, {
             "run_id": run_id,
             "parent_run_id": data.get("parent_run_id"),

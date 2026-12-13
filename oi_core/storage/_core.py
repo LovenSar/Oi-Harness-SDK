@@ -34,7 +34,7 @@ from ..storage_inputs import SessionInputStorageMixin
 from ..task_storage import TaskStorageMixin
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
@@ -160,7 +160,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                     session_id TEXT NOT NULL REFERENCES sessions(id),
                     sequence INTEGER NOT NULL,
                     event_id TEXT NOT NULL UNIQUE,
-                    run_id TEXT NOT NULL REFERENCES runs(id),
+                    run_id TEXT REFERENCES runs(id),
                     turn_id TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
@@ -315,7 +315,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 db.execute("INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,))
             elif versions[0][0] < SCHEMA_VERSION:
                 previous_version = versions[0][0]
-                if previous_version not in {1, 2, 3, 4, 5, 6, 7, 8}:
+                if previous_version not in {1, 2, 3, 4, 5, 6, 7, 8, 9}:
                     raise RuntimeStoreError("runtime journal schema migration is unavailable")
                 run_columns = {row["name"] for row in
                                db.execute("PRAGMA table_info(runs)").fetchall()}
@@ -341,6 +341,27 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 if "domain_operation_id" not in invocation_columns:
                     db.execute("ALTER TABLE tool_invocations ADD COLUMN domain_operation_id "
                                "TEXT NOT NULL DEFAULT ''")
+                event_columns = db.execute("PRAGMA table_info(events)").fetchall()
+                run_id_column = next(
+                    (row for row in event_columns if row["name"] == "run_id"), None)
+                if run_id_column is not None and run_id_column["notnull"]:
+                    db.execute("""CREATE TABLE events_nullable_v10 (
+                        session_id TEXT NOT NULL REFERENCES sessions(id),
+                        sequence INTEGER NOT NULL,
+                        event_id TEXT NOT NULL UNIQUE,
+                        run_id TEXT REFERENCES runs(id),
+                        turn_id TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        PRIMARY KEY(session_id, sequence)
+                    )""")
+                    db.execute("""INSERT INTO events_nullable_v10
+                        (session_id,sequence,event_id,run_id,turn_id,kind,payload_json,created_at)
+                        SELECT session_id,sequence,event_id,run_id,turn_id,kind,payload_json,
+                               created_at FROM events""")
+                    db.execute("DROP TABLE events")
+                    db.execute("ALTER TABLE events_nullable_v10 RENAME TO events")
                 db.execute("UPDATE schema_meta SET version=?", (SCHEMA_VERSION,))
             db.execute("CREATE INDEX IF NOT EXISTS session_input_by_run ON session_inputs(run_id)")
 

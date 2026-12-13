@@ -192,6 +192,7 @@ class ArchiveMixin:
         if kind == "events":
             rows = self._db.execute(
                 "SELECT DISTINCT hot.run_id FROM events hot WHERE hot.session_id=? "
+                "AND hot.run_id IS NOT NULL "
                 "AND NOT EXISTS (SELECT 1 FROM run_domain_results_applied m "
                 "WHERE m.run_id=hot.run_id)", (session_id,)).fetchall()
         else:

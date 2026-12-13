@@ -6,6 +6,12 @@ import time
 from typing import Any, Mapping
 from uuid import uuid4
 
+from .diagnostics import (
+    TASK_DIAGNOSTIC_EVENT_KINDS,
+    _safe_payload,
+    safe_diagnostic_identifier,
+    task_diagnostic_identity,
+)
 from ..storage_common import RuntimeStoreError, encode_json as _json
 
 
@@ -52,14 +58,14 @@ class EventLogMixin:
             db.executemany("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         return persisted
 
-    def _append_event_tx(self, db: Any, session_id: str, run_id: str, turn_id: str,
+    def _append_event_tx(self, db: Any, session_id: str, run_id: str | None, turn_id: str,
                          kind: str, payload: Mapping[str, Any],
                          now: float) -> dict[str, Any]:
         """Insert one event inside an already-open transaction, without a running-run check.
 
-        供与状态变更同事务写入的生命周期事件（``run_started`` / ``run_finished`` /
-        ``session_reset``）使用：事件必须随事务一起提交或回滚，因此不走 ``append_event``
-        的运行中 run 校验。调用方负责在事务内先写好引用的 run 行。
+        供状态变更生命周期事件与已验证的 TaskDriver 诊断使用：事件必须随事务一起提交
+        或回滚，因此不走 ``append_event`` 的运行中 run 校验。调用方必须在事务内验证引用；
+        普通 ``append_event`` 的运行状态限制保持不变。
         """
         if not isinstance(kind, str) or not kind.strip():
             raise ValueError("event kind must be non-empty text")
@@ -67,10 +73,12 @@ class EventLogMixin:
             "SELECT COALESCE(MAX(sequence), 0)+1 FROM events WHERE session_id=?",
             (session_id,)).fetchone()[0]
         event_id = uuid4().hex
+        stored_run_id = run_id or None
         db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                   (session_id, sequence, event_id, run_id, turn_id, kind,
+                   (session_id, sequence, event_id, stored_run_id, turn_id, kind,
                     _json(dict(payload)), now))
-        return {"event_id": event_id, "session_id": session_id, "run_id": run_id,
+        return {"event_id": event_id, "session_id": session_id,
+                "run_id": stored_run_id or "",
                 "sequence": sequence, "kind": kind, "payload": dict(payload),
                 "created_at": now}
 
@@ -97,6 +105,70 @@ class EventLogMixin:
         return {"event_id": event_id, "session_id": session_id, "run_id": run_id,
                 "sequence": sequence, "kind": kind, "payload": dict(payload),
                 "created_at": now}
+
+    def append_task_diagnostic(self, session_id: str, task_id: str,
+                               generation: int, kind: str,
+                               payload: Mapping[str, Any], *,
+                               run_id: str | None = None) -> dict[str, Any]:
+        """Append one allowlisted task diagnostic against an existing task generation.
+
+        Driver diagnostics share the session event sequence. Task references are validated in
+        the same transaction as the append; historical generations remain valid after takeover.
+        """
+        if type(session_id) is not str or not session_id:
+            raise ValueError("session_id must be non-empty text")
+        if type(task_id) is not str or not task_id:
+            raise ValueError("task_id must be non-empty text")
+        if type(generation) is not int or not 1 <= generation <= 1_000_000_000:
+            raise ValueError("generation must be a positive integer")
+        if type(kind) is not str or kind not in TASK_DIAGNOSTIC_EVENT_KINDS:
+            raise ValueError("unsupported task diagnostic event")
+        safe_payload = _safe_payload(kind, payload)
+        if run_id is not None and not safe_diagnostic_identifier(run_id):
+            raise ValueError("run_id must be a safe identifier")
+
+        now = time.time()
+        with self._transaction() as db:
+            if db.execute(
+                    "SELECT 1 FROM sessions WHERE id=?", (session_id,)
+            ).fetchone() is None:
+                raise RuntimeStoreError("task diagnostic references an unknown session")
+            task = db.execute(
+                "SELECT session_id,generation FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if task is None or task["session_id"] != session_id:
+                raise RuntimeStoreError("task diagnostic references an unknown task")
+            if generation > task["generation"]:
+                raise RuntimeStoreError("task diagnostic references a future generation")
+
+            stored_run_id: str | None = None
+            if run_id is not None:
+                run = db.execute(
+                    "SELECT session_id,task_id FROM runs WHERE id=?", (run_id,)
+                ).fetchone()
+                if (run is None or run["session_id"] != session_id
+                        or run["task_id"] not in {"", task_id}):
+                    raise RuntimeStoreError("task diagnostic run belongs to another task")
+                stored_run_id = run_id
+
+            source_run_id = safe_payload.get("source_run_id")
+            if source_run_id:
+                source = db.execute(
+                    "SELECT session_id,task_id FROM runs WHERE id=?", (source_run_id,)
+                ).fetchone()
+                if (source is None or source["session_id"] != session_id
+                        or source["task_id"] not in {"", task_id}):
+                    safe_payload.pop("source_run_id", None)
+
+            task_trace_id, public_task_id = task_diagnostic_identity(session_id, task_id)
+            event_payload = {
+                "task_trace_id": task_trace_id,
+                "task_id": public_task_id,
+                "generation": generation,
+                **safe_payload,
+            }
+            return self._append_event_tx(
+                db, session_id, stored_run_id, "", kind, event_payload, now)
 
     def get_domain_results_marker(self, run_id: str) -> dict[str, Any] | None:
         """Return the persisted results-applied marker for a run, or None.
@@ -149,7 +221,7 @@ class EventLogMixin:
             ).fetchall()
         try:
             return [{"sequence": row["sequence"], "event_id": row["event_id"],
-                     "run_id": row["run_id"], "turn_id": row["turn_id"],
+                     "run_id": row["run_id"] or "", "turn_id": row["turn_id"],
                      "kind": row["kind"], "payload": json.loads(row["payload_json"]),
                      "created_at": row["created_at"]} for row in rows]
         except (TypeError, ValueError) as exc:

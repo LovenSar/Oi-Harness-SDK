@@ -157,7 +157,7 @@ class RuntimeTaskTests(unittest.TestCase):
 
         version = self.store._db.execute(
             "SELECT version FROM schema_meta").fetchone()[0]
-        self.assertEqual(version, 9)
+        self.assertEqual(version, 10)
         run_columns = {row["name"] for row in
                        self.store._db.execute("PRAGMA table_info(runs)").fetchall()}
         self.assertIn("task_id", run_columns)

@@ -67,22 +67,32 @@ _INT_FIELDS = frozenset({
     "compactions", "turns", "estimated_input_tokens", "max_turns",
     "max_parallel_tools", "max_output_continuations", "call_count",
     "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
+    "generation", "checkpoint_version", "position", "pending_approvals",
+    "unfinished_calls",
 })
 _FLOAT_FIELDS = frozenset({"duration_seconds", "ttft_seconds", "delay_seconds"})
 _FRACTION_FIELDS = frozenset({"cache_hit_rate", "warning_ratio", "blocking_ratio"})
 _PERCENT_FIELDS = frozenset({"occupancy"})
 _BOOL_FIELDS = frozenset({
     "blocked", "incomplete", "micro_compacted", "compacted", "history_replaced",
-    "micro_rolled_back", "retryable", "usage_complete",
+    "micro_rolled_back", "retryable", "usage_complete", "position_clamped",
 })
-_IDENTIFIER_FIELDS = frozenset({"name"})
+_IDENTIFIER_FIELDS = frozenset({
+    "name", "task_id", "task_trace_id", "source_run_id",
+})
 
 _STATUS_VALUES = frozenset({
     "started", "running", "completed", "success", "failed", "error", "stopped",
     "cancelled", "interrupted", "blocked", "incomplete", "denied", "retrying",
     "partial", "abandoned", "budget_exceeded", "context_window_exceeded",
     "runtime_error", "persistence_error",
+    "no_checkpoint", "resumable", "waiting_approval", "needs_reconciliation",
 })
+_TASK_STATUS_ZH = {
+    "running": "运行中", "completed": "完成", "failed": "失败",
+    "cancelled": "取消", "incomplete": "未完成",
+    "waiting_approval": "待审批", "needs_reconciliation": "待对账",
+}
 _ENUMS: dict[str, frozenset[str]] = {
     "status": _STATUS_VALUES,
     "finish_reason": frozenset({
@@ -126,11 +136,21 @@ _ENUMS: dict[str, frozenset[str]] = {
     "action": frozenset({
         "allow", "allowed", "deny", "denied", "ask", "approve", "approved",
         "reject", "rejected", "stop", "continue", "retry", "blocked",
-        "compact_retry", "switch_fallback",
+        "compact_retry", "switch_fallback", "created", "resumed", "existing",
     }),
     "decision": frozenset({
         "allow", "allowed", "deny", "denied", "ask", "approve", "approved",
         "reject", "rejected", "stop", "continue", "retry", "blocked",
+    }),
+    "outcome": frozenset({
+        "committed", "taken_over", "cancelled", "waiting_approval",
+        "needs_reconciliation", "finished",
+    }),
+    "stage": frozenset({
+        "generation_renew", "resume_plan", "blocked_commit", "cancel_checkpoint",
+        "cancel_commit", "build_runtime", "runtime_run", "handle_skip",
+        "handle_result", "decision_validation", "checkpoint_save", "task_commit",
+        "cancel_callback", "stale_callback",
     }),
 }
 _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
@@ -166,7 +186,28 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
         "accounted_model_tokens", "request_attempts", "input_tokens", "output_tokens",
         "usage_complete", "occupancy", "dimension",
     ),
-    "diagnostics_summary": ("dropped_events", "diagnostic_dropped_events", "journal_dropped_events"),
+    "diagnostics_summary": (
+        "task_id", "task_trace_id", "generation", "dropped_events",
+        "diagnostic_dropped_events", "journal_dropped_events",
+    ),
+    "task_generation_entered": (
+        "task_id", "task_trace_id", "generation", "action",
+    ),
+    "task_resume_plan": (
+        "task_id", "task_trace_id", "generation", "status", "checkpoint_version",
+        "position", "message_count", "position_clamped", "pending_approvals",
+        "unfinished_calls", "source_run_id",
+    ),
+    "task_work_unit": (
+        "task_id", "task_trace_id", "generation", "outcome", "status",
+    ),
+    "task_driver_finished": (
+        "task_id", "task_trace_id", "generation", "outcome", "status",
+        "source_run_id",
+    ),
+    "task_driver_error": (
+        "task_id", "task_trace_id", "generation", "stage", "source_run_id",
+    ),
     "budget_warn": ("occupancy", "remaining", "dimension", "hint"),
     "budget_exceeded": ("budget", "limit", "used"),
     "context_compacted": (
@@ -431,6 +472,16 @@ def _safe_data(kind: str, payload: Any) -> dict[str, Any]:
 def _event_level(kind: str, data: Mapping[str, Any]) -> str:
     if kind == "diagnostics_summary" and data.get("dropped_events", 0):
         return "WARN"
+    if kind == "task_driver_error":
+        return "ERROR"
+    if (kind in {"task_work_unit", "task_driver_finished"}
+            and data.get("status") == "failed"):
+        return "ERROR"
+    if kind == "task_resume_plan" and data.get("status") in {
+            "waiting_approval", "needs_reconciliation"}:
+        return "WARN"
+    if kind in {"task_work_unit", "task_driver_finished"} and data.get("outcome") == "taken_over":
+        return "WARN"
     if kind == "tool_authorization" or kind == "tool_authorization_rechecked":
         if data.get("action") in {"deny", "denied", "reject", "rejected"}:
             return "WARN"
@@ -438,6 +489,43 @@ def _event_level(kind: str, data: Mapping[str, Any]) -> str:
 
 
 def _summary(kind: str, data: Mapping[str, Any]) -> str:
+    task_label = f"任务 {data.get('task_id')} · " if data.get("task_id") else ""
+    if kind == "task_generation_entered":
+        action = {"created": "新建", "resumed": "续跑", "existing": "继续"}.get(
+            data.get("action"), "已进入")
+        return f"{task_label}第 {data.get('generation', '未知')} 代 · {action}"
+    if kind == "task_resume_plan":
+        status = {
+            "no_checkpoint": "无检查点", "resumable": "可续跑",
+            "waiting_approval": "待审批", "needs_reconciliation": "待对账",
+        }.get(data.get("status"), "状态未知")
+        position = data.get("position")
+        count = data.get("message_count")
+        location = (f" · 位置 {position}/{count}"
+                    if position is not None and count is not None else "")
+        return f"{task_label}续跑计划 · {status}{location}"
+    if kind == "task_work_unit":
+        outcome = {
+            "committed": "CAS 已提交", "taken_over": "已被新代次接管",
+            "cancelled": "已取消", "waiting_approval": "等待审批",
+            "needs_reconciliation": "需要对账",
+        }.get(data.get("outcome"), "结果已记录")
+        status = _TASK_STATUS_ZH.get(data.get("status"))
+        status_label = f" · 任务状态 {status}" if status else ""
+        return f"{task_label}工作单元 · {outcome}{status_label}"
+    if kind == "task_driver_finished":
+        outcome = {
+            "finished": "驱动已返回", "taken_over": "已被新代次接管",
+            "cancelled": "已取消", "waiting_approval": "等待审批",
+            "needs_reconciliation": "需要对账",
+        }.get(data.get("outcome"), "已结束")
+        status = _TASK_STATUS_ZH.get(data.get("status"))
+        status_label = f" · 任务状态 {status}" if status else ""
+        return f"{task_label}驱动终止 · {outcome}{status_label}"
+    if kind == "task_driver_error":
+        return f"{task_label}驱动异常 · 阶段 {data.get('stage', '未知')} · 详情已隐藏"
+    if kind == "diagnostics_summary" and data.get("dropped_events", 0):
+        return f"{task_label}诊断事件丢失 · {data.get('dropped_events')} 条"
     if kind == "model_started":
         estimate = data.get("estimated_request_tokens")
         return f"模型请求已开始 · 估算 {estimate if estimate is not None else '未知'} tokens"
@@ -515,6 +603,10 @@ def _project_event(event: Any) -> dict[str, Any] | None:
     data = _safe_data(kind, event.get("data"))
     turn = _number(event.get("turn"), integer=True, maximum=1_000_000_000)
     turn_id = _safe_id(event.get("turn_id", event.get("turnId")))
+    task_id = _safe_id(data.get("task_id"))
+    task_trace_id = _safe_id(data.get("task_trace_id"))
+    generation = _number(data.get("generation"), integer=True,
+                         maximum=1_000_000_000)
     return {
         "seq": seq,
         "time": float(timestamp),
@@ -522,6 +614,9 @@ def _project_event(event: Any) -> dict[str, Any] | None:
         "turn_id": turn_id,
         "turn": turn,
         "kind": kind,
+        "task_id": task_id,
+        "task_trace_id": task_trace_id,
+        "generation": generation,
         "level": _event_level(kind, data),
         "summary": _summary(kind, data),
         "data": data,
@@ -724,7 +819,7 @@ class TraceReader:
 
 
 def filter_events(events: Sequence[Mapping[str, Any]], query: str) -> list[dict[str, Any]]:
-    """按级别、事件种类、轮次、运行前缀及自由关键词过滤安全事件。"""
+    """按级别、事件种类、轮次、运行、任务、代次及关键词过滤安全事件。"""
     if not isinstance(query, str) or not query.strip():
         return [dict(event) for event in events if isinstance(event, Mapping)]
     filters: dict[str, str] = {}
@@ -738,13 +833,43 @@ def filter_events(events: Sequence[Mapping[str, Any]], query: str) -> list[dict[
         if key == "level":
             normalized = _LEVEL_NAMES.get(value.casefold())
             filters["level"] = normalized or "__invalid__"
-        elif key in {"kind", "turn", "run"} and value:
+        elif key in {"kind", "turn", "run", "task", "generation"} and value:
             filters[key] = value.casefold() if key == "kind" else value
         else:
             terms.append(token.casefold())
+
+    def task_scope_matches(event: Mapping[str, Any]) -> bool:
+        if "task" in filters:
+            task_prefix = filters["task"]
+            if not (str(event.get("task_id", "")).startswith(task_prefix)
+                    or str(event.get("task_trace_id", "")).startswith(task_prefix)):
+                return False
+        if ("generation" in filters
+                and str(event.get("generation")) != filters["generation"]):
+            return False
+        return True
+
+    linked_runs: set[str] = set()
+    if "task" in filters or "generation" in filters:
+        for event in events:
+            if not isinstance(event, Mapping) or not task_scope_matches(event):
+                continue
+            run_id = str(event.get("run_id", ""))
+            if run_id:
+                linked_runs.add(run_id)
+            data = event.get("data")
+            source_run_id = _safe_id(data.get("source_run_id")) if isinstance(
+                data, Mapping) else ""
+            if source_run_id:
+                linked_runs.add(source_run_id)
+
     result: list[dict[str, Any]] = []
     for event in events:
         if not isinstance(event, Mapping):
+            continue
+        if (("task" in filters or "generation" in filters)
+                and not task_scope_matches(event)
+                and str(event.get("run_id", "")) not in linked_runs):
             continue
         if "level" in filters and str(event.get("level", "")).upper() != filters["level"]:
             continue
@@ -757,7 +882,9 @@ def filter_events(events: Sequence[Mapping[str, Any]], query: str) -> list[dict[
         searchable = " ".join((
             str(event.get("kind", "")), str(event.get("level", "")),
             str(event.get("summary", "")), str(event.get("run_id", "")),
-            str(event.get("turn", "")), json.dumps(event.get("data", {}),
+            str(event.get("turn", "")), str(event.get("task_id", "")),
+            str(event.get("task_trace_id", "")), str(event.get("generation", "")),
+            json.dumps(event.get("data", {}),
                                                      ensure_ascii=False, default=str),
         )).casefold()
         if all(term in searchable for term in terms):

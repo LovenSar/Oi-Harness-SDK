@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -37,7 +39,21 @@ _EVENT_FIELDS = {
     "diagnostics_summary": frozenset({
         "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
     }),
+    "task_generation_entered": frozenset({"action"}),
+    "task_resume_plan": frozenset({
+        "status", "checkpoint_version", "position", "message_count",
+        "position_clamped", "pending_approvals", "unfinished_calls",
+        "source_run_id",
+    }),
+    "task_work_unit": frozenset({"outcome", "status"}),
+    "task_driver_finished": frozenset({"outcome", "status", "source_run_id"}),
+    "task_driver_error": frozenset({"stage", "source_run_id"}),
 }
+
+TASK_DIAGNOSTIC_EVENT_KINDS = frozenset({
+    "task_generation_entered", "task_resume_plan", "task_work_unit",
+    "task_driver_finished", "task_driver_error", "diagnostics_summary",
+})
 
 _FACT_FIELDS = frozenset({
     "journal_failed", "deadline_reached", "cancelled", "budget_exhausted",
@@ -79,6 +95,32 @@ _STRING_VALUES = {
         "revoked", "revocation_pending", "cancelled", "deadline_exceeded",
         "budget_exceeded",
     }),
+    "task_generation_entered.action": frozenset({"created", "resumed", "existing"}),
+    "task_resume_plan.status": frozenset({
+        "no_checkpoint", "resumable", "needs_reconciliation", "waiting_approval",
+    }),
+    "task_work_unit.outcome": frozenset({
+        "committed", "taken_over", "cancelled", "waiting_approval",
+        "needs_reconciliation",
+    }),
+    "task_driver_finished.outcome": frozenset({
+        "finished", "taken_over", "cancelled", "waiting_approval",
+        "needs_reconciliation",
+    }),
+    "task_work_unit.status": frozenset({
+        "running", "completed", "failed", "cancelled", "incomplete",
+        "waiting_approval", "needs_reconciliation",
+    }),
+    "task_driver_finished.status": frozenset({
+        "running", "completed", "failed", "cancelled", "incomplete",
+        "waiting_approval", "needs_reconciliation",
+    }),
+    "task_driver_error.stage": frozenset({
+        "generation_renew", "resume_plan", "blocked_commit", "cancel_checkpoint", "cancel_commit",
+        "build_runtime", "runtime_run", "handle_skip", "handle_result",
+        "decision_validation", "checkpoint_save", "task_commit",
+        "cancel_callback", "stale_callback",
+    }),
 }
 
 DIAGNOSTIC_EVENT_KINDS = frozenset(_EVENT_FIELDS)
@@ -112,6 +154,16 @@ _ENUM_FIELDS = {
     ("model_attempt", "error_category"): _MODEL_ERROR_CATEGORIES,
     ("model_retry", "scope"): frozenset({"adapter", "kernel"}),
     ("model_retry", "error_category"): _MODEL_ERROR_CATEGORIES,
+    ("task_generation_entered", "action"): _STRING_VALUES[
+        "task_generation_entered.action"],
+    ("task_resume_plan", "status"): _STRING_VALUES["task_resume_plan.status"],
+    ("task_work_unit", "outcome"): _STRING_VALUES["task_work_unit.outcome"],
+    ("task_work_unit", "status"): _STRING_VALUES["task_work_unit.status"],
+    ("task_driver_finished", "outcome"): _STRING_VALUES[
+        "task_driver_finished.outcome"],
+    ("task_driver_finished", "status"): _STRING_VALUES[
+        "task_driver_finished.status"],
+    ("task_driver_error", "stage"): _STRING_VALUES["task_driver_error.stage"],
 }
 _INTEGER_FIELDS = {
     "runtime_config": frozenset({
@@ -130,6 +182,10 @@ _INTEGER_FIELDS = {
     "diagnostics_summary": frozenset({
         "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
     }),
+    "task_resume_plan": frozenset({
+        "checkpoint_version", "position", "message_count", "pending_approvals",
+        "unfinished_calls",
+    }),
 }
 _NULLABLE_INTEGER_FIELDS = {
     "runtime_config": frozenset({
@@ -140,6 +196,7 @@ _NULLABLE_INTEGER_FIELDS = {
         "max_attempts", "attempts_remaining", "max_tokens", "tokens_remaining",
         "attempt_number", "input_tokens", "output_tokens",
     }),
+    "task_resume_plan": frozenset({"checkpoint_version", "position", "message_count"}),
 }
 _FACT_BOOLEAN_FIELDS = frozenset({
     "journal_failed", "deadline_reached", "cancelled", "budget_exhausted",
@@ -151,6 +208,41 @@ _FACT_BOOLEAN_FIELDS = frozenset({
 _FACT_INTEGER_FIELDS = frozenset({
     "connection_streak", "fallback_threshold", "turn", "max_turns",
 })
+
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_CREDENTIAL_STYLE_RE = re.compile(
+    r"(?i)(?:api[_-]?key|access[_-]?(?:token|key)|refresh[_-]?token|"
+    r"client[_-]?secret|password|passwd|pwd|secret|token|credential|"
+    r"authorization|cookie|bearer|"
+    r"sk-(?:proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|"
+    r"github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|"
+    r"xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{30,}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+)
+
+
+def safe_diagnostic_identifier(value: Any) -> str:
+    """Return a bounded opaque identifier only when it cannot carry free text."""
+    if type(value) is not str or not _IDENTIFIER_RE.fullmatch(value):
+        return ""
+    if _CREDENTIAL_STYLE_RE.search(value) or "://" in value:
+        return ""
+    return value
+
+
+def task_diagnostic_identity(session_id: str, task_id: str) -> tuple[str, str]:
+    """Build stable task trace and display ids without exposing unsafe task ids."""
+    session_bytes = session_id.encode("utf-8", errors="surrogatepass")
+    task_bytes = task_id.encode("utf-8", errors="surrogatepass")
+    digest = hashlib.sha256(
+        b"oi-core-task-trace-v1\0"
+        + len(session_bytes).to_bytes(8, "big")
+        + session_bytes
+        + len(task_bytes).to_bytes(8, "big")
+        + task_bytes
+    ).hexdigest()
+    public_task_id = safe_diagnostic_identifier(task_id) or f"opaque_{digest[:32]}"
+    return f"tasktrace_{digest[:40]}", public_task_id
 
 
 def is_diagnostic_event(kind: str) -> bool:
@@ -210,8 +302,12 @@ def _safe_field(kind: str, key: str, value: Any) -> Any:
         return _safe_seconds(value)
     if kind == "phase_timing" and key == "compacted":
         return value if type(value) is bool else _DROP
+    if kind == "task_resume_plan" and key == "position_clamped":
+        return value if type(value) is bool else _DROP
     if kind == "control_decision" and key == "facts":
         return _safe_facts(value)
+    if key == "source_run_id":
+        return safe_diagnostic_identifier(value) or _DROP
     if key in _INTEGER_FIELDS.get(kind, ()):
         minimum = (1 if kind in {"model_attempt", "model_retry"}
                    and key in {"request", "attempt", "next_attempt"} else 0)
@@ -281,5 +377,6 @@ def timed_phase(runtime: Any, phase: str, **fields: Any) -> Iterator[None]:
                  duration_seconds=max(0.0, time.monotonic() - started), **fields)
 
 
-__all__ = ["DIAGNOSTIC_EVENT_KINDS", "RuntimeDiagnostics", "is_diagnostic_event",
-           "timed_phase"]
+__all__ = ["DIAGNOSTIC_EVENT_KINDS", "TASK_DIAGNOSTIC_EVENT_KINDS",
+           "RuntimeDiagnostics", "is_diagnostic_event", "safe_diagnostic_identifier",
+           "task_diagnostic_identity", "timed_phase"]
