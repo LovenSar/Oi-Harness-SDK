@@ -49,7 +49,7 @@ flowchart TB
 | `harness/verification/specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `harness/tools/kb/` | 知识库构建、索引、查询及检索评测 |
-| `harness/knowledge/`、`vendor/` | 技能资料和镜像构建资源，已随源码保留 |
+| `harness/knowledge/`、`harness/tools/vendor/` | 技能资料和镜像构建资源，已随源码保留 |
 | `harness/verification/tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
 | `harness/examples/` | 可脱离模型服务运行的最小领域适配器示例 |
 | `harness/docs/` | 运维、架构、开发入口、修复报告和验收要求 |

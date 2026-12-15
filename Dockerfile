@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # ── radare2 / RsaCtfTool / checksec（vendored——构建机 github 路由不可靠）──
-COPY vendor/rsactftool.tgz vendor/checksec.sh /tmp/vendor/
+COPY harness/tools/vendor/rsactftool.tgz harness/tools/vendor/checksec.sh /tmp/vendor/
 RUN pip3 install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple --upgrade pip setuptools wheel \
     && pip3 install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple \
     pwntools pycryptodome sympy gmpy2 requests \
@@ -37,7 +37,7 @@ RUN pip3 install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple --upgr
     && gem install zsteg
 # radare2：官方 deb（vendor 自宿主中转；jammy 源无此包，源码编译又需现场克隆子工程）
 # 分号链（||/&& 优先级坑的规避）：dpkg 可能因缺依赖失败 → apt -f 修补 → r2 -v 终验
-COPY vendor/radare2.deb /tmp/vendor/
+COPY harness/tools/vendor/radare2.deb /tmp/vendor/
 RUN apt-get update && apt-get install -y /tmp/vendor/radare2.deb \
     && rm -rf /var/lib/apt/lists/* /tmp/vendor/radare2.deb && r2 -v
 RUN tar xzf /tmp/vendor/rsactftool.tgz -C /opt \
@@ -48,7 +48,7 @@ RUN tar xzf /tmp/vendor/rsactftool.tgz -C /opt \
 RUN pip3 install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple angr
 
 # ── 离线知识库（vendored tarballs——构建机 github 路由不可靠的教训）──────
-COPY vendor/SecLists.tgz vendor/PayloadsAllTheThings.tgz vendor/nuclei-templates.tgz vendor/vulhub.tgz /tmp/vendor/
+COPY harness/tools/vendor/SecLists.tgz harness/tools/vendor/PayloadsAllTheThings.tgz harness/tools/vendor/nuclei-templates.tgz harness/tools/vendor/vulhub.tgz /tmp/vendor/
 RUN tar xzf /tmp/vendor/SecLists.tgz -C /opt \
     && tar xzf /tmp/vendor/PayloadsAllTheThings.tgz -C /opt \
     && tar xzf /tmp/vendor/nuclei-templates.tgz -C /opt \
@@ -56,7 +56,7 @@ RUN tar xzf /tmp/vendor/SecLists.tgz -C /opt \
     && rm -rf /tmp/vendor
 
 # ── nuclei + interactsh（vendored ProjectDiscovery 二进制）───────────────
-COPY vendor/nuclei.zip vendor/interactsh-client.zip /tmp/vendor/
+COPY harness/tools/vendor/nuclei.zip harness/tools/vendor/interactsh-client.zip /tmp/vendor/
 RUN mkdir -p /opt/licenses/nuclei /opt/licenses/interactsh \
     && unzip -p /tmp/vendor/nuclei.zip nuclei > /usr/local/bin/nuclei \
     && unzip -p /tmp/vendor/nuclei.zip LICENSE.md > /opt/licenses/nuclei/LICENSE.md \

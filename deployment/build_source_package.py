@@ -58,7 +58,7 @@ def collect():
     """Validate every required input before creating the destination directory."""
     required = (ROOT_FILES + ['brain/' + name for name in BRAIN_FILES]
                 + ['brain/deployment/' + name for name in BRAIN_DEPLOYMENT]
-                + ['vendor/' + name for name in VENDOR_FILES])
+                + ['harness/tools/vendor/' + name for name in VENDOR_FILES])
     selected = {}
     for name in required:
         metadata = verifier.safe_path(SOURCE, Path(name))

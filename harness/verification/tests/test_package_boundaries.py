@@ -32,7 +32,7 @@ class PackageBoundaryTests(unittest.TestCase):
         self.enterContext(patch.object(packaging, 'VENDOR_FILES', ['tool.tgz']))
         for name in ('main.py', '.env.example', 'verify_package.py', 'brain/app.py',
                      'brain/deployment/entrypoint.py', 'brain/deployment/profiles.json',
-                     'deployment/release.py', 'brain/aovs/service.py', 'vendor/tool.tgz'):
+                     'deployment/release.py', 'brain/aovs/service.py', 'harness/tools/vendor/tool.tgz'):
             self.write(name)
 
     def write(self, name, content='fixture'):
@@ -46,7 +46,7 @@ class PackageBoundaryTests(unittest.TestCase):
             return verify_package.main()
 
     def test_complete_collection_copies_only_source_and_verifies_manifest(self):
-        for name in ('secrets/api.txt', 'gateway.env', 'jobs.json', 'vendor/extra.tgz',
+        for name in ('secrets/api.txt', 'gateway.env', 'jobs.json', 'harness/tools/vendor/extra.tgz',
                      'deployment/.ruff_cache/cache', 'deployment/__pycache__/module.pyc',
                      'deployment/secrets/token', 'brain/aovs/data/live.sqlite3',
                      'brain/aovs/.env.production', 'brain/aovs/private.key',
@@ -57,7 +57,7 @@ class PackageBoundaryTests(unittest.TestCase):
         manifest = json.loads((self.destination / 'MANIFEST.json').read_text('utf-8'))['sha256']
         self.assertEqual(set(manifest), {'main.py', '.env.example', 'verify_package.py', 'brain/app.py',
             'brain/deployment/entrypoint.py', 'brain/deployment/profiles.json', 'deployment/release.py',
-            'brain/aovs/service.py', 'vendor/tool.tgz', 'DELIVERY.json'})
+            'brain/aovs/service.py', 'harness/tools/vendor/tool.tgz', 'DELIVERY.json'})
         self.assertFalse(any('private-data' in p.read_text('utf-8') for p in self.destination.rglob('*') if p.is_file()))
 
     def test_runtime_and_skill_files_are_packaged(self):
@@ -189,7 +189,7 @@ class PackageBoundaryTests(unittest.TestCase):
         (self.destination / 'secrets/api').write_text('runtime-secret', encoding='utf-8')
         (self.destination / '.env').write_text('runtime-settings', encoding='utf-8')
         self.assertEqual(self.verify(self.destination), 0)
-        nested = self.destination / 'vendor/secrets'
+        nested = self.destination / 'harness/tools/vendor/secrets'
         nested.mkdir()
         (nested / 'api').write_text('unexpected secret', encoding='utf-8')
         self.assertEqual(self.verify(self.destination), 1)
@@ -213,7 +213,7 @@ class PackageBoundaryTests(unittest.TestCase):
     def test_verifier_rejects_reparse_or_special_entries_before_hashing_or_descending(self):
         packaging.package(self.destination)
         actual = Path.lstat
-        for path, mode, attributes in ((self.destination / 'vendor', stat.S_IFDIR | 0o755, 0x400),
+        for path, mode, attributes in ((self.destination / 'harness/tools/vendor', stat.S_IFDIR | 0o755, 0x400),
                                        (self.destination / 'main.py', stat.S_IFIFO | 0o600, 0)):
             with self.subTest(path=path):
                 def metadata(candidate, *args, path=path, mode=mode, attributes=attributes, **kwargs):

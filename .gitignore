@@ -24,38 +24,38 @@ model-call-ledger.json
 **/.pytest_cache
 config-transaction.json
 
-vendor/*.tgz
-vendor/*.zip
-vendor/*.deb
+harness/tools/vendor/*.tgz
+harness/tools/vendor/*.zip
+harness/tools/vendor/*.deb
 
 # Vendored CTF toolkit: keep docs, manifests, and install scripts; ignore
 # downloaded archives, extracted binaries, and large wordlists.
-/vendor/CTF_Agents_Tools/**/packages/
-/vendor/CTF_Agents_Tools/**/wordlists/
-/vendor/CTF_Agents_Tools/_build/stale/
-/vendor/**/*.zip
-/vendor/**/*.tar
-/vendor/**/*.tar.gz
-/vendor/**/*.tar.xz
-/vendor/**/*.tar.bz2
-/vendor/**/*.tgz
-/vendor/**/*.7z
-/vendor/**/*.gz
-/vendor/**/*.xz
-/vendor/**/*.bz2
-/vendor/**/*.zst
-/vendor/**/*.deb
-/vendor/**/*.rpm
-/vendor/**/*.jar
-/vendor/**/*.whl
-/vendor/**/*.gem
-/vendor/**/*.so
-/vendor/**/*.dll
-/vendor/**/*.exe
-/vendor/**/*.class
-/vendor/**/*.bin
-/vendor/**/*.img
-/vendor/**/*.iso
+/harness/tools/vendor/CTF_Agents_Tools/**/packages/
+/harness/tools/vendor/CTF_Agents_Tools/**/wordlists/
+/harness/tools/vendor/CTF_Agents_Tools/_build/stale/
+/harness/tools/vendor/**/*.zip
+/harness/tools/vendor/**/*.tar
+/harness/tools/vendor/**/*.tar.gz
+/harness/tools/vendor/**/*.tar.xz
+/harness/tools/vendor/**/*.tar.bz2
+/harness/tools/vendor/**/*.tgz
+/harness/tools/vendor/**/*.7z
+/harness/tools/vendor/**/*.gz
+/harness/tools/vendor/**/*.xz
+/harness/tools/vendor/**/*.bz2
+/harness/tools/vendor/**/*.zst
+/harness/tools/vendor/**/*.deb
+/harness/tools/vendor/**/*.rpm
+/harness/tools/vendor/**/*.jar
+/harness/tools/vendor/**/*.whl
+/harness/tools/vendor/**/*.gem
+/harness/tools/vendor/**/*.so
+/harness/tools/vendor/**/*.dll
+/harness/tools/vendor/**/*.exe
+/harness/tools/vendor/**/*.class
+/harness/tools/vendor/**/*.bin
+/harness/tools/vendor/**/*.img
+/harness/tools/vendor/**/*.iso
 
 # Runtime-generated evidence ledger
 /ledger.md

@@ -1,6 +1,6 @@
 # Oi-CTF-Harness 第三方资源与构建依赖
 
-vendor 中保留 Dockerfile 实际使用的资源，以保证源码交付可构建。未用的 radare2 源码压缩包不进入干净交付，保留对应 deb。资源清单与哈希在交付 MANIFEST.json 中。
+`harness/tools/vendor/` 中保留 Dockerfile 实际使用的资源，以保证源码交付可构建。未用的 radare2 源码压缩包不进入干净交付，保留对应 deb。资源清单与哈希在交付 MANIFEST.json 中。
 
 | 文件 | 上游项目 |
 | --- | --- |
