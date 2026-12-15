@@ -13,13 +13,36 @@
 页面只投影状态、角色、题号、intent、安全 ID、alive/PID、耗时、context tokens，
 以及数值型 `summary.attempts` 和 `summary.tool_calls`；原始命令、地址、聊天文本、
 路径、异常和未知字段会被省略。缺失槽、无快照、陈旧快照和请求断开均保留五槽并
-明确呈现。旧单会话状态只描述当前 ChatSession，过去无法呈现 Router 的五个 Worker 槽。
-本面板只做只读观察；合成进程运行另行处理。
+明确呈现。显式启用合成模式时，来源会显示为「本机合成夹具」，不会标成真实 Router。
+
+## 显式本地合成模式
+
+默认不启动 WorkerSmoke。只有显式传入 `--worker-smoke` 才启动五个 OS 子进程；
+`--no-worker-smoke` 明确关闭该模式。两种启动入口都可用：
+
+```bash
+python harness/tools/cli.py --worker-smoke
+python harness/tools/cli.py --no-worker-smoke
+python -m harness.tools.web_chat --worker-smoke --port 8767 --workspace _temp/web_chat
+python -m harness.tools.web_chat --no-worker-smoke --port 8767 --workspace _temp/web_chat
+```
+
+夹具每槽有独立 cwd、PID 和上下文，使用真实 `oi_core` `AgentRuntime`，并通过离线
+脚本模型、只读夹具工具和模型循环运行。进度检查回调按指令阶段、可观察进展和重复
+观测调度；后台监控只负责唤醒和收集子进程回执。无进展只用于诊断，不由固定刷新节拍
+或总超时判为卡死。
+
+该合成运行不启动或调用 CTF Router，不连接 CTF 平台，也不代表真实 CTF 解题。Worker
+页通过同一个只读状态接口显示夹具快照，敏感内部运行信息不会经 HTTP 返回。退出或
+启动失败时只关闭本次启动的夹具进程；`run_dir` 中的证据保留在临时目录，直到用户
+处理。入口会在本机终端打印本次 `run_dir`。
 
 ## 一键启动
 
 ```bash
 python harness/tools/cli.py                 # 检查依赖、启动服务、打开浏览器，Ctrl+C 停止
+python harness/tools/cli.py --worker-smoke  # 显式启动本机五进程合成夹具
+python harness/tools/cli.py --no-worker-smoke  # 显式关闭合成夹具（默认）
 python harness/tools/cli.py --check         # 只做依赖检查
 python harness/tools/cli.py --status        # 查看当前端口的实例
 python harness/tools/cli.py --stop          # 停止实例并释放端口

@@ -4,7 +4,7 @@ WORKER_SLOTS_TAB = '<button data-pane="worker-slots" class="active">Worker</butt
 
 WORKER_SLOTS_PANE = """<div class="pane active" id="pane-worker-slots" aria-label="Worker 槽位">
   <div class="worker-slots-toolbar">
-    <span id="worker-slots-source">本机 Router 快照（只读）</span>
+    <span id="worker-slots-source">等待状态来源</span>
     <span id="worker-slots-freshness" aria-live="polite">等待首次读取</span>
     <span id="worker-slots-leases">活跃租约：— / —</span>
   </div>
@@ -54,9 +54,10 @@ WORKER_SLOTS_JS = r"""
 (() => {
   const slotIds = ['worker-1', 'worker-2', 'worker-3', 'worker-4', 'worker-5'];
   const labels = {
-    running: '运行中', starting: '启动中', scouting: '侦察中', leased: '已租用',
+    running: '运行中', preparing: '准备中', starting: '启动中', scouting: '侦察中', leased: '已租用',
     idle: '空闲', waiting: '等待中', paused: '已暂停', completed: '已完成',
-    failed: '失败', stopped: '已停止', error: '错误', unknown: '未知',
+    failed: '失败', cancelled: '已取消', timed_out: '已超时', not_started: '未启动',
+    stopped: '已停止', error: '错误', unknown: '未知',
     reserve: '预留中', exited: '已退出', local: '本地运行',
     missing: '无槽位观测', no_snapshot: '无快照', unavailable: '不可用'
   };
@@ -99,6 +100,10 @@ WORKER_SLOTS_JS = r"""
     return `${reason} · ${age}`;
   }
 
+  function syntheticStatus(data) {
+    return `合成夹具状态：${labels[data.status] || '未知'}`;
+  }
+
   async function poll() {
     if (polling) return;
     polling = true;
@@ -110,9 +115,15 @@ WORKER_SLOTS_JS = r"""
         throw new Error('invalid status response');
       }
       hasSnapshot = true;
-      setText('worker-slots-source', '来源：本机 Router 快照（只读）');
-      setText('worker-slots-freshness', freshness(data));
-      setText('worker-slots-leases', `活跃租约：${value(data.active_leases)} / ${value(data.lease_limit)} · Tick ${value(data.tick)}`);
+      const synthetic = data.source === 'worker_smoke';
+      const router = data.source === 'local_chat_router.read_status';
+      setText('worker-slots-source', synthetic
+        ? '来源：本机合成夹具（离线，只读）'
+        : (router ? '来源：本机 Router 快照（只读）' : '来源：未知快照'));
+      setText('worker-slots-freshness', synthetic ? syntheticStatus(data) : freshness(data));
+      setText('worker-slots-leases', synthetic
+        ? '合成夹具：不适用 Router 租约 / Tick'
+        : `活跃租约：${value(data.active_leases)} / ${value(data.lease_limit)} · Tick ${value(data.tick)}`);
       data.workers.forEach((slot, index) => renderSlot(slot || {}, index));
     } catch (_) {
       setText('worker-slots-freshness', '请求断开');

@@ -17,6 +17,73 @@ from harness.tools.web_chat.worker_slots import (
 
 
 class WorkerSlotProjectionTests(unittest.TestCase):
+    def test_worker_smoke_projection_is_fixed_safe_and_uses_synthetic_source(self) -> None:
+        snapshot = {
+            "source": "worker_smoke",
+            "state": "running",
+            "run_dir": "C:\\synthetic\\private-run",
+            "generation_id": "generation-secret",
+            "markers": {"secret": "marker-private"},
+            "fingerprint": "fingerprint-secret",
+            "progress": {"error": "synthetic traceback text"},
+            "unknown": "unknown-field-secret",
+            "workers": [
+                {
+                    "worker_id": "worker-5", "state": "running",
+                    "mode": "synthetic_backup", "context_tokens": 1234,
+                },
+                {
+                    "worker_id": "worker-1", "state": "preparing",
+                    "mode": "synthetic_execution", "alive": True, "pid": 321,
+                    "challenge_code": "Q-1", "intent_id": "intent-1",
+                    "elapsed_seconds": 1.25, "context_tokens": 9999,
+                    "error": "raw worker exception",
+                },
+                {"worker_id": "worker-2", "state": "completed", "mode": "other"},
+                {"worker_id": "worker-3", "state": "cancelled",
+                 "mode": "synthetic_backup"},
+                {"worker_id": "worker-4", "state": "timed_out",
+                 "mode": "synthetic_execution"},
+                {"worker_id": "worker-99", "state": "failed",
+                 "mode": "synthetic_execution"},
+            ],
+        }
+
+        view = project_worker_slots(snapshot)
+
+        self.assertEqual(view["source"], "worker_smoke")
+        self.assertEqual(view["status"], "running")
+        self.assertIsNone(view["active_leases"])
+        self.assertIsNone(view["lease_limit"])
+        self.assertIsNone(view["tick"])
+        self.assertEqual([slot["worker_id"] for slot in view["workers"]], [
+            "worker-1", "worker-2", "worker-3", "worker-4", "worker-5",
+        ])
+        self.assertEqual([slot["state"] for slot in view["workers"]], [
+            "preparing", "completed", "cancelled", "timed_out", "running",
+        ])
+        self.assertEqual(view["workers"][0]["role"], "synthetic_execution")
+        self.assertEqual(view["workers"][4]["role"], "synthetic_backup")
+        self.assertIsNone(view["workers"][1]["role"])
+        self.assertEqual(view["workers"][0]["pid"], 321)
+        self.assertIsNone(view["workers"][0]["context_tokens"])
+        self.assertIsNone(view["workers"][4]["context_tokens"])
+        self.assertEqual(view["workers"][0]["challenge_code"], "Q-1")
+        self.assertEqual(view["workers"][0]["intent_id"], "intent-1")
+
+        for state in ("idle", "running", "completed", "failed", "cancelled", "timed_out"):
+            with self.subTest(state=state):
+                self.assertEqual(project_worker_slots({
+                    "source": "worker_smoke", "state": state, "workers": [],
+                })["status"], state)
+        serialized = json.dumps(view, ensure_ascii=False)
+        for excluded in (
+            "run_dir", "C:\\synthetic", "generation-secret", "marker-private",
+            "fingerprint-secret", "traceback", "raw worker exception",
+            "unknown-field-secret", "context_tokens\": 1234",
+        ):
+            self.assertNotIn(excluded, serialized)
+
     def test_router_states_and_mode_fallback_are_projected_safely(self) -> None:
         snapshot = {
             "running": True,
@@ -212,6 +279,14 @@ class WorkerSlotHTTPTests(unittest.TestCase):
         self.assertIn('data-pane="worker-slots" class="active"', PAGE)
         self.assertEqual(PAGE.count('data-worker-id="worker-'), 5)
         self.assertNotIn("__WEB_CHAT_WORKER_SLOTS_", PAGE)
+        for text in (
+            "来源：本机合成夹具（离线，只读）", "合成夹具状态：",
+            "本机 Router 快照（只读）", "preparing: '准备中'",
+            "completed: '已完成'", "failed: '失败'", "cancelled: '已取消'",
+            "timed_out: '已超时'", "not_started: '未启动'",
+            "node.textContent = text", "window.setTimeout(poll, 2000)",
+        ):
+            self.assertIn(text, PAGE)
 
     def test_loopback_get_query_and_chat_route_remain_isolated(self) -> None:
         manager = _FakeManager()
@@ -252,6 +327,49 @@ class WorkerSlotHTTPTests(unittest.TestCase):
             self.assertTrue(chat_reply["accepted"])
             self.assertEqual(manager.active.started, ["synthetic chat"])
             self.assertEqual(source_calls, [1])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_http_status_route_injects_and_projects_synthetic_snapshot(self) -> None:
+        manager = _FakeManager()
+        source_calls: list[int] = []
+        fixture_snapshot = {
+            "source": "worker_smoke", "state": "completed",
+            "run_dir": "C:\\synthetic\\private-run",
+            "generation_id": "generation-secret", "markers": {"secret": "private"},
+            "workers": [
+                {
+                    "worker_id": f"worker-{index}", "state": "completed",
+                    "mode": "synthetic_execution" if index <= 3 else "synthetic_backup",
+                    "pid": 40000 + index, "alive": False, "context_tokens": 42,
+                }
+                for index in range(1, 6)
+            ],
+        }
+
+        def source() -> dict[str, Any]:
+            source_calls.append(1)
+            return fixture_snapshot
+
+        server = serve(manager, "127.0.0.1", 0, worker_status_source=source)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/api/router/status", timeout=3) as response:
+                body = response.read()
+                status = json.loads(body)
+            self.assertEqual(status["source"], "worker_smoke")
+            self.assertEqual(status["status"], "completed")
+            self.assertEqual(len(status["workers"]), 5)
+            self.assertEqual(status["workers"][0]["role"], "synthetic_execution")
+            self.assertIsNone(status["workers"][0]["context_tokens"])
+            self.assertIsNone(status["lease_limit"])
+            self.assertEqual(source_calls, [1])
+            for excluded in ("private-run", "generation-secret", "markers", "private"):
+                self.assertNotIn(excluded, body.decode("utf-8"))
         finally:
             server.shutdown()
             server.server_close()

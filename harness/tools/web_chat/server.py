@@ -1604,6 +1604,87 @@ def serve(target: Any, host: str = "127.0.0.1", port: int = 8767, *,
         worker_status_source=worker_status_source)
 
 
+class WorkerSmokeLifecycle:
+    """Own one offline fixture and poll it until its cached state is terminal."""
+
+    _TERMINAL_STATES = frozenset({
+        "completed", "failed", "cancelled", "timed_out",
+    })
+
+    def __init__(self, smoke: Any, *, poll_interval: float = 0.25) -> None:
+        self._smoke = smoke
+        self._poll_interval = max(0.01, float(poll_interval))
+        self._stop_event = threading.Event()
+        self._close_lock = threading.Lock()
+        self._closed = False
+        self._thread: threading.Thread | None = None
+
+    @classmethod
+    def start(cls, *, smoke_factory: Any = None,
+              poll_interval: float = 0.25) -> "WorkerSmokeLifecycle":
+        if smoke_factory is None:
+            from .worker_smoke import WorkerSmoke
+
+            smoke_factory = WorkerSmoke
+        smoke = smoke_factory()
+        lifecycle = cls(smoke, poll_interval=poll_interval)
+        try:
+            initial = smoke.start()
+            if not isinstance(initial, dict):
+                initial = smoke.snapshot()
+            run_dir = initial.get("run_dir")
+            display_dir = str(run_dir) if isinstance(run_dir, (str, Path)) else "unavailable"
+            print(f"WorkerSmoke 合成模式启动结果：state={initial.get('state', 'unknown')}；"
+                  f"run_dir={display_dir}")
+            print("夹具证据保留在该临时目录，直至用户处理。")
+            if initial.get("state") not in cls._TERMINAL_STATES:
+                lifecycle._start_monitor()
+            return lifecycle
+        except BaseException:
+            lifecycle.close()
+            raise
+
+    def snapshot(self) -> Any:
+        """Return only this fixture's thread-safe cached snapshot."""
+        return self._smoke.snapshot()
+
+    def _start_monitor(self) -> None:
+        self._thread = threading.Thread(
+            target=self._poll_until_terminal,
+            name="worker-smoke-monitor",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _poll_until_terminal(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                state = self._smoke.poll()
+            except Exception:
+                # A failed observation is retried; it never means lack of
+                # fixture progress and never triggers a timeout decision.
+                if self._stop_event.wait(self._poll_interval):
+                    return
+                continue
+            if (isinstance(state, dict)
+                    and state.get("state") in self._TERMINAL_STATES):
+                return
+            if self._stop_event.wait(self._poll_interval):
+                return
+
+    def close(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._stop_event.set()
+        try:
+            if self._thread is not None and self._thread.ident is not None:
+                self._thread.join()
+        finally:
+            self._smoke.close()
+
+
 def main() -> None:
     import argparse
 
@@ -1617,6 +1698,9 @@ def main() -> None:
     parser.add_argument("--compact-budget", type=int, default=16000)
     parser.add_argument("--no-journal", action="store_true")
     parser.add_argument("--no-stream", action="store_true")
+    parser.add_argument("--worker-smoke", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="start the local five-process synthetic worker fixture")
     parser.add_argument("--reasoning", default=None,
                         choices=["auto", "low", "medium", "high"])
     args = parser.parse_args()
@@ -1630,7 +1714,8 @@ def main() -> None:
         session.adapter.stream = False
     if args.reasoning:
         session.set_settings({"reasoning_effort": args.reasoning})
-    server = serve(session, args.host, args.port)
+    worker_lifecycle = None
+    server = None
     print(f"oi web chat: http://{args.host}:{args.port}/")
     print(f"model={session.adapter.model} base_url={session.adapter.base_url}")
     print(f"workspace={session.workspace} journal={session.journal_dir}")
@@ -1640,11 +1725,23 @@ def main() -> None:
               f"tools={cap.supports_tools} reasoning={cap.supports_reasoning} "
               f"levels={cap.reasoning_levels}")
     try:
+        if args.worker_smoke:
+            worker_lifecycle = WorkerSmokeLifecycle.start()
+        server = serve(
+            session, args.host, args.port,
+            worker_status_source=(worker_lifecycle.snapshot
+                                  if worker_lifecycle is not None else None),
+        )
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        try:
+            if server is not None:
+                server.server_close()
+        finally:
+            if worker_lifecycle is not None:
+                worker_lifecycle.close()
 
 
 if __name__ == "__main__":

@@ -348,7 +348,11 @@ def run(args: argparse.Namespace) -> int:
         return 1
     atexit.register(release_lock, port)
 
-    from harness.tools.web_chat.server import ChatSession, serve
+    from harness.tools.web_chat.server import (
+        ChatSession,
+        WorkerSmokeLifecycle,
+        serve,
+    )
     from harness.tools.web_chat.sessions import SessionManager
 
     if prompt_text is None:
@@ -366,32 +370,41 @@ def run(args: argparse.Namespace) -> int:
         active_session = manager
         session_label = f"session={active_session.session_id}"
 
-    server = serve(manager, host, port)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    url = f"http://{host}:{port}/"
-    print("")
-    print(f"Oi Web Console  {url}")
-    print(f"workspace={workspace}  {session_label}")
-    print(f"model={getattr(active_session.adapter, 'model', '')} "
-          f"active={getattr(manager, 'active_id', active_session.session_id)} "
-          f"approval={'on' if args.approval else 'off (allow all)'}")
-    if prompt_path is not None:
-        print(f"prompt={prompt_path}")
-    print("Ctrl+C to stop (or `python harness/tools/cli.py --stop` from another terminal)")
-    if not args.no_browser:
-        try:
-            if not webbrowser.open(url):
-                print(f"{WARN} browser did not open; visit {url}")
-        except Exception as exc:
-            print(f"{WARN} browser could not open: {type(exc).__name__}: {exc}")
-    if prompt_text is not None and not active_session.start_run(prompt_text):
-        print(f"{WARN} prompt was not started; the session may need recovery or approval")
-
-    stop_event = threading.Event()
-    _install_signal_handlers(stop_event)
+    worker_lifecycle = None
+    server = None
+    thread = None
     try:
+        if getattr(args, "worker_smoke", False):
+            worker_lifecycle = WorkerSmokeLifecycle.start()
+        server = serve(
+            manager, host, port,
+            worker_status_source=(worker_lifecycle.snapshot
+                                  if worker_lifecycle is not None else None),
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        url = f"http://{host}:{port}/"
+        print("")
+        print(f"Oi Web Console  {url}")
+        print(f"workspace={workspace}  {session_label}")
+        print(f"model={getattr(active_session.adapter, 'model', '')} "
+              f"active={getattr(manager, 'active_id', active_session.session_id)} "
+              f"approval={'on' if args.approval else 'off (allow all)'}")
+        if prompt_path is not None:
+            print(f"prompt={prompt_path}")
+        print("Ctrl+C to stop (or `python harness/tools/cli.py --stop` from another terminal)")
+        if not args.no_browser:
+            try:
+                if not webbrowser.open(url):
+                    print(f"{WARN} browser did not open; visit {url}")
+            except Exception as exc:
+                print(f"{WARN} browser could not open: {type(exc).__name__}: {exc}")
+        if prompt_text is not None and not active_session.start_run(prompt_text):
+            print(f"{WARN} prompt was not started; the session may need recovery or approval")
+
+        stop_event = threading.Event()
+        _install_signal_handlers(stop_event)
         while not stop_event.is_set() and thread.is_alive():
             stop_event.wait(0.5)
     except KeyboardInterrupt:
@@ -399,8 +412,16 @@ def run(args: argparse.Namespace) -> int:
     finally:
         print("\nshutting down…")
         try:
-            server.shutdown()
-            server.server_close()
+            if server is not None:
+                if thread is not None and thread.is_alive():
+                    server.shutdown()
+                    thread.join(timeout=3)
+                server.server_close()
+        except Exception:
+            pass
+        try:
+            if worker_lifecycle is not None:
+                worker_lifecycle.close()
         except Exception:
             pass
         try:
@@ -436,6 +457,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--context-window", type=int, default=32000)
     parser.add_argument("--compact-budget", type=int, default=16000)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--worker-smoke", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="start the local five-process synthetic worker fixture")
     parser.add_argument("--approval", action=argparse.BooleanOptionalAction,
                         default=False,
                         help="require approval for write/shell tools; "

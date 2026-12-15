@@ -6,10 +6,15 @@ import threading
 import time
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from harness.tools.web_chat import worker_smoke
+from harness.tools import cli as web_cli
+from harness.tools.cli import build_parser
+from harness.tools.web_chat import server as web_server, worker_smoke
+from harness.tools.web_chat.server import WorkerSmokeLifecycle
 
 
 def _run_to_completion(smoke: worker_smoke.WorkerSmoke) -> dict:
@@ -44,6 +49,305 @@ def _run_to_completion(smoke: worker_smoke.WorkerSmoke) -> dict:
     assert state["state"] == "completed", state
     assert not inconsistent
     return state
+
+
+@pytest.mark.parametrize(("arguments", "expected"), [
+    ([], False),
+    (["--worker-smoke"], True),
+    (["--no-worker-smoke"], False),
+])
+def test_cli_worker_smoke_flag_is_opt_in(arguments, expected):
+    assert build_parser().parse_args(arguments).worker_smoke is expected
+
+
+class _ServerStub:
+    def __init__(self, *, interrupt=False):
+        self.interrupt = interrupt
+        self.close_calls = 0
+
+    def serve_forever(self):
+        if self.interrupt:
+            raise KeyboardInterrupt
+
+    def server_close(self):
+        self.close_calls += 1
+
+    def shutdown(self):
+        pass
+
+
+class _LifecycleHandle:
+    def __init__(self):
+        self.snapshot = lambda: {"source": "worker_smoke", "state": "running"}
+        self.close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
+
+
+class _CliManagerStub:
+    def __init__(self):
+        self.sessions_dir = Path("synthetic-sessions")
+        self.active = SimpleNamespace(
+            adapter=SimpleNamespace(model="synthetic-model"),
+            session_id="synthetic-session",
+        )
+        self.active_id = "synthetic-session"
+        self.close_calls = 0
+
+    def close_all(self):
+        self.close_calls += 1
+
+
+def _prepare_cli_run(monkeypatch, arguments, *, interrupt=False, serve_error=None):
+    args = web_cli.build_parser().parse_args(["--no-browser", *arguments])
+    owned = _LifecycleHandle()
+    unrelated = _LifecycleHandle()
+    lifecycle_start = Mock(return_value=owned)
+    monkeypatch.setattr(
+        web_server.WorkerSmokeLifecycle, "start", staticmethod(lifecycle_start),
+    )
+    manager = _CliManagerStub()
+    session_manager_module = __import__(
+        "harness.tools.web_chat.sessions", fromlist=["SessionManager"],
+    )
+    monkeypatch.setattr(
+        session_manager_module, "SessionManager",
+        lambda *args, **kwargs: manager,
+    )
+    monkeypatch.setattr(web_cli, "read_lock", lambda port: None)
+    monkeypatch.setattr(web_cli, "check_dependencies", lambda **kwargs: [])
+    monkeypatch.setattr(web_cli, "port_free", lambda host, port: True)
+    monkeypatch.setattr(web_cli, "write_lock", lambda port: None)
+    monkeypatch.setattr(web_cli, "release_lock", lambda *args, **kwargs: None)
+    monkeypatch.setattr(web_cli.atexit, "register", lambda *args, **kwargs: None)
+    captured = {}
+    server_stub = _ServerStub()
+
+    def serve_stub(manager, host, port, **kwargs):
+        captured.update(kwargs)
+        if serve_error is not None:
+            raise serve_error
+        return server_stub
+
+    monkeypatch.setattr(web_server, "serve", serve_stub)
+
+    class ThreadStub:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            if interrupt:
+                raise KeyboardInterrupt
+
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            pass
+
+    monkeypatch.setattr(web_cli.threading, "Thread", ThreadStub)
+    monkeypatch.setattr(web_cli, "_install_signal_handlers", lambda event: event.set())
+    return args, captured, owned, unrelated, lifecycle_start, manager, server_stub
+
+
+def test_cli_run_default_does_not_start_worker_smoke(monkeypatch):
+    args, captured, owned, unrelated, lifecycle_start, _, _ = _prepare_cli_run(
+        monkeypatch, [],
+    )
+
+    assert web_cli.run(args) == 0
+    lifecycle_start.assert_not_called()
+    assert captured["worker_status_source"] is None
+    assert owned.close_calls == unrelated.close_calls == 0
+
+
+def test_cli_run_worker_smoke_injects_and_closes_its_lifecycle(monkeypatch):
+    args, captured, owned, unrelated, lifecycle_start, _, _ = _prepare_cli_run(
+        monkeypatch, ["--worker-smoke"],
+    )
+
+    assert web_cli.run(args) == 0
+    lifecycle_start.assert_called_once_with()
+    assert captured["worker_status_source"] is owned.snapshot
+    assert owned.close_calls == 1
+    assert unrelated.close_calls == 0
+
+
+def test_cli_run_keyboard_interrupt_closes_only_its_lifecycle(monkeypatch):
+    args, _, owned, unrelated, lifecycle_start, _, _ = _prepare_cli_run(
+        monkeypatch, ["--worker-smoke"], interrupt=True,
+    )
+
+    assert web_cli.run(args) == 0
+    lifecycle_start.assert_called_once_with()
+    assert owned.close_calls == 1
+    assert unrelated.close_calls == 0
+
+
+def test_cli_run_serve_start_failure_closes_only_its_lifecycle(monkeypatch):
+    args, captured, owned, unrelated, lifecycle_start, _, _ = _prepare_cli_run(
+        monkeypatch, ["--worker-smoke"], serve_error=RuntimeError("synthetic serve error"),
+    )
+
+    with pytest.raises(RuntimeError, match="synthetic serve error"):
+        web_cli.run(args)
+    lifecycle_start.assert_called_once_with()
+    assert captured["worker_status_source"] is owned.snapshot
+    assert owned.close_calls == 1
+    assert unrelated.close_calls == 0
+
+
+def _prepare_server_main(monkeypatch, arguments, *, interrupt=False, serve_error=None):
+    monkeypatch.setattr(web_server.sys, "argv", ["web-chat", *arguments])
+    session = SimpleNamespace(
+        adapter=SimpleNamespace(model="synthetic-model", base_url="http://synthetic"),
+        workspace=Path("synthetic-workspace"),
+        journal_dir=Path("synthetic-journal"),
+        capabilities=None,
+    )
+    monkeypatch.setattr(web_server, "ChatSession", lambda *args, **kwargs: session)
+    owned = _LifecycleHandle()
+    unrelated = _LifecycleHandle()
+    lifecycle_start = Mock(return_value=owned)
+    monkeypatch.setattr(
+        web_server.WorkerSmokeLifecycle, "start", staticmethod(lifecycle_start),
+    )
+    captured = {}
+    server_stub = _ServerStub(interrupt=interrupt)
+
+    def serve_stub(session_arg, host, port, **kwargs):
+        captured.update(kwargs)
+        if serve_error is not None:
+            raise serve_error
+        return server_stub
+
+    monkeypatch.setattr(web_server, "serve", serve_stub)
+    return captured, owned, unrelated, lifecycle_start, server_stub
+
+
+@pytest.mark.parametrize("arguments", [[], ["--no-worker-smoke"]])
+def test_server_main_default_and_no_worker_smoke_do_not_start_fixture(
+        monkeypatch, arguments):
+    captured, owned, unrelated, lifecycle_start, _ = _prepare_server_main(
+        monkeypatch, arguments,
+    )
+
+    web_server.main()
+    lifecycle_start.assert_not_called()
+    assert captured["worker_status_source"] is None
+    assert owned.close_calls == unrelated.close_calls == 0
+
+
+def test_server_main_worker_smoke_injects_same_snapshot_and_closes_on_serve_error(
+        monkeypatch):
+    captured, owned, unrelated, lifecycle_start, _ = _prepare_server_main(
+        monkeypatch, ["--worker-smoke"],
+        serve_error=RuntimeError("synthetic serve error"),
+    )
+
+    with pytest.raises(RuntimeError, match="synthetic serve error"):
+        web_server.main()
+    lifecycle_start.assert_called_once_with()
+    assert captured["worker_status_source"] is owned.snapshot
+    assert owned.close_calls == 1
+    assert unrelated.close_calls == 0
+
+
+def test_server_main_keyboard_interrupt_closes_only_its_lifecycle(monkeypatch):
+    _, owned, unrelated, lifecycle_start, server_stub = _prepare_server_main(
+        monkeypatch, ["--worker-smoke"], interrupt=True,
+    )
+
+    web_server.main()
+    lifecycle_start.assert_called_once_with()
+    assert server_stub.close_calls == 1
+    assert owned.close_calls == 1
+    assert unrelated.close_calls == 0
+
+
+class _LifecycleFixture:
+    def __init__(self, states):
+        self.states = iter(states)
+        self.state = "idle"
+        self.poll_calls = 0
+        self.snapshot_calls = 0
+        self.close_calls = 0
+        self.terminal = threading.Event()
+
+    def start(self):
+        self.state = "running"
+        return {"source": "worker_smoke", "state": self.state,
+                "run_dir": "synthetic-run-dir"}
+
+    def poll(self):
+        self.poll_calls += 1
+        self.state = next(self.states)
+        if self.state in {"completed", "failed", "cancelled", "timed_out"}:
+            self.terminal.set()
+        return {"source": "worker_smoke", "state": self.state}
+
+    def snapshot(self):
+        self.snapshot_calls += 1
+        return {"source": "worker_smoke", "state": self.state, "workers": []}
+
+    def close(self):
+        self.close_calls += 1
+
+
+def test_lifecycle_polls_to_terminal_and_closes_only_its_own_instance(capsys):
+    owned = _LifecycleFixture(["running", "running", "completed"])
+    unrelated = _LifecycleFixture(["running"])
+    lifecycle = WorkerSmokeLifecycle.start(
+        smoke_factory=lambda: owned, poll_interval=0.01,
+    )
+    try:
+        assert owned.terminal.wait(timeout=2)
+        snapshot = lifecycle.snapshot()
+        assert snapshot["source"] == "worker_smoke"
+        assert snapshot["state"] == "completed"
+        assert owned.snapshot_calls == 1
+        assert owned.poll_calls >= 3
+        assert unrelated.close_calls == 0
+        output = capsys.readouterr().out
+        assert "run_dir=synthetic-run-dir" in output
+        assert "证据保留" in output
+    finally:
+        lifecycle.close()
+        lifecycle.close()
+    assert owned.close_calls == 1
+    assert unrelated.close_calls == 0
+
+
+def test_lifecycle_closes_fixture_after_partial_start_failure():
+    class PartialFixture(_LifecycleFixture):
+        def start(self):
+            raise RuntimeError("synthetic partial startup")
+
+    owned = PartialFixture([])
+    with pytest.raises(RuntimeError, match="synthetic partial startup"):
+        WorkerSmokeLifecycle.start(smoke_factory=lambda: owned, poll_interval=0.01)
+    assert owned.close_calls == 1
+
+
+def test_lifecycle_reports_terminal_start_state_without_starting_monitor(capsys):
+    class TerminalStartFixture(_LifecycleFixture):
+        def start(self):
+            self.state = "failed"
+            return {"source": "worker_smoke", "state": self.state,
+                    "run_dir": "synthetic-run-dir"}
+
+    owned = TerminalStartFixture([])
+    lifecycle = WorkerSmokeLifecycle.start(smoke_factory=lambda: owned)
+    try:
+        assert lifecycle._thread is None
+        assert owned.poll_calls == 0
+        output = capsys.readouterr().out
+        assert "state=failed；run_dir=synthetic-run-dir" in output
+        assert "已启动" not in output
+        assert "证据保留" in output
+    finally:
+        lifecycle.close()
 
 
 def test_five_real_workers_validate_isolated_receipts_and_generations():
