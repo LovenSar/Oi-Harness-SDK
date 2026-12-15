@@ -1,4 +1,4 @@
-# binshao disposable champion image. See docs/OPERATIONS.md.
+# binshao disposable champion image. See harness/docs/OPERATIONS.md.
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive TERM=xterm PYTHONUNBUFFERED=1 PYTHONUTF8=1 \

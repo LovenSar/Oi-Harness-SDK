@@ -5,7 +5,7 @@
 ## 0. 运行元信息
 
 - 仓库：`C:\work\Oi-CTF-Harness`；基线 HEAD：`d37792b`
-- 判据来源：`docs/VERIFICATION_RUBRIC.md` 第 5 节（E1—E21，阈值写死未改）
+- 判据来源：`harness/docs/VERIFICATION_RUBRIC.md` 第 5 节（E1—E21，阈值写死未改）
 - 端点：`http://127.0.0.1:3425/v1`；模型：`group/auto-balance`；`GET /models` 实测 200，模型在列
 - 标定会话：`longhaul-calib-session`；标定轨迹目录：`_temp/longhaul-calib-20261127-090423/`
 - 取数快照：`_temp/longhaul-toolstate-preflight-20261127/calib_raw_metrics.json`
@@ -74,7 +74,7 @@
 
 ## 4. E1—E21 原始取数表（判定列留空，待只读代理裁定）
 
-阈值口径以 `docs/VERIFICATION_RUBRIC.md` 为准。"标定实测"来自标定目录台账；长程类判据在 30 min 标定窗口内不具备完整样本，记 N/A。
+阈值口径以 `harness/docs/VERIFICATION_RUBRIC.md` 为准。"标定实测"来自标定目录台账；长程类判据在 30 min 标定窗口内不具备完整样本，记 N/A。
 
 | 编号 | 判据阈值 | 标定实测值 | 台账证据 | 判定 |
 |---|---|---|---|---|

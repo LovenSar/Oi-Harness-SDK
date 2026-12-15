@@ -2,7 +2,7 @@
 
 这个目录是仓库内的统一知识库。四类内容都在 `C:\work\Oi-CTF-Harness\knowledge_base\` 下，原始资料、手工文档、生成语料和索引都不依赖仓库外的路径。
 
-架构图和读写边界见 [`docs/KNOWLEDGE_ARCHITECTURE.md`](../docs/KNOWLEDGE_ARCHITECTURE.md)。
+架构图和读写边界见 [`harness/docs/KNOWLEDGE_ARCHITECTURE.md`](../../harness/docs/KNOWLEDGE_ARCHITECTURE.md)。
 
 当前阶段只搭框架：先把四类的边界、目录、文档契约和入库流程固定下来。后续进来的案例按 `_incoming/` 的模板逐个分类、脱敏、验证、归档，再进入对应目录。
 

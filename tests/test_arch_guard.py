@@ -191,6 +191,8 @@ class ArchGuardTests(unittest.TestCase):
             ".imported/legacy.py",
             "docs/work/artifacts/sample.py",
             "docs/archive/sample.py",
+            "harness/docs/work/artifacts/sample.py",
+            "harness/docs/archive/sample.py",
             "tools/arch_guard.py",
         ):
             _write(root, ignored, "import urllib.request\nurllib.request.urlopen('http://x')\n")

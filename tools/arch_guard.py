@@ -156,7 +156,7 @@ def _iter_py_files(directory: Path, root: Path) -> Iterable[tuple[str, Path]]:
             name
             for name in dirs
             if name not in SKIP_DIRS
-            and not (rel_dir == "docs" and name in {"work", "archive"})
+            and not (rel_dir in {"docs", "harness/docs"} and name in {"work", "archive"})
         )
         for name in sorted(filenames):
             if not name.endswith(".py"):

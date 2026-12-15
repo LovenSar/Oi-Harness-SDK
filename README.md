@@ -50,7 +50,7 @@ flowchart TB
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `knowledge/`、`vendor/` | 技能资料和镜像构建资源，已随源码保留 |
 | `tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
-| `docs/` | 运维、架构、开发入口、修复报告和验收要求 |
+| `harness/docs/` | 运维、架构、开发入口、修复报告和验收要求 |
 | `MANIFEST.json`、`verify_package.py` | 交付文件哈希；检测遗漏或意外修改 |
 | `verification/` | 在交付目录重新运行的验证结果，不作为程序输入 |
 
@@ -112,7 +112,7 @@ python3 deployment/release.py set-secret platform_token
 
 ```bash
 python3 deployment/release.py build
-# 先完成 docs/RELEASE_ACCEPTANCE.md；登录自己的镜像仓库后：
+# 先完成 harness/docs/RELEASE_ACCEPTANCE.md；登录自己的镜像仓库后：
 python3 deployment/release.py push
 ```
 
@@ -162,15 +162,15 @@ python3 bench/loop_perf.py
 python3 -m bench.ablation --quick
 ```
 
-备份会短暂停止服务，恢复原先运行的服务。恢复要求空数据卷，并暂停恢复后的自动授权。详细步骤见 [运维手册](docs/OPERATIONS.md)。
+备份会短暂停止服务，恢复原先运行的服务。恢复要求空数据卷，并暂停恢复后的自动授权。详细步骤见 [运维手册](harness/docs/OPERATIONS.md)。
 
-- [架构与权限边界](docs/ARCHITECTURE.md)
-- [智能体工作架构与知识库联动](docs/AGENT_ARCHITECTURE.md)
-- [智能体能力升级计划](docs/AGENT_UPGRADE_PLAN.md)
-- [智能体回归基线](docs/AGENT_BASELINE.md)
-- [工作台任务分页 API](docs/API.md)
-- [本轮问题与修复](docs/AUDIT.md)
-- [发布验收清单](docs/RELEASE_ACCEPTANCE.md)
-- [第三方构建资源](docs/DEPENDENCIES.md)
-- [智能体项目概览（开发用）](docs/AGENT_OVERVIEW.md)
-- [开发目录规则草案（尚未启用自动分层）](docs/development/COMPONENTS.md)
+- [架构与权限边界](harness/docs/ARCHITECTURE.md)
+- [智能体工作架构与知识库联动](harness/docs/AGENT_ARCHITECTURE.md)
+- [智能体能力升级计划](harness/docs/AGENT_UPGRADE_PLAN.md)
+- [智能体回归基线](harness/docs/AGENT_BASELINE.md)
+- [工作台任务分页 API](harness/docs/API.md)
+- [本轮问题与修复](harness/docs/AUDIT.md)
+- [发布验收清单](harness/docs/RELEASE_ACCEPTANCE.md)
+- [第三方构建资源](harness/docs/DEPENDENCIES.md)
+- [智能体项目概览（开发用）](harness/docs/AGENT_OVERVIEW.md)
+- [开发目录规则草案（尚未启用自动分层）](harness/docs/development/COMPONENTS.md)

@@ -101,7 +101,9 @@ vendor/*.deb
 
 # Local working archives: kept on disk, never tracked or published.
 /docs/work/
+/harness/docs/work/
 /docs/archive/
+/harness/docs/archive/
 
 # Additional secret and scratch patterns
 .env.*

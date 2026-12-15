@@ -1,7 +1,7 @@
 """D1: environment epochs invalidate conclusions and free old signatures.
 
 These tests pin the four D1 acceptance conditions from
-``docs/work/20261208-DrawYourSword经验落地设计.md`` §3 D1:
+``harness/docs/work/20261208-DrawYourSword经验落地设计.md`` §3 D1:
 
 - A1 a legacy board migrates and its conclusions come back ``stale``;
 - A2a a reset leaves no active conclusion from the old epoch;

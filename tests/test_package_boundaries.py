@@ -121,6 +121,10 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertTrue(packaging.omit(Path('docs/work/note.md')))
         self.assertTrue(packaging.omit(Path('docs/archive/note.md')))
         self.assertFalse(verify_package.ignored_verification_path(Path('docs/README.md')))
+        for prefix in ('harness/docs/work', 'harness/docs/archive'):
+            self.assertTrue(verify_package.ignored_verification_path(Path(prefix + '/note.md')))
+            self.assertTrue(packaging.omit(Path(prefix + '/note.md')))
+        self.assertFalse(verify_package.ignored_verification_path(Path('harness/docs/README.md')))
 
     def test_required_directory_or_file_with_wrong_type_fails_preflight(self):
         target = self.source / 'brain/app.py'

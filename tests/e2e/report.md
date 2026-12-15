@@ -3,7 +3,7 @@
 - 日期：2026-11-26
 - 仓库：`C:\work\Oi-CTF-Harness`
 - 基线 HEAD：`58aafe9`（`recovery` 保留原 error 与历史字段、新增 `original_error/original_status/reclassified_reason`；`reconciliation_storage` 删掉 executed 兄弟无证据提升分支）
-- 判据来源：`docs/VERIFICATION_RUBRIC.md`（本轮不改判据、不改阈值；Binary，一条 0 如实记 0）
+- 判据来源：`harness/docs/VERIFICATION_RUBRIC.md`（本轮不改判据、不改阈值；Binary，一条 0 如实记 0）
 - 前两轮结论：第一轮（HEAD `6012840`）冒烟通过、长跑因 A/B/D 无续跑出口判不通过；第二轮（HEAD `b6b5b36`）四处修正后四类长跑 67/67 恢复、C1—C14 全 1；第三轮在两条补充修正落地后于 `58aafe9` 上重取全部证据，旧目录一律未复用。
 
 ## 0. 结论

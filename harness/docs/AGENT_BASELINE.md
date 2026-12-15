@@ -6,7 +6,7 @@
 
 ## 固定回归集
 
-回归集在 [`tools/agent_regression_set.json`](../tools/agent_regression_set.json)，共 20 题：
+回归集在 [`tools/agent_regression_set.json`](../../tools/agent_regression_set.json)，共 20 题：
 
 - 5 题 easy：000、035、052、053、054。
 - 5 题 medium：003、021、030、048、050。

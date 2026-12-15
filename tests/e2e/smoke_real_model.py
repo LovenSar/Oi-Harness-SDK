@@ -1,4 +1,4 @@
-"""真模型端到端冒烟：读文件并原样复述（SMOKE，规格 docs/VERIFICATION_RUBRIC.md 第 1 节）。
+"""真模型端到端冒烟：读文件并原样复述（SMOKE，规格 harness/docs/VERIFICATION_RUBRIC.md 第 1 节）。
 
 独立运行::
 
