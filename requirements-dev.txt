@@ -1,4 +1,0 @@
-# Test dependencies for the full pytest suite.
-# Install with: python -m pip install -r requirements-dev.txt
-pytest>=8
-hypothesis>=6

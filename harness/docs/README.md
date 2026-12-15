@@ -1,6 +1,6 @@
 # 文档索引
 
-本目录是项目详细设计、运维和验收文档的唯一入口。根目录保留仓库入口、项目规则与身份文件，以及用户指定的 `agents.ts.markdown` 代码/文档同步规范；详细架构正文仍归档在本目录。
+本目录是详细设计、开发、诊断、知识库与验证文档的统一入口。根 README 是通用 SDK 的使用入口；旧部署和旧应用说明保留为历史或迁移参考，并不代表当前通用内核的必需依赖。
 
 ## 当前有效
 
@@ -53,10 +53,9 @@ CTF 路由：
 - [`archive/MODIFICATIONS-2026-10-28-evening.md`](archive/MODIFICATIONS-2026-10-28-evening.md)：10-28 晚间八节迭代账。
 - [`archive/README-workswarm-bs.md`](archive/README-workswarm-bs.md)：早期 workswarm 说明。
 
-## 留在根目录的文档
+## 项目治理与历史身份
 
-这些文件不在本目录，且不应移动：
-
-- `README.md`：仓库入口，同时被 `MANIFEST.json` 的哈希清单记录，移动会让 `harness/tools/verify_package.py` 报缺失。
-- `AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、`HEARTBEAT.md`：项目规则与智能体身份，由运行框架在固定位置读取。
-- [`agents.ts.markdown`](../../agents.ts.markdown)：代码与设计文档双向同步及版本治理规则；通用运行时的详细设计见 [`AGENT_RUNTIME_HARNESS.md`](AGENT_RUNTIME_HARNESS.md)。
+- 根 `README.md` 为仓库入口；根 `AGENTS.md` 是项目工作规范，本地用户版本不纳入本次重构提交。
+- [代码与设计同步规范](governance/agents.ts.markdown)。
+- [旧智能体身份文件](identity/)：原 HEARTBEAT、IDENTITY、SOUL、USER 文件保持原内容；如有外部运行框架依赖工作区根的固定文件名，应单独提供这些文件。通用 SDK 不读取它们。
+- [旧部署与工作台说明](LEGACY_DEPLOYMENT_OVERVIEW.md)：历史参考，所示旧启动、网关与镜像路径并非通用 SDK 当前入口。
