@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from examples.minimal_adapter import EchoAdapter
+from harness.examples.minimal_adapter import EchoAdapter
 from oi_core import (
     RunResult,
     RunStatus,

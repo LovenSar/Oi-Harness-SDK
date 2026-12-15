@@ -1,7 +1,7 @@
 """最小示例 adapter：契约与端到端回显。"""
 from __future__ import annotations
 
-from examples.minimal_adapter import EchoAdapter, run_echo
+from harness.examples.minimal_adapter import EchoAdapter, run_echo
 from oi_core import AdapterProtocol, validate_adapter
 
 

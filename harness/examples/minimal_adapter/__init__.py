@@ -5,7 +5,7 @@
 - ``AgentRuntime``：内核轮次循环；
 - ``validate_adapter``：adapter 作者可自测的契约检查。
 
-运行：``python -m examples.minimal_adapter``
+运行：``python -m harness.examples.minimal_adapter``
 """
 from __future__ import annotations
 

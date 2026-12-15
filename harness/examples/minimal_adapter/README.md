@@ -3,7 +3,8 @@
 一个不依赖外部模型、不注册工具的回显领域，用来演示 SDK 的接入方式。
 
 ```bash
-python -m examples.minimal_adapter
+python -m pip install -e .
+python -m harness.examples.minimal_adapter
 # echo: hello sdk
 ```
 
