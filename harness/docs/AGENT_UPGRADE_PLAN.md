@@ -81,7 +81,7 @@ flowchart LR
 
 - `tools/agent_metrics.py`
 - `docs/AGENT_BASELINE.md`
-- `tests/test_agent_metrics.py`
+- `harness/verification/tests/test_agent_metrics.py`
 
 验收：
 
@@ -105,7 +105,7 @@ flowchart LR
 交付物：
 
 - `Dockerfile` 变更
-- `tests/test_kb_hosted.py`
+- `harness/verification/tests/test_kb_hosted.py`
 - `docs/KNOWLEDGE_ARCHITECTURE.md` 更新“当前基线”
 
 验收：
@@ -145,10 +145,10 @@ flowchart LR
 交付物：
 
 - `agent_runtime/*.py`
-- `tests/test_agent_runtime_state.py`
-- `tests/test_agent_planner.py`
-- `tests/test_agent_context.py`
-- `tests/test_agent_memory.py`
+- `harness/verification/tests/test_agent_runtime_state.py`
+- `harness/verification/tests/test_agent_planner.py`
+- `harness/verification/tests/test_agent_context.py`
+- `harness/verification/tests/test_agent_memory.py`
 - `docs/AGENT_ARCHITECTURE.md` 更新
 
 验收：
@@ -177,8 +177,8 @@ flowchart LR
 - `agent_runtime/tools.py`
 - `agent_runtime/mcp_client.py`
 - `agent_runtime/skills.py`
-- `tests/test_tool_registry.py`
-- `tests/test_mcp_client.py`
+- `harness/verification/tests/test_tool_registry.py`
+- `harness/verification/tests/test_mcp_client.py`
 
 验收：
 
@@ -207,8 +207,8 @@ flowchart LR
 交付物：
 
 - `agent_runtime/verifier.py`
-- `tests/test_verifier.py`
-- `tests/test_reward_signal.py`
+- `harness/verification/tests/test_verifier.py`
+- `harness/verification/tests/test_reward_signal.py`
 
 验收：
 
@@ -269,7 +269,7 @@ flowchart LR
 | `champion_agent.py` | 保留入口和平台协议；core 状态机由 `agent_runtime/` 承接 | 不再继续堆功能 |
 | `agent_runtime/` | 新增运行时包 | 状态、计划、执行、上下文、工具、验证 |
 | `Dockerfile` | 复制 KB 生成物；复制 `agent_runtime/` | 需要重新构建镜像 |
-| `tests/` | 新增 runtime、tool、verifier、hosted KB 测试 | 保持现有 28 个 agent 测试 |
+| `harness/verification/tests/` | 新增 runtime、tool、verifier、hosted KB 测试 | 保持现有 28 个 agent 测试 |
 | `tools/` | 新增 `agent_metrics.py`、`agent_eval.py` | 与现有 `kb_*` 工具并列 |
 | `docs/` | 更新架构、基线、评测报告 | 计划文档不进入镜像 |
 | `gateway.py` | 尽量不改 | 只消费 `context_seed`，不改变 L2 契约 |

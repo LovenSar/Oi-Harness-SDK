@@ -17,7 +17,7 @@ ROOT_FILES = ['cortex.py', 'gateway.py', 'champion_agent.py', 'vocabulary.py', '
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md', 'verify_package.py']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
-DIRECTORIES = ['deployment', 'tests', 'harness/knowledge', 'harness/docs', 'harness/src', '.github', 'agent_runtime',
+DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/docs', 'harness/src', '.github', 'agent_runtime',
                'brain/aovs', 'brain/tests', 'brain/examples']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']
@@ -38,7 +38,8 @@ def omit(relative):
     if verifier.cache_path(relative): return True
     if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
     if relative.parts[:3] in (('harness', 'docs', 'work'), ('harness', 'docs', 'archive')): return True
-    if any(part.casefold() in EXCLUDED_DIRECTORIES for part in relative.parts): return True
+    parts_to_check = relative.parts[2:] if relative.parts[:2] == ('harness', 'verification') else relative.parts
+    if any(part.casefold() in EXCLUDED_DIRECTORIES for part in parts_to_check): return True
     # Scope the raw-archive filter to knowledge/ so generated KB artifacts that
     # happen to use the same directory names are still packaged.
     parts = relative.parts

@@ -88,7 +88,7 @@
 | SUB-BUD-06 | `InvReconciliationNotForfeited` | needs_reconciliation 不伪装成已知用量或已结算 forfeiture。 |
 | SUB-BUD-L1 | `PropEveryStartedChildTerminates` | 弱公平下每个已启动 child 都能收敛到完成、未知结算或待对账终态。 |
 
-检查边界：两个 child、有限 attempt/token 上限；模型假定 provider 实际 token 用量不超过已准入预留、receipt attempts 不超过父侧 admission 计数。超额会使已用量越过配置上限，运行时阻止后续 parent/sibling 请求；对应两类 overrun 由 `tests/test_subagent_dispatch.py` 定向覆盖。
+检查边界：两个 child、有限 attempt/token 上限；模型假定 provider 实际 token 用量不超过已准入预留、receipt attempts 不超过父侧 admission 计数。超额会使已用量越过配置上限，运行时阻止后续 parent/sibling 请求；对应两类 overrun 由 `harness/verification/tests/test_subagent_dispatch.py` 定向覆盖。
 
 worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reservation；parent-owned journal/预算回调超时或失败时进入 `needs_reconciliation`，quota reservation 保留，不进入自动重试。模型不细化持久化回调的失败时序；锁超时、部分 settle 和未知副作用路径由定向测试覆盖。模型也不证明进程创建、IPC 或 OS reaping，`SubagentProcessLifecycle` 检查受管 worker 树的抽象性质。
 
@@ -195,7 +195,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 | REV-04 | `InvSolvedComesFromPlatform` | 不存在没有平台事件支撑的 solved。 |
 | REV-05 | `PropEpochNeverDecreases` | epoch 在包含 stuttering 步的任意步上都不回退。 |
 
-检查边界：`FactIds={"f1","f2"}`、`ChallengeIds={"c1","c2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`；实测 TLC 2.19（`tools\tlc-reviewer-pass.log`）为 37 generated / 18 distinct / depth 5，退出码 0，四条不变量与一条时序性质无反例。模型只表达"动作能改什么"，不覆盖响应解析、超时与 token 预算——这些由 `tests/test_ctf_router_reviewer.py` 的 13 条定向测试覆盖。
+检查边界：`FactIds={"f1","f2"}`、`ChallengeIds={"c1","c2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`；实测 TLC 2.19（`tools\tlc-reviewer-pass.log`）为 37 generated / 18 distinct / depth 5，退出码 0，四条不变量与一条时序性质无反例。模型只表达"动作能改什么"，不覆盖响应解析、超时与 token 预算——这些由 `harness/verification/tests/test_ctf_router_reviewer.py` 的 13 条定向测试覆盖。
 
 阴性对照（均在仓库外临时副本）：
 1. 给 reviewer 增加一个撤销 solved 的动作 `ReviewerUnsolve`，TLC 在第 3 个状态报 `InvSolvedStaysSolved` 违反（`c1` 由 `ever_solved` 成员被改回 FALSE），退出码 12。
@@ -213,7 +213,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 | I4b | `NoCardWithoutApplicability` | 每张卡必须写适用条件。 |
 | I4c | `NoDanglingSource` | 卡的每个来源必须指向存在的观察。 |
 
-检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-skill-card-provenance.log`）：三条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1），确认模型非空。两条仓库外阴性对照分别去掉 `GatedCards` 与 `CardDeclaresApplicability` 规则，对应 check 各变 `SAT`（1/1）。模型不覆盖文本解析与错误归类——那部分由 `tests/test_trace2skill.py` 的 Hypothesis 属性测试覆盖（签名归一化、门槛单调、聚类不刷量、脱敏拒绝）。
+检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-skill-card-provenance.log`）：三条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1），确认模型非空。两条仓库外阴性对照分别去掉 `GatedCards` 与 `CardDeclaresApplicability` 规则，对应 check 各变 `SAT`（1/1）。模型不覆盖文本解析与错误归类——那部分由 `harness/verification/tests/test_trace2skill.py` 的 Hypothesis 属性测试覆盖（签名归一化、门槛单调、聚类不刷量、脱敏拒绝）。
 
 A3（消融显示目标题型成功率不降）需要靶场基准，未执行，不在本模型承诺内。
 
@@ -230,7 +230,7 @@ A3（消融显示目标题型成功率不降）需要靶场基准，未执行，
 
 检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-target-registry.log`）：四条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1）。四条仓库外阴性对照逐条去掉对应规则，相应 check 各变 `SAT`（1/1），其余不受影响。
 
-随机输入与恶意 host 串的拒绝率由 `tests/test_awd_primitives.py` 的 Hypothesis 覆盖（任意字符串、host 形状串、任意 path、argv 元素）。I5b（通用 shell 出网）明确不由代码层承诺，靠部署层 docker network / iptables 兜底，不在本模型与 A 项内。A2（首轮四阶段）与 A3（换平台文档）需要真实赛事靶机，未执行。
+随机输入与恶意 host 串的拒绝率由 `harness/verification/tests/test_awd_primitives.py` 的 Hypothesis 覆盖（任意字符串、host 形状串、任意 path、argv 元素）。I5b（通用 shell 出网）明确不由代码层承诺，靠部署层 docker network / iptables 兜底，不在本模型与 A 项内。A2（首轮四阶段）与 A3（换平台文档）需要真实赛事靶机，未执行。
 
 
 ## 统一失败工件格式

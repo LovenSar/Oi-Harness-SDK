@@ -154,10 +154,10 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 
 测试位置：
 
-- `tests/test_observability_probes.py`：载荷边界、运行时发射。
-- `tests/test_local_chat_probes.py`：CTF 动作、守卫观察、上下文压缩。
-- `tests/test_local_chat_trace_diagnostics.py`：诊断规则与指标回退。
-- `tests/test_local_chat_page_diagnostics.py`：页面结构、七列表格、脚本语法。
+- `harness/verification/tests/test_observability_probes.py`：载荷边界、运行时发射。
+- `harness/verification/tests/test_local_chat_probes.py`：CTF 动作、守卫观察、上下文压缩。
+- `harness/verification/tests/test_local_chat_trace_diagnostics.py`：诊断规则与指标回退。
+- `harness/verification/tests/test_local_chat_page_diagnostics.py`：页面结构、七列表格、脚本语法。
 
 ## 9. 轨迹流（Router / Worker）
 
@@ -174,4 +174,4 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 
 语义行（`rows`）把 `model_started/model_completed` 与 `tool_started/tool_completed` 各折叠成一行；完成事件到达前 `timeSeconds` 保持 `null`，不虚构耗时。CTF Mode 面板支持 Router/Worker 切换、语义/原始切换、三轨时间条和 JSON 详情；点击 Worker 卡片会直接打开该 Worker 的轨迹。
 
-测试：`tests/test_trace_stream.py`（投影与分页）、`tests/test_local_chat_ctf_trace.py`（前端合并与渲染）、`tests/test_local_chat_web.py`（HTTP 契约）。
+测试：`harness/verification/tests/test_trace_stream.py`（投影与分页）、`harness/verification/tests/test_local_chat_ctf_trace.py`（前端合并与渲染）、`harness/verification/tests/test_local_chat_web.py`（HTTP 契约）。

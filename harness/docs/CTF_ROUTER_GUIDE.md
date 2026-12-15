@@ -241,10 +241,10 @@ Web 页面新增只读 `Router` 标签页，每 2 秒读取 `ctf_router.sqlite3`
 ## 测试
 
 ```bash
-python -m pytest tests/test_ctf_router_ctfy.py tests/test_ctf_router_ctfy_cli.py \
-  tests/test_ctf_router_core.py tests/test_ctf_router_runtime.py \
-  tests/test_ctf_router_integration.py tests/test_ctf_router_slots.py \
-  tests/test_ctf_router_context.py -q
+python -m pytest harness/verification/tests/test_ctf_router_ctfy.py harness/verification/tests/test_ctf_router_ctfy_cli.py \
+  harness/verification/tests/test_ctf_router_core.py harness/verification/tests/test_ctf_router_runtime.py \
+  harness/verification/tests/test_ctf_router_integration.py harness/verification/tests/test_ctf_router_slots.py \
+  harness/verification/tests/test_ctf_router_context.py -q
 ```
 
 集成测试用 63 题（easy 9、medium 25、hard 29）模拟完整流程，覆盖默认 3 槽上限、easy/medium 优先、换人、完成回执、重启恢复和最终指标，不访问网络，也不读取真实 token。槽位测试覆盖 1/2/3 个活跃槽、4/5 和 6 个 Worker 的拒绝路径，以及 dry-run 的候选数量。ctfy 客户端测试注入所有请求；ctfy CLI 测试覆盖 API 模式选择、token 环境变量、`--list-remote` 只读路径、median target、`median_result` 计数和附件下载失败降级。

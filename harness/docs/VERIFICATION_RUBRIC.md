@@ -97,10 +97,10 @@ S9 的四类事件名对应：`run_started` = `run_started`；`model_request` = 
 
 ## 3. 交付物
 
-- `tests/e2e/smoke_real_model.py`：真模型冒烟，可独立运行，输出 JSON 结果。
-- `tests/e2e/soak_driver.py`：单次运行的 driver，接受 `--run-dir` 与 `--rounds`。
-- `tests/e2e/soak_crash.py`：父进程编排器，负责杀进程、重启、统计。
-- `tests/e2e/report.md`：两项的实测结果、原始数字、失败项原因。
+- `harness/verification/tests/e2e/smoke_real_model.py`：真模型冒烟，可独立运行，输出 JSON 结果。
+- `harness/verification/tests/e2e/soak_driver.py`：单次运行的 driver，接受 `--run-dir` 与 `--rounds`。
+- `harness/verification/tests/e2e/soak_crash.py`：父进程编排器，负责杀进程、重启、统计。
+- `harness/verification/tests/e2e/report.md`：两项的实测结果、原始数字、失败项原因。
 - `docs/工作纪要.md` 增一节 3.21，记录结论与遗留。
 - 原始产物（每次崩溃的 PID、轮次、恢复耗时、DB 大小序列）放 `_temp/soak-<时间戳>/`，不入库。
 
@@ -191,8 +191,8 @@ S9 的四类事件名对应：`run_started` = `run_started`；`model_request` = 
 
 ### 5.7 交付物
 
-- `tests/e2e/longhaul_driver.py`：单进程跑完，支持 `--hours`、`--deadline`。
-- `tests/e2e/longhaul_probe.py`：探针注入与回答归档。
-- `tests/e2e/longhaul_report.md`：执行代理的原始记录 + 五份考察报告。
+- `harness/verification/tests/e2e/longhaul_driver.py`：单进程跑完，支持 `--hours`、`--deadline`。
+- `harness/verification/tests/e2e/longhaul_probe.py`：探针注入与回答归档。
+- `harness/verification/tests/e2e/longhaul_report.md`：执行代理的原始记录 + 五份考察报告。
 - 原始轨迹（每轮时间、token、工具调用、产出编号）落 `_temp/longhaul-<时间戳>/`，不入库。
 - `docs/工作纪要.md` 增 3.24 节。

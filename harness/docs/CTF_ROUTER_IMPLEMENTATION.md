@@ -38,16 +38,16 @@
 
 测试文件互不重叠：
 
-- `tests/test_ctf_router_core.py`：board、scheduler、stagnation、handoff。
-- `tests/test_ctf_router_runtime.py`：platform、verifier、worker、supervisor（用假平台和假 Worker）。
-- `tests/test_ctf_router_context.py`：Router 上下文压缩器与有界 dossier。
-- `tests/test_ctf_router_slots.py`：active_slots、机动 Worker 与租约上限。
-- `tests/test_ctf_router_integration.py`：63 题调度、换人、完成回执与恢复。
-- `tests/test_ctf_worker_main.py`：champion Worker 入口与证据文件。
-- `tests/test_ctf_router_ctfy.py`：ctfy.io 客户端；所有请求注入，不访问网络。
-- `tests/test_ctf_router_ctfy_cli.py`：API 模式选择、token 环境变量、`--list-remote`、median target、`median_result` 和附件下载降级。
-- `tests/test_ctf_router_integration.py`：63 题模拟，验证默认 3 槽上限、easy-first、换人、无重复租约。
-- `tests/test_ctf_router_slots.py`：可配置活跃槽，board/scheduler/supervisor/CLI 的上下限与机动槽约束。
+- `harness/verification/tests/test_ctf_router_core.py`：board、scheduler、stagnation、handoff。
+- `harness/verification/tests/test_ctf_router_runtime.py`：platform、verifier、worker、supervisor（用假平台和假 Worker）。
+- `harness/verification/tests/test_ctf_router_context.py`：Router 上下文压缩器与有界 dossier。
+- `harness/verification/tests/test_ctf_router_slots.py`：active_slots、机动 Worker 与租约上限。
+- `harness/verification/tests/test_ctf_router_integration.py`：63 题调度、换人、完成回执与恢复。
+- `harness/verification/tests/test_ctf_worker_main.py`：champion Worker 入口与证据文件。
+- `harness/verification/tests/test_ctf_router_ctfy.py`：ctfy.io 客户端；所有请求注入，不访问网络。
+- `harness/verification/tests/test_ctf_router_ctfy_cli.py`：API 模式选择、token 环境变量、`--list-remote`、median target、`median_result` 和附件下载降级。
+- `harness/verification/tests/test_ctf_router_integration.py`：63 题模拟，验证默认 3 槽上限、easy-first、换人、无重复租约。
+- `harness/verification/tests/test_ctf_router_slots.py`：可配置活跃槽，board/scheduler/supervisor/CLI 的上下限与机动槽约束。
 
 ## ctfy.io 接入契约
 
@@ -68,8 +68,8 @@
 - `tools/local_chat.py`
 - `champion_agent.py`
 - `agent_runtime/observability/probes.py`
-- `tests/test_local_chat_resume_context.py`
-- `tests/test_usage_cache_tokens.py`
+- `harness/verification/tests/test_local_chat_resume_context.py`
+- `harness/verification/tests/test_usage_cache_tokens.py`
 
 ## 数据契约
 

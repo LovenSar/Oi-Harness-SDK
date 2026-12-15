@@ -101,7 +101,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e . -r requirements-dev.txt
       - name: Run the test suite
-        run: python -m pytest tests/ brain/tests -q
+        run: python -m pytest harness/verification/tests/ brain/tests -q
       - name: Run knowledge engine tests
         run: python -m pytest harness/knowledge/knowledge_engine/tests -q
   docker:

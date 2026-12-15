@@ -6,7 +6,7 @@
 //   rule_validate()  targets/sources >= 3、适用与不适用条件非空
 //   write_incoming() 写盘前再校验一次，validation 未过 0 入库
 //
-// 分工：抽取与归类的纯函数性质由 tests/test_trace2skill.py 的 Hypothesis 覆盖；
+// 分工：抽取与归类的纯函数性质由 harness/verification/tests/test_trace2skill.py 的 Hypothesis 覆盖；
 // 本模型只回答"一组卡片能不能同时满足来源与条件约束"，不覆盖文本解析。
 // UNSAT 表示规则集内不存在反例，不等于实现正确。
 

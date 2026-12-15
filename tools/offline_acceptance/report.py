@@ -29,7 +29,7 @@ def _cooperation(blue: dict, partitioned: dict, perf: dict) -> dict:
     The earlier version graded this on the partitioned blue replay: it asked
     for the same report with a lower median, or a higher coverage. Neither
     branch can hold. Partitioning one snapshot by source yields the same
-    report (``tests/test_offline_evidence.py`` asserts the parity), and
+    report (``harness/verification/tests/test_offline_evidence.py`` asserts the parity), and
     threading a pure-Python grouping step across the GIL is slower than the
     serial path at every fixture size. The grade now measures the mechanism
     that actually runs children in parallel, and keeps the replay parity as

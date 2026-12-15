@@ -10,8 +10,8 @@
 
 | 候选规则文件 | 目录职责 | 主要验证入口 |
 | --- | --- | --- |
-| `deployment/AGENTS.md` | 发布、镜像身份、部署、备份和恢复脚本 | `python deployment/validate.py`；`tests/test_release*.py` |
-| `tests/AGENTS.md` | 根目录集成回归、平台 fixture 和资源隔离测试 | `python -m unittest discover -s tests -v` |
+| `deployment/AGENTS.md` | 发布、镜像身份、部署、备份和恢复脚本 | `python deployment/validate.py`；`harness/verification/tests/test_release*.py` |
+| `harness/verification/tests/AGENTS.md` | 根目录集成回归、平台 fixture 和资源隔离测试 | `python -m unittest discover -s harness/verification/tests -v` |
 | `knowledge/knowledge_engine/AGENTS.md` | 知识模型、导入适配、脱敏、查询与存储 | `python -m unittest discover -s knowledge/knowledge_engine/tests -v` |
 | `tools/AGENTS.md` | 本地知识源、索引构建、查询和评测脚本 | `python -m unittest discover -s tests -p test_kb_local.py -v` |
 | `docs/AGENTS.md` | 架构、开发、运维与验收文档 | 检查相对链接、命令和源码路径是否有效 |
@@ -30,11 +30,11 @@
 
 | 任务 | 阅读源码与已有测试 | 注意事项 |
 | --- | --- | --- |
-| 修改默认解题提示词或提交契约 | `champion_agent.py`；`tests/test_champion_agent.py`、`tests/test_production.py` | 通过 mock LLM 测试；不要以生成的 `result.json` 代替平台回执 |
-| 修改网关、账本或任务生命周期 | `gateway.py`、`cortex.py`、`agent_broker.py`；对应 `tests/test_gateway*.py`、`tests/test_cortex.py`、`tests/test_broker*.py` | 保持可信回执、恢复和能力边界一致 |
+| 修改默认解题提示词或提交契约 | `champion_agent.py`；`harness/verification/tests/test_champion_agent.py`、`harness/verification/tests/test_production.py` | 通过 mock LLM 测试；不要以生成的 `result.json` 代替平台回执 |
+| 修改网关、账本或任务生命周期 | `gateway.py`、`cortex.py`、`agent_broker.py`；对应 `harness/verification/tests/test_gateway*.py`、`harness/verification/tests/test_cortex.py`、`harness/verification/tests/test_broker*.py` | 保持可信回执、恢复和能力边界一致 |
 | 修改工作台或研究流程 | `brain/README.md`、对应 `brain/aovs/` 模块与 `brain/tests/` | 工作台镜像从 `brain/` 构建；不要把根目录开发文档搬入该目录 |
-| 修改知识来源或索引 | `tools/kb_sources.py`、`knowledge/knowledge_engine/ingest.py`；`tests/test_kb_local.py`、`knowledge/knowledge_engine/tests/` | 采集路径是显式清单；新文档不会自动成为知识源 |
-| 修改发布、镜像或恢复行为 | `compose.yaml`、`deployment/`、`docs/RELEASE_ACCEPTANCE.md`；`tests/test_release*.py` | fixture/离线检查不能宣称真实平台或生产验收完成 |
+| 修改知识来源或索引 | `tools/kb_sources.py`、`knowledge/knowledge_engine/ingest.py`；`harness/verification/tests/test_kb_local.py`、`knowledge/knowledge_engine/tests/` | 采集路径是显式清单；新文档不会自动成为知识源 |
+| 修改发布、镜像或恢复行为 | `compose.yaml`、`deployment/`、`docs/RELEASE_ACCEPTANCE.md`；`harness/verification/tests/test_release*.py` | fixture/离线检查不能宣称真实平台或生产验收完成 |
 
 ## 启用自动分层前的门槛
 

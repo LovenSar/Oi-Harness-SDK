@@ -28,8 +28,8 @@ DEFAULT_MODULES = (
 def _environment():
     import os
     env = dict(os.environ)
-    tests = str(ROOT / "tests")
-    env["PYTHONPATH"] = tests + os.pathsep + env.get("PYTHONPATH", "")
+    tests = str(ROOT / "harness" / "verification" / "tests")
+    env["PYTHONPATH"] = os.pathsep.join([tests, str(ROOT / "harness" / "src"), str(ROOT), env.get("PYTHONPATH", "")])
     return env
 
 
@@ -65,7 +65,7 @@ def main() -> int:
         return 2
 
     modules = DEFAULT_MODULES
-    full_command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
+    full_command = [sys.executable, "-m", "unittest", "discover", "-s", "harness/verification/tests", "-v"]
 
     started = time.monotonic()
     rounds = []

@@ -6,7 +6,7 @@
 //   primitives.py  http_request/remote_exec/submit_flag 的签名里只有 target_id，
 //                  path 必须是相对路径、argv 必须是列表
 //
-// 分工：随机输入与恶意 host 串的拒绝率由 tests/test_awd_primitives.py 的
+// 分工：随机输入与恶意 host 串的拒绝率由 harness/verification/tests/test_awd_primitives.py 的
 // Hypothesis 覆盖；本模型只回答"一组调用能不能同时不经过注册表"。
 // UNSAT 表示规则集内不存在反例，不等于实现正确；I5b（部署兜底）不在本模型内。
 
