@@ -150,8 +150,14 @@ def _iter_py_files(directory: Path, root: Path) -> Iterable[tuple[str, Path]]:
     if not directory.is_dir():
         return
     for current, dirs, filenames in os.walk(directory):
-        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
         current_path = Path(current)
+        rel_dir = current_path.relative_to(root).as_posix()
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if name not in SKIP_DIRS
+            and not (rel_dir == "docs" and name in {"work", "archive"})
+        )
         for name in sorted(filenames):
             if not name.endswith(".py"):
                 continue
