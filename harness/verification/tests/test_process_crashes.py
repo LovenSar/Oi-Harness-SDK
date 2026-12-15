@@ -13,13 +13,4 @@ class ProcessCrashTests(unittest.TestCase):
     def test_killed_owner_releases_cross_process_lock(self):
         self.assertTrue(run_scenario('state_lock')['evidence']['new_owner_acquired'])
 
-    def test_config_and_key_recover_together_after_partial_commit(self):
-        evidence=run_scenario('config_after_secret_commit')['evidence']
-        self.assertEqual(evidence,{'connection_generation':'new','credential_generation':'new','pending_transaction':False})
-
-    def test_interrupted_backup_preserves_old_archive_and_reclaims_scratch(self):
-        self.assertEqual(run_scenario('backup_after_snapshot')['evidence'],
-                         {'previous_archive_preserved':True,'startup_scratch_reclaimed':True})
-
-
 if __name__=='__main__':unittest.main()

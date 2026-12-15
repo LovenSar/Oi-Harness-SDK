@@ -21,4 +21,4 @@
 
 工作台和 champion 镜像在 `/opt/build-info/` 保存实际安装的依赖清单。release-lock.json 保存已构建/拉取镜像的身份；它不证明镜像安全或已完成验收。
 
-`LICENSE` 为仓库根目录各组件的 MIT 许可证；`brain/LICENSE` 是原有工作台组件的 MIT 许可证；`THIRD_PARTY_NOTICES.md` 汇总第三方素材的归属与许可。发布镜像前按实际权属和第三方许可处理。
+`LICENSE` 为仓库根目录各组件的 MIT 许可证；旧工作台的 MIT 许可声明保留于退役前 Git 历史；`THIRD_PARTY_NOTICES.md` 汇总第三方素材的归属与许可。发布镜像前按实际权属和第三方许可处理。

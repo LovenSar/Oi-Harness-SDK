@@ -29,20 +29,16 @@ def main():
         report['checks'].append({'name': name, 'status': 'passed' if code == 0 else 'failed',
                                  'seconds': round(time.monotonic()-start, 2), 'log': name+'.txt'})
         print(name + ': ' + ('passed' if code == 0 else 'FAILED'), flush=True)
-    for name, directory, suite in [('core-tests', ROOT, 'harness/verification/tests'), ('brain-tests', ROOT/'harness'/'legacy_apps'/'brain', 'tests')]:
-        command(name, [sys.executable, '-m', 'unittest', 'discover', '-s', suite, '-v'], directory)
+    suites = [('core-tests', 'harness/verification/tests'),
+              ('knowledge-tests', 'harness/knowledge/knowledge_engine/tests')]
+    for name, suite in suites:
+        command(name, [sys.executable, '-m', 'unittest', 'discover', '-s', suite, '-v'])
     try:
-        files=[p for p in ROOT.rglob('*.py') if not any(x in p.parts for x in ('vendor','__pycache__','verification','legacy','archive'))]
+        files=[p for p in ROOT.rglob('*.py') if not any(x in p.parts for x in ('vendor','__pycache__','verification','legacy','archive','backups','.git','_temp','.venv'))]
         for path in files: ast.parse(path.read_text('utf-8-sig'), filename=str(path))
         report['checks'].append({'name':'python-syntax', 'status':'passed', 'files':len(files)})
     except (OSError, ValueError, SyntaxError) as exc:
         report['checks'].append({'name':'python-syntax','status':'failed','detail':str(exc)})
-    node=os.getenv('NODE') or shutil.which('node')
-    if node:
-        command('frontend-tests',[node,'--test','harness/verification/tests/frontend.test.cjs','harness/verification/tests/lab_frontend.test.cjs'])
-        for path in (ROOT/'harness'/'legacy_apps'/'brain'/'aovs'/'static').glob('*.js'):
-            command('syntax-'+path.stem,[node,'--check',str(path)])
-    else: report['checks'].append({'name':'frontend-tests','status':'unavailable','detail':'Node.js required'})
     shell = os.getenv('BASH') or shutil.which('bash') or shutil.which('sh')
     shell_excluded = {'vendor', 'verification', 'backups', '_temp', '.venv', '.git'}
     shell_files = sorted(
@@ -85,18 +81,17 @@ def main():
         })
         print('shell-syntax: ' + ('FAILED' if failed else 'passed'), flush=True)
     if shutil.which('docker'):
-        command('compose-config',['docker','compose','--profile','build','config','--quiet'])
+        command('compose-config',['docker','compose','--env-file','.env.example','--profile','build','config','--quiet'])
     else: report['checks'].append({'name':'docker-acceptance','status':'unavailable','detail':'Docker not installed; build and integration must run on Linux'})
-    # Missing Node/Bash or a skipped required check is not a successful gate.
+    # Missing Bash or a skipped required check is not a successful gate.
     # Docker is explicitly separate: source validation can run on a non-Docker host.
-    required={'core-tests','brain-tests','python-syntax','frontend-tests','shell-syntax',
-              'syntax-app','syntax-autonomy','syntax-lab'}
+    required={'core-tests','knowledge-tests','python-syntax','shell-syntax'}
     statuses={check['name']:check['status'] for check in report['checks']}
     report['required_checks']=sorted(required)
     report['offline_passed']=(all(statuses.get(name)=='passed' for name in required)
                               and all(c['status']!='failed' for c in report['checks']))
     report['production_accepted']=False
-    report['note']='Unit tests do not replace image builds, Docker smoke, live provider checks, backup recovery and soak testing.'
+    report['note']='Unit tests do not replace image builds, live provider checks, backup recovery and soak testing.'
     (logs/'validation.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),'utf-8')
     return 0 if report['offline_passed'] else 1
 

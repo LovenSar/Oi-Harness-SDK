@@ -1,11 +1,11 @@
-name: Verify source and Docker images
+name: Verify SDK source and optional CTF image
 on:
   push:
   pull_request:
   workflow_dispatch:
     inputs:
       docker_acceptance:
-        description: Build full amd64 tool image and run Docker smoke
+        description: Build full amd64 CTF tool image
         type: boolean
         default: false
 permissions:
@@ -37,7 +37,6 @@ jobs:
           python harness/verification/bench/kb_benchmark.py --index /tmp/kb_ci_bench/index/knowledge.sqlite --k 5
           python harness/verification/bench/kb_ablation.py --mock
           rm -rf /tmp/kb_ci_bench
-      - run: python harness/tools/deployment/release.py init
       - run: python harness/tools/deployment/validate.py
       - uses: actions/upload-artifact@v4
         if: always()
@@ -101,7 +100,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e . -r harness/verification/requirements-dev.txt
       - name: Run the test suite
-        run: python -m pytest harness/verification/tests/ harness/legacy_apps/brain/tests -q
+        run: python -m pytest harness/verification/tests/ -q
       - name: Run knowledge engine tests
         run: python -m pytest harness/knowledge/knowledge_engine/tests -q
   docker:
@@ -115,21 +114,6 @@ jobs:
       - run: |
           python harness/tools/verify_package.py
           docker compose --profile build build --pull
-          docker pull python:3.12-slim
-      - run: python harness/tools/deployment/docker_smoke.py
-        env:
-          BINSHAO_DISPOSABLE_TEST_HOST: '1'
-      - run: python -m unittest discover -s harness/legacy_apps/brain/tests -p test_ctfy.py -v
-        env:
-          AOVS_TEST_DOCKER: '1'
-          PYTHONPATH: harness/src:harness/legacy_apps/brain
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: docker-smoke
-          path: |
-            verification/docker-smoke.log
-            verification/docker-acceptance.json
   formal-specs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

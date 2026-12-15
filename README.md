@@ -19,10 +19,9 @@ harness/
   docs/               # 设计、开发、验证与历史记录
   examples/           # 最小适配器示例
   tools/              # 维护、知识构建和待拆分的旧会话/部署工具
-  legacy_apps/        # 隔离的旧 AOVS 工作台，暂未退役
 ```
 
-根目录仅保留仓库入口、构建与版本管理文件，以及仍供旧部署使用的 Docker/Compose 配置。旧应用不是 SDK 的依赖，也不进入 `oi_core` 安装包。
+根目录仅保留仓库入口、构建与版本管理文件，以及供 CTF 工具镜像独立构建的 Docker/Compose 配置。旧 AOVS 工作台和网关部署已退出当前源码树。
 
 ## 本地 SDK 与离线验证
 
@@ -58,4 +57,4 @@ python harness/verification/bench/kb_benchmark.py --index knowledge_local/index/
 - [最小 SDK 示例](harness/examples/minimal_adapter/README.md)
 - [旧部署说明（历史参考，非当前通用 SDK 快速开始）](harness/docs/LEGACY_DEPLOYMENT_OVERVIEW.md)
 
-兼容层与旧应用仅完成隔离和已验证的局部退役；完整剥离及真实外部模型、Docker 发布验收尚未完成。
+旧 AOVS 工作台与配套网关部署已退役。剩余旧运行时兼容实现仍待迁移；真实外部模型和 Docker 发布尚未验证。

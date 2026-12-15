@@ -23,16 +23,14 @@ class PackageBoundaryTests(unittest.TestCase):
         self.destination = self.directory / 'delivery'
         self.enterContext(patch.object(packaging, 'SOURCE', self.source))
         self.enterContext(patch('builtins.print'))
-        self.enterContext(patch.object(packaging, 'ROOT_FILES', ['main.py', '.env.example', 'verify_package.py']))
-        self.enterContext(patch.object(packaging, 'BRAIN_FILES', ['app.py']))
-        self.enterContext(patch.object(packaging, 'BRAIN_DEPLOYMENT', ['entrypoint.py', 'profiles.json']))
-        self.enterContext(patch.object(packaging, 'DIRECTORIES', ['harness/tools/deployment', 'harness/legacy_apps/brain/aovs']))
+        self.enterContext(patch.object(packaging, 'ROOT_FILES', ['main.py', '.env.example', 'verify_package.py', 'pyproject.toml', 'LICENSE', 'README.md']))
+        self.enterContext(patch.object(packaging, 'DIRECTORIES', ['harness/tools/deployment', 'harness/src/oi_core']))
         self.enterContext(patch.object(packaging, 'KB_DIRECTORIES', []))
         self.enterContext(patch.object(packaging, 'KB_FILES', []))
         self.enterContext(patch.object(packaging, 'VENDOR_FILES', ['tool.tgz']))
-        for name in ('main.py', '.env.example', 'verify_package.py', 'harness/legacy_apps/brain/app.py',
-                     'harness/legacy_apps/brain/deployment/entrypoint.py', 'harness/legacy_apps/brain/deployment/profiles.json',
-                     'harness/tools/deployment/release.py', 'harness/legacy_apps/brain/aovs/service.py', 'harness/tools/vendor/tool.tgz'):
+        for name in ('main.py', '.env.example', 'verify_package.py', 'pyproject.toml',
+                     'LICENSE', 'README.md',
+                     'harness/tools/deployment/validate.py', 'harness/src/oi_core/service.py', 'harness/tools/vendor/tool.tgz'):
             self.write(name)
 
     def write(self, name, content='fixture'):
@@ -48,16 +46,16 @@ class PackageBoundaryTests(unittest.TestCase):
     def test_complete_collection_copies_only_source_and_verifies_manifest(self):
         for name in ('secrets/api.txt', 'gateway.env', 'jobs.json', 'harness/tools/vendor/extra.tgz',
                      'harness/tools/deployment/.ruff_cache/cache', 'harness/tools/deployment/__pycache__/module.pyc',
-                     'harness/tools/deployment/secrets/token', 'harness/legacy_apps/brain/aovs/data/live.sqlite3',
-                     'harness/legacy_apps/brain/aovs/.env.production', 'harness/legacy_apps/brain/aovs/private.key',
-                     'harness/legacy_apps/brain/aovs/state.db-wal', 'harness/legacy_apps/brain/aovs/verification/results.json'):
+                     'harness/tools/deployment/secrets/token', 'harness/src/oi_core/data/live.sqlite3',
+                     'harness/src/oi_core/.env.production', 'harness/src/oi_core/private.key',
+                     'harness/src/oi_core/state.db-wal', 'harness/src/oi_core/verification/results.json'):
             self.write(name, 'private-data')
         packaging.package(self.destination)
         self.assertEqual(self.verify(self.destination), 0)
         manifest = json.loads((self.destination / 'MANIFEST.json').read_text('utf-8'))['sha256']
-        self.assertEqual(set(manifest), {'main.py', '.env.example', 'verify_package.py', 'harness/legacy_apps/brain/app.py',
-            'harness/legacy_apps/brain/deployment/entrypoint.py', 'harness/legacy_apps/brain/deployment/profiles.json', 'harness/tools/deployment/release.py',
-            'harness/legacy_apps/brain/aovs/service.py', 'harness/tools/vendor/tool.tgz', 'DELIVERY.json'})
+        self.assertEqual(set(manifest), {'main.py', '.env.example', 'verify_package.py', 'pyproject.toml',
+            'LICENSE', 'README.md', 'harness/tools/deployment/validate.py',
+            'harness/src/oi_core/service.py', 'harness/tools/vendor/tool.tgz', 'DELIVERY.json'})
         self.assertFalse(any('private-data' in p.read_text('utf-8') for p in self.destination.rglob('*') if p.is_file()))
 
     def test_runtime_and_skill_files_are_packaged(self):
@@ -83,17 +81,43 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertTrue((self.destination / 'knowledge_local/manifest.json').is_file())
         self.assertEqual(self.verify(self.destination), 0)
 
-    def test_missing_brain_deployment_input_fails_before_destination_exists(self):
-        (self.source / 'harness/legacy_apps/brain/deployment/profiles.json').unlink()
+    def test_formal_source_and_requirements_exclude_generated_files_and_retired_backup(self):
+        included = ('harness/verification/requirements-dev.txt',
+                    'harness/verification/specs/Model.tla',
+                    'harness/verification/specs/Model.cfg',
+                    'harness/verification/lean/Model.lean')
+        excluded = ('harness/verification/specs/states/current',
+                    'harness/verification/specs/tools/tlc.jar',
+                    'harness/verification/lean/.lake/build/compiled',
+                    'harness/verification/lean/Model.olean',
+                    'harness/verification/lean/Model.ilean',
+                    'harness/src/oi_sdk.egg-info/PKG-INFO',
+                    'backups/retired/compose.yaml',
+                    'harness/legacy_apps/brain/deployment/profiles.json')
+        for name in included + excluded:
+            self.write(name)
+        with patch.object(packaging, 'ROOT_FILES', packaging.ROOT_FILES + [included[0]]), \
+                patch.object(packaging, 'DIRECTORIES', ['harness/verification/specs',
+                                                        'harness/verification/lean',
+                                                        'harness/src']):
+            packaging.package(self.destination)
+        for name in included:
+            self.assertTrue((self.destination / name).is_file(), name)
+        for name in excluded:
+            self.assertFalse((self.destination / name).exists(), name)
+        self.assertEqual(self.verify(self.destination), 0)
+
+    def test_missing_required_input_fails_before_destination_exists(self):
+        (self.source / 'README.md').unlink()
         with self.assertRaises(FileNotFoundError): packaging.package(self.destination)
         self.assertFalse(self.destination.exists())
 
     def test_actual_persistent_secret_names_runtime_trees_and_private_key_files_are_omitted(self):
-        excluded = ('harness/tools/deployment/secrets.json', 'harness/legacy_apps/brain/aovs/secrets.json', 'harness/legacy_apps/brain/aovs/Secrets.JSON',
-                    'harness/legacy_apps/brain/aovs/config-transaction.json',
-                    'harness/tools/deployment/runtime/private-settings.json', 'harness/legacy_apps/brain/aovs/runtime/access.json',
+        excluded = ('harness/tools/deployment/secrets.json', 'harness/src/oi_core/secrets.json', 'harness/src/oi_core/Secrets.JSON',
+                    'harness/src/oi_core/config-transaction.json',
+                    'harness/tools/deployment/runtime/private-settings.json', 'harness/src/oi_core/runtime/access.json',
                     'harness/tools/deployment/test-artifacts/token-response.json', 'harness/tools/deployment/client.pem',
-                    'harness/legacy_apps/brain/aovs/client.p12', 'harness/legacy_apps/brain/aovs/client.pfx', 'harness/legacy_apps/brain/aovs/CLIENT.PEM')
+                    'harness/src/oi_core/client.p12', 'harness/src/oi_core/client.pfx', 'harness/src/oi_core/CLIENT.PEM')
         for name in excluded: self.write(name, 'sensitive fixture')
         self.write('harness/tools/deployment/public-example.crt', 'public certificate fixture')
         packaging.package(self.destination)
@@ -105,8 +129,8 @@ class PackageBoundaryTests(unittest.TestCase):
     def test_packaging_exclusions_do_not_create_new_manifest_verification_exemptions(self):
         packaging.package(self.destination)
         for name in ('secrets.json', 'runtime/private.json', 'harness/tools/deployment/secrets.json',
-                     'harness/legacy_apps/brain/aovs/config-transaction.json',
-                     'harness/legacy_apps/brain/aovs/runtime/access.json', 'harness/tools/deployment/client.pem', 'harness/legacy_apps/brain/aovs/client.pfx'):
+                     'harness/src/oi_core/config-transaction.json',
+                     'harness/src/oi_core/runtime/access.json', 'harness/tools/deployment/client.pem', 'harness/src/oi_core/client.pfx'):
             with self.subTest(name=name):
                 path = self.destination / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,7 +151,7 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertFalse(verify_package.ignored_verification_path(Path('harness/docs/README.md')))
 
     def test_required_directory_or_file_with_wrong_type_fails_preflight(self):
-        target = self.source / 'harness/legacy_apps/brain/app.py'
+        target = self.source / 'pyproject.toml'
         target.unlink()
         target.mkdir()
         with self.assertRaisesRegex(ValueError, 'Required file'): packaging.package(self.destination)
@@ -161,8 +185,8 @@ class PackageBoundaryTests(unittest.TestCase):
 
     def test_windows_reparse_parent_and_special_file_fail_before_copy(self):
         actual = Path.lstat
-        cases = ((self.source / 'harness' / 'legacy_apps' / 'brain', stat.S_IFDIR | 0o755, 0x400),
-                 (self.source / 'harness/tools/deployment/release.py', stat.S_IFIFO | 0o600, 0))
+        cases = ((self.source / 'harness' / 'src', stat.S_IFDIR | 0o755, 0x400),
+                 (self.source / 'harness/tools/deployment/validate.py', stat.S_IFIFO | 0o600, 0))
         for path, mode, attributes in cases:
             with self.subTest(path=path):
                 def metadata(candidate, *args, path=path, mode=mode, attributes=attributes, **kwargs):

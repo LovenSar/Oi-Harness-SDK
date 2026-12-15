@@ -1,5 +1,7 @@
 # Oi-CTF-Harness 运维手册
 
+> **退役说明：** 本文仅记录旧 AOVS/网关部署栈运维方式；当前 Compose 仅供构建 CTF 工具镜像，不得按下文启动旧生产服务。
+
 ## 配置、发布与升级
 
 根目录 `compose.yaml` 是 Oi-CTF-Harness 完整产品的部署入口。`brain/` 是组件源码，不能在其中启动另一套旧 Compose。默认固定栈名 `binshao`，每台 Docker 主机只部署一套；多实例部署需要同时修改卷名、网络名、标签和资源回收范围。

@@ -11,8 +11,6 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from harness.legacy_apps.brain.aovs.net import json_request as aovs_json_request
-from harness.legacy_apps.brain.aovs.util import AppError
 from adapters.ctf.http_support import (HTTP_TIMING, current_timing, openai_chat_base,
                           request_bytes, request_json)
 from oi_core.transport.http import close_pooled_clients
@@ -208,22 +206,6 @@ class HttpDeadlineTests(unittest.TestCase):
         self.assertNotIn('first_byte_at', timing)
         self.assertNotIn('response_bytes', timing)
         self.assert_no_deadline_thread()
-
-    def test_model_transport_cancellation_interrupts_inflight_response(self):
-        cancel_event = threading.Event()
-        cancellation = threading.Thread(target=lambda: (time.sleep(.2), cancel_event.set()))
-        cancellation.start()
-        started = time.monotonic()
-
-        with self.assertRaises(AppError) as caught:
-            aovs_json_request(self.base + '/body', {}, timeout=3,
-                              cancel_event=cancel_event)
-
-        cancellation.join(timeout=1)
-        self.assertEqual(caught.exception.code, 'cancelled')
-        self.assertLess(time.monotonic() - started, 1.5)
-        self.assert_no_deadline_thread()
-        self.assert_no_cancel_thread()
 
     def test_size_limit_and_redirect_close_response_and_timer(self):
         with self.assertRaisesRegex(ValueError, 'size limit'):

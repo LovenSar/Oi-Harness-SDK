@@ -161,35 +161,3 @@ def test_env_example_and_compose_match_version() -> None:
     compose_yaml = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert f"VERSION={expected}" in env_example
     assert f"${{VERSION:-{expected}}}" in compose_yaml
-
-
-def test_brain_aovs_util_imports_and_writes_without_oi_core(tmp_path) -> None:
-    import os
-    import subprocess
-
-    brain_dir = REPO_ROOT / "harness" / "legacy_apps" / "brain"
-    env = {
-        k: v for k, v in os.environ.items()
-        if k != "PYTHONPATH"
-    }
-    env["PYTHONPATH"] = str(brain_dir)
-    out_file = tmp_path / "standalone.json"
-    code = (
-        "import json, sys, pathlib, builtins; "
-        "orig_import = builtins.__import__; "
-        "builtins.__import__ = lambda name, *a, **kw: (_ for _ in ()).throw(ImportError(name)) "
-        "if name == 'oi_core' or name.startswith('oi_core.') else orig_import(name, *a, **kw); "
-        "from aovs.util import atomic_json; "
-        "p = pathlib.Path(sys.argv[1]); "
-        "atomic_json(p, {'ok': True, 'count': 2}); "
-        "print(json.dumps(json.loads(p.read_text(encoding='utf-8')), sort_keys=True))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code, str(out_file)],
-        cwd=str(brain_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(proc.stdout.strip().splitlines()[-1]) == {"count": 2, "ok": True}

@@ -1,3 +1,0 @@
-# Optional text tokenizer for model-specific estimates (not provider-exact wire counts).
-tiktoken==0.12.0
--r requirements-optional.txt

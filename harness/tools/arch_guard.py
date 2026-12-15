@@ -106,8 +106,6 @@ RATCHET: dict[str, dict[str, int]] = {
     "raw_urlopen_ban": {},
     "raw_sqlite_connect_ban": {
         "harness/src/agent_runtime/domains/ctf_router/board.py": 1,
-        "harness/legacy_apps/brain/aovs/store.py": 2,
-        "harness/legacy_apps/brain/app.py": 1,
         "harness/src/adapters/ctf/cortex.py": 1,
         "harness/src/oi_core/observability/metrics.py": 1,
         "harness/src/oi_core/observability/trace_stream.py": 1,
@@ -120,7 +118,6 @@ RATCHET: dict[str, dict[str, int]] = {
     },
     "no_hardcoded_platform_submit": {
         "harness/src/agent_runtime/domains/ctf_router/ctfy.py": 3,
-        "harness/legacy_apps/brain/aovs/ctfy.py": 1,
         "harness/tools/local_chat_platform.py": 1,
         "harness/tools/local_harness.py": 2,
     },
@@ -172,7 +169,7 @@ def _iter_py_files(directory: Path, root: Path) -> Iterable[tuple[str, Path]]:
 def _iter_production_py_files(root: Path) -> Iterable[tuple[str, Path]]:
     for rel_posix, path in _iter_py_files(root, root):
         parts = Path(rel_posix).parts
-        if parts[0] == "tests" or parts[:4] == ("harness", "legacy_apps", "brain", "tests") or parts[:3] == ("harness", "verification", "tests"):
+        if parts[0] == "tests" or parts[:3] == ("harness", "verification", "tests"):
             continue
         if rel_posix == "harness/tools/arch_guard.py":
             continue
@@ -399,39 +396,18 @@ def _extract_verify_yml_test_dirs(text: str) -> list[tuple[int, str]]:
     return refs
 
 
-def _extract_validate_py_refs(path: Path) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
-    """Extract `.cjs` file paths and `brain/aovs/static/*.js` checks from validate.py."""
-    tree = _parse_ast(path)
-    file_refs: list[tuple[int, str]] = []
-    glob_refs: list[tuple[int, str]] = []
-    seen_files: set[str] = set()
-    syntax_stems: list[tuple[int, str]] = []
-
-    for node in ast.walk(tree):
+def _extract_validate_py_refs(path: Path) -> list[tuple[int, str]]:
+    """Extract literal test suite paths and CJS assets from the offline gate."""
+    refs: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for node in ast.walk(_parse_ast(path)):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             val = node.value
-            if val.endswith(".cjs") and val not in seen_files:
-                seen_files.add(val)
-                file_refs.append((node.lineno, val))
-            elif val.startswith("syntax-") and len(val) > len("syntax-"):
-                syntax_stems.append((node.lineno, val[len("syntax-"):]))
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "glob"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and node.args[0].value == "*.js"
-        ):
-            glob_refs.append((node.lineno, "harness/legacy_apps/brain/aovs/static/*.js"))
-
-    for lineno, stem in syntax_stems:
-        js_path = f"harness/legacy_apps/brain/aovs/static/{stem}.js"
-        if js_path not in seen_files:
-            seen_files.add(js_path)
-            file_refs.append((lineno, js_path))
-
-    return file_refs, glob_refs
+            if ((val.startswith("harness/") and val.endswith("/tests"))
+                    or val.endswith(".cjs")) and val not in seen:
+                seen.add(val)
+                refs.append((node.lineno, val))
+    return refs
 
 
 def check_ci_and_doc_refs(root: Path) -> list[Violation]:
@@ -463,26 +439,16 @@ def check_ci_and_doc_refs(root: Path) -> list[Violation]:
             Violation("ci_and_doc_refs", validate_rel, 1, "missing validation script")
         )
     else:
-        file_refs, glob_refs = _extract_validate_py_refs(validate_path)
-        for lineno, ref in file_refs:
-            if not (root / ref).is_file():
+        for lineno, ref in _extract_validate_py_refs(validate_path):
+            candidate = root / ref
+            exists = candidate.is_file() if ref.endswith(".cjs") else candidate.is_dir()
+            if not exists:
                 findings.append(
                     Violation(
                         "ci_and_doc_refs",
                         validate_rel,
                         lineno,
-                        f"referenced file does not exist: '{ref}'",
-                    )
-                )
-        for lineno, pattern in glob_refs:
-            static_dir = root / "harness" / "legacy_apps" / "brain" / "aovs" / "static"
-            if not static_dir.is_dir() or not any(static_dir.glob("*.js")):
-                findings.append(
-                    Violation(
-                        "ci_and_doc_refs",
-                        validate_rel,
-                        lineno,
-                        f"glob matched no files: '{pattern}'",
+                        f"referenced path does not exist: '{ref}'",
                     )
                 )
 

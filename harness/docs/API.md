@@ -1,5 +1,7 @@
 # Oi-CTF-Harness 工作台任务列表 API
 
+> **退役说明：** 本文的工作台 HTTP API 已退役，当前仓库不提供此接口。
+
 本文说明 Oi-CTF-Harness 管理工作台的任务列表分页接口。请求使用部署后的工作台地址，并通过 `X-AOVS-Token` 请求头携带管理令牌；令牌的获取方式见 [运维手册](OPERATIONS.md)。服务仍校验 `Host` 和浏览器 `Origin`。
 
 ## 项目首页

@@ -1,20 +1,19 @@
 # 文档索引
 
-本目录是详细设计、开发、诊断、知识库与验证文档的统一入口。根 README 是通用 SDK 的使用入口；旧部署和旧应用说明保留为历史或迁移参考，并不代表当前通用内核的必需依赖。
+本目录是详细设计、开发、诊断、知识库与验证文档的统一入口。根 README 是通用 SDK 的使用入口；旧 AOVS 工作台及配套网关部署已退役，相关文档仅作历史参考。
 
 ## 当前有效
 
 先读这两份，它们定义了整体边界：
 
 - [`AGENT_OVERVIEW.md`](AGENT_OVERVIEW.md)：项目用途、源码结构、开发验证入口。
-- [`AGENT_RUNTIME_HARNESS.md`](AGENT_RUNTIME_HARNESS.md)：通用运行时的功能包边界、共享契约、当前执行边界、迁移顺序。判断某个模块该不该进内核，看这份。
+- [`AGENT_RUNTIME_HARNESS.md`](AGENT_RUNTIME_HARNESS.md)：通用运行时的契约及历史迁移设计；含旧 AOVS 设计，不作为当前入口。
 
 运行时与架构：
 
 - [`AGENT_ARCHITECTURE.md`](AGENT_ARCHITECTURE.md)：`champion_agent.py` 的运行架构与单题工作流程。
 - [`AGENT_BASELINE.md`](AGENT_BASELINE.md)：20 题固定回归集，core 运行实测对照与历史批次记录，改动后的比对标尺。
 - [`AGENT_UPGRADE_PLAN.md`](AGENT_UPGRADE_PLAN.md)：从单体解题器升级到可复用 runtime 的分阶段计划与由来。
-- [`ARCHITECTURE.md`](ARCHITECTURE.md)：部署拓扑与网关信任边界。
 - [`DSH_TRAJECTORY_ARCHITECTURE.md`](DSH_TRAJECTORY_ARCHITECTURE.md)：轨迹数据与诊断投影。
 - [`development/COMPONENTS.md`](development/COMPONENTS.md)：组件级说明。
 
@@ -31,18 +30,22 @@ CTF 路由：
 
 运维、观测与验收：
 
-- [`OPERATIONS.md`](OPERATIONS.md)：部署与日常运维。
 - [`OBSERVABILITY.md`](OBSERVABILITY.md)：事件、指标与诊断字段口径。
-- [`RELEASE_ACCEPTANCE.md`](RELEASE_ACCEPTANCE.md)：发布验收要求。
 - [`AUDIT.md`](AUDIT.md)：审计记录。
 - [`DEPENDENCIES.md`](DEPENDENCIES.md)：第三方依赖与许可证。
-- [`API.md`](API.md)：对外接口。
 
 执行计划：
 
 - [`harness对齐阶段5-7执行计划.md`](harness对齐阶段5-7执行计划.md)：剩余 15 个任务的拆分与里程碑，仍在执行。
 
 ## 历史归档
+
+以下部署、接口及验收文档对应已退役的旧 AOVS/网关栈，不是当前入口：
+
+- [历史架构](ARCHITECTURE.md)
+- [历史运维](OPERATIONS.md)
+- [历史 API](API.md)
+- [历史发布验收](RELEASE_ACCEPTANCE.md)
 
 [`archive/`](archive/) 下是按时间留存的记录，只作追溯，不再维护，其中的绝对路径和行号对应写作当时的状态。
 

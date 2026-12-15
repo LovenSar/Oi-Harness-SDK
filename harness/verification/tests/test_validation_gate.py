@@ -14,12 +14,9 @@ class ValidationGateTests(unittest.TestCase):
         temporary=tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name)
-        static=self.root/'harness'/'legacy_apps'/'brain'/'aovs'/'static'
-        static.mkdir(parents=True)
-        for name in ('app','autonomy','lab'):
-            (static/(name+'.js')).write_text('')
+        (self.root/'probe.sh').write_text('#!/bin/sh\n', encoding='utf-8')
         self.enterContext(patch.object(validate,'ROOT',self.root))
-        self.enterContext(patch.dict(validate.os.environ,{'NODE':'','BASH':''}))
+        self.enterContext(patch.dict(validate.os.environ,{'BASH':''}))
 
     def run_gate(self, paths, process=None):
         with patch.object(validate.shutil,'which',side_effect=paths.get), \
@@ -27,11 +24,11 @@ class ValidationGateTests(unittest.TestCase):
             code=validate.main()
         return code,json.loads((self.root/'verification'/'validation.json').read_text('utf-8'))
 
-    def test_missing_node_fails_even_when_python_checks_pass(self):
+    def test_python_only_gate_does_not_require_node(self):
         code,report=self.run_gate({'bash':'bash'})
-        self.assertEqual(code,1)
-        self.assertFalse(report['offline_passed'])
-        self.assertIn({'name':'frontend-tests','status':'unavailable','detail':'Node.js required'},report['checks'])
+        self.assertEqual(code,0)
+        self.assertTrue(report['offline_passed'])
+        self.assertNotIn('frontend-tests', report['required_checks'])
 
     def test_missing_shell_fails_instead_of_silently_skipping(self):
         code,report=self.run_gate({'node':'node'})
@@ -47,12 +44,12 @@ class ValidationGateTests(unittest.TestCase):
 
     def test_bad_executable_is_recorded_as_failure_without_abandoning_report(self):
         def run(args,**kwargs):
-            if args[0]=='missing-node':raise FileNotFoundError('configured node does not exist')
+            if args[0]=='missing-bash':raise FileNotFoundError('configured shell does not exist')
             return Mock(returncode=0)
-        code,report=self.run_gate({'node':'missing-node','bash':'bash'},Mock(side_effect=run))
+        code,report=self.run_gate({'bash':'missing-bash'},Mock(side_effect=run))
         self.assertEqual(code,1)
-        self.assertEqual(next(c for c in report['checks'] if c['name']=='frontend-tests')['status'],'failed')
-        self.assertIn('FileNotFoundError',(self.root/'verification'/'frontend-tests.txt').read_text('utf-8'))
+        self.assertEqual(next(c for c in report['checks'] if c['name']=='shell-syntax')['status'],'failed')
+        self.assertIn('FileNotFoundError',(self.root/'verification'/'shell-syntax.txt').read_text('utf-8'))
 
     def test_timed_out_checks_leave_an_explicit_failure(self):
         process=Mock(side_effect=subprocess.TimeoutExpired('test',1200))
@@ -61,11 +58,14 @@ class ValidationGateTests(unittest.TestCase):
         self.assertFalse(report['offline_passed'])
         self.assertIn('TimeoutExpired',(self.root/'verification'/'core-tests.txt').read_text('utf-8'))
 
-    def test_missing_frontend_file_cannot_disappear_from_gate(self):
-        (self.root/'harness'/'legacy_apps'/'brain'/'aovs'/'static'/'lab.js').unlink()
-        code,report=self.run_gate({'node':'node','bash':'bash'})
+    def test_knowledge_suite_failure_cannot_disappear_from_gate(self):
+        def run(args,**kwargs):
+            failed = 'harness/knowledge/knowledge_engine/tests' in args
+            return Mock(returncode=int(failed))
+        code,report=self.run_gate({'bash':'bash'},Mock(side_effect=run))
         self.assertEqual(code,1)
         self.assertFalse(report['offline_passed'])
+        self.assertEqual(next(c for c in report['checks'] if c['name']=='knowledge-tests')['status'],'failed')
 
 
 if __name__=='__main__':unittest.main()

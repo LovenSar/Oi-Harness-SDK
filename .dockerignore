@@ -1,10 +1,5 @@
 **/__pycache__
 **/*.pyc
-harness/legacy_apps/brain/legacy
-harness/legacy_apps/brain/research/archive
-harness/legacy_apps/brain/verification
-harness/legacy_apps/brain/docs/history
-harness/legacy_apps/brain/data
 tests
 verification
 .git
@@ -28,3 +23,5 @@ harness/knowledge/knowledge_base/_source
 harness/knowledge/knowledge_base/_incoming/*/
 harness/knowledge/index
 harness/knowledge/views
+
+backups

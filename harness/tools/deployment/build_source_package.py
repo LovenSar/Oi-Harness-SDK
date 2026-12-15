@@ -12,16 +12,16 @@ SOURCE = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(SOURCE))
 from harness.tools import verify_package as verifier
 
-ROOT_FILES = ['gateway.py',
-              'launcher_support.py', 'agent_broker.py', 'execution_gateway.py',
-              'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
-              'README.md']
-BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
-DIRECTORIES = ['harness/verification/tests', 'harness/knowledge', 'harness/tools', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
-               'harness/legacy_apps/brain/aovs', 'harness/legacy_apps/brain/tests', 'harness/legacy_apps/brain/examples']
+ROOT_FILES = ['pyproject.toml', 'Dockerfile', 'compose.yaml', '.dockerignore',
+              '.gitignore', '.gitattributes', '.env.example', 'README.md',
+              'LICENSE', 'THIRD_PARTY_NOTICES.md',
+              'harness/verification/requirements-dev.txt']
+DIRECTORIES = ['harness/verification/tests', 'harness/verification/bench',
+               'harness/verification/specs', 'harness/verification/lean',
+               'harness/knowledge', 'harness/tools', 'harness/docs',
+               'harness/src', 'harness/examples', '.github']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']
-BRAIN_DEPLOYMENT = ['access.py', 'container_entrypoint.py', 'healthcheck.py', 'profiles.json', 'profiles.example.json']
 VENDOR_FILES = ['checksec.sh', 'interactsh-client.zip', 'nuclei-templates.tgz', 'nuclei.zip',
                 'PayloadsAllTheThings.tgz', 'radare2.deb', 'rsactftool.tgz', 'SecLists.tgz', 'vulhub.tgz']
 EXCLUDED_DIRECTORIES = ({'verification', 'secrets', 'backups', 'data', '_temp', 'logs',
@@ -36,6 +36,11 @@ EXCLUDED_FILES = verifier.RUNTIME_FILES | {'secrets.json', 'config-transaction.j
 
 def omit(relative):
     if verifier.cache_path(relative): return True
+    if relative.parts[:3] == ('harness', 'src', 'oi_sdk.egg-info'): return True
+    if relative.parts[:3] in (('harness', 'verification', 'specs'),
+                              ('harness', 'verification', 'lean')):
+        if verifier.ignored_verification_path(relative): return True
+        if '.lake' in relative.parts or relative.suffix in {'.olean', '.ilean', '.jar'}: return True
     if relative.parts[:3] == ('harness', 'tools', 'vendor'): return True
     if relative.parts[:4] == ('harness', 'tools', 'web_chat', 'state'): return True
     if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
@@ -58,9 +63,7 @@ def omit(relative):
 
 def collect():
     """Validate every required input before creating the destination directory."""
-    required = (ROOT_FILES + ['harness/legacy_apps/brain/' + name for name in BRAIN_FILES]
-                + ['harness/legacy_apps/brain/deployment/' + name for name in BRAIN_DEPLOYMENT]
-                + ['harness/tools/vendor/' + name for name in VENDOR_FILES])
+    required = ROOT_FILES + ['harness/tools/vendor/' + name for name in VENDOR_FILES]
     selected = {}
     for name in required:
         metadata = verifier.safe_path(SOURCE, Path(name))
@@ -119,9 +122,9 @@ def package(destination):
         os.utime(target, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
     report = {'source_directory': str(SOURCE), 'delivery_directory': str(destination),
               'omitted': ['runtime state and credentials', 'language and tool caches', 'historical deployment scripts',
-                          'old release manifests and verification reports', 'brain legacy/research archives',
+                          'old release manifests and verification reports',
                           'unused vendor resources'],
-              'note': 'Build resources are retained. Historical research required by sample import lives in harness/legacy_apps/brain/examples/reference_material.'}
+              'note': 'CTF image build resources, SDK source and knowledge artifacts are retained.'}
     (destination / 'DELIVERY.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), 'utf-8')
     collected = list(verifier.files(destination))
     manifest = {name: verifier.checksum(path) for name, path in collected}

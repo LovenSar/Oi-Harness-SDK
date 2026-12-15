@@ -144,7 +144,7 @@ def _complete_domain_approval_run(db, run, run_id: str, session_id: str,
 
 
 class DomainApprovalStorageMixin:
-    """Link a completed AOVS approval to its durable shared tool invocation."""
+    """Link a completed domain approval to its durable shared tool invocation."""
 
     def record_domain_approval(self, session_id: str, run_id: str, call_id: str,
                                operation_id: str, approval_id: str,
