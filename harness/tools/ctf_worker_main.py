@@ -260,7 +260,7 @@ def _attack_surface(inputs: WorkerInputs, fields: Mapping[str, Any]) -> dict[str
 # ----------------------------------------------------------------------
 def prepare_environment(work_dir: Path, timeout: float | None = None,
                         mailbox: Mapping[str, Any] | None = None,
-                        worker_id: str = "", *,
+                        worker_id: str = "", *, worker_generation: str = "",
                         authorized_platform_env: Mapping[str, str] | None = None
                         ) -> None:
     purge_platform_environment(authorized_platform_env)
@@ -277,6 +277,10 @@ def prepare_environment(work_dir: Path, timeout: float | None = None,
         os.environ["CTF_WORKER_ID"] = str(worker_id).strip()
     else:
         os.environ.pop("CTF_WORKER_ID", None)
+    if worker_generation:
+        os.environ["CTF_WORKER_GENERATION"] = worker_generation
+    else:
+        os.environ.pop("CTF_WORKER_GENERATION", None)
     if timeout and timeout > 0:
         internal = max(1.0, round(float(timeout) - TIMEOUT_GRACE_SECONDS, 3))
         # This env is not part of the champion task fingerprint, so a budget
@@ -712,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
             work_dir, timeout, inputs.router_task.get("mailbox"),
             worker_id=(args.worker_id
                        or str(inputs.router_task.get("worker_id") or "")),
+            worker_generation=_text(inputs.router_task.get("worker_generation")),
             authorized_platform_env=authorized_platform_env)
         champion = import_champion_agent(authorized_platform_env)
         task = build_champion_task(inputs, challenge_override=args.challenge)

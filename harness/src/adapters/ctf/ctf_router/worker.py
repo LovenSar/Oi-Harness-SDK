@@ -89,6 +89,7 @@ class WorkerTask:
     # SubtaskGrant payload (contract v1). A worker reads its own limits from
     # ``task.json`` and echoes a SubtaskReceipt in ``result.json``.
     grant: Mapping[str, Any] | None = None
+    worker_generation: str = ""
 
     @property
     def scout(self) -> bool:
@@ -101,6 +102,7 @@ class WorkerTask:
     def to_dict(self) -> dict[str, Any]:
         return {
             "worker_id": self.worker_id,
+            "worker_generation": self.worker_generation,
             "challenge_code": self.challenge_code,
             "intent_id": self.intent_id,
             "work_dir": str(self.work_dir),
@@ -514,6 +516,11 @@ class CommandWorker:
         env.update(self._platform_env)
         identity = "\0".join((
             str(task.worker_id), str(task.challenge_code), str(task.intent_id)))
+        if task.worker_generation:
+            env["CTF_WORKER_GENERATION"] = task.worker_generation
+            identity += "\0" + task.worker_generation
+        else:
+            env.pop("CTF_WORKER_GENERATION", None)
         digest = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()
         env["LLM_SESSION_ID"] = f"ctf-worker-{digest[:32]}"
         env.setdefault("PYTHONIOENCODING", "utf-8")

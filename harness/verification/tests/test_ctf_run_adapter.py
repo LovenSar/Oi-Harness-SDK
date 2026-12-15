@@ -535,6 +535,134 @@ class TrialPolicyTests(unittest.TestCase):
         self.assertEqual(adapter.state.last_progress_turn, before)
         self.assertNotEqual(adapter.state.plan[0].status, "done")
 
+    def test_spilled_output_does_not_reset_command_stall_score(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from oi_core.resources.spill import spill_output
+
+        adapter, namespace = self._adapter([])
+        adapter.services.signal = lambda _before, _output, _tool: 0.0
+        adapter.services.spill_output = spill_output
+        adapter.tool_specs = {}
+        adapter.active_turn = {"number": 1}
+        states = []
+        adapter._apply_command_state = states.append
+        baseline = ToolCall("before-spill", "bash", {"command": "pwd"})
+        result = namespace(output="first output", status="ok",
+                           side_effect_unknown=False)
+        adapter._process_results([baseline], [result], "")
+
+        with TemporaryDirectory() as temporary:
+            adapter.work_dir = Path(temporary)
+            call = ToolCall("with-spill", "bash", {"command": "ls"})
+            output = "plain output " * 1_000
+            spilled = adapter._classify(call, output)
+            path = adapter.turn_artifacts[call.id]
+            self.assertEqual(Path(path).read_text(encoding="utf-8"), output)
+
+            adapter._process_results([call], [spilled], "")
+
+            self.assertNotIn(call.id, adapter.turn_artifacts)
+            self.assertIn(f"artifact: {path}", adapter.state.observations)
+        self.assertEqual(states[-1]["progress_kind"], "none")
+        self.assertGreater(states[-1]["stall_score"], states[0]["stall_score"])
+        self.assertGreater(states[0]["stall_score"], 0)
+
+    def test_bash_batch_does_not_call_signal_or_reset_command_stall_score(self):
+        adapter, namespace = self._adapter([])
+        adapter.services.signal = lambda _before, _output, _tool: 0.0
+        states = []
+        adapter._apply_command_state = states.append
+        baseline = ToolCall("before-batch", "bash", {"command": "pwd"})
+        result = namespace(output="first output", status="ok",
+                           side_effect_unknown=False)
+        adapter._process_results([baseline], [result], "")
+
+        batch = ToolCall("batch", "bash_batch", {"commands": [{"command": "ls"}]})
+        batch_result = namespace(output="new batch output", status="ok",
+                                 side_effect_unknown=False)
+        with patch.object(adapter.services, "signal", return_value=1.0) as signal:
+            adapter._process_results([batch], [batch_result], "")
+
+        signal.assert_not_called()
+        self.assertEqual(states[-1]["progress_kind"], "none")
+        self.assertGreater(states[-1]["stall_score"], states[0]["stall_score"])
+        self.assertGreater(states[0]["stall_score"], 0)
+
+    def test_command_callback_bypasses_worker_update_throttle(self):
+        import tempfile
+        from pathlib import Path
+        from oi_core.orchestration import MailboxStore
+
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter, namespace = self._adapter([])
+            adapter.services.signal = lambda _before, _output, _tool: 0.0
+            adapter.work_dir = Path(temporary)
+            db = Path(temporary) / "mailbox.sqlite3"
+            adapter._mailbox = (str(db), "C1")
+            adapter._update_interval = 45.0
+            adapter._last_update_at = 10**20
+            generation = "a" * 32
+            with patch.dict(os.environ, {"CTF_WORKER_ID": "worker-1",
+                                         "CTF_WORKER_GENERATION": generation}):
+                for index in range(3):
+                    call = namespace(
+                        name="bash",
+                        arguments={"command": "printf COMMAND_SECRET_MARKER"},
+                        id=f"call-{index}")
+                    result = namespace(
+                        output="empty OUTPUT_SECRET_MARKER", status="ok",
+                        side_effect_unknown=False)
+                    adapter._process_results([call], [result], "")
+
+            reviews = [
+                item for item in adapter.messages
+                if item["content"].startswith("[COMMAND STAGNATION REVIEW]")]
+            self.assertEqual(len(reviews), 1)
+            # 普通更新仍受节流限制，命令状态回调应立即写入。
+            adapter._post_update("normal update", "running")
+            store = MailboxStore(db)
+            try:
+                messages = store.poll("router")["messages"]
+            finally:
+                store.close()
+            self.assertEqual([item["kind"] for item in messages],
+                             ["command_state"])
+            payload = messages[0]["payload"]
+            self.assertEqual(payload["worker_generation"], generation)
+            self.assertEqual(payload["command_state"]["action"], "handoff")
+            serialized = json.dumps(payload, sort_keys=True)
+            self.assertNotIn("COMMAND_SECRET_MARKER", serialized)
+            self.assertNotIn("OUTPUT_SECRET_MARKER", serialized)
+
+    def test_local_command_review_and_handoff_are_written_to_runtime_events(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            adapter, namespace = self._adapter([])
+            adapter.services.signal = lambda _before, _output, _tool: 0.0
+            adapter.work_dir = Path(temporary)
+            adapter._mailbox = None
+            for index in range(3):
+                call = namespace(
+                    name="bash", arguments={"command": "printf private"},
+                    id=f"local-{index}")
+                result = namespace(output="empty", status="ok",
+                                   side_effect_unknown=False)
+                adapter._process_results([call], [result], "")
+
+            events = [
+                json.loads(line) for line in
+                (Path(temporary) / "runtime_events.jsonl").read_text(
+                    encoding="utf-8").splitlines()
+            ]
+        states = [event["command_state"] for event in events]
+        self.assertEqual([state["action"] for state in states],
+                         ["review", "handoff"])
+        self.assertNotIn("private", json.dumps(events))
+
 
 class LocalEventStreamTests(unittest.TestCase):
     def test_local_directive_reaches_the_next_turn_and_is_consumed(self):

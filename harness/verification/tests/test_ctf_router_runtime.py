@@ -1043,6 +1043,213 @@ def test_time_without_progress_keeps_the_same_worker(board):
     assert not any(event["kind"] == "handoff" for event in board.events())
 
 
+def _command_state_payload(worker_id, worker_generation, sequence=1,
+                           action="handoff"):
+    return {
+        "challenge_code": "C1",
+        "worker_id": worker_id,
+        "worker_generation": worker_generation,
+        "command_state": {
+            "command_sequence": sequence,
+            "tool": "bash",
+            "action": action,
+            "reason": "repeated_command_after_review",
+            "command_class": "exploration_bash",
+            "weight": 3.25,
+            "stall_score": 7.75,
+            "threshold": 6.25,
+            "consecutive_no_progress": 3,
+            "repeat_count": 3,
+            "next_check_in": 0,
+            "command_digest": "a" * 64,
+            "output_digest": "b" * 64,
+            "progress_kind": "none",
+        },
+    }
+
+
+def test_command_stagnation_handoff_ignores_late_worker_then_parks(board, tmp_path):
+    from oi_core.orchestration import MailboxStore
+
+    seed(board, ["C1"], container_addr="nc 127.0.0.1 31337")
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle, auto_stop=False)
+    mailbox = MailboxStore(tmp_path / "command-state.sqlite3")
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), mailbox=mailbox)
+    try:
+        supervisor.tick()
+        old_worker = supervisor._lease_for("C1").worker_id
+        old_generation = supervisor._worker_generations[old_worker]
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload(old_worker, old_generation))
+
+        decisions = supervisor.decide()
+        assert any(item.action == "handoff"
+                   and item.reason == "command_stagnation_handoff"
+                   for item in decisions)
+        assert supervisor.metrics["handoff"] == 1
+        current_worker = supervisor._lease_for("C1").worker_id
+        assert current_worker != old_worker
+        current_generation = supervisor._worker_generations[current_worker]
+
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload(
+                         old_worker, old_generation, sequence=99))
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload(
+                         current_worker, current_generation, action="park"))
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload(current_worker, "A" * 32))
+        stale_decisions = supervisor.decide()
+        assert all(item.action == "continue" for item in stale_decisions)
+        assert all(state["worker_id"] != old_worker
+                   for state in supervisor._command_state_history)
+        rejections = board.events(kind="router_command_state_rejected")
+        assert any(event["payload"].get("worker_id") == old_worker
+                   and event["payload"]["reason"] == "stale_generation"
+                   for event in rejections)
+        assert sum(event["payload"]["reason"] == "invalid_payload"
+                   for event in rejections) == 2
+
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload(current_worker,
+                                                    current_generation))
+        parked_decisions = supervisor.decide()
+        assert any(item.action == "park"
+                   and item.reason == "command_stagnation_already_handed_off"
+                   for item in parked_decisions)
+    finally:
+        mailbox.close()
+
+
+def test_restarted_worker_slot_rejects_previous_generation(board, tmp_path):
+    from oi_core.orchestration import MailboxStore
+
+    seed(board, ["C1"])
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle, auto_stop=False)
+    mailbox = MailboxStore(tmp_path / "command-restart.sqlite3")
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), mailbox=mailbox)
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        work_dir=tmp_path / "work" / "C1", budget_seconds=300)
+
+    try:
+        board.acquire_lease("C1", "worker-1")
+        first = supervisor._start_handle(task)
+        assert first is not None
+        first_generation = supervisor._worker_generations["worker-1"]
+        assert first.task.worker_generation == first_generation
+        assert worker.starts[0] is first.task
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload("worker-1", first_generation))
+        supervisor._drain_worker_messages()
+        assert len(supervisor._command_state_history) == 1
+        first_state = supervisor._command_state_history[0]
+
+        supervisor._stop_handle("worker-1", "test_restart", release_lease=False)
+        assert supervisor._command_state_history == []
+        assert "worker-1" not in supervisor._worker_generations
+
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload("worker-1", first_generation,
+                                                    sequence=2))
+        supervisor._drain_worker_messages()
+        assert supervisor._command_state_history == []
+        assert len(board.events(kind="router_command_state_rejected")) == 1
+
+        restarted = supervisor._start_handle(task)
+        assert restarted is not None and restarted is not first
+        current_generation = supervisor._worker_generations["worker-1"]
+        assert current_generation != first_generation
+        assert restarted.task.worker_generation == current_generation
+        assert worker.starts[1] is restarted.task
+        assert supervisor._command_state_history == []
+
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload("worker-1", current_generation,
+                                                    action="continue"))
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload("worker-1", first_generation,
+                                                    sequence=3))
+        supervisor._drain_worker_messages()
+        history = supervisor._command_state_history
+        assert [(state["worker_generation"], state["action"])
+                for state in history] == [(current_generation, "continue")]
+        challenge = board.get_challenge("C1")
+        assert supervisor._signals(challenge).command_stalled is False
+        history.append(first_state)
+        assert supervisor._signals(challenge).command_stalled is False
+        history.pop()
+        rejections = board.events(kind="router_command_state_rejected")
+        assert [event["payload"]["reason"] for event in rejections] == [
+            "stale_generation", "stale_generation"]
+
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload("worker-1", current_generation,
+                                                    sequence=2))
+        supervisor._drain_worker_messages()
+        assert supervisor._signals(challenge).command_stalled is True
+    finally:
+        mailbox.close()
+
+
+def test_command_stagnation_signal_clears_after_new_reported_fact(board, tmp_path):
+    from oi_core.orchestration import MailboxStore
+
+    seed(board, ["C1"], container_addr="nc 127.0.0.1 31337")
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle, auto_stop=False)
+    mailbox = MailboxStore(tmp_path / "command-progress.sqlite3")
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), mailbox=mailbox)
+    try:
+        supervisor.tick()
+        worker_id = supervisor._lease_for("C1").worker_id
+        generation = supervisor._worker_generations[worker_id]
+        mailbox.post("router", sender="C1", kind="command_state",
+                     payload=_command_state_payload(worker_id, generation))
+        supervisor._drain_worker_messages()
+        challenge = board.get_challenge("C1")
+        assert supervisor._signals(challenge).command_stalled is True
+
+        handle = supervisor._handles[worker_id]
+        fact = Fact(
+            fact_id="command-progress-fact", challenge_code="C1",
+            kind="observation", statement="A new response was observed.",
+            evidence_ref="notes.md", source_worker=worker_id)
+        supervisor._ingest_report(handle, WorkerReport(
+            worker_id=worker_id, challenge_code="C1",
+            intent_id=handle.task.intent_id, status="progress",
+            facts=(fact,), output_summary="A new response was observed."))
+        assert supervisor._signals(challenge).command_stalled is False
+    finally:
+        mailbox.close()
+
+
+def test_pending_flag_and_duplicate_intent_precede_command_stagnation():
+    from adapters.ctf.ctf_router.stagnation import (
+        StagnationSignals, evaluate,
+    )
+
+    pending = evaluate(StagnationSignals(
+        pending_flags=1, command_stalled=True))
+    duplicate = evaluate(StagnationSignals(
+        duplicate_intent=True, command_stalled=True))
+    first_stall = evaluate(StagnationSignals(command_stalled=True))
+    repeat_stall = evaluate(StagnationSignals(
+        command_stalled=True, already_handoff=True))
+    assert pending.action == "verify"
+    assert duplicate.action == "handoff"
+    assert duplicate.reason == "duplicate_intent"
+    assert first_stall.action == "handoff"
+    assert first_stall.reason == "command_stagnation_handoff"
+    assert repeat_stall.action == "park"
+    assert repeat_stall.reason == "command_stagnation_already_handed_off"
+
+
 def test_replay_reopens_a_platform_solved_challenge(board, monkeypatch):
     monkeypatch.setenv("CTF_REPLAY_CODES", "C1")
     seed(board, ["C1"])
@@ -1710,6 +1917,55 @@ def test_command_worker_authorizes_platform_env_and_isolates_five_sessions(
         task_text = (Path(task.work_dir) / "task.json").read_text(
             encoding="utf-8")
         assert current_token not in task_text
+
+
+def test_command_worker_passes_generation_through_task_and_environment(
+        tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    tools_dir = Path(__file__).resolve().parents[3] / "harness" / "tools"
+    monkeypatch.syspath_prepend(str(tools_dir))
+    import ctf_worker_main as worker_main
+
+    generation_key = "CTF_WORKER_GENERATION"
+    inherited_generation = "c" * 32
+    monkeypatch.setenv(generation_key, inherited_generation)
+    environments = []
+    observed_generations = []
+
+    class FinishedProcess:
+        def poll(self):
+            return 0
+
+    def fake_popen(_args, **kwargs):
+        environments.append(kwargs["env"])
+        return FinishedProcess()
+
+    def fake_run(_champion, _task, _timeout, *, work_dir):
+        observed_generations.append(os.environ.get(generation_key))
+        return worker_main.RunOutcome({}, worker_main.ToolRecorder(), 0.0)
+
+    monkeypatch.setattr(worker_main, "import_champion_agent", lambda _env: None)
+    monkeypatch.setattr(worker_main, "run_champion", fake_run)
+    executor = CommandWorker(
+        [sys.executable, "-c", "pass"], popen_factory=fake_popen)
+    task = WorkerTask("worker-1", "C1", "intent-1", tmp_path, fresh=False)
+
+    for generation in ("a" * 32, "b" * 32, ""):
+        launch = replace(task, worker_generation=generation)
+        handle = executor.start(launch)
+        assert handle.task is launch
+        handle.stop()
+        task_data = json.loads((tmp_path / "task.json").read_text(encoding="utf-8"))
+        assert task_data["worker_generation"] == generation
+        assert environments[-1].get(generation_key) == (generation or None)
+
+        with patch.dict(os.environ, {generation_key: inherited_generation}):
+            assert worker_main.main(["--work-dir", str(tmp_path)]) == 0
+
+    assert observed_generations == ["a" * 32, "b" * 32, None]
+    sessions = {environment["LLM_SESSION_ID"] for environment in environments}
+    assert len(sessions) == 3
 
 
 def test_worker_log_redacts_the_current_platform_token(tmp_path):

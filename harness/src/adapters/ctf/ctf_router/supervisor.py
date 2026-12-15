@@ -18,6 +18,7 @@ leases without repeating start, close, or submit calls.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -28,6 +29,7 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+from uuid import uuid4
 
 from adapters.ctf.router_archiver import archive_solved_case, redact_case_text
 from adapters.ctf.router_vpn import (
@@ -271,6 +273,7 @@ class RouterSupervisor:
         self._median_checked: set[str] = set()
         self._median_recorded: set[str] = set()
         self._handles: dict[str, WorkerHandle] = {}
+        self._worker_generations: dict[str, str] = {}
         self._scouts: dict[str, str] = {}
         self._scouted: set[str] = set()
         self._scout_started_at: dict[tuple[str, str], float] = {}
@@ -354,6 +357,7 @@ class RouterSupervisor:
         self._context_compressor = RouterContextCompressor(self.board)
         self._dependency_cache: dict[str, tuple[str, ...]] = {}
         self._worker_updates: list[dict[str, Any]] = []
+        self._command_state_history: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------
     # public loop
@@ -1495,6 +1499,7 @@ class RouterSupervisor:
         return str(raw.get("instance_id") or "").strip()
 
     def _start_handle(self, task: WorkerTask) -> WorkerHandle | None:
+        task = replace(task, worker_generation=uuid4().hex)
         try:
             factory = self._worker_factory
             handle = (factory.start(task) if hasattr(factory, "start")
@@ -1510,6 +1515,7 @@ class RouterSupervisor:
                 "reason": "invalid worker handle"})
             return None
         self._handles[task.worker_id] = handle
+        self._worker_generations[task.worker_id] = task.worker_generation
         self._force_fresh.discard(task.challenge_code)
         self._handle_started_tick[task.worker_id] = self._ticks
         self._worker_elapsed[task.worker_id] = 0.0
@@ -1523,6 +1529,7 @@ class RouterSupervisor:
         # worker's cumulative usage here makes the next decision see immediate
         # context pressure and hands off again on every tick.
         self._context_tokens[task.challenge_code] = 0
+        self._clear_command_state(task.challenge_code, task.worker_id)
         self._emit("worker_started", {
             "challenge_code": task.challenge_code, "worker_id": task.worker_id,
             "intent_id": task.intent_id, "resume": task.resume,
@@ -1596,6 +1603,7 @@ class RouterSupervisor:
             self._progress_at[code] = now
             self._no_progress[code] = 0
             self._progress_units[code] = self._progress_units.get(code, 0) + 1
+            self._clear_command_state(code, worker_id)
         else:
             self._no_progress[code] = self._no_progress.get(code, 0) + 1
         if (report.status in {REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_STUCK}
@@ -2049,6 +2057,38 @@ class RouterSupervisor:
             if self._is_operator_directive(message, payload):
                 self._record_operator_directive(message, text)
                 continue
+            message_kind = str(message.get("kind") or "").strip().lower()
+            if "command_state" in payload or message_kind == "command_state":
+                command_state = self._validated_command_state(message, payload)
+                if command_state is None:
+                    self._emit("router_command_state_rejected", {
+                        "reason": "invalid_payload"})
+                else:
+                    code = command_state["challenge_code"]
+                    worker_id = command_state["worker_id"]
+                    if (command_state["worker_generation"]
+                            != self._worker_generations.get(worker_id)):
+                        self._emit("router_command_state_rejected", {
+                            "reason": "stale_generation",
+                            "challenge_code": code, "worker_id": worker_id})
+                        continue
+                    handle = self._handles.get(worker_id)
+                    if getattr(handle, "challenge_code", None) != code:
+                        lease = self._lease_for(code)
+                        if lease is None or lease.worker_id != worker_id:
+                            self._emit("router_command_state_rejected", {
+                                "reason": "inactive_worker",
+                                "challenge_code": code, "worker_id": worker_id})
+                            continue
+                    history = getattr(self, "_command_state_history", None)
+                    if history is None:
+                        history = []
+                        self._command_state_history = history
+                    history.append(command_state)
+                    del history[:-40]
+                    self._emit("router_command_state", command_state)
+                if message_kind == "command_state":
+                    continue
             update = {
                 "seq": message.get("seq"),
                 "sender": str(message.get("sender") or ""),
@@ -2063,6 +2103,90 @@ class RouterSupervisor:
             self._worker_updates.append(update)
             del self._worker_updates[:-40]
             self._emit("router_worker_message", update)
+
+    @staticmethod
+    def _validated_command_state(
+            message: Mapping[str, Any],
+            payload: Mapping[str, Any]) -> dict[str, Any] | None:
+        raw = payload.get("command_state")
+        if not isinstance(raw, Mapping) or len(raw) > 24:
+            return None
+        action = str(raw.get("action") or "").strip().lower()
+        if action not in {"continue", "review", "handoff"}:
+            return None
+        challenge_code = str(payload.get("challenge_code") or "").strip()
+        worker_id = str(payload.get("worker_id") or "").strip()
+        sender = str(message.get("sender") or "").strip()
+        if (not challenge_code or len(challenge_code) > 96
+                or not worker_id or len(worker_id) > 96
+                or sender != challenge_code):
+            return None
+
+        worker_generation = payload.get("worker_generation")
+        if (not isinstance(worker_generation, str)
+                or re.fullmatch(r"[0-9a-f]{32}", worker_generation) is None):
+            return None
+
+        sequence = raw.get("command_sequence")
+        if (isinstance(sequence, bool) or not isinstance(sequence, int)
+                or sequence < 1 or sequence > 2_147_483_647):
+            return None
+        counts: dict[str, int] = {}
+        for name in ("consecutive_no_progress", "repeat_count",
+                     "next_check_in"):
+            value = raw.get(name)
+            if (isinstance(value, bool) or not isinstance(value, int)
+                    or value < 0 or value > 1_000_000):
+                return None
+            counts[name] = value
+        numbers: dict[str, float] = {}
+        for name in ("weight", "stall_score", "threshold"):
+            value = raw.get(name)
+            if (isinstance(value, bool)
+                    or not isinstance(value, (int, float))):
+                return None
+            number = float(value)
+            if not math.isfinite(number) or number < 0 or number > 1_000_000:
+                return None
+            numbers[name] = round(number, 3)
+        digests: dict[str, str] = {}
+        for name in ("command_digest", "output_digest"):
+            value = str(raw.get(name) or "").lower()
+            if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+                return None
+            digests[name] = value
+        bounded = {}
+        for name, limit in (("reason", 80), ("command_class", 48),
+                            ("tool", 32), ("progress_kind", 48)):
+            value = raw.get(name)
+            if not isinstance(value, str) or len(value) > limit:
+                return None
+            bounded[name] = value
+        mailbox_seq = message.get("seq")
+        if (isinstance(mailbox_seq, bool)
+                or not isinstance(mailbox_seq, int)
+                or mailbox_seq < 0):
+            mailbox_seq = None
+        return {
+            "challenge_code": challenge_code,
+            "worker_id": worker_id,
+            "worker_generation": worker_generation,
+            "mailbox_seq": mailbox_seq,
+            "command_sequence": sequence,
+            "action": action,
+            **bounded, **numbers, **counts, **digests,
+        }
+
+    def _clear_command_state(self, challenge_code: str | None,
+                             worker_id: str) -> None:
+        history = getattr(self, "_command_state_history", None)
+        if history is None:
+            return
+        self._command_state_history = [
+            item for item in history
+            if not (item.get("worker_id") == worker_id
+                    and (challenge_code is None
+                         or item.get("challenge_code") == challenge_code))]
 
     @staticmethod
     def _is_operator_directive(message: Mapping[str, Any],
@@ -2230,11 +2354,14 @@ class RouterSupervisor:
             if rule.action in (ACTION_CLOSE, ACTION_VERIFY):
                 rejected.append({**dict(item), "reason_rejected": "rule_owned"})
                 continue
+            signals = signals_by_code.get(code)
+            if signals is not None and signals.command_stalled:
+                rejected.append({**dict(item), "reason_rejected": "rule_owned"})
+                continue
             if action not in COMMANDER_ACTIONS:
                 rejected.append({**dict(item), "reason_rejected": "unknown_action"})
                 continue
             if action == ACTION_EXTEND:
-                signals = signals_by_code.get(code)
                 if signals is None or not self.scheduler.can_extend(
                         code, signals.progress_rate):
                     rejected.append({**dict(item), "reason_rejected": "extend_not_allowed"})
@@ -2472,6 +2599,20 @@ class RouterSupervisor:
             item.intent_id != getattr(intent, "intent_id", "")
             and item.signature == signature for item in active)
         stuck = self._last_report.get(challenge.code) == REPORT_STUCK
+        current_worker_id = (lease.worker_id if lease else
+                             (intent.worker_id if intent else ""))
+        current_generation = self._worker_generations.get(current_worker_id)
+        command_states = getattr(self, "_command_state_history", ())
+        latest_command_state = next(
+            (item for item in reversed(command_states)
+             if current_generation is not None
+             and item.get("worker_generation") == current_generation
+             and item.get("challenge_code") == challenge.code
+             and item.get("worker_id") == current_worker_id),
+            None)
+        command_stalled = bool(
+            latest_command_state
+            and latest_command_state.get("action") == "handoff")
         return stagnation.StagnationSignals(
             challenge_code=challenge.code,
             worker_id=lease.worker_id if lease else (
@@ -2486,6 +2627,7 @@ class RouterSupervisor:
             compression_failed=context_ratio >= CONTEXT_HANDOFF_RATIO,
             score_delta=float(challenge.correct_flags - previous),
             already_handoff=self._handoff_recorded(challenge.code), solved=solved,
+            command_stalled=command_stalled,
             pending_flags=len(self._pending.get(challenge.code, [])),
             progress_rate=progress_rate,
             budget_extensions=budget.extensions if budget is not None else 0,
@@ -2745,10 +2887,12 @@ class RouterSupervisor:
             return
         self._pause_worker_work(worker_id)
         handle = self._handles.pop(worker_id, None)
+        self._worker_generations.pop(worker_id, None)
         self._scouts.pop(worker_id, None)
         self._handle_started_tick.pop(worker_id, None)
         self._worker_elapsed.pop(worker_id, None)
         code = str(getattr(handle, "challenge_code", "")) if handle else ""
+        self._clear_command_state(code or None, worker_id)
         if handle is not None:
             try:
                 handle.stop(reason)

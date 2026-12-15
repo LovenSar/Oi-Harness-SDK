@@ -7,11 +7,13 @@ router decision order follows the implementation contract:
 1. platform-confirmed completion -> close;
 2. unsubmitted flag candidates -> verify;
 3. duplicate (challenge, signature) intent -> handoff;
-4. no progress past the difficulty threshold -> handoff, or park if already
+4. a current worker's command-stall callback -> handoff, or park if already
    handed off once;
-5. positive progress near the threshold -> one extend;
-6. context above 80 percent -> compress, or handoff if compression failed;
-7. otherwise continue.
+5. no progress past the difficulty threshold -> handoff, or park if already
+   handed off once;
+6. positive progress near the threshold -> one extend;
+7. context above 80 percent -> compress, or handoff if compression failed;
+8. otherwise continue.
 """
 from __future__ import annotations
 
@@ -44,6 +46,7 @@ class StagnationSignals:
     context_ratio: float = 0.0
     score_delta: float = 0.0
     already_handoff: bool = False
+    command_stalled: bool = False
     solved: bool = False
     pending_flags: int = 0
     progress_rate: float = 0.0
@@ -85,6 +88,13 @@ def evaluate(signals: StagnationSignals) -> RouterDecision:
                 signals, ACTION_PARK,
                 "duplicate_intent_after_handoff")
         return _decision(signals, ACTION_HANDOFF, "duplicate_intent")
+    if signals.command_stalled:
+        if signals.already_handoff:
+            return _decision(
+                signals, ACTION_PARK,
+                "command_stagnation_already_handed_off")
+        return _decision(
+            signals, ACTION_HANDOFF, "command_stagnation_handoff")
 
     threshold = float(signals.threshold_seconds
                       if signals.threshold_seconds is not None

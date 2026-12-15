@@ -11,6 +11,7 @@ import math
 import os
 import re
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,6 +29,7 @@ from adapters.ctf.outcome import ctf_task_outcome
 from adapters.ctf.verifier import iter_flag_candidates
 from adapters.ctf.provider import CTFToolExecutor
 from adapters.ctf.ctf_blackboard import ENV_KEY, mark_explored, unexplored_leads
+from adapters.ctf.ctf_command_monitor import CTFCommandMonitor
 from adapters.ctf.ctf_context import CTFToolContext
 from adapters.ctf.ctf_planner import build_planner_prompt
 from adapters.ctf.ctf_runtime import ctf_task_fully_solved
@@ -776,6 +778,100 @@ class CTFRunAdapter(TaskAdapter):
         except OSError as exc:
             self.services.log(f"[!] local event stream write failed: {exc}")
 
+    def _command_monitor(self) -> CTFCommandMonitor:
+        monitor = getattr(self, "_command_monitor_state", None)
+        if monitor is None:
+            monitor = CTFCommandMonitor()
+            self._command_monitor_state = monitor
+        return monitor
+
+    def _command_semantic_progress(self, previous_bb: dict,
+                                   previous_answers: dict, signal_score: Any,
+                                   model_claim_added: bool) -> tuple[bool, str]:
+        if self.answers != previous_answers:
+            return True, "answer"
+        if model_claim_added:
+            return True, "claim"
+        for key, kind in (("claims", "claim"),
+                          ("findings", "blackboard_findings"),
+                          ("credentials", "blackboard_credentials"),
+                          ("hints", "blackboard_hints")):
+            before = previous_bb.get(key, [])
+            after = self.bb.get(key, [])
+            if isinstance(before, list) and isinstance(after, list):
+                if any(item not in before for item in after):
+                    return True, kind
+        if signal_score > 0:
+            return True, "signal"
+        return False, "none"
+
+    def _apply_command_state(self, command_state: dict[str, Any]) -> None:
+        action = str(command_state.get("action") or "")
+        if action not in {"review", "handoff"}:
+            return
+        sequence = int(command_state.get("command_sequence") or 0)
+        emitted = getattr(self, "_command_actions_emitted", None)
+        if emitted is None:
+            emitted = set()
+            self._command_actions_emitted = emitted
+        action_key = (sequence, action)
+        if action_key in emitted:
+            return
+        emitted.add(action_key)
+        if len(emitted) > 64:
+            emitted.clear()
+            emitted.add(action_key)
+
+        if action == "review":
+            messages = getattr(self, "messages", None)
+            if isinstance(messages, list):
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "[COMMAND STAGNATION REVIEW] 停止当前无进展的命令循环；"
+                        "写出已经排除的假设，换一个入口或技巧，并说明下一步"
+                        "会产生什么新证据。不要重试相同命令。"
+                    ),
+                })
+        state = getattr(self, "state", None)
+        note = getattr(state, "note_observation", None)
+        if callable(note):
+            note(f"command stagnation {action} at command {sequence}")
+
+        mailbox = getattr(self, "_mailbox", None)
+        if action == "handoff" and mailbox:
+            path, ident = mailbox
+            payload = {
+                "challenge_code": str(ident)[:96],
+                "worker_id": os.environ.get("CTF_WORKER_ID", "").strip()[:96],
+                "worker_generation": os.environ.get("CTF_WORKER_GENERATION", "")[:64],
+                "command_state": dict(command_state),
+            }
+            try:
+                store = MailboxStore(path)
+                try:
+                    store.post("router", sender=ident, kind="command_state",
+                               payload=payload)
+                finally:
+                    store.close()
+            except MailboxError as exc:
+                self.services.log(
+                    f"[!] router command-state callback failed: {exc}")
+            return
+
+        work_dir = getattr(self, "work_dir", None)
+        if not mailbox and work_dir is not None:
+            task = getattr(self, "task", None)
+            challenge = task.get("challenge") if isinstance(task, Mapping) else None
+            challenge_id = (
+                challenge.get("id") if isinstance(challenge, Mapping) else None)
+            self._append_local_event({
+                "event": "command_state",
+                "challenge_code": (
+                    str(challenge_id)[:96] if challenge_id is not None else ""),
+                "command_state": dict(command_state),
+            })
+
     def _post_update(self, text: str, status: Any,
                      tool_calls: Any = None) -> None:
         """Send a throttled, structured progress line to the router.
@@ -1271,13 +1367,20 @@ class CTFRunAdapter(TaskAdapter):
         services = self.services
         platform_worker = _authorized_platform_worker(services.worker_mode)
         self._claims_added_this_turn = False
+        claims_before_turn = list(self.bb.get("claims", []))
         self._harvest_claims(model_text)
-        for call, tool_result in zip(calls, results):
+        claims_after_turn = self.bb.get("claims", [])
+        model_claim_added = (
+            isinstance(claims_after_turn, list)
+            and any(item not in claims_before_turn for item in claims_after_turn))
+        for result_index, (call, tool_result) in enumerate(zip(calls, results)):
             tool = call.name
             args = dict(call.arguments)
             output = tool_result.output
             self.tool_calls_made += 1
             previous_bb = json.loads(json.dumps(self.bb))
+            previous_answers = dict(self.answers)
+            signal_score = 0.0
             # 截断预览会丢掉源码深处的线索；展开完整 artifact 再收割（题型无关）。
             harvest_text = output
             fm = re.search(r"\[full output:\s*([^\]]+)\]", output)
@@ -1348,16 +1451,15 @@ class CTFRunAdapter(TaskAdapter):
             if tool in ("bash", "bash_batch", "browser"):
                 self._track_environment(output)
                 self._harvest_negatives(tool, args, output)
-                if tool in ("bash", "browser"):
-                    # A command that ran without error is not progress. Treating
-                    # it as progress reset the stagnation timer on every turn, so
-                    # replan-on-stagnation could never fire. Count only output
-                    # that signal() scores.
-                    progress = services.signal(previous_bb, output, tool)
-                    if progress > 0:
-                        self.state.mark_progress()
-                        self.state.mark_step("recon", "done", output[:300])
-                        self.state.mark_step("probe", "active")
+            if tool in ("bash", "browser"):
+                signal_fn = getattr(services, "signal", None)
+                if callable(signal_fn):
+                    signal_score = signal_fn(previous_bb, output, tool)
+                if signal_score > 0:
+                    # A successful process exit alone is not semantic progress.
+                    self.state.mark_progress()
+                    self.state.mark_step("recon", "done", output[:300])
+                    self.state.mark_step("probe", "active")
             if tool == "submit_flag" and output.startswith("✅"):
                 self.state.mark_step("verify", "done", output[:300])
                 self.state.mark_step("submit", "done", output[:300])
@@ -1384,7 +1486,7 @@ class CTFRunAdapter(TaskAdapter):
                 pattern = declared.group(1)
                 assigned = ("uct" if pattern == self.current_tech
                             and self.current_assigned == "uct" else "model")
-                reward = services.signal(previous_bb, output, tool)
+                reward = signal_score
                 services.record_trial(self.bb, pattern, assigned, reward,
                                   worked=str(args.get("command", ""))[:200])
             elif not failed and tool in ("bash", "browser") and self.techniques:
@@ -1392,11 +1494,23 @@ class CTFRunAdapter(TaskAdapter):
                     self.bb.setdefault("trials", {}), self.techniques,
                     self._turn_index)
                 if technique:
-                    reward = services.signal(previous_bb, output, tool)
+                    reward = signal_score
                     services.record_trial(self.bb, technique["pattern"], assigned, reward,
                                       worked=str(args.get("command", ""))[:200])
                     self.current_tech = technique["pattern"]
                     self.current_assigned = assigned
+            semantic_progress, progress_kind = self._command_semantic_progress(
+                previous_bb, previous_answers, signal_score,
+                model_claim_added and result_index == 0)
+            monitor = self._command_monitor()
+            sequence = getattr(self, "_command_sequence", 0) + 1
+            self._command_sequence = sequence
+            command_state = monitor.observe(
+                sequence=sequence, tool_name=tool, arguments=args,
+                status=tool_result.status, output_text=output,
+                semantic_progress=semantic_progress,
+                progress_kind=progress_kind)
+            self._apply_command_state(command_state)
             services.log(f"  [{self._turn_index}] {tool}: {output[:80]}")
 
         if _worker_mode(services.worker_mode):
