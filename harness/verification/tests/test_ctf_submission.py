@@ -88,7 +88,14 @@ class AdjudicationTests(unittest.TestCase):
                          "Recorded answer for 'flag'.")
         worker_text = record_answer_text("flag", None, worker_mode=True)
         self.assertIn("kept in result.json", worker_text)
+        self.assertNotIn("platform has not accepted", worker_text)
         self.assertNotIn("Router", worker_text)
+
+        authorized_text = record_answer_text(
+            "flag", decision, worker_mode=True, platform_authorized=True)
+        self.assertIn("local evidence only", authorized_text)
+        self.assertIn("platform has not accepted", authorized_text)
+        self.assertNotIn("✅ CORRECT", authorized_text)
 
 
 class RejectionPolicyTests(unittest.TestCase):

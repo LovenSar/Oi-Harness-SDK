@@ -76,14 +76,68 @@ def _fake_champion(monkeypatch, *, result: dict, error: Exception | None = None)
     module.run_bash = lambda command, timeout=60, **kwargs: (
         "HTTP/1.1 200 OK\nFLAG{real_flag_123}\n"
     )
-    monkeypatch.setattr(worker, "import_champion_agent", lambda: module)
+    monkeypatch.setattr(
+        worker, "import_champion_agent", lambda _authorized=None: module)
     return module
 
 
-def test_real_champion_adapter_imports_from_current_layout():
+def test_real_champion_adapter_imports_from_current_layout(monkeypatch):
+    from oi_core.storage import atomic
+    monkeypatch.setattr(atomic, "parse_env_file", lambda _path: {})
     module = worker.import_champion_agent()
     assert module.__name__ == "adapters.ctf.champion_agent"
     assert callable(module.run_agent)
+
+
+def test_explicit_platform_config_survives_import_and_old_values_are_purged(
+        tmp_path, monkeypatch):
+    for key in (*worker.PLATFORM_ENV_KEYS, *worker.PLATFORM_CONFIG_ENV_KEYS,
+                "CUSTOM_PLATFORM_TOKEN", "OLD_PLATFORM_URL"):
+        monkeypatch.delenv(key, raising=False)
+    document = tmp_path / "current-platform.md"
+    document.write_text("platform API documentation\n", encoding="utf-8")
+    authorized = {
+        "CTF_PLATFORM_AUTHORIZED": "1",
+        "CTF_PLATFORM_API_STYLE": "legacy",
+        "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
+        "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+        "CTF_PLATFORM_DOC": str(document),
+        "BENCHMARK_BASE_URL": "https://current.example",
+        "BENCHMARK_TOKEN": "DUMMY_CURRENT_PLATFORM_TOKEN",
+    }
+    for key, value in authorized.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("CTFY_TOKEN", "DUMMY_OLD_CTFY_TOKEN")
+    monkeypatch.setenv("CORTEX_AGENT_URL", "https://old.example")
+    captured = {}
+    module = types.ModuleType("adapters.ctf.champion_agent")
+
+    def import_module(name):
+        captured["before_dotenv"] = dict(os.environ)
+        os.environ["CTFY_TOKEN"] = "DUMMY_DOTENV_CTFY_TOKEN"
+        os.environ["CORTEX_AGENT_URL"] = "https://dotenv.example"
+        os.environ["OLD_PLATFORM_URL"] = "https://dotenv-old.example"
+        return module
+
+    monkeypatch.setattr(worker.importlib, "import_module", import_module)
+    platform_env = worker.authorized_platform_environment()
+    worker.prepare_environment(
+        tmp_path, authorized_platform_env=platform_env)
+    imported = worker.import_champion_agent(platform_env)
+
+    assert imported is module
+    before = captured["before_dotenv"]
+    assert before["BENCHMARK_TOKEN"] == "DUMMY_CURRENT_PLATFORM_TOKEN"
+    assert before["BENCHMARK_BASE_URL"] == "https://current.example"
+    assert before["CTF_PLATFORM_DOC"] == str(document.resolve())
+    assert "CTFY_TOKEN" not in before
+    assert "CORTEX_AGENT_URL" not in before
+    assert os.environ["BENCHMARK_TOKEN"] == "DUMMY_CURRENT_PLATFORM_TOKEN"
+    assert os.environ["CTF_PLATFORM_TOKEN_ENV"] == "BENCHMARK_TOKEN"
+    assert os.environ["CTF_PLATFORM_DOC"] == str(document.resolve())
+    assert "CTFY_TOKEN" not in os.environ
+    assert "CORTEX_AGENT_URL" not in os.environ
+    assert "OLD_PLATFORM_URL" not in os.environ
 
 
 def test_success_writes_result_flags_evidence_and_purges_platform_credentials(
@@ -96,6 +150,7 @@ def test_success_writes_result_flags_evidence_and_purges_platform_credentials(
         monkeypatch.setenv(key, "platform-secret")
     monkeypatch.setenv("LLM_API_KEY", "llm-key")
     monkeypatch.setenv("CHAMPION_CONTEXT_WINDOW_TOKENS", "64000")
+    monkeypatch.delenv("CTF_PLATFORM_AUTHORIZED", raising=False)
     fake = _fake_champion(monkeypatch, result={
         "answers": {"flag": "FLAG{real_flag_123}"},
         "solved": ["flag"],
@@ -143,6 +198,73 @@ def test_success_writes_result_flags_evidence_and_purges_platform_credentials(
     assert fake.environ["LLM_API_KEY"] == "llm-key"
 
 
+@pytest.mark.parametrize(("run", "answers", "flags", "expected"), [
+    ({"stop_reason": "max_turns"}, {}, [], "no_progress"),
+    ({}, {}, [
+        {"question_id": "q1", "value": "FLAG{one}"},
+        {"question_id": "q2", "value": "FLAG{two}"},
+    ], "progress"),
+    ({}, {"q1": "a", "q2": "b"}, [], "progress"),
+    ({"stop_reason": "done"}, {}, [], "progress"),
+    ({"fully_solved": True}, {}, [], "progress"),
+    ({"solved": ["q1"]}, {}, [], "progress"),
+    ({"stop_reason": "runtime_error", "fully_solved": True},
+     {"q1": "a", "q2": "b"}, [
+         {"question_id": "q1", "value": "FLAG{one}"},
+         {"question_id": "q2", "value": "FLAG{two}"},
+     ], "error"),
+])
+def test_authorized_platform_status_never_reports_solved(
+        monkeypatch, run, answers, flags, expected):
+    monkeypatch.setenv("CTF_PLATFORM_AUTHORIZED", "1")
+
+    status = worker._status_for(run, answers, ["q1", "q2"], flags)
+
+    assert status == expected
+
+
+def test_dummy_platform_token_is_absent_from_worker_artifacts(
+        tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _task(work_dir)
+    for key in (*worker.PLATFORM_ENV_KEYS, *worker.PLATFORM_CONFIG_ENV_KEYS):
+        monkeypatch.delenv(key, raising=False)
+    token = "DUMMY_CURRENT_PLATFORM_TOKEN"
+    document = tmp_path / "current-platform.md"
+    document.write_text("platform API documentation\n", encoding="utf-8")
+    for key, value in {
+            "CTF_PLATFORM_AUTHORIZED": "1",
+            "CTF_PLATFORM_API_STYLE": "legacy",
+            "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
+            "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+            "CTF_PLATFORM_DOC": str(document),
+            "BENCHMARK_BASE_URL": "https://current.example",
+            "BENCHMARK_TOKEN": token,
+    }.items():
+        monkeypatch.setenv(key, value)
+    fake = _fake_champion(monkeypatch, result={
+        "answers": {"flag": "FLAG{real_flag_123}"},
+        "turns": 1,
+        "tool_calls_made": 1,
+    })
+    fake.redact = lambda value: str(value).replace(token, "[REDACTED]")
+    fake.run_bash = lambda *_args, **_kwargs: (
+        f"FLAG{{real_flag_123}} response contained {token}")
+
+    assert worker.main(["--work-dir", str(work_dir), "--timeout", "10"]) == 0
+
+    result = json.loads((work_dir / "result.json").read_text(encoding="utf-8"))
+    flags = json.loads((work_dir / "flags.json").read_text(encoding="utf-8"))
+    assert result["flags"][0]["value"] == "FLAG{real_flag_123}"
+    assert flags == {"flags": result["flags"]}
+    files = [path for path in work_dir.rglob("*") if path.is_file()]
+    for path in files:
+        assert token.encode() not in path.read_bytes(), path.relative_to(work_dir)
+    assert (work_dir / "task.json").is_file()
+    assert (work_dir / result["flags"][0]["evidence_ref"]).is_file()
+
+
 def test_exception_writes_error_result_for_router(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
@@ -167,7 +289,8 @@ def test_timeout_writes_error_result_for_router(tmp_path, monkeypatch):
     module.redact = lambda text: text
     module.run_agent = lambda task, cancel_event=None: (
         time.sleep(0.2) or {"answers": {}})
-    monkeypatch.setattr(worker, "import_champion_agent", lambda: module)
+    monkeypatch.setattr(
+        worker, "import_champion_agent", lambda _authorized=None: module)
 
     code = worker.main(["--work-dir", str(work_dir), "--timeout", "0.05"])
 

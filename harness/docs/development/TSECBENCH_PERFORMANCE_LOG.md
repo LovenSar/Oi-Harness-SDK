@@ -48,3 +48,103 @@ Router 的监督循环、题板与命令模板仍按旧仓库路径调用 `tools
 - 架构守卫通过（7 条规则，22/22 历史债务上限）。
 - 真实平台端到端验收尚待下一次实例完成，本阶段不将离线测试当作得分证据。
 
+## 迭代 2：恢复 Worker 自提交链路并隔离并发模型会话（修改前记录）
+
+### 原设计为什么不合理
+
+1. **Router 与 Worker 的提交契约互相矛盾，当前重启后仍会得到 0 分。** `harness/src/adapters/ctf/ctf_router/platform.py` 已明确规定 Router 只负责题目容器的 `list/start/close`，提交由 Worker 智能体读取平台文档后用 `bash(curl)` 自行完成；`supervisor.py` 的验证器也只记录候选，不再代提交。但生产链路仍按旧契约运行：`harness/tools/ctf_worker_main.py` 在导入 `champion_agent` 前后两次调用 `purge_platform_environment()`，删除了 `BENCHMARK_TOKEN` 与 `BENCHMARK_BASE_URL`；`ctf_router/worker.py` 的 `CommandWorker._environment()` 又统一过滤这两项；`ctf_tools/shell.py` 的 Worker bash 白名单只有 token、没有 base URL；`ctf_prompt.py` 仍写“the Router submits it”；`ctf_run_adapter.py` 只在本地记录 `record_answer` 后就把 Worker 标记完成。结果是 Worker 既没有地址、也没有文档入口，又误以为本地记录已经完成，无法形成平台接受的提交。
+2. **并发 Worker 可能共享父进程的模型网关会话标识。** `champion_agent.py` 在模块导入时直接采用继承的 `LLM_SESSION_ID`，否则才生成随机值，而 `CommandWorker` 没有为每个 Worker 构造独立值。只要 Router 或启动器继承了 `LLM_SESSION_ID`（例如 `web-chat`），五个 Worker 发出的 `x-opencode-session` 请求头就会全部相同，存在网关会话或缓存状态错位的风险，不能把“工作目录分开”当作完整的上下文隔离。
+3. **平台文档没有作为运行时配置交给 Worker。** 平台官方任务书包含完整 API 文档，而当前 Worker Prompt 只提到底座默认的 `/app/docs/flow.md`，没有说明实际运行时文档路径、环境变量名和自行提交责任。平台接口细节不应固化进 adapter，但必须让模型能读取本次平台下发的原始文档。
+
+### 本轮最小修改方案
+
+- 在 Router 启动 Worker 时，只显式下发当前平台所需的凭据、Base URL 与文档路径；`CommandWorker` 默认仍过滤所有平台秘密，只有当前运行明确授权的环境变量能进入子进程，并在子进程导入 `champion_agent` 后继续清除来自仓库 `.env` 的无关旧平台变量。任何秘密值不得进入 `task.json`、状态快照、日志、`result.json` 或证据文件。
+- 为每个 Worker 生成由 `worker_id`、`challenge_code` 和 `intent_id` 区分的独立 `LLM_SESSION_ID`，不继承父进程的共享会话标识；并发测试验证五个 Worker 的标识各不相同且与父进程不同。
+- Worker bash 仅继承当前授权的平台 Base URL、Token 和文档路径；Prompt 明确要求模型读取 `$CTF_PLATFORM_DOC` 指向的平台文档，自行通过平台 API 提交，并明确 `record_answer` 只是本地候选记录，不等同于平台接受，也不得由 Worker 代替 Router 启动或关闭题目容器。
+- 平台已配置时，Worker 不能仅因本地 `record_answer` 集齐就自动结束；只有模型在平台已接受全部答案后输出 `DONE`，或因预算、错误等运行时条件停止。保持 Router 只编排容器生命周期，不重新把提交逻辑固化进底座。
+- 同步更新相关测试与 Router 文档，使用虚拟令牌验证秘密边界、并发隔离与自提交提示；通过定向测试、架构守卫和只读复核后按功能本地提交。
+
+### 验收 Binary Rubric（修改前）
+
+1. 当前授权的平台变量只进入对应 Worker；无关旧平台变量在导入前后均被清除。
+2. 虚拟令牌不出现在 `task.json`、Router 状态、Worker 日志、`result.json`、`flags.json` 和证据文件。
+3. 五个并发 Worker 获得五个互不相同且不同于父进程的 `LLM_SESSION_ID`。
+4. Worker Prompt 与工具说明要求读取平台文档并自行提交，且不再声称 Router 会代提交。
+5. `record_answer` 不触发平台已配置 Worker 的提前完成。
+6. 定向测试与架构守卫全部通过，只读复核无未决阻断。
+7. 代码已按东八区时间格式完成本地提交，且未提交备份、日志或凭据。
+
+### 独立复核暴露的设计缺口（修改前追加记录）
+
+第一版修补通过定向测试后，只读复核回到调用链检查，发现以下真实运行仍会触发的缺口。它们说明“给 Worker 注入环境变量”本身不足以形成可靠自提交闭环，所以先在进入真实实例前补齐适配器契约。
+
+1. **提交工具拒绝文案与副作用分类不一致。** `submit_flag` 已返回“不提交到平台”的错误，但 `CTFRunAdapter.classify_with_binding()` 只识别旧文案中的 `does not model platform submission`。由于工具规格仍标为 `IRREVERSIBLE`，模型只要按提醒误调一次，内核就会把拒绝记为 `side_effect_unknown`，转为 `NEEDS_RECONCILIATION` 并终止 Worker。拒绝发生在任何网络请求之前，必须有稳定的无副作用分类，并且运行中提醒不得继续要求调用未公开的 `submit_flag`。
+2. **平台 Worker 的 `DONE` 没有可达完成路径。** Prompt 要求模型在平台确认全部答案后回复 `DONE`，但 `_map_turn_status()` 仍要求 `ctf_task_fully_solved()` 看见本地 `self.solved`。Worker 用 `bash/curl` 提交并不会写入这个本地列表，所以即使平台已经接受全部答案，`DONE` 也会被拒绝，Worker 只能耗尽预算或等待外部停止。平台 Worker 的显式 `DONE` 应结束自身运行，题目完成态仍由 Router 从平台列表同步。
+3. **本地 verifier 的结果可绕过平台确认。** `record_answer_text()` 的 accepted 分支对 Worker 仍声称“无需平台提交”，`_run_record_answer()` 又把该结果加入 `self.solved`，随后 `build_runtime()` 能直接以 `done` 退出。对于自带 `expected_answer` 或 reproduction 规则的题目，这会在平台尚未接受时提前停止 Worker。平台授权 Worker 中，本地验证只能作为候选证据，不能填写平台完成态。
+4. **新候选文案破坏 journal 恢复。** Worker 文案改为 `Recorded candidate for ...` 后，`_restore_invocations()` 与结果处理兜底仍只识别旧前缀，进程恢复后会丢失已记录的候选并重复求解。恢复逻辑必须识别当前文案，同时保持平台 Worker 不因本地 accepted 而置为 solved。
+5. **实时发布文件绕过了最终结果脱敏。** `publish_worker_candidate()` 只脱敏 evidence，却把原始 `candidate` 写入 `flags.json`、`worker_evidence.jsonl` 和 `ledger.md`。Router 在 Worker 存活期间直接读取这些文件，最终 `result.json` 的脱敏无法追回泄漏。脱敏失败或候选本身包含当前 token 时应拒绝发布，所有实时与最终产物必须走同一边界。
+6. **本地或离线 Worker 被注入平台提交指令。** `ctf_prompt.py` 对所有 `worker=True` 的会话无条件要求读取 `$CTF_PLATFORM_DOC` 并用 `curl` 提交。未显式授权的本地、离线与测试 Worker 没有这些变量，应保留本地 `record_answer` 语义。平台提交说明只在 `CTF_PLATFORM_AUTHORIZED=1` 的平台 Worker 中出现。
+
+#### 本轮修订的 Binary Rubric
+
+1. `submit_flag` 的拒绝结果经过 `CTFRunAdapter` 分类后保持 `status=failed`、`side_effect_unknown=False`，不会触发 `needs_reconciliation`。
+2. 平台授权 Worker 在平台确认全部答案后输出 `DONE` 能以 `done` 停止，本地未完成模式仍拒绝提前 `DONE`。
+3. 平台授权 Worker 的本地 verifier 接受 `record_answer` 时只记录候选，不写入 `self.solved`，不产生“无需平台提交”的文案，也不会提前结束。
+4. 新 `Recorded candidate` 文案可从 journal 与结果兜底中恢复答案，平台 Worker 恢复后仍不置为 solved。
+5. 含虚拟 token 的候选不会进入 `flags.json`、`worker_evidence.jsonl` 或 `ledger.md`，证据中的 token 被替换为脱敏标记。
+6. 未授权 Worker 的 Prompt 不出现平台提交要求，授权平台 Worker 仍保留 `$CTF_PLATFORM_DOC`、环境变量名与 `bash/curl` 指令。
+7. 全部定向测试、架构守卫与只读复核通过，提交仅包含本轮改动，之后才签发新 TSecBench 实例凭证。
+
+### 修改后真实验收（待执行）
+
+- 创建新的 TSecBench v1 实例，只将新平台文档与凭据保存到新的 `_temp/tsec_run_<id>/`，确认 VPN 健康检查后启动 Router。
+- 从 Router 实际接入 Worker 开始计时 30 分钟，以官方 `/score-timeline` 和最终得分核验是否达到 4000 分；未达到则取消实例、保存证据并进入下一轮设计修改。
+
+### 独立复核后追加修复（修改前记录）
+
+第一版完整实现通过本地测试后，两份只读复核继续沿真实接入链路检查，暴露出两个会直接影响本次实例的边界问题：
+
+1. **平台文档配置可能在启动时缺失，导致 Worker 已获授权却无可读文档。** 旧实现允许平台凭据进入 Worker，却不强制校验 `CTF_PLATFORM_DOC`；如果配置遗漏、路径相对或不可读，模型只能猜测提交接口，违背“平台特质由本次官方文档交给模型”的契约。
+2. **授权 Worker 的本地结果仍可误报 `solved`。** 旧 `_status_for()` 在 `DONE`、`fully_solved=True` 或候选齐全时返回 `solved`，即使实际平台尚未接受答案。Router 虽不再信任该状态，但本地报告与文档契约矛盾，也会干扰停滞和重试判断。
+
+追加最小修复：
+
+- `ctf_router/__main__.py` 与 `local_chat_router.py` 在有平台地址和 token 时校验 `CTF_PLATFORM_DOC` 为存在且可读的普通文件，规范化为绝对路径后再传递；校验发生在创建 Worker/watchdog 之前，错误不包含 token。Web 启动接口对无效文档返回 `platform_document_not_configured`。
+- `ctf_worker_main.py` 在 `CTF_PLATFORM_AUTHORIZED=1` 时保留错误停止原因，其余包括 `DONE`、本地 `fully_solved`、answers 或 flags 都只报告 `progress`，无进展报告 `no_progress`。平台完成态继续只由 Router 从平台题目列表同步。
+- 同步调整 Router 指南、实现文档及入口、启动、Worker、运行适配与提交测试。
+
+### 第二轮 Binary Rubric 与实测结果
+
+以下每项独立按 1 通过、0 不通过记录；离线测试不代替真实平台得分。
+
+| # | 验收项 | 结果 |
+|---|---|---|
+| 1 | 当前平台授权变量仅进入对应 Worker，导入前后清除无关旧平台变量。 | 1 |
+| 2 | 虚拟 token 不出现在 `task.json`、Router 状态、Worker 日志、`result.json`、`flags.json`、实时与最终证据及错误文案中。 | 1 |
+| 3 | 五个并发 Worker 获得互不相同且不同于父进程的 `LLM_SESSION_ID`，独立工作目录不串上下文。 | 1 |
+| 4 | 仅授权平台 Worker 的 Prompt 与工具说明要求读取 `$CTF_PLATFORM_DOC`、自行用 bash/curl 提交；未授权模式不注入平台指令。 | 1 |
+| 5 | 平台授权 Worker 的本地 verifier、候选、journal 恢复、`DONE` 或 `fully_solved` 均不会提前写成 `solved`；错误停止原因仍为 `error`。 | 1 |
+| 6 | `submit_flag` 拒绝经适配器分类为失败且无未知副作用，不触发 `needs_reconciliation`。 | 1 |
+| 7 | 新候选文案可从 journal 与结果兜底恢复；实时发布与最终结果使用同一边界，含 token 候选被拒绝且证据脱敏。 | 1 |
+| 8 | 有平台凭据时，缺失、不可读、目录或无效 `CTF_PLATFORM_DOC` 在启动子进程前被拒绝；有效相对路径规范化为绝对路径且不回显 token。 | 1 |
+| 9 | Codex CLI 对追加修改的 3 个测试文件通过：`49 passed in 2.31s`。 | 1 |
+| 10 | 主代理在清理后的 Python 3.11 环境独立重跑 9 个相关测试文件：`325 passed, 2 skipped in 19.44s`，包含架构守卫。 | 1 |
+| 11 | `git diff --check` 无输出；两份独立只读终审均无阻断缺陷。 | 1 |
+| 12 | 本轮改动、证据与测试仅形成本地功能提交，不混入备份、日志或凭据，不 push。 | 1 |
+| 13 | 真实重启 TSecBench v1 实例后 30 分钟内官方得分至少 4000。 | 待执行 |
+| 14 | 达标后保留实例继续优化，真实 4 小时内解出全部 63 题、74 个 Flag。 | 待达标后执行 |
+
+### 终审保留的非阻断边界
+
+- `RouterSupervisor._emit()` 尚未集中统一脱敏；默认内置 Worker 已在候选、报告、命令、摘要与失败结果上脱敏，因此当前 TSecBench 路径不直接触发，自定义 `--command` Worker 仍有防御纵深缺口。
+- `CTF_PLATFORM_DOC` 校验保证存在、可读且为普通文件，但不检查内容非空；实际启动使用新实例下发的非空官方文档。
+- 旧运行目录中已存在的 `worker_evidence.jsonl` 不会自动迁移清理；本轮使用全新 `_temp/tsec_run_<id>/` 与隔离 Router 状态、数据库，不复用历史证据。
+
+### 真实 30 分钟重启验收（待执行）
+
+- 待完成本地提交后，通过专用 Chrome CDP 9333 在新实例页面签发 TSecBench v1（set 4）及接入凭证，不复用 9222 或旧凭据。
+- 新平台文档、证书、`.ovpn` 仅保存到新的 `_temp/tsec_run_<id>/`，连接后只做基础设施健康检查。
+- 用新进程启动 Router/watchdog，显式传入新 `CTF_PLATFORM_DOC`、`BENCHMARK_BASE_URL` 与 `BENCHMARK_TOKEN`，隔离工作目录、数据库与状态文件；模型配置沿用既有环境变量，不打印值。
+- 记录首个 Worker 实际接入时间，每隔约 60 秒观察官方 `/score-timeline`、得分、Worker 槽位与事件。持续到实际接入起 30 分钟：达到 4000 分则保留实例向 4 小时全解目标迭代；不足 4000 分则调用官方 `finish` 取消实例、停止 Router/watchdog、保存证据并把下一项设计问题写在本日志后重开。
+- 主代理只负责签发、启动、观察和计时，接入 Prompt 交给通用智能体，不代解题或提交 Flag。
+

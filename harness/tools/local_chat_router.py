@@ -843,6 +843,21 @@ def platform_config() -> dict[str, Any]:
     return {}
 
 
+def _platform_document_path() -> Path | None:
+    configured = os.environ.get("CTF_PLATFORM_DOC", "").strip()
+    if not configured:
+        return None
+    try:
+        document = Path(configured).expanduser().resolve()
+        if not document.is_file():
+            return None
+        with document.open("rb") as stream:
+            stream.read(1)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return document
+
+
 def worker_command() -> str:
     python = Path(sys.executable).resolve()
     worker = ROOT / "harness" / "tools" / "ctf_worker_main.py"
@@ -891,6 +906,9 @@ def launch(seed_sessions: list[str] | None = None, *,
     config = platform_config()
     if not config:
         return {"ok": False, "reason": "platform_not_configured"}
+    platform_document = _platform_document_path()
+    if platform_document is None:
+        return {"ok": False, "reason": "platform_document_not_configured"}
     if current.get("stopped") or current.get("halted") or current.get("task_finished"):
         # An explicit launch after a finished run must not be mistaken for a
         # watchdog retirement signal. Keep the old snapshot for inspection,
@@ -963,10 +981,15 @@ def launch(seed_sessions: list[str] | None = None, *,
         python, "-m", "adapters.ctf.ctf_router.watchdog",
         "--spec", str(spec_path),
     ]
+    launch_environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [str(SOURCE_ROOT), str(ROOT), os.environ.get("PYTHONPATH", "")]),
+        "CTF_PLATFORM_DOC": str(platform_document),
+    }
     try:
         process = subprocess.Popen(
-            watchdog_command, cwd=str(ROOT), env={**os.environ, "PYTHONPATH": os.pathsep.join(
-                [str(SOURCE_ROOT), str(ROOT), os.environ.get("PYTHONPATH", "")])},
+            watchdog_command, cwd=str(ROOT), env=launch_environment,
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             **popen_options)
     except OSError as exc:

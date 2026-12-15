@@ -20,10 +20,15 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
+from oi_core.storage import atomic as _atomic
+_ORIGINAL_PARSE_ENV_FILE = _atomic.parse_env_file
+
 spec = importlib.util.spec_from_file_location(
     "champion_agent", Path(__file__).resolve().parents[3] / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")
 agent = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(agent)
+with patch.object(_atomic, "parse_env_file", return_value={}):
+    spec.loader.exec_module(agent)
+agent.parse_env_file = _ORIGINAL_PARSE_ENV_FILE
 
 from harness.tools.kb import kb_index
 
@@ -52,6 +57,61 @@ def setup_env(self):
 
 
 class AgentLoopTests(unittest.TestCase):
+    def test_redact_covers_the_selected_custom_platform_token(self):
+        token = "DUMMY_CUSTOM_PLATFORM_TOKEN"
+        with patch.dict(os.environ, {
+                "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_PLATFORM_AUTH",
+                "CUSTOM_PLATFORM_AUTH": token}):
+            self.assertEqual(agent.redact(f"response {token}"),
+                             "response [REDACTED]")
+
+    def test_platform_configured_accepts_benchmark_base_and_token(self):
+        with patch.dict(os.environ, {
+                "BENCHMARK_BASE_URL": "https://benchmark.example",
+                "BENCHMARK_TOKEN": "DUMMY_BENCHMARK_TOKEN"}, clear=True):
+            self.assertTrue(agent.platform_configured())
+
+    def test_worker_bash_inherits_only_authorized_platform_configuration(self):
+        values = {
+            "CTFY_WORKER_MODE": "1",
+            "CTF_PLATFORM_AUTHORIZED": "1",
+            "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
+            "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+            "BENCHMARK_BASE_URL": "https://current.example",
+            "BENCHMARK_TOKEN": "DUMMY_CURRENT_PLATFORM_TOKEN",
+            "CTF_PLATFORM_DOC": "/docs/current-platform.md",
+            "CTFY_TOKEN": "DUMMY_STALE_CTFY_TOKEN",
+            "CTFY_PLATFORM_URL": "https://stale.example",
+            "CORTEX_AGENT_TOKEN": "DUMMY_STALE_CORTEX_TOKEN",
+        }
+        script = (
+            "import json, os; print(json.dumps([os.getenv('BENCHMARK_BASE_URL'), "
+            "bool(os.getenv('BENCHMARK_TOKEN')), os.getenv('CTF_PLATFORM_DOC'), "
+            "os.getenv('CTFY_TOKEN'), os.getenv('CORTEX_AGENT_TOKEN')]))")
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, values):
+            output = agent.run_bash(
+                "python -c " + shlex.quote(script), work_dir=temporary,
+                tool_history=[])
+        observed = json.loads(output)
+        self.assertEqual(observed[:2], ["https://current.example", True])
+        self.assertTrue(observed[2].replace("\\", "/").endswith(
+            "/docs/current-platform.md"))
+        self.assertEqual(observed[3:], [None, None])
+
+        non_worker_script = (
+            "import json, os; print(json.dumps([bool(os.getenv('CTFY_TOKEN')), "
+            "os.getenv('CTFY_PLATFORM_URL')]))")
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, {
+                    "CTFY_WORKER_MODE": "",
+                    "CTFY_TOKEN": "DUMMY_LOCAL_CTFY_TOKEN",
+                    "CTFY_PLATFORM_URL": "https://local-ctfy.example"}):
+            output = agent.run_bash(
+                "python -c " + shlex.quote(non_worker_script),
+                work_dir=temporary, tool_history=[])
+        self.assertEqual(json.loads(output), [True, "https://local-ctfy.example"])
+
     def setUp(self):
         self.root = setup_env(self)
         self._runtime_patch = patch.dict(os.environ, {"CHAMPION_RUNTIME": "core"})
@@ -513,16 +573,16 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(call, {"tool": "bash", "command": "id"})
 
     def test_submit_flag_refuses_and_points_at_the_platform_doc(self):
-        """The harness does not post platform submissions any more.
-
-        The platform endpoint, request body and receipt semantics are runtime
-        contracts, so the model submits itself. The helper only keeps the
-        platform-neutral checks: the answer must be non-empty and not a
-        placeholder.
-        """
+        """The harness refuses platform submission before any side effect."""
         result = agent.submit_flag("FLAG{uct_wins_2026}", "flag")
-        self.assertIn("does not model platform submission", result)
-        self.assertIn("Submit it yourself", result)
+        self.assertTrue(result.startswith("Error: [not started]"))
+        self.assertIn("does not submit to the platform", result)
+        self.assertIn("$CTF_PLATFORM_DOC", result)
+        self.assertIn("bash/curl", result)
+        self.assertIn("CTF_PLATFORM_BASE_ENV", result)
+        self.assertIn("CTF_PLATFORM_TOKEN_ENV", result)
+        self.assertNotIn("unique_code", result)
+        self.assertNotIn("POST", result)
 
     def test_mcp_call_uses_the_platform_client(self):
         class FakeClient:
@@ -556,7 +616,7 @@ class AgentLoopTests(unittest.TestCase):
         """No platform client is consulted: the model owns the submission."""
         with patch.object(agent, "ctfy_api") as api:
             result = agent.submit_flag("FLAG{uct_wins_2026}", "flag")
-        self.assertIn("does not model platform submission", result)
+        self.assertIn("does not submit to the platform", result)
         api.assert_not_called()
 
     def test_submit_flag_rejects_an_empty_answer(self):
@@ -598,6 +658,63 @@ class AgentLoopTests(unittest.TestCase):
             self.assertFalse(agent.publish_worker_candidate("flag", "not-a-flag"))
             self.assertTrue(agent.publish_worker_candidate(
                 "flag", "not-a-flag", allow_text=True))
+
+    def test_worker_candidate_refuses_current_platform_token(self):
+        token = "DUMMY_CURRENT_PLATFORM_TOKEN"
+        with patch.dict(os.environ, {
+                "CTFY_WORKER_MODE": "1",
+                "CTF_PLATFORM_TOKEN_ENV": "CTF_TEST_PLATFORM_TOKEN",
+                "CTF_TEST_PLATFORM_TOKEN": token}, clear=False):
+            candidate = f"FLAG{{{token}}}"
+            self.assertFalse(agent.publish_worker_candidate("flag", candidate))
+        self.assertFalse((self.root / agent.WORKER_FLAGS_FILE).exists())
+        self.assertFalse((self.root / agent.WORKER_EVIDENCE_FILE).exists())
+
+    def test_worker_candidate_redacts_evidence_and_existing_flags(self):
+        token = "DUMMY_CURRENT_PLATFORM_TOKEN"
+        flags_path = self.root / agent.WORKER_FLAGS_FILE
+        flags_path.write_text(json.dumps({"flags": [{
+            "value": f"FLAG{{old-{token}}}", "question_id": "flag",
+            "evidence_ref": f"worker-{token}.jsonl"}]}), encoding="utf-8")
+        with patch.dict(os.environ, {
+                "CTFY_WORKER_MODE": "1",
+                "CTF_PLATFORM_TOKEN_ENV": "CTF_TEST_PLATFORM_TOKEN",
+                "CTF_TEST_PLATFORM_TOKEN": token}, clear=False):
+            with patch.object(agent, "append_tool_line",
+                              wraps=agent.append_tool_line) as append_line:
+                self.assertTrue(agent.publish_worker_candidate(
+                    "flag", "FLAG{fresh_candidate}",
+                    evidence=f"observed token {token}"))
+
+        flags_text = flags_path.read_text(encoding="utf-8")
+        evidence_text = (self.root / agent.WORKER_EVIDENCE_FILE).read_text(
+            encoding="utf-8")
+        ledger_text = (self.root / "ledger.md").read_text(encoding="utf-8")
+        self.assertNotIn(token, flags_text)
+        self.assertNotIn(token, evidence_text)
+        self.assertIn("[REDACTED]", flags_text)
+        self.assertIn("[REDACTED]", evidence_text)
+        self.assertNotIn(token, ledger_text)
+        self.assertIn("[REDACTED]", ledger_text)
+        append_line.assert_called_once()
+        self.assertNotIn(token, append_line.call_args.kwargs["output"])
+        self.assertNotIn(token, str(append_line.call_args.kwargs["values"]))
+
+    def test_worker_candidate_rejects_changed_or_failed_redaction(self):
+        values = {
+            "CTFY_WORKER_MODE": "1",
+            "CTF_PLATFORM_TOKEN_ENV": "CTF_TEST_PLATFORM_TOKEN",
+            "CTF_TEST_PLATFORM_TOKEN": "DUMMY_CURRENT_PLATFORM_TOKEN",
+        }
+        with patch.dict(os.environ, values, clear=False):
+            with patch.object(agent, "redact", return_value="[REDACTED]"):
+                self.assertFalse(agent.publish_worker_candidate(
+                    "flag", "FLAG{changed}", allow_text=True))
+            with patch.object(agent, "redact", side_effect=RuntimeError("redact")):
+                self.assertFalse(agent.publish_worker_candidate(
+                    "flag", "FLAG{plain}", allow_text=True))
+        self.assertFalse((self.root / agent.WORKER_FLAGS_FILE).exists())
+        self.assertFalse((self.root / agent.WORKER_EVIDENCE_FILE).exists())
 
     def test_worker_command_guard_blocks_destructive_and_unbounded_commands(self):
         remove = "r" + "m"
@@ -688,7 +805,9 @@ class AgentLoopTests(unittest.TestCase):
             "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
             "pathlib.Path('child.pid').write_text(str(p.pid)); time.sleep(30)")
         command = "python -c " + shlex.quote(snippet)
-        script = ("from adapters.ctf import champion_agent; champion_agent.run_bash("
+        script = ("from oi_core.storage import atomic; "
+                  "atomic.parse_env_file = lambda _path: {}; "
+                  "from adapters.ctf import champion_agent; champion_agent.run_bash("
                   f"{command!r}, timeout=30, work_dir={str(self.root)!r}, "
                   "tool_history=[])")
         env = dict(os.environ, CTFY_WORKER_MODE="1")
@@ -727,8 +846,8 @@ class AgentLoopTests(unittest.TestCase):
                           return_value={"correct": False, "attempts_remaining": 0}):
             first = agent.submit_flag("wrong", "flag")
             second = agent.submit_flag("again", "flag")
-        self.assertIn("does not model platform submission", first)
-        self.assertIn("does not model platform submission", second)
+        self.assertIn("does not submit to the platform", first)
+        self.assertIn("does not submit to the platform", second)
         self.assertEqual(agent._attempt_counts, {})
 
     def test_kb_search_unavailable_reports_it(self):
@@ -818,7 +937,7 @@ class AgentLoopTests(unittest.TestCase):
                               "mode": "single_select", "choices": ["idor", "xss"]}]
         (self.root / "task.json").write_text(json.dumps(task))
         result = agent.submit_flag("a01", "technique")
-        self.assertIn("does not model platform submission", result)
+        self.assertIn("does not submit to the platform", result)
 
     def test_llm_does_not_retry_authentication_failures(self):
         for error in ("HTTP Error 401: Unauthorized", "HTTP Error 403: Forbidden",

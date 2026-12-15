@@ -273,7 +273,12 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
                           budget_scale=args.budget_scale)
     platform = _build_platform(args, token)
     verifier = FlagVerifier(board, platform)
-    executor = CommandWorker(args.command, work_root=args.work_root)
+    style = _resolve_api_style(args)
+    token_env = _resolve_token_env(args, style)
+    executor = CommandWorker(
+        args.command, work_root=args.work_root,
+        platform_env=_worker_platform_environment(
+            args, token, style=style, token_env=token_env))
     status_path = (args.status or
                    str(Path(args.db).with_name("router_status.json")))
     commander = None
@@ -331,6 +336,45 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
     result["status_path"] = str(status_path)
     result["seeded_sessions"] = seeded
     return result
+
+
+def _worker_platform_environment(args, token: str, *, style: str,
+                                 token_env: str) -> dict[str, str]:
+    """Authorize only this run's platform settings for its Workers."""
+    base_env = ("CTFY_PLATFORM_URL" if style == API_STYLE_CTFY
+                else "BENCHMARK_BASE_URL")
+    base_url = str(getattr(args, "platform_base", "") or "").strip()
+    token_value = str(token or "").strip()
+    if not base_url or not token_value:
+        return {}
+    environment = {
+        "CTF_PLATFORM_AUTHORIZED": "1",
+        "CTF_PLATFORM_API_STYLE": style,
+        "CTF_PLATFORM_BASE_ENV": base_env,
+        "CTF_PLATFORM_TOKEN_ENV": token_env,
+        base_env: base_url,
+        token_env: token_value,
+    }
+    competition_id = str(
+        getattr(args, "competition_id", "") or "").strip()
+    if style == API_STYLE_CTFY and competition_id:
+        environment["CTF_PLATFORM_COMPETITION_ID"] = competition_id
+    document = str(os.environ.get("CTF_PLATFORM_DOC", "") or "").strip()
+    if not document:
+        raise ValueError(
+            "CTF_PLATFORM_DOC is required when platform credentials are configured")
+    try:
+        document_path = Path(document).expanduser().resolve()
+        if not document_path.is_file():
+            raise ValueError(
+                "CTF_PLATFORM_DOC must name an existing readable regular file")
+        with document_path.open("rb") as stream:
+            stream.read(1)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError(
+            "CTF_PLATFORM_DOC must name an existing readable regular file") from None
+    environment["CTF_PLATFORM_DOC"] = str(document_path)
+    return environment
 
 
 def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,

@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
@@ -461,8 +463,9 @@ def test_worker_detail_aggregates_tool_and_latency_stats(monkeypatch, tmp_path):
     assert stats["context_peak_tokens"] == 1234
 
 
+@pytest.mark.parametrize("relative_document", [False, True])
 def test_launch_archives_a_finished_status_before_watchdog_start(
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, relative_document):
     status = tmp_path / "router_status.json"
     status.write_text(json.dumps({
         "schema": 1, "pid": 123, "updated_ts": time.time(),
@@ -474,7 +477,15 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
     monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
     monkeypatch.setenv("CTFY_TOKEN", "token")
     monkeypatch.setenv("CTFY_COMPETITION_ID", "comp")
+    document = tmp_path / "platform.md"
+    document.write_text("platform API documentation\n", encoding="utf-8")
+    if relative_document:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("CTF_PLATFORM_DOC", "platform.md")
+    else:
+        monkeypatch.setenv("CTF_PLATFORM_DOC", str(document))
     calls = []
+    launch_environments = []
 
     class FakeProcess:
         pid = 4321
@@ -484,6 +495,7 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
 
     def fake_popen(argv, **kwargs):
         calls.append(list(argv))
+        launch_environments.append(kwargs["env"])
         return FakeProcess()
 
     clock = [0.0]
@@ -505,6 +517,38 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
         (tmp_path / "router_watchdog_spec.json").read_text(encoding="utf-8"))
     assert spec["status_path"] == str(status)
     assert spec["stale_seconds"] == local_chat_router.WATCHDOG_STALE_SECONDS
+    assert launch_environments[0]["CTF_PLATFORM_DOC"] == str(document.resolve())
+
+
+@pytest.mark.parametrize("document_kind", ["missing", "nonexistent", "directory"])
+def test_launch_rejects_missing_or_invalid_platform_document_without_starting(
+        monkeypatch, tmp_path, document_kind):
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(tmp_path / "router_status.json"))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(tmp_path / "router.sqlite3"))
+    monkeypatch.setenv("CTF_ROUTER_WORK_ROOT", str(tmp_path / "work"))
+    monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
+    monkeypatch.setenv("CTFY_TOKEN", "token")
+    monkeypatch.setenv("CTFY_COMPETITION_ID", "comp")
+    if document_kind == "missing":
+        monkeypatch.delenv("CTF_PLATFORM_DOC", raising=False)
+    elif document_kind == "nonexistent":
+        monkeypatch.setenv("CTF_PLATFORM_DOC", str(tmp_path / "missing.md"))
+    else:
+        document = tmp_path / "directory"
+        document.mkdir()
+        monkeypatch.setenv("CTF_PLATFORM_DOC", str(document))
+    starts = []
+
+    def fake_popen(*args, **kwargs):
+        starts.append((args, kwargs))
+        raise AssertionError("watchdog must not start without a readable document")
+
+    monkeypatch.setattr(local_chat_router.subprocess, "Popen", fake_popen)
+
+    result = local_chat_router.launch([])
+
+    assert result == {"ok": False, "reason": "platform_document_not_configured"}
+    assert starts == []
 
 
 def test_a_worker_update_reads_as_a_sentence_not_telemetry(monkeypatch, tmp_path):

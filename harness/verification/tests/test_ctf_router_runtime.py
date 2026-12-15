@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.error
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -1192,15 +1193,21 @@ def test_state_changes_are_audited_and_the_token_never_appears(
     monkeypatch.setenv("CTFY_KB_DIR", str(kb_root))
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
+    current_token = "DUMMY_CURRENT_PLATFORM_TOKEN"
+    platform.token = current_token
     worker = FakeWorker([{
         "status": "progress", "artifacts": ["notes.md"],
         "flags": [{"value": "flag{audited}", "question_id": "q1",
                    "evidence_ref": "notes.md"}],
     }])
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
+    status_path = tmp_path / "router_status.json"
+    worker_root = tmp_path / "workers"
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), work_root=worker_root,
+        status_path=status_path)
     supervisor.tick()   # start worker-1
     supervisor.tick()   # record the flag candidate
-    platform.submit("C1", "flag{audited}")   # the worker submits itself
+    platform.submit("C1", "flag{audited}")   # simulate Worker bash/curl submission
     supervisor.tick()   # sync the listing, solve, archive, close
 
     events = board.events()
@@ -1228,7 +1235,8 @@ def test_state_changes_are_audited_and_the_token_never_appears(
     assert "C1" in text
     assert "flag{audited}" not in text
     assert "[REDACTED]" in text or "Confirmed facts" in text
-    assert platform.token not in json.dumps(events)
+    assert current_token not in json.dumps(events)
+    assert current_token not in status_path.read_text(encoding="utf-8")
     for metric in ("started", "closed", "solved", "handoff", "stagnated",
                    "duplicate_intent", "calls", "input_tokens",
                    "cache_read_tokens"):
@@ -1492,6 +1500,108 @@ def test_command_worker_reads_structured_files(tmp_path):
     assert final.context_tokens == 321
     assert "notes.md" in final.artifacts
     assert [fact.fact_id for fact in final.facts] == ["f1"]
+
+
+def test_command_worker_authorizes_platform_env_and_isolates_five_sessions(
+        tmp_path, monkeypatch):
+    parent_session = "shared-parent-session"
+    monkeypatch.setenv("LLM_SESSION_ID", parent_session)
+    monkeypatch.setenv("BENCHMARK_TOKEN", "stale-parent-token")
+    monkeypatch.setenv("CTFY_TOKEN", "stale-other-platform-token")
+    monkeypatch.setenv("CORTEX_AGENT_URL", "https://stale.example")
+    current_token = "DUMMY_CURRENT_PLATFORM_TOKEN"
+    platform_env = {
+        "CTF_PLATFORM_AUTHORIZED": "1",
+        "CTF_PLATFORM_API_STYLE": "legacy",
+        "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
+        "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+        "CTF_PLATFORM_DOC": "/docs/current-platform.md",
+        "BENCHMARK_BASE_URL": "https://current.example",
+        "BENCHMARK_TOKEN": current_token,
+    }
+    environments = []
+
+    class FinishedProcess:
+        pid = 1234
+
+        def poll(self):
+            return 0
+
+    def fake_popen(_args, **kwargs):
+        environments.append(kwargs["env"])
+        return FinishedProcess()
+
+    executor = CommandWorker(
+        [sys.executable, "-c", "pass"], work_root=tmp_path,
+        extra_env={"CTFY_TOKEN": "stale-extra-token"},
+        platform_env=platform_env, popen_factory=fake_popen)
+    handles = []
+    for index in range(5):
+        task = WorkerTask(
+            worker_id=f"worker-{index + 1}",
+            challenge_code=f"C{index + 1}",
+            intent_id=f"intent-{index + 1}",
+            work_dir=tmp_path / f"C{index + 1}", budget_seconds=10)
+        handles.append(executor.start(task))
+    for handle in handles:
+        handle.poll()
+
+    sessions = [environment["LLM_SESSION_ID"] for environment in environments]
+    assert len(set(sessions)) == 5
+    assert parent_session not in sessions
+    assert all("ctf-worker-" in session for session in sessions)
+    for environment in environments:
+        assert environment["BENCHMARK_BASE_URL"] == "https://current.example"
+        assert environment["BENCHMARK_TOKEN"] == current_token
+        assert environment["CTF_PLATFORM_DOC"] == "/docs/current-platform.md"
+        assert "CTFY_TOKEN" not in environment
+        assert "CORTEX_AGENT_URL" not in environment
+    assert sessions[0] == executor._environment(executor.starts[0])["LLM_SESSION_ID"]
+    for task in executor.starts:
+        task_text = (Path(task.work_dir) / "task.json").read_text(
+            encoding="utf-8")
+        assert current_token not in task_text
+
+
+def test_worker_log_redacts_the_current_platform_token(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    token = "DUMMY_LOG_PLATFORM_TOKEN"
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(root / 'harness' / 'src')!r}); "
+        "from oi_core.storage import atomic; "
+        "atomic.parse_env_file = lambda _path: {}; "
+        "from adapters.ctf import champion_agent; "
+        "champion_agent.log('platform response contained ' + "
+        "__import__('os').environ['BENCHMARK_TOKEN'])")
+    executor = CommandWorker(
+        [sys.executable, "-c", code], work_root=tmp_path,
+        platform_env={
+            "CTF_PLATFORM_AUTHORIZED": "1",
+            "CTF_PLATFORM_API_STYLE": "legacy",
+            "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
+            "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+            "CTF_PLATFORM_DOC": "/docs/current.md",
+            "BENCHMARK_BASE_URL": "https://current.example",
+            "BENCHMARK_TOKEN": token,
+        })
+    task = WorkerTask(
+        worker_id="worker-log", challenge_code="C-log", intent_id="i-log",
+        work_dir=tmp_path / "C-log", budget_seconds=10)
+    handle = executor.start(task)
+    report = None
+    deadline = time.time() + 15
+    while time.time() < deadline and report is None:
+        report = handle.poll()
+        if report is None:
+            time.sleep(0.02)
+
+    assert report is not None
+    log = (Path(task.work_dir) / "worker.log").read_text(encoding="utf-8")
+    task_text = (Path(task.work_dir) / "task.json").read_text(encoding="utf-8")
+    assert "[REDACTED]" in log
+    assert token not in log
+    assert token not in task_text
 
 
 def test_command_worker_does_not_create_a_console_window_on_windows(

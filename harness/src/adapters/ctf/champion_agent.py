@@ -63,8 +63,25 @@ def _forward_champion_oi_env() -> None:
 _forward_champion_oi_env()
 
 from oi_core.storage.atomic import (atomic_json, parse_env_file, read_artifact,
-                             redact, resolve_env_path, trial_records)
+                             redact as _base_redact, resolve_env_path,
+                             trial_records)
 from adapters.ctf.http_support import HTTP_TIMING, current_timing, request_json
+
+
+def _current_platform_token() -> str:
+    token_env = str(os.environ.get("CTF_PLATFORM_TOKEN_ENV") or
+                    "BENCHMARK_TOKEN").strip()
+    return os.environ.get(token_env, "")
+
+
+def redact(value: Any, secrets=()) -> Any:
+    """Redact general secrets plus the token selected for this platform run."""
+    extra = ([secrets] if isinstance(secrets, str)
+             else list(secrets or ()))
+    token = _current_platform_token()
+    if token:
+        extra.append(token)
+    return _base_redact(value, extra)
 
 try:
     from oi_core.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
@@ -594,36 +611,43 @@ def harvest_output(bb: dict, output: str):
 def publish_worker_candidate(question_id: str, value: Any,
                              evidence: str = "",
                              allow_text: bool = False) -> bool:
-    """Expose one confirmed flag to the Router while the worker is still alive.
+    """Publish a safe local candidate for Router polling, not platform acceptance.
 
-    Worker mode deliberately disables platform submission. Writing the
-    candidate to ``flags.json`` immediately lets ``CommandWorkerHandle`` poll
-    it, verify it, and stop this process as soon as the platform accepts it.
-    Without this early hand-off, a flag found on turn 6 can leave the worker
-    running for the remaining turns.
+    Candidate values that contain secrets or change under redaction are refused.
+    Evidence and existing flag records are redacted before they are written.
     """
     if not worker_mode() or not isinstance(value, str):
         return False
     candidate = value.strip()
     if not candidate:
         return False
+    token = _current_platform_token()
+    if token and token in candidate:
+        return False
+    try:
+        safe_candidate = redact(candidate)
+    except Exception:
+        return False
+    if not isinstance(safe_candidate, str) or safe_candidate != candidate:
+        return False
     if not allow_text and not FLAG_RE.search(candidate):
         return False
     if is_placeholder_flag is not None and is_placeholder_flag(candidate):
         return False
+
     question_id = str(question_id or "").strip()
     try:
-        excerpt = redact(str(evidence or candidate))
+        safe_question_id = redact(question_id)
+        raw_excerpt = str(evidence or candidate)
+        excerpt = redact(raw_excerpt)
+        if not isinstance(safe_question_id, str) or not isinstance(excerpt, str):
+            return False
+        if token:
+            excerpt = excerpt.replace(token, "[REDACTED]")
     except Exception:
-        excerpt = candidate
-    excerpt = excerpt[:4000]
-    try:
-        with (WORK_DIR / WORKER_EVIDENCE_FILE).open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({
-                "question_id": question_id, "value": candidate,
-                "evidence": excerpt}, ensure_ascii=False) + "\n")
-    except OSError:
         return False
+    excerpt = excerpt[:4000]
+
     path = WORK_DIR / WORKER_FLAGS_FILE
     existing: list[dict[str, str]] = []
     try:
@@ -635,6 +659,12 @@ def publish_worker_candidate(question_id: str, value: Any,
                 item = {"value": item}
             if not isinstance(item, dict):
                 continue
+            try:
+                item = redact(item)
+            except Exception:
+                return False
+            if not isinstance(item, dict):
+                return False
             item_value = str(item.get("value") or item.get("flag") or "").strip()
             if not item_value:
                 continue
@@ -645,19 +675,21 @@ def publish_worker_candidate(question_id: str, value: Any,
             })
     except (OSError, ValueError):
         existing = []
-    if any(item["value"] == candidate and item["question_id"] == question_id
-           for item in existing):
-        return True
-    existing.append({"value": candidate, "question_id": question_id,
-                     "evidence_ref": WORKER_EVIDENCE_FILE})
+
+    if not any(item["value"] == candidate
+               and item["question_id"] == safe_question_id
+               for item in existing):
+        existing.append({"value": candidate, "question_id": safe_question_id,
+                         "evidence_ref": WORKER_EVIDENCE_FILE})
     try:
+        with (WORK_DIR / WORKER_EVIDENCE_FILE).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({
+                "question_id": safe_question_id, "value": candidate,
+                "evidence": excerpt}, ensure_ascii=False) + "\n")
         atomic_json(path, {"flags": existing})
     except OSError:
         return False
     if append_tool_line is not None:
-        # The Router polls flags.json, while the external notes/ledger panel
-        # reads ledger.md. Publish the claim to both immediately so a found
-        # flag is visible before the worker's final report.
         append_tool_line(
             WORK_DIR, tool="flag_candidate", status="claimed",
             output=excerpt, values=[candidate])
@@ -914,7 +946,12 @@ def llm(messages, max_tokens=None, timeout=None, cancel_event=None, attempt_guar
 # ── 平台 API ─────────────────────────────────────────────────────────────
 def platform_configured():
     """True when a platform endpoint and credentials are present."""
-    return bool(os.environ.get("CORTEX_AGENT_URL") or
+    base_env = str(os.environ.get("CTF_PLATFORM_BASE_ENV") or
+                   "BENCHMARK_BASE_URL").strip()
+    token_env = str(os.environ.get("CTF_PLATFORM_TOKEN_ENV") or
+                    "BENCHMARK_TOKEN").strip()
+    return bool((os.environ.get(base_env) and os.environ.get(token_env)) or
+                os.environ.get("CORTEX_AGENT_URL") or
                 (os.environ.get("CTFY_PLATFORM_URL")
                  and os.environ.get("CTFY_TOKEN")))
 
@@ -1056,15 +1093,12 @@ def submit_flag(flag, question_id="", *, cancel_event=None, deadline=None):
     error = answer_shape_error(task, question_id or "flag", flag)
     if error:
         return error
-    code = str((task.get("challenge") or {}).get("id") or "")
-    docs = os.environ.get("CTF_PLATFORM_DOC") or "/app/docs/flow.md"
-    token_env = os.environ.get("CTF_PLATFORM_TOKEN_ENV") or "BENCHMARK_TOKEN"
-    base_env = os.environ.get("CTF_PLATFORM_BASE_ENV") or "BENCHMARK_BASE_URL"
     return (
-        "Error: the harness does not model platform submission. "
-        f"Submit it yourself: read {docs}, then POST the submit endpoint with "
-        f"unique_code={code!r} and this flag, authenticating with ${token_env} "
-        f"against ${base_env}. Treat the HTTP status and body as the verdict."
+        "Error: [not started] this tool does not submit to the platform. Read "
+        "$CTF_PLATFORM_DOC and use bash/curl according to that documentation, "
+        "referencing the URL and token variables named by "
+        "$CTF_PLATFORM_BASE_ENV and $CTF_PLATFORM_TOKEN_ENV. Keep the token "
+        "out of tool output. Use the platform response to determine acceptance."
     )
 
 
@@ -1863,9 +1897,6 @@ def _run_agent(task, cancel_event=None, browser_state=None, run_lease=None) -> d
     if core_plan is not None and format_plan is not None:
         system_prompt += "\n\n## Execution Plan\n" + format_plan(core_plan)
     messages = [{"role": "system", "content": system_prompt}]
-    _submission_state().exhausted.update(
-        str(q.get("id")) for q in task.get("questions", [])
-        if q.get("id") and q.get("attempts_remaining") == 0)
     limit = turn_limit(task)
 
     return _run_agent_core(task, seed, bb, state, messages, started, limit,

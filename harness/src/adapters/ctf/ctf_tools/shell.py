@@ -360,11 +360,24 @@ def run_bash(command: Any, timeout: Any = 60, *,
     wait_timed_out = False
     env_keys = {
         "PATH", "HOME", "TERM", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT",
-        "COMSPEC", "PATHEXT", "BENCHMARK_TOKEN"}
-    if not is_worker:
+        "COMSPEC", "PATHEXT"}
+    if is_worker:
+        if os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1":
+            env_keys.update({
+                "CTF_PLATFORM_AUTHORIZED", "CTF_PLATFORM_API_STYLE",
+                "CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV",
+                "CTF_PLATFORM_COMPETITION_ID", "CTF_PLATFORM_DOC",
+                "BENCHMARK_BASE_URL", "BENCHMARK_TOKEN",
+            })
+            for name_key in ("CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV"):
+                configured_name = str(os.environ.get(name_key) or "").strip()
+                if configured_name:
+                    env_keys.add(configured_name)
+    else:
         # The local commander may call the platform API directly. Router
-        # workers stay isolated; only the interactive console gets the token.
-        env_keys.update({"CTFY_TOKEN", "CTFY_PLATFORM_URL", "CTFY_BASE_URL",
+        # workers receive their platform settings through the explicit config.
+        env_keys.update({"BENCHMARK_TOKEN", "CTFY_TOKEN",
+                         "CTFY_PLATFORM_URL", "CTFY_BASE_URL",
                          "CTFY_COMPETITION_ID"})
     env = {k: v for k, v in os.environ.items() if k in env_keys}
     # Keep Python children on UTF-8 even when the host console is GBK. Without

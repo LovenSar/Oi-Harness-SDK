@@ -2,9 +2,9 @@
 
 Workers are the only place where challenge-specific work happens. Each worker
 gets its own ``work/<challenge_code>/`` directory, a ``task.json`` without any
-platform credential, and its own process group. The router reads only the
-structured ``result.json`` and ``flags.json`` files; standard output is not a
-control channel.
+platform credential, and its own process group. Its subprocess environment
+may receive only the current run's explicitly authorized platform settings.
+The router reads structured reports; standard output is not a control channel.
 
 This module defines the protocols the router depends on, a deterministic fake
 for tests, and a subprocess skeleton for production wiring. The production
@@ -53,11 +53,18 @@ JOURNAL_LEASES_DIR = "runtime.sqlite3.leases"
 HISTORY_DIR = "history"
 MAX_STRUCTURED_FILE = 4 * 1024 * 1024
 
-# Do not hand platform credentials or the platform base URL to a worker.
+# Platform settings are denied by default. The router CLI may pass one
+# explicitly constructed environment for the current platform run.
 PLATFORM_SECRET_MARKERS = (
-    "BENCHMARK_TOKEN", "CTFY_TOKEN", "CORTEX_AGENT_TOKEN", "PLATFORM_URL",
-    "BENCHMARK_BASE_URL",
+    "BENCHMARK_", "CTFY_TOKEN", "CTFY_PLATFORM_", "CTFY_BASE_URL",
+    "CTFY_COMPETITION_ID",
+    "CORTEX_AGENT_", "PLATFORM_", "CTF_PLATFORM_",
 )
+
+
+def _is_platform_environment_variable(key: str) -> bool:
+    upper = str(key).upper()
+    return any(marker in upper for marker in PLATFORM_SECRET_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -415,14 +422,15 @@ class CommandWorker:
     """Start one configured command per worker with an isolated environment.
 
     ``command`` accepts ``{work_dir}``, ``{challenge_code}``, ``{worker_id}``,
-    ``{intent_id}``, and ``{task_json}`` placeholders. The process receives no
-    ``BENCHMARK_TOKEN``, ``CTFY_TOKEN``, or platform base URL.
+    ``{intent_id}``, and ``{task_json}`` placeholders. Platform settings are
+    filtered from the inherited environment unless explicitly authorized.
     """
 
     def __init__(self, command: str | Sequence[str], *, work_root: str | Path = "work",
                  timeout_seconds: float | None = None,
                  kill_grace_seconds: float = 5.0, clock=time.monotonic,
                  extra_env: Mapping[str, str] | None = None,
+                 platform_env: Mapping[str, str] | None = None,
                  popen_factory=subprocess.Popen):
         if isinstance(command, str):
             command = shlex.split(command, posix=(os.name != "nt"))
@@ -435,6 +443,9 @@ class CommandWorker:
         self.kill_grace_seconds = float(kill_grace_seconds)
         self._clock = clock
         self._extra_env = dict(extra_env or {})
+        self._platform_env = {
+            str(key): str(value) for key, value in (platform_env or {}).items()
+        }
         self._popen = popen_factory
         self.starts: list[WorkerTask] = []
 
@@ -453,7 +464,7 @@ class CommandWorker:
         try:
             process = self._popen(
                 self._command_for(task), cwd=str(work_dir),
-                env=self._environment(), stdin=subprocess.DEVNULL,
+                env=self._environment(task), stdin=subprocess.DEVNULL,
                 stdout=log_stream, stderr=subprocess.STDOUT,
                 **popen_options)
         except Exception:
@@ -490,18 +501,21 @@ class CommandWorker:
             resolved.append(part)
         return resolved
 
-    def _environment(self) -> dict[str, str]:
+    def _environment(self, task: WorkerTask) -> dict[str, str]:
         env = {}
         for key, value in os.environ.items():
-            upper = key.upper()
-            if any(marker in upper for marker in PLATFORM_SECRET_MARKERS):
+            if _is_platform_environment_variable(key):
                 continue
             env[key] = value
         for key, value in self._extra_env.items():
-            upper = str(key).upper()
-            if any(marker in upper for marker in PLATFORM_SECRET_MARKERS):
+            if _is_platform_environment_variable(key):
                 continue
             env[str(key)] = str(value)
+        env.update(self._platform_env)
+        identity = "\0".join((
+            str(task.worker_id), str(task.challenge_code), str(task.intent_id)))
+        digest = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()
+        env["LLM_SESSION_ID"] = f"ctf-worker-{digest[:32]}"
         env.setdefault("PYTHONIOENCODING", "utf-8")
         env.setdefault("PYTHONUTF8", "1")
         return env

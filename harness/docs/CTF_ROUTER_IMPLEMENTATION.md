@@ -8,10 +8,10 @@
 
 把当前“单会话串行解题”改为“Router 管全局、最多 5 个 Worker 管单题”的 CTF 模式：
 
-- Router 是唯一控制面：题目队列、可配置的活跃容器租约、最多 5 个 Worker 槽、预算、停滞裁决、换人、提交闸门。
-- Worker 是执行面：每题独立上下文，只做侦察、利用、验证，写结构化报告。
+- Router 是唯一编排面：题目队列、可配置的活跃容器租约、最多 5 个 Worker 槽、预算、停滞裁决、换人和容器生命周期。
+- Worker 是执行面：每题独立上下文，读取平台官方文档并按文档用 bash/curl 提交答案，写结构化报告。
 - 题板和证据账本是唯一事实源，聊天记录不是。
-- 完成只认平台回执；Worker 说 `DONE` 只是提议。
+- Worker 在模型确认所有答案已被平台接受后回复 `DONE`；Router 以平台题目列表同步完成状态。
 - 活跃槽位数由部署配置决定，必须满足 `1 <= active_slots <= max_workers - MIN_RESERVE_WORKERS`，其中 `MIN_RESERVE_WORKERS=2`、`max_workers<=5`。5 个 Worker 时活跃槽最多 3 个，至少保留 2 个机动 Worker 做换人、附件分析、复盘或验证；1 个活跃槽时保留 4 个机动 Worker。单 Worker 调试模式（`max_workers=1`）没有机动槽，仅用于本地调试。
 
 ## 非目标
@@ -30,9 +30,9 @@
 | `stagnation.py` | Router 核心代理 | 多信号停滞判定、动作建议 |
 | `context.py` | Router 核心代理 | 题板/dossier 的确定性有界上下文压缩 |
 | `handoff.py` | Router 核心代理 | case dossier、换人约束 |
-| `platform.py` | 运行时接入代理 | legacy 平台 list/start/close/submit、错误分类 |
-| `ctfy.py` | 运行时接入代理 | ctfy.io 玩家 API：题目/实例/提交/历史中位数/附件下载 |
-| `verifier.py` | 运行时接入代理 | flag 证据门、幂等提交、完成判定 |
+| `platform.py` | 运行时接入代理 | legacy 平台题目列表与容器 list/start/close、错误分类 |
+| `ctfy.py` | 运行时接入代理 | ctfy.io 题目/实例生命周期、历史中位数/附件下载 |
+| `verifier.py` | 运行时接入代理 | 候选证据检查与题目状态同步 |
 | `worker.py` | 运行时接入代理 | Worker 进程/执行器包装、上下文隔离 |
 | `supervisor.py` | 运行时接入代理 | Router 主循环，串起 board/scheduler/stagnation/handoff/platform/worker |
 | `__init__.py` | Router 核心代理 | 只做导出，不写业务逻辑 |
@@ -44,7 +44,7 @@
 - `harness/verification/tests/test_ctf_router_runtime.py`：platform、verifier、worker、supervisor（用假平台和假 Worker）。
 - `harness/verification/tests/test_ctf_router_context.py`：Router 上下文压缩器与有界 dossier。
 - `harness/verification/tests/test_ctf_router_slots.py`：active_slots、机动 Worker 与租约上限。
-- `harness/verification/tests/test_ctf_router_integration.py`：63 题调度、换人、完成回执与恢复。
+- `harness/verification/tests/test_ctf_router_integration.py`：63 题调度、换人、平台列表完成状态同步与恢复。
 - `harness/verification/tests/test_ctf_worker_main.py`：champion Worker 入口与证据文件。
 - `harness/verification/tests/test_ctf_router_ctfy.py`：ctfy.io 客户端；所有请求注入，不访问网络。
 - `harness/verification/tests/test_ctf_router_ctfy_cli.py`：API 模式选择、token 环境变量、`--list-remote`、median target、`median_result` 和附件下载降级。
@@ -55,15 +55,16 @@
 
 - CLI 的 `--api-style {auto,legacy,ctfy}` 默认 `auto`。auto 在 `--platform-base` 主机为 `ctfy.io` 或其子域，或提供 `--competition-id` 时选 `ctfy`；否则选 `legacy`。显式值优先。
 - ctfy 模式必须提供 `--competition-id` 或 `CTFY_COMPETITION_ID`，缺失时退出码为 2。token 默认 ctfy 用 `CTFY_TOKEN`、legacy 用 `BENCHMARK_TOKEN`；`--token-env` 显式指定时优先。
+- 配置平台地址和 token 时，必须同时用 `CTF_PLATFORM_DOC` 指向存在且可读的普通文件。Router CLI 与 Web 本地启动接口都在启动子进程前校验并规范化该路径；无效时 CLI 退出码为 2，启动接口返回 `platform_document_not_configured`，错误不回显 token 或文件内容。
 - `_build_platform(args, token)` 返回 `PlatformClient` 或 `CtfyPlatformClient`。两者都不把 token 放入 URL、日志、`repr` 或异常消息。
-- `--list-remote` 只调用一次 `list_challenges`，输出每题的 id、difficulty、flag_count、solved、container_status 后退出；不调用 `start`、`close`、`submit`。缺少平台地址或 token 时退出码为 2。
+- `--list-remote` 只调用一次 `list_challenges`，输出每题的 id、difficulty、flag_count、solved、container_status 后退出；不调用 `start` 或 `close`。缺少平台地址或 token 时退出码为 2。
 - `--dry-run` 只读本地题板，不构造平台客户端。
 - ctfy 新 API 不返回分值，客户端按难度映射分数（easy 100、medium 250、hard 500），以保持调度器排序。
 - Router 在首次分配题目、构造 Worker 任务前调用 `median_solve_seconds(code)`。有数据时记录 `self._target_seconds[code] = max(30, int(median * 0.8))`；无数据时不设置目标。
 - `WorkerTask.budget_seconds = min(默认预算, target_seconds)`，target 不低于 30 秒。`budgets` 表仍由调度器维护，只有下发给 Worker 的任务预算被压低。`--worker-timeout` 另外设置 `WorkerTask.timeout_seconds`，该值优先于 median target 和难度预算，适合 hard 题使用 1800 秒这一类角色级超时。
-- 提交被接受后，Router 从 `VerificationResult.receipt` 读取 `solve_time_s`。存在目标且值大于 0 时，发 `median_result` 事件 `{challenge_code, solve_time_s, target_seconds, beat_median}`，并增加 `beat_median` 或 `missed_median`。没有目标、没有 `solve_time_s` 或值非正时不计数。
+- Router 不读取提交回执。Worker 按官方文档提交并判断答案是否被接受；Router 通过题目列表同步平台完成状态。
 - `fill_slots` 启动 Worker 前，若平台提供 `download_attachments(code, work_dir, instance_id=...)`，Router 先创建 `work_root / safe_challenge_dir_name(code)`，把附件下载到其 `attachments/` 子目录。成功发 `attachments_downloaded`（带文件数），失败只发 `attachment_download_failed`，Worker 仍启动。
-- 错误分类复用 `platform.py` 的类别，`PlatformError` 的 `task_finished` 与 `auth` 仍是终止条件。
+- 生命周期错误分类复用 `platform.py` 的类别；平台答案提交与响应语义留给 Worker 按官方文档处理。
 
 上下文/成本修复由单独代理负责，不碰 `ctf_router/`：
 
@@ -148,7 +149,7 @@ Router 每个 tick 计算以下信号：
 判定顺序：
 
 1. 平台已确认完成 → `close`。
-2. 有未提交 flag 候选 → `verify`。
+2. 有新的 flag 候选 → 做本地证据检查并记账，不代表平台已接受。
 3. 同题同签名重复 → `handoff` 或拒绝新 intent。
 4. 无进展且超过难度阈值 → `handoff`；已经换过一次则 `park`。
 5. 进展率为正且接近阈值 → `extend`，最多一次。
@@ -173,19 +174,18 @@ Worker 可以上报 `stuck`，但最终动作由 Router 决定。Router 的判�
 
 ## 验证与完成
 
-- `submit_flag` 只允许经过 `verifier.py`；Worker 不能直接提交。
-- 验证器检查：flag 格式、question_id、是否重复、evidence_ref 是否存在、平台回执是否 `correct=true`。
-- 完成条件：该题 `correct_flag_count == flag_count`，且平台回执可查。
-- `invalid_state` 分类：容量拒绝只重试/换题；只有明确 `task already finished` 才停止。
-- 提交和关闭必须幂等；重复 flag 直接跳过。
+- Router 不提交 flag，也不解析平台提交响应。Worker 读取 `CTF_PLATFORM_DOC` 指向的官方文档，以 bash/curl 自行提交。
+- `record_answer` 只保存本地候选和证据，不代表平台接受。平台配置 Worker 只有在模型确认所有答案已接受后才返回 `DONE`。
+- 平台授权 Worker 的本地报告不产生 `solved`；`DONE`、本地 `fully_solved`、候选或 answers 只能归为 `progress`，无进展归为 `no_progress`，错误停止原因仍归为 `error`。未授权本地模式保持原语义。
+- Router 从平台题目列表同步完成状态，再决定关闭容器；生命周期错误处理与关闭幂等规则保持在 Router。
 
 ## Worker 隔离
 
 第一阶段用子进程或独立工作目录隔离，最省事：
 
 - 每个 Worker 一个 `work/<challenge_code>/`，独立 `task.json`、`notes.md`、`result.json`。
-- Worker 不持有平台 token；只拿容器地址和本地工作目录。
-- Worker 把 flag 候选写入 `flags.json`，由 Router/Verifier 提交。
+- Worker 子进程默认过滤平台环境变量；Router CLI 只显式传递当前平台配置、`CTF_PLATFORM_DOC` 的规范化绝对路径、对应环境变量名和授权标记。每个 Worker 还生成不同于父进程及其他 Worker 的 `LLM_SESSION_ID`。
+- Worker 把答案候选写入 `flags.json` 并用 bash/curl 自行提交；秘密值不写入任务、状态、日志、结果、flag 或证据文件。
 - Worker 进程退出后，Router 读结构化报告，不读完整 stdout。
 
 如果暂不接子进程，`worker.py` 先提供 `WorkerExecutor` 协议和假实现，测试用假执行器跑完整 Router 循环；生产接线下一阶段再做。
@@ -195,7 +195,7 @@ Worker 可以上报 `stuck`，但最终动作由 Router 决定。Router 的判�
 以下策略由 Router 代码执行，不依赖模型自评或人工提示：
 
 - **容量探测**：`start` 返回容量错误时，`capacity_limit()` 从平台消息中解析真实并发上限（例如 `max active challenge instances reached (2)`），把 `active_slots`、`Scheduler.lease_limit` 和 `RouterBoard.lease_limit` 一起下调，并记录 `capacity_probed`。平台没有报告上限时只做退避，不改配置。
-- **判分即释放**：Worker 在运行中调用 `record_answer` 或从工具输出发现具体 flag 时，立即写入 `flags.json` 和 `worker_evidence.jsonl`。`CommandWorkerHandle.poll()` 在进程存活时读取该文件，Router 在同一个 tick 内验证；平台回执 `correct=true` 后立即停止 Worker 并关闭容器。Worker 不需要跑到 `max_turns`。
+- **候选及时回收**：Worker 在运行中调用 `record_answer` 或从工具输出发现候选时，立即写入 `flags.json` 和 `worker_evidence.jsonl`。`CommandWorkerHandle.poll()` 在进程存活时读取候选；Worker 自行提交并确认所有答案后返回 `DONE`，Router 继续同步平台题目列表并据此关闭容器。
 - **孤儿容器回收**：`sync_challenges()` 比较平台运行中的实例与 active lease/Worker handle；没有归属的容器直接 `close`，记录 `orphan_reaped`，避免白占活跃槽位。
 - **命令边界**：Worker 模式拦截明显破坏容器的命令（根目录递归删除、格式化、关机、kill init、fork bomb）和超过 5000 次的循环枚举；服务停止/重启默认拦截，需显式设置 `CTFY_WORKER_ALLOW_SERVICE_CONTROL=1`。命中的命令记录为未执行错误，不进入目标容器。
 - **队列与超时**：开局先 easy/medium，同难度按 `points / expected_seconds` 排序；每题预算可被 median target 压低，但 `--worker-timeout` 可设置独立的硬墙钟，避免把性能目标误当成正确性预算。
@@ -204,7 +204,7 @@ Worker 可以上报 `stuck`，但最终动作由 Router 决定。Router 的判�
 
 ## 接入点
 
-- 平台 API：legacy 走 `http_support.request_json`，端点 `/openapi/v1/challenges`、`/start`、`/close`、`/submit`；ctfy 走 `/api/v1/competitions/{id}/challenges`、`/api/v1/instances`、`/api/v1/submissions`、`/api/v1/challenges/{id}/solve-attempts` 和附件端点。
+- 平台 API：Router 仅使用题目列表、容器生命周期和附件能力；Worker 的答案提交端点、字段与响应语义由本次平台官方文档描述。
 - 单题执行：`champion_agent.run_agent` / `build_ctf_run_adapter`；不要改它们的语义。
 - 存储：可以复用 `harness/src/oi_core/storage/_core.py` 的 SQLite 连接习惯，但题板单独一个 `ctf_router.sqlite3`，避免和运行 journal 耦合。
 - 可观测性：事件写题板 `events`；指标至少包含 `started`、`closed`、`solved`、`handoff`、`stagnated`、`duplicate_intent`、`calls`、`input_tokens`、`cache_read_tokens`、`beat_median`、`missed_median`、`capacity_probes`、`orphans_reaped`。
@@ -219,9 +219,10 @@ Worker 可以上报 `stuck`，但最终动作由 Router 决定。Router 的判�
 - easy-first：在 63 题模拟中，easy/medium 先于 hard 被 start。
 - 停滞：无进展超过阈值触发 handoff；换人后旧租约释放。
 - 换人 dossier 包含 confirmed/ruled_out/avoid_repeating，新 Worker 必须换假设。
-- 完成：Worker 自报 `DONE` 不算完成，平台回执才算。
-- 恢复：重启后从题板恢复，不重复 start/close/submit。
-- ctfy：`--list-remote` 只调用 `list_challenges`；median 100 秒对应 target 80 秒，任务预算被压低；接受提交按 `solve_time_s` 记录 `beat_median`/`missed_median`。
+- 完成：平台 Worker 只在模型确认所有答案已被接受后返回 `DONE`；Router 仍从平台题目列表同步题目状态。
+- 授权边界：需要平台文档可读才启动；平台授权 Worker 的本地结果不会报告 `solved`；实时与最终候选及证据都不含当前平台 token。
+- 恢复：重启后从题板恢复，不重复 start/close；答案提交由 Worker 按平台文档处理。
+- ctfy：`--list-remote` 只调用 `list_challenges`；median 100 秒对应 target 80 秒，任务预算被压低。
 - 附件：下载失败只记录事件，Worker 仍启动。
 
 ## 提交纪律

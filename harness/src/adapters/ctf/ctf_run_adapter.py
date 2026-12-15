@@ -83,6 +83,11 @@ def _worker_mode(checker: Any) -> bool:
     return bool(checker()) if callable(checker) else False
 
 
+def _authorized_platform_worker(checker: Any) -> bool:
+    return (_worker_mode(checker)
+            and os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1")
+
+
 def _world_state_briefing(workspace: str) -> str:
     """Render the durable blackboard as a bounded lead briefing."""
     try:
@@ -138,13 +143,9 @@ def _message_texts(message: Any) -> list[str]:
 
 
 def pending_flag_reminder(messages: list[dict], questions: Any,
-                          solved: list[str], submitted: set[str]) -> str | None:
-    """Return a nudge for the newest observed flag that has not been submitted.
-
-    The solver sees the flag in raw tool output but can drift into further
-    probing.  This reminder is derived from the full message history, so it
-    survives compaction and applies when the run resumes.
-    """
+                          solved: list[str], submitted: set[str], *,
+                          platform_authorized_worker: bool = False) -> str | None:
+    """Return a mode-specific nudge for the newest unhandled flag candidate."""
     question_ids = [str(item.get("id")) for item in questions or []
                     if isinstance(item, dict) and item.get("id")]
     if question_ids and all(item in solved for item in question_ids):
@@ -164,9 +165,14 @@ def pending_flag_reminder(messages: list[dict], questions: Any,
         return None
     unanswered = [item for item in question_ids if item not in solved]
     question_id = unanswered[0] if unanswered else "flag"
-    return (f"Observed flag candidate: {candidate}. If it answers "
-            f"question_id={question_id!r}, call submit_flag now with that exact "
-            "value; do not keep exploring for another flag.")
+    observed = (f"Observed flag candidate: {candidate}. If it answers "
+               f"question_id={question_id!r}, ")
+    if platform_authorized_worker:
+        return (observed + "read $CTF_PLATFORM_DOC and use bash/curl according to its "
+                "instructions to check platform acceptance. record_answer records "
+                "a local candidate only; the platform has not accepted it.")
+    return (observed + "record it with record_answer for local verification; "
+            "continue until the local verifier confirms it.")
 
 
 class CTFRunAdapter(TaskAdapter):
@@ -318,11 +324,14 @@ class CTFRunAdapter(TaskAdapter):
                 self.state.note_observation("restored CTF history compacted")
         self.journaled_message_count = len(self.messages)
         self._restore_invocations()
-        if ctf_task_fully_solved(self.task, self.solved):
+        if (not _authorized_platform_worker(services.worker_mode)
+                and ctf_task_fully_solved(self.task, self.solved)):
             self.stop_reason = "done"
         reminder = pending_flag_reminder(
             self.messages, self.task.get("questions", []),
-            self.solved, self._submitted_values)
+            self.solved, self._submitted_values,
+            platform_authorized_worker=_authorized_platform_worker(
+                services.worker_mode))
         if reminder:
             self.messages.append({"role": "user", "content": reminder})
         self._build_model_and_executor()
@@ -414,6 +423,7 @@ class CTFRunAdapter(TaskAdapter):
         services = self.services
         applied = self.journal.applied_tool_invocations()
         services.restore_submissions(self.task, applied)
+        platform_worker = _authorized_platform_worker(services.worker_mode)
         for invocation in applied:
             result = invocation.get("result") or {}
             output = str(result.get("output") or "")
@@ -424,16 +434,18 @@ class CTFRunAdapter(TaskAdapter):
             if name == "submit_flag" and output.startswith("✅ CORRECT"):
                 question_id = self._question_id(arguments)
                 self.answers[question_id] = services.submission_text(arguments)
-                if question_id not in self.solved:
+                if not platform_worker and question_id not in self.solved:
                     self.solved.append(question_id)
             elif name == "record_answer" and (
                     output.startswith("Recorded answer for ")
+                    or output.startswith("Recorded candidate for ")
                     or output.startswith("✅ CORRECT (local verifier)")):
                 question_id = self._question_id(arguments)
                 answer = adjudicate_answer(
                     self.task, question_id, services.submission_text(arguments))[0]
                 self.answers[question_id] = answer
-                if (output.startswith("✅ CORRECT (local verifier)")
+                if (not platform_worker
+                        and output.startswith("✅ CORRECT (local verifier)")
                         and question_id not in self.solved):
                     self.solved.append(question_id)
 
@@ -515,8 +527,10 @@ class CTFRunAdapter(TaskAdapter):
             publish(question_id, answer,
                     evidence=f"record_answer for {question_id}",
                     allow_text=True)
-        return record_answer_text(question_id, decision,
-                                  worker_mode=_worker_mode(services.worker_mode))
+        return record_answer_text(
+            question_id, decision,
+            worker_mode=_worker_mode(services.worker_mode),
+            platform_authorized=_authorized_platform_worker(services.worker_mode))
 
     def _classify(self, call: ToolCall, raw: str) -> ToolResult:
         binding = (self.registry.get(call.name)
@@ -593,7 +607,8 @@ class CTFRunAdapter(TaskAdapter):
         failed = (text.startswith("Error:") or "[TIMEOUT" in text
                   or "[CANCELLED]" in text
                   or text.startswith("Browser error:") or submission_error)
-        not_started = text.lstrip().startswith("Error: [not started]")
+        not_started = (call.name != "submit_flag"
+                       and text.lstrip().startswith("Error: [not started]"))
         unknown = (failed and not preflight and not known_rate_limit
                    and effect in {"write", "irreversible", "unknown"})
         exit_code = shell_exit_code(text) if call.name == "bash" else None
@@ -631,7 +646,8 @@ class CTFRunAdapter(TaskAdapter):
                 self._budget_reseeded = True
         services = self.services
         turn = self._turn_index
-        if ctf_task_fully_solved(self.task, self.solved):
+        if (not _authorized_platform_worker(services.worker_mode)
+                and ctf_task_fully_solved(self.task, self.solved)):
             return self._stop_turn("done")
         if self.deadline is not None and time.monotonic() >= self.deadline:
             return self._stop_turn("deadline_exceeded")
@@ -931,14 +947,16 @@ class CTFRunAdapter(TaskAdapter):
         if self.checkpointed_budget.error:
             return self._stop_decision("runtime_error")
         if self._worker_answers_complete():
-            # The router verifies and submits. Once every question has a
-            # recorded answer, additional exploration only burns the budget.
+            # Preserve local-mode completion; a platform Worker must wait for
+            # the model to observe acceptance and return DONE itself.
             return self._stop_decision("done")
         return self._map_turn_status(result, response_text)
 
     def _worker_answers_complete(self) -> bool:
         worker_mode = self.services.worker_mode
         if not callable(worker_mode) or not worker_mode():
+            return False
+        if os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1":
             return False
         questions = [str(item.get("id")) for item in self.task.get("questions", [])
                      if isinstance(item, dict) and item.get("id")]
@@ -994,7 +1012,8 @@ class CTFRunAdapter(TaskAdapter):
             self._advance()
             return TurnDecision(False, "running", reason="empty")
         if response_text.strip() == "DONE" and not result.tool_calls:
-            if ctf_task_fully_solved(self.task, self.solved):
+            if (_authorized_platform_worker(services.worker_mode)
+                    or ctf_task_fully_solved(self.task, self.solved)):
                 return self._stop_decision("done")
             self.messages.append({"role": "user", "content":
                 "Completion requires verifier-confirmed answers to every question."})
@@ -1250,6 +1269,7 @@ class CTFRunAdapter(TaskAdapter):
     # ── 结果处理（对应原 process_results）──────────────────────────────
     def _process_results(self, calls, results, model_text: str) -> None:
         services = self.services
+        platform_worker = _authorized_platform_worker(services.worker_mode)
         self._claims_added_this_turn = False
         self._harvest_claims(model_text)
         for call, tool_result in zip(calls, results):
@@ -1285,11 +1305,12 @@ class CTFRunAdapter(TaskAdapter):
                 question_id = self._question_id(args)
                 answer = services.submission_text(args)
                 self.answers[question_id] = answer
-                if question_id not in self.solved:
-                    self.solved.append(question_id)
-                self.bb["hints"].append({"type": "solved", "question": question_id,
-                                         "flag": answer})
-                self.blackboard.save()
+                if not platform_worker:
+                    if question_id not in self.solved:
+                        self.solved.append(question_id)
+                    self.bb["hints"].append({"type": "solved", "question": question_id,
+                                             "flag": answer})
+                    self.blackboard.save()
             elif tool == "record_answer":
                 question_id = self._question_id(args)
                 entries = getattr(self, "_recorded", {}).get(question_id) or []
@@ -1297,6 +1318,7 @@ class CTFRunAdapter(TaskAdapter):
                 if entries:
                     answer, accepted = entries.pop(0)
                 elif (output.startswith("Recorded answer for ")
+                      or output.startswith("Recorded candidate for ")
                       or output.startswith("✅ CORRECT (local verifier)")):
                     answer = services.submission_text(args)
                     accepted = output.startswith("✅ CORRECT (local verifier)")
@@ -1304,7 +1326,8 @@ class CTFRunAdapter(TaskAdapter):
                     answer = None
                 if answer is not None:
                     self.answers[question_id] = answer
-                    if accepted and question_id not in self.solved:
+                    if (accepted and not platform_worker
+                            and question_id not in self.solved):
                         self.solved.append(question_id)
                         self.bb["hints"].append({"type": "solved",
                                                  "question": question_id,
@@ -1395,9 +1418,12 @@ class CTFRunAdapter(TaskAdapter):
     # ── 收尾 ───────────────────────────────────────────────────────────
     def ctf_result(self) -> dict:
         services = self.services
+        platform_worker = _authorized_platform_worker(services.worker_mode)
+        resolved_solved = [] if platform_worker else self.solved
         questions = self.task.get("questions", [])
-        fully = ctf_task_fully_solved(self.task, self.solved)
-        if self.solved:
+        fully = (not platform_worker
+                 and ctf_task_fully_solved(self.task, resolved_solved))
+        if resolved_solved:
             if fully:
                 self.stop_reason = "done"
             self.bb["hints"].append({"type": "run_solved", "answers": self.answers})
@@ -1423,10 +1449,10 @@ class CTFRunAdapter(TaskAdapter):
         if any(character.isspace() for character in task_id) or len(task_id) > 256:
             task_id = "ctf-task"
         domain_outcome = ctf_task_outcome(
-            self.task, self.solved, task_id=task_id,
+            self.task, resolved_solved, task_id=task_id,
             pending_reconciliation=self.state.pending_reconciliation)
         result = {
-            "answers": self.answers, "solved": self.solved,
+            "answers": self.answers, "solved": resolved_solved,
             "tool_calls_made": self.tool_calls_made,
             "stop_reason": self.stop_reason, "fully_solved": fully,
             "domain_outcome": domain_outcome.to_dict(),

@@ -3,13 +3,15 @@
 The router's ``CommandWorker`` starts this module in ``<work_dir>`` and reads
 only ``result.json`` and ``flags.json``. This entry point builds the champion
 task from the router's ``task.json`` (plus ``challenge.json`` and
-``dossier.json`` when present), runs ``champion_agent.run_agent`` without
-platform credentials, and converts the run result into the structured report.
+``dossier.json`` when present), runs ``champion_agent.run_agent`` with only
+the platform configuration explicitly authorized for this run, and converts
+the run result into the structured report.
 
 A flag is reported only when a recorded tool output or an on-disk artifact
 contains the value. The excerpt is written to
 ``<work_dir>/evidence/<question_id>.txt`` and referenced from both structured
-files. The worker never submits anything; the router verifies candidates.
+files. The agent submits through the platform documentation; the router only
+records candidates, synchronizes platform state, and manages containers.
 """
 from __future__ import annotations
 
@@ -42,11 +44,22 @@ EVIDENCE_DIR = "evidence"
 STATUS_SOLVED, STATUS_PROGRESS = "solved", "progress"
 STATUS_NO_PROGRESS, STATUS_ERROR = "no_progress", "error"
 
-# The import re-reads the repository .env with os.environ.setdefault, so the
-# purge runs once before the import and once immediately after it.
+# The import re-reads the repository .env with os.environ.setdefault. Keep a
+# snapshot of only the platform settings explicitly authorized by the Router.
 PLATFORM_ENV_KEYS = (
-    "BENCHMARK_TOKEN", "CTFY_TOKEN", "CORTEX_AGENT_TOKEN", "CTFY_PLATFORM_URL",
-    "CORTEX_AGENT_URL", "BENCHMARK_BASE_URL", "PLATFORM_URL",
+    "BENCHMARK_TOKEN", "CTFY_TOKEN", "CTFY_COMPETITION_ID",
+    "CORTEX_AGENT_TOKEN", "CTFY_PLATFORM_URL",
+    "CTFY_BASE_URL", "CORTEX_AGENT_URL", "BENCHMARK_BASE_URL", "PLATFORM_URL",
+)
+PLATFORM_ENV_MARKERS = (
+    "BENCHMARK_", "CTFY_TOKEN", "CTFY_PLATFORM_", "CTFY_BASE_URL",
+    "CTFY_COMPETITION_ID",
+    "CORTEX_AGENT_", "PLATFORM_", "CTF_PLATFORM_",
+)
+PLATFORM_CONFIG_ENV_KEYS = (
+    "CTF_PLATFORM_AUTHORIZED", "CTF_PLATFORM_API_STYLE",
+    "CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV",
+    "CTF_PLATFORM_COMPETITION_ID", "CTF_PLATFORM_DOC",
 )
 ERROR_STOP_REASONS = frozenset({
     "llm_error", "runtime_error", "runtime_journal_error",
@@ -156,7 +169,7 @@ def build_champion_task(inputs: WorkerInputs, *,
         "points": _positive_int(fields.get("points"), 0), "flag_count": flag_count,
     }
     # The router task has no platform instance id. A stable local marker keeps
-    # the target-service block in the champion prompt; the worker never submits.
+    # the target-service block in the champion prompt.
     mode = str(inputs.router_task.get("mode") or "").lower()
     scout = mode == "scout"
     local = mode in {"local", "offline"}
@@ -247,8 +260,10 @@ def _attack_surface(inputs: WorkerInputs, fields: Mapping[str, Any]) -> dict[str
 # ----------------------------------------------------------------------
 def prepare_environment(work_dir: Path, timeout: float | None = None,
                         mailbox: Mapping[str, Any] | None = None,
-                        worker_id: str = "") -> None:
-    purge_platform_environment()
+                        worker_id: str = "", *,
+                        authorized_platform_env: Mapping[str, str] | None = None
+                        ) -> None:
+    purge_platform_environment(authorized_platform_env)
     os.environ["CTFY_WORK_DIR"] = str(work_dir)
     os.environ["CHAMPION_RUNTIME"] = "core"
     # A routed solve keeps the same worker until the challenge is solved;
@@ -284,15 +299,48 @@ def _set_mailbox_environment(mailbox: Mapping[str, Any] | None) -> None:
         os.environ.pop("CTF_MAILBOX_ID", None)
 
 
-def purge_platform_environment() -> None:
-    for key in PLATFORM_ENV_KEYS:
-        os.environ.pop(key, None)
+def authorized_platform_environment(
+        source: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Capture only the CLI-authorized platform variables for this run."""
+    environment = os.environ if source is None else source
+    if environment.get("CTF_PLATFORM_AUTHORIZED") != "1":
+        return {}
+    allowed = set(PLATFORM_CONFIG_ENV_KEYS)
+    for name_key in ("CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV"):
+        name = str(environment.get(name_key) or "").strip()
+        if name:
+            allowed.add(name)
+    return {key: str(environment[key]) for key in allowed if key in environment}
 
 
-def import_champion_agent():
-    module = importlib.import_module("adapters.ctf.champion_agent")
-    purge_platform_environment()
-    return module
+def _is_platform_environment_key(key: str) -> bool:
+    upper = str(key).upper()
+    return (key in PLATFORM_ENV_KEYS or any(
+        marker in upper for marker in PLATFORM_ENV_MARKERS))
+
+
+def purge_platform_environment(
+        authorized_platform_env: Mapping[str, str] | None = None) -> None:
+    authorized = (authorized_platform_environment()
+                  if authorized_platform_env is None
+                  else dict(authorized_platform_env))
+    for key in list(os.environ):
+        if _is_platform_environment_key(key):
+            os.environ.pop(key, None)
+    os.environ.update({str(key): str(value)
+                       for key, value in authorized.items()})
+
+
+def import_champion_agent(
+        authorized_platform_env: Mapping[str, str] | None = None):
+    authorized = (authorized_platform_environment()
+                  if authorized_platform_env is None
+                  else dict(authorized_platform_env))
+    purge_platform_environment(authorized)
+    try:
+        return importlib.import_module("adapters.ctf.champion_agent")
+    finally:
+        purge_platform_environment(authorized)
 
 
 # ----------------------------------------------------------------------
@@ -338,15 +386,11 @@ class ToolRecorder:
     def _record(self, name: str, args: tuple, kwargs: dict, output: Any) -> None:
         if not isinstance(output, str) or not output:
             return
-        text = output
-        if self._redact is not None:
-            try:
-                text = str(self._redact(text))
-            except Exception:
-                pass
+        text = _safe_redact(output, self._redact)
         with self._lock:
             self._sequence += 1
-            invocation = _invocation_text(name, args, kwargs)
+            invocation = _safe_redact(
+                _invocation_text(name, args, kwargs), self._redact)
             self._entries.append(ToolEntry(
                 name, invocation, text[:MAX_RECORDED_OUTPUT], self._sequence))
             del self._entries[:-MAX_RECORDED_ENTRIES]
@@ -442,26 +486,31 @@ def build_result_document(outcome: RunOutcome, task: Mapping[str, Any],
             skipped += 1
             continue
         evidence = _redacted_evidence(evidence, redact)
-        reference = _write_evidence(work_dir, question_id, value, evidence, used_paths)
+        safe_question_id = _safe_redact(question_id, redact)
+        safe_value = _safe_redact(value, redact)
+        reference = _write_evidence(
+            work_dir, safe_question_id, safe_value, evidence, used_paths)
         artifacts.add(reference)
         source_call_id = ":".join(filter(None, (
-            worker_id, intent_id, evidence.source_call_id)))
-        flags.append({"value": value, "question_id": question_id,
+            worker_id, intent_id, _safe_redact(evidence.source_call_id, redact))))
+        flags.append({"value": safe_value, "question_id": safe_question_id,
                       "evidence_ref": reference, "source_call_id": source_call_id})
-        facts.append({"kind": "flag_candidate", "statement": value,
+        facts.append({"kind": "flag_candidate", "statement": safe_value,
                       "evidence_ref": reference})
-    hypothesis = str(run.get("next_hypothesis") or "")[:500]
+    hypothesis = _safe_redact(run.get("next_hypothesis") or "", redact)[:500]
     if task.get("scout") and hypothesis:
         facts.append({"kind": "open_question", "statement": hypothesis})
     return {
         "status": _status_for(run, answers, question_ids, flags),
         "flags": flags, "facts": facts,
-        "commands": outcome.recorder.commands[-40:],
-        "output_summary": _summary(run, answers, flags, skipped,
-                                   outcome.elapsed_seconds)[:MAX_SUMMARY],
+        "commands": [_safe_redact(item, redact)
+                     for item in outcome.recorder.commands[-40:]],
+        "output_summary": _safe_redact(
+            _summary(run, answers, flags, skipped,
+                     outcome.elapsed_seconds), redact)[:MAX_SUMMARY],
         "context_tokens": _positive_int(run.get("input_tokens"), 0),
         "elapsed_seconds": round(outcome.elapsed_seconds, 3),
-        "next_hypothesis": str(run.get("next_hypothesis") or "")[:500],
+        "next_hypothesis": hypothesis,
         "artifacts": sorted(artifacts),
     }
 
@@ -471,6 +520,11 @@ def _status_for(run: Mapping[str, Any], answers: Mapping[str, str],
     stop_reason = str(run.get("stop_reason") or "").strip().lower()
     if stop_reason in ERROR_STOP_REASONS:
         return STATUS_ERROR
+    if os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1":
+        if (stop_reason == "done" or run.get("fully_solved") is True
+                or answers or flags or run.get("solved")):
+            return STATUS_PROGRESS
+        return STATUS_NO_PROGRESS
     if run.get("fully_solved") is True or stop_reason == "done":
         return STATUS_SOLVED
     # A question counts as answered only when its candidate passed the evidence
@@ -581,16 +635,28 @@ def _excerpt(text: str, needle: str) -> str:
             + ("..." if end < len(text) else ""))
 
 
+def _safe_redact(value: Any,
+                 redact: Callable[[Any], Any] | None = None) -> str:
+    text = str(value)
+    token_env = str(os.environ.get("CTF_PLATFORM_TOKEN_ENV") or "").strip()
+    token = os.environ.get(token_env, "") if token_env else ""
+    if token:
+        text = text.replace(str(token), "[REDACTED]")
+    if callable(redact):
+        try:
+            text = str(redact(text))
+        except Exception:
+            return "[redaction failed]"
+    return text
+
+
 def _redacted_evidence(evidence: Evidence,
                        redact: Callable[[str], Any] | None) -> Evidence:
-    if not callable(redact):
-        return evidence
-    try:
-        return Evidence(evidence.source, str(redact(evidence.excerpt)),
-                        evidence.source_call_id,
-                        str(redact(evidence.command)) if evidence.command else "")
-    except Exception:
-        return evidence
+    return Evidence(
+        _safe_redact(evidence.source, redact),
+        _safe_redact(evidence.excerpt, redact),
+        _safe_redact(evidence.source_call_id, redact),
+        _safe_redact(evidence.command, redact) if evidence.command else "")
 
 
 def _write_evidence(work_dir: Path, question_id: str, value: str,
@@ -634,6 +700,7 @@ def _invocation_text(name: str, args: tuple, kwargs: Mapping[str, Any]) -> str:
 # ----------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    authorized_platform_env = authorized_platform_environment()
     work_dir = _resolve_work_dir(args.work_dir)
     started = time.monotonic()
     try:
@@ -644,8 +711,9 @@ def main(argv: list[str] | None = None) -> int:
         prepare_environment(
             work_dir, timeout, inputs.router_task.get("mailbox"),
             worker_id=(args.worker_id
-                       or str(inputs.router_task.get("worker_id") or "")))
-        champion = import_champion_agent()
+                       or str(inputs.router_task.get("worker_id") or "")),
+            authorized_platform_env=authorized_platform_env)
+        champion = import_champion_agent(authorized_platform_env)
         task = build_champion_task(inputs, challenge_override=args.challenge)
         outcome = run_champion(champion, task, timeout, work_dir=work_dir)
         document = build_result_document(outcome, task, work_dir, champion,
@@ -726,7 +794,8 @@ def resolve_timeout(requested: float | None,
 
 def _write_failure(work_dir: Path, summary: str, started: float) -> None:
     document = {"status": STATUS_ERROR, "flags": [], "facts": [], "commands": [],
-                "output_summary": summary[:MAX_SUMMARY], "context_tokens": 0,
+                "output_summary": _safe_redact(summary)[:MAX_SUMMARY],
+                "context_tokens": 0,
                 "elapsed_seconds": round(max(0.0, time.monotonic() - started), 3),
                 "next_hypothesis": "", "artifacts": [RESULT_FILE]}
     try:

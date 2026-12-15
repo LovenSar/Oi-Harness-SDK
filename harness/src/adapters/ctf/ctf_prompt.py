@@ -6,7 +6,7 @@ The prompt is assembled from independently composable sections:
 - :func:`challenge_section_lines` — CTF task, mission, dossier, scope,
   attachments, questions, notes, prior runs, techniques and knowledge base.
 - :func:`platform_tool_lines` — commander-only platform tool announcements;
-  this section is empty in worker (no-platform) mode.
+  this section is empty in Worker mode; authorized Workers receive API instructions separately.
 - :func:`rules_lines` / :func:`efficiency_lines` — cross-task discipline.
 
 ``build_system_prompt`` keeps the original section order so the produced
@@ -17,6 +17,7 @@ helpers are injected through :class:`PromptDeps`; this module does not import
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -30,7 +31,7 @@ REVERSE_PLAYBOOK = """## Reverse Engineering Playbook
     {"command":"readelf -h -S attachments/*","label":"elf"},
     {"command":"objdump -d -M intel attachments/* | head -200","label":"disasm"},
     {"command":"xxd -l 256 attachments/*","label":"hex"}]}`
-  If a flag-shaped string appears, call `record_answer` immediately and stop.
+  If a flag-shaped string appears, call `record_answer` immediately as a local candidate.
 - Establish the artifact fingerprint first: `file`, `strings -a -n 4`, `readelf -h -S -s`, and `objdump -f`.
 - Read `main`, then follow the helper functions it calls. Keep a short map of function address -> purpose before trying to solve the flag.
 - For packed binaries, run `cp packed unpacked && upx -d unpacked && file unpacked && strings -a -n 4 unpacked | grep -Eai 'flag|HTB|CTF|part'` as one command so the unpack and read happen in the same turn. For custom compression, identify whether the binary is a compressor or decompressor, dump the adjacent payload with `xxd`, and reimplement the format in Python.
@@ -39,7 +40,7 @@ REVERSE_PLAYBOOK = """## Reverse Engineering Playbook
 - If strings mention `flag part` or `part N`, get the file offsets with `strings -a -t x` or `grep -abo`, dump the surrounding bytes, then find the address in `objdump -d` and combine the referenced constants. Do this before disassembling the whole 1 MB binary.
 - For large static binaries, list symbols with `readelf -sW` and disassemble small global initializers (`.text2`, `_GLOBAL__sub_I_*`, `_Z1_v`). Flags split into constants are usually assembled there, not in `main`.
 - For Go binaries, try `go tool objdump -s main.main <binary>`, `go tool nm`, and `strings -a` before reading raw assembly.
-- When a flag-shaped string appears, call `record_answer` immediately. Do not continue exploring after a concrete candidate is recorded.
+- When a flag-shaped string appears, record it with `record_answer` as a local candidate and follow the task's completion instructions.
 """
 
 
@@ -64,8 +65,10 @@ class PromptDeps:
     extra_tool_lines: tuple[str, ...] = ()
 
 
-def _question_line(question: Mapping[str, Any]) -> str:
+def _question_line(question: Mapping[str, Any], *, worker: bool = False) -> str:
     text = f"{question.get('id')}={str(question.get('prompt', ''))[:120]}"
+    if worker:
+        return text
     choices = question.get("choices")
     if isinstance(choices, list) and choices:
         text += " [choices: " + ", ".join(str(choice) for choice in choices) + "]"
@@ -135,6 +138,24 @@ def _scope_mode_lines(task: Mapping[str, Any]) -> list[str]:
     return []
 
 
+def _authorized_platform_worker(worker: bool) -> bool:
+    return worker and os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1"
+
+
+def _worker_platform_lines(worker: bool) -> list[str]:
+    if not _authorized_platform_worker(worker):
+        return []
+    return [
+        "",
+        "## Platform submission",
+        "Read the official platform API documentation at the path in $CTF_PLATFORM_DOC before submitting.",
+        "Use bash and curl according to that documentation. CTF_PLATFORM_BASE_ENV and CTF_PLATFORM_TOKEN_ENV name the environment variables containing the base URL and token; use Bash indirect expansion to reference their values without printing the token.",
+        "record_answer stores a local candidate only. It does not submit an answer or mean the platform accepted it.",
+        "The Router manages platform challenge listing and container start/close. Do not start or close containers yourself.",
+        "Continue until the platform confirms every answer is accepted, then reply exactly: DONE.",
+    ]
+
+
 def _instance_lines(task: Mapping[str, Any], workspace: Path, work: str,
                     worker: bool) -> list[str]:
     lines: list[str] = []
@@ -148,9 +169,13 @@ def _instance_lines(task: Mapping[str, Any], workspace: Path, work: str,
         lines.append("**Published target endpoints**: " + json.dumps(task["target_endpoints"], ensure_ascii=False)[:4000])
     if (workspace / "instance_status.json").is_file():
         lines.append(f"Full launch status is in {work}/instance_status.json.")
-    lines.append("Record candidate answers with record_answer; the Router "
-                 "verifies and submits them." if worker else
-                 "Submit answers through the platform's documented endpoint;")
+    if _authorized_platform_worker(worker):
+        lines.append("The Router manages this instance's lifecycle; follow the "
+                     "platform documentation for answer submission.")
+    elif worker:
+        lines.append("Record answers with record_answer for local verification.")
+    else:
+        lines.append("Submit answers through the platform's documented endpoint;")
     return lines
 
 
@@ -182,11 +207,16 @@ def _questions_lines(task: Mapping[str, Any], worker: bool) -> list[str]:
     if not questions:
         return []
     return [
-        "", "**Questions**: " + "; ".join(_question_line(q) for q in questions),
+        "", "**Questions**: " + "; ".join(
+            _question_line(q, worker=worker) for q in questions),
         "",
         "## Answer handling",
-        ("Record each concrete answer with record_answer as soon as it appears; "
-         "the Router submits it." if worker else
+        ("Record each concrete answer with record_answer as a local candidate; "
+         "this does not mean the platform accepted it. Submit using bash/curl "
+         "as documented at $CTF_PLATFORM_DOC."
+         if _authorized_platform_worker(worker) else
+         "Record each concrete answer with record_answer for local grading."
+         if worker else
          "Submit through the platform's own endpoint as its documentation "
          "describes; the harness does not submit for you."),
         "Never answer with a placeholder flag.",
@@ -290,8 +320,11 @@ def _tool_lines(deps: PromptDeps, work: str) -> list[str]:
         'the full log is written under artifacts/. Do not batch dependent commands.',
         'read_files: {"tool":"read_files","paths":["a.txt","dir/b.bin"],"max_chars":12000} '
         'reads several workspace files in one call and returns one bounded preview.',
-        'record_answer: {"tool":"record_answer","question_id":"...","answer":"..."} '
-        'records an answer for end-of-run grading when submission is unavailable.',
+        ('record_answer: {"tool":"record_answer","question_id":"...","answer":"..."} '
+         'stores a local candidate in result.json; it does not submit or indicate '
+         'platform acceptance.' if _authorized_platform_worker(deps.worker) else
+         'record_answer: {"tool":"record_answer","question_id":"...","answer":"..."} '
+         'records an answer for local grading.'),
         *platform_tool_lines(deps),
         'send_message: {"tool":"send_message","to":"router","text":"...",'
         '"kind":"note|question|answer"} posts a bounded note to the Router '
@@ -323,20 +356,31 @@ def _tool_lines(deps: PromptDeps, work: str) -> list[str]:
     return lines
 
 
-def rules_lines() -> list[str]:
-    return [
+def rules_lines(*, local_worker: bool = False) -> list[str]:
+    common = [
         "",
         "## Rules",
         "1. Execute immediately; never describe without executing.",
         "2. NEVER GIVE UP until the flag is CORRECT.",
         "3. Ignore placeholder flags (CTF{flag}).",
-        "4. Submit only a verified answer. A flag copied verbatim from tool output is "
-        "verified; submit it on the next call. Reproduce only a flag you derived or inferred, "
-        "or when the platform rejects the first submission. "
-        "For a non-flag question, submit one short derived answer. Never brute-force submissions.",
-        "5. If the platform answers with a hard rejection or a spent attempt "
-        "budget, stop submitting that answer and record it with record_answer.",
-        "6. Only when the platform has accepted every answer, reply exactly: DONE",
+    ]
+    if local_worker:
+        completion = [
+            "4. Record only answers supported by challenge evidence with record_answer for local grading; never brute-force answers.",
+            "5. If the local verifier rejects an answer, keep investigating and record a corrected answer.",
+            "6. Only when the local verifier accepts every answer, reply exactly: DONE",
+        ]
+    else:
+        completion = [
+            "4. Submit only a verified answer. A flag copied verbatim from tool output is "
+            "verified; submit it on the next call. Reproduce only a flag you derived or inferred, "
+            "or when the platform rejects the first submission. "
+            "For a non-flag question, submit one short derived answer. Never brute-force submissions.",
+            "5. If the platform answers with a hard rejection or a spent attempt "
+            "budget, stop submitting that answer and record it with record_answer.",
+            "6. Only when the platform has accepted every answer, reply exactly: DONE",
+        ]
+    return common + completion + [
         "7. On LOOP warning or a repeated result, switch technique completely; never re-run the same probe.",
         "8. When the case card is thin or an approach stalls, call kb_search before long blind enumeration; "
         "use read_case_dossier for the current challenge. Verify retrieved claims against the target.",
@@ -405,6 +449,7 @@ def challenge_section_lines(task: Mapping[str, Any], seed: Mapping[str, Any],
     lines += _mission_lines(task)
     lines += _dossier_lines(task)
     lines += _scope_mode_lines(task)
+    lines += _worker_platform_lines(deps.worker)
     lines += _instance_lines(task, workspace, work, deps.worker)
     lines += _attachment_lines(workspace, work)
     lines += _questions_lines(task, deps.worker)
@@ -443,7 +488,9 @@ def build_system_prompt(task: Mapping[str, Any], seed: Mapping[str, Any],
     lines += header_lines()
     lines += challenge_section_lines(task, seed, trials, workspace, work, deps)
     lines += _tool_lines(deps, work)
-    lines += rules_lines()
+    lines += rules_lines(
+        local_worker=(deps.worker
+                      and not _authorized_platform_worker(deps.worker)))
     lines += efficiency_lines()
     lines += parallelism_lines()
     return "\n".join(lines)

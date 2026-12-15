@@ -1,8 +1,10 @@
 """Segment-level tests for the CTF system prompt composition."""
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from adapters.ctf import ctf_prompt
@@ -40,8 +42,9 @@ class PromptSegmentTests(unittest.TestCase):
         # endpoint and credential contract belong to the runtime.
         self.assertNotIn("configure_platform", joined)
 
-    def test_worker_prompt_excludes_platform_tools(self):
-        with tempfile.TemporaryDirectory() as temporary:
+    def test_authorized_worker_prompt_includes_platform_submission_contract(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
             prompt = ctf_prompt.build_system_prompt(
                 {"challenge": {"name": "C1", "category": "web"}}, {}, {},
                 work_dir=temporary, deps=_deps(worker=True))
@@ -49,6 +52,48 @@ class PromptSegmentTests(unittest.TestCase):
         self.assertNotIn("fleet_status", prompt)
         self.assertNotIn("get_instance", prompt)
         self.assertIn("mcp is disabled in router worker mode.", prompt)
+        self.assertIn("$CTF_PLATFORM_DOC", prompt)
+        self.assertIn("CTF_PLATFORM_BASE_ENV", prompt)
+        self.assertIn("CTF_PLATFORM_TOKEN_ENV", prompt)
+        self.assertIn("Use bash and curl", prompt)
+        self.assertIn("does not submit an answer", prompt)
+        self.assertIn("Do not start or close containers", prompt)
+        self.assertIn("platform confirms every answer is accepted", prompt)
+        self.assertNotIn("the Router submits it", prompt)
+        self.assertNotIn("verifies and submits", prompt)
+
+    def test_unauthorized_worker_prompt_keeps_local_answer_semantics(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, {"CTF_PLATFORM_AUTHORIZED": ""}, clear=False):
+            prompt = ctf_prompt.build_system_prompt(
+                {"challenge": {"name": "C1", "category": "web"}}, {}, {},
+                work_dir=temporary, deps=_deps(worker=True))
+        self.assertIn("record_answer for local grading", prompt)
+        self.assertNotIn("$CTF_PLATFORM_DOC", prompt)
+        self.assertNotIn("CTF_PLATFORM_BASE_ENV", prompt)
+        self.assertNotIn("CTF_PLATFORM_TOKEN_ENV", prompt)
+        self.assertNotIn("Use bash and curl", prompt)
+        self.assertNotIn("platform has not accepted", prompt)
+        self.assertNotIn("platform confirms every answer is accepted", prompt)
+        self.assertNotIn("submit_flag", prompt)
+
+    def test_worker_question_prompt_omits_platform_specific_shape(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prompt = ctf_prompt.build_system_prompt(
+                {
+                    "challenge": {"name": "C1", "category": "web"},
+                    "questions": [{
+                        "id": "q1", "prompt": "Choose the answer",
+                        "choices": ["choice-secret-marker"],
+                        "mode": "multi_select", "answered_correctly": True,
+                        "attempts_remaining": 0,
+                    }],
+                }, {}, {}, work_dir=temporary, deps=_deps(worker=True))
+        self.assertIn("q1=Choose the answer", prompt)
+        self.assertNotIn("choice-secret-marker", prompt)
+        self.assertNotIn("multi_select", prompt)
+        self.assertNotIn("attempts_remaining", prompt)
+        self.assertNotIn("already answered", prompt)
 
     def test_commander_prompt_includes_platform_tools(self):
         with tempfile.TemporaryDirectory() as temporary:

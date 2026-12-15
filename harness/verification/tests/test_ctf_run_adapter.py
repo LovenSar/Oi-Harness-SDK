@@ -19,6 +19,23 @@ from oi_core.storage import SQLiteRuntimeStore
 from test_champion_agent import agent, setup_env
 
 
+class SubmitPreflightClassificationTests(unittest.TestCase):
+    def test_refused_submit_is_failed_with_known_no_side_effect(self):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(redact=lambda value: value,
+                                           spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        call = ToolCall("submit-1", "submit_flag", {"question_id": "flag"})
+
+        result = adapter._classify(
+            call, "Error: [not started] this tool does not submit to the platform.")
+
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.side_effect_unknown)
+
+
 class MCPFailureClassificationTests(unittest.TestCase):
     """A rejected MCP call is a known failure, not an uncertain side effect."""
 
@@ -180,6 +197,20 @@ class PendingFlagReminderTests(unittest.TestCase):
 
         self.assertIn("FLAG{cad5f52c4863291f}", reminder)
         self.assertIn("question_id='flag'", reminder)
+        self.assertIn("record_answer", reminder)
+        self.assertNotIn("submit_flag", reminder)
+
+    def test_authorized_worker_reminder_uses_platform_docs_but_marks_local_candidate(self):
+        messages = [{"role": "user", "content": "Result: FLAG{candidate}"}]
+        reminder = pending_flag_reminder(
+            messages, [{"id": "flag"}], [], set(),
+            platform_authorized_worker=True)
+        self.assertIn("$CTF_PLATFORM_DOC", reminder)
+        self.assertIn("bash/curl", reminder)
+        self.assertIn("record_answer", reminder)
+        self.assertIn("local candidate only", reminder)
+        self.assertIn("platform has not accepted it", reminder)
+        self.assertNotIn("submit_flag", reminder)
 
     def test_solved_question_or_submitted_value_does_not_remind(self):
         messages = [{"role": "user", "content": "Result: FLAG{cad5f52c}"}]
@@ -606,25 +637,126 @@ class LocalRecordAnswerTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as temporary:
-            adapter, captured = self._adapter(Path(temporary), worker=True,
-                                              expected=False)
-            output = self._run_record(adapter, "requires")
-            # ee2cea8 剥离平台提交链路后，worker 记录答案不再回 "Router verifies"，
-            # 仅落 result.json 交 Router 后续校验；断言新文案稳定片段。
-            self.assertIn("kept in result.json", output)
-            self.assertEqual(captured["published"], ("flag", "requires"))
-            self.assertEqual(adapter.answers, {"flag": "requires"})
+            with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": ""}):
+                adapter, captured = self._adapter(
+                    Path(temporary), worker=True, expected=False)
+                output = self._run_record(adapter, "requires")
+                self.assertIn("kept in result.json", output)
+                self.assertEqual(captured["published"], ("flag", "requires"))
+                self.assertEqual(adapter.answers, {"flag": "requires"})
+                self.assertEqual(adapter.solved, [])
+                self.assertTrue(adapter._worker_answers_complete())
+
+    def test_authorized_worker_local_acceptance_stays_local_evidence(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+            adapter, captured = self._adapter(
+                Path(temporary), worker=True, expected=True)
+            output = self._run_record(adapter, "FLAG{local_2026}")
+            self.assertIn("local evidence only", output)
+            self.assertIn("platform has not accepted it", output)
+            self.assertNotIn("no platform submission is required", output)
+            self.assertEqual(captured["published"], ("flag", "FLAG{local_2026}"))
+            self.assertEqual(adapter.answers, {"flag": "FLAG{local_2026}"})
             self.assertEqual(adapter.solved, [])
-            self.assertTrue(adapter._worker_answers_complete())
+            self.assertFalse(adapter._worker_answers_complete())
+
+    def test_process_results_fallback_restores_recorded_candidate(self):
+        import tempfile
+        from pathlib import Path
+        from oi_core.contracts import ToolResult
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+            adapter, _captured = self._adapter(
+                Path(temporary), worker=True, expected=True)
+            adapter._recorded = {}
+            arguments = {"question_id": "flag", "answer": "FLAG{local_2026}"}
+            call = ToolCall("candidate-fallback", "record_answer", arguments)
+            result = ToolResult(
+                "candidate-fallback", "record_answer",
+                "Recorded candidate for 'flag'; local evidence only.")
+            adapter._process_results([call], [result], "")
+        self.assertEqual(adapter.answers, {"flag": "FLAG{local_2026}"})
+        self.assertEqual(adapter.solved, [])
+
+    def test_platform_worker_candidate_does_not_complete_the_worker(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}):
+            adapter, captured = self._adapter(
+                Path(temporary), worker=True, expected=False)
+            output = self._run_record(adapter, "requires")
+
+        self.assertIn("platform has not accepted it", output)
+        self.assertEqual(captured["published"], ("flag", "requires"))
+        self.assertEqual(adapter.answers, {"flag": "requires"})
+        self.assertEqual(adapter.solved, [])
+        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}):
+            self.assertFalse(adapter._worker_answers_complete())
+
+
+class InvocationRestoreTests(unittest.TestCase):
+    def _adapter(self, invocations, *, worker_mode=None):
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.task = {"questions": [{"id": "flag"}, {"id": "q2"}]}
+        adapter.answers = {}
+        adapter.solved = []
+        adapter._submitted_values = set()
+        adapter.services = SimpleNamespace(
+            worker_mode=worker_mode,
+            restore_submissions=lambda _task, _calls: None,
+            submission_text=lambda arguments: arguments.get("answer", ""))
+        adapter.journal = SimpleNamespace(
+            applied_tool_invocations=lambda: invocations)
+        return adapter
+
+    def test_authorized_worker_restores_candidates_without_local_solve(self):
+        invocations = [{
+            "name": "record_answer",
+            "arguments": {"question_id": "flag", "answer": "FLAG{candidate}"},
+            "result": {"output": "Recorded candidate for 'flag'; local evidence only."},
+        }]
+        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+            adapter = self._adapter(invocations, worker_mode=lambda: True)
+            adapter._restore_invocations()
+        self.assertEqual(adapter.answers, {"flag": "FLAG{candidate}"})
+        self.assertEqual(adapter.solved, [])
+
+    def test_authorized_worker_legacy_local_acceptance_is_not_solved(self):
+        invocations = [{
+            "name": "record_answer",
+            "arguments": {"question_id": "flag", "answer": "FLAG{candidate}"},
+            "result": {"output": "✅ CORRECT (local verifier) — accepted answer"},
+        }]
+        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+            adapter = self._adapter(invocations, worker_mode=lambda: True)
+            adapter._restore_invocations()
+        self.assertEqual(adapter.answers, {"flag": "FLAG{candidate}"})
+        self.assertEqual(adapter.solved, [])
+
+    def test_local_restore_keeps_legacy_local_solved_semantics(self):
+        invocations = [{
+            "name": "record_answer",
+            "arguments": {"question_id": "flag", "answer": "FLAG{candidate}"},
+            "result": {"output": "✅ CORRECT (local verifier) — accepted answer"},
+        }]
+        adapter = self._adapter(invocations)
+        adapter._restore_invocations()
+        self.assertEqual(adapter.answers, {"flag": "FLAG{candidate}"})
+        self.assertEqual(adapter.solved, ["flag"])
 
 
 class TurnCompletionMappingTests(unittest.TestCase):
     """DONE is accepted for any verifier-confirmed solve, not only receipts."""
 
-    def _adapter(self, solved):
+    def _adapter(self, solved, *, worker_mode=None):
         from types import SimpleNamespace
         adapter = CTFRunAdapter.__new__(CTFRunAdapter)
-        adapter.services = SimpleNamespace(format_reminder="format")
+        adapter.services = SimpleNamespace(format_reminder="format",
+                                           worker_mode=worker_mode)
         adapter.task = {"questions": [{"id": "flag"}]}
         adapter.solved = solved
         adapter.messages = []
@@ -651,6 +783,28 @@ class TurnCompletionMappingTests(unittest.TestCase):
         self.assertEqual(decision.reason, "done_pending")
         self.assertIn("verifier-confirmed", adapter.messages[-1]["content"])
         self.assertNotIn("platform-confirmed", adapter.messages[-1]["content"])
+
+
+    def test_authorized_worker_done_stops_without_local_verifier_state(self):
+        adapter = self._adapter([], worker_mode=lambda: True)
+        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+            decision = adapter._map_turn_status(self._result(), "DONE")
+        self.assertEqual(decision, ("stop", "done"))
+
+    def test_authorized_worker_runtime_ignores_stale_local_solved_state(self):
+        from types import SimpleNamespace
+        adapter = self._adapter(["flag"], worker_mode=lambda: True)
+        adapter._turn_index = 0
+        adapter.deadline = None
+        adapter.cancel_event = threading.Event()
+        adapter.limit = 1
+        adapter.base_model_calls = 0
+        adapter.model_calls = 1
+        adapter.request_budget = SimpleNamespace(exhausted=False)
+        adapter._stop_turn = lambda reason: ("stop", reason)
+        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+            decision = adapter.build_runtime()
+        self.assertEqual(decision, ("stop", "max_turns"))
 
 
 class ResumeBudgetSeedTests(unittest.TestCase):
