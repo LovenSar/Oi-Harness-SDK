@@ -14,7 +14,7 @@
 
 操作系统隔离、真实模型、PDF/OCR、平台联调和生产负载见报告的 `external_checks`，需独立验收。
 
-运行 `python deployment/validate.py`，确认所有必要项通过，阅读跳过项。Node.js、Bash 或必需前端文件缺失会使验证失败；无 Docker 环境仍可完成离线门槛，但不能获得生产验收。运行 `python verify_package.py` 检查交付完整性。源码有意修改后需要重新生成审计后的发布清单；不应以旧清单报错为由直接删除完整性检查。
+运行 `python deployment/validate.py`，确认所有必要项通过，阅读跳过项。Node.js、Bash 或必需前端文件缺失会使验证失败；无 Docker 环境仍可完成离线门槛，但不能获得生产验收。运行 `python harness/tools/verify_package.py` 检查交付完整性。源码有意修改后需要重新生成审计后的发布清单；不应以旧清单报错为由直接删除完整性检查。
 
 ## Linux Docker 与真实镜像
 

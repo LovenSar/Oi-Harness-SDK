@@ -49,6 +49,6 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 - 常规离线回归：`python deployment/validate.py`。它执行核心与工作台单元测试、Python 语法、前端和 shell 检查；验证报告写入 `verification/`。
 - 生产验收清单：[`RELEASE_ACCEPTANCE.md`](RELEASE_ACCEPTANCE.md)。离线回归不能替代真实镜像构建、Docker 故障演练、平台联调、备份恢复和持续运行验收。
 - 默认解题提示词的本地 mock 回归位于 `harness/verification/tests/test_champion_agent.py` 和 `harness/verification/tests/test_production.py`；修改提示词契约时应运行相关测试。
-- `verify_package.py` 检查交付清单与文件哈希。若源码或文档有意变更，应先阅读发布验收约束，不能为消除清单差异而直接重生成清单。
+- `harness/tools/verify_package.py` 检查交付清单与文件哈希。若源码或文档有意变更，应先阅读发布验收约束，不能为消除清单差异而直接重生成清单。
 
 README 和架构说明描述的是当前默认产品路径。对照源码发现差异时，以实际入口、配置和测试为准，并同步修正文档。

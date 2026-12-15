@@ -22,7 +22,7 @@ jobs:
         with: {python-version: '3.12'}
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
-      - run: python verify_package.py
+      - run: python harness/tools/verify_package.py
       - name: Install lint and test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -113,7 +113,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: |
-          python verify_package.py
+          python harness/tools/verify_package.py
           docker compose --profile build build --pull
           docker pull python:3.12-slim
       - run: python deployment/docker_smoke.py

@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import verify_package
+from harness.tools import verify_package
 from deployment import build_source_package as packaging
 
 

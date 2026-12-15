@@ -53,7 +53,7 @@ flowchart TB
 | `harness/verification/tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
 | `harness/examples/` | 可脱离模型服务运行的最小领域适配器示例 |
 | `harness/docs/` | 运维、架构、开发入口、修复报告和验收要求 |
-| `MANIFEST.json`、`verify_package.py` | 交付文件哈希；检测遗漏或意外修改 |
+| `MANIFEST.json`、`harness/tools/verify_package.py` | 交付文件哈希；检测遗漏或意外修改 |
 | `verification/` | 在交付目录重新运行的验证结果，不作为程序输入 |
 
 旧启动脚本、旧报告、缓存、真实密钥和运行数据库不进入这个交付目录。功能所需的研究示例位于 `brain/examples/`，其中历史材料有明确标签，不代表本版验证结果。
@@ -119,7 +119,7 @@ python3 harness/tools/arch_guard.py
 ruff check harness/tools/arch_guard.py
 
 # 包完整性、离线验收与发布维护
-python3 verify_package.py
+python3 harness/tools/verify_package.py
 python3 deployment/validate.py
 python3 deployment/release.py status
 python3 deployment/release.py backup /absolute/path/to/new-backup

@@ -9,7 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIRECTORIES = {'__pycache__', '.ruff_cache', '.pytest_cache', '.hypothesis', '.git', '.venv', 'node_modules'}
 # Top-level runtime directories that never belong to a delivery. Packaging
 # keeps its own set below because knowledge_local is a required build input

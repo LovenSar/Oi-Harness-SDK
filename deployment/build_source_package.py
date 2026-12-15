@@ -10,12 +10,12 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
-import verify_package as verifier
+from harness.tools import verify_package as verifier
 
 ROOT_FILES = ['gateway.py', 'champion_agent.py',
               'launcher_support.py', 'agent_broker.py', 'execution_gateway.py',
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
-              'README.md', 'verify_package.py']
+              'README.md']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
 DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
                'brain/aovs', 'brain/tests', 'brain/examples']
