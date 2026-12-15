@@ -25,11 +25,11 @@ def _write(root: Path, rel: str, content: str) -> Path:
 def _seed_valid_ci_and_docs(root: Path) -> None:
     """Create a minimal valid `.github/workflows/verify.yml` and `deployment/validate.py`."""
     (root / "harness" / "verification" / "tests").mkdir(parents=True, exist_ok=True)
-    (root / "brain" / "tests").mkdir(parents=True, exist_ok=True)
+    (root / "harness" / "legacy_apps" / "brain" / "tests").mkdir(parents=True, exist_ok=True)
     _write(root, "harness/verification/tests/frontend.test.cjs", "// test\n")
     _write(root, "harness/verification/tests/lab_frontend.test.cjs", "// test\n")
     for stem in ("app", "autonomy", "lab"):
-        _write(root, f"brain/aovs/static/{stem}.js", "// static\n")
+        _write(root, f"harness/legacy_apps/brain/aovs/static/{stem}.js", "// static\n")
     _write(
         root,
         ".github/workflows/verify.yml",
@@ -38,8 +38,8 @@ def _seed_valid_ci_and_docs(root: Path) -> None:
             "  test:\n"
             "    name: pytest on ${{ matrix.os }}\n"
             "    steps:\n"
-            "      - run: python -m pytest harness/verification/tests/ brain/tests -q\n"
-            "      - run: python -m unittest discover -s brain/tests -p test_ctfy.py -v\n"
+            "      - run: python -m pytest harness/verification/tests/ harness/legacy_apps/brain/tests -q\n"
+            "      - run: python -m unittest discover -s harness/legacy_apps/brain/tests -p test_ctfy.py -v\n"
         ),
     )
     _write(
@@ -49,7 +49,7 @@ def _seed_valid_ci_and_docs(root: Path) -> None:
             "from pathlib import Path\n"
             "ROOT = Path(__file__).resolve().parents[1]\n"
             "TESTS = ['harness/verification/tests/frontend.test.cjs', 'harness/verification/tests/lab_frontend.test.cjs']\n"
-            "for p in (ROOT / 'brain' / 'aovs' / 'static').glob('*.js'):\n"
+            "for p in (ROOT / 'harness' / 'legacy_apps' / 'brain' / 'aovs' / 'static').glob('*.js'):\n"
             "    pass\n"
             "REQUIRED = {'syntax-app', 'syntax-autonomy', 'syntax-lab'}\n"
         ),
@@ -115,7 +115,7 @@ class ArchGuardTests(unittest.TestCase):
         _write(
             root,
             "harness/src/oi_core/bad.py",
-            "import json\nimport harness.tools.local_chat\nfrom brain.aovs import store\n",
+            "import json\nimport harness.tools.local_chat\nfrom harness.legacy_apps.brain.aovs import store\n",
         )
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["oi_core_isolation"])
         self.assertFalse(report["passed"])
@@ -124,7 +124,7 @@ class ArchGuardTests(unittest.TestCase):
             locs,
             [
                 ("harness/src/oi_core/bad.py:2", "forbidden import 'harness.tools.local_chat'"),
-                ("harness/src/oi_core/bad.py:3", "forbidden from-import 'brain.aovs'"),
+                ("harness/src/oi_core/bad.py:3", "forbidden from-import 'harness.legacy_apps.brain.aovs'"),
             ],
         )
 
@@ -195,7 +195,7 @@ class ArchGuardTests(unittest.TestCase):
         )
         for ignored in (
             "tests/test_http.py",
-            "brain/tests/test_http.py",
+            "harness/legacy_apps/brain/tests/test_http.py",
             "knowledge/sample.py",
             "vendor/lib.py",
             "_temp/reindent.py",
@@ -237,7 +237,7 @@ class ArchGuardTests(unittest.TestCase):
             ),
         )
         _write(root, "tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
-        _write(root, "brain/tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        _write(root, "harness/legacy_apps/brain/tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
         _write(root, "harness/src/oi_core/storage/sqlite_util.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
 
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["raw_sqlite_connect_ban"])
@@ -286,7 +286,7 @@ class ArchGuardTests(unittest.TestCase):
         )
         # Missing frontend test and static js asset referenced by validate.py
         (root / "harness" / "verification" / "tests" / "lab_frontend.test.cjs").unlink()
-        (root / "brain" / "aovs" / "static" / "app.js").unlink()
+        (root / "harness" / "legacy_apps" / "brain" / "aovs" / "static" / "app.js").unlink()
 
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["ci_and_doc_refs"])
         self.assertFalse(report["passed"])
@@ -294,7 +294,7 @@ class ArchGuardTests(unittest.TestCase):
         self.assertIn(".github/workflows/verify.yml:4", locs)
         self.assertIn("missing_suite/tests", locs[".github/workflows/verify.yml:4"])
         self.assertIn("harness/verification/tests/lab_frontend.test.cjs", "\n".join(locs.values()))
-        self.assertIn("brain/aovs/static/app.js", "\n".join(locs.values()))
+        self.assertIn("harness/legacy_apps/brain/aovs/static/app.js", "\n".join(locs.values()))
 
     def test_ratchet_allows_shrinking_but_rejects_growth_and_new_files(self) -> None:
         root = self.make_repo()

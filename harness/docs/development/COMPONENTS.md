@@ -21,8 +21,8 @@
 以下目录不能直接放入开发规则文件；需要开发这些部分时，从[项目概览](../AGENT_OVERVIEW.md)和本节读取对应说明：
 
 - `knowledge/`（含 `knowledge/skills/`）：内容会进入解题镜像、知识源或技能上下文，开发说明可能被误当作知识内容。
-- `brain/`：是工作台镜像的构建上下文，目录内文件可能随镜像复制。
-- `brain/aovs/`、`brain/tests/`：属于上述工作台构建上下文；即使内容面向开发，也必须先验证镜像与运行时是否会加载。
+- `harness/legacy_apps/brain/`：是工作台镜像的构建上下文，目录内文件可能随镜像复制。
+- `harness/legacy_apps/brain/aovs/`、`harness/legacy_apps/brain/tests/`：属于上述工作台构建上下文；即使内容面向开发，也必须先验证镜像与运行时是否会加载。
 
 新增或调整这些目录的开发说明时，优先更新本文件或 `docs/AGENT_OVERVIEW.md`，并再次确认说明没有进入运行提示词、知识源或运行源码指纹。
 
@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | 修改默认解题提示词或提交契约 | `harness/src/adapters/ctf/champion_agent.py`；`harness/verification/tests/test_harness/src/adapters/ctf/champion_agent.py`、`harness/verification/tests/test_production.py` | 通过 mock LLM 测试；不要以生成的 `result.json` 代替平台回执 |
 | 修改网关、账本或任务生命周期 | `gateway.py`、`harness/src/adapters/ctf/cortex.py`、`agent_broker.py`；对应 `harness/verification/tests/test_gateway*.py`、`harness/verification/tests/test_harness/src/adapters/ctf/cortex.py`、`harness/verification/tests/test_broker*.py` | 保持可信回执、恢复和能力边界一致 |
-| 修改工作台或研究流程 | `brain/README.md`、对应 `brain/aovs/` 模块与 `brain/tests/` | 工作台镜像从 `brain/` 构建；不要把根目录开发文档搬入该目录 |
+| 修改工作台或研究流程 | `harness/legacy_apps/brain/README.md`、对应 `harness/legacy_apps/brain/aovs/` 模块与 `harness/legacy_apps/brain/tests/` | 工作台镜像从 `harness/legacy_apps/brain/` 构建；不要把根目录开发文档搬入该目录 |
 | 修改知识来源或索引 | `harness/tools/kb/kb_sources.py`、`knowledge/knowledge_engine/ingest.py`；`harness/verification/tests/test_kb_local.py`、`knowledge/knowledge_engine/tests/` | 采集路径是显式清单；新文档不会自动成为知识源 |
 | 修改发布、镜像或恢复行为 | `compose.yaml`、`deployment/`、`docs/RELEASE_ACCEPTANCE.md`；`harness/verification/tests/test_release*.py` | fixture/离线检查不能宣称真实平台或生产验收完成 |
 

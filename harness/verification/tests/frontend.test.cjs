@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname,'../../../brain/aovs/static/app.js'),'utf8');
+const source = fs.readFileSync(path.join(__dirname,'../../../harness/legacy_apps/brain/aovs/static/app.js'),'utf8');
 function fixture(){
   const requests=[];
   const state={pid:'a',rid:'ra',screen:'project',fingerprint:'',project:null,runData:null,runBefore:'',runPrevious:[]};

@@ -106,8 +106,8 @@ RATCHET: dict[str, dict[str, int]] = {
     "raw_urlopen_ban": {},
     "raw_sqlite_connect_ban": {
         "harness/src/agent_runtime/domains/ctf_router/board.py": 1,
-        "brain/aovs/store.py": 2,
-        "brain/app.py": 1,
+        "harness/legacy_apps/brain/aovs/store.py": 2,
+        "harness/legacy_apps/brain/app.py": 1,
         "harness/src/adapters/ctf/cortex.py": 1,
         "harness/src/oi_core/observability/metrics.py": 1,
         "harness/src/oi_core/observability/trace_stream.py": 1,
@@ -120,7 +120,7 @@ RATCHET: dict[str, dict[str, int]] = {
     },
     "no_hardcoded_platform_submit": {
         "harness/src/agent_runtime/domains/ctf_router/ctfy.py": 3,
-        "brain/aovs/ctfy.py": 1,
+        "harness/legacy_apps/brain/aovs/ctfy.py": 1,
         "harness/tools/local_chat_platform.py": 1,
         "harness/tools/local_harness.py": 2,
     },
@@ -172,7 +172,7 @@ def _iter_py_files(directory: Path, root: Path) -> Iterable[tuple[str, Path]]:
 def _iter_production_py_files(root: Path) -> Iterable[tuple[str, Path]]:
     for rel_posix, path in _iter_py_files(root, root):
         parts = Path(rel_posix).parts
-        if parts[0] == "tests" or parts[:2] == ("brain", "tests") or parts[:3] == ("harness", "verification", "tests"):
+        if parts[0] == "tests" or parts[:4] == ("harness", "legacy_apps", "brain", "tests") or parts[:3] == ("harness", "verification", "tests"):
             continue
         if rel_posix == "harness/tools/arch_guard.py":
             continue
@@ -423,10 +423,10 @@ def _extract_validate_py_refs(path: Path) -> tuple[list[tuple[int, str]], list[t
             and isinstance(node.args[0], ast.Constant)
             and node.args[0].value == "*.js"
         ):
-            glob_refs.append((node.lineno, "brain/aovs/static/*.js"))
+            glob_refs.append((node.lineno, "harness/legacy_apps/brain/aovs/static/*.js"))
 
     for lineno, stem in syntax_stems:
-        js_path = f"brain/aovs/static/{stem}.js"
+        js_path = f"harness/legacy_apps/brain/aovs/static/{stem}.js"
         if js_path not in seen_files:
             seen_files.add(js_path)
             file_refs.append((lineno, js_path))
@@ -475,7 +475,7 @@ def check_ci_and_doc_refs(root: Path) -> list[Violation]:
                     )
                 )
         for lineno, pattern in glob_refs:
-            static_dir = root / "brain" / "aovs" / "static"
+            static_dir = root / "harness" / "legacy_apps" / "brain" / "aovs" / "static"
             if not static_dir.is_dir() or not any(static_dir.glob("*.js")):
                 findings.append(
                     Violation(

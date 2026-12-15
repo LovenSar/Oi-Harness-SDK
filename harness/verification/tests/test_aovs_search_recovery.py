@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from brain.aovs.providers import Adapter
-from brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.providers import Adapter
+from harness.legacy_apps.brain.aovs.service import Workbench
 
 
 class SearchRequestRecoveryTests(unittest.TestCase):

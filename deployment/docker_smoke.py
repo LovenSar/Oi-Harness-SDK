@@ -241,7 +241,7 @@ def isolated_config(base, project, directory):
     ]
     workbench['volumes'] = [
         {'type': 'volume', 'source': 'brain_data', 'target': '/data'},
-        {'type': 'bind', 'source': str(ROOT / 'brain/deployment/profiles.json'),
+        {'type': 'bind', 'source': str(ROOT / 'harness/legacy_apps/brain/deployment/profiles.json'),
          'target': '/run/config/profiles.json', 'read_only': True},
     ]
     gateway['networks'] = {'default': None, 'agents': None}

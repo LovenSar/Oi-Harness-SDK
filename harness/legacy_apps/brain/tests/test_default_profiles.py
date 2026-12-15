@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # 与 app.py 一致：把仓库根目录加入路径，确保能导入 agent_runtime 网关头模块。
-REPO_ROOT = ROOT.parent
+REPO_ROOT = ROOT.parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 

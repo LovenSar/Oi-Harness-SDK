@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from brain.aovs.server import Server
-from brain.aovs.service import Workbench
-from brain.aovs.util import AppError
+from harness.legacy_apps.brain.aovs.server import Server
+from harness.legacy_apps.brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.util import AppError
 
 
 class AOVSRequestIdempotencyTests(unittest.TestCase):

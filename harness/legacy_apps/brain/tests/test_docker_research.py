@@ -204,7 +204,7 @@ class ContainerTests(Base):
         self.m.last_success=time.time();codes=[];watchdog(self.w,Stop(),exit_fn=codes.append)
         self.assertEqual(codes,[])
     def test_docker_recipe_no_socket_or_privileged(self):
-        text=(ROOT.parent/'compose.yaml').read_text(encoding='utf-8')
+        text=(ROOT.parents[2]/'compose.yaml').read_text(encoding='utf-8')
         text=text.split('  workbench:',1)[1].split('\n  gateway:',1)[0]
         self.assertNotIn('docker.sock',text);self.assertNotIn('privileged: true',text)
         self.assertIn('127.0.0.1:',text);self.assertIn('unless-stopped',text);self.assertIn('read_only: true',text)

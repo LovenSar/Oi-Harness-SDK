@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 from agent_runtime.contracts import ToolCall, ToolResult
 from agent_runtime.engine import AgentRuntime
 from agent_runtime.storage_common import RuntimeStoreError
-from brain.aovs.runtime_receipts import AOVSRuntimeReceiptCommitter
-from brain.aovs.service import Workbench
-from brain.aovs.tools import SPECS
-from brain.aovs.util import AppError, digest
+from harness.legacy_apps.brain.aovs.runtime_receipts import AOVSRuntimeReceiptCommitter
+from harness.legacy_apps.brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.tools import SPECS
+from harness.legacy_apps.brain.aovs.util import AppError, digest
 
 
 class AOVSRuntimeBridgeTests(unittest.TestCase):

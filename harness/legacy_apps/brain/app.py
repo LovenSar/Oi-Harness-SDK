@@ -12,7 +12,7 @@ import webbrowser
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
-REPO_ROOT=ROOT.parent
+REPO_ROOT=ROOT.parents[2] if ROOT.parts[-3:]==("harness","legacy_apps","brain") else ROOT.parent
 if str(REPO_ROOT) not in sys.path:sys.path.insert(0,str(REPO_ROOT))
 SOURCE_ROOT=REPO_ROOT/"harness"/"src"
 if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:sys.path.insert(0,str(SOURCE_ROOT))

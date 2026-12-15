@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 from agent_runtime.storage_common import RuntimeStoreError
-from brain.aovs.service import Workbench
-from brain.aovs.util import AppError, digest
+from harness.legacy_apps.brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.util import AppError, digest
 
 
 class AOVSRuntimeOutcomeTests(unittest.TestCase):

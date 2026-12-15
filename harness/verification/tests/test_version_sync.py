@@ -167,7 +167,7 @@ def test_brain_aovs_util_imports_and_writes_without_oi_core(tmp_path) -> None:
     import os
     import subprocess
 
-    brain_dir = REPO_ROOT / "brain"
+    brain_dir = REPO_ROOT / "harness" / "legacy_apps" / "brain"
     env = {
         k: v for k, v in os.environ.items()
         if k != "PYTHONPATH"

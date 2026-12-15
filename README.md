@@ -27,7 +27,7 @@ flowchart TB
         A["adapters/ctf/ · harness/src/agent_runtime/domains/ · 领域工具与提交适配器"]
     end
     subgraph L3["编排与工作台层（Harness）"]
-        H["gateway.py · harness/src/adapters/ctf/cortex.py · harness/src/adapters/ctf/champion_agent.py · harness/tools/cli.py · brain/aovs/"]
+        H["gateway.py · harness/src/adapters/ctf/cortex.py · harness/src/adapters/ctf/champion_agent.py · harness/tools/cli.py · harness/legacy_apps/brain/aovs/"]
         C["harness/tools/ (arch_guard.py · local_harness.py · web_chat/) · harness/tools/kb/ · harness/verification/bench/"]
     end
     H --> A --> K
@@ -41,7 +41,7 @@ flowchart TB
 | --- | --- |
 | `harness/src/oi_core/` | 领域无关执行内核（`oi-sdk` `0.2.0`）：轮次循环、契约、权限、SQLite 状态账本、可观测性、`httpx`+`orjson` 传输层与版本声明 |
 | `harness/src/adapters/`、`harness/src/agent_runtime/` | 领域适配器与兼容层（CTF 路由器/工具/提交适配器等） |
-| `brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
+| `harness/legacy_apps/brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
 | `gateway.py`、`harness/src/adapters/ctf/cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
 | `agent_broker.py`、`harness/src/adapters/ctf/champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
 | `harness/tools/` | 架构棘轮门禁（`arch_guard.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
@@ -50,13 +50,13 @@ flowchart TB
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `harness/tools/kb/` | 知识库构建、索引、查询及检索评测 |
 | `harness/knowledge/`、`harness/tools/vendor/` | 技能资料和镜像构建资源，已随源码保留 |
-| `harness/verification/tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
+| `harness/verification/tests/`、`harness/legacy_apps/brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
 | `harness/examples/` | 可脱离模型服务运行的最小领域适配器示例 |
 | `harness/docs/` | 运维、架构、开发入口、修复报告和验收要求 |
 | `MANIFEST.json`、`harness/tools/verify_package.py` | 交付文件哈希；检测遗漏或意外修改 |
 | `verification/` | 在交付目录重新运行的验证结果，不作为程序输入 |
 
-旧启动脚本、旧报告、缓存、真实密钥和运行数据库不进入这个交付目录。功能所需的研究示例位于 `brain/examples/`，其中历史材料有明确标签，不代表本版验证结果。
+旧启动脚本、旧报告、缓存、真实密钥和运行数据库不进入这个交付目录。功能所需的研究示例位于 `harness/legacy_apps/brain/examples/`，其中历史材料有明确标签，不代表本版验证结果。
 
 传输层统一基于 `harness/src/oi_core/transport/`（`httpx>=0.27` 连接池客户端、`orjson>=3.10` 编解码与有界 SSE 解析），生产代码禁止裸用 `urllib.request.urlopen`。
 
@@ -85,7 +85,7 @@ python3 deployment/release.py set-secret solver_api_key
 python3 deployment/release.py set-secret platform_token
 ```
 
-编辑 `.env` 中的仓库、版本、比赛 ID 和解题模型配置。研究模型配置在 `brain/deployment/profiles.json`，必须与研究密钥对应；它与解题模型使用两个独立密钥文件。样例模型参数需要按账号实际能力核对。初始化会自动生成独立网关令牌。本地直接运行 `harness/src/adapters/ctf/champion_agent.py` 时会自动读取仓库根目录的 `.env`；至少填写 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`，已有的进程环境变量优先于文件值。
+编辑 `.env` 中的仓库、版本、比赛 ID 和解题模型配置。研究模型配置在 `harness/legacy_apps/brain/deployment/profiles.json`，必须与研究密钥对应；它与解题模型使用两个独立密钥文件。样例模型参数需要按账号实际能力核对。初始化会自动生成独立网关令牌。本地直接运行 `harness/src/adapters/ctf/champion_agent.py` 时会自动读取仓库根目录的 `.env`；至少填写 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`，已有的进程环境变量优先于文件值。
 
 开发/构建机器：
 

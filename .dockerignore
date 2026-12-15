@@ -1,10 +1,10 @@
 **/__pycache__
 **/*.pyc
-brain/legacy
-brain/research/archive
-brain/verification
-brain/docs/history
-brain/data
+harness/legacy_apps/brain/legacy
+harness/legacy_apps/brain/research/archive
+harness/legacy_apps/brain/verification
+harness/legacy_apps/brain/docs/history
+harness/legacy_apps/brain/data
 tests
 verification
 .git

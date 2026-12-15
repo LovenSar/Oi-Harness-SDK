@@ -79,7 +79,7 @@ RUN python3 -c "import sqlite3; con=sqlite3.connect('/app/knowledge_local/index/
 COPY harness/src/adapters/ctf/champion_agent.py /app/agent.py
 COPY harness/src/ /app/
 COPY harness/knowledge/skills/ /app/knowledge/skills/
-COPY brain/aovs/http_transport.py /app/brain/aovs/http_transport.py
+COPY harness/legacy_apps/brain/aovs/http_transport.py /app/brain/aovs/http_transport.py
 RUN mkdir -p /opt/build-info \
     && pip3 freeze --all > /opt/build-info/python-packages.txt \
     && dpkg-query -W > /opt/build-info/debian-packages.txt \

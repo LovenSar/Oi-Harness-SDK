@@ -3,7 +3,7 @@ name: binshao
 services:
   workbench:
     image: ${REGISTRY:-local}/binshao-workbench:${VERSION:-1.0.0-rc2}
-    build: ./brain
+    build: ./harness/legacy_apps/brain
     init: true
     restart: unless-stopped
     user: "10001:10001"
@@ -29,7 +29,7 @@ services:
       AOVS_EXECUTION_GATEWAY: "1"
     volumes:
       - brain_data:/data
-      - ./brain/deployment/profiles.json:/run/config/profiles.json:ro
+      - ./harness/legacy_apps/brain/deployment/profiles.json:/run/config/profiles.json:ro
     secrets: [research_api_key, platform_token, gateway_token]
     tmpfs: ["/tmp:size=256m,mode=1777"]
     depends_on:

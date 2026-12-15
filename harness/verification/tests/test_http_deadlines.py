@@ -11,8 +11,8 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from brain.aovs.net import json_request as aovs_json_request
-from brain.aovs.util import AppError
+from harness.legacy_apps.brain.aovs.net import json_request as aovs_json_request
+from harness.legacy_apps.brain.aovs.util import AppError
 from adapters.ctf.http_support import (HTTP_TIMING, current_timing, openai_chat_base,
                           request_bytes, request_json)
 from oi_core.transport.http import close_pooled_clients

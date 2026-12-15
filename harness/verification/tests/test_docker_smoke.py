@@ -420,7 +420,7 @@ class RestoreSmokeTests(unittest.TestCase):
         def program(code, *arguments):
             output = io.StringIO()
             with patch.object(sys, 'argv', ['smoke-fixture', *map(str, arguments)]), \
-                    patch.object(sys, 'path', [str(docker_smoke.ROOT / 'brain'), *sys.path]), \
+                    patch.object(sys, 'path', [str(docker_smoke.ROOT / 'harness' / 'legacy_apps' / 'brain'), *sys.path]), \
                     contextlib.redirect_stdout(output):
                 exec(compile(code, '<docker-smoke-fixture>', 'exec'), {'__name__': '__main__'})
             return output.getvalue()

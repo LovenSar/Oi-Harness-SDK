@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 
 from agent_runtime.task_driver import TaskDriver
-from brain.aovs.research import validate_options
-from brain.aovs.run_adapter import AOVSRunAdapter
-from brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.research import validate_options
+from harness.legacy_apps.brain.aovs.run_adapter import AOVSRunAdapter
+from harness.legacy_apps.brain.aovs.service import Workbench
 
 
 class AOVSRunAdapterTests(unittest.TestCase):

@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from brain.aovs.service import Workbench
-from brain.aovs.tools import SPECS
-from brain.aovs.util import AppError, digest, dumps
+from harness.legacy_apps.brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.tools import SPECS
+from harness.legacy_apps.brain.aovs.util import AppError, digest, dumps
 from agent_runtime.storage_common import RuntimeStoreError
 
 

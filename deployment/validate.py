@@ -29,7 +29,7 @@ def main():
         report['checks'].append({'name': name, 'status': 'passed' if code == 0 else 'failed',
                                  'seconds': round(time.monotonic()-start, 2), 'log': name+'.txt'})
         print(name + ': ' + ('passed' if code == 0 else 'FAILED'), flush=True)
-    for name, directory, suite in [('core-tests', ROOT, 'harness/verification/tests'), ('brain-tests', ROOT/'brain', 'tests')]:
+    for name, directory, suite in [('core-tests', ROOT, 'harness/verification/tests'), ('brain-tests', ROOT/'harness'/'legacy_apps'/'brain', 'tests')]:
         command(name, [sys.executable, '-m', 'unittest', 'discover', '-s', suite, '-v'], directory)
     try:
         files=[p for p in ROOT.rglob('*.py') if not any(x in p.parts for x in ('vendor','__pycache__','verification','legacy','archive'))]
@@ -40,7 +40,7 @@ def main():
     node=os.getenv('NODE') or shutil.which('node')
     if node:
         command('frontend-tests',[node,'--test','harness/verification/tests/frontend.test.cjs','harness/verification/tests/lab_frontend.test.cjs'])
-        for path in (ROOT/'brain'/'aovs'/'static').glob('*.js'):
+        for path in (ROOT/'harness'/'legacy_apps'/'brain'/'aovs'/'static').glob('*.js'):
             command('syntax-'+path.stem,[node,'--check',str(path)])
     else: report['checks'].append({'name':'frontend-tests','status':'unavailable','detail':'Node.js required'})
     shell = os.getenv('BASH') or shutil.which('bash') or shutil.which('sh')

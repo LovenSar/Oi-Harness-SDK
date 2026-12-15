@@ -9,7 +9,7 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 主要运行链路如下：
 
 ```text
-管理页面与研究工作台（brain/）
+管理页面与研究工作台（harness/legacy_apps/brain/）
         │ 经过内部认证的任务请求
         ▼
 可信网关（gateway.py、harness/src/adapters/ctf/cortex.py、agent_broker.py）
@@ -29,7 +29,7 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 | --- | --- | --- |
 | `harness/src/adapters/ctf/champion_agent.py`、`agent_broker.py` | 解题循环、模型请求与任务能力约束 | `harness/verification/tests/test_harness/src/adapters/ctf/champion_agent.py`、`harness/verification/tests/test_production.py` |
 | `gateway.py`、`harness/src/adapters/ctf/cortex.py`、`execution_gateway.py` | 排队、持久状态、执行隔离、回执收割 | `harness/verification/tests/test_gateway.py`、`harness/verification/tests/test_harness/src/adapters/ctf/cortex.py`、`harness/verification/tests/test_broker_lifecycle.py` |
-| `brain/aovs/`、`brain/app.py` | 本地研究工作台、Web 服务、研究任务和工作区 | `brain/README.md`、`brain/tests/` |
+| `harness/legacy_apps/brain/aovs/`、`harness/legacy_apps/brain/app.py` | 本地研究工作台、Web 服务、研究任务和工作区 | `harness/legacy_apps/brain/README.md`、`harness/legacy_apps/brain/tests/` |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，以及构建、发布、备份、恢复和离线验证 | `docs/RELEASE_ACCEPTANCE.md`、`deployment/validate.py` |
 | `knowledge/`、`knowledge/knowledge_engine/` | 解题镜像知识资料；独立的知识图谱导入、存储和查询代码 | `knowledge/knowledge_engine/tests/`、`harness/verification/tests/test_kb_local.py` |
 | `harness/tools/kb/` | 本地知识源整理、索引、评测与查询脚本 | `harness/verification/tests/test_kb_local.py` |
@@ -38,7 +38,7 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 
 ## 运行时与开发文档的边界
 
-- 根目录 `docs/` 不在解题镜像的显式复制清单中；工作台镜像的构建上下文是 `brain/`，因此根目录文档也不进入该镜像。
+- 根目录 `docs/` 不在解题镜像的显式复制清单中；工作台镜像的构建上下文是 `harness/legacy_apps/brain/`，因此根目录文档也不进入该镜像。
 - 当前本地知识构建器从指定的外部题库归档、技能、方法卡、分类知识子目录和 MITRE 数据读取；`knowledge_engine` 适配器使用记录、映射、分类知识和指定资源目录。`docs/` 不在这些来源中。
 - 本次开发环境没有安装 `openjiuwen` / `workswarm`。因此尚未通过真实 SDK 验证其是否存在额外的 `AGENTS.md` 自动发现行为；当前文档不会新增或修改任何 `AGENTS.md`。
 

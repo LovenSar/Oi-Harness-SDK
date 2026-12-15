@@ -5,8 +5,8 @@ import threading
 import unittest
 from pathlib import Path
 
-from brain.aovs.service import Workbench
-from brain.aovs.util import AppError
+from harness.legacy_apps.brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.util import AppError
 
 
 class AOVSRuntimeCancellationTests(unittest.TestCase):

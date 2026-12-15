@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from brain.aovs.providers import Adapter, parse_result
-from brain.aovs.service import Workbench
-from brain.aovs.util import dumps
+from harness.legacy_apps.brain.aovs.providers import Adapter, parse_result
+from harness.legacy_apps.brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.util import dumps
 
 
 class BranchRuntimeTests(unittest.TestCase):

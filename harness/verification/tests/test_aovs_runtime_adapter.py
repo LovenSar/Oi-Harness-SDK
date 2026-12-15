@@ -11,11 +11,11 @@ from agent_runtime.engine import AgentRuntime
 from agent_runtime.errors import ModelErrorKind, ModelRequestError
 from agent_runtime.policy import AllowAllPolicy
 from agent_runtime.storage import SQLiteRuntimeStore
-from brain.aovs.providers import Adapter
-from brain.aovs.runtime_adapter import (AOVSModelAdapter, AOVSToolExecutor,
+from harness.legacy_apps.brain.aovs.providers import Adapter
+from harness.legacy_apps.brain.aovs.runtime_adapter import (AOVSModelAdapter, AOVSToolExecutor,
                                         aovs_tool_specs)
-from brain.aovs.tools import SPECS
-from brain.aovs.util import AppError
+from harness.legacy_apps.brain.aovs.tools import SPECS
+from harness.legacy_apps.brain.aovs.util import AppError
 
 
 def profile(protocol="chat"):

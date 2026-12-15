@@ -18,7 +18,7 @@ ROOT_FILES = ['gateway.py',
               'README.md']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
 DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
-               'brain/aovs', 'brain/tests', 'brain/examples']
+               'harness/legacy_apps/brain/aovs', 'harness/legacy_apps/brain/tests', 'harness/legacy_apps/brain/examples']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']
 BRAIN_DEPLOYMENT = ['access.py', 'container_entrypoint.py', 'healthcheck.py', 'profiles.json', 'profiles.example.json']
@@ -58,8 +58,8 @@ def omit(relative):
 
 def collect():
     """Validate every required input before creating the destination directory."""
-    required = (ROOT_FILES + ['brain/' + name for name in BRAIN_FILES]
-                + ['brain/deployment/' + name for name in BRAIN_DEPLOYMENT]
+    required = (ROOT_FILES + ['harness/legacy_apps/brain/' + name for name in BRAIN_FILES]
+                + ['harness/legacy_apps/brain/deployment/' + name for name in BRAIN_DEPLOYMENT]
                 + ['harness/tools/vendor/' + name for name in VENDOR_FILES])
     selected = {}
     for name in required:
@@ -121,7 +121,7 @@ def package(destination):
               'omitted': ['runtime state and credentials', 'language and tool caches', 'historical deployment scripts',
                           'old release manifests and verification reports', 'brain legacy/research archives',
                           'unused vendor resources'],
-              'note': 'Build resources are retained. Historical research required by sample import lives in brain/examples/reference_material.'}
+              'note': 'Build resources are retained. Historical research required by sample import lives in harness/legacy_apps/brain/examples/reference_material.'}
     (destination / 'DELIVERY.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), 'utf-8')
     collected = list(verifier.files(destination))
     manifest = {name: verifier.checksum(path) for name, path in collected}

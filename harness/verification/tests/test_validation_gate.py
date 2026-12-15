@@ -14,7 +14,7 @@ class ValidationGateTests(unittest.TestCase):
         temporary=tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name)
-        static=self.root/'brain'/'aovs'/'static'
+        static=self.root/'harness'/'legacy_apps'/'brain'/'aovs'/'static'
         static.mkdir(parents=True)
         for name in ('app','autonomy','lab'):
             (static/(name+'.js')).write_text('')
@@ -62,7 +62,7 @@ class ValidationGateTests(unittest.TestCase):
         self.assertIn('TimeoutExpired',(self.root/'verification'/'core-tests.txt').read_text('utf-8'))
 
     def test_missing_frontend_file_cannot_disappear_from_gate(self):
-        (self.root/'brain'/'aovs'/'static'/'lab.js').unlink()
+        (self.root/'harness'/'legacy_apps'/'brain'/'aovs'/'static'/'lab.js').unlink()
         code,report=self.run_gate({'node':'node','bash':'bash'})
         self.assertEqual(code,1)
         self.assertFalse(report['offline_passed'])

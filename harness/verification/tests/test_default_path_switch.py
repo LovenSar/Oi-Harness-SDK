@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from brain.aovs.engine import Engine
-from brain.aovs.service import Workbench
+from harness.legacy_apps.brain.aovs.engine import Engine
+from harness.legacy_apps.brain.aovs.service import Workbench
 from test_champion_agent import agent, setup_env
 
 

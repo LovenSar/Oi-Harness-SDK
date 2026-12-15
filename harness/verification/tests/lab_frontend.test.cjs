@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'../../../brain/aovs/static/lab.js'),'utf8').replace(/\nstart\(\);\s*$/,'');
+const source=fs.readFileSync(path.join(__dirname,'../../../harness/legacy_apps/brain/aovs/static/lab.js'),'utf8').replace(/\nstart\(\);\s*$/,'');
 const page=(ids,next=null)=>({runs:ids.map(id=>({id,goal:'Goal '+id,status:'paused'})),runs_page:{limit:50,has_more:!!next,next_before:next}});
 const data=(pid,ids=['new'],next='new')=>({project:{id:pid,title:pid},sources:[],objects:[],graph:{edges:[]},profiles:[],...page(ids,next)});
 function fixture(){
