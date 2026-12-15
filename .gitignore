@@ -102,3 +102,15 @@ vendor/*.deb
 # Local working archives: kept on disk, never tracked or published.
 /docs/work/
 /docs/archive/
+
+# Additional secret and scratch patterns
+.env.*
+!.env.example
+*.pem
+id_rsa*
+*.bak
+/*.jsonl
+*.out
+*.csv
+*.log
+*.lock

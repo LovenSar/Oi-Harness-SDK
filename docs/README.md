@@ -58,6 +58,5 @@ CTF 路由：
 这些文件不在本目录，且不应移动：
 
 - `README.md`：仓库入口，同时被 `MANIFEST.json` 的哈希清单记录，移动会让 `verify_package.py` 报缺失。
-- `PLAYBOOK.md`：知识库输入源，不是文档。`tools/build_ctf_cards.py:26`、`tools/kb_sources.py:242`、`knowledge/knowledge_engine/ingest.py:528` 三处按 `root / "PLAYBOOK.md"` 读取，移动会断掉知识构建。
 - `AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、`HEARTBEAT.md`：项目规则与智能体身份，由运行框架在固定位置读取。
 - [`agents.ts.markdown`](../agents.ts.markdown)：代码与设计文档双向同步及版本治理规则；通用运行时的详细设计见 [`AGENT_RUNTIME_HARNESS.md`](AGENT_RUNTIME_HARNESS.md)。

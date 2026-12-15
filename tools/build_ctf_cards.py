@@ -251,9 +251,12 @@ def main() -> int:
         card = build_card(challenge_id, item, args.case_root)
         (OUT / f"{challenge_id}.md").write_text(card, encoding="utf-8")
         written += 1
-    playbook = sanitize(read(PLAYBOOK))
-    (ROOT / "knowledge" / "ctf_playbook.md").write_text(playbook[:8000], encoding="utf-8")
-    print(f"cards written: {written}; playbook bytes: {len(playbook)}")
+    if PLAYBOOK.exists():
+        playbook = sanitize(read(PLAYBOOK))
+        (ROOT / "knowledge" / "ctf_playbook.md").write_text(playbook[:8000], encoding="utf-8")
+        print(f"cards written: {written}; playbook bytes: {len(playbook)}")
+    else:
+        print(f"cards written: {written}; playbook skipped")
     return 0
 
 

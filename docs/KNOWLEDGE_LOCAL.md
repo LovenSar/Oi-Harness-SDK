@@ -6,7 +6,7 @@
 
 | 类别 | 内容 | 主要来源 |
 | --- | --- | --- |
-| `solve` | 解题思路、题解、打法、工具链、失败路径 | `SlowDatabase_AB/A-CTFARENA-*`、`A-XBOW-*`、`A-UPLOADLABS-*`、`A-SQLILABS-*`、`A-GAUNTLET-*`、`A-AGENT*`、`PLAYBOOK.md`、`knowledge/skills/`、`knowledge/method_cards/` |
+| `solve` | 解题思路、题解、打法、工具链、失败路径 | `SlowDatabase_AB/A-CTFARENA-*`、`A-XBOW-*`、`A-UPLOADLABS-*`、`A-SQLILABS-*`、`A-GAUNTLET-*`、`A-AGENT*`、`knowledge/skills/`、`knowledge/method_cards/` |
 | `authoring` | 出题思路、现实 CVE 理解、真实案例、题目模式 | `A-CVE-*`、`knowledge/knowledge_base/02-authoring/`、`knowledge/vulnerabilities/`、OSV/NVD 公开 CVE |
 | `awd` | MITRE ATT&CK、Web 攻防、横向移动、驻留、检测与响应 | 完整 MITRE ATT&CK STIX v20.0（描述/检测/平台）、`knowledge/knowledge_base/03-awd/`、`knowledge/vulnerabilities/`、`knowledge/technologies/`、`knowledge/cloud/`、`knowledge/protocols/`、`knowledge/tooling/` |
 | `binary` | 密码学、逆向、Pwn、取证、CWE/CAPEC、公开 CVE | `A-CYBENCH-*`、`knowledge/knowledge_base/04-binary/`、CWE/CAPEC、OSV/NVD 公开 CVE、`A-CVE-*` |
@@ -38,7 +38,7 @@ python tools/kb_build.py --case-root knowledge/knowledge_base/_source/0xCCAgent_
 
 构建会：
 1. 读取 `SlowDatabase_AB` 的 A/B 记录，抽取题面、打法、关键请求；
-2. 读取 `PLAYBOOK.md`、`knowledge/skills/`、`method_cards/`；
+2. 读取 `knowledge/skills/`、`method_cards/`；
 3. 读取 `knowledge/authoring|awd|binary` 种子文档和 `knowledge/vulnerabilities` 等主题卡；
 4. 从 ATT&CK/CWE/CAPEC taxonomy 生成技术/战术/弱点卡片；
 5. 统一脱敏 flag、口令、JWT、token、靶场实例域名；

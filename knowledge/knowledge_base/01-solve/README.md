@@ -22,5 +22,5 @@
 - `related`：链接到 `03-awd` 的技术卡、`04-binary` 的 CVE/方法卡、`02-authoring` 的同类出题模式。
 
 ## 当前内容
-- `knowledge_local/corpus/solve/` 由 `SlowDatabase_AB`、PLAYBOOK、ctfswarm skills、method cards 生成。
+- `knowledge_local/corpus/solve/` 由 `SlowDatabase_AB`、ctfswarm skills、method cards 生成。
 - `knowledge/ctf_cases/` 是面向镜像的薄卡片；完整案例在生成 corpus 和本目录的未来 `cases/`。
