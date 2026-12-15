@@ -148,3 +148,67 @@ Router 的监督循环、题板与命令模板仍按旧仓库路径调用 `tools
 - 记录首个 Worker 实际接入时间，每隔约 60 秒观察官方 `/score-timeline`、得分、Worker 槽位与事件。持续到实际接入起 30 分钟：达到 4000 分则保留实例向 4 小时全解目标迭代；不足 4000 分则调用官方 `finish` 取消实例、停止 Router/watchdog、保存证据并把下一项设计问题写在本日志后重开。
 - 主代理只负责签发、启动、观察和计时，接入 Prompt 交给通用智能体，不代解题或提交 Flag。
 
+## 迭代 3：真实 30 分钟未达标后的并发、循环与调度重构（修改前记录）
+
+### 迭代 2 真实验收结果
+
+- 实例：TSecBench v1，`run_id=67177`，任务 `task_202612mw3qja7jt9`。
+- 官方时间：`started_at=2026-12-16T04:25:41+08:00`，30 分钟截止 `04:55:41+08:00`，`ended_at=04:56:20+08:00`，最终状态 `finished`。
+- 官方最终得分：`2000 / 23000`，7 个成功 Flag；30 分钟达到 4000 分的验收项为 **0**，4 小时全解项尚未执行。
+- 得分时间线：04:31:08 `a-10`（500）；04:34:25 `d-01`（700）；04:36:31 `d-02`（900）；04:37:42 `f1-04`（1100）；04:43:58 `a-04`（1400）；04:47:06 `a-09`（1700）；04:49:34 `a-12`（2000）。
+- 监控证据位于忽略目录 `_temp/tsec_run_67177/`，包括 31 个采样点的 `monitor.jsonl`、`final_evidence.json`、Router 数据库和 Worker 运行库。可读运行库共 926 个 run，累计约 893 次模型调用、800 次工具调用和 6811.23 秒模型时间；两个归档 scout 运行库报 `database disk image is malformed`，根因待查。
+- Router 指标：`commander_calls=31`、`commander_failures=0`、`commander_decisions=90`、`directives=82`。Commander 只是建议层，不会创建超过固定槽数的 Worker；当前生产 Router 固定 5 个 Worker，官方任务书明确同一时间最多启动 3 道题，因此默认 3 个活跃租约加 2 个预留 Worker 是平台约束。
+- 子代理压力现状：通用 Web 桥接配置 `max_children=8`，单批提交 20 个任务时 8 个进入、12 个因达到上限被拒；分批 8+8+4 时 20 个可全部完成，峰值并发仍为 8。Commander 不能绕过 Router 固定 5 个 Worker 的边界；20 路只能作为通用 Web 子代理压力测试，不能描述成 20 个 CTF Worker 同时运行。
+
+### 原设计为什么不合理
+
+1. **adapter 把本地批次策略错误映射成传输层“响应不完整”。** `CTFModelAdapter` 对超过 3 个工具调用或只读/写入混合批次设置 `invalid_batch=True`，却同时把该值写入 `ModelResponse.incomplete`。内核按协议规定把“不完整响应携带工具调用”直接终止为 `INCOMPLETE`，使 `CTFRunAdapter.handle_result()` 中原本可恢复的 `invalid_batch` 纠错分支不可达。可读运行库共出现 37 次 `incomplete response contained tool calls`，这不是供应商截断，而是本地语义混淆。
+2. **Planner 旁路继承主 Worker 的高推理配置，却只给 1400 token。** 27 次模型失败中有 25 次为 `model returned no text content`，全部来自 `output_token_limit=1400`、2 条 system/user 消息的 Planner 请求，3 次尝试累计恰好消耗 4200 个输出 token；另 2 次 `model returned an incomplete tool call` 来自主 Worker 的 128000 token 请求。官方协议说明推理 token 计入输出预算，推理阶段耗尽预算时可见正文可以为空；继续对短规划任务沿用高推理强度并使用过小输出上限会重复空转。把这类失败直接归因于主 Worker 上下文窗口或模型本身不完整，证据不成立。
+3. **两个预留 Worker 被设计成持续反复侦察同一题。** `_fill_scouts()` 在空闲时不断轮换 Worker 重读同一挑战，`SCOUT_RETRY_SECONDS` 只按 `(challenge, worker)` 节流 60 秒；`b-02` 累计出现 18 次 `scout_started`，并产生 7 次非法 Flag 尝试。全部侦察相关运行约 312 个 run、297 次模型调用、1995.01 秒模型时间，约占全部模型时间 29.3%，却没有直接转化为得分。预留 Worker 应用来吸收有价值的未覆盖工作、支持交接和避免空转，不应消耗大量预算重复套同一份题面。
+4. **开局优先级让多 Flag 大题同时占据有限的两个活跃槽。** 当前多 Flag 题一律按 1200 秒估算，`b-01`、`b-03` 的优先级均为 `1.0`，高于普通 medium 的 `0.5` 和 easy 的 `0.6667`。实例开局就同时占用 `b-01` 与 `b-03`，两者最终消耗约 2233.71 秒模型时间、占全部模型时间约 32.8%，却得到 0 分。开局应先形成稳定的单 Flag 得分，再逐步投入多 Flag 长题，避免有限活跃容器同时被高风险题占满。
+5. **显式换人反而恢复旧会话。** `handoff()` 根据“题目是否存在旧上下文”计算 `fresh`，旧上下文存在时新 Worker 得到 `resume=True`；而 Worker 只有收到 `fresh=True` 才归档旧的 `runtime_state.json`、`runtime.sqlite3` 和黑板。实测出现新 Worker 启动约 0.9 秒后以 `budget_state_unknown` 退出并触发 `worker_restart_limit`。显式交接必须建立全新会话，旧证据通过 dossier 传递，不能继承旧进程上下文。
+6. **文档声明的 watchdog 标准 CLI 入口不存在。** `watchdog.py` 开头声明支持 `python -m adapters.ctf.ctf_router.watchdog --spec <path>`，启动器也按该方式拉起，但模块末尾没有 `main()` 或 `if __name__ == "__main__"`。上一轮只能依赖临时 `watchdog_runner.py` 绕过，生产入口与文档不一致，不能作为可交付的恢复机制。
+7. **动态停滞检查仍停留在固定环境变量和稀疏心跳。** `CTFRunAdapter` 只在设置 `CHAMPION_STAGNATION_CHECKPOINT_SECONDS/INTERVAL_SECONDS` 时按固定时间检查 `_progress_signature()`；默认 Router 未设置该变量，所以实测 `stagnated=0`。Worker 每条 command 的 tool 结果虽然进入 `_process_results()`，但没有通过 adapter 回调驱动检查，Supervisor 也只是把 `worker_update` 存进列表，未把 command 级动态信号用于调度。固定墙钟不能判断“刚跑完的这条 command 是否只是在重复无效探测”，也无法区分长耗时纯分析、短暂网络失败和真正的语义死循环。
+
+### 外部规范核对
+
+- OpenAI 官方文档对 Chat Completions 的 `finish_reason` 说明：`length` 表示输出达到最大 token 数或被生成上限截断；推理模型的 reasoning tokens 同样计入 max output tokens。因此“输出 token 用满但正文为空”应被视为预算/截断和调用参数问题，不能与“带工具调用的损坏协议响应”混为一谈。
+- OpenAI 官方 Reasoning / `reasoning_effort` 文档说明推理强度控制模型在回答前可消耗的推理量；对只需要短输出的辅助规划请求应与主解题请求使用不同的预算配置。
+- 本地 TSecBench 官方任务书第 95 行明确“同一时间，最多只能启动 3 道题目”，第 264 行说明达到上限时 `start` 返回 409 `invalid_state`。因此本轮不扩大活跃容器数，只优化 3 个活跃槽的选择、2 个预留槽的用途以及共享模型的上下文隔离。
+
+### 本轮修改方案
+
+1. 将 `invalid_batch` 保持为独立的适配器策略状态，不再写入 `ModelResponse.incomplete`；补充回归测试证明非法批次进入可恢复纠错回合，而不终止整个 run。
+2. 拆分 Planner 与主 Worker 的模型预算/推理配置：Planner 使用独立、足以产生可见正文且不继承主会话推理状态的预算与 effort，空正文重试不得污染主 Worker 或后续请求；依据官方协议补测试。
+3. 重做 2 个预留 Worker 的调度：限制重复侦察，优先覆盖未侦察、可离线或等待提交的高价值题目；当出现可启动题目或有交接需要时，预留槽优先服务解题和恢复，避免持续重扫同一题。保持官方 3 个活跃容器上限不变。
+4. 调整开局排序：优先单 Flag 的 easy/medium，再考虑多 Flag 长题；同时活跃的多 Flag 题限制为最多 1 道，确保 3 个容器槽形成稳定得分流。用排序和 Supervisor 集成测试覆盖。
+5. 显式 `handoff()` 强制 `fresh=True, resume=False`，通过回归测试证明旧 runtime/journal 被归档、新 Worker 不继承旧会话；正常重启后的续跑路径保持原行为。
+6. 补齐 `watchdog.py` 的真实 CLI 入口 `--spec` 与可执行测试，验证标准模块命令能够读取 spec 并进入监督循环。
+7. 在 `CTFRunAdapter` 与 Router 之间加入 command 级动态检查 callback：每条 command 执行后基于命令类别、重复度、执行状态、输出语义增量、连续无进展次数和当前 run 状态计算下一次检查/干预，不使用单一写死墙钟；将动态评估信号发给 Supervisor，使之参与 handoff/park/继续决策。主线程不直接参与解题或提交。
+8. 每次修改核心文件前备份到 `backups/`，由 Codex CLI 实现，经定向测试、架构守卫和只读复核后按功能本地提交；不得提交日志、备份、凭据或运行产物。
+
+### 本轮验收 Binary Rubric（修改前）
+
+| # | 验收项 | 预期 |
+|---|---|---|
+| 1 | 非法工具批次不再令 `ModelResponse.incomplete=True`，适配器能返回可恢复纠错回合，主运行不因该原因终止。 | 1 |
+| 2 | Planner 空正文失败不再以 1400 token、高推理强度重复空转；25 次同类失败的调用路径有回归覆盖。 | 1 |
+| 3 | 预留 Worker 不再在短周期内反复重扫同一题，3 个活跃容器边界不变，侦察与交接优先级有测试覆盖。 | 1 |
+| 4 | 开局不会同时让两道多 Flag 题占用活跃槽，单 Flag easy/medium 优先。 | 1 |
+| 5 | 显式 handoff 产生全新会话，旧 runtime/journal 归档且 `fresh=True, resume=False`；正常恢复仍可续跑。 | 1 |
+| 6 | `python -m adapters.ctf.ctf_router.watchdog --spec` 为真实可用入口并有测试。 | 1 |
+| 7 | command 级 callback 根据命令类型、重复度、执行结果和连续无进展动态判断，并接入 Supervisor 决策；不依赖单一固定时间。 | 1 |
+| 8 | 20 路压力测试实际运行，清晰报告总任务数、峰值并发和拒绝/回收结果。 | 1 |
+| 9 | 所有定向测试、架构守卫和独立只读复核通过，且改动按功能本地提交。 | 1 |
+| 10 | 新实例由智能体自行接入，30 分钟内官方得分至少 4000。 | 待验证 |
+| 11 | 达标后保留同一实例继续冲击 4 小时内 63 题、74 Flag 全解。 | 达标后执行 |
+
+### 迭代 3 修改后验证记录
+
+- 本轮功能已按单一职责形成本地提交，未 push：`8c50e7e` 修正 `invalid_batch` 策略语义；`ba263e0` 隔离 Planner 推理配置并扩展输出预算；`9cb98b8` 补齐 watchdog 标准入口；`ab700c6` 强制显式 handoff 使用全新会话；`95862c2` 调整开局顺序并限制同时活跃的多 Flag 题；`014a6fe` 限制重复侦察并轮转未覆盖题目；`c08ae4d` 建立命令级停滞状态机、adapter 回调、Supervisor 干预以及 Worker 世代隔离。
+- 命令停滞与 Router 定向回归 7 个文件通过：`229 passed, 10 subtests passed in 5.33s`。架构与边界守卫 4 个文件通过：`37 passed, 13 subtests passed in 10.14s`。入口测试在显式 `PYTHONPATH=harness/src` 下通过：`8 passed in 1.68s`；策略、epoch、指令与导入测试通过：`26 passed in 3.45s`。
+- 20 路压力测试再次实测：单批 20 个任务中 8 个进入、12 个因上限被拒，峰值并发 8；分批 `8+8+4` 时 20 个全部完成，峰值并发 8，结束后活跃数为 0。
+- 独立只读终审确认：旧世代 Worker 在停机窗口或重启完成后迟到投递 `command_state` 时，会因 `worker_generation` 不匹配被拒绝且不进入历史；当前世代合法 `handoff` 可驱动换人，已有 handoff 后则进入 park；`task.json`、环境变量、邮箱载荷与 Supervisor 过滤链路闭合，空世代不会继承父进程旧值，`LLM_SESSION_ID` 随同槽位重启变化。
+- 验证边界：`test_ctf_router_integration.py::test_63_challenge_router_simulation` 在当前提交之前的干净 `014a6fe` 快照上同样失败，失败点为旧测试仍假设多 Flag 的 `E09` 会进入开局租约；该假设与 `95862c2` 有意调整的开局排序不一致。此项属于既有集成测试维护缺口，不计为通过，也不由本次命令回调与世代隔离提交引入。
+- 下一项：启动新的 TSecBench v1 实例，记录首个真实 Worker 接入时间并按 30 分钟目标观察官方得分；未达标则取消实例、保存证据并继续迭代。
+
