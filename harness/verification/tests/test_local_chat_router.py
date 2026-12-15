@@ -86,7 +86,11 @@ def test_platform_config_and_worker_command(monkeypatch, tmp_path):
     monkeypatch.setenv("CTF_ROUTER_STATUS", str(tmp_path / "missing.json"))
     config = local_chat_router.platform_config()
     assert config["style"] == "legacy"
-    assert "{challenge_code}" in local_chat_router.worker_command()
+    worker_command = local_chat_router.worker_command()
+    worker_path = local_chat_router.ROOT / "harness" / "tools" / "ctf_worker_main.py"
+    assert worker_path.is_file()
+    assert str(worker_path) in worker_command
+    assert "{challenge_code}" in worker_command
     monkeypatch.delenv("BENCHMARK_BASE_URL", raising=False)
     monkeypatch.delenv("BENCHMARK_TOKEN", raising=False)
     result = local_chat_router.launch([])

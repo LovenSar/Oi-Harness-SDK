@@ -45,7 +45,7 @@ PYTHONPATH=harness/src python -m adapters.ctf.ctf_router --dry-run
 # 真实运行
 export BENCHMARK_BASE_URL="https://bench.example"
 export BENCHMARK_TOKEN="..."
-export CTF_WORKER="$(pwd)/tools/ctf_worker_main.py"
+export CTF_WORKER="$(pwd)/harness/tools/ctf_worker_main.py"
 PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
   --command "python $CTF_WORKER --work-dir {work_dir} --challenge {challenge_code} --worker-id {worker_id} --intent-id {intent_id} --task-json {task_json}" \
   --workers 5 --active-slots 3 --tick 2 \
@@ -64,7 +64,7 @@ PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
 # ctfy.io：真实运行
 PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
   --api-style ctfy --competition-id "$CTFY_COMPETITION_ID" \
-  --command "python /abs/path/tools/ctf_worker_main.py --work-dir {work_dir} --challenge {challenge_code} --worker-id {worker_id} --intent-id {intent_id} --task-json {task_json}" \
+  --command "python /abs/path/harness/tools/ctf_worker_main.py --work-dir {work_dir} --challenge {challenge_code} --worker-id {worker_id} --intent-id {intent_id} --task-json {task_json}" \
   --workers 5 --active-slots 3
 ```
 
@@ -230,7 +230,7 @@ Web 页面新增只读 `Router` 标签页，每 2 秒读取 `ctf_router.sqlite3`
 
 ## 当前限制
 
-- **生产 Worker 已提供入口，但需显式配置**：`tools/ctf_worker_main.py` 封装了 `champion_agent.run_agent`，负责清理平台凭据、构造题面、写 `result.json`/`flags.json` 和证据文件。Router 不会自动发现它，必须通过 `--command` 或 `CTF_ROUTER_WORKER_COMMAND` 指定绝对路径。
+- **生产 Worker 已提供入口，但需显式配置**：`harness/tools/ctf_worker_main.py` 封装了 `champion_agent.run_agent`，负责清理平台凭据、构造题面、写 `result.json`/`flags.json` 和证据文件。本地控制台会通过 `worker_command()` 自动引用该入口；直接运行 Router 时仍须通过 `--command` 或 `CTF_ROUTER_WORKER_COMMAND` 指定路径。
 - **侦察 Worker 不持有平台权限**：`active_slots` 之外的 Worker 只读取题面和附件，不启动容器、不申请租约；它们报告的 flag 候选仍由 Router 统一验证。多 flag 题不派侦察，避免与解题 Worker 产生重复答案链。
 - **进程恢复有限**：Router 重启会从题板恢复租约并重新拉起命令，但不会接管已经在运行的旧进程；Worker 需要用工作目录和结构化文件保证自身幂等。
 - **压缩器只覆盖 Router 侧上下文**：`RouterContextCompressor` 压缩题板事实、dossier 和 WorkerReport，不直接改写 Worker 的对话历史；Worker 内部仍由 champion 的上下文窗口压缩负责。95% 或压缩失败仍触发换人。
