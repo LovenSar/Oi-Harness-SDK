@@ -19,8 +19,8 @@ from typing import Any, Callable, Mapping, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 
-from http_support import request_bytes as _request_bytes
-from http_support import request_json as _request_json
+from adapters.ctf.http_support import request_bytes as _request_bytes
+from adapters.ctf.http_support import request_json as _request_json
 
 from .contracts import Challenge
 from .platform import (

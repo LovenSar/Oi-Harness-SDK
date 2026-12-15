@@ -1,6 +1,6 @@
 """Bounded credential-bearing HTTP requests. Redirects never forward credentials.
 
-This module is a thin compatibility facade over :mod:`oi_core.transport.http`
+This module is a CTF-facing compatibility facade over :mod:`oi_core.transport.http`
 and :mod:`oi_core.transport.json_codec`, preserving all legacy ``http_support``
 symbols, exceptions, and timing semantics while running on pooled ``httpx``.
 """

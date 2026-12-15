@@ -26,7 +26,7 @@ from typing import Any, Mapping, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 
-from http_support import request_json_any
+from adapters.ctf.http_support import request_json_any
 
 from .contracts import Challenge
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import champion_agent as agent
 from cortex import Cortex
-from http_support import request_json
+from adapters.ctf.http_support import request_json
 from oi_core.storage.atomic import StateLock, read_artifact
 from adapters.ctf.platform_receipts import record_submission
 

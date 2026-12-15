@@ -526,7 +526,7 @@ def test_pooled_client_isolates_cookies_between_callers_while_preserving_explici
 
 
 def test_json_codec_preserves_big_integers_and_rejects_nonfinite_when_disabled(loopback_server):
-    import http_support
+    from adapters.ctf import http_support
 
     base_url, _state = loopback_server
     big_pos = 1208925819614629174706177

@@ -1282,7 +1282,7 @@ def test_platform_error_classification(status, code, message, category, retryabl
 
 
 def test_request_json_any_accepts_arrays_and_forwards_headers(monkeypatch):
-    import http_support
+    from adapters.ctf import http_support
 
     calls = []
 

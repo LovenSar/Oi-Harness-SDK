@@ -38,7 +38,7 @@ from oi_core.transport import (
 )
 
 try:
-    from http_support import request_json as _http_support_request_json
+    from adapters.ctf.http_support import request_json as _http_support_request_json
 except ImportError:  # pragma: no cover - optional compatibility facade
     _http_support_request_json = None
 

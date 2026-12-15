@@ -61,7 +61,7 @@ _forward_champion_oi_env()
 
 from oi_core.storage.atomic import (atomic_json, parse_env_file, read_artifact,
                              redact, resolve_env_path, trial_records)
-from http_support import HTTP_TIMING, current_timing, request_json
+from adapters.ctf.http_support import HTTP_TIMING, current_timing, request_json
 
 try:
     from agent_runtime.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob

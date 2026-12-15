@@ -1,6 +1,6 @@
 """Unified connection-pooled ``httpx`` transport with wall-clock deadlines.
 
-All HTTP requests inside ``oi_core`` and the top-level ``http_support`` facade
+All HTTP requests inside ``oi_core`` and the outer HTTP compatibility facade
 flow through this module instead of raw ``urllib.request.urlopen``.
 """
 from __future__ import annotations

@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash curl coreu
     && rm -rf /var/lib/apt/lists/*
 COPY --from=docker_cli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /app
-COPY cortex.py gateway.py vocabulary.py agent_broker.py http_support.py launcher_support.py execution_gateway.py solve_one.sh ./
+COPY cortex.py gateway.py vocabulary.py agent_broker.py launcher_support.py execution_gateway.py solve_one.sh ./
 COPY brain/aovs/ ./brain/aovs/
 COPY harness/src/ ./
 COPY deployment/gateway_healthcheck.py ./deployment/
