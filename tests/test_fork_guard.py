@@ -61,7 +61,7 @@ class ForkGuardTests(unittest.TestCase):
         self.assertTrue(FORK_TOOL_PLACEHOLDER)
 
     def test_origin_lives_outside_the_message_list(self):
-        source = Path("oi_core/tasks/kernel.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/tasks/kernel.py").read_text(encoding="utf-8")
         self.assertIn("ContextVar", source)
         self.assertIn("oi_fork_origin", source)
         self.assertNotIn("messages.append", source)

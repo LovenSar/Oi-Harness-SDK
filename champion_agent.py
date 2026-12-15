@@ -23,6 +23,10 @@ from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 
+_SOURCE_ROOT = Path(__file__).resolve().parent / "harness" / "src"
+if _SOURCE_ROOT.is_dir() and str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+
 _CHAMPION_TO_OI_ENV = (
     ("CHAMPION_BUDGET_WARN_THRESHOLDS", "OI_BUDGET_WARN_THRESHOLDS"),
     ("CHAMPION_CONTEXT_WINDOW_WARNING_RATIO", "OI_CONTEXT_WINDOW_WARNING_RATIO"),

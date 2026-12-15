@@ -59,6 +59,9 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+SOURCE_ROOT = ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir():
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from agent_runtime.budget import estimate_request_tokens
 from agent_runtime.context import (LlmAutoCompactor, OverflowRecovery,

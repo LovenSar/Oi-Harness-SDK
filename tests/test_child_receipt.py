@@ -88,7 +88,7 @@ class CompletionReceiptTests(unittest.TestCase):
         self.assertIn("artifact-1", posted["payload"]["text"])
         self.assertLessEqual(len(encoded), MAX_PAYLOAD_CHARS)
         self.assertNotIn("INSERT", Path(
-            "oi_core/orchestration/mailbox.py").read_text(encoding="utf-8").split("def post_completion")[1])
+            "harness/src/oi_core/orchestration/mailbox.py").read_text(encoding="utf-8").split("def post_completion")[1])
 
     def test_partition_keeps_killed_out_of_retry(self):
         parent = RequestAttemptBudget(None, None)

@@ -63,7 +63,7 @@ class SkillCardTests(unittest.TestCase):
     def test_format_cap_and_no_shell_expansion(self):
         text = format_skills([("a", "x" * 7000)])
         self.assertLessEqual(len(text), 6000)
-        source = Path("oi_core/skills.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/skills.py").read_text(encoding="utf-8")
         self.assertNotIn("shell=True", source)
         self.assertNotIn("subprocess", source)
         self.assertNotIn("os.system", source)
@@ -81,7 +81,7 @@ class SkillCardTests(unittest.TestCase):
             resolved = Path(value)
             self.assertTrue(resolved.is_absolute())
             self.assertEqual(resolved, directory.resolve())
-            source = Path("oi_core/skills.py").read_text(encoding="utf-8")
+            source = Path("harness/src/oi_core/skills.py").read_text(encoding="utf-8")
             self.assertIn("Path(skill_dir).resolve()", source)
             self.assertNotIn("os.sep", source)
 

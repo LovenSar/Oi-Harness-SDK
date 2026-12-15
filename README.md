@@ -6,13 +6,13 @@ Oi-CTF-Harness 是面向独立 Linux Docker 主机的研究工作台与 CTF 任�
 
 ## 三轨版本（Versioning）
 
-仓库通过 [`oi_core/versions.py`](oi_core/versions.py) 与 `pyproject.toml` 维护统一的三轨版本声明（可经 `oi_core.version_info()` 读取）：
+仓库通过 [`harness/src/oi_core/versions.py`](harness/src/oi_core/versions.py) 与 `pyproject.toml` 维护统一的三轨版本声明（可经 `oi_core.version_info()` 读取）：
 
 | 轨道 | 标识 | 当前版本 | 来源 |
 | --- | --- | --- | --- |
-| SDK 内核 | `SDK_VERSION` / `oi-sdk` | `0.2.0` | `pyproject.toml`、`oi_core/__init__.py`、`oi_core/versions.py` |
-| 整套 Harness | `HARNESS_VERSION` | `1.0.0-rc2` | `oi_core/versions.py` |
-| 持久化/协议 Schema | `SCHEMA_VERSIONS` | `runtime_store=10`、`manifest=1`、`checkpoint=1` 等 | `oi_core/versions.py` 与各存储/契约常量 |
+| SDK 内核 | `SDK_VERSION` / `oi-sdk` | `0.2.0` | `pyproject.toml`、`harness/src/oi_core/__init__.py`、`harness/src/oi_core/versions.py` |
+| 整套 Harness | `HARNESS_VERSION` | `1.0.0-rc2` | `harness/src/oi_core/versions.py` |
+| 持久化/协议 Schema | `SCHEMA_VERSIONS` | `runtime_store=10`、`manifest=1`、`checkpoint=1` 等 | `harness/src/oi_core/versions.py` 与各存储/契约常量 |
 
 ## 架构与目录
 
@@ -39,8 +39,8 @@ flowchart TB
 
 | 路径 | 用途 |
 | --- | --- |
-| `oi_core/` | 领域无关执行内核（`oi-sdk` `0.2.0`）：轮次循环、契约、权限、SQLite 状态账本、可观测性、`httpx`+`orjson` 传输层与版本声明 |
-| `adapters/`、`agent_runtime/` | 领域适配器与兼容层（CTF 路由器/工具/提交适配器等） |
+| `harness/src/oi_core/` | 领域无关执行内核（`oi-sdk` `0.2.0`）：轮次循环、契约、权限、SQLite 状态账本、可观测性、`httpx`+`orjson` 传输层与版本声明 |
+| `harness/src/adapters/`、`agent_runtime/` | 领域适配器与兼容层（CTF 路由器/工具/提交适配器等） |
 | `brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
 | `gateway.py`、`cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
 | `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
@@ -56,9 +56,9 @@ flowchart TB
 
 旧启动脚本、旧报告、缓存、真实密钥和运行数据库不进入这个交付目录。功能所需的研究示例位于 `brain/examples/`，其中历史材料有明确标签，不代表本版验证结果。
 
-传输层统一基于 `oi_core/transport/`（`httpx>=0.27` 连接池客户端、`orjson>=3.10` 编解码与有界 SSE 解析），生产代码禁止裸用 `urllib.request.urlopen`。
+传输层统一基于 `harness/src/oi_core/transport/`（`httpx>=0.27` 连接池客户端、`orjson>=3.10` 编解码与有界 SSE 解析），生产代码禁止裸用 `urllib.request.urlopen`。
 
-本地网页对话可用 `python main.py` 启动，默认端口为8766。启动时会结束旧网页实例及其路由器后台，也会强制结束占用所选端口的其他进程；清理失败时启动会报错，不会自动切换端口。网页控制台退出时会停止 watchdog、Router 和仍在运行的 Worker。可加 `--keep-router` 让 Router 继续运行。
+仓库内运行 Harness 前，先执行 `python -m pip install -e .`（源码位于 `harness/src/`，独立 SDK 仅安装 `oi_core`；仓库内适配器通过 `harness/src` 加载）。本地网页对话可用 `python main.py` 启动，默认端口为8766。启动时会结束旧网页实例及其路由器后台，也会强制结束占用所选端口的其他进程；清理失败时启动会报错，不会自动切换端口。网页控制台退出时会停止 watchdog、Router 和仍在运行的 Worker。可加 `--keep-router` 让 Router 继续运行。
 
 一次性文本任务通过同一个本地会话入口运行：`python main.py run --prompt-file task.txt --domain programming`。也可直接运行 `python main.py task.txt --domain programming`。文件按 UTF-8 读取并作为一条 `RunRequest` 交给共享 `TaskDriver` / `AgentRuntime`；运行结束后进程退出。领域工具和权限由 `--domain` 选择，当前支持 `ctf` 与 `programming`。一次性任务默认不启动 CTF Router；需要时显式传入 `--router auto` 或 `--router on`。标准输出末尾的 `[run_result]` JSON 报告 `runtime_status`，表示运行循环是否结束，不代表领域目标已被独立验收。
 

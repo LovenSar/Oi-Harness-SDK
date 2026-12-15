@@ -39,7 +39,7 @@ class ScratchpadTests(unittest.TestCase):
             self.assertNotEqual(one.root, two.root)
 
     def test_paths_use_pathlib(self):
-        source = Path("oi_core/orchestration/scratchpad.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/orchestration/scratchpad.py").read_text(encoding="utf-8")
         self.assertIn("atomic_json", source)
         self.assertIn("spill_output", source)
         self.assertNotIn("os.sep", source)

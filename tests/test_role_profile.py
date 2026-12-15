@@ -71,7 +71,7 @@ class RoleProfileTests(unittest.TestCase):
         self.assertEqual(restored.profile.allowed_tools, capped.allowed_tools)
 
     def test_module_has_no_mutable_global_or_platform_api(self):
-        source = Path("oi_core/tasks/kernel.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/tasks/kernel.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         for node in tree.body:
             if isinstance(node, ast.Assign):

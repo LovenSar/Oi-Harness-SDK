@@ -95,7 +95,7 @@ class NoteTaxonomyTests(unittest.TestCase):
             "2026-11-24 and 2026-11-25")
 
     def test_no_model_call_and_prompt_format_stays(self):
-        source = Path("oi_core/note_memory.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/note_memory.py").read_text(encoding="utf-8")
         self.assertNotIn("openai", source.lower())
         self.assertNotIn("llm", source.lower())
         with tempfile.TemporaryDirectory() as temporary:
@@ -154,6 +154,6 @@ class MemoryIndexTests(unittest.TestCase):
             (directory / "MEMORY.md").write_text("this is not an index\n", encoding="utf-8")
             corrupt = read_note_summary(root, today=date(2026, 11, 25))
         self.assertEqual(corrupt, plain)
-        source = Path("oi_core/note_memory.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/note_memory.py").read_text(encoding="utf-8")
         self.assertNotIn("urllib", source)
         self.assertNotIn("http.client", source)

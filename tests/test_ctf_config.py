@@ -104,7 +104,7 @@ class MergeSettingsTests(unittest.TestCase):
         merge = source.split("def merge_settings", 1)[1].split("def resolve_policy", 1)[0]
         self.assertNotIn("open(", merge)
         self.assertNotIn("urllib", merge)
-        policy = Path("oi_core/policy/_core.py").read_text(encoding="utf-8")
+        policy = Path("harness/src/oi_core/policy/_core.py").read_text(encoding="utf-8")
         self.assertIn("def authorize", policy)
 
 

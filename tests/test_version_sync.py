@@ -137,7 +137,7 @@ def test_schema_versions_match_real_code_constants() -> None:
 
 
 def test_versions_module_is_pure_stdlib_and_arch_clean() -> None:
-    versions_path = REPO_ROOT / "oi_core" / "versions.py"
+    versions_path = REPO_ROOT / "harness" / "src" / "oi_core" / "versions.py"
     tree = ast.parse(versions_path.read_text(encoding="utf-8"), filename=str(versions_path))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

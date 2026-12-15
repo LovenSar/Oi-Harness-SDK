@@ -93,16 +93,28 @@ class ArchGuardTests(unittest.TestCase):
         self.assertTrue(cli_report["passed"])
         self.assertEqual(cli_report["violations"], [])
 
+    def test_core_scans_fail_when_source_tree_is_missing_or_empty(self) -> None:
+        root = self.make_repo()
+        for empty_dir in (False, True):
+            if empty_dir:
+                (root / arch_guard.CORE_SOURCE_DIR).mkdir(parents=True)
+            report = arch_guard.evaluate_repo(
+                root, ratchet={}, rules=["oi_core_isolation", "oi_core_domain_leak"])
+            self.assertFalse(report["passed"])
+            self.assertEqual(len(report["violations"]), 2)
+            self.assertTrue(all("missing or empty" in item["detail"]
+                                for item in report["violations"]))
+
     def test_oi_core_isolation_catches_forbidden_imports_and_allows_relative(self) -> None:
         root = self.make_repo()
         _write(
             root,
-            "oi_core/clean.py",
+            "harness/src/oi_core/clean.py",
             "import json\nfrom . import helper\nfrom ..other import item\n",
         )
         _write(
             root,
-            "oi_core/bad.py",
+            "harness/src/oi_core/bad.py",
             "import json\nimport tools.local_chat\nfrom brain.aovs import store\n",
         )
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["oi_core_isolation"])
@@ -111,8 +123,8 @@ class ArchGuardTests(unittest.TestCase):
         self.assertEqual(
             locs,
             [
-                ("oi_core/bad.py:2", "forbidden import 'tools.local_chat'"),
-                ("oi_core/bad.py:3", "forbidden from-import 'brain.aovs'"),
+                ("harness/src/oi_core/bad.py:2", "forbidden import 'tools.local_chat'"),
+                ("harness/src/oi_core/bad.py:3", "forbidden from-import 'brain.aovs'"),
             ],
         )
 
@@ -120,7 +132,7 @@ class ArchGuardTests(unittest.TestCase):
         root = self.make_repo()
         _write(
             root,
-            "oi_core/leaks.py",
+            "harness/src/oi_core/leaks.py",
             (
                 "# clean line\n"
                 "ENV_A = 'CHAMPION_TIMEOUT'\n"
@@ -134,10 +146,10 @@ class ArchGuardTests(unittest.TestCase):
         self.assertEqual(
             [v["location"] for v in report["violations"]],
             [
-                "oi_core/leaks.py:2",
-                "oi_core/leaks.py:3",
-                "oi_core/leaks.py:4",
-                "oi_core/leaks.py:5",
+                "harness/src/oi_core/leaks.py:2",
+                "harness/src/oi_core/leaks.py:3",
+                "harness/src/oi_core/leaks.py:4",
+                "harness/src/oi_core/leaks.py:5",
             ],
         )
 
@@ -226,7 +238,7 @@ class ArchGuardTests(unittest.TestCase):
         )
         _write(root, "tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
         _write(root, "brain/tests/test_db.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
-        _write(root, "oi_core/storage/sqlite_util.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        _write(root, "harness/src/oi_core/storage/sqlite_util.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
 
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["raw_sqlite_connect_ban"])
         self.assertFalse(report["passed"])
@@ -288,19 +300,19 @@ class ArchGuardTests(unittest.TestCase):
         root = self.make_repo()
         ratchet = {
             "oi_core_domain_leak": {
-                "oi_core/legacy.py": 2,
-                "oi_core/deleted.py": 1,
+                "harness/src/oi_core/legacy.py": 2,
+                "harness/src/oi_core/deleted.py": 1,
             }
         }
         # Shrunk from 2 -> 1 and deleted file 1 -> 0: should PASS.
-        _write(root, "oi_core/legacy.py", "X = 'CHAMPION_ONE'\n")
+        _write(root, "harness/src/oi_core/legacy.py", "X = 'CHAMPION_ONE'\n")
         shrunk = arch_guard.evaluate_repo(root, ratchet=ratchet, rules=["oi_core_domain_leak"])
         self.assertTrue(shrunk["passed"])
 
         # Growing legacy.py from 2 -> 3: should FAIL.
         _write(
             root,
-            "oi_core/legacy.py",
+            "harness/src/oi_core/legacy.py",
             "A = 'CHAMPION_1'\nB = 'CHAMPION_2'\nC = 'CHAMPION_3'\n",
         )
         grown = arch_guard.evaluate_repo(root, ratchet=ratchet, rules=["oi_core_domain_leak"])
@@ -310,7 +322,7 @@ class ArchGuardTests(unittest.TestCase):
         self.assertEqual(grown["violations"][0]["ratchet_max"], 2)
 
         # CLI exits non-zero when a brand-new unratcheted file violates a rule.
-        _write(root, "oi_core/brand_new.py", "import tools\n")
+        _write(root, "harness/src/oi_core/brand_new.py", "import tools\n")
         proc = subprocess.run(
             [
                 sys.executable,
@@ -325,7 +337,7 @@ class ArchGuardTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("oi_core/brand_new.py:1", proc.stdout)
+        self.assertIn("harness/src/oi_core/brand_new.py:1", proc.stdout)
 
 
 if __name__ == "__main__":

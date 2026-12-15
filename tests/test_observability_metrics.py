@@ -103,10 +103,10 @@ class AnomalyDetectionTests(unittest.TestCase):
         self.assertTrue(alerts_enabled({"OI_ANOMALY_ALERTS": "1"}))
         self.assertFalse(alerts_enabled({"CHAMPION_ANOMALY_ALERTS": "1"}))
         self.assertTrue(alerts_enabled({"CUSTOM_ALERTS": "yes"}, env_key="CUSTOM_ALERTS"))
-        source = Path("oi_core/observability/metrics.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/observability/metrics.py").read_text(encoding="utf-8")
         for verb in ("INSERT", "UPDATE", "DELETE"):
             self.assertNotIn(verb, source)
-        loop = Path("oi_core/engine/loop.py").read_text(encoding="utf-8")
+        loop = Path("harness/src/oi_core/engine/loop.py").read_text(encoding="utf-8")
         self.assertNotIn("observability.metrics", loop)
         self.assertNotIn("metrics.py", loop)
 

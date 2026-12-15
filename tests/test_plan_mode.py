@@ -211,7 +211,7 @@ class PlanGateRecheckTests(unittest.TestCase):
         self.assertEqual(write.rule_id, "read_only_mode")
 
     def test_policy_core_does_not_grow_a_second_read_only_predicate(self):
-        text = (Path("oi_core/policy/_core.py")).read_text(encoding="utf-8")
+        text = (Path("harness/src/oi_core/policy/_core.py")).read_text(encoding="utf-8")
         self.assertNotIn("read_only_phase", text)
         self.assertNotIn("readonly_phase", text)
         self.assertEqual(text.count("def spec_is_scheduling_read_only"), 1)

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     logs = ROOT / 'verification';logs.mkdir(exist_ok=True)
     report = {'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'checks': []}
-    pythonpath = os.pathsep.join([str(ROOT), *(p for p in [os.environ.get('PYTHONPATH')] if p)])
+    pythonpath = os.pathsep.join([str(ROOT / 'harness' / 'src'), str(ROOT), *(p for p in [os.environ.get('PYTHONPATH')] if p)])
     env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1', 'PYTHONPATH': pythonpath}
     def command(name, args, cwd=ROOT):
         start=time.monotonic()

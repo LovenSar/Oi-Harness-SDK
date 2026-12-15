@@ -199,11 +199,11 @@ class ClientGateTests(unittest.TestCase):
         self.assertEqual(delays, [])
 
     def test_sources_have_five_states_and_no_platform_api(self):
-        root = Path(__file__).parent.parent / "oi_core" / "extensions"
+        root = Path(__file__).parent.parent / "harness" / "src" / "oi_core" / "extensions"
         text = "\n".join(
             (root / name).read_text(encoding="utf-8")
             for name in ("mcp_lifecycle.py", "mcp_client.py"))
-        text += (Path(__file__).parent.parent / "adapters" / "ctf"
+        text += (Path(__file__).parent.parent / "harness" / "src" / "adapters" / "ctf"
                  / "mcp_http.py").read_text(encoding="utf-8")
         for name in ("CONNECTED", "FAILED", "NEEDS_AUTH", "PENDING", "DISABLED"):
             self.assertIn(name, text)

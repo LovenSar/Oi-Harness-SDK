@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+CORE_SOURCE_DIR = Path("harness/src/oi_core")
+
 FORBIDDEN_OI_CORE_IMPORTS: frozenset[str] = frozenset({
     "adapters",
     "agent_runtime",
@@ -106,9 +108,9 @@ RATCHET: dict[str, dict[str, int]] = {
         "brain/aovs/store.py": 2,
         "brain/app.py": 1,
         "cortex.py": 1,
-        "oi_core/observability/metrics.py": 1,
-        "oi_core/observability/trace_stream.py": 1,
-        "oi_core/storage/_core.py": 1,
+        "harness/src/oi_core/observability/metrics.py": 1,
+        "harness/src/oi_core/observability/trace_stream.py": 1,
+        "harness/src/oi_core/storage/_core.py": 1,
         "tools/local_chat_router.py": 6,
         "tools/loop_report.py": 1,
         "tools/offline_acceptance/manuals.py": 2,
@@ -179,7 +181,11 @@ def _iter_production_py_files(root: Path) -> Iterable[tuple[str, Path]]:
 def check_oi_core_isolation(root: Path) -> list[Violation]:
     """Forbid top-level imports of outer layers inside `oi_core/`."""
     findings: list[Violation] = []
-    for rel, path in _iter_py_files(root / "oi_core", root):
+    files = list(_iter_py_files(root / CORE_SOURCE_DIR, root))
+    if not files:
+        return [Violation("oi_core_isolation", CORE_SOURCE_DIR.as_posix(), 1,
+                          "core source tree missing or empty")]
+    for rel, path in files:
         tree = _parse_ast(path)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -211,7 +217,11 @@ def check_oi_core_isolation(root: Path) -> list[Violation]:
 def check_oi_core_domain_leak(root: Path) -> list[Violation]:
     """Flag domain-specific env/identifier leaks inside `oi_core/`."""
     findings: list[Violation] = []
-    for rel, path in _iter_py_files(root / "oi_core", root):
+    files = list(_iter_py_files(root / CORE_SOURCE_DIR, root))
+    if not files:
+        return [Violation("oi_core_domain_leak", CORE_SOURCE_DIR.as_posix(), 1,
+                          "core source tree missing or empty")]
+    for rel, path in files:
         for lineno, line in enumerate(_read_text(path).splitlines(), 1):
             for match in OI_CORE_DOMAIN_LEAK_RE.finditer(line):
                 findings.append(
@@ -274,7 +284,7 @@ def check_raw_sqlite_connect_ban(root: Path) -> list[Violation]:
     """Forbid raw `sqlite3.connect(...)` calls in production Python modules."""
     findings: list[Violation] = []
     for rel, path in _iter_production_py_files(root):
-        if rel == "oi_core/storage/sqlite_util.py":
+        if rel == "harness/src/oi_core/storage/sqlite_util.py":
             continue
         tree = _parse_ast(path)
         sqlite_aliases: set[str] = {"sqlite3"}

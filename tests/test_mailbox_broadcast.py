@@ -75,7 +75,7 @@ class BroadcastTests(unittest.TestCase):
             store.close()
 
     def test_send_message_limits_and_schema_are_unchanged(self):
-        source = Path("oi_core/orchestration/mailbox.py").read_text(encoding="utf-8")
+        source = Path("harness/src/oi_core/orchestration/mailbox.py").read_text(encoding="utf-8")
         self.assertIn("cannot send a message to the sender", source)
         self.assertIn(str(MAX_MESSAGE_CHARS), source)
         self.assertNotIn("ALTER TABLE", source)

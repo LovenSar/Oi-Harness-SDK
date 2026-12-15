@@ -100,7 +100,7 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(sanitize_tool_name("create\x00issue"), "createissue")
 
     def test_sources_pair_qualify_and_parse(self):
-        text = Path("oi_core/extensions/mcp_naming.py").read_text(encoding="utf-8")
+        text = Path("harness/src/oi_core/extensions/mcp_naming.py").read_text(encoding="utf-8")
         self.assertIn("def qualify_tool", text)
         self.assertIn("def parse_qualified", text)
         self.assertIn("sanitize_tool_name", text)

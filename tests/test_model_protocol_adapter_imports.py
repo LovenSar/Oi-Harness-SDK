@@ -1,5 +1,6 @@
 """The extracted protocol adapters remain independent and import-compatible."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +35,7 @@ assert anthropic_adapter.AnthropicMessagesAdapter is AnthropicMessagesAdapter
 assert issubclass(AnthropicMessagesAdapter, OpenAIChatAdapter)
 """, str(legacy_first)],
         cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "harness" / "src")},
         check=False,
         capture_output=True,
         text=True,
@@ -59,6 +61,7 @@ assert not any(name == 'tools.web_chat' or name.startswith('tools.web_chat.')
                for name in sys.modules)
 """],
         cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "harness" / "src")},
         check=False,
         capture_output=True,
         text=True,

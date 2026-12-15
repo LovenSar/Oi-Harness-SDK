@@ -71,6 +71,7 @@ def cache_path(relative):
 
 def ignored_verification_path(relative, path=None):
     if cache_path(relative): return True
+    if relative.parts[:3] == ('harness', 'src', 'oi_sdk.egg-info'): return True
     if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
     if relative.parts[:3] in (('harness', 'docs', 'work'), ('harness', 'docs', 'archive')): return True
     # TLC state dumps, temporary models and downloaded formal tools are not source.
