@@ -32,7 +32,9 @@ _FAMILY_GLOBS: tuple[tuple[str, str], ...] = (
     ("capec", "capec*.json"),
 )
 
-_DEFAULT_ROOT = Path("knowledge/taxonomy")
+from .paths import DEFAULT_KNOWLEDGE_DIR
+
+_DEFAULT_ROOT = DEFAULT_KNOWLEDGE_DIR / "taxonomy"
 
 
 def _walk_strings(value: Any) -> Iterator[str]:

@@ -122,7 +122,7 @@ class HostedKnowledgeTests(unittest.TestCase):
         self.assertIn("CTFY_KB_ROOT=/app/knowledge_local", text)
         self.assertIn("CTFY_KB_INDEX=/app/knowledge_local/index/knowledge.sqlite", text)
         self.assertIn("COPY agent_runtime/ /app/agent_runtime/", text)
-        self.assertIn("COPY knowledge/skills/ /app/knowledge/skills/", text)
+        self.assertIn("COPY harness/knowledge/skills/ /app/knowledge/skills/", text)
         self.assertIn("CHAMPION_RUNTIME=core", text)
 
 

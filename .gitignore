@@ -67,6 +67,10 @@ vendor/*.deb
 /knowledge_local/
 /knowledge/knowledge_base/_source/
 /knowledge/knowledge_base/_incoming/*/
+/harness/knowledge/knowledge_base/_source/
+/harness/knowledge/knowledge_base/_incoming/*/
+/harness/knowledge/index/
+/harness/knowledge/views/
 
 # Runtime artifacts written by ctfswarm and OpenJiuwen on every run. These are
 # never inputs: they stay out of MANIFEST.json, every image and the knowledge

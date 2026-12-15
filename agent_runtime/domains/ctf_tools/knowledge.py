@@ -65,7 +65,7 @@ def kb_dir() -> Path:
     app_default = Path("/app/knowledge")
     if app_default.is_dir():
         return app_default
-    repo_default = _repo_root() / "knowledge"
+    repo_default = _repo_root() / "harness" / "knowledge"
     if repo_default.is_dir():
         return repo_default
     return app_default

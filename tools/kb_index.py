@@ -12,6 +12,9 @@ from typing import Iterable
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+SOURCE_ROOT = _REPO_ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from oi_core.storage.sqlite_util import open_sqlite  # noqa: E402
 

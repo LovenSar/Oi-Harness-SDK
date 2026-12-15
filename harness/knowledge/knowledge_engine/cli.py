@@ -22,7 +22,9 @@ from .ingest import audit_sources, collect_nodes
 from .query import KnowledgeQuery, coverage, read, search
 from .store import KnowledgeStore
 
-DEFAULT_INDEX = "knowledge/index/knowledge.sqlite3"
+from .paths import DEFAULT_INDEX as DEFAULT_INDEX_PATH, knowledge_dir
+
+DEFAULT_INDEX = str(DEFAULT_INDEX_PATH)
 COVERAGE_AXES = ("attack", "cwe", "type", "domain", "status")
 
 
@@ -40,7 +42,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     build = subparsers.add_parser("build", help="构建知识索引")
     build.add_argument("--root", default=".", help="仓库根目录，默认当前目录")
-    build.add_argument("--index", default=DEFAULT_INDEX, help="索引文件路径")
+    build.add_argument("--index", default=None, help="索引文件路径")
     build.add_argument(
         "--no-adapters",
         action="store_true",
@@ -100,7 +102,7 @@ def _open_store(value: str) -> KnowledgeStore:
 
 
 def _taxonomy_versions(root: Path) -> dict[str, str]:
-    data = taxonomy.load(root / "knowledge" / "taxonomy")
+    data = taxonomy.load(knowledge_dir(root) / "taxonomy")
     versions = data.get("versions", {})
     return dict(versions) if isinstance(versions, dict) else {}
 
@@ -133,10 +135,11 @@ def _cmd_build(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"根目录不存在: {root}")
-    index_path = _index_path(root, args.index)
+    index_path = (_index_path(root, args.index) if args.index is not None
+                  else knowledge_dir(root) / "index" / "knowledge.sqlite3")
     nodes, edges, report = collect_nodes(
         root,
-        root / "knowledge",
+        knowledge_dir(root),
         include_adapters=not args.no_adapters,
     )
 
@@ -240,7 +243,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"根目录不存在: {root}")
-    result = audit_sources(root, root / "knowledge")
+    result = audit_sources(root, knowledge_dir(root))
 
     if args.json:
         _dump_json(result)

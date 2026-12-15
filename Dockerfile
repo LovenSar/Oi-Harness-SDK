@@ -71,7 +71,7 @@ RUN pip3 install --no-cache-dir playwright==1.56.0 \
     && python3 -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/ms-playwright
 
-COPY knowledge/ /app/knowledge/
+COPY harness/knowledge/ /app/knowledge/
 COPY knowledge_local/corpus/ /app/knowledge_local/corpus/
 COPY knowledge_local/index/knowledge.sqlite /app/knowledge_local/index/knowledge.sqlite
 COPY knowledge_local/manifest.json /app/knowledge_local/manifest.json
@@ -79,7 +79,7 @@ RUN python3 -c "import sqlite3; con=sqlite3.connect('/app/knowledge_local/index/
 COPY champion_agent.py /app/agent.py
 COPY agent_runtime/ /app/agent_runtime/
 COPY harness/src/ /app/
-COPY knowledge/skills/ /app/knowledge/skills/
+COPY harness/knowledge/skills/ /app/knowledge/skills/
 COPY vocabulary.py /app/vocabulary.py
 COPY runtime_support.py http_support.py /app/
 COPY brain/aovs/http_transport.py /app/brain/aovs/http_transport.py

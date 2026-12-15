@@ -24,3 +24,7 @@ secrets
 **/.pytest_cache
 **/config-transaction.json
 **/secrets.json
+harness/knowledge/knowledge_base/_source
+harness/knowledge/knowledge_base/_incoming/*/
+harness/knowledge/index
+harness/knowledge/views

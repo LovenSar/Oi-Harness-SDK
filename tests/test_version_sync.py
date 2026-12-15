@@ -127,7 +127,7 @@ def test_schema_versions_match_real_code_constants() -> None:
     assert SCHEMA_VERSIONS["request_status"] == status.contract_version
 
     node_schema = json.loads(
-        (REPO_ROOT / "knowledge" / "schemas" / "node.schema.json").read_text(encoding="utf-8")
+        (REPO_ROOT / "harness" / "knowledge" / "schemas" / "node.schema.json").read_text(encoding="utf-8")
     )
     assert SCHEMA_VERSIONS["kb_index"] == node_schema["properties"]["schema_version"]["default"]
     assert "CREATE TABLE IF NOT EXISTS docs" in kb_index.SCHEMA

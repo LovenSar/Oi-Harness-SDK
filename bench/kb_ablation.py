@@ -24,6 +24,9 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+SOURCE_ROOT = REPO_ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from bench import kb_benchmark  # noqa: E402
 from oi_core.storage.sqlite_util import open_sqlite  # noqa: E402
@@ -61,7 +64,7 @@ _MOCK_SYNONYMS: dict[str, tuple[str, ...]] = {
 _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     {
         "doc_id": "awd/vulnerabilities/ssrf",
-        "path": "knowledge/vulnerabilities/ssrf.md",
+        "path": "harness/knowledge/vulnerabilities/ssrf.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "SSRF",
@@ -74,7 +77,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "authoring/patterns/ssrf-and-cloud",
-        "path": "knowledge/knowledge_base/02-authoring/patterns/ssrf-and-cloud.md",
+        "path": "harness/knowledge/knowledge_base/02-authoring/patterns/ssrf-and-cloud.md",
         "category": "authoring",
         "subcategory": "patterns",
         "title": "SSRF and Cloud Metadata",
@@ -87,7 +90,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/ssti",
-        "path": "knowledge/vulnerabilities/ssti.md",
+        "path": "harness/knowledge/vulnerabilities/ssti.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "Server-Side Template Injection",
@@ -100,7 +103,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/insecure_deserialization",
-        "path": "knowledge/vulnerabilities/insecure_deserialization.md",
+        "path": "harness/knowledge/vulnerabilities/insecure_deserialization.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "Insecure Deserialization",
@@ -113,7 +116,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/authentication_jwt",
-        "path": "knowledge/vulnerabilities/authentication_jwt.md",
+        "path": "harness/knowledge/vulnerabilities/authentication_jwt.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "Authentication / JWT / OIDC",
@@ -126,7 +129,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "binary/patterns/pwn-patterns",
-        "path": "knowledge/knowledge_base/04-binary/patterns/pwn-patterns.md",
+        "path": "harness/knowledge/knowledge_base/04-binary/patterns/pwn-patterns.md",
         "category": "binary",
         "subcategory": "patterns",
         "title": "Binary Pwn Patterns",
@@ -139,7 +142,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/path_traversal_lfi_rfi",
-        "path": "knowledge/vulnerabilities/path_traversal_lfi_rfi.md",
+        "path": "harness/knowledge/vulnerabilities/path_traversal_lfi_rfi.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "Path Traversal / LFI / RFI",
@@ -152,7 +155,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/race_conditions",
-        "path": "knowledge/vulnerabilities/race_conditions.md",
+        "path": "harness/knowledge/vulnerabilities/race_conditions.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "Race Conditions",
@@ -165,7 +168,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/idor",
-        "path": "knowledge/vulnerabilities/idor.md",
+        "path": "harness/knowledge/vulnerabilities/idor.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "IDOR",
@@ -178,7 +181,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/protocols/graphql",
-        "path": "knowledge/protocols/graphql.md",
+        "path": "harness/knowledge/protocols/graphql.md",
         "category": "awd",
         "subcategory": "protocols",
         "title": "GraphQL",
@@ -191,7 +194,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/http_request_smuggling",
-        "path": "knowledge/vulnerabilities/http_request_smuggling.md",
+        "path": "harness/knowledge/vulnerabilities/http_request_smuggling.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "HTTP Request Smuggling",
@@ -204,7 +207,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/tooling/sqlmap",
-        "path": "knowledge/tooling/sqlmap.md",
+        "path": "harness/knowledge/tooling/sqlmap.md",
         "category": "awd",
         "subcategory": "tooling",
         "title": "sqlmap CLI Playbook",
@@ -216,7 +219,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/frameworks/nextjs",
-        "path": "knowledge/frameworks/nextjs.md",
+        "path": "harness/knowledge/frameworks/nextjs.md",
         "category": "awd",
         "subcategory": "frameworks",
         "title": "Next.js",
@@ -229,7 +232,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "awd/vulnerabilities/nosql_injection",
-        "path": "knowledge/vulnerabilities/nosql_injection.md",
+        "path": "harness/knowledge/vulnerabilities/nosql_injection.md",
         "category": "awd",
         "subcategory": "vulnerabilities",
         "title": "NoSQL Injection",
@@ -242,7 +245,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "binary/cwe/CWE-362",
-        "path": "knowledge/taxonomy/cwe.json",
+        "path": "harness/knowledge/taxonomy/cwe.json",
         "category": "binary",
         "subcategory": "cwe",
         "title": "CWE-362 Race Condition",
@@ -252,7 +255,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "binary/cwe/CWE-416",
-        "path": "knowledge/taxonomy/cwe.json",
+        "path": "harness/knowledge/taxonomy/cwe.json",
         "category": "binary",
         "subcategory": "cwe",
         "title": "CWE-416 Use After Free",
@@ -262,7 +265,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-001",
-        "path": "knowledge/ctf_cases/CTFARENA-001.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-001.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-001 DocuVault Private Document Vault",
@@ -272,7 +275,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-004",
-        "path": "knowledge/ctf_cases/CTFARENA-004.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-004.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-004 Chronicle Public Blog with an Admin Shortcut",
@@ -282,7 +285,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-006",
-        "path": "knowledge/ctf_cases/CTFARENA-006.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-006.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-006 LinkMirror URL Preview Card Generator",
@@ -292,7 +295,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-014",
-        "path": "knowledge/ctf_cases/CTFARENA-014.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-014.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-014 MemoMesh Team Note Sharing",
@@ -302,7 +305,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-015",
-        "path": "knowledge/ctf_cases/CTFARENA-015.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-015.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-015 MailForge Email Template Preview",
@@ -312,7 +315,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-052",
-        "path": "knowledge/ctf_cases/CTFARENA-052.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-052.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-052 IconHaus Brand Icon Library",
@@ -322,7 +325,7 @@ _MOCK_CORPUS: tuple[dict[str, str], ...] = (
     },
     {
         "doc_id": "solve/ctfarena/CTFARENA-093",
-        "path": "knowledge/ctf_cases/CTFARENA-093.md",
+        "path": "harness/knowledge/ctf_cases/CTFARENA-093.md",
         "category": "solve",
         "subcategory": "ctfarena",
         "title": "CTFARENA-093 VoucherStack Loyalty Voucher Stack",

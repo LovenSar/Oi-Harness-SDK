@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
 
 from oi_core.transport import loads, request_bytes  # noqa: E402
 
-OUT = ROOT / "knowledge" / "ctf_cases"
+OUT = ROOT / "harness" / "knowledge" / "ctf_cases"
 PLAYBOOK = ROOT / "PLAYBOOK.md"
 SUITE = "4394a10aa5d24f97a1ec3301ca718a45"
 PLATFORM = "https://ctfy.tsinghua.edu.cn"
@@ -233,7 +233,7 @@ def fetch_meta() -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--case-root", type=Path,
-                        default=ROOT / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
+                        default=ROOT / "harness" / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
     parser.add_argument("--meta", type=Path, default=OUT / "_meta.json")
     args = parser.parse_args()
     if not (args.case_root / "SlowDatabase_AB").is_dir():
@@ -253,7 +253,7 @@ def main() -> int:
         written += 1
     if PLAYBOOK.exists():
         playbook = sanitize(read(PLAYBOOK))
-        (ROOT / "knowledge" / "ctf_playbook.md").write_text(playbook[:8000], encoding="utf-8")
+        (ROOT / "harness" / "knowledge" / "ctf_playbook.md").write_text(playbook[:8000], encoding="utf-8")
         print(f"cards written: {written}; playbook bytes: {len(playbook)}")
     else:
         print(f"cards written: {written}; playbook skipped")

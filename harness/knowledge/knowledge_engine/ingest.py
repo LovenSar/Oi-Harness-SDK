@@ -27,6 +27,7 @@ from .adapters.parsing import (
     slugify,
     split_frontmatter,
 )
+from .paths import knowledge_dir
 from .model import Edge, Node, node_id, validate_edge_dict, validate_node_dict
 from .taxonomy_nodes import collect_taxonomy, propagate_mapped_taxonomy
 from .security import (
@@ -410,11 +411,11 @@ def _recipe_node(
 
 
 def _collect_skills(
-    root: Path, report: IngestReport
+    root: Path, knowledge_root: Path, report: IngestReport
 ) -> tuple[list[Node], list[Edge]]:
     nodes: list[Node] = []
     edges: list[Edge] = []
-    skills_root = root / "knowledge" / "skills"
+    skills_root = knowledge_root / "skills"
 
     for skill_md in _iter_files(skills_root, _MARKDOWN_SUFFIX):
         if skill_md.name != "SKILL.md":
@@ -497,9 +498,9 @@ def _collect_skills(
 # ---------------------------------------------------------------------------
 
 
-def _collect_method_cards(root: Path, report: IngestReport) -> list[Node]:
+def _collect_method_cards(root: Path, knowledge_root: Path, report: IngestReport) -> list[Node]:
     nodes: list[Node] = []
-    cards_dir = root / "knowledge" / "method_cards"
+    cards_dir = knowledge_root / "method_cards"
     for path in _iter_files(cards_dir, _MARKDOWN_SUFFIX):
         text = _read_source(path, report, root)
         if text is None:
@@ -568,7 +569,7 @@ def collect_nodes(
     knowledge_root = (
         Path(knowledge_root).resolve()
         if knowledge_root is not None
-        else root / "knowledge"
+        else knowledge_dir(root)
     )
 
     report = IngestReport()
@@ -582,8 +583,8 @@ def collect_nodes(
     if include_adapters:
         tax_nodes, tax_edges = collect_taxonomy(knowledge_root, report)
         oss_nodes, oss_edges = collect_oss_corpus(knowledge_root, report)
-        skill_nodes, skill_edges = _collect_skills(root, report)
-        card_nodes = _collect_method_cards(root, report)
+        skill_nodes, skill_edges = _collect_skills(root, knowledge_root, report)
+        card_nodes = _collect_method_cards(root, knowledge_root, report)
         playbook_nodes = _collect_playbook(root, report)
     else:
         tax_nodes, tax_edges = [], []
@@ -625,19 +626,19 @@ def iter_source_files(
     knowledge_root = (
         Path(knowledge_root).resolve()
         if knowledge_root is not None
-        else root / "knowledge"
+        else knowledge_dir(root)
     )
 
     yield from _iter_files(knowledge_root / "records", _RECORD_SUFFIX)
     yield from _iter_files(knowledge_root / "mappings", _MAPPING_SUFFIX)
 
-    skills_root = root / "knowledge" / "skills"
+    skills_root = knowledge_root / "skills"
     for path in _iter_files(skills_root, _MARKDOWN_SUFFIX):
         if path.name == "SKILL.md" or path.parent.name == "recipes":
             yield path
 
     yield from _iter_files(
-        root / "knowledge" / "method_cards", _MARKDOWN_SUFFIX
+        knowledge_root / "method_cards", _MARKDOWN_SUFFIX
     )
 
     playbook = root / "PLAYBOOK.md"
@@ -745,7 +746,7 @@ def audit_sources(
     knowledge_root = (
         Path(knowledge_root).resolve()
         if knowledge_root is not None
-        else root / "knowledge"
+        else knowledge_dir(root)
     )
 
     invalid: list[str] = []

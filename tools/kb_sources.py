@@ -15,6 +15,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
+
+def _knowledge_dir(root: Path) -> Path:
+    """Resolve the migrated layout; accept standalone knowledge fixtures."""
+    migrated = root / "harness" / "knowledge"
+    return migrated if migrated.is_dir() else root / "knowledge"
+
 _spec = importlib.util.spec_from_file_location("kb_cards", HERE / "build_ctf_cards.py")
 CARDS = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(CARDS)
@@ -245,7 +251,7 @@ def case_docs(case_root: Path | None) -> list[dict]:
     if case_root is None or not (case_root / "SlowDatabase_AB").is_dir():
         return []
     platform_meta = {}
-    meta_path = ROOT / "knowledge" / "ctf_cases" / "_meta.json"
+    meta_path = ROOT / "harness" / "knowledge" / "ctf_cases" / "_meta.json"
     if meta_path.exists():
         platform_meta = json.loads(meta_path.read_text(encoding="utf-8"))
     docs = []
@@ -355,11 +361,11 @@ def repo_docs(root: Path) -> list[dict]:
     if playbook.exists():
         docs.append(repo_doc(playbook, "solve", "playbooks", "solve/playbooks/playbook",
                              scope="technique"))
-    ctf_playbook = root / "knowledge" / "ctf_playbook.md"
+    ctf_playbook = _knowledge_dir(root) / "ctf_playbook.md"
     if ctf_playbook.exists():
         docs.append(repo_doc(ctf_playbook, "solve", "playbooks", "solve/playbooks/ctf_playbook",
                              scope="technique"))
-    ctf_cases_dir = root / "knowledge" / "ctf_cases"
+    ctf_cases_dir = _knowledge_dir(root) / "ctf_cases"
     if ctf_cases_dir.is_dir():
         for path in sorted(ctf_cases_dir.glob("*.md")):
             if path.name.lower() == "readme.md":
@@ -377,7 +383,7 @@ def repo_docs(root: Path) -> list[dict]:
                 cat = "solve"
                 doc_id = f"{cat}/{sub}/{path.stem}"
             docs.append(repo_doc(path, cat, sub, doc_id, scope="case", case_id=path.stem))
-    skills_root = root / "knowledge" / "skills"
+    skills_root = _knowledge_dir(root) / "skills"
     if skills_root.is_dir():
         for path in sorted(skills_root.rglob("*.md")):
             relative = path.relative_to(skills_root)
@@ -386,7 +392,7 @@ def repo_docs(root: Path) -> list[dict]:
                 parts = parts[:-1] or ["skill"]
             docs.append(repo_doc(path, "solve", "skills",
                                  "solve/skills/" + "/".join(parts)))
-    method_cards_dir = root / "knowledge" / "method_cards"
+    method_cards_dir = _knowledge_dir(root) / "method_cards"
     if method_cards_dir.is_dir():
         for path in sorted(method_cards_dir.glob("*.md")):
             docs.append(repo_doc(path, "solve", "method_cards", scope="technique"))
@@ -401,7 +407,7 @@ def repo_docs(root: Path) -> list[dict]:
         "analysis": ("awd", "analysis", "reference"),
     }
     for subdir, (category, subcategory, default_scope) in mapping.items():
-        base = root / "knowledge" / subdir
+        base = _knowledge_dir(root) / subdir
         if not base.is_dir():
             continue
         for path in sorted(base.glob("*.md")):
@@ -409,7 +415,7 @@ def repo_docs(root: Path) -> list[dict]:
     base_categories = {"01-solve": "solve", "02-authoring": "authoring",
                        "03-awd": "awd", "04-binary": "binary"}
     for top, category in base_categories.items():
-        top_dir = root / "knowledge" / "knowledge_base" / top
+        top_dir = _knowledge_dir(root) / "knowledge_base" / top
         if not top_dir.is_dir():
             continue
         for path in sorted(top_dir.rglob("*.md")):
@@ -423,7 +429,7 @@ def repo_docs(root: Path) -> list[dict]:
 
 
 def attack_docs(root: Path, full_path: Path | None = None) -> list[dict]:
-    taxonomy_path = root / "knowledge" / "taxonomy" / "attack-v20.0.json"
+    taxonomy_path = _knowledge_dir(root) / "taxonomy" / "attack-v20.0.json"
     taxonomy = json.loads(taxonomy_path.read_text(encoding="utf-8")) \
         if taxonomy_path.exists() else {"tactics": {}, "techniques": {}}
     tactics = taxonomy.get("tactics", {})
@@ -452,7 +458,7 @@ def attack_docs(root: Path, full_path: Path | None = None) -> list[dict]:
         except (OSError, ValueError):
             pass
     source_label = ("knowledge_local/sources/enterprise-attack.json"
-                    if descriptions else "knowledge/taxonomy/attack-v20.0.json")
+                    if descriptions else "harness/knowledge/taxonomy/attack-v20.0.json")
     docs = []
     for tid, item in sorted(techniques.items()):
         if item.get("deprecated"):
@@ -494,23 +500,23 @@ def attack_docs(root: Path, full_path: Path | None = None) -> list[dict]:
 
 def classification_docs(root: Path) -> list[dict]:
     docs = []
-    cwe_path = root / "knowledge" / "taxonomy" / "cwe.json"
+    cwe_path = _knowledge_dir(root) / "taxonomy" / "cwe.json"
     if cwe_path.exists():
         data = json.loads(cwe_path.read_text(encoding="utf-8"))
         for cid, item in sorted(data.get("weaknesses", {}).items()):
             body = [f"Weakness: {cid}", f"Name: {item.get('name', '')}",
                     f"MITRE: https://cwe.mitre.org/data/definitions/{cid.split('-')[-1]}.html"]
             docs.append(_doc(f"binary/cwe/{cid}", "binary", "cwe",
-                             f"{cid} {item.get('name', '')}", "knowledge/taxonomy/cwe.json",
+                             f"{cid} {item.get('name', '')}", "harness/knowledge/taxonomy/cwe.json",
                              "\n".join(body), [], "raw", 0.7, scope="reference"))
-    capec_path = root / "knowledge" / "taxonomy" / "capec.json"
+    capec_path = _knowledge_dir(root) / "taxonomy" / "capec.json"
     if capec_path.exists():
         data = json.loads(capec_path.read_text(encoding="utf-8"))
         for cid, item in sorted(data.get("patterns", {}).items()):
             body = [f"Attack pattern: {cid}", f"Name: {item.get('name', '')}",
                     f"MITRE: https://capec.mitre.org/data/definitions/{cid.split('-')[-1]}.html"]
             docs.append(_doc(f"awd/capec/{cid}", "awd", "capec",
-                             f"{cid} {item.get('name', '')}", "knowledge/taxonomy/capec.json",
+                             f"{cid} {item.get('name', '')}", "harness/knowledge/taxonomy/capec.json",
                              "\n".join(body), [], "raw", 0.7, scope="reference"))
     return docs
 

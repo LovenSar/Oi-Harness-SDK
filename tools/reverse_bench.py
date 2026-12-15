@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKER = ROOT / "tools" / "reverse_bench_worker.py"
 DEFAULT_ROOT = ROOT.parent / "TPCTF-Agent-2026-runs" / "reverse-bench"
 DEFAULT_GRADER = ROOT.parent / "TPCTF-Agent-2026-runs" / "graders" / "reverse.json"
-CASE_DIR = "knowledge/knowledge_base/_source/0xCCAgent_CTFCase/SlowDatabase_AB"
+CASE_DIR = "harness/knowledge/knowledge_base/_source/0xCCAgent_CTFCase/SlowDatabase_AB"
 
 
 @dataclass(frozen=True)

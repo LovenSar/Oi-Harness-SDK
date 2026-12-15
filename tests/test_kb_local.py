@@ -352,7 +352,7 @@ class KbDirFallbackTests(unittest.TestCase):
         with patch.dict(os.environ, {"CTFY_KB_DIR": ""}, clear=False), \
                 patch.object(Path, "is_dir", fake_is_dir):
             resolved = knowledge.kb_dir()
-        self.assertEqual(resolved, knowledge._repo_root() / "knowledge")
+        self.assertEqual(resolved, knowledge._repo_root() / "harness" / "knowledge")
 
 
 if __name__ == "__main__":

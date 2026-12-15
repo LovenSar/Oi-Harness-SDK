@@ -103,7 +103,7 @@ jobs:
       - name: Run the test suite
         run: python -m pytest tests/ brain/tests -q
       - name: Run knowledge engine tests
-        run: python -m pytest knowledge/knowledge_engine/tests -q
+        run: python -m pytest harness/knowledge/knowledge_engine/tests -q
   docker:
     if: github.event_name == 'workflow_dispatch' && inputs.docker_acceptance
     runs-on: ubuntu-latest

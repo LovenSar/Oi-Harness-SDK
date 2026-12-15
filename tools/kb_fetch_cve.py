@@ -13,6 +13,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+SOURCE_ROOT = ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from oi_core.transport import get_client, loads, request_bytes  # noqa: E402
 EXTRA = ["CVE-2021-41773", "CVE-2017-12615", "CVE-2014-6271",
@@ -21,7 +24,7 @@ EXTRA = ["CVE-2021-41773", "CVE-2017-12615", "CVE-2014-6271",
 
 def cve_ids(case_root: Path) -> list[str]:
     ids = set(EXTRA)
-    meta_path = ROOT / "knowledge" / "ctf_cases" / "_meta.json"
+    meta_path = ROOT / "harness" / "knowledge" / "ctf_cases" / "_meta.json"
     if meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         for item in meta.values():
@@ -52,7 +55,7 @@ def fetch_json(url: str, timeout: int = 30):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--case-root", type=Path,
-                        default=ROOT / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
+                        default=ROOT / "harness" / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
     parser.add_argument("--out", type=Path, default=ROOT / "knowledge_local" / "sources" / "cve")
     parser.add_argument("--no-nvd", action="store_true")
     args = parser.parse_args()

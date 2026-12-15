@@ -25,7 +25,7 @@ from .store_build import (
     _insert_all,
 )
 
-DEFAULT_INDEX = Path("knowledge/index/knowledge.sqlite3")
+from .paths import DEFAULT_INDEX
 
 
 def _default_index() -> Path:

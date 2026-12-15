@@ -29,7 +29,7 @@ class BenchDatasetTests(unittest.TestCase):
                 len(q_cases), 5, f"quadrant {quadrant} needs >= 5 cases"
             )
 
-        knowledge_root = REPO_ROOT / "knowledge"
+        knowledge_root = REPO_ROOT / "harness" / "knowledge"
         md_paths = [
             p.relative_to(REPO_ROOT).as_posix()
             for p in knowledge_root.rglob("*.md")

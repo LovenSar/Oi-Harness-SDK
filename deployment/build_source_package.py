@@ -17,7 +17,7 @@ ROOT_FILES = ['cortex.py', 'gateway.py', 'champion_agent.py', 'vocabulary.py', '
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md', 'verify_package.py']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
-DIRECTORIES = ['deployment', 'tests', 'knowledge', 'harness/docs', 'harness/src', '.github', 'agent_runtime',
+DIRECTORIES = ['deployment', 'tests', 'harness/knowledge', 'harness/docs', 'harness/src', '.github', 'agent_runtime',
                'brain/aovs', 'brain/tests', 'brain/examples']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']
@@ -42,8 +42,9 @@ def omit(relative):
     # Scope the raw-archive filter to knowledge/ so generated KB artifacts that
     # happen to use the same directory names are still packaged.
     parts = relative.parts
-    if parts and parts[0] == 'knowledge' and any(
-            part.casefold() in EXCLUDED_KNOWLEDGE_INPUTS for part in parts[1:]):
+    if parts[:3] in (('harness', 'knowledge', 'index'), ('harness', 'knowledge', 'views')): return True
+    if (parts[:1] == ('knowledge',) or parts[:2] == ('harness', 'knowledge')) and any(
+            part.casefold() in EXCLUDED_KNOWLEDGE_INPUTS for part in parts):
         return True
     name = relative.name.casefold()
     if name in EXCLUDED_FILES: return True

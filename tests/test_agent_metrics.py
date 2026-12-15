@@ -127,7 +127,7 @@ class AgentMetricsTests(unittest.TestCase):
 
     def test_regression_set_ids_exist_in_challenge_catalogue(self):
         root = Path(__file__).parent.parent
-        meta = json.loads((root / "knowledge" / "ctf_cases" / "_meta.json").read_text(encoding="utf-8"))
+        meta = json.loads((root / "harness" / "knowledge" / "ctf_cases" / "_meta.json").read_text(encoding="utf-8"))
         regression = json.loads((root / "tools" / "agent_regression_set.json").read_text(encoding="utf-8"))
         missing = [item["id"] for item in regression["tasks"] if item["id"] not in meta]
         self.assertEqual(missing, [])

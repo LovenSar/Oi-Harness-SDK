@@ -17,7 +17,7 @@ import kb_sources  # noqa: E402
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--case-root", type=Path,
-                        default=HERE.parent / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
+                        default=HERE.parent / "harness" / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
     parser.add_argument("--out", type=Path, default=HERE.parent / "knowledge_local")
     parser.add_argument("--attack-full", type=Path, default=None)
     parser.add_argument("--no-index", action="store_true")
