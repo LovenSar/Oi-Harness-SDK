@@ -36,6 +36,7 @@ EXCLUDED_FILES = verifier.RUNTIME_FILES | {'secrets.json', 'config-transaction.j
 
 def omit(relative):
     if verifier.cache_path(relative): return True
+    if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
     if any(part.casefold() in EXCLUDED_DIRECTORIES for part in relative.parts): return True
     # Scope the raw-archive filter to knowledge/ so generated KB artifacts that
     # happen to use the same directory names are still packaged.

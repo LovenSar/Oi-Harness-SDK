@@ -71,6 +71,7 @@ def cache_path(relative):
 
 def ignored_verification_path(relative, path=None):
     if cache_path(relative): return True
+    if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
     if relative.parts[0] in RUNTIME_DIRECTORIES: return True
     if any(part in NESTED_RUNTIME_DIRECTORIES for part in relative.parts): return True
     if relative.parts[0] == 'vendor' and _is_ignored_vendor(relative, path): return True
