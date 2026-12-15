@@ -81,7 +81,7 @@ def child(scenario,workspace):
     else:
         import gateway as gw
         from cortex import Cortex
-        from verify_result import record_submission
+        from adapters.ctf.platform_receipts import record_submission
         gw.STATE_DIR.mkdir(parents=True,exist_ok=True)
         gw.RUNS_DIR.mkdir(parents=True,exist_ok=True)
         gw.cx=Cortex(gw.DB_PATH)

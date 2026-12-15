@@ -509,7 +509,7 @@ class Cortex:
         if not isinstance(answers, dict) or not isinstance(result.get("solved", []), list):
             raise ValueError("invalid result schema")
         solved_qids = {str(q) for q in result.get("solved", []) if str(q) in answers}
-        from verify_result import required_questions
+        from adapters.ctf.platform_receipts import required_questions
         try:
             questions = required_questions(meta)
         except ValueError:

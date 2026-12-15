@@ -10,7 +10,7 @@ from ..contracts import DomainOutcome, ProtocolError
 from .ctf_reconciliation import (
     CTFReconciliationError, CTFReconciliationService, read_submission_history,
 )
-from verify_result import record_submission, required_questions
+from adapters.ctf.platform_receipts import record_submission, required_questions
 
 
 def gateway_domain_outcome(job_id: str, challenge_meta: Mapping[str, Any],

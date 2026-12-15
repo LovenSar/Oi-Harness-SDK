@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_result import record_submission
+from adapters.ctf.platform_receipts import record_submission
 
 
 class ImmutableReceiptTests(unittest.TestCase):
