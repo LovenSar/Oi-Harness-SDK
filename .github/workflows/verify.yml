@@ -34,8 +34,8 @@ jobs:
       - name: kb-benchmark
         run: |
           python tools/kb_build.py --out /tmp/kb_ci_bench
-          python bench/kb_benchmark.py --index /tmp/kb_ci_bench/index/knowledge.sqlite --k 5
-          python bench/kb_ablation.py --mock
+          python harness/verification/bench/kb_benchmark.py --index /tmp/kb_ci_bench/index/knowledge.sqlite --k 5
+          python harness/verification/bench/kb_ablation.py --mock
           rm -rf /tmp/kb_ci_bench
       - run: python deployment/release.py init
       - run: python deployment/validate.py

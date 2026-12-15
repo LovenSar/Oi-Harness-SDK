@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph L3["编排与工作台层（Harness）"]
         H["gateway.py · cortex.py · champion_agent.py · main.py · brain/aovs/"]
-        C["tools/ (arch_guard.py · kb_build.py · local_harness.py · web_chat/) · bench/"]
+        C["tools/ (arch_guard.py · kb_build.py · local_harness.py · web_chat/) · harness/verification/bench/"]
     end
     H --> A --> K
     K --> S
@@ -45,7 +45,7 @@ flowchart TB
 | `gateway.py`、`cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
 | `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
 | `tools/` | 架构棘轮门禁（`arch_guard.py`）、知识库构建与索引（`kb_build.py` / `kb_index.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
-| `bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
+| `harness/verification/bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
 | `harness/verification/specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `harness/knowledge/`、`vendor/` | 技能资料和镜像构建资源，已随源码保留 |
@@ -159,7 +159,7 @@ python3 -m bench.kb_ablation --mock
 python3 -m bench.kb_ablation --auto-build
 
 # 运行时热路径微基准与 5 因子 SDK 消融
-python3 bench/loop_perf.py
+python3 harness/verification/bench/loop_perf.py
 python3 -m bench.ablation --quick
 ```
 

@@ -1,6 +1,6 @@
 """Four-arm ablation benchmark for the two-layer CTF knowledge base.
 
-Evaluates four retrieval arms on ``bench/kb_retrieval_bench.json``:
+Evaluates four retrieval arms on ``harness/verification/bench/kb_retrieval_bench.json``:
 1. ``no_kb``: zero retrieval (returns empty results).
 2. ``raw_lexical``: lexical-only FTS5 search without CJK bigram/synonym expansion
    and without anti-leak case exclusion.
@@ -21,14 +21,14 @@ import sys
 import tempfile
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 SOURCE_ROOT = REPO_ROOT / "harness" / "src"
 if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from bench import kb_benchmark  # noqa: E402
+from harness.verification.bench import kb_benchmark  # noqa: E402
 from oi_core.storage.sqlite_util import open_sqlite  # noqa: E402
 
 ARMS: tuple[str, ...] = ("no_kb", "raw_lexical", "upgraded_kb", "anti_leak_kb")

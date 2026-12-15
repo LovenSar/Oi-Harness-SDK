@@ -1,8 +1,8 @@
 """Deterministic micro-benchmark for Slice 5A loop & context hot paths.
 
 Run:
-    python bench/loop_perf.py
-    python bench/loop_perf.py --json
+    python harness/verification/bench/loop_perf.py
+    python harness/verification/bench/loop_perf.py --json
 """
 from __future__ import annotations
 
@@ -17,9 +17,12 @@ import threading
 import time
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+SOURCE_ROOT = REPO_ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from agent_runtime.domains.ctf_tools import shell as ctf_shell  # noqa: E402
 from oi_core.context._core import (  # noqa: E402

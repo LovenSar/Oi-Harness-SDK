@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from bench import kb_ablation, kb_benchmark  # noqa: E402
+from harness.verification.bench import kb_ablation, kb_benchmark  # noqa: E402
 
 
 class BenchDatasetTests(unittest.TestCase):
@@ -116,7 +116,7 @@ class AblationMockTests(unittest.TestCase):
     def test_ablation_mock_cli_deterministic_and_fast(self) -> None:
         cmd = [
             sys.executable,
-            str(REPO_ROOT / "bench" / "kb_ablation.py"),
+            str(REPO_ROOT / "harness" / "verification" / "bench" / "kb_ablation.py"),
             "--mock",
             "--json",
         ]
@@ -196,7 +196,7 @@ class StandaloneIndexBenchmarkTests(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(REPO_ROOT / "bench" / "kb_benchmark.py"),
+                    str(REPO_ROOT / "harness" / "verification" / "bench" / "kb_benchmark.py"),
                     "--index",
                     str(index_path),
                     "--json",

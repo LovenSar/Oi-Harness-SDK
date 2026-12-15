@@ -18,7 +18,7 @@ import tempfile
 import time
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 TOOLS_DIR = REPO_ROOT / "tools"
 DEFAULT_BENCH_PATH = Path(__file__).resolve().parent / "kb_retrieval_bench.json"
 DEFAULT_INDEX_PATH = REPO_ROOT / "knowledge_local" / "index" / "knowledge.sqlite"

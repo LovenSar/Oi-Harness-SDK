@@ -1,6 +1,6 @@
 """消融实验：测量 SDK 能力开关对有效性、高效性与鲁棒性的影响。
 
-运行：``python -m bench.ablation``（默认 3 次重复）或 ``--quick``（1 次）。
+运行：``python -m harness.verification.bench.ablation``（默认 3 次重复）或 ``--quick``（1 次）。
 
 实验固定一个确定性任务：三轮 ``lookup`` 工具调用、一次 ``commit`` 写入、
 最后返回一个 FLAG。模型、工具与时钟都留在进程内，不访问网络。五个消融因子
@@ -484,8 +484,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="单次重复的最小运行（1 次重复，7 个配置）")
     parser.add_argument("--repeats", type=int, default=3,
                         help="每个配置的重复次数（默认 3）")
-    parser.add_argument("--out", default="bench/results",
-                        help="结果目录（默认 bench/results）")
+    parser.add_argument("--out", default="_temp/bench/results",
+                        help="结果目录（默认 _temp/bench/results）")
     args = parser.parse_args(argv)
     repeats = 1 if args.quick else args.repeats
     payload = run_suite(repeats=repeats)

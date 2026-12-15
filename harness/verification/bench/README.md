@@ -4,13 +4,13 @@
 `AgentRuntime` 的注入参数，不修改 `oi_core/` 与既有测试。
 
 ```bash
-python -m bench.ablation            # 每个配置重复 3 次，取中位数
-python -m bench.ablation --quick    # 每个配置重复 1 次
-python -m bench.ablation --repeats 5 --out bench/results
+python -m harness.verification.bench.ablation            # 每个配置重复 3 次，取中位数
+python -m harness.verification.bench.ablation --quick    # 每个配置重复 1 次
+python -m harness.verification.bench.ablation --repeats 5 --out _temp/bench/results
 ```
 
-结果写入 `bench/results/ablation-<timestamp>.json`，同时在 stdout 打印 Markdown 表格。
-`bench/results/` 是生成目录，不纳入提交。
+结果写入 `_temp/bench/results/ablation-<timestamp>.json`，同时在 stdout 打印 Markdown 表格。
+`_temp/bench/results/` 是生成目录，不纳入提交。
 
 ## 固定任务
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from bench import ablation
+from harness.verification.bench import ablation
 
 
 class AblationSmokeTests(unittest.TestCase):
