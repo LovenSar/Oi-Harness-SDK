@@ -18,6 +18,7 @@ Routes:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import sys
@@ -44,6 +45,7 @@ from .page import PAGE
 from .providers import ProviderStore, fetch_models
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
+from .worker_slots import read_worker_slots
 from .subagents import (
     SUBAGENT_CANCEL_TOOL_SPEC,
     SUBAGENT_RESULT_TOOL_SPEC,
@@ -1294,7 +1296,9 @@ _SingleSessionManager = SingleSessionManager
 
 
 class ChatHandler(BaseHTTPRequestHandler):
-    manager: Any = None
+    @property
+    def manager(self) -> Any:
+        return self.server.session_manager
 
     @property
     def session(self) -> ChatSession:
@@ -1330,6 +1334,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             self._send(200, PAGE, "text/html; charset=utf-8")
+            return
+        if path == "/api/router/status":
+            if not self.server.worker_status_enabled:
+                self._json({"error": "not found"}, 404)
+                return
+            self._json(read_worker_slots(self.server.worker_status_source))
             return
         if path == "/api/state":
             payload = self.session.snapshot()
@@ -1554,6 +1564,13 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
+    def __init__(self, server_address: Any, request_handler: Any, *,
+                 session_manager: Any, worker_status_source: Any = None) -> None:
+        self.session_manager = session_manager
+        self.worker_status_source = worker_status_source
+        super().__init__(server_address, request_handler)
+        self.worker_status_enabled = _is_loopback_host(self.server_address[0])
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         exc = sys.exc_info()[1]
         if isinstance(exc, (ConnectionAbortedError, ConnectionResetError,
@@ -1562,13 +1579,29 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def serve(target: Any, host: str = "127.0.0.1", port: int = 8767) -> ConsoleHTTPServer:
+def _is_loopback_host(host: str) -> bool:
+    candidate = str(host).strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if candidate.lower().rstrip(".") == "localhost":
+        return True
+    candidate = candidate.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
+
+
+def serve(target: Any, host: str = "127.0.0.1", port: int = 8767, *,
+          worker_status_source: Any = None) -> ConsoleHTTPServer:
     """Accept a SessionManager or a single ChatSession (wrapped for tests)."""
     if hasattr(target, "active") and hasattr(target, "snapshot"):
-        ChatHandler.manager = target
+        manager = target
     else:
-        ChatHandler.manager = _SingleSessionManager(target)
-    return ConsoleHTTPServer((host, port), ChatHandler)
+        manager = _SingleSessionManager(target)
+    return ConsoleHTTPServer(
+        (host, port), ChatHandler, session_manager=manager,
+        worker_status_source=worker_status_source)
 
 
 def main() -> None:

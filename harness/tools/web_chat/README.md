@@ -3,6 +3,19 @@
 一个直接驱动 `oi_core.engine.AgentRuntime` 的单页调试台。没有前端构建步骤，
 只依赖 Python 标准库。
 
+## 本机 Router 五槽只读观察
+
+默认选中的「Worker」页签在桌面右侧栏显示、在手机沿用现有抽屉，通过
+`GET /api/router/status` 读取本机 `local_chat_router.read_status()` 的只读快照。
+它固定显示 `worker-1` 至 `worker-5`，约每两秒串行刷新，并标注快照来源、新鲜度、
+活跃租约数和 tick。接口仅在服务绑定回环地址时开放，不启动或控制 Router。
+
+页面只投影状态、角色、题号、intent、安全 ID、alive/PID、耗时、context tokens，
+以及数值型 `summary.attempts` 和 `summary.tool_calls`；原始命令、地址、聊天文本、
+路径、异常和未知字段会被省略。缺失槽、无快照、陈旧快照和请求断开均保留五槽并
+明确呈现。旧单会话状态只描述当前 ChatSession，过去无法呈现 Router 的五个 Worker 槽。
+本面板只做只读观察；合成进程运行另行处理。
+
 ## 一键启动
 
 ```bash
@@ -21,7 +34,7 @@ python harness/tools/cli.py --stop          # 停止实例并释放端口
 ## 直接启动（不经启动器）
 
 ```bash
-python -m tools.web_chat --port 8767 --workspace _temp/web_chat
+python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 # 打开 http://127.0.0.1:8767/
 ```
 

@@ -67,7 +67,10 @@ python harness/verification/bench/kb_benchmark.py --index knowledge_local/index/
 - [设计与验证索引](harness/docs/README.md)
 - [通用运行时契约](harness/docs/AGENT_RUNTIME_HARNESS.md)
 - [知识架构](harness/docs/KNOWLEDGE_ARCHITECTURE.md)
+- [Web 控制台 Worker 五槽只读观察](harness/tools/web_chat/README.md)
 - [最小 SDK 示例](harness/examples/minimal_adapter/README.md)
 - [旧部署说明（历史参考，非当前通用 SDK 快速开始）](harness/docs/LEGACY_DEPLOYMENT_OVERVIEW.md)
+
+现代 Web 控制台的 Worker 页签提供本机 Router 五槽只读状态；旧单会话状态视图无法呈现五个 Worker 槽。
 
 旧 AOVS 工作台、配套网关部署与旧运行时兼容包均已退役。通用执行能力直接由 oi_core 提供，CTF 与 Programming 的真实领域实现位于 adapters。旧包导入路径不再受支持；真实外部模型和 Docker 发布尚未验证。

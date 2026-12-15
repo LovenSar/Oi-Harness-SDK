@@ -2,6 +2,8 @@
 
 本指南说明 Oi-CTF-Harness 中 `harness/src/adapters/ctf/ctf_router/` 的运行方式和当前边界。实现细节与完整验收契约见 `docs/CTF_ROUTER_IMPLEMENTATION.md`。
 
+现代本机只读五槽观察入口见 [Web 控制台说明](../tools/web_chat/README.md)。该面板只呈现 Router 状态快照，与本指南描述的既有 Router 工具分开；旧单会话状态视图无法呈现五个 Worker 槽。
+
 ## 架构
 
 ```

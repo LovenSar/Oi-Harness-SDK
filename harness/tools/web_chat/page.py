@@ -8,7 +8,8 @@ PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>Oi Kernel Console</title>
-<style>__THEME_CSS__</style>
+<style>__THEME_CSS__
+__WEB_CHAT_WORKER_SLOTS_CSS__</style>
 </head>
 <body>
 <header>
@@ -123,13 +124,15 @@ PAGE = """<!DOCTYPE html>
   <div class="splitter" id="split-aside" title="拖动调整右侧面板宽度"></div>
   <aside id="panel">
     <div class="tabs">
-      <button data-pane="events" class="active">事件</button>
+      <button data-pane="events">事件</button>
       <button data-pane="trajectory">轨迹</button>
       <button data-pane="subagents">子代理</button>
       <button data-pane="logs">日志</button>
       <button data-pane="state">状态</button>
+      <!-- __WEB_CHAT_WORKER_SLOTS_TAB__ -->
     </div>
-    <div class="pane active" id="pane-events">
+    <!-- __WEB_CHAT_WORKER_SLOTS_PANE__ -->
+    <div class="pane" id="pane-events">
       <div class="pane-toolbar">
         <input id="event-filter" placeholder="过滤事件…">
         <button id="event-clear" title="清空事件">清空</button>
@@ -1625,6 +1628,7 @@ async function init() {
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
 }
+// __WEB_CHAT_WORKER_SLOTS_MODULE__
 // __WEB_CHAT_TRAJECTORY_MODULE__
 renderSubagents();
 init();
@@ -1636,7 +1640,14 @@ init();
 from .page_md import MARKDOWN_JS
 from .page_theme import THEME_CSS
 from .page_traj import TRAJECTORY_JS
+from .page_worker_slots import (
+    WORKER_SLOTS_CSS, WORKER_SLOTS_JS, WORKER_SLOTS_PANE, WORKER_SLOTS_TAB,
+)
 
 PAGE = PAGE.replace("__THEME_CSS__", THEME_CSS)
+PAGE = PAGE.replace("__WEB_CHAT_WORKER_SLOTS_CSS__", WORKER_SLOTS_CSS)
+PAGE = PAGE.replace("<!-- __WEB_CHAT_WORKER_SLOTS_TAB__ -->", WORKER_SLOTS_TAB)
+PAGE = PAGE.replace("<!-- __WEB_CHAT_WORKER_SLOTS_PANE__ -->", WORKER_SLOTS_PANE)
 PAGE = PAGE.replace("// __WEB_CHAT_MARKDOWN_MODULE__", MARKDOWN_JS)
 PAGE = PAGE.replace("// __WEB_CHAT_TRAJECTORY_MODULE__", TRAJECTORY_JS)
+PAGE = PAGE.replace("// __WEB_CHAT_WORKER_SLOTS_MODULE__", WORKER_SLOTS_JS)
