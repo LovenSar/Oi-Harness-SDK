@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph L3["编排与工作台层（Harness）"]
         H["gateway.py · cortex.py · champion_agent.py · main.py · brain/aovs/"]
-        C["tools/ (arch_guard.py · kb_build.py · local_harness.py · web_chat/) · harness/verification/bench/"]
+        C["tools/ (arch_guard.py · local_harness.py · web_chat/) · harness/tools/kb/ · harness/verification/bench/"]
     end
     H --> A --> K
     K --> S
@@ -44,10 +44,11 @@ flowchart TB
 | `brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
 | `gateway.py`、`cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
 | `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
-| `tools/` | 架构棘轮门禁（`arch_guard.py`）、知识库构建与索引（`kb_build.py` / `kb_index.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
+| `tools/` | 架构棘轮门禁（`arch_guard.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
 | `harness/verification/bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
 | `harness/verification/specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
+| `harness/tools/kb/` | 知识库构建、索引、查询及检索评测 |
 | `harness/knowledge/`、`vendor/` | 技能资料和镜像构建资源，已随源码保留 |
 | `harness/verification/tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
 | `harness/examples/` | 可脱离模型服务运行的最小领域适配器示例 |
@@ -151,7 +152,7 @@ python3 deployment/release.py backup /absolute/path/to/new-backup
 
 ```bash
 # 独立构建本地语料与 SQLite FTS5 混合双语索引（无外部 SlowDatabase_AB 时自动回退仓库内 knowledge/）
-python3 tools/kb_build.py --out knowledge_local
+python3 harness/tools/kb/kb_build.py --out knowledge_local
 
 # 知识库检索四象限评测与防泄漏四臂消融
 python3 -m bench.kb_benchmark --auto-build

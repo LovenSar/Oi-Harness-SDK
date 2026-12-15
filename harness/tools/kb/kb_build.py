@@ -8,17 +8,18 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+if str(HERE.parents[2]) not in sys.path:
+    sys.path.insert(0, str(HERE.parents[2]))
 
-import kb_index  # noqa: E402
-import kb_sources  # noqa: E402
+from harness.tools.kb import kb_index  # noqa: E402
+from harness.tools.kb import kb_sources  # noqa: E402
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--case-root", type=Path,
-                        default=HERE.parent / "harness" / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
-    parser.add_argument("--out", type=Path, default=HERE.parent / "knowledge_local")
+                        default=HERE.parents[2] / "harness" / "knowledge" / "knowledge_base" / "_source" / "0xCCAgent_CTFCase")
+    parser.add_argument("--out", type=Path, default=HERE.parents[2] / "knowledge_local")
     parser.add_argument("--attack-full", type=Path, default=None)
     parser.add_argument("--no-index", action="store_true")
     parser.add_argument("--strict", action="store_true",
@@ -41,7 +42,7 @@ def main() -> int:
         candidate = out / "sources" / "enterprise-attack.json"
         attack_full = candidate if candidate.exists() else None
 
-    docs = kb_sources.build_all(case_root, HERE.parent, attack_full, out / "sources" / "cve")
+    docs = kb_sources.build_all(case_root, HERE.parents[2], attack_full, out / "sources" / "cve")
     entries = []
     for doc in docs:
         entries.append(kb_sources.write_doc(out, doc))

@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | CTF Arena 干净批次解出率 | 上一轮 36/70，受平台中断影响，不能作为干净基线 | 先建立干净基线，再提升 10 个百分点 | 固定模型、固定镜像、固定题集，平台错误单独归类 |
 | 托管运行知识库可用率 | `kb_search` 索引未确认进入镜像 | 100% 运行可检索 | 镜像内 smoke test，10 条症状查询全部有结果 |
-| 症状型检索 hit@5 | 现有 65 条查询偏编号/题名，不能代表症状检索 | 在独立 held-out 集上达到基线 +20 个百分点 | `tools/kb_eval.py` 扩展 held-out 集 |
+| 症状型检索 hit@5 | 现有 65 条查询偏编号/题名，不能代表症状检索 | 在独立 held-out 集上达到基线 +20 个百分点 | `harness/tools/kb/kb_eval.py` 扩展 held-out 集 |
 | 已解题目回归 | 无稳定回归集 | 已解题不因升级回退 | 20 题固定回归集，逐题对比 |
 | 单题工具调用数 | 无统计 | 不高于基线，或解出率提升时允许上浮 20% | `result.json` + 轨迹日志 |
 | 单题 token/耗时 | 无统计 | 不超过基线 2 倍 | 模型调用计数和耗时日志 |
@@ -223,7 +223,7 @@ flowchart LR
 
 工作项：
 
-- 扩展 `tools/kb_eval.py`：
+- 扩展 `harness/tools/kb/kb_eval.py`：
   - 保留现有 65 条编号/术语查询。
   - 新增 50 到 100 条 held-out 症状查询，中英文分开统计。
   - 增加只看题面、不看题名的查询，模拟真实 agent 输入。
@@ -237,7 +237,7 @@ flowchart LR
 交付物：
 
 - `tools/agent_eval.py`
-- `tools/kb_queries_heldout.json`
+- `harness/tools/kb/kb_queries_heldout.json`
 - `docs/AGENT_EVAL_REPORT.md`
 
 验收：

@@ -32,7 +32,7 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 | `brain/aovs/`、`brain/app.py` | 本地研究工作台、Web 服务、研究任务和工作区 | `brain/README.md`、`brain/tests/` |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，以及构建、发布、备份、恢复和离线验证 | `docs/RELEASE_ACCEPTANCE.md`、`deployment/validate.py` |
 | `knowledge/`、`knowledge/knowledge_engine/` | 解题镜像知识资料；独立的知识图谱导入、存储和查询代码 | `knowledge/knowledge_engine/tests/`、`harness/verification/tests/test_kb_local.py` |
-| `tools/` | 本地知识源整理、索引、评测与查询脚本 | `harness/verification/tests/test_kb_local.py` |
+| `harness/tools/kb/` | 本地知识源整理、索引、评测与查询脚本 | `harness/verification/tests/test_kb_local.py` |
 
 `champion_agent.py` 在 `build_system_prompt()` 中组装默认解题提示词，并在解题入口构造 system 消息。本文档不在解题工作目录，也不参与该提示词组装。
 

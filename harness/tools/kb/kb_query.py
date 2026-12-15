@@ -8,15 +8,16 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+if str(HERE.parents[2]) not in sys.path:
+    sys.path.insert(0, str(HERE.parents[2]))
 
-import kb_index
+from harness.tools.kb import kb_index
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--index", type=Path,
-                        default=HERE.parent / "knowledge_local" / "index" / "knowledge.sqlite")
+                        default=HERE.parents[2] / "knowledge_local" / "index" / "knowledge.sqlite")
     sub = parser.add_subparsers(dest="command", required=True)
     search = sub.add_parser("search")
     search.add_argument("query")
@@ -31,7 +32,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if not args.index.exists():
-        raise SystemExit(f"index not found: {args.index}; run tools/kb_build.py first")
+        raise SystemExit(f"index not found: {args.index}; run harness/tools/kb/kb_build.py first")
     con = kb_index.connect(args.index)
     try:
         if args.command == "search":

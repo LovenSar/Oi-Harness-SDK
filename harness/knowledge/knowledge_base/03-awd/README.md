@@ -25,6 +25,6 @@ MITRE ATT&CK 框架、Web 攻防、横向移动、驻留、检测与响应、AWD
 - `related`：链接到 `01-solve` 的案例、`04-binary` 的漏洞实现、`02-authoring` 的出题模式。
 
 ## 当前内容
-- 完整 MITRE ATT&CK v20.0 STIX 描述/检测/平台由 `tools/kb_build.py` 生成到 `awd/attack/`。
+- 完整 MITRE ATT&CK v20.0 STIX 描述/检测/平台由 `harness/tools/kb/kb_build.py` 生成到 `awd/attack/`。
 - `playbooks/` 有 ATT&CK 战术地图、Web 攻防、横向移动、驻留、应急响应、检测工程。
 - `knowledge/vulnerabilities/`、`protocols/`、`cloud/`、`technologies/` 等共享卡由构建器索引到 `awd/`。

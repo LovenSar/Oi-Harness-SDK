@@ -8,15 +8,16 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+if str(HERE.parents[2]) not in sys.path:
+    sys.path.insert(0, str(HERE.parents[2]))
 
-import kb_index
+from harness.tools.kb import kb_index
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--index", type=Path,
-                        default=HERE.parent / "knowledge_local" / "index" / "knowledge.sqlite")
+                        default=HERE.parents[2] / "knowledge_local" / "index" / "knowledge.sqlite")
     parser.add_argument("--queries", type=Path, default=HERE / "kb_queries.json")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--strict", action="store_true")

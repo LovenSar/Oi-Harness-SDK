@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
-import kb_index
+from harness.tools.kb import kb_index
 
 spec = importlib.util.spec_from_file_location("champion_agent_hosted", ROOT / "champion_agent.py")
 agent = importlib.util.module_from_spec(spec)

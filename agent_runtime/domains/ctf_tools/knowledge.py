@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping
 from oi_core.storage.sqlite_util import open_sqlite
 
 try:
-    from tools.kb_index import normalize_query as _kb_normalize_query
+    from harness.tools.kb.kb_index import normalize_query as _kb_normalize_query
 except ImportError:  # pragma: no cover - 精简安装环境
     _kb_normalize_query = None
 

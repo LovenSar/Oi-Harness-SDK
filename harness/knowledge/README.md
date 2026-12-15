@@ -26,7 +26,7 @@ knowledge/
 
 ## Frontmatter 元数据契约
 
-`knowledge/**/*.md` 支持可选 YAML frontmatter，构建器（`tools/kb_sources.py`）与运行时检索（`agent_runtime/domains/ctf_tools/knowledge.py`）会解析以下字段并注入检索标签与正文索引：
+`knowledge/**/*.md` 支持可选 YAML frontmatter，构建器（`harness/tools/kb/kb_sources.py`）与运行时检索（`agent_runtime/domains/ctf_tools/knowledge.py`）会解析以下字段并注入检索标签与正文索引：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -43,18 +43,18 @@ knowledge/
 
 - `ctf_cases/` 与含 `CTFARENA-*` 编号的实战案卷默认标记 `scope="case"` 并绑定 `case_id`。
 - 技术卡片（`vulnerabilities/`、`skills/`、`frameworks/`、`protocols/`、`knowledge_base/`）与参考文档（`tooling/`、`technologies/`、`analysis/`、`cloud/`）分别标记为 `scope="technique"` 与 `scope="reference"`。
-- 检索入口 `tools/kb_index.py:search(...)` 与 `agent_runtime/domains/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
+- 检索入口 `harness/tools/kb/kb_index.py:search(...)` 与 `agent_runtime/domains/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
 
-## 独立构建工作流（`tools/kb_build.py`）
+## 独立构建工作流（`harness/tools/kb/kb_build.py`）
 
 即使外部 `0xCCAgent_CTFCase/SlowDatabase_AB` 归档不存在，也可直接基于仓库内 `knowledge/` 构建完整语料与 SQLite FTS5 混合双语索引：
 
 ```bash
 # 独立构建（外部 SlowDatabase_AB 不存在时自动跳过 case_docs，使用仓库内 knowledge/）
-python tools/kb_build.py --out /tmp/kb_out
+python harness/tools/kb/kb_build.py --out /tmp/kb_out
 
 # 严格模式（要求外部 SlowDatabase_AB 存在，否则退出报错）
-python tools/kb_build.py --out /tmp/kb_out --strict
+python harness/tools/kb/kb_build.py --out /tmp/kb_out --strict
 ```
 
 数据只向下游流动：`corpora` 与 `taxonomy` 提供外部依据，`records` 保存证据化结论，

@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
-import kb_index  # noqa: E402
-import kb_sources  # noqa: E402
+from harness.tools.kb import kb_index  # noqa: E402
+from harness.tools.kb import kb_sources  # noqa: E402
 from agent_runtime.domains.ctf_tools import knowledge  # noqa: E402
 
 
@@ -200,7 +200,7 @@ class StandaloneBuildAndFrontmatterTests(unittest.TestCase):
             out_dir = Path(tmp) / "kb_out"
             missing_cases = Path(tmp) / "no_such_archive"
             proc = subprocess.run(
-                [sys.executable, str(ROOT / "tools" / "kb_build.py"),
+                [sys.executable, str(ROOT / "harness" / "tools" / "kb" / "kb_build.py"),
                  "--case-root", str(missing_cases), "--out", str(out_dir)],
                 cwd=ROOT, capture_output=True, text=True, check=False,
             )
@@ -224,7 +224,7 @@ class StandaloneBuildAndFrontmatterTests(unittest.TestCase):
                 con.close()
 
             strict_proc = subprocess.run(
-                [sys.executable, str(ROOT / "tools" / "kb_build.py"),
+                [sys.executable, str(ROOT / "harness" / "tools" / "kb" / "kb_build.py"),
                  "--case-root", str(missing_cases), "--out", str(out_dir), "--strict"],
                 cwd=ROOT, capture_output=True, text=True, check=False,
             )

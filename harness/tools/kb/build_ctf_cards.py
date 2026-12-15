@@ -6,7 +6,7 @@ the verified winning chain, and the few requests that matter.  A full 1.2GB
 archive cannot enter the image, and raw flags/credentials must not either.
 
 Usage:
-    python tools/build_ctf_cards.py --case-root C:/work/kb-cases
+    python harness/tools/kb/build_ctf_cards.py --case-root C:/work/kb-cases
 
 When --meta is absent the script reads the challenge catalogue through the
 platform API (CTFY_TOKEN must be set) and caches it beside the cards.
@@ -20,9 +20,13 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+SOURCE_ROOT = ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from oi_core.transport import loads, request_bytes  # noqa: E402
 

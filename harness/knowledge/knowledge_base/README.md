@@ -87,9 +87,9 @@ related: [binary/cve-public/CVE-2021-41773]
 原始题库副本在 `knowledge_base/_source/0xCCAgent_CTFCase/`（gitignore）。构建：
 
 ```bash
-python tools/kb_build.py --case-root knowledge_base/_source/0xCCAgent_CTFCase
-python tools/kb_query.py search "横向移动" --category awd
-python tools/kb_eval.py
+python harness/tools/kb/kb_build.py --case-root knowledge_base/_source/0xCCAgent_CTFCase
+python harness/tools/kb/kb_query.py search "横向移动" --category awd
+python harness/tools/kb/kb_eval.py
 ```
 
 生成物在 `knowledge_local/`：`corpus/`、`manifest.json`、`index/knowledge.sqlite`。`_source/` 和 `knowledge_local/` 不提交；正式文档、README、taxonomy 和索引工具提交。

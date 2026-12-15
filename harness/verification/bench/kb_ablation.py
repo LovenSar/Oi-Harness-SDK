@@ -600,13 +600,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--auto-build",
         action="store_true",
-        help="Build a standalone temporary index via tools/kb_build.py before running",
+        help="Build a standalone temporary index via harness/tools/kb/kb_build.py before running",
     )
     parser.add_argument(
         "--build-to",
         type=Path,
         default=None,
-        help="Build standalone index into <dir> via tools/kb_build.py and run ablation",
+        help="Build standalone index into <dir> via harness/tools/kb/kb_build.py and run ablation",
     )
     parser.add_argument(
         "--bench",

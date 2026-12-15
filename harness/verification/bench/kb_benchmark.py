@@ -19,16 +19,16 @@ import time
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-TOOLS_DIR = REPO_ROOT / "tools"
+TOOLS_DIR = REPO_ROOT / "harness" / "tools" / "kb"
 DEFAULT_BENCH_PATH = Path(__file__).resolve().parent / "kb_retrieval_bench.json"
 DEFAULT_INDEX_PATH = REPO_ROOT / "knowledge_local" / "index" / "knowledge.sqlite"
 QUADRANTS: tuple[str, ...] = ("zh_symptom", "en_symptom", "vuln_class", "anti_leak")
 
 
 def _import_kb_index() -> Any:
-    if str(TOOLS_DIR) not in sys.path:
-        sys.path.insert(0, str(TOOLS_DIR))
-    import kb_index
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from harness.tools.kb import kb_index
 
     return kb_index
 
@@ -58,7 +58,7 @@ def load_bench(path: Path = DEFAULT_BENCH_PATH) -> list[dict[str, Any]]:
 
 
 def build_index(out_dir: Path) -> Path:
-    """Build a standalone SQLite FTS5 index via ``tools/kb_build.py --out``."""
+    """Build a standalone SQLite FTS5 index via ``harness/tools/kb/kb_build.py --out``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(TOOLS_DIR / "kb_build.py"), "--out", str(out_dir)]
     subprocess.run(cmd, cwd=str(REPO_ROOT), check=True, capture_output=True, text=True)
@@ -279,13 +279,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--auto-build",
         action="store_true",
-        help="Build a standalone temporary index using tools/kb_build.py before evaluating",
+        help="Build a standalone temporary index using harness/tools/kb/kb_build.py before evaluating",
     )
     parser.add_argument(
         "--build-to",
         type=Path,
         default=None,
-        help="Build standalone index into <dir> via tools/kb_build.py and evaluate it",
+        help="Build standalone index into <dir> via harness/tools/kb/kb_build.py and evaluate it",
     )
     parser.add_argument(
         "--bench",

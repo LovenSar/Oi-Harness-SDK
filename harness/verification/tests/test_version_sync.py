@@ -39,7 +39,8 @@ from oi_core.versions import (  # noqa: E402
     version_info as versions_info,
 )
 from oi_core.worker import TASK_FILE_CONTRACT_VERSION  # noqa: E402
-from tools import arch_guard, kb_index  # noqa: E402
+from tools import arch_guard
+from harness.tools.kb import kb_index  # noqa: E402
 
 _SEMVER_RE = re.compile(
     r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"

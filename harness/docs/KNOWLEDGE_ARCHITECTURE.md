@@ -144,7 +144,7 @@ C:\work\Oi-CTF-Harness\
 │   ├── manifest.json
 │   ├── index\knowledge.sqlite         # FTS5 索引
 │   └── sources\                       # 可选原始 STIX / CVE JSON
-└── tools\
+└── harness/tools/kb/
     ├── kb_fetch_cve.py                # OSV / NVD
     ├── kb_sources.py                  # 四类抽取 + 脱敏 + process_all
     ├── kb_build.py                    # 构建入口

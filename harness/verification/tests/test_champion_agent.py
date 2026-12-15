@@ -25,7 +25,7 @@ spec = importlib.util.spec_from_file_location(
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
-import kb_index
+from harness.tools.kb import kb_index
 
 
 def setup_env(self):

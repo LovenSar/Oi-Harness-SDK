@@ -33,7 +33,7 @@ jobs:
           python tools/arch_guard.py
       - name: kb-benchmark
         run: |
-          python tools/kb_build.py --out /tmp/kb_ci_bench
+          python harness/tools/kb/kb_build.py --out /tmp/kb_ci_bench
           python harness/verification/bench/kb_benchmark.py --index /tmp/kb_ci_bench/index/knowledge.sqlite --k 5
           python harness/verification/bench/kb_ablation.py --mock
           rm -rf /tmp/kb_ci_bench

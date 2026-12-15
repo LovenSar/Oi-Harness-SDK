@@ -5,7 +5,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from tools.kb_index import chunk_text
+from harness.tools.kb.kb_index import chunk_text
 
 from .manuals import Fragment, Manual, ManualSnapshot, PublishedManuals, sections
 

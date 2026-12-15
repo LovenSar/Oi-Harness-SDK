@@ -29,9 +29,9 @@ knowledge_local/
 # 可选：完整 ATT&CK 描述（55MB，放本地 sources，不进 Git）
 curl -L -o knowledge_local/sources/enterprise-attack.json   https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-20.0.json
 # 可选：OSV/NVD 公开 CVE（16 个当前挑战相关 CVE）
-python tools/kb_fetch_cve.py --case-root C:/work/kb-cases
+python harness/tools/kb/kb_fetch_cve.py --case-root C:/work/kb-cases
 # 构建 corpus + FTS5
-python tools/kb_build.py --case-root knowledge/knowledge_base/_source/0xCCAgent_CTFCase
+python harness/tools/kb/kb_build.py --case-root knowledge/knowledge_base/_source/0xCCAgent_CTFCase
 ```
 
 当前生成物：1257 篇文档（`solve` 320、`awd` 822、`binary` 89、`authoring` 26）、2844 个 chunk、约 16MB 索引。原始 STIX/CVE JSON 在 `knowledge_local/sources/`，是构建输入，不进入最终镜像；最终只需要 `corpus/` 和 `index/`。
@@ -47,10 +47,10 @@ python tools/kb_build.py --case-root knowledge/knowledge_base/_source/0xCCAgent_
 ## 查询
 
 ```bash
-python tools/kb_query.py search "Tomcat PUT JSP" --category solve --limit 5
-python tools/kb_query.py search "横向移动" --category awd
-python tools/kb_query.py read solve/ctfarena/CTFARENA-052
-python tools/kb_query.py stats
+python harness/tools/kb/kb_query.py search "Tomcat PUT JSP" --category solve --limit 5
+python harness/tools/kb/kb_query.py search "横向移动" --category awd
+python harness/tools/kb/kb_query.py read solve/ctfarena/CTFARENA-052
+python harness/tools/kb/kb_query.py stats
 ```
 
 FTS5 使用 `trigram` tokenizer，中英文子串都能查；`bm25` 排序，分数越小越相关。`--json` 输出供程序使用。
@@ -58,10 +58,10 @@ FTS5 使用 `trigram` tokenizer，中英文子串都能查；`bm25` 排序，分
 ## 检索质量
 
 ```bash
-python tools/kb_eval.py --verbose
+python harness/tools/kb/kb_eval.py --verbose
 ```
 
-`tools/kb_queries.json` 有 65 条跨四类查询，主要按 CVE 编号、题名和技术术语构造。当前基线：`hit@5 = 65/65`，`MRR = 0.927`，`category_top1 = 65/65`。这个集合验证“编号和术语能找到对应文档”，不能代表症状型检索。实测中文症状查询（例如“上传图片后服务器把它当脚本执行”）当前为 0 命中，中文分段和查询扩展是下一阶段要补的项；下一步还要在本地 agent 上用真实题目回归。
+`harness/tools/kb/kb_queries.json` 有 65 条跨四类查询，主要按 CVE 编号、题名和技术术语构造。当前基线：`hit@5 = 65/65`，`MRR = 0.927`，`category_top1 = 65/65`。这个集合验证“编号和术语能找到对应文档”，不能代表症状型检索。实测中文症状查询（例如“上传图片后服务器把它当脚本执行”）当前为 0 命中，中文分段和查询扩展是下一阶段要补的项；下一步还要在本地 agent 上用真实题目回归。
 
 ## 文档契约
 
@@ -85,7 +85,7 @@ python tools/kb_eval.py --verbose
 
 ## 下一步
 
-1. 用 `tools/kb_build.py` 重新生成 `knowledge_local`，再构建镜像；Dockerfile 已复制 `corpus/` 和 `index/knowledge.sqlite`，并设置 `CTFY_KB_ROOT`、`CTFY_KB_INDEX`。
+1. 用 `harness/tools/kb/kb_build.py` 重新生成 `knowledge_local`，再构建镜像；Dockerfile 已复制 `corpus/` 和 `index/knowledge.sqlite`，并设置 `CTFY_KB_ROOT`、`CTFY_KB_INDEX`。
 2. 在镜像内跑 `kb_search` 和 `read_case_dossier` 的 smoke test，确认不是只在开发机上可用。
 3. 补中文症状查询的分段/扩展和 held-out 检索集，再决定是否需要 embedding 或 rerank。
 4. 用 `tools/agent_regression_set.json` 的 20 题做干净基线，再跑 CTF Arena 分批测试。
