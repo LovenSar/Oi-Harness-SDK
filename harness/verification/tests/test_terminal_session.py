@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from oi_core.contracts import ModelResponse, ToolCall
-from tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.terminal.session import TerminalSession, list_sessions
 
 
@@ -69,7 +69,7 @@ def _tool_response(name: str, arguments: dict) -> ModelResponse:
 def _make_session(root: Path, responses, **kwargs) -> TerminalSession:
     factory = lambda **adapter_kwargs: OfflineAdapter(responses, **adapter_kwargs)
     with patch("harness.tools.terminal.session.OpenAIChatAdapter", side_effect=factory), \
-            patch("tools.web_chat.server.ProviderStore",
+            patch("harness.tools.web_chat.server.ProviderStore",
                   side_effect=AssertionError("ProviderStore must not be constructed")):
         return TerminalSession(root, **kwargs)
 

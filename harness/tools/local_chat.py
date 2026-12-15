@@ -9,13 +9,13 @@ The command line needs prompt_toolkit so Enter, Shift+Enter and Ctrl+Enter
 stay distinct.  Install it with: pip install prompt_toolkit
 
 Usage:
-  python tools/local_chat.py                       # free chat, work dir _temp/chat
-  python tools/local_chat.py --resume SESSION_ID   # restore an idle conversation
-  python tools/local_chat.py --resume-approval SESSION_ID # handle pending approvals
-  python tools/local_chat.py --resume-reconciliation SESSION_ID # inspect uncertain tool effects
-  python tools/local_chat.py --web                 # browser UI on http://127.0.0.1:8766/
-  python tools/local_chat.py --work _temp/localrun # load task.json from that dir
-  python tools/local_chat.py --task _temp/localrun/task.json
+  python harness/tools/local_chat.py                       # free chat, work dir _temp/chat
+  python harness/tools/local_chat.py --resume SESSION_ID   # restore an idle conversation
+  python harness/tools/local_chat.py --resume-approval SESSION_ID # handle pending approvals
+  python harness/tools/local_chat.py --resume-reconciliation SESSION_ID # inspect uncertain tool effects
+  python harness/tools/local_chat.py --web                 # browser UI on http://127.0.0.1:8766/
+  python harness/tools/local_chat.py --work _temp/localrun # load task.json from that dir
+  python harness/tools/local_chat.py --task _temp/localrun/task.json
 
 Keys, in the terminal and in the browser:
   Enter            send. Starts a turn, or queues while one is running.
@@ -57,8 +57,9 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 SOURCE_ROOT = ROOT / "harness" / "src"
 if SOURCE_ROOT.is_dir():
     sys.path.insert(0, str(SOURCE_ROOT))

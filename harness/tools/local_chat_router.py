@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 SOURCE_ROOT = ROOT / "harness" / "src"
@@ -845,7 +845,7 @@ def platform_config() -> dict[str, Any]:
 
 def worker_command() -> str:
     python = Path(sys.executable).resolve()
-    worker = ROOT / "tools" / "ctf_worker_main.py"
+    worker = ROOT / "harness" / "tools" / "ctf_worker_main.py"
     return (f"{python} {worker} --work-dir {{work_dir}} "
             "--challenge {challenge_code} --worker-id {worker_id} "
             "--intent-id {intent_id} --task-json {task_json}")

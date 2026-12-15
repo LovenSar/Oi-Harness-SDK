@@ -15,8 +15,8 @@ Two modes:
 
 Examples:
 
-  python tools/local_harness.py --work _temp/harness_demo --runtime core
-  python tools/local_harness.py --work runs-local/CTFARENA-035 --live
+  python harness/tools/local_harness.py --work _temp/harness_demo --runtime core
+  python harness/tools/local_harness.py --work runs-local/CTFARENA-035 --live
 
 The work directory must contain task.json.  With --demo it is created from a
 small local challenge so the command is runnable immediately.
@@ -31,7 +31,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_FLAG = "FLAG{local_harness_2026}"
 
 

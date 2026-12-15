@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph L3["编排与工作台层（Harness）"]
         H["gateway.py · harness/src/adapters/ctf/cortex.py · champion_agent.py · main.py · brain/aovs/"]
-        C["tools/ (arch_guard.py · local_harness.py · web_chat/) · harness/tools/kb/ · harness/verification/bench/"]
+        C["harness/tools/ (arch_guard.py · local_harness.py · web_chat/) · harness/tools/kb/ · harness/verification/bench/"]
     end
     H --> A --> K
     K --> S
@@ -44,7 +44,7 @@ flowchart TB
 | `brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
 | `gateway.py`、`harness/src/adapters/ctf/cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
 | `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
-| `tools/` | 架构棘轮门禁（`arch_guard.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
+| `harness/tools/` | 架构棘轮门禁（`arch_guard.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
 | `harness/verification/bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
 | `harness/verification/specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
@@ -115,8 +115,8 @@ python3 deployment/release.py access
 
 ```bash
 # L2 架构棘轮门禁（oi_core 隔离/零域泄漏/零裸 urlopen/agent_runtime 冻结/CI 引用）
-python3 tools/arch_guard.py
-ruff check tools/arch_guard.py
+python3 harness/tools/arch_guard.py
+ruff check harness/tools/arch_guard.py
 
 # 包完整性、离线验收与发布维护
 python3 verify_package.py

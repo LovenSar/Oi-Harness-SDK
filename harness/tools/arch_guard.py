@@ -23,6 +23,7 @@ FORBIDDEN_OI_CORE_IMPORTS: frozenset[str] = frozenset({
     "champion_agent",
     "cortex",
     "tools",
+    "harness",
     "http_support",
     "runtime_support",
     "vocabulary",
@@ -111,17 +112,17 @@ RATCHET: dict[str, dict[str, int]] = {
         "harness/src/oi_core/observability/metrics.py": 1,
         "harness/src/oi_core/observability/trace_stream.py": 1,
         "harness/src/oi_core/storage/_core.py": 1,
-        "tools/local_chat_router.py": 6,
-        "tools/loop_report.py": 1,
-        "tools/offline_acceptance/manuals.py": 2,
-        "tools/offline_acceptance/runtime_checks.py": 1,
-        "tools/web_chat/sessions.py": 1,
+        "harness/tools/local_chat_router.py": 6,
+        "harness/tools/loop_report.py": 1,
+        "harness/tools/offline_acceptance/manuals.py": 2,
+        "harness/tools/offline_acceptance/runtime_checks.py": 1,
+        "harness/tools/web_chat/sessions.py": 1,
     },
     "no_hardcoded_platform_submit": {
         "harness/src/agent_runtime/domains/ctf_router/ctfy.py": 3,
         "brain/aovs/ctfy.py": 1,
-        "tools/local_chat_platform.py": 1,
-        "tools/local_harness.py": 2,
+        "harness/tools/local_chat_platform.py": 1,
+        "harness/tools/local_harness.py": 2,
     },
     "ci_and_doc_refs": {},
 }
@@ -173,7 +174,7 @@ def _iter_production_py_files(root: Path) -> Iterable[tuple[str, Path]]:
         parts = Path(rel_posix).parts
         if parts[0] == "tests" or parts[:2] == ("brain", "tests") or parts[:3] == ("harness", "verification", "tests"):
             continue
-        if rel_posix == "tools/arch_guard.py":
+        if rel_posix == "harness/tools/arch_guard.py":
             continue
         yield rel_posix, path
 
@@ -551,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--root",
         type=Path,
-        default=Path(__file__).resolve().parent.parent,
+        default=Path(__file__).resolve().parents[2],
         help="Repository root directory.",
     )
     parser.add_argument(

@@ -9,7 +9,7 @@ try:
     from local_chat_page_nav_js import NAV_JS
     from local_chat_page_router_js import ROUTER_JS
     from local_chat_page_traj_js import TRAJ_JS
-except ImportError:  # imported as a package (tools.local_chat_page)
+except ImportError:  # imported as a package (harness.tools.local_chat_page)
     from .local_chat_page_ctf_flow_js import CTF_FLOW_JS
     from .local_chat_page_ctf_think import CTF_THINK_CSS, CTF_THINK_HTML, CTF_THINK_JS
     from .local_chat_page_ctf_trace import CTF_TRACE_CSS, CTF_TRACE_HTML

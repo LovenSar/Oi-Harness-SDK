@@ -12,8 +12,8 @@
     5. merge + validate 分层合并、冲突标注、双门禁校验
 
 用法：
-    py -3.11 tools/trace2skill.py --events journal/events.jsonl --dry-run
-    py -3.11 tools/trace2skill.py --events journal/events.jsonl --out harness/knowledge/knowledge_base/_incoming
+    py -3.11 harness/tools/trace2skill.py --events journal/events.jsonl --dry-run
+    py -3.11 harness/tools/trace2skill.py --events journal/events.jsonl --out harness/knowledge/knowledge_base/_incoming
 """
 from __future__ import annotations
 
@@ -365,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="从 trace 事件里挖经验卡候选")
     parser.add_argument("--events", type=Path, required=True, help="events.jsonl 路径")
     parser.add_argument("--out", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "harness" / "knowledge" / "knowledge_base" / "_incoming")
+                        default=Path(__file__).resolve().parents[2] / "harness" / "knowledge" / "knowledge_base" / "_incoming")
     parser.add_argument("--min-targets", type=int, default=MIN_TARGETS)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)

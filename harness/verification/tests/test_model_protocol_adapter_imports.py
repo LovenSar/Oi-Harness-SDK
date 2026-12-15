@@ -19,8 +19,8 @@ import sys
 
 legacy_first = sys.argv[1] == "True"
 paths = (
-    ("tools.web_chat.model", "adapters.model.openai_chat"),
-    ("tools.web_chat.anthropic_adapter", "adapters.model.anthropic_messages"),
+    ("harness.tools.web_chat.model", "adapters.model.openai_chat"),
+    ("harness.tools.web_chat.anthropic_adapter", "adapters.model.anthropic_messages"),
 )
 for old, new in paths:
     first, second = (old, new) if legacy_first else (new, old)
@@ -29,7 +29,7 @@ for old, new in paths:
         assert old not in sys.modules
     assert first_module is importlib.import_module(second)
 from adapters.model import OpenAIChatAdapter, AnthropicMessagesAdapter
-from tools.web_chat import model, anthropic_adapter
+from harness.tools.web_chat import model, anthropic_adapter
 assert model.OpenAIChatAdapter is OpenAIChatAdapter
 assert anthropic_adapter.AnthropicMessagesAdapter is AnthropicMessagesAdapter
 assert issubclass(AnthropicMessagesAdapter, OpenAIChatAdapter)
@@ -46,7 +46,7 @@ assert issubclass(AnthropicMessagesAdapter, OpenAIChatAdapter)
 def test_legacy_mock_target_is_the_actual_protocol_hook():
     from adapters.model import openai_chat
 
-    with patch("tools.web_chat.model.request_bytes", sentinel.transport):
+    with patch("harness.tools.web_chat.model.request_bytes", sentinel.transport):
         assert openai_chat.request_bytes is sentinel.transport
 
 
@@ -57,7 +57,7 @@ import sys
 from adapters.model import OpenAIChatAdapter, AnthropicMessagesAdapter
 assert OpenAIChatAdapter.__module__ == 'adapters.model.openai_chat'
 assert AnthropicMessagesAdapter.__module__ == 'adapters.model.anthropic_messages'
-assert not any(name == 'tools.web_chat' or name.startswith('tools.web_chat.')
+assert not any(name == 'harness.tools.web_chat' or name.startswith('harness.tools.web_chat.')
                for name in sys.modules)
 """],
         cwd=Path(__file__).resolve().parents[3],

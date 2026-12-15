@@ -65,7 +65,7 @@
 
 上下文/成本修复由单独代理负责，不碰 `ctf_router/`：
 
-- `tools/local_chat.py`
+- `harness/tools/local_chat.py`
 - `champion_agent.py`
 - `agent_runtime/observability/probes.py`
 - `harness/verification/tests/test_local_chat_resume_context.py`

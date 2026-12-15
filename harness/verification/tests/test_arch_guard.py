@@ -1,4 +1,4 @@
-"""Tests and negative mutation checks for `tools/arch_guard.py`."""
+"""Tests and negative mutation checks for `harness/tools/arch_guard.py`."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools import arch_guard  # noqa: E402
+from harness.tools import arch_guard  # noqa: E402
 
 
 def _write(root: Path, rel: str, content: str) -> Path:
@@ -82,7 +82,7 @@ class ArchGuardTests(unittest.TestCase):
                 )
 
         proc = subprocess.run(
-            [sys.executable, str(REPO_ROOT / "tools" / "arch_guard.py"), "--json"],
+            [sys.executable, str(REPO_ROOT / "harness" / "tools" / "arch_guard.py"), "--json"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
@@ -115,7 +115,7 @@ class ArchGuardTests(unittest.TestCase):
         _write(
             root,
             "harness/src/oi_core/bad.py",
-            "import json\nimport tools.local_chat\nfrom brain.aovs import store\n",
+            "import json\nimport harness.tools.local_chat\nfrom brain.aovs import store\n",
         )
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["oi_core_isolation"])
         self.assertFalse(report["passed"])
@@ -123,7 +123,7 @@ class ArchGuardTests(unittest.TestCase):
         self.assertEqual(
             locs,
             [
-                ("harness/src/oi_core/bad.py:2", "forbidden import 'tools.local_chat'"),
+                ("harness/src/oi_core/bad.py:2", "forbidden import 'harness.tools.local_chat'"),
                 ("harness/src/oi_core/bad.py:3", "forbidden from-import 'brain.aovs'"),
             ],
         )
@@ -205,7 +205,7 @@ class ArchGuardTests(unittest.TestCase):
             "docs/archive/sample.py",
             "harness/docs/work/artifacts/sample.py",
             "harness/docs/archive/sample.py",
-            "tools/arch_guard.py",
+            "harness/tools/arch_guard.py",
         ):
             _write(root, ignored, "import urllib.request\nurllib.request.urlopen('http://x')\n")
         # Ignored temporary scripts can be malformed and must not be parsed.
@@ -326,7 +326,7 @@ class ArchGuardTests(unittest.TestCase):
         proc = subprocess.run(
             [
                 sys.executable,
-                str(REPO_ROOT / "tools" / "arch_guard.py"),
+                str(REPO_ROOT / "harness" / "tools" / "arch_guard.py"),
                 "--root",
                 str(root),
                 "--rule",

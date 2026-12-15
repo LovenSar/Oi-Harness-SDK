@@ -72,14 +72,14 @@ flowchart LR
 工作项：
 
 - 运行模式开关现为 `CHAMPION_RUNTIME=core`（唯一合法值）；`v1`/`v2` 均已裁撤，显式设置会被入口拒绝，不再作为可选值。另有 `CHAMPION_PLANNER=1|0` 等功能开关。
-- 新增 `tools/agent_metrics.py`，从 `result.json`、运行日志和平台记录提取：解出/部分解出、工具调用数、模型调用数、token、耗时、停止原因、提交次数、平台错误。
+- 新增 `harness/tools/agent_metrics.py`，从 `result.json`、运行日志和平台记录提取：解出/部分解出、工具调用数、模型调用数、token、耗时、停止原因、提交次数、平台错误。
 - 新增失败分类：`platform_error`、`no_model`、`llm_error`、`parse_error`、`attempts_exhausted`、`max_turns`、`wrong_answer`、`incomplete`。
 - 选 20 题固定回归集。CTF Arena 题目元数据全部标为 `web`，因此回归集按难度和已知失败类型分层；Pwn/Crypto/Reverse 另建专项集，不和 CTF Arena 混算。记录当前 v4 镜像基线。
 - 把平台重启、排队、401/504 与 agent 自身失败分开统计。
 
 交付物：
 
-- `tools/agent_metrics.py`
+- `harness/tools/agent_metrics.py`
 - `docs/AGENT_BASELINE.md`
 - `harness/verification/tests/test_agent_metrics.py`
 
@@ -308,7 +308,7 @@ flowchart LR
 
 按顺序做，不并行堆改动：
 
-1. 建立 20 题固定回归集和 `tools/agent_metrics.py`，先把基线测出来。
+1. 建立 20 题固定回归集和 `harness/tools/agent_metrics.py`，先把基线测出来。
 2. 修改 `Dockerfile` 和镜像内 KB 路径，做 10 条 `kb_search`、10 条 `read_case_dossier` 的 smoke test。
 3. 新增 `agent_runtime/state.py`、`planner.py`、`context.py` 的最小版本，先用 feature flag 跑 5 题，不直接替换 v1。
 4. 在 20 题回归集上做 v1/v2 A/B，确认无回退后再扩大批次。

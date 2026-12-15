@@ -10,25 +10,25 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 from oi_core.engine.tools import ToolExecutionMixin  # noqa: E402
 from oi_core.tools import ToolEffect  # noqa: E402
-from tools.local_chat_subagent import (  # noqa: E402
+from harness.tools.local_chat_subagent import (  # noqa: E402
     SUBAGENT_CANCEL_TOOL_SPEC as LOCAL_CANCEL_SPEC,
     SUBAGENT_RESULT_TOOL_SPEC as LOCAL_RESULT_SPEC,
     SUBAGENT_START_TOOL_SPEC as LOCAL_START_SPEC,
     SUBAGENT_TOOL_SPEC as LOCAL_SPEC,
     subagent_tool_specs as local_tool_specs,
 )
-from tools.web_chat.subagents import (  # noqa: E402
+from harness.tools.web_chat.subagents import (  # noqa: E402
     SUBAGENT_CANCEL_TOOL_SPEC as WEB_CANCEL_SPEC,
     SUBAGENT_RESULT_TOOL_SPEC as WEB_RESULT_SPEC,
     SUBAGENT_START_TOOL_SPEC as WEB_START_SPEC,
     SUBAGENT_TOOL_SPEC as WEB_SPEC,
 )
-from tools.web_chat.server import WEB_TOOL_SPECS  # noqa: E402
-from tools.subagent_tools import child_tool_specs  # noqa: E402
+from harness.tools.web_chat.server import WEB_TOOL_SPECS  # noqa: E402
+from harness.tools.subagent_tools import child_tool_specs  # noqa: E402
 
 
 class SubagentToolSpecTests(unittest.TestCase):

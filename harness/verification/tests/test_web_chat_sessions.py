@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from tools.web_chat.sessions import SessionManager, _open_readonly_sqlite
+from harness.tools.web_chat.sessions import SessionManager, _open_readonly_sqlite
 
 
 class SessionManagerTests(unittest.TestCase):

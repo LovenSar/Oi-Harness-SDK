@@ -14,12 +14,12 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from oi_core.storage import SQLiteRuntimeStore
-from tools.web_chat.model import OpenAIChatAdapter
-from tools.web_chat.server import (
+from harness.tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.server import (
     WEB_TOOL_SPECS,
     ChatSession,
 )
-from tools.web_chat.tools import WebToolExecutor
+from harness.tools.web_chat.tools import WebToolExecutor
 
 
 _SESSION_ID = re.compile(r"^[0-9a-f]{32}$")

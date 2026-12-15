@@ -102,7 +102,7 @@ harness/tools/vendor/*.deb
 # These are local debugging state; the schema lives in oi_core/storage.
 /_temp/web_chat/
 /_temp/web_chat2/
-/tools/web_chat/state/
+/harness/tools/web_chat/state/
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal

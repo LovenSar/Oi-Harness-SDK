@@ -275,7 +275,7 @@ def _project_process(process: Process, root: Path) -> bool:
     cwd_matches = _same_path(process.cwd, root)
     for index, arg in enumerate(lowered):
         is_main = arg == "main.py" or arg == root_text + "/main.py"
-        is_chat = arg == "tools/local_chat.py" or arg == root_text + "/tools/local_chat.py"
+        is_chat = arg == "harness/tools/local_chat.py" or arg == root_text + "/tools/local_chat.py"
         if not (is_main or is_chat) or not (cwd_matches or arg.startswith(root_text + "/")):
             continue
         tail = lowered[index + 1:]

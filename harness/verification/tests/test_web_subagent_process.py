@@ -15,12 +15,12 @@ from oi_core.policy import AllowAllPolicy
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 from oi_core.tools import ToolEffect, ToolSpec
-from tools.subagent_process_broker import ParentSubagentBroker
-from tools.web_chat.process_subagent import build_worker
-from tools.web_chat.model import OpenAIChatAdapter
-from tools.web_chat.server import ChatSession
-from tools.web_chat.subagents import WebSubagentBridge
-from tools.web_chat.tools import WebToolExecutor
+from harness.tools.subagent_process_broker import ParentSubagentBroker
+from harness.tools.web_chat.process_subagent import build_worker
+from harness.tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.server import ChatSession
+from harness.tools.web_chat.subagents import WebSubagentBridge
+from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.tasks.subagent import SubagentRequest
 
 

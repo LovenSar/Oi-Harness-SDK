@@ -17,7 +17,7 @@ ROOT_FILES = ['gateway.py', 'champion_agent.py',
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md', 'verify_package.py']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
-DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools/kb', 'harness/tools/terminal', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
+DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
                'brain/aovs', 'brain/tests', 'brain/examples']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']
@@ -36,6 +36,8 @@ EXCLUDED_FILES = verifier.RUNTIME_FILES | {'secrets.json', 'config-transaction.j
 
 def omit(relative):
     if verifier.cache_path(relative): return True
+    if relative.parts[:3] == ('harness', 'tools', 'vendor'): return True
+    if relative.parts[:4] == ('harness', 'tools', 'web_chat', 'state'): return True
     if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
     if relative.parts[:3] in (('harness', 'docs', 'work'), ('harness', 'docs', 'archive')): return True
     parts_to_check = relative.parts[2:] if relative.parts[:2] == ('harness', 'verification') else relative.parts

@@ -23,7 +23,7 @@ from oi_core.model_capabilities import CapabilitySource, ModelCapabilities  # no
 from oi_core.observability.diagnostics import RuntimeDiagnostics  # noqa: E402
 from oi_core.observability import trace_reader as tui_diagnostics  # noqa: E402
 from oi_core.observability.trace_reader import TraceReader  # noqa: E402
-from tools.web_chat.model import OpenAIChatAdapter  # noqa: E402
+from harness.tools.web_chat.model import OpenAIChatAdapter  # noqa: E402
 
 
 DIAGNOSTIC_KINDS = frozenset({
@@ -433,8 +433,8 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         upstream_success = (200, {"content-type": "application/json"},
                             json.dumps(success).encode("utf-8"))
 
-        with mock.patch("tools.web_chat.model._sleep_with_cancel"), \
-                mock.patch("tools.web_chat.model.request_bytes",
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), \
+                mock.patch("harness.tools.web_chat.model.request_bytes",
                            side_effect=[upstream_error, upstream_success]) as request:
             response = adapter.complete_with_context(
                 [{"role": "user", "content": "private-prompt-marker"}], context)
@@ -459,7 +459,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         nonstreaming = OpenAIChatAdapter(
             base_url="http://example.invalid/v1", model="test-model",
             api_key="", timeout=1, stream=False)
-        with mock.patch("tools.web_chat.model.request_bytes", return_value=(
+        with mock.patch("harness.tools.web_chat.model.request_bytes", return_value=(
                 200, {"content-type": "application/json"},
                 json.dumps(success).encode("utf-8"))):
             blocking_response = nonstreaming.complete(
@@ -492,7 +492,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         ]
         with mock.patch.object(content_adapter, "_stream_chunks",
                                return_value=iter(content_chunks)), \
-                mock.patch("tools.web_chat.model.time.monotonic",
+                mock.patch("harness.tools.web_chat.model.time.monotonic",
                            side_effect=[100.0, 100.1, 100.25, 100.5]):
             content_response = content_adapter.complete(
                 [{"role": "user", "content": "private-prompt-marker"}])
@@ -509,7 +509,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         }
         with mock.patch.object(tool_adapter, "_stream_chunks",
                                return_value=iter([tool_chunk])), \
-                mock.patch("tools.web_chat.model.time.monotonic",
+                mock.patch("harness.tools.web_chat.model.time.monotonic",
                            side_effect=[200.0, 200.35, 200.5]):
             tool_response = tool_adapter.complete(
                 [{"role": "user", "content": "private-prompt-marker"}])

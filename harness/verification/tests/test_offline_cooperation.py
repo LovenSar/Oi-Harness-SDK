@@ -12,8 +12,8 @@ import time
 import unittest
 from unittest import mock
 
-from tools.offline_acceptance import cooperation
-from tools.offline_acceptance.cooperation import (
+from harness.tools.offline_acceptance import cooperation
+from harness.tools.offline_acceptance.cooperation import (
     CHILD_COUNT,
     CHILD_DELAY_SECONDS,
     cooperation_report,

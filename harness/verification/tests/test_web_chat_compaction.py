@@ -16,8 +16,8 @@ from oi_core.context import CompactionError, SUMMARY_PREFIX, LlmAutoCompactor
 from oi_core.contracts import ModelRequestContext, ModelResponse
 from oi_core.engine.loop import _RunTotals
 from oi_core.engine.runtime import AgentRuntime
-from tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
-from tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
+from harness.tools.web_chat.model import OpenAIChatAdapter
 
 
 class _RecordingAdapter(OpenAIChatAdapter):
@@ -237,9 +237,9 @@ class CompactionRetryBudgetTests(unittest.TestCase):
                 complete_with_context=adapter.complete_with_context))
         runtime._active_run_totals = _RunTotals()
 
-        with mock.patch("tools.web_chat.model.request_bytes",
+        with mock.patch("harness.tools.web_chat.model.request_bytes",
                         side_effect=fake_request_bytes), \
-                mock.patch("tools.web_chat.model._sleep_with_cancel"):
+                mock.patch("harness.tools.web_chat.model._sleep_with_cancel"):
             response = runtime._complete_compaction_model(
                 [{"role": "user", "content": "summary"}], summary_chars=15)
 

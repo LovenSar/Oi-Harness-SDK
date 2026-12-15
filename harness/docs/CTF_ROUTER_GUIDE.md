@@ -100,7 +100,7 @@ PYTHONPATH=harness/src python -m agent_runtime.domains.ctf_router \
 
 ## 本地 Web 控制台与单智能体继承
 
-`tools/local_chat.py` 默认 `--router auto`。在 `--domain ctf` 下，如果存在 `BENCHMARK_BASE_URL`/`BENCHMARK_TOKEN`，或者 `CTFY_PLATFORM_URL`/`CTFY_TOKEN` 与 `CTFY_COMPETITION_ID`，它会自动启动一个 5 Worker、3 活跃槽的 Router；否则保持单智能体会话，并在终端说明未配置的原因。`--router on` 要求平台配置存在，`--router off` 只启动单智能体。
+`harness/tools/local_chat.py` 默认 `--router auto`。在 `--domain ctf` 下，如果存在 `BENCHMARK_BASE_URL`/`BENCHMARK_TOKEN`，或者 `CTFY_PLATFORM_URL`/`CTFY_TOKEN` 与 `CTFY_COMPETITION_ID`，它会自动启动一个 5 Worker、3 活跃槽的 Router；否则保持单智能体会话，并在终端说明未配置的原因。`--router on` 要求平台配置存在，`--router off` 只启动单智能体。
 
 网页控制台退出时默认停止 watchdog、Router 和仍在运行的 Worker；可用 `--keep-router` 保留 Router。文本终端默认让 Router 继续运行，可用 `--stop-router` 停止。平台返回 `task_finished` 时，Router 会停止付费 Worker、保留进程和题板，并继续同步题目列表；列表重新出现未完成题时自动发 `task_resumed` 并恢复调度。题板全部完成后，Router 每 30 个 tick 发一次 `board_reaudit`，不会自行退出。
 

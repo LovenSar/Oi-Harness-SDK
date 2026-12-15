@@ -1,4 +1,4 @@
-"""Transport, retry, cancellation, deadline, and SSE tests for tools/web_chat."""
+"""Transport, retry, cancellation, deadline, and SSE tests for harness/tools/web_chat."""
 from __future__ import annotations
 
 import ast
@@ -14,9 +14,9 @@ from oi_core.contracts import ModelRequestContext
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.transport import HTTP_TIMING, close_pooled_clients, current_timing, dumps_bytes, loads
 
-from tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
-from tools.web_chat.model import OpenAIChatAdapter
-from tools.web_chat.providers import fetch_models
+from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
+from harness.tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.providers import fetch_models
 
 
 class _LoopbackServer(ThreadingHTTPServer):
@@ -301,9 +301,9 @@ def web_chat_server():
 def test_web_chat_modules_have_zero_raw_urlopen():
     root = Path(__file__).resolve().parents[3]
     for rel in (
-        "tools/web_chat/model.py",
-        "tools/web_chat/anthropic_adapter.py",
-        "tools/web_chat/providers.py",
+        "harness/tools/web_chat/model.py",
+        "harness/tools/web_chat/anthropic_adapter.py",
+        "harness/tools/web_chat/providers.py",
     ):
         tree = ast.parse((root / rel).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -628,14 +628,14 @@ def test_openai_sse_terminates_immediately_on_done():
             raise AssertionError("must not read past [DONE] sentinel")
 
     from contextlib import contextmanager
-    from tools.web_chat.model import OpenAIChatAdapter
+    from harness.tools.web_chat.model import OpenAIChatAdapter
 
     @contextmanager
     def fake_stream(*_args, **_kwargs):
         yield DoneThenExplodeResponse()
 
     adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m", stream=True)
-    with patch("tools.web_chat.model.stream_request", fake_stream), \
+    with patch("harness.tools.web_chat.model.stream_request", fake_stream), \
             patch("urllib.request.getproxies", return_value={}):
         resp = adapter.complete([{"role": "user", "content": "x"}])
     assert resp.text == "hello"

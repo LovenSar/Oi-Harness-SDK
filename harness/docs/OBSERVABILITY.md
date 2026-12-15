@@ -22,7 +22,7 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
         └────────► /api/sessions/{id}/trajectory ──► 轨迹页
 ```
 
-读取接口为 `GET /api/sessions/{id}/trajectory`，实现位于 `tools/local_chat_trace.py:440`。接口返回 `runs`、`diagnostics` 和 `metrics`。旧的会话没有新探针时仍可读取，缺失字段按空值处理。
+读取接口为 `GET /api/sessions/{id}/trajectory`，实现位于 `harness/tools/local_chat_trace.py:440`。接口返回 `runs`、`diagnostics` 和 `metrics`。旧的会话没有新探针时仍可读取，缺失字段按空值处理。
 
 ## 2. 事件分类
 
@@ -36,15 +36,15 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 |---|---|---|---|
 | `model_started` | `agent_runtime/engine/run_loop.py:193` | `turn`、`message_count`、`message_chars`、`role_counts`、`tool_result_count`、`system_sha256`、`estimated_request_tokens`、`context_window_tokens`、`output_token_limit`、`micro_compacted`、`compacted` | 轮次头、上下文峰值、系统提示词漂移诊断 |
 | `model_completed` | `agent_runtime/engine/run_loop.py:451` | `duration_seconds`、`ttft_seconds`、`finish_reason`、`incomplete`、`request_attempts`、`input_tokens`、`output_tokens`、`tool_calls`、`tool_names`、`metrics` | 模型耗时、TTFT、重试与截断诊断、解析诊断 |
-| `context_compacted` | `agent_runtime/engine/run_loop.py:224`、`tools/local_chat.py:633` | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
+| `context_compacted` | `agent_runtime/engine/run_loop.py:224`、`harness/tools/local_chat.py:633` | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
 | `tool_started` | `agent_runtime/engine/run_loop.py:498` | `call_id`、`name`、`ordinal` | 工具行起止时间 |
 | `tool_completed` | `agent_runtime/engine/run_loop.py:523` | `call_id`、`name`、`status`、`error`、`duration_seconds`、`output_chars`、`artifact_uri`、`side_effect_unknown` | 工具行、失败/未知副作用/落盘诊断 |
 | `run_summary` | `agent_runtime/engine/run_loop.py:606` | 状态、停止原因、轮数、工具数、请求次数、token、总耗时、模型耗时、工具耗时、压缩次数、TTFT 均值 | 运行摘要、时间条、运行级指标 |
-| `guard_observation` | `tools/local_chat.py:612` | `reason`、`no_progress`、`count`、`new_flags`、`notes_changed`、`benchmark_action`、`file_written` | 停滞诊断、轮次证据 |
-| `guard_reflection` | `tools/local_chat.py:506` | `reason`、`no_progress` | 停滞诊断 |
-| `guard_stop` | `tools/local_chat.py:502` | `reason` | 运行终止诊断 |
-| `ctf_action` | `tools/local_chat.py:496` | `action`、`challenge`、`ok`、`response_code`、`message`、`duplicate`、`invalid_state`、`flag_candidates`、`submitted_flag`、`score` | CTF 诊断、FLAG 计数、CTF 过滤 |
-| `steer_injected` | `tools/local_chat.py:554` | `chars`、`preview` | 原始事件、转向上下文 |
+| `guard_observation` | `harness/tools/local_chat.py:612` | `reason`、`no_progress`、`count`、`new_flags`、`notes_changed`、`benchmark_action`、`file_written` | 停滞诊断、轮次证据 |
+| `guard_reflection` | `harness/tools/local_chat.py:506` | `reason`、`no_progress` | 停滞诊断 |
+| `guard_stop` | `harness/tools/local_chat.py:502` | `reason` | 运行终止诊断 |
+| `ctf_action` | `harness/tools/local_chat.py:496` | `action`、`challenge`、`ok`、`response_code`、`message`、`duplicate`、`invalid_state`、`flag_candidates`、`submitted_flag`、`score` | CTF 诊断、FLAG 计数、CTF 过滤 |
+| `steer_injected` | `harness/tools/local_chat.py:554` | `chars`、`preview` | 原始事件、转向上下文 |
 
 既有事件仍进入同一视图，并参与诊断：
 
@@ -72,7 +72,7 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 
 ## 4. 诊断规则
 
-诊断由 `tools/local_chat_trace.py:256` 的 `_event_diagnostics` 生成。当前规则：
+诊断由 `harness/tools/local_chat_trace.py:256` 的 `_event_diagnostics` 生成。当前规则：
 
 | 类别 | 触发条件 |
 |---|---|

@@ -36,7 +36,7 @@ from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
-from tools.local_chat_trace import session_trajectory
+from harness.tools.local_chat_trace import session_trajectory
 
 from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
@@ -1257,7 +1257,7 @@ class ChatSession:
     def _attach_log_handler(self) -> None:
         handler = HubLogHandler(self.hub)
         handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
-        for name in ("oi_core", "tools.web_chat"):
+        for name in ("oi_core", "harness.tools.web_chat"):
             logger = logging.getLogger(name)
             if not any(getattr(item, "marker", "") == handler.marker
                        for item in logger.handlers):

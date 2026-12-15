@@ -1,4 +1,4 @@
-"""Entry point: ``python -m tools.web_chat``."""
+"""Entry point: ``python -m harness.tools.web_chat``."""
 from __future__ import annotations
 
 from .server import main

@@ -19,7 +19,7 @@ from agent_runtime.orchestration import Advice
 from agent_runtime.orchestration.mailbox import MailboxStore, send_message
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 
 class FakeClock:
@@ -215,7 +215,7 @@ def test_the_console_endpoint_accepts_the_directive(tmp_path, monkeypatch):
 
 
 def test_the_page_shows_that_the_ctf_mode_input_reaches_the_commander():
-    from tools.local_chat_page import PAGE, ROUTER_JS
+    from harness.tools.local_chat_page import PAGE, ROUTER_JS
 
     assert 'id="routerDirectiveMessage"' in PAGE
     assert 'id="routerDirectiveTarget"' in PAGE
@@ -225,7 +225,7 @@ def test_the_page_shows_that_the_ctf_mode_input_reaches_the_commander():
 
 
 def test_the_ctf_mode_composer_talks_to_the_commander_not_the_local_agent():
-    from tools.local_chat_page_js import PAGE_JS
+    from harness.tools.local_chat_page_js import PAGE_JS
 
     send = PAGE_JS.split("async function sendText()", 1)[1]
     send = send.split("function steerText", 1)[0]
@@ -298,7 +298,7 @@ vm.runInContext(fs.readFileSync('router.js', 'utf8'), context);
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_directive_goes_to_the_router_endpoint(tmp_path):
-    from tools.local_chat_page import ROUTER_JS
+    from harness.tools.local_chat_page import ROUTER_JS
 
     (tmp_path / "router.js").write_text(ROUTER_JS, encoding="utf-8")
     (tmp_path / "harness.js").write_text(NODE_HARNESS, encoding="utf-8")

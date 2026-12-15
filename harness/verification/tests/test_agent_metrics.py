@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 import agent_metrics
 
@@ -128,7 +128,7 @@ class AgentMetricsTests(unittest.TestCase):
     def test_regression_set_ids_exist_in_challenge_catalogue(self):
         root = Path(__file__).resolve().parents[3]
         meta = json.loads((root / "harness" / "knowledge" / "ctf_cases" / "_meta.json").read_text(encoding="utf-8"))
-        regression = json.loads((root / "tools" / "agent_regression_set.json").read_text(encoding="utf-8"))
+        regression = json.loads((root / "harness" / "tools" / "agent_regression_set.json").read_text(encoding="utf-8"))
         missing = [item["id"] for item in regression["tasks"] if item["id"] not in meta]
         self.assertEqual(missing, [])
         self.assertEqual(len(regression["tasks"]), 20)

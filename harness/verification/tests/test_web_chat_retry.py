@@ -9,8 +9,8 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
-from tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
-from tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
+from harness.tools.web_chat.model import OpenAIChatAdapter
 from oi_core.errors import ModelErrorKind, ModelRequestError
 
 
@@ -33,15 +33,15 @@ class WebRetryTests(unittest.TestCase):
         return adapter
 
     def test_503_is_retried_then_succeeds(self):
-        with mock.patch("tools.web_chat.model._sleep_with_cancel"), \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), \
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503), _ok_reply({"ok": True})]
             body = self._adapter()._post({"model": "m"})
         self.assertEqual(body, {"ok": True})
         self.assertEqual(req.call_count, 2)
 
     def test_429_is_returned_to_the_core_with_retry_after(self):
-        with mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(429, "2")]
             with self.assertRaises(ModelRequestError) as raised:
                 self._adapter()._post({"model": "m"})
@@ -50,7 +50,7 @@ class WebRetryTests(unittest.TestCase):
         self.assertEqual(raised.exception.retry_after, 2.0)
 
     def test_a_non_retryable_status_raises_at_once(self):
-        with mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(400)]
             with self.assertRaises(ModelRequestError) as raised:
                 self._adapter()._post({"model": "m"})
@@ -58,8 +58,8 @@ class WebRetryTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 400)
 
     def test_exhausted_retries_surface_the_last_error(self):
-        with mock.patch("tools.web_chat.model._sleep_with_cancel"), \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), \
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503), _http_error(503)]
             with self.assertRaises(ModelRequestError) as raised:
                 self._adapter(retries=2)._post({"model": "m"})
@@ -69,8 +69,8 @@ class WebRetryTests(unittest.TestCase):
     def test_http_date_retry_after_is_parsed(self):
         retry_after = format_datetime(
             datetime.now(timezone.utc) + timedelta(seconds=4), usegmt=True)
-        with mock.patch("tools.web_chat.model._sleep_with_cancel") as sleep, \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel") as sleep, \
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503, retry_after), _ok_reply({"ok": True})]
             self._adapter()._post({"model": "m"})
         self.assertGreaterEqual(sleep.call_args[0][0], 2.0)
@@ -93,8 +93,8 @@ class WebRetryTests(unittest.TestCase):
                                  "finish_reason": "stop"}],
                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
         context = Context(max_attempts=3)
-        with mock.patch("tools.web_chat.model._sleep_with_cancel"), \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), \
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503), _ok_reply(success)]
             self._adapter().complete_with_context(
                 [{"role": "user", "content": "hi"}], context)
@@ -113,8 +113,8 @@ class WebRetryTests(unittest.TestCase):
                 return self.reserved <= 1
 
         context = Context()
-        with mock.patch("tools.web_chat.model._sleep_with_cancel"), \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), \
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503)]
             with self.assertRaises(ModelRequestError) as raised:
                 self._adapter().complete_with_context(
@@ -124,7 +124,7 @@ class WebRetryTests(unittest.TestCase):
         self.assertEqual(req.call_count, 1)
 
     def test_batch_post_is_not_retried(self):
-        with mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503)]
             with self.assertRaises(ModelRequestError):
                 self._adapter()._post({"requests": []}, path="/messages/batches")
@@ -150,8 +150,8 @@ class WebRetryTests(unittest.TestCase):
         adapter = AnthropicMessagesAdapter(
             base_url="http://example/v1", model="m", api_key="k",
             timeout=1, stream=False)
-        with mock.patch("tools.web_chat.model._sleep_with_cancel"), \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), \
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503), _ok_reply(success)]
             adapter.complete_with_context(
                 [{"role": "user", "content": "hi"}], context)
@@ -160,7 +160,7 @@ class WebRetryTests(unittest.TestCase):
 
     def test_cancellation_during_retry_wait_stops_before_second_request(self):
         import threading
-        from tools.web_chat.model import _sleep_with_cancel
+        from harness.tools.web_chat.model import _sleep_with_cancel
 
         class Context:
             max_output_tokens = 32
@@ -180,9 +180,9 @@ class WebRetryTests(unittest.TestCase):
             event.set()
             return _sleep_with_cancel(seconds, event)
 
-        with mock.patch("tools.web_chat.model._sleep_with_cancel",
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel",
                         side_effect=cancel_wait), \
-                mock.patch("tools.web_chat.model.request_bytes") as req:
+                mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(503)]
             with self.assertRaises(ModelRequestError) as raised:
                 self._adapter().complete_with_context(
@@ -198,7 +198,7 @@ class WebRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "upload.txt"
             path.write_text("payload", encoding="utf-8")
-            with mock.patch("tools.web_chat.model.request_bytes") as req:
+            with mock.patch("harness.tools.web_chat.model.request_bytes") as req:
                 req.side_effect = [_http_error(503)]
                 with self.assertRaises(ModelRequestError):
                     adapter.upload_file(str(path))

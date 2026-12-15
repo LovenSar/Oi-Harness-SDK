@@ -28,8 +28,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
-WORKER = ROOT / "tools" / "reverse_bench_worker.py"
+ROOT = Path(__file__).resolve().parents[2]
+WORKER = ROOT / "harness" / "tools" / "reverse_bench_worker.py"
 DEFAULT_ROOT = ROOT.parent / "TPCTF-Agent-2026-runs" / "reverse-bench"
 DEFAULT_GRADER = ROOT.parent / "TPCTF-Agent-2026-runs" / "graders" / "reverse.json"
 CASE_DIR = "harness/knowledge/knowledge_base/_source/0xCCAgent_CTFCase/SlowDatabase_AB"

@@ -19,11 +19,11 @@ from unittest.mock import patch
 from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
 from oi_core.errors import ModelRequestError
 
-from tools.web_chat.model import OpenAIChatAdapter
-from tools.web_chat.page import PAGE
-from tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, ChatSession,
+from harness.tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.page import PAGE
+from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, ChatSession,
                                    serve)
-from tools.web_chat.tools import WebToolExecutor, _decode, _bash_executable
+from harness.tools.web_chat.tools import WebToolExecutor, _decode, _bash_executable
 
 
 class FakeModel:
@@ -236,7 +236,7 @@ class HistoryPreviewTests(unittest.TestCase):
 class ToolSchemaTests(unittest.TestCase):
     def test_bash_timeout_is_declared_as_integer(self):
         from oi_core.tools import TOOL_SPECS
-        from tools.web_chat.model import tool_schemas
+        from harness.tools.web_chat.model import tool_schemas
 
         schema = {item["function"]["name"]: item for item in tool_schemas(TOOL_SPECS)}
         properties = schema["bash"]["function"]["parameters"]["properties"]
@@ -293,7 +293,7 @@ class BashToolTests(unittest.TestCase):
     def test_bash_fails_closed_when_windows_job_attach_fails(self):
         with TemporaryDirectory() as tmp:
             executor = WebToolExecutor(Path(tmp))
-            with patch("tools.web_chat.tools.WindowsProcessJob.attach", return_value=None):
+            with patch("harness.tools.web_chat.tools.WindowsProcessJob.attach", return_value=None):
                 result = executor.execute(ToolCall("c1", "bash", {
                     "command": "echo started > started.txt",
                     "timeout": 1,

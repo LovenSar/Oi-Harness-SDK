@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 import local_chat  # noqa: E402
 
 from agent_runtime.budget import estimate_request_tokens  # noqa: E402

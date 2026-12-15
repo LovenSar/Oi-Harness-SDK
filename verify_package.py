@@ -83,6 +83,7 @@ def ignored_verification_path(relative, path=None):
     if any(part in NESTED_RUNTIME_DIRECTORIES for part in relative.parts): return True
     if relative.parts[:3] in (('harness', 'knowledge', 'index'), ('harness', 'knowledge', 'views')): return True
     if relative.parts[0] == 'vendor' and _is_ignored_vendor(relative, path): return True
+    if relative.parts[:4] == ('harness', 'tools', 'web_chat', 'state'): return True
     if relative.parts[:3] == ('harness', 'tools', 'vendor') and _is_ignored_vendor(Path(*relative.parts[2:]), path): return True
     # MANIFEST.json describes the delivery, so it cannot appear in itself.
     return relative.as_posix() == 'MANIFEST.json' or (

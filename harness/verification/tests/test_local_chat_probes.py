@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 import local_chat
 from local_chat_fakes import FakeAgent
 from agent_runtime.contracts import ToolCall, ToolResult

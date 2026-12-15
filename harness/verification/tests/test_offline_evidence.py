@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 
-from tools.offline_acceptance.evidence import Snapshot, replay, score
-from tools.offline_acceptance.scenarios import blue_report, cases
+from harness.tools.offline_acceptance.evidence import Snapshot, replay, score
+from harness.tools.offline_acceptance.scenarios import blue_report, cases
 
 
 class EvidenceReplayTests(unittest.TestCase):

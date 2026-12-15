@@ -13,7 +13,7 @@
 | `deployment/AGENTS.md` | 发布、镜像身份、部署、备份和恢复脚本 | `python deployment/validate.py`；`harness/verification/tests/test_release*.py` |
 | `harness/verification/tests/AGENTS.md` | 根目录集成回归、平台 fixture 和资源隔离测试 | `python -m unittest discover -s harness/verification/tests -v` |
 | `knowledge/knowledge_engine/AGENTS.md` | 知识模型、导入适配、脱敏、查询与存储 | `python -m unittest discover -s knowledge/knowledge_engine/tests -v` |
-| `tools/AGENTS.md` | 本地知识源、索引构建、查询和评测脚本 | `python -m unittest discover -s tests -p test_kb_local.py -v` |
+| `harness/tools/AGENTS.md` | 本地知识源、索引构建、查询和评测脚本 | `python -m unittest discover -s tests -p test_kb_local.py -v` |
 | `docs/AGENTS.md` | 架构、开发、运维与验收文档 | 检查相对链接、命令和源码路径是否有效 |
 
 ## 需要外部文档导航的位置

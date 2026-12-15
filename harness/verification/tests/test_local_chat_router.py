@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 import local_chat_router  # noqa: E402
 
@@ -137,7 +137,7 @@ def test_router_worker_detail_projects_conversation_and_logs(monkeypatch, tmp_pa
 
 
 def test_page_has_router_tab():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     assert 'data-view="router"' in PAGE
     assert 'id="routerView"' in PAGE
     assert "routerBoardBody" in PAGE
@@ -156,7 +156,7 @@ def test_page_has_router_tab():
 
 
 def test_worker_slots_sit_in_the_ctf_header():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     header = PAGE.split('<header class="ctf-header">', 1)[1].split("</header>", 1)[0]
     assert 'id="routerWorkers"' in header
     assert PAGE.count('id="routerWorkers"') == 1
@@ -164,7 +164,7 @@ def test_worker_slots_sit_in_the_ctf_header():
 
 
 def test_the_commander_stream_floats_in_the_chat_rail():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     rail = PAGE.split('<aside class="rail">', 1)[1].split("</aside>", 1)[0]
     router_view = PAGE.split('<section id="routerView"', 1)[1]
     assert 'id="routerThinkStream"' in rail
@@ -178,7 +178,7 @@ def test_the_commander_stream_floats_in_the_chat_rail():
 
 
 def test_only_the_worker_stream_waits_for_the_ctf_mode_view():
-    from tools.local_chat_page import CTF_THINK_JS
+    from harness.tools.local_chat_page import CTF_THINK_JS
     poll = CTF_THINK_JS.split("async function ctfThinkPoll()", 1)[1]
     poll = poll.split("function startCtfThink", 1)[0]
     assert "ctfThinkPollRouter()" in poll
@@ -188,7 +188,7 @@ def test_only_the_worker_stream_waits_for_the_ctf_mode_view():
 
 
 def test_the_rail_divider_resizes_the_commander_stream():
-    from tools.local_chat_page import PAGE, PAGE_JS
+    from harness.tools.local_chat_page import PAGE, PAGE_JS
     rail = PAGE.split('<aside class="rail">', 1)[1].split("</aside>", 1)[0]
     assert 'class="rail-divider"' in rail
     assert 'class="rail-think' in rail
@@ -197,7 +197,7 @@ def test_the_rail_divider_resizes_the_commander_stream():
 
 
 def test_the_external_panel_scrolls_instead_of_clipping():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     body = PAGE.split(".ctf-external-body { flex", 1)[1].split("}", 1)[0]
     assert "overflow-y: auto" in body
     # Sharing the height equally squeezed every note into a clipped box: the
@@ -211,7 +211,7 @@ def test_the_external_panel_scrolls_instead_of_clipping():
 
 
 def test_decision_sidebar_blocks_are_removed():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     assert 'id="routerSidebar"' not in PAGE
     assert 'id="routerThought"' not in PAGE
     assert 'id="routerSidebarEvents"' not in PAGE
@@ -219,7 +219,7 @@ def test_decision_sidebar_blocks_are_removed():
 
 
 def test_solved_metric_uses_the_board_total_not_the_process_counter():
-    from tools.local_chat_page import ROUTER_JS
+    from harness.tools.local_chat_page import ROUTER_JS
     assert 'routerMetric("题板已解", routerText((status.counts || {}).solved' \
         in ROUTER_JS
     assert 'routerMetric("本轮验证", routerText((status.metrics || {}).solved' \
@@ -227,7 +227,7 @@ def test_solved_metric_uses_the_board_total_not_the_process_counter():
 
 
 def test_router_metrics_move_into_the_top_bar():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     header = PAGE.split('<header class="topbar">', 1)[1].split("</header>", 1)[0]
     assert 'id="routerMetrics"' in header
     assert 'id="topMetrics"' in header
@@ -235,7 +235,7 @@ def test_router_metrics_move_into_the_top_bar():
     ctf = PAGE.split('<section id="routerView"', 1)[1]
     assert 'id="routerMetrics"' not in ctf
 def test_ctf_mode_tab_is_pinned_to_the_right_of_the_header():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     header = PAGE.split('<header class="topbar">', 1)[1].split("</header>", 1)[0]
     assert 'class="view-tabs view-tabs-right"' in header
     right = header.split('class="view-tabs view-tabs-right"', 1)[1]
@@ -245,7 +245,7 @@ def test_ctf_mode_tab_is_pinned_to_the_right_of_the_header():
 
 
 def test_trace_tab_lives_inside_the_chat_view():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     chat = PAGE.split('<section id="chatView"', 1)[1].split('<section id="routerView"', 1)[0]
     assert 'data-chat-view="chat"' in chat
     assert 'data-chat-view="trace"' in chat
@@ -256,7 +256,7 @@ def test_trace_tab_lives_inside_the_chat_view():
 
 
 def test_the_chat_rail_holds_the_sessions_and_the_composer():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     assert '指挥官思考' in PAGE
     assert 'Worker 思考' in PAGE
     assert PAGE.count('id="routerThinkStream"') == 1
@@ -350,7 +350,7 @@ def test_think_pages_stream_router_and_worker_thoughts(monkeypatch, tmp_path):
 
 
 def test_external_panel_is_height_capped_and_lets_each_note_grow():
-    from tools.local_chat_page import PAGE
+    from harness.tools.local_chat_page import PAGE
     body = PAGE.split(".ctf-external-body { flex", 1)[1].split("}", 1)[0]
     assert "max-height: 64vh" in body
     assert "overflow-y: auto" in body
@@ -577,7 +577,7 @@ def test_router_work_time_formats_seconds_minutes_and_hours(tmp_path):
     node = shutil.which("node")
     if node is None:
         return
-    from tools.local_chat_page import ROUTER_JS
+    from harness.tools.local_chat_page import ROUTER_JS
     script = tmp_path / "router.js"
     script.write_text(ROUTER_JS, encoding="utf-8")
     harness = tmp_path / "harness.js"

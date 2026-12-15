@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
 
-from tools.offline_acceptance.manual_cases import manual_report, sample_manual
-from tools.offline_acceptance.manuals import Manual, ManualSnapshot, PublishedManuals, sections
+from harness.tools.offline_acceptance.manual_cases import manual_report, sample_manual
+from harness.tools.offline_acceptance.manuals import Manual, ManualSnapshot, PublishedManuals, sections
 
 
 class OfflineManualTests(unittest.TestCase):

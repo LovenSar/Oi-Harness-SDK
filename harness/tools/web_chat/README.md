@@ -154,7 +154,7 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
 - 启用 `SQLiteRuntimeStore`，默认落在 `<workspace>/journal/`：
   - `runtime.db`：会话、运行、消息、事件、工具调用、审批请求（结构化）。
   - `events.jsonl`：每个 `RuntimeEvent` 一行的结构化镜像，便于 `jq`/`grep`。
-- `.gitignore` 已排除 `_temp/web_chat*/`、`tools/web_chat/state/` 与 `*.sqlite3*`。
+- `.gitignore` 已排除 `_temp/web_chat*/`、`harness/tools/web_chat/state/` 与 `*.sqlite3*`。
 - 重启服务会加载同一会话的历史消息；`:reset` 通过新建会话实现，旧运行保留可查。
 
 ## 工具

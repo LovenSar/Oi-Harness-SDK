@@ -7,10 +7,10 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from tools.offline_acceptance.__main__ import main
-from tools.offline_acceptance.integrity_checks import receipt_checks, state_checks
-from tools.offline_acceptance.report import full_report
-from tools.offline_acceptance.runtime_checks import harness_checks, tool_checks
+from harness.tools.offline_acceptance.__main__ import main
+from harness.tools.offline_acceptance.integrity_checks import receipt_checks, state_checks
+from harness.tools.offline_acceptance.report import full_report
+from harness.tools.offline_acceptance.runtime_checks import harness_checks, tool_checks
 
 
 class RuntimeAcceptanceTests(unittest.TestCase):
@@ -52,8 +52,8 @@ class RuntimeAcceptanceTests(unittest.TestCase):
                       "serial": {"p50_ms": 200, "p95_ms": 200},
                       "parallel": {"p50_ms": 200, "p95_ms": 200},
                       "speedup": 1.0, "passed": 0}
-        with (patch("tools.offline_acceptance.report.benchmark", return_value=measurements),
-              patch("tools.offline_acceptance.report.cooperation_report",
+        with (patch("harness.tools.offline_acceptance.report.benchmark", return_value=measurements),
+              patch("harness.tools.offline_acceptance.report.cooperation_report",
                     return_value=no_benefit)):
             report = full_report(5)
         self.assertEqual(report["p0_passed"], 1)
@@ -77,7 +77,7 @@ class RuntimeAcceptanceTests(unittest.TestCase):
                             "serial": {"p50_ms": 200, "p95_ms": 200},
                             "parallel": {"p50_ms": 100, "p95_ms": 100},
                             "speedup": speedup, "passed": int(speedup > 1.0)}
-                with patch("tools.offline_acceptance.report.cooperation_report",
+                with patch("harness.tools.offline_acceptance.report.cooperation_report",
                            return_value=measured):
                     report = full_report(5)
                 self.assertEqual(report["grades"]["multi_agent"], expected)
@@ -85,8 +85,8 @@ class RuntimeAcceptanceTests(unittest.TestCase):
 
     def test_missing_sqlite_features_produce_a_partial_report_and_nonzero_exit(self):
         error = sqlite3.OperationalError("fixture SQLite feature unavailable")
-        with (patch("tools.offline_acceptance.report.manual_report", side_effect=error),
-              patch("tools.offline_acceptance.report.benchmark", return_value={})):
+        with (patch("harness.tools.offline_acceptance.report.manual_report", side_effect=error),
+              patch("harness.tools.offline_acceptance.report.benchmark", return_value={})):
             report = full_report(5)
         self.assertEqual(report["grades"]["rag"], 0)
         self.assertEqual(report["grades"]["harness"], 1)
@@ -94,7 +94,7 @@ class RuntimeAcceptanceTests(unittest.TestCase):
         self.assertEqual(report["manuals"]["error"]["kind"], "OperationalError")
         output = io.StringIO()
         with (patch("sys.argv", ["offline_acceptance", "--manuals"]),
-              patch("tools.offline_acceptance.__main__.manual_report", side_effect=error),
+              patch("harness.tools.offline_acceptance.__main__.manual_report", side_effect=error),
               redirect_stdout(output)):
             self.assertEqual(main(), 1)
         self.assertEqual(json.loads(output.getvalue())["passed"], 0)

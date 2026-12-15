@@ -6,11 +6,11 @@ from tempfile import TemporaryDirectory
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.tasks.subagent import SubagentRequest
-from tools.local_chat import Chat
+from harness.tools.local_chat import Chat
 
 
 class LocalSubagentProcessTests(unittest.TestCase):

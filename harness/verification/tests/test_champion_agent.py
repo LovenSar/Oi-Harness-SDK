@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 spec = importlib.util.spec_from_file_location(
     "champion_agent", Path(__file__).resolve().parents[3] / "champion_agent.py")
 agent = importlib.util.module_from_spec(spec)

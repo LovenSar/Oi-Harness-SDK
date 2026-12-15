@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
+from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
 
 
 def make_adapter(**kwargs) -> AnthropicMessagesAdapter:

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 import reverse_bench  # noqa: E402
 import reverse_bench_worker  # noqa: E402

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tools.web_chat.providers import ProviderStore, model_summary
+from harness.tools.web_chat.providers import ProviderStore, model_summary
 
 
 class ProviderStoreTests(unittest.TestCase):

@@ -150,7 +150,7 @@ def check_dependencies(*, host: str, port: int, base_url: str,
         except Exception as exc:
             results.append((False, f"stdlib {name}: {exc}"))
 
-    for name in ("oi_core", "tools.web_chat.server"):
+    for name in ("oi_core", "harness.tools.web_chat.server"):
         try:
             __import__(name)
             results.append((True, f"module {name}"))
@@ -348,8 +348,8 @@ def run(args: argparse.Namespace) -> int:
         return 1
     atexit.register(release_lock, port)
 
-    from tools.web_chat.server import ChatSession, serve
-    from tools.web_chat.sessions import SessionManager
+    from harness.tools.web_chat.server import ChatSession, serve
+    from harness.tools.web_chat.sessions import SessionManager
 
     if prompt_text is None:
         manager = SessionManager(

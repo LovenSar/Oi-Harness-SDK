@@ -88,4 +88,4 @@ python harness/tools/kb/kb_eval.py --verbose
 1. 用 `harness/tools/kb/kb_build.py` 重新生成 `knowledge_local`，再构建镜像；Dockerfile 已复制 `corpus/` 和 `index/knowledge.sqlite`，并设置 `CTFY_KB_ROOT`、`CTFY_KB_INDEX`。
 2. 在镜像内跑 `kb_search` 和 `read_case_dossier` 的 smoke test，确认不是只在开发机上可用。
 3. 补中文症状查询的分段/扩展和 held-out 检索集，再决定是否需要 embedding 或 rerank。
-4. 用 `tools/agent_regression_set.json` 的 20 题做干净基线，再跑 CTF Arena 分批测试。
+4. 用 `harness/tools/agent_regression_set.json` 的 20 题做干净基线，再跑 CTF Arena 分批测试。

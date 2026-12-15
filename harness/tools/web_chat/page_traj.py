@@ -1,7 +1,7 @@
 """Trajectory tab JavaScript for the web console.
 
 The tab is a read-only renderer over ``GET /api/trajectory``, which serves the
-journal projection built by :func:`tools.local_chat_trace.session_trajectory`.
+journal projection built by :func:`harness.tools.local_chat_trace.session_trajectory`.
 It owns no kernel state and never parses chat DOM, so a broken chat transcript
 cannot take the trajectory view down with it.
 """

@@ -153,7 +153,7 @@ class FileVersionManagerTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "child")
 
     def test_version_marker_is_small_enough_to_survive_tool_output_clipping(self):
-        from tools.local_chat_tools import _clip_output
+        from harness.tools.local_chat_tools import _clip_output
 
         body = "x" * 5000
         version = hashlib.sha256(body.encode("utf-8")).hexdigest()

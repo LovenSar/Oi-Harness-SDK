@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_champion_agent import agent, setup_env
-from tools import ctf_reconcile, local_harness
+from harness.tools import ctf_reconcile, local_harness
 
 FLAG = "FLAG{local_harness_2026}"
 

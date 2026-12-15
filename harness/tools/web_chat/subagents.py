@@ -421,7 +421,7 @@ class WebSubagentBridge:
             "policy_version": str(getattr(session.policy, "version", "1")),
         }
         spec = ProcessWorkerSpec(
-            factory="tools.web_chat.process_subagent:build_worker",
+            factory="harness.tools.web_chat.process_subagent:build_worker",
             child_id=child_id,
             parent_run_id=parent_run_id,
             generation=uuid4().hex,

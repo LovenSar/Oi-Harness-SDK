@@ -6,7 +6,7 @@
 
 ## 固定回归集
 
-回归集在 [`tools/agent_regression_set.json`](../../tools/agent_regression_set.json)，共 20 题：
+回归集在 [`harness/tools/agent_regression_set.json`](../../tools/agent_regression_set.json)，共 20 题：
 
 - 5 题 easy：000、035、052、053、054。
 - 5 题 medium：003、021、030、048、050。
@@ -24,9 +24,9 @@ CTF Arena 当前 115 题的元数据全部标为 `web`。因此这不是跨 Web/
 4. 用固定命令汇总：
 
 ```bash
-python tools/agent_metrics.py \
+python harness/tools/agent_metrics.py \
   --runs-root /path/to/runs \
-  --regression-set tools/agent_regression_set.json \
+  --regression-set harness/tools/agent_regression_set.json \
   --json
 ```
 
@@ -48,7 +48,7 @@ python tools/agent_metrics.py \
 | `model_calls_avg` | 单题平均模型调用数 |
 | `elapsed_seconds_avg` | 单题平均墙钟时间 |
 
-`result.json` 现在额外写入 `turns`、`model_calls`、`input_tokens`、`output_tokens`、`elapsed_seconds`，并写入 `runtime` 标签（core 为 `core`）。这些字段是运行指标，不改变答案和 `solved` 的语义。`tools/agent_metrics.py` 会同时读取 `runtime_state.json` 和 `artifacts/`，汇总计划完成度、replan 次数和长输出落盘数量。
+`result.json` 现在额外写入 `turns`、`model_calls`、`input_tokens`、`output_tokens`、`elapsed_seconds`，并写入 `runtime` 标签（core 为 `core`）。这些字段是运行指标，不改变答案和 `solved` 的语义。`harness/tools/agent_metrics.py` 会同时读取 `runtime_state.json` 和 `artifacts/`，汇总计划完成度、replan 次数和长输出落盘数量。
 
 ## 已知历史数据
 

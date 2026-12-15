@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local browser UI for tools/local_chat.py.
+"""Local browser UI for harness/tools/local_chat.py.
 
 Enter sends. Shift+Enter inserts a newline. Ctrl+Enter steers the draft into
 the next model call, or promotes the newest queued message when the box is

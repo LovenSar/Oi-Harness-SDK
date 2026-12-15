@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunResult, RunStatus, ToolCall
@@ -19,10 +19,10 @@ from oi_core.tasks.subagent import (
     ChildRuntime, ParentResources, SealedJournal, SubagentRequest,
 )
 from oi_core.tasks.process_worker import ProcessWorkerRuntime
-from tools.local_chat import Chat
-from tools.local_chat_subagent import SubagentBridge
-from tools.web_chat.subagents import WebSubagentBridge
-from tools.web_chat.tools import WebToolExecutor
+from harness.tools.local_chat import Chat
+from harness.tools.local_chat_subagent import SubagentBridge
+from harness.tools.web_chat.subagents import WebSubagentBridge
+from harness.tools.web_chat.tools import WebToolExecutor
 
 
 def _result(status: RunStatus, text: str, run_id: str) -> RunResult:
@@ -436,7 +436,7 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
 
     def test_web_launch_payload_keeps_automatic_compaction(self):
         """The spawned Web child must keep the parent's auto-compaction."""
-        from tools.web_chat.model import OpenAIChatAdapter
+        from harness.tools.web_chat.model import OpenAIChatAdapter
 
         captured = {}
         session = SimpleNamespace(
