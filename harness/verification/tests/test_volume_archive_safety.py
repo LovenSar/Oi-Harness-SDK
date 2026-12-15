@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deployment import volume_archive
+from harness.tools.deployment import volume_archive
 
 
 class VolumeArchiveSafetyTests(unittest.TestCase):

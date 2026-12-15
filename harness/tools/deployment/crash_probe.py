@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-ROOT=Path(__file__).resolve().parents[1]
+ROOT=Path(__file__).resolve().parents[3]
 SCENARIOS=('atomic_before_replace','atomic_after_replace','budget_reserved',
            'receipt_before_harvest','harvest_before_job_save','state_lock',
            'config_after_secret_commit','backup_after_snapshot')

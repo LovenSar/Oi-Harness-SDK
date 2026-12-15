@@ -6,14 +6,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deployment import release
+from harness.tools.deployment import release
 
-SOURCE_ROOT = Path(release.__file__).resolve().parents[1]
+SOURCE_ROOT = Path(release.__file__).resolve().parents[3]
 CHILD_PROGRAM = """
 import os
 import sys
 from pathlib import Path
-from deployment import release
+from harness.tools.deployment import release
 release.ROOT = Path(sys.argv[1])
 try:
     with release.operation_lock():

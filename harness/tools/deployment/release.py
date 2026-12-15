@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 SECRET_NAMES = ('research_api_key', 'solver_api_key', 'platform_token', 'gateway_token')
 VOLUMES = ('binshao_brain_data', 'binshao_gateway_data', 'binshao_runs')
 IMAGE_SERVICES = ('workbench', 'gateway', 'champion-image')
@@ -320,7 +320,7 @@ def _archive(mode, directory):
         identifier = run(args, capture=True, timeout=60).strip()
         if not re.fullmatch(r'[a-f0-9]{64}', identifier): raise ValueError('Invalid archive helper container ID')
         run(['docker', 'start', '-a', '-i', identifier],
-            input=(ROOT / 'deployment' / 'volume_archive.py').read_text('utf-8'))
+            input=(ROOT / 'harness' / 'tools' / 'deployment' / 'volume_archive.py').read_text('utf-8'))
         state = json.loads(run(['docker', 'container', 'inspect', '--format', '{{json .State}}', identifier],
                                capture=True, timeout=20))
         if (not isinstance(state, dict) or state.get('Running') is not False
@@ -367,12 +367,12 @@ def main():
 def dispatch(args):
     if args.command == 'init': return initialize()
     if args.command == 'set-secret': return set_secret(args.name)
-    if args.command == 'validate': return run([sys.executable, str(ROOT / 'deployment' / 'validate.py')])
+    if args.command == 'validate': return run([sys.executable, str(ROOT / 'harness' / 'tools' / 'deployment' / 'validate.py')])
     if args.command in {'backup', 'restore'}: return _archive(args.command, args.directory)
     config = doctor(require_keys=args.command in {'up','doctor'})
     if args.command == 'doctor': return
     if args.command == 'build':
-        run([sys.executable, str(ROOT / 'deployment' / 'validate.py')])
+        run([sys.executable, str(ROOT / 'harness' / 'tools' / 'deployment' / 'validate.py')])
         compose('build', '--pull')
         run(['docker', 'pull', SANDBOX_IMAGE])
         record_images(inspect_images(config), 'build')

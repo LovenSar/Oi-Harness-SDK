@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from deployment import validate
+from harness.tools.deployment import validate
 
 
 class ValidationGateTests(unittest.TestCase):

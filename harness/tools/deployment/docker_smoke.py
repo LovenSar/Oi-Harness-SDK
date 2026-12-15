@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 SECRET_NAMES = ('research_api_key', 'solver_api_key', 'platform_token', 'gateway_token')
 VOLUME_KEYS = ('brain_data', 'gateway_data', 'runs')
 IMAGE_SERVICES = ('workbench', 'gateway', 'champion-image')
@@ -360,7 +360,7 @@ def restore_roundtrip(stack, completed_job_id):
         require(not run(['docker', 'volume', 'ls', '-q', '--filter', 'name=^' + project + '_'],
                         capture=True).strip(), 'Restore project volumes already exist')
         try:
-            archive_code = (ROOT / 'deployment' / 'volume_archive.py').read_text('utf-8')
+            archive_code = (ROOT / 'harness' / 'tools' / 'deployment' / 'volume_archive.py').read_text('utf-8')
             stack.volume_helper(archive_code, ('backup',), backup=backup, mode='backup')
             for key, name in restored.volume_names().items():
                 run(['docker', 'volume', 'create', '--label', 'com.docker.compose.project=' + project,
@@ -463,7 +463,7 @@ def main():
                 raise SystemExit('Set BINSHAO_DISPOSABLE_TEST_HOST=1 on a dedicated Docker test host')
             (ROOT / 'verification' / 'docker-smoke.log').write_text('', 'utf-8')
             base = json.loads(run(['docker', 'compose', '--project-name', project, '--project-directory', str(ROOT),
-                '-f', str(ROOT / 'compose.yaml'), '-f', str(ROOT / 'deployment/compose.smoke.yaml'),
+                '-f', str(ROOT / 'compose.yaml'), '-f', str(ROOT / 'harness/tools/deployment/compose.smoke.yaml'),
                 '--profile', 'build', 'config', '--format', 'json'], capture=True))
         with acceptance_check(report, 'image_identity'):
             base, _ = pin_images(base, report)

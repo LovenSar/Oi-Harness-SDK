@@ -37,8 +37,8 @@ jobs:
           python harness/verification/bench/kb_benchmark.py --index /tmp/kb_ci_bench/index/knowledge.sqlite --k 5
           python harness/verification/bench/kb_ablation.py --mock
           rm -rf /tmp/kb_ci_bench
-      - run: python deployment/release.py init
-      - run: python deployment/validate.py
+      - run: python harness/tools/deployment/release.py init
+      - run: python harness/tools/deployment/validate.py
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: offline-validation, path: verification/}
@@ -116,7 +116,7 @@ jobs:
           python harness/tools/verify_package.py
           docker compose --profile build build --pull
           docker pull python:3.12-slim
-      - run: python deployment/docker_smoke.py
+      - run: python harness/tools/deployment/docker_smoke.py
         env:
           BINSHAO_DISPOSABLE_TEST_HOST: '1'
       - run: python -m unittest discover -s harness/legacy_apps/brain/tests -p test_ctfy.py -v

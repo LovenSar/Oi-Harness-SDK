@@ -8,7 +8,7 @@ import stat
 import sys
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parents[1]
+SOURCE = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(SOURCE))
 from harness.tools import verify_package as verifier
 
@@ -17,7 +17,7 @@ ROOT_FILES = ['gateway.py',
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
-DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
+DIRECTORIES = ['harness/verification/tests', 'harness/knowledge', 'harness/tools', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github',
                'harness/legacy_apps/brain/aovs', 'harness/legacy_apps/brain/tests', 'harness/legacy_apps/brain/examples']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']

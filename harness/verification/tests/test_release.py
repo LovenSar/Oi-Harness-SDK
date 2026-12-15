@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from deployment import release, volume_archive
+from harness.tools.deployment import release, volume_archive
 
 
 class ReleaseOperationsTests(unittest.TestCase):

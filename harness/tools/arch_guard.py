@@ -456,7 +456,7 @@ def check_ci_and_doc_refs(root: Path) -> list[Violation]:
                     )
                 )
 
-    validate_rel = "deployment/validate.py"
+    validate_rel = "harness/tools/deployment/validate.py"
     validate_path = root / validate_rel
     if not validate_path.is_file():
         findings.append(

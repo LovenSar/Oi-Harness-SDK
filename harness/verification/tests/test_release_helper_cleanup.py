@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deployment import release
+from harness.tools.deployment import release
 
 
 class ArchiveHelperLifecycleTests(unittest.TestCase):
@@ -17,8 +17,8 @@ class ArchiveHelperLifecycleTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        (self.root / 'deployment').mkdir()
-        (self.root / 'deployment/volume_archive.py').write_text('# fixture', encoding='utf-8')
+        (self.root / 'harness' / 'tools' / 'deployment').mkdir(parents=True)
+        (self.root / 'harness/tools/deployment/volume_archive.py').write_text('# fixture', encoding='utf-8')
         self.config = {'volumes': {key: {'name': 'binshao_' + key} for key in ('brain_data', 'gateway_data', 'runs')}}
         self.helper = None
         self.running = False

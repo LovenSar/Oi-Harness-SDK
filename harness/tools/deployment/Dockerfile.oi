@@ -30,9 +30,9 @@ COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/libelf.so.1* /lib/x86_64
 COPY --from=oi-agent:self-211d051 /lib/x86_64-linux-gnu/libbpf.so.0* /lib/x86_64-linux-gnu/
 COPY rootfs/opt/oi-agent/ /opt/oi-agent/
 COPY oi-harness/ /opt/oi-agent/self/
-COPY oi-harness/deployment/oi_self_commander.py /opt/oi-agent/commander_self.py
-COPY oi-harness/deployment/oi-self.service /etc/systemd/system/oi-self.service
-COPY oi-harness/deployment/oi-engine /usr/local/bin/oi-engine
+COPY oi-harness/harness/tools/deployment/oi_self_commander.py /opt/oi-agent/commander_self.py
+COPY oi-harness/harness/tools/deployment/oi-self.service /etc/systemd/system/oi-self.service
+COPY oi-harness/harness/tools/deployment/oi-engine /usr/local/bin/oi-engine
 COPY rootfs/opt/ctfy-agent/ctfy.env /opt/ctfy-agent/ctfy.env
 COPY rootfs/root/.env /root/.env
 COPY rootfs/etc/systemd/system/oi-*.service /etc/systemd/system/

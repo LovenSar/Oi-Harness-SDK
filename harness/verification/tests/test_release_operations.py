@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deployment import release
+from harness.tools.deployment import release
 
 
 class ReleaseLifecycleTests(unittest.TestCase):
@@ -16,8 +16,8 @@ class ReleaseLifecycleTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        (self.root / 'deployment').mkdir()
-        (self.root / 'deployment' / 'volume_archive.py').write_text(
+        (self.root / 'harness' / 'tools' / 'deployment').mkdir(parents=True)
+        (self.root / 'harness' / 'tools' / 'deployment' / 'volume_archive.py').write_text(
             '# helper fixture; never executed\n', encoding='utf-8')
         self.config = {
             'services': {'workbench': {'image': 'local/binshao-workbench:test'}},

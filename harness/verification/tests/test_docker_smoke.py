@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from deployment import docker_smoke
+from harness.tools.deployment import docker_smoke
 
 
 class SmokeIsolationTests(unittest.TestCase):
@@ -366,7 +366,7 @@ class RestoreSmokeTests(unittest.TestCase):
             self.assertEqual(inspected['secrets']['gateway_token']['file'], str(Path(td) / 'gateway_token.txt'))
             self.assertEqual(idle.call_count, 2)
             self.assertEqual(compose.call_args_list[0].args, ('stop', 'workbench', 'gateway'))
-            archive_code = (docker_smoke.ROOT / 'deployment/volume_archive.py').read_text('utf-8')
+            archive_code = (docker_smoke.ROOT / 'harness/tools/deployment/volume_archive.py').read_text('utf-8')
             self.assertEqual(backup.call_args.args, (archive_code, ('backup',)))
             self.assertEqual(restored.volume_helper.call_args_list[0].args, (archive_code, ('restore',)))
             self.assertTrue(restored.volume_helper.call_args_list[0].kwargs['writable'])
@@ -414,7 +414,7 @@ class RestoreSmokeTests(unittest.TestCase):
         # This validates the exact helper programs against real databases/archives;
         # Docker mount/ownership behavior still belongs to the opt-in Docker run.
         from adapters.ctf.cortex import Cortex
-        from deployment import volume_archive
+        from harness.tools.deployment import volume_archive
         from oi_core.storage.atomic import atomic_json
 
         def program(code, *arguments):

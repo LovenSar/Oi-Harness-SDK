@@ -49,7 +49,7 @@ services:
     image: ${REGISTRY:-local}/binshao-gateway:${VERSION:-1.0.0-rc2}
     build:
       context: .
-      dockerfile: deployment/Dockerfile.gateway
+      dockerfile: harness/tools/deployment/Dockerfile.gateway
     init: true
     restart: unless-stopped
     read_only: true

@@ -8,7 +8,7 @@ WORKDIR /app
 COPY gateway.py agent_broker.py launcher_support.py execution_gateway.py solve_one.sh ./
 COPY harness/legacy_apps/brain/aovs/ ./brain/aovs/
 COPY harness/src/ ./
-COPY deployment/gateway_healthcheck.py ./deployment/
+COPY harness/tools/deployment/gateway_healthcheck.py ./deployment/
 RUN mkdir -p /state /runs && chmod 700 /state /runs
 STOPSIGNAL SIGTERM
 CMD ["python", "gateway.py"]

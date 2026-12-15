@@ -1,6 +1,6 @@
 """Kill actual isolated processes at durable boundaries and recover twice."""
 import unittest
-from deployment.crash_probe import run_scenario
+from harness.tools.deployment.crash_probe import run_scenario
 
 
 class ProcessCrashTests(unittest.TestCase):

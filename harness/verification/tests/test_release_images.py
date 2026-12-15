@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deployment import release
+from harness.tools.deployment import release
 
 
 class ReleaseImageIdentityTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class ReleaseImageIdentityTests(unittest.TestCase):
         if args == ['docker', 'pull', release.SANDBOX_IMAGE]:
             if self.pull_failure is not None: raise self.pull_failure
             return ''
-        if args == [sys.executable, str(self.root / 'deployment' / 'validate.py')]: return ''
+        if args == [sys.executable, str(self.root / 'harness' / 'tools' / 'deployment' / 'validate.py')]: return ''
         raise AssertionError('Unexpected command: ' + repr(args))
 
     def fake_compose(self, *args, **kwargs):

@@ -36,12 +36,12 @@ try:  # noqa: E402
     )
 except ImportError:  # noqa: E402
     try:
-        from deployment._commander_common import (
+        from harness.tools.deployment._commander_common import (
             _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
             truthy, write_json,
         )
     except ImportError:
-        sys.path.insert(0, str(SELF / "deployment"))
+        sys.path.insert(0, str(SELF / "harness" / "tools" / "deployment"))
         from _commander_common import (
             _openai_provider, _run, difficulty_rank, env, load_env, safe_name,
             truthy, write_json,

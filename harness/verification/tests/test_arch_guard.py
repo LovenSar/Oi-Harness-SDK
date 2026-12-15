@@ -23,7 +23,7 @@ def _write(root: Path, rel: str, content: str) -> Path:
 
 
 def _seed_valid_ci_and_docs(root: Path) -> None:
-    """Create a minimal valid `.github/workflows/verify.yml` and `deployment/validate.py`."""
+    """Create a minimal valid `.github/workflows/verify.yml` and `harness/tools/deployment/validate.py`."""
     (root / "harness" / "verification" / "tests").mkdir(parents=True, exist_ok=True)
     (root / "harness" / "legacy_apps" / "brain" / "tests").mkdir(parents=True, exist_ok=True)
     _write(root, "harness/verification/tests/frontend.test.cjs", "// test\n")
@@ -44,7 +44,7 @@ def _seed_valid_ci_and_docs(root: Path) -> None:
     )
     _write(
         root,
-        "deployment/validate.py",
+        "harness/tools/deployment/validate.py",
         (
             "from pathlib import Path\n"
             "ROOT = Path(__file__).resolve().parents[1]\n"

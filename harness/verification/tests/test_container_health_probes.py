@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
-from deployment import gateway_healthcheck
+from harness.tools.deployment import gateway_healthcheck
 
 
 class GatewayHealthProbeTests(unittest.TestCase):

@@ -14,16 +14,16 @@
 
 操作系统隔离、真实模型、PDF/OCR、平台联调和生产负载见报告的 `external_checks`，需独立验收。
 
-运行 `python deployment/validate.py`，确认所有必要项通过，阅读跳过项。Node.js、Bash 或必需前端文件缺失会使验证失败；无 Docker 环境仍可完成离线门槛，但不能获得生产验收。运行 `python harness/tools/verify_package.py` 检查交付完整性。源码有意修改后需要重新生成审计后的发布清单；不应以旧清单报错为由直接删除完整性检查。
+运行 `python harness/tools/deployment/validate.py`，确认所有必要项通过，阅读跳过项。Node.js、Bash 或必需前端文件缺失会使验证失败；无 Docker 环境仍可完成离线门槛，但不能获得生产验收。运行 `python harness/tools/verify_package.py` 检查交付完整性。源码有意修改后需要重新生成审计后的发布清单；不应以旧清单报错为由直接删除完整性检查。
 
 ## Linux Docker 与真实镜像
 
-可先运行 `python deployment/crash_probe.py` 做本地进程故障演练，结果写入 `verification/crash-recovery.json`。它强制终止子进程后，用两次独立进程恢复检查原子文件、额度预扣、可信回执收割、数据锁、连接配置与密钥成对恢复，以及中断备份的旧档保留与临时文件回收。此演练不调用外部服务、不启动 Docker，也不能证明物理断电时存储设备缓存已落盘。
+可先运行 `python harness/tools/deployment/crash_probe.py` 做本地进程故障演练，结果写入 `verification/crash-recovery.json`。它强制终止子进程后，用两次独立进程恢复检查原子文件、额度预扣、可信回执收割、数据锁、连接配置与密钥成对恢复，以及中断备份的旧档保留与临时文件回收。此演练不调用外部服务、不启动 Docker，也不能证明物理断电时存储设备缓存已落盘。
 
 在独立测试主机上构建三个镜像，拉取 `python:3.12-slim`，执行（无需配置真实密钥）：
 
 ```bash
-BINSHAO_DISPOSABLE_TEST_HOST=1 python deployment/docker_smoke.py
+BINSHAO_DISPOSABLE_TEST_HOST=1 python harness/tools/deployment/docker_smoke.py
 cd brain
 AOVS_TEST_DOCKER=1 python -m unittest discover -s tests -p test_ctfy.py -v
 ```

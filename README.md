@@ -47,7 +47,7 @@ flowchart TB
 | `harness/tools/` | 架构棘轮门禁（`arch_guard.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
 | `harness/verification/bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
 | `harness/verification/specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
-| `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
+| `compose.yaml`、`harness/tools/deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `harness/tools/kb/` | 知识库构建、索引、查询及检索评测 |
 | `harness/knowledge/`、`harness/tools/vendor/` | 技能资料和镜像构建资源，已随源码保留 |
 | `harness/verification/tests/`、`harness/legacy_apps/brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |
@@ -79,10 +79,10 @@ python -m pytest harness/verification/tests/test_runtime_scenarios.py -q
 目标：Linux x86_64、Docker Engine 26+、Compose 2.24+、Python 3.12。构建机运行离线验证还需要 Node.js 和 Bash，缺少必要验证工具会阻止构建。推荐独立主机；初次构建工具镜像需要较多磁盘和外网下载能力。该交付尚未验证 ARM 或 rootless Docker。
 
 ```bash
-python3 deployment/release.py init
-python3 deployment/release.py set-secret research_api_key
-python3 deployment/release.py set-secret solver_api_key
-python3 deployment/release.py set-secret platform_token
+python3 harness/tools/deployment/release.py init
+python3 harness/tools/deployment/release.py set-secret research_api_key
+python3 harness/tools/deployment/release.py set-secret solver_api_key
+python3 harness/tools/deployment/release.py set-secret platform_token
 ```
 
 编辑 `.env` 中的仓库、版本、比赛 ID 和解题模型配置。研究模型配置在 `harness/legacy_apps/brain/deployment/profiles.json`，必须与研究密钥对应；它与解题模型使用两个独立密钥文件。样例模型参数需要按账号实际能力核对。初始化会自动生成独立网关令牌。本地直接运行 `harness/src/adapters/ctf/champion_agent.py` 时会自动读取仓库根目录的 `.env`；至少填写 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`，已有的进程环境变量优先于文件值。
@@ -90,17 +90,17 @@ python3 deployment/release.py set-secret platform_token
 开发/构建机器：
 
 ```bash
-python3 deployment/release.py build
+python3 harness/tools/deployment/release.py build
 # 先完成 harness/docs/RELEASE_ACCEPTANCE.md；登录自己的镜像仓库后：
-python3 deployment/release.py push
+python3 harness/tools/deployment/release.py push
 ```
 
 部署机器：
 
 ```bash
-python3 deployment/release.py pull
-python3 deployment/release.py up
-python3 deployment/release.py access
+python3 harness/tools/deployment/release.py pull
+python3 harness/tools/deployment/release.py up
+python3 harness/tools/deployment/release.py access
 ```
 
 `access` 显示带管理令牌的地址，仅自己使用。默认管理页面只发布到宿主 `127.0.0.1:8765`；远程操作使用 SSH 端口转发。启动不会自动创建付费任务。首次使用先运行离线演示、设置模型并做小预算联调，再启用托管。
@@ -120,9 +120,9 @@ ruff check harness/tools/arch_guard.py
 
 # 包完整性、离线验收与发布维护
 python3 harness/tools/verify_package.py
-python3 deployment/validate.py
-python3 deployment/release.py status
-python3 deployment/release.py backup /absolute/path/to/new-backup
+python3 harness/tools/deployment/validate.py
+python3 harness/tools/deployment/release.py status
+python3 harness/tools/deployment/release.py backup /absolute/path/to/new-backup
 ```
 
 ### 知识库独立构建与离线基准
