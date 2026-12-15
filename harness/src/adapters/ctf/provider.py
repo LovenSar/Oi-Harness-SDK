@@ -199,10 +199,10 @@ class CTFModelAdapter:
         finish_reason = raw_finish if isinstance(raw_finish, str) and raw_finish else "stop"
         return ModelResponse(
             text=reply,
-            tool_calls=tuple(calls),
+            tool_calls=() if self.invalid_batch else tuple(calls),
             history_items=({"role": "assistant", "content": reply},),
             finish_reason=finish_reason,
-            incomplete=self.invalid_batch,
+            incomplete=False,
             reasoning=str(self._reasoning() or ""),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),

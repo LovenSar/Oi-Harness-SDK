@@ -4,13 +4,15 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from adapters.ctf.provider import CTFModelAdapter, CTFToolExecutor
-from adapters.ctf.ctf_run_adapter import harvest_flag_candidate
+from adapters.ctf.ctf_run_adapter import CTFRunAdapter, harvest_flag_candidate
 from adapters.ctf.ctf_tools import ToolBinding
 from oi_core.contracts import (ModelRequestContext, ModelResponse, RunStatus,
                                      ToolCall, ToolResult)
 from oi_core.engine import AgentRuntime
+from oi_core.engine.intent import ResponseIntent, classify_response
 
 
 class CTFDomainAdapterTests(unittest.TestCase):
@@ -157,7 +159,8 @@ class CTFDomainAdapterTests(unittest.TestCase):
             {"tool": "submit_flag", "flag": "FLAG{x}"},
         ])
         response = model.complete([])
-        self.assertTrue(response.incomplete)
+        self.assertFalse(response.incomplete)
+        self.assertEqual(response.tool_calls, ())
         self.assertTrue(model.invalid_batch)
 
     def test_rejects_batch_larger_than_ctf_limit(self):
@@ -165,8 +168,91 @@ class CTFDomainAdapterTests(unittest.TestCase):
             {"tool": "read_file", "path": str(index)} for index in range(4)
         ])
         response = model.complete([])
-        self.assertTrue(response.incomplete)
+        self.assertFalse(response.incomplete)
+        self.assertEqual(response.tool_calls, ())
         self.assertIn("at most 3", model.invalid_batch_reason)
+
+    def test_invalid_batches_are_not_executed_and_ctf_adapter_recovers(self):
+        batches = (
+            ("mixed", [
+                {"tool": "read_file", "path": "one"},
+                {"tool": "write_file", "path": "two", "content": "x",
+                 "expected_sha256": "0" * 64},
+            ]),
+            ("oversized", [
+                {"tool": "read_file", "path": str(index)}
+                for index in range(4)
+            ]),
+        )
+        for label, calls in batches:
+            with self.subTest(batch=label):
+                model = self.make_model("invalid tool batch", calls)
+
+                class RecordingTools:
+                    def __init__(self):
+                        self.calls = []
+
+                    def execute(self, call):
+                        self.calls.append(call)
+                        return ToolResult(call.id, call.name, "executed")
+
+                tools = RecordingTools()
+                result = AgentRuntime(
+                    model, tools, [], max_turns=1).run()
+
+                self.assertNotEqual(result.status, RunStatus.INCOMPLETE)
+                self.assertEqual(result.tool_calls, ())
+                self.assertEqual(tools.calls, [])
+                self.assertTrue(model.invalid_batch)
+                self.assertEqual(model.last_response, "invalid tool batch")
+
+                adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+                adapter.services = SimpleNamespace(
+                    parse_tool_calls=lambda _text: calls)
+                adapter.journaled_message_count = 0
+                adapter.active_run_id = {"value": ""}
+                adapter.model_calls = 0
+                adapter.base_model_calls = 0
+                adapter.request_attempts = 0
+                adapter.input_usage_complete = True
+                adapter.input_tokens = 0
+                adapter.output_usage_complete = True
+                adapter.output_tokens = 0
+                adapter.state = SimpleNamespace(model_calls=0)
+                adapter.checkpointed_budget = SimpleNamespace(
+                    checkpoint=lambda: None, error=False)
+                adapter.model = model
+                adapter.messages = []
+                adapter.tool_calls_made = 0
+                adapter._post_update = lambda *_args: None
+                adapter._worker_answers_complete = lambda: False
+                adapter._advance = lambda: None
+                adapter._map_turn_status = (
+                    lambda turn_result, text: CTFRunAdapter._map_turn_status(
+                        adapter, turn_result, text))
+
+                decision = CTFRunAdapter.handle_result(adapter, result)
+
+                self.assertEqual(decision.reason, "invalid_batch")
+                self.assertFalse(decision.stop)
+                self.assertEqual(decision.task_status, "running")
+                self.assertIn(model.invalid_batch_reason,
+                              adapter.messages[-1]["content"])
+
+    def test_real_truncation_finish_reasons_remain_incomplete(self):
+        for finish_reason in ("length", "max_tokens"):
+            with self.subTest(finish_reason=finish_reason):
+                model = CTFModelAdapter(
+                    lambda _messages: ("partial", None), lambda _text: [],
+                    read_only_tools=frozenset(),
+                    usage_snapshot=lambda: {"finish_reason": finish_reason})
+                response = model.complete([])
+                decision = classify_response(response)
+
+                self.assertEqual(response.finish_reason, finish_reason)
+                self.assertFalse(response.incomplete)
+                self.assertEqual(decision.kind, ResponseIntent.INCOMPLETE)
+                self.assertTrue(decision.truncated)
 
     def test_tool_results_preserve_declaration_order(self):
         messages = CTFModelAdapter.format_tool_results([
