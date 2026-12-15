@@ -76,6 +76,8 @@ def ignored_verification_path(relative, path=None):
     # TLC state dumps, temporary models and downloaded formal tools are not source.
     if relative.parts[:2] in (('specs', 'states'), ('specs', 'backups')): return True
     if relative.parts[:2] == ('specs', 'tools') and relative.suffix == '.jar': return True
+    if relative.parts[:4] in (('harness', 'verification', 'specs', 'states'), ('harness', 'verification', 'specs', 'backups')): return True
+    if relative.parts[:4] == ('harness', 'verification', 'specs', 'tools') and relative.suffix == '.jar': return True
     if relative.parts[0] in RUNTIME_DIRECTORIES: return True
     if any(part in NESTED_RUNTIME_DIRECTORIES for part in relative.parts): return True
     if relative.parts[0] == 'vendor' and _is_ignored_vendor(relative, path): return True

@@ -147,7 +147,7 @@ jobs:
           echo "6037cbeee0e8423c1c468447ed10f5fcf2f2743a2ffc39cb1c81f2905c0fdb9d  /tmp/formal-tools/alloy-dist-6.2.0.jar" | sha256sum -c -
       - name: Check TLA+ specifications with TLC
         run: |
-          cd specs
+          cd harness/verification/specs
           for spec in RunRecovery SubtaskLifecycle SubagentBudgetLifecycle SubagentBudgetRpcLifecycle AsyncSubagentBridgeLifecycle SubagentProcessLifecycle TurnTermination; do
             echo "=== TLC: ${spec}.tla ==="
             java -XX:+UseParallelGC -cp /tmp/formal-tools/tla2tools-1.7.4.jar tlc2.TLC \
@@ -163,7 +163,7 @@ jobs:
             echo "=== Alloy: ${spec}.als ==="
             java -jar /tmp/formal-tools/alloy-dist-6.2.0.jar exec \
               -o "/tmp/formal-tools/alloy-${spec}" \
-              "specs/${spec}.als" | tee "/tmp/formal-tools/${spec}.log"
+              "harness/verification/specs/${spec}.als" | tee "/tmp/formal-tools/${spec}.log"
           done
           python3 - <<'PY'
           import re

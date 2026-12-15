@@ -46,7 +46,7 @@ flowchart TB
 | `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
 | `tools/` | 架构棘轮门禁（`arch_guard.py`）、知识库构建与索引（`kb_build.py` / `kb_index.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
 | `bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |
-| `specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
+| `harness/verification/specs/` | TLA+ 与 Alloy 形式化模型及验证日志 |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，构建/发布/备份/恢复工具 |
 | `knowledge/`、`vendor/` | 技能资料和镜像构建资源，已随源码保留 |
 | `tests/`、`brain/tests/` | 核心、工作台、协议、恢复、传输、知识检索与架构门禁回归 |

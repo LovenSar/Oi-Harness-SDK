@@ -1,3 +1,5 @@
+> 当前源码路径为 `harness/verification/specs/`。下文历史执行证据的原始路径和结果保持不变；复现时请使用当前目录。
+
 > **PR 1–7 对齐核查记录（2026-12-01）**：
 > - 运行时形式化模型现状：`RunRecovery.tla`、`TurnTermination.tla`、`LedgerIntegrity.als`（2026-11-26 / 11-29 实跑通过）与后续补充的 `SubtaskLifecycle.tla`（2026-11-30，`subtask-lifecycle-run.log`，30,577 states / 10,192 distinct states）、`AdapterContract.als`（2026-11-30，`alloy-adapter-contract.log`，8 项 check `UNSAT` / 2 项 witness `SAT`）继续对应 `oi_core/` 内核契约；PR 1–7 未更改上述状态机与账本不变量。
 > - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`.github/workflows/verify.yml` 同时提供 `workflow_dispatch` 触发的 `formal-specs` 作业（校验 SHA256 后使用 `tla2tools-1.7.4.jar` 运行 `RunRecovery` / `SubtaskLifecycle` / `SubagentBudgetLifecycle` / `SubagentBudgetRpcLifecycle` / `AsyncSubagentBridgeLifecycle` / `SubagentProcessLifecycle` / `TurnTermination` 的 TLC 检验，并使用 `alloy-dist-6.2.0.jar` 运行 `AdapterContract` / `LedgerIntegrity` 的 Alloy `check` 断言并要求全部 `UNSAT`），本地仍可通过 `specs/tools/*.jar` 手工复现。
