@@ -6,13 +6,13 @@
 ## 一键启动
 
 ```bash
-python main.py                 # 检查依赖、启动服务、打开浏览器，Ctrl+C 停止
-python main.py --check         # 只做依赖检查
-python main.py --status        # 查看当前端口的实例
-python main.py --stop          # 停止实例并释放端口
+python harness/tools/cli.py                 # 检查依赖、启动服务、打开浏览器，Ctrl+C 停止
+python harness/tools/cli.py --check         # 只做依赖检查
+python harness/tools/cli.py --status        # 查看当前端口的实例
+python harness/tools/cli.py --stop          # 停止实例并释放端口
 ```
 
-- 单实例按端口加锁（`_temp/web_chat-<port>.lock`）；再次运行 `python main.py`
+- 单实例按端口加锁（`_temp/web_chat-<port>.lock`）；再次运行 `python harness/tools/cli.py`
   会先停掉旧实例再启动新实例（`--force` 默认开启），`--no-force` 则拒绝启动；
 - 服务跑在启动器进程里，关闭启动器即关闭服务、释放端口、删除锁；
 - 依赖检查覆盖 Python 版本、标准库、`oi_core` / `tools.web_chat`、工作区写权限、
@@ -79,8 +79,8 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
 
 ## 审批
 
-- `python main.py` 默认**全部允许**（`AllowAllPolicy`），工具直接执行，不弹审批。
-- 需要审批时用 `python main.py --approval` 启动：
+- `python harness/tools/cli.py` 默认**全部允许**（`AllowAllPolicy`），工具直接执行，不弹审批。
+- 需要审批时用 `python harness/tools/cli.py --approval` 启动：
   - 读工具（`read_file`、`list_dir`）直接放行。
   - 写/执行工具（`write_file`、`bash`）返回 `REQUIRE_APPROVAL`，运行停在
     `waiting_approval`，页面出现审批卡片。

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import main as launcher
+from harness.tools import cli as launcher
 
 
 class PidAndPortTests(unittest.TestCase):

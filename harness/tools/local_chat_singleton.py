@@ -44,7 +44,7 @@ def _processes() -> dict[int, Process]:
                 args = tuple(info["cmdline"] or ())
                 cwd = ""
                 if args and any(marker in arg.lower() for arg in args for marker in (
-                        "main.py", "local_chat.py", "ctf_router", "ctf_worker_main.py")):
+                        "main.py", "cli.py", "local_chat.py", "ctf_router", "ctf_worker_main.py")):
                     try:
                         cwd = item.cwd()
                     except (psutil.Error, OSError):
@@ -274,7 +274,7 @@ def _project_process(process: Process, root: Path) -> bool:
     root_text = str(root.resolve()).lower().replace("\\", "/").rstrip("/")
     cwd_matches = _same_path(process.cwd, root)
     for index, arg in enumerate(lowered):
-        is_main = arg == "main.py" or arg == root_text + "/main.py"
+        is_main = arg in ("main.py", root_text + "/main.py", "harness/tools/cli.py", root_text + "/harness/tools/cli.py")
         is_chat = arg == "harness/tools/local_chat.py" or arg == root_text + "/tools/local_chat.py"
         if not (is_main or is_chat) or not (cwd_matches or arg.startswith(root_text + "/")):
             continue

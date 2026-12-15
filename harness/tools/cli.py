@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """One-command launcher for the Oi web console.
 
-    python main.py                 # start, open the browser, Ctrl+C to stop
-    python main.py --check         # dependency check only
-    python main.py --stop          # stop the running instance
-    python main.py --status        # show whether an instance is running
+    python harness/tools/cli.py                 # start, open the browser, Ctrl+C to stop
+    python harness/tools/cli.py --check         # dependency check only
+    python harness/tools/cli.py --stop          # stop the running instance
+    python harness/tools/cli.py --status        # show whether an instance is running
 
 The launcher is single-instance per port: a lock file records the pid, and a
 second start refuses while that pid is alive.  Everything runs in this process
@@ -25,7 +25,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 SOURCE_ROOT = ROOT / "harness" / "src"
@@ -317,7 +317,7 @@ def run(args: argparse.Namespace) -> int:
             print("  use --status to inspect, --stop to stop it, "
                   "or --no-force to keep this behaviour")
             return 2
-        # Default: replace the previous instance so `python main.py` always
+        # Default: replace the previous instance so `python harness/tools/cli.py` always
         # brings up the current code, while still keeping one instance per port.
         print(f"{WARN} stopping previous instance (pid {existing})")
         if _stop(port) != 0:
@@ -379,7 +379,7 @@ def run(args: argparse.Namespace) -> int:
           f"approval={'on' if args.approval else 'off (allow all)'}")
     if prompt_path is not None:
         print(f"prompt={prompt_path}")
-    print("Ctrl+C to stop (or `python main.py --stop` from another terminal)")
+    print("Ctrl+C to stop (or `python harness/tools/cli.py --stop` from another terminal)")
     if not args.no_browser:
         try:
             if not webbrowser.open(url):

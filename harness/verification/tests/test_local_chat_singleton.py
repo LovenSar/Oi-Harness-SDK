@@ -63,6 +63,7 @@ class SingletonTests(unittest.TestCase):
             return singleton.Process(100, 10, 123, "python.exe", tuple(args), str(root))
 
         self.assertTrue(singleton._project_process(process(["python", "main.py"]), root))
+        self.assertTrue(singleton._project_process(process(["python", "harness/tools/cli.py"]), root))
         self.assertTrue(singleton._project_process(
             process(["python", "main.py", "chat", "--web", "--port", "9000"]), root))
         self.assertFalse(singleton._project_process(process(["python", "main.py", "ctf"]), root))

@@ -27,7 +27,7 @@ flowchart TB
         A["adapters/ctf/ · harness/src/agent_runtime/domains/ · 领域工具与提交适配器"]
     end
     subgraph L3["编排与工作台层（Harness）"]
-        H["gateway.py · harness/src/adapters/ctf/cortex.py · champion_agent.py · main.py · brain/aovs/"]
+        H["gateway.py · harness/src/adapters/ctf/cortex.py · champion_agent.py · harness/tools/cli.py · brain/aovs/"]
         C["harness/tools/ (arch_guard.py · local_harness.py · web_chat/) · harness/tools/kb/ · harness/verification/bench/"]
     end
     H --> A --> K
@@ -60,9 +60,9 @@ flowchart TB
 
 传输层统一基于 `harness/src/oi_core/transport/`（`httpx>=0.27` 连接池客户端、`orjson>=3.10` 编解码与有界 SSE 解析），生产代码禁止裸用 `urllib.request.urlopen`。
 
-仓库内运行 Harness 前，先执行 `python -m pip install -e .`（源码位于 `harness/src/`，独立 SDK 仅安装 `oi_core`；仓库内适配器通过 `harness/src` 加载）。本地网页对话可用 `python main.py` 启动，默认端口为8766。启动时会结束旧网页实例及其路由器后台，也会强制结束占用所选端口的其他进程；清理失败时启动会报错，不会自动切换端口。网页控制台退出时会停止 watchdog、Router 和仍在运行的 Worker。可加 `--keep-router` 让 Router 继续运行。
+仓库内运行 Harness 前，先执行 `python -m pip install -e .`（源码位于 `harness/src/`，独立 SDK 仅安装 `oi_core`；仓库内适配器通过 `harness/src` 加载）。本地网页对话可用 `python harness/tools/cli.py` 启动，默认端口为8766。启动时会结束旧网页实例及其路由器后台，也会强制结束占用所选端口的其他进程；清理失败时启动会报错，不会自动切换端口。网页控制台退出时会停止 watchdog、Router 和仍在运行的 Worker。可加 `--keep-router` 让 Router 继续运行。
 
-一次性文本任务通过同一个本地会话入口运行：`python main.py run --prompt-file task.txt --domain programming`。也可直接运行 `python main.py task.txt --domain programming`。文件按 UTF-8 读取并作为一条 `RunRequest` 交给共享 `TaskDriver` / `AgentRuntime`；运行结束后进程退出。领域工具和权限由 `--domain` 选择，当前支持 `ctf` 与 `programming`。一次性任务默认不启动 CTF Router；需要时显式传入 `--router auto` 或 `--router on`。标准输出末尾的 `[run_result]` JSON 报告 `runtime_status`，表示运行循环是否结束，不代表领域目标已被独立验收。
+一次性文本任务可使用 `python harness/tools/cli.py task.txt --workdir ./my-workspace`，文件按 UTF-8 读取，任务通过共享运行时执行，完成后进程退出。通用 SDK 直接使用 `oi_core` 的运行时和适配器契约；上述 CLI 仍是保留的旧会话入口，尚未完成独立通用 CLI 抽取。
 
 ### 离线内核诊断
 

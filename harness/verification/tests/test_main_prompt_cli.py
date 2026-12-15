@@ -15,7 +15,7 @@ import time
 import unittest
 from urllib.request import urlopen
 
-import main as launcher
+from harness.tools import cli as launcher
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -156,7 +156,7 @@ class PromptLauncherEndToEndTests(unittest.TestCase):
                 ):
                     port = _free_port()
                     command = [
-                        sys.executable, str(ROOT / "main.py"), str(prompt_arg),
+                        sys.executable, str(ROOT / "harness" / "tools" / "cli.py"), str(prompt_arg),
                         "--host", "127.0.0.1", "--port", str(port),
                         "--base-url", base_url, "--model", "prompt-test-model",
                         "--no-browser", *workdir_args,
@@ -194,7 +194,7 @@ class PromptLauncherEndToEndTests(unittest.TestCase):
                         self.assertIn("PROMPT_CLI_SMOKE_OK", contents)
                     finally:
                         subprocess.run(
-                            [sys.executable, str(ROOT / "main.py"), "--stop",
+                            [sys.executable, str(ROOT / "harness" / "tools" / "cli.py"), "--stop",
                              "--port", str(port)],
                             cwd=root, env=child_env, capture_output=True,
                             text=True, encoding="utf-8", errors="replace",
