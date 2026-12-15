@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 from harness.tools.kb import kb_index
 
-spec = importlib.util.spec_from_file_location("champion_agent_hosted", ROOT / "champion_agent.py")
+spec = importlib.util.spec_from_file_location("champion_agent_hosted", ROOT / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 

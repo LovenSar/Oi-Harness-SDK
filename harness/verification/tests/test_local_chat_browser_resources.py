@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"
 import local_chat
 
 _agent_spec = importlib.util.spec_from_file_location(
-    "local_chat_browser_workspace_agent", Path(__file__).resolve().parents[3] / "champion_agent.py")
+    "local_chat_browser_workspace_agent", Path(__file__).resolve().parents[3] / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")
 workspace_agent = importlib.util.module_from_spec(_agent_spec)
 _agent_spec.loader.exec_module(workspace_agent)
 

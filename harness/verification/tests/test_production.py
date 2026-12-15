@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import champion_agent as agent
+from adapters.ctf import champion_agent as agent
 from adapters.ctf.cortex import Cortex
 from adapters.ctf.http_support import request_json
 from oi_core.storage.atomic import StateLock, read_artifact

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
-import champion_agent  # noqa: E402
+from adapters.ctf import champion_agent  # noqa: E402
 from agent_runtime.tools import TOOL_SPECS  # noqa: E402
 
 

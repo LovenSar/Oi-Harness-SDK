@@ -21,7 +21,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 spec = importlib.util.spec_from_file_location(
-    "champion_agent", Path(__file__).resolve().parents[3] / "champion_agent.py")
+    "champion_agent", Path(__file__).resolve().parents[3] / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
@@ -688,11 +688,11 @@ class AgentLoopTests(unittest.TestCase):
             "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
             "pathlib.Path('child.pid').write_text(str(p.pid)); time.sleep(30)")
         command = "python -c " + shlex.quote(snippet)
-        script = ("import champion_agent; champion_agent.run_bash("
+        script = ("from adapters.ctf import champion_agent; champion_agent.run_bash("
                   f"{command!r}, timeout=30, work_dir={str(self.root)!r}, "
                   "tool_history=[])")
         env = dict(os.environ, CTFY_WORKER_MODE="1")
-        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[3])
+        env["PYTHONPATH"] = os.pathsep.join([str(Path(__file__).resolve().parents[3] / "harness" / "src"), str(Path(__file__).resolve().parents[3])])
         worker = subprocess.Popen([sys.executable, "-c", script], cwd=self.root,
                                   env=env, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL)

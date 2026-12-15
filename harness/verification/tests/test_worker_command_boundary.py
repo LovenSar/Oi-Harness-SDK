@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import champion_agent
+from adapters.ctf import champion_agent
 from agent_runtime.domains.ctf_tools import shell as ctf_shell
 
 

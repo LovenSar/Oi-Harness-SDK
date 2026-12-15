@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             challenge_id = args.challenge_id or _challenge_id(Path(args.work))
             if not challenge_id:
                 parser.error("check-platform needs --challenge-id or task.json challenge.id")
-            import champion_agent
+            from adapters.ctf import champion_agent
             records = _read_submission_history(champion_agent.list_submissions, challenge_id)
             report = service.reconcile_platform_submission(args.run_id, args.call_id, records)
     except (CTFReconciliationError, RuntimeStoreError, OSError, ValueError) as exc:

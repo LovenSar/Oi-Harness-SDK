@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import champion_agent
+from adapters.ctf import champion_agent
 from oi_core.contracts import ModelResponse, RunStatus
 from oi_core.engine import AgentRuntime
 from oi_core.errors import ModelErrorKind, ModelRequestError
@@ -58,7 +58,7 @@ class FallbackConfigTests(unittest.TestCase):
         environment["LLM_FALLBACK_THRESHOLD"] = "5"
         output = subprocess.check_output(
             [sys.executable, "-c",
-             "import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
+             "from adapters.ctf import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
             cwd=str(root), env=environment, text=True)
         self.assertEqual(output.strip(), "5")
 
@@ -70,7 +70,7 @@ class FallbackConfigTests(unittest.TestCase):
             with self.subTest(raw_value=raw_value):
                 output = subprocess.check_output(
                     [sys.executable, "-c",
-                     "import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
+                     "from adapters.ctf import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
                     cwd=str(root), env=environment, text=True)
                 self.assertEqual(output.strip(), expected)
 

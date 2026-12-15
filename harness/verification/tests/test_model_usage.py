@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-spec = importlib.util.spec_from_file_location("model_usage_agent", ROOT / "champion_agent.py")
+spec = importlib.util.spec_from_file_location("model_usage_agent", ROOT / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 

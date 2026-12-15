@@ -28,7 +28,7 @@ from agent_runtime.policy import CapabilityPolicy
 from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
 
 _agent_spec = importlib.util.spec_from_file_location(
-    "local_chat_workspace_agent", Path(__file__).resolve().parents[3] / "champion_agent.py")
+    "local_chat_workspace_agent", Path(__file__).resolve().parents[3] / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")
 workspace_agent = importlib.util.module_from_spec(_agent_spec)
 _agent_spec.loader.exec_module(workspace_agent)
 

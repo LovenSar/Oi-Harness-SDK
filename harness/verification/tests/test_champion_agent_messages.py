@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-import champion_agent as agent
+from adapters.ctf import champion_agent as agent
 from agent_runtime.orchestration import MailboxStore
 
 

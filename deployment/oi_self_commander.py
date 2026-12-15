@@ -262,7 +262,7 @@ def run_worker(work: Path, allow_submit: bool, timeout: int) -> dict[str, Any]:
     log_path = work / "worker.log"
     with log_path.open("a", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            [sys.executable, str(SELF / "champion_agent.py")],
+            [sys.executable, str(SELF / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")],
             cwd=str(work), env=worker_env(work, allow_submit, timeout),
             stdout=log, stderr=subprocess.STDOUT,
         )

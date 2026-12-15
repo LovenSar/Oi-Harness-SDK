@@ -12,7 +12,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 from harness.tools import verify_package as verifier
 
-ROOT_FILES = ['gateway.py', 'champion_agent.py',
+ROOT_FILES = ['gateway.py',
               'launcher_support.py', 'agent_broker.py', 'execution_gateway.py',
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md']

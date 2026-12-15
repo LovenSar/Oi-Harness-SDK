@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path.write_text(
                 json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
             return 0
-    import champion_agent
+    from adapters.ctf import champion_agent
 
     result = champion_agent.run_agent(task)
     out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2),

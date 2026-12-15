@@ -76,7 +76,7 @@ COPY knowledge_local/corpus/ /app/knowledge_local/corpus/
 COPY knowledge_local/index/knowledge.sqlite /app/knowledge_local/index/knowledge.sqlite
 COPY knowledge_local/manifest.json /app/knowledge_local/manifest.json
 RUN python3 -c "import sqlite3; con=sqlite3.connect('/app/knowledge_local/index/knowledge.sqlite'); docs=con.execute('select count(*) from docs').fetchone()[0]; chunks=con.execute('select count(*) from chunks').fetchone()[0]; assert docs > 0 and chunks > 0, (docs, chunks); print('KB index', docs, 'docs', chunks, 'chunks')"
-COPY champion_agent.py /app/agent.py
+COPY harness/src/adapters/ctf/champion_agent.py /app/agent.py
 COPY harness/src/ /app/
 COPY harness/knowledge/skills/ /app/knowledge/skills/
 COPY brain/aovs/http_transport.py /app/brain/aovs/http_transport.py

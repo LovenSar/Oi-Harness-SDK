@@ -23,7 +23,10 @@ from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 
-_SOURCE_ROOT = Path(__file__).resolve().parent / "harness" / "src"
+_AGENT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = (_AGENT_DIR.parents[3] if _AGENT_DIR.parts[-4:] == ("harness", "src", "adapters", "ctf")
+              else _AGENT_DIR)
+_SOURCE_ROOT = _REPO_ROOT / "harness" / "src"
 if _SOURCE_ROOT.is_dir() and str(_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(_SOURCE_ROOT))
 
@@ -220,7 +223,7 @@ def _load_local_env():
     copy .env, and a challenge-controlled workdir must not be able to inject
     runtime variables.  Existing process variables always win.
     """
-    path = Path(__file__).resolve().parent / ".env"
+    path = _REPO_ROOT / ".env"
     if path.is_file():
         _load_env_file(path)
 
@@ -292,7 +295,7 @@ _forward_champion_oi_env()
 
 def _env_path(name: str, default: str) -> Path:
     """Resolve a configured path; relative values belong to the repo root."""
-    return resolve_env_path(name, default, Path(__file__).resolve().parent)
+    return resolve_env_path(name, default, _REPO_ROOT)
 
 
 LLM_SESSION_ID = os.environ.get("LLM_SESSION_ID") or uuid.uuid4().hex
