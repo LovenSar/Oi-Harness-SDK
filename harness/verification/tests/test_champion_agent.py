@@ -442,7 +442,7 @@ class AgentLoopTests(unittest.TestCase):
             self.assertEqual(os.environ["LLM_BASE_URL"], "https://file.invalid/v1")
 
     def test_shared_env_parser_skips_invalid_keys_and_strips_quotes(self):
-        from runtime_support import parse_env_file
+        from oi_core.storage.atomic import parse_env_file
         env_file = self.root / ".env"
         env_file.write_text(
             "# comment\nBAD KEY=1\nexport GOOD_QUOTED='v1'\nGOOD_PLAIN=v2\n",

@@ -20,7 +20,7 @@ import threading
 import time
 
 from vocabulary import normalize, is_canonical
-from runtime_support import redact, trial_records, read_artifact
+from oi_core.storage.atomic import redact, trial_records, read_artifact
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cortex_fact (

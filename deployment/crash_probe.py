@@ -24,7 +24,7 @@ SCENARIOS=('atomic_before_replace','atomic_after_replace','budget_reserved',
 def environment(workspace):
     env={key:value for key,value in os.environ.items()
          if not key.startswith(('CORTEX_','CTFY_','LLM_','OPENAI_','AOVS_','RESEARCH_'))}
-    env.update(PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1',PYTHONUTF8='1',
+    env.update(PYTHONPATH=os.pathsep.join([str(ROOT / "harness" / "src"), str(ROOT)]),PYTHONDONTWRITEBYTECODE='1',PYTHONUTF8='1',
                CORTEX_STATE_DIR=str(workspace/'state'),CORTEX_RUNS_DIR=str(workspace/'runs'),
                CORTEX_DAILY_MODEL_CALLS='1')
     return env
@@ -32,7 +32,8 @@ def environment(workspace):
 
 def child(scenario,workspace):
     sys.path.insert(0,str(ROOT))
-    from runtime_support import StateLock,atomic_json
+    sys.path.insert(0,str(ROOT / "harness" / "src"))
+    from oi_core.storage.atomic import StateLock,atomic_json
     def pause():
         (workspace/'ready').write_text(scenario,encoding='utf-8')
         while True:time.sleep(1)
@@ -102,7 +103,8 @@ def child(scenario,workspace):
 
 def check(scenario,workspace):
     sys.path.insert(0,str(ROOT))
-    from runtime_support import StateLock,read_artifact
+    sys.path.insert(0,str(ROOT / "harness" / "src"))
+    from oi_core.storage.atomic import StateLock,read_artifact
     if scenario.startswith('atomic_'):
         expected='old' if scenario=='atomic_before_replace' else 'new'
         if read_artifact(workspace/'state.json')['generation']!=expected:
@@ -182,7 +184,8 @@ def run_scenario(scenario):
                 time.sleep(.01)
             if scenario=='state_lock':
                 sys.path.insert(0,str(ROOT))
-                from runtime_support import StateLock
+                sys.path.insert(0,str(ROOT / "harness" / "src"))
+                from oi_core.storage.atomic import StateLock
                 try:other=StateLock(workspace/'dispatcher.lock')
                 except RuntimeError:pass
                 else:

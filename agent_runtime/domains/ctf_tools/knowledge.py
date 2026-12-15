@@ -23,8 +23,8 @@ except ImportError:  # pragma: no cover - 精简安装环境
     _kb_normalize_query = None
 
 try:
-    from runtime_support import read_artifact as _read_artifact
-    from runtime_support import resolve_env_path as _resolve_env_path
+    from oi_core.storage.atomic import read_artifact as _read_artifact
+    from oi_core.storage.atomic import resolve_env_path as _resolve_env_path
 except ImportError:  # pragma: no cover - 精简安装环境
     def _read_artifact(path, maximum: int = 2 * 1024 * 1024) -> dict:
         import json

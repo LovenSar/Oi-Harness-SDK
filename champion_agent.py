@@ -59,7 +59,7 @@ def _forward_champion_oi_env() -> None:
 
 _forward_champion_oi_env()
 
-from runtime_support import (atomic_json, parse_env_file, read_artifact,
+from oi_core.storage.atomic import (atomic_json, parse_env_file, read_artifact,
                              redact, resolve_env_path, trial_records)
 from http_support import HTTP_TIMING, current_timing, request_json
 

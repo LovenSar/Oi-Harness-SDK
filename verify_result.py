@@ -1,5 +1,5 @@
 """Persist platform receipts outside every solver mount; candidates cannot claim success."""
-from runtime_support import atomic_json, read_artifact, valid_id
+from oi_core.storage.atomic import atomic_json, read_artifact, valid_id
 
 
 def required_questions(meta):

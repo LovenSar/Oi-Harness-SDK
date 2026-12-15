@@ -30,7 +30,7 @@
 - 不重写 `gateway.py`、`cortex.py` 和 CTFY-0001 平台契约。
 - 不改变 `result.json` schema 3 的语义，不改变平台提交路径。
 - 不在本阶段训练或微调模型。
-- 不引入 LangGraph、CrewAI 等重型框架作为主链；用轻量状态机加现有 `runtime_support`，避免镜像膨胀和调试成本。
+- 不引入 LangGraph、CrewAI 等重型框架作为主链；用轻量状态机加现有 `oi_core.storage.atomic`，避免镜像膨胀和调试成本。
 - 不把 AWD/AD/云渗透作为第一阶段目标；先保证 CTF Arena 主链稳定。
 
 ## 2. 目标架构

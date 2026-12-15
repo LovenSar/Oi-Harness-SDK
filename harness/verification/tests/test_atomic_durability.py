@@ -5,16 +5,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import runtime_support
+from oi_core.storage import atomic
 
 
 class AtomicDurabilityTests(unittest.TestCase):
     def test_complete_json_replaces_existing_state(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'state.json'
-            runtime_support.atomic_json(path, {'old': True})
-            runtime_support.atomic_json(path, {'new': 2})
-            self.assertEqual(runtime_support.read_artifact(path), {'new': 2})
+            atomic.atomic_json(path, {'old': True})
+            atomic.atomic_json(path, {'new': 2})
+            self.assertEqual(atomic.read_artifact(path), {'new': 2})
             self.assertEqual([p.name for p in path.parent.iterdir()], ['state.json'])
 
     @unittest.skipIf(os.name == 'nt', 'Directory fsync requires POSIX')
@@ -32,9 +32,9 @@ class AtomicDurabilityTests(unittest.TestCase):
                 events.append('replace')
                 return original_replace(source, target)
 
-            with patch.object(runtime_support.os, 'fsync', side_effect=sync), \
-                    patch.object(runtime_support.os, 'replace', side_effect=replace):
-                runtime_support.atomic_json(path, {'receipt': 'accepted'})
+            with patch.object(atomic.os, 'fsync', side_effect=sync), \
+                    patch.object(atomic.os, 'replace', side_effect=replace):
+                atomic.atomic_json(path, {'receipt': 'accepted'})
             self.assertEqual(events, ['sync', 'replace', 'sync'])
 
 

@@ -415,7 +415,7 @@ class RestoreSmokeTests(unittest.TestCase):
         # Docker mount/ownership behavior still belongs to the opt-in Docker run.
         from cortex import Cortex
         from deployment import volume_archive
-        from runtime_support import atomic_json
+        from oi_core.storage.atomic import atomic_json
 
         def program(code, *arguments):
             output = io.StringIO()

@@ -128,7 +128,7 @@ finally:w.close()
 GATEWAY_RESTORE_SEED = '''import json,sys,time
 from pathlib import Path
 from cortex import Cortex
-from runtime_support import atomic_json
+from oi_core.storage.atomic import atomic_json
 state,runs=Path(sys.argv[1]),Path(sys.argv[2])
 jobs=json.loads((state/'jobs.json').read_text('utf-8'))
 completed=jobs[sys.argv[3]]

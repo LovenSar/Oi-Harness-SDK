@@ -12,7 +12,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 import verify_package as verifier
 
-ROOT_FILES = ['cortex.py', 'gateway.py', 'champion_agent.py', 'vocabulary.py', 'runtime_support.py',
+ROOT_FILES = ['cortex.py', 'gateway.py', 'champion_agent.py', 'vocabulary.py',
               'http_support.py', 'launcher_support.py', 'agent_broker.py', 'execution_gateway.py', 'verify_result.py',
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md', 'verify_package.py']

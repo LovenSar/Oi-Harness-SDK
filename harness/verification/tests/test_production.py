@@ -10,7 +10,7 @@ from unittest.mock import patch
 import champion_agent as agent
 from cortex import Cortex
 from http_support import request_json
-from runtime_support import StateLock, read_artifact
+from oi_core.storage.atomic import StateLock, read_artifact
 from verify_result import record_submission
 
 
