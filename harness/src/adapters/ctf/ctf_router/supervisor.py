@@ -2480,10 +2480,8 @@ class RouterSupervisor:
         self.board.emit_event("challenge_reassigned", {
             "challenge_code": code, "worker_id": new_worker,
             "lease_id": new_lease.lease_id, "reason": reason})
-        fresh = (code in self._force_fresh
-                 or not self._has_prior_context(code))
         if self._start_handle(self._worker_task(
-                challenge, new_worker, intent, fresh=fresh, resume=not fresh,
+                challenge, new_worker, intent, fresh=True, resume=False,
                 dossier=dossier.to_dict())) is None:
             self.board.release_lease(new_lease.lease_id,
                                      reason="handoff_worker_start_failed")

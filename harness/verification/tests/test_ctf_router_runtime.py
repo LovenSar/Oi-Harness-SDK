@@ -3,11 +3,13 @@ from __future__ import annotations
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -551,6 +553,53 @@ def test_handoff_clears_the_previous_workers_context_usage(board):
 
     assert supervisor.handoff("C1", reason="test_handoff") is True
     assert supervisor._context_tokens["C1"] == 0
+
+
+def test_explicit_handoff_starts_fresh_and_archives_runtime_state(
+        board, tmp_path):
+    seed(board, ["C1"])
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), work_root=tmp_path)
+    supervisor.tick()
+
+    prior_fact = Fact(
+        fact_id="fact-C1-prior-service", challenge_code="C1",
+        kind="observation", statement="The prior probe received a response.",
+        evidence_ref="probe.txt", source_worker="worker-1")
+    board.add_fact(prior_fact)
+    supervisor._reports["C1"] = [WorkerReport(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id=worker.starts[0].intent_id, status="progress",
+        facts=(prior_fact,), output_summary="The prior probe received a response.")]
+
+    work = worker.starts[0].work_dir
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "runtime_state.json").write_text(
+        json.dumps({"challenge": "old"}), encoding="utf-8")
+    with closing(sqlite3.connect(work / "runtime.sqlite3")) as runtime_db:
+        runtime_db.execute("CREATE TABLE prior_runtime (value TEXT)")
+        runtime_db.execute(
+            "INSERT INTO prior_runtime VALUES (?)", ("old-session",))
+        runtime_db.commit()
+
+    assert supervisor.handoff("C1", reason="explicit_handoff") is True
+
+    task = worker.starts[-1]
+    assert task.fresh is True
+    assert task.resume is False
+    assert "The prior probe received a response." in json.dumps(task.dossier)
+    _prepare_work_dir(task.work_dir, task)
+
+    history = work / "history" / task.intent_id
+    assert not (work / "runtime_state.json").exists()
+    assert not (work / "runtime.sqlite3").exists()
+    assert json.loads((history / "runtime_state.json").read_text(
+        encoding="utf-8"))["challenge"] == "old"
+    with closing(sqlite3.connect(history / "runtime.sqlite3")) as archived_db:
+        assert archived_db.execute(
+            "SELECT value FROM prior_runtime").fetchone() == ("old-session",)
 
 
 def test_keep_alive_router_resumes_after_task_finished(board):
