@@ -107,7 +107,7 @@ RATCHET: dict[str, dict[str, int]] = {
         "harness/src/agent_runtime/domains/ctf_router/board.py": 1,
         "brain/aovs/store.py": 2,
         "brain/app.py": 1,
-        "cortex.py": 1,
+        "harness/src/adapters/ctf/cortex.py": 1,
         "harness/src/oi_core/observability/metrics.py": 1,
         "harness/src/oi_core/observability/trace_stream.py": 1,
         "harness/src/oi_core/storage/_core.py": 1,

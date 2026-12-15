@@ -413,7 +413,7 @@ class RestoreSmokeTests(unittest.TestCase):
     def test_fixture_programs_and_inspector_cover_real_local_archive_and_recovery(self):
         # This validates the exact helper programs against real databases/archives;
         # Docker mount/ownership behavior still belongs to the opt-in Docker run.
-        from cortex import Cortex
+        from adapters.ctf.cortex import Cortex
         from deployment import volume_archive
         from oi_core.storage.atomic import atomic_json
 

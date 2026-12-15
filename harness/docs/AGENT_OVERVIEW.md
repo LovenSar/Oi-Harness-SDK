@@ -12,7 +12,7 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 管理页面与研究工作台（brain/）
         │ 经过内部认证的任务请求
         ▼
-可信网关（gateway.py、cortex.py、agent_broker.py）
+可信网关（gateway.py、harness/src/adapters/ctf/cortex.py、agent_broker.py）
         │ 固定镜像、限时和单任务能力
         ▼
 短生命周期解题容器（champion_agent.py）
@@ -28,7 +28,7 @@ Oi-CTF-Harness 包含 CTF 解题运行链路、研究工作台与任务网关，
 | 路径 | 职责 | 开发时先看 |
 | --- | --- | --- |
 | `champion_agent.py`、`agent_broker.py` | 解题循环、模型请求与任务能力约束 | `harness/verification/tests/test_champion_agent.py`、`harness/verification/tests/test_production.py` |
-| `gateway.py`、`cortex.py`、`execution_gateway.py` | 排队、持久状态、执行隔离、回执收割 | `harness/verification/tests/test_gateway.py`、`harness/verification/tests/test_cortex.py`、`harness/verification/tests/test_broker_lifecycle.py` |
+| `gateway.py`、`harness/src/adapters/ctf/cortex.py`、`execution_gateway.py` | 排队、持久状态、执行隔离、回执收割 | `harness/verification/tests/test_gateway.py`、`harness/verification/tests/test_harness/src/adapters/ctf/cortex.py`、`harness/verification/tests/test_broker_lifecycle.py` |
 | `brain/aovs/`、`brain/app.py` | 本地研究工作台、Web 服务、研究任务和工作区 | `brain/README.md`、`brain/tests/` |
 | `compose.yaml`、`deployment/` | 唯一生产部署入口，以及构建、发布、备份、恢复和离线验证 | `docs/RELEASE_ACCEPTANCE.md`、`deployment/validate.py` |
 | `knowledge/`、`knowledge/knowledge_engine/` | 解题镜像知识资料；独立的知识图谱导入、存储和查询代码 | `knowledge/knowledge_engine/tests/`、`harness/verification/tests/test_kb_local.py` |

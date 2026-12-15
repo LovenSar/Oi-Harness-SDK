@@ -27,7 +27,7 @@ flowchart TB
         A["adapters/ctf/ · harness/src/agent_runtime/domains/ · 领域工具与提交适配器"]
     end
     subgraph L3["编排与工作台层（Harness）"]
-        H["gateway.py · cortex.py · champion_agent.py · main.py · brain/aovs/"]
+        H["gateway.py · harness/src/adapters/ctf/cortex.py · champion_agent.py · main.py · brain/aovs/"]
         C["tools/ (arch_guard.py · local_harness.py · web_chat/) · harness/tools/kb/ · harness/verification/bench/"]
     end
     H --> A --> K
@@ -42,7 +42,7 @@ flowchart TB
 | `harness/src/oi_core/` | 领域无关执行内核（`oi-sdk` `0.2.0`）：轮次循环、契约、权限、SQLite 状态账本、可观测性、`httpx`+`orjson` 传输层与版本声明 |
 | `harness/src/adapters/`、`harness/src/agent_runtime/` | 领域适配器与兼容层（CTF 路由器/工具/提交适配器等） |
 | `brain/aovs/` | 工作台、研究引擎、网页界面、预算、证据、无人值守调度 |
-| `gateway.py`、`cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
+| `gateway.py`、`harness/src/adapters/ctf/cortex.py` | 任务状态、恢复、持久图谱、平台回执 |
 | `agent_broker.py`、`champion_agent.py` | 有限任务授权、模型代理、核心运行时入口与薄装配 |
 | `tools/` | 架构棘轮门禁（`arch_guard.py`）、本地测试桩（`local_harness.py` / `web_chat/`） |
 | `harness/verification/bench/` | 离线消融与性能基准（`ablation.py`、`loop_perf.py`、`kb_benchmark.py`、`kb_ablation.py`） |

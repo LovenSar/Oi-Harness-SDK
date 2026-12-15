@@ -80,7 +80,7 @@ def child(scenario,workspace):
         service.backup(archive)
     else:
         import gateway as gw
-        from cortex import Cortex
+        from adapters.ctf.cortex import Cortex
         from adapters.ctf.platform_receipts import record_submission
         gw.STATE_DIR.mkdir(parents=True,exist_ok=True)
         gw.RUNS_DIR.mkdir(parents=True,exist_ok=True)
@@ -148,7 +148,7 @@ def check(scenario,workspace):
             return {'previous_archive_preserved':True,'startup_scratch_reclaimed':True}
         finally:service.close()
     import gateway as gw
-    from cortex import Cortex
+    from adapters.ctf.cortex import Cortex
     gw.cx=Cortex(gw.DB_PATH)
     try:
         gw.load_jobs()

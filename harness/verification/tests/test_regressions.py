@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cortex import Cortex, _clip
+from adapters.ctf.cortex import Cortex, _clip
 from oi_core.storage.atomic import atomic_json, valid_id
 from test_cortex import META
 from test_champion_agent import setup_env, agent

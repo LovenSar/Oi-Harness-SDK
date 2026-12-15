@@ -19,7 +19,7 @@ import sqlite3
 import threading
 import time
 
-from vocabulary import normalize, is_canonical
+from .vocabulary import normalize, is_canonical
 from oi_core.storage.atomic import redact, trial_records, read_artifact
 
 SCHEMA = """

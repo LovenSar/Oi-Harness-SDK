@@ -17,8 +17,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from cortex import Cortex, _etld1, _clip           # noqa: E402
-from vocabulary import normalize                    # noqa: E402
+from adapters.ctf.cortex import Cortex, _etld1, _clip           # noqa: E402
+from adapters.ctf.vocabulary import normalize                    # noqa: E402
 
 META = {"category": "web", "tags": ["jwt", "xss"], "description": "auth bypass with jwt tokens",
         "questions": [{"id": "flag"}]}

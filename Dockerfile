@@ -79,7 +79,6 @@ RUN python3 -c "import sqlite3; con=sqlite3.connect('/app/knowledge_local/index/
 COPY champion_agent.py /app/agent.py
 COPY harness/src/ /app/
 COPY harness/knowledge/skills/ /app/knowledge/skills/
-COPY vocabulary.py /app/vocabulary.py
 COPY brain/aovs/http_transport.py /app/brain/aovs/http_transport.py
 RUN mkdir -p /opt/build-info \
     && pip3 freeze --all > /opt/build-info/python-packages.txt \
