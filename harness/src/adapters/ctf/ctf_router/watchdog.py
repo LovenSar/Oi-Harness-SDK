@@ -11,6 +11,7 @@ Run standalone with ``python -m adapters.ctf.ctf_router.watchdog
 """
 from __future__ import annotations
 
+import argparse
 import ctypes
 import json
 import os
@@ -528,3 +529,40 @@ class RouterWatchdog:
             print(line, file=stream, flush=True)
         except (OSError, ValueError):
             pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Load a watchdog spec and supervise its router process."""
+    parser = argparse.ArgumentParser(
+        description="Supervise a CTF router process.")
+    parser.add_argument(
+        "--spec", required=True,
+        help="path to the JSON watchdog spec written by the launcher")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    try:
+        with Path(args.spec).expanduser().open("r", encoding="utf-8") as stream:
+            value = json.load(stream)
+    except OSError:
+        print("cannot read watchdog spec file", file=sys.stderr)
+        return 2
+    except (UnicodeError, json.JSONDecodeError):
+        print("watchdog spec must contain valid UTF-8 JSON", file=sys.stderr)
+        return 2
+
+    if not isinstance(value, Mapping):
+        print("watchdog spec JSON must be an object", file=sys.stderr)
+        return 2
+    try:
+        spec = WatchdogSpec.from_mapping(value)
+    except (TypeError, ValueError, OverflowError):
+        print("watchdog spec has invalid fields", file=sys.stderr)
+        return 2
+    return int(RouterWatchdog(spec).run())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

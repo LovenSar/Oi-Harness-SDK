@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 from adapters.ctf.ctf_router.watchdog import (
     RouterWatchdog, WatchdogSpec, pid_alive,
@@ -425,3 +428,51 @@ def test_pid_alive_checks_exit_code_not_just_handle():
     import os
     assert pid_alive(os.getpid()) is True
     assert pid_alive(99_999_999) is False
+
+
+def _run_watchdog_module(*args: str) -> subprocess.CompletedProcess[str]:
+    source_root = Path(__file__).resolve().parents[2] / "src"
+    return subprocess.run(
+        [sys.executable, "-m", "adapters.ctf.ctf_router.watchdog", *args],
+        cwd=source_root, capture_output=True, text=True, timeout=20,
+        check=False)
+
+
+def test_watchdog_module_cli_loads_spec_and_enters_supervision(tmp_path):
+    status_path = tmp_path / "router_status.json"
+    state_path = tmp_path / "watchdog_state.json"
+    stop_path = tmp_path / "watchdog.stop"
+    spec_path = tmp_path / "watchdog.json"
+    stop_path.write_text("stop", encoding="utf-8")
+    spec_path.write_text(json.dumps({
+        "argv": ["unused-router-command"],
+        "cwd": str(tmp_path),
+        "status_path": str(status_path),
+        "state_path": str(state_path),
+        "log_path": str(tmp_path / "router.log"),
+        "stop_path": str(stop_path),
+    }), encoding="utf-8")
+
+    completed = _run_watchdog_module("--spec", str(spec_path))
+
+    assert completed.returncode == 0, completed.stderr
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["last_action"] == "stop_requested"
+
+
+def test_watchdog_module_cli_rejects_missing_spec():
+    completed = _run_watchdog_module()
+    assert completed.returncode != 0
+    assert "--spec" in completed.stderr
+
+
+def test_watchdog_module_cli_rejects_unreadable_or_invalid_spec(tmp_path):
+    missing = _run_watchdog_module("--spec", str(tmp_path / "missing.json"))
+    assert missing.returncode != 0
+    assert "cannot read watchdog spec file" in missing.stderr
+
+    bad_spec_path = tmp_path / "bad.json"
+    bad_spec_path.write_text(json.dumps({"argv": []}), encoding="utf-8")
+    invalid = _run_watchdog_module("--spec", str(bad_spec_path))
+    assert invalid.returncode != 0
+    assert "watchdog spec has invalid fields" in invalid.stderr
