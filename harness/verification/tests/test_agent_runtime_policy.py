@@ -131,7 +131,7 @@ class ReadOnlyModeTests(unittest.TestCase):
         self.assertEqual(
             {item.value for item in PolicyAction},
             {"allow", "deny", "require_approval"})
-        root = Path(__file__).resolve().parents[3] / "agent_runtime" / "policy"
+        root = Path(__file__).resolve().parents[3] / "harness" / "src" / "oi_core" / "policy"
         text = "\n".join(path.read_text(encoding="utf-8")
                          for path in root.glob("*.py"))
         for token in ("pre_plan", "prePlan", "enter_plan", "exit_plan", "plan_mode"):
@@ -169,7 +169,7 @@ class DenyRuleTests(unittest.TestCase):
         self.assertFalse(command_matches(linux, windows))
         self.assertTrue(command_matches(windows, windows))
         self.assertFalse(command_matches(windows, linux))
-        source = (Path(__file__).resolve().parents[3] / "agent_runtime" / "policy"
+        source = (Path(__file__).resolve().parents[3] / "harness" / "src" / "oi_core" / "policy"
                   / "deny_rules.py").read_text(encoding="utf-8")
         self.assertNotIn("os.sep", source)
         self.assertNotIn("os.name", source)
