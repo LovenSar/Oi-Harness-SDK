@@ -191,6 +191,13 @@ class ModelEventHook:
             pass
 
 
+def _lower_reasoning_effort(effort: str, empty_streak: int) -> str:
+    for _ in range(min(empty_streak, 3)):
+        effort = {"max": "high", "high": "medium",
+                  "medium": "low", "low": ""}.get(effort.lower(), effort)
+    return effort
+
+
 class ModelClient:
     """显式依赖装配的模型客户端；core 装配注入，champion 薄包装复用。"""
 
@@ -339,6 +346,7 @@ class ModelClient:
         *,
         cancel_event: Any = None,
         deadline: float | None = None,
+        reasoning_effort: str | None = None,
     ) -> tuple[str, Any]:
         self.reasoning.clear()
         self.last_finish_reason = ""
@@ -387,13 +395,12 @@ class ModelClient:
                                           "content": "开始执行任务。"}]
         payload: dict[str, Any] = {"model": model, "messages": messages,
                                    "max_tokens": max_tokens}
-        effort = env.get("LLM_REASONING_EFFORT", "")
-        if effort and self._empty_streak > 0:
+        effort = (env.get("LLM_REASONING_EFFORT", "")
+                  if reasoning_effort is None else reasoning_effort)
+        if effort and self._empty_streak > 0 and reasoning_effort is None:
             # 连续空内容（纯思考无正文）时按连续次数渐进降推理强度，让模型产出
             # 正文/工具调用，而不是原样重发同一高推理请求空转。
-            for _ in range(min(self._empty_streak, 3)):
-                effort = {"max": "high", "high": "medium",
-                          "medium": "low", "low": ""}.get(effort.lower(), effort)
+            effort = _lower_reasoning_effort(effort, self._empty_streak)
         if effort:
             payload["reasoning_effort"] = effort
         headers = self._session_headers(base, self._session_id) if self._session_headers else None
@@ -441,7 +448,8 @@ class ModelClient:
                  attempt_guard: Callable[[], bool] | None = None,
                  deadline: float | None = None,
                  once_fn: Callable[..., tuple[str, Any]] | None = None,
-                 stream: bool = False) -> tuple[str, Any]:
+                 stream: bool = False,
+                 reasoning_effort: str | None = None) -> tuple[str, Any]:
         # D8 协议预留：stream 签名已就位但当前恒按整响应处理，不向请求体写 stream:true。
         max_tokens = max_tokens or self.max_tokens
         timeout = timeout or self.timeout
@@ -449,6 +457,10 @@ class ModelClient:
         last: Any = ""
         if not self.meter.active_var.get():
             self.meter.begin()
+        isolated_empty_streak = reasoning_effort is not None
+        previous_empty_streak = self._empty_streak
+        if isolated_empty_streak:
+            self._empty_streak = 0
         try:
             for attempt in range(self.retries):
                 if cancel_event is not None and cancel_event.is_set():
@@ -474,7 +486,14 @@ class ModelClient:
                 )
                 ctx_token = _REQUEST_CTX.set((cancel_event, deadline))
                 try:
-                    content, err = once(messages, max_tokens, request_timeout)
+                    if reasoning_effort is None:
+                        content, err = once(messages, max_tokens, request_timeout)
+                    else:
+                        attempt_effort = _lower_reasoning_effort(
+                            reasoning_effort, self._empty_streak)
+                        content, err = once(
+                            messages, max_tokens, request_timeout,
+                            reasoning_effort=attempt_effort)
                 except RequestCancelledError:
                     return "", "[CANCELLED]"
                 except Exception as exc:
@@ -552,5 +571,7 @@ class ModelClient:
                         self._time.sleep(delay)
             return "", last
         finally:
+            if isolated_empty_streak:
+                self._empty_streak = previous_empty_streak
             self.meter.finalize_duration(self._time)
             self.meter.end()

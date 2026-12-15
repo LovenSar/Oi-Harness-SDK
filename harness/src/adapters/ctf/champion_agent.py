@@ -826,17 +826,25 @@ def _fallback_model_client():
     return client
 
 
-def _llm_fallback_once(messages, max_tokens, timeout):
-    return _fallback_model_client().once(messages, max_tokens, timeout)
+def _llm_fallback_once(messages, max_tokens, timeout, *, reasoning_effort=None):
+    client = _fallback_model_client()
+    if reasoning_effort is None:
+        return client.once(messages, max_tokens, timeout)
+    return client.once(messages, max_tokens, timeout,
+                       reasoning_effort=reasoning_effort)
 
 
 def llm_fallback(messages, max_tokens=None, timeout=None, cancel_event=None,
-                 attempt_guard=None, deadline=None):
+                 attempt_guard=None, deadline=None, reasoning_effort=None):
     """Call the fallback model through the same retry/transport contract."""
-    return _fallback_model_client().complete(
-        messages, max_tokens=max_tokens, timeout=timeout,
-        cancel_event=cancel_event, attempt_guard=attempt_guard, deadline=deadline,
-        once_fn=_llm_fallback_once)
+    request_options = {
+        "max_tokens": max_tokens, "timeout": timeout,
+        "cancel_event": cancel_event, "attempt_guard": attempt_guard,
+        "deadline": deadline, "once_fn": _llm_fallback_once,
+    }
+    if reasoning_effort is not None:
+        request_options["reasoning_effort"] = reasoning_effort
+    return _fallback_model_client().complete(messages, **request_options)
 
 
 def set_model_event_hook(hook):
@@ -926,8 +934,12 @@ def _tag_model_timing(**fields):
         timing.update(fields)
 
 
-def _llm_once(messages, max_tokens, timeout):
-    return _default_model_client().once(messages, max_tokens, timeout)
+def _llm_once(messages, max_tokens, timeout, *, reasoning_effort=None):
+    client = _default_model_client()
+    if reasoning_effort is None:
+        return client.once(messages, max_tokens, timeout)
+    return client.once(messages, max_tokens, timeout,
+                       reasoning_effort=reasoning_effort)
 
 
 def _merge_model_timing(timing):
@@ -935,11 +947,15 @@ def _merge_model_timing(timing):
 
 
 def llm(messages, max_tokens=None, timeout=None, cancel_event=None, attempt_guard=None,
-        deadline=None):
-    return _default_model_client().complete(
-        messages, max_tokens=max_tokens, timeout=timeout,
-        cancel_event=cancel_event, attempt_guard=attempt_guard, deadline=deadline,
-        once_fn=_llm_once)
+        deadline=None, reasoning_effort=None):
+    request_options = {
+        "max_tokens": max_tokens, "timeout": timeout,
+        "cancel_event": cancel_event, "attempt_guard": attempt_guard,
+        "deadline": deadline, "once_fn": _llm_once,
+    }
+    if reasoning_effort is not None:
+        request_options["reasoning_effort"] = reasoning_effort
+    return _default_model_client().complete(messages, **request_options)
 
 
 

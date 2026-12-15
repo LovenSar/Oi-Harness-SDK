@@ -274,6 +274,97 @@ class CTFRunAdapterTests(unittest.TestCase):
             "CORTEX_AGENT_URL": "", "CORTEX_AGENT_TOKEN": "",
         }, clear=False)
 
+    def test_champion_llm_wrappers_forward_reasoning_override(self):
+        received = []
+
+        class FakeModelClient:
+            def complete(self, messages, **kwargs):
+                return kwargs["once_fn"](
+                    messages, kwargs.get("max_tokens") or 1,
+                    kwargs.get("timeout") or 1,
+                    reasoning_effort=kwargs.get("reasoning_effort"))
+
+            def once(self, _messages, _max_tokens, _timeout, *,
+                     reasoning_effort=None):
+                received.append(reasoning_effort)
+                return "answer", None
+
+        client = FakeModelClient()
+        with patch.object(agent, "_default_model_client", return_value=client):
+            self.assertEqual(agent.llm([], reasoning_effort=""), ("answer", None))
+        with patch.object(agent, "_fallback_model_client", return_value=client):
+            self.assertEqual(
+                agent.llm_fallback([], reasoning_effort=""), ("answer", None))
+
+        self.assertEqual(received, ["", ""])
+
+    def test_planner_uses_independent_budget_and_omits_worker_reasoning_effort(self):
+        planner_limits = []
+        llm_requests = []
+
+        def mock_llm(_messages, *, attempt_guard=None, cancel_event=None,
+                     deadline=None, max_tokens=None, timeout=None,
+                     reasoning_effort=None):
+            llm_requests.append({
+                "max_tokens": max_tokens,
+                "reasoning_effort": reasoning_effort,
+            })
+            return "a short plan", None
+
+        def run_planner(**kwargs):
+            planner_limits.append(kwargs["max_output_tokens"])
+            kwargs["complete"]([], max_tokens=kwargs["max_output_tokens"])
+            return SimpleNamespace(
+                status="completed", request_attempts=1, usage_complete=True,
+                input_tokens=5, output_tokens=4, turns=1, plan="a short plan")
+
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(
+            estimate_tokens=lambda _messages, _output: 0,
+            llm=mock_llm,
+            run_planner=run_planner,
+            begin_model_usage=lambda: None,
+            usage_snapshot=lambda: {},
+            end_model_usage=lambda: None,
+            log=lambda _message: None,
+            planner_message=lambda _session, _turn, plan: {
+                "role": "assistant", "content": plan},
+        )
+        adapter.messages = [{"role": "user", "content": "solve"}]
+        adapter.request_budget = SimpleNamespace(
+            max_tokens=None, tokens_remaining=None)
+        adapter.limits = SimpleNamespace(llm_max_tokens=128_000)
+        adapter.session_id = "planner-test-session"
+        adapter.journal = SimpleNamespace(store=object())
+        adapter.journal_metadata = {}
+        adapter.context_tokens = 128_000
+        adapter.cancel_event = threading.Event()
+        adapter.deadline = None
+        adapter.work_dir = self.root
+        adapter.request_attempts = 0
+        adapter.input_usage_complete = True
+        adapter.input_tokens = 0
+        adapter.output_usage_complete = True
+        adapter.output_tokens = 0
+        adapter.model_calls = 0
+        adapter.base_model_calls = 0
+        adapter.state = SimpleNamespace(
+            model_calls=0, last_replan_turn=-1, replan_count=0,
+            note_observation=lambda _text: None)
+        adapter.checkpointed_budget = SimpleNamespace(
+            checkpoint=lambda: True, error=False)
+        adapter.limit = 0
+        adapter._advance = lambda: None
+
+        adapter._planner_side_path(1)
+
+        self.assertEqual(planner_limits, [4096])
+        self.assertGreater(planner_limits[0], 1400)
+        self.assertEqual(llm_requests, [{
+            "max_tokens": 4096,
+            "reasoning_effort": "",
+        }])
+
     def test_driver_runs_whole_ctf_run_to_completed(self):
         script = iter([
             '{"tool": "bash", "command": "cat attachments/flag.txt", "timeout": 10}'

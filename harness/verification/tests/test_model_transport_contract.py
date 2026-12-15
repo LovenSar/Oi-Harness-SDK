@@ -435,6 +435,104 @@ def test_ctf_model_client_empty_string_vs_content_and_tool_call_empty_streak():
     assert seen_efforts == ["high", "medium", "low", "high", "medium"]
 
 
+def _reasoning_test_client(transport, *, retries=1):
+    class FastTime:
+        @staticmethod
+        def monotonic():
+            return time.monotonic()
+
+        @staticmethod
+        def sleep(_seconds):
+            return None
+
+    return ModelClient(
+        transport=transport,
+        environ={
+            "LLM_API_KEY": object(),
+            "LLM_MODEL": "reasoning-contract-test",
+            "LLM_BASE_URL": "https://example.invalid/v1",
+            "LLM_REASONING_EFFORT": "max",
+        },
+        retries=retries,
+        time_module=FastTime(),
+    )
+
+
+def _reasoning_response(content):
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+def test_model_client_default_reasoning_effort_uses_environment_max():
+    payloads = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        payloads.append(dict(payload))
+        return _reasoning_response("answer")
+
+    client = _reasoning_test_client(transport)
+
+    content, error = client.once([], 128, 10)
+
+    assert (content, error) == ("answer", None)
+    assert payloads[0]["reasoning_effort"] == "max"
+
+
+def test_model_client_explicit_empty_reasoning_effort_is_omitted():
+    payloads = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        payloads.append(dict(payload))
+        return _reasoning_response("answer")
+
+    client = _reasoning_test_client(transport)
+
+    content, error = client.once([], 128, 10, reasoning_effort="")
+
+    assert (content, error) == ("answer", None)
+    assert "reasoning_effort" not in payloads[0]
+
+
+def test_model_client_explicit_complete_isolates_empty_streak_and_retries():
+    responses = iter([
+        _reasoning_response(""),
+        _reasoning_response(""),
+        _reasoning_response("answer"),
+    ])
+    efforts = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        efforts.append(payload.get("reasoning_effort"))
+        return next(responses)
+
+    client = _reasoning_test_client(transport, retries=3)
+    client._empty_streak = 2
+
+    content, error = client.complete([], max_tokens=128, reasoning_effort="max")
+
+    assert (content, error) == ("answer", None)
+    assert efforts == ["max", "high", "medium"]
+    assert client._empty_streak == 2
+
+
+def test_model_client_explicit_empty_complete_keeps_main_empty_streak():
+    responses = iter([_reasoning_response("")] * 3)
+    payloads = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        payloads.append(dict(payload))
+        return next(responses)
+
+    client = _reasoning_test_client(transport, retries=3)
+    client._empty_streak = 2
+
+    content, error = client.complete([], max_tokens=128, reasoning_effort="")
+
+    assert content == ""
+    assert error.kind == "incomplete_response"
+    assert all("reasoning_effort" not in payload for payload in payloads)
+    assert client._empty_streak == 2
+
+
 def test_mcp_http_concurrent_next_id_lock(contract_server):
     base_url, state = contract_server
     client = MCPHttpClient(base_url + "/mcp", token="tok", timeout=5)

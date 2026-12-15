@@ -47,7 +47,7 @@ from adapters.ctf.ctf_tools import browser as _ctf_browser
 MICRO_COMPACT_WINDOW_RATIO = 0.72
 COMPACT_KEEP_RECENT_TOKENS = 40_000
 MICRO_COMPACT_TOOL_ALLOWLIST = ("read_file", "read_files", "bash", "bash_batch")
-PLANNER_OUTPUT_TOKENS = 1400
+PLANNER_OUTPUT_TOKENS = 4096
 
 
 FLAG_QUESTION_MODES = frozenset({"", "static", "dynamic", "flag"})
@@ -1084,7 +1084,7 @@ class CTFRunAdapter(TaskAdapter):
                 list(history), attempt_guard=attempt_guard,
                 cancel_event=cancel_event, deadline=deadline,
                 max_tokens=(planner_output_limit if max_tokens is None else max_tokens),
-                timeout=120)
+                timeout=120, reasoning_effort="")
 
         try:
             planner_outcome = services.run_planner(
