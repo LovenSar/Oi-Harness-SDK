@@ -25,7 +25,9 @@ from adapters.ctf.ctf_router.platform import (
     ERROR_UNKNOWN, PlatformClient, PlatformError, classify_error,
 )
 from adapters.ctf.ctf_router.scheduler import Scheduler
-from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.supervisor import (
+    SCOUT_RETRY_SECONDS, RouterSupervisor,
+)
 from adapters.ctf.ctf_router.verifier import FlagVerifier
 from adapters.ctf.ctf_router.worker import (
     CommandWorker, DEFAULT_PARENT_ID, FakeWorker, FakeWorkerHandle, WorkerTask,
@@ -153,7 +155,8 @@ def test_reserve_workers_scout_remaining_flags_on_a_leased_challenge(board, tmp_
     seed(board, ["C1"], flag_count=3)
     platform = FakePlatform(board.list_challenges())
     worker = FakeWorker(_idle)
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
+    clock = FakeClock()
+    supervisor = make_supervisor(board, platform, worker, clock)
     board.acquire_lease("C1", "worker-1")
     task = WorkerTask(
         worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
@@ -168,8 +171,16 @@ def test_reserve_workers_scout_remaining_flags_on_a_leased_challenge(board, tmp_
         "worker-2", "worker-3", "worker-4"}
     assert all(item.challenge_code == "C1" for item in scout_starts)
     assert supervisor._fill_scouts() == 0
+    for worker_id in ("worker-2", "worker-3", "worker-4"):
+        supervisor._stop_handle(worker_id, "test", release_lease=False)
+    clock.advance(SCOUT_RETRY_SECONDS + 1)
+    assert supervisor._fill_scouts() == 0
+
+    current = board.get_challenge("C1")
+    board.upsert_challenges([replace(current, correct_flags=1)])
+    assert supervisor._fill_scouts() == 2
     supervisor.fill_slots()
-    assert len(supervisor._scouts) == 3
+    assert len(supervisor._scouts) == 2
 
 
 def test_every_reserve_worker_scouts_a_distinct_open_challenge(board):
@@ -224,8 +235,24 @@ def test_scouts_prefer_offline_challenges_during_a_capacity_pause(board):
     assert worker.starts[0].challenge_code == "R1"
 
 
-def test_scout_restarts_after_its_pair_cooldown_not_a_challenge_cooldown(board):
-    seed(board, ["C1"])
+def test_capacity_pause_prioritizes_multiflag_and_pending_value(board):
+    seed(board, ["M1", "S1", "G1"], flag_count=3)
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    clock = FakeClock()
+    supervisor = make_supervisor(board, platform, worker, clock,
+                                 active_slots=1, workers=3)
+    board.acquire_lease("M1", "worker-1")
+    supervisor._submission_recovery.add("S1")
+    supervisor._capacity_until = clock.now + 100
+
+    assert supervisor._fill_scouts() == 2
+    scouts = [task for task in worker.starts if task.mode == "scout"]
+    assert [task.challenge_code for task in scouts] == ["M1", "S1"]
+
+
+def test_scout_rotates_to_uncovered_challenges_after_pair_cooldown(board):
+    seed(board, ["C1", "C2", "C3", "C4"])
     platform = FakePlatform(board.list_challenges())
     worker = FakeWorker(_idle)
     clock = FakeClock()
@@ -233,11 +260,84 @@ def test_scout_restarts_after_its_pair_cooldown_not_a_challenge_cooldown(board):
                                  active_slots=1, workers=3)
 
     assert supervisor._fill_scouts() == 3
-    for worker_id in ("worker-1", "worker-2", "worker-3"):
-        supervisor._stop_handle(worker_id, "test", release_lease=False)
+    initial = [task for task in worker.starts if task.mode == "scout"]
+    assert {task.challenge_code for task in initial} == {"C1", "C2", "C3"}
     assert supervisor._fill_scouts() == 0
-    clock.advance(61)
-    assert supervisor._fill_scouts() == 3
+
+    supervisor._stop_handle("worker-1", "test", release_lease=False)
+    clock.advance(SCOUT_RETRY_SECONDS + 1)
+    assert supervisor._fill_scouts() == 1
+    assert worker.starts[-1].challenge_code == "C4"
+    assert worker.starts[-1].worker_id == "worker-1"
+
+    supervisor._stop_handle("worker-1", "test", release_lease=False)
+    clock.advance(SCOUT_RETRY_SECONDS + 1)
+    assert supervisor._fill_scouts() == 0
+    scouts = [task for task in worker.starts if task.mode == "scout"]
+    assert len(scouts) == 4
+    assert len({(task.challenge_code, task.worker_id) for task in scouts}) == 4
+
+
+def test_new_scout_facts_allow_only_bounded_followup_angles(board):
+    seed(board, ["C1"])
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    clock = FakeClock()
+    supervisor = make_supervisor(board, platform, worker, clock,
+                                 active_slots=1, workers=1)
+
+    assert supervisor._fill_scouts() == 1
+    first_handle = supervisor._handles["worker-1"]
+    first_angle = first_handle.task.hypothesis
+    supervisor._stop_handle("worker-1", "test", release_lease=False)
+    clock.advance(SCOUT_RETRY_SECONDS + 1)
+    assert supervisor._fill_scouts() == 0
+
+    supervisor._ingest_report(first_handle, WorkerReport(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id=first_handle.task.intent_id, status="progress",
+        facts=(Fact(fact_id="scout-fact-1", challenge_code="C1",
+                    kind="observation", statement="new service path",
+                    evidence_ref="report.md", source_worker="worker-1"),)))
+    clock.advance(SCOUT_RETRY_SECONDS + 1)
+    assert supervisor._fill_scouts() == 1
+    assert worker.starts[-1].hypothesis != first_angle
+
+    supervisor._stop_handle("worker-1", "test", release_lease=False)
+    clock.advance(SCOUT_RETRY_SECONDS + 1)
+    assert supervisor._fill_scouts() == 0
+
+
+def test_reserve_workers_stay_idle_without_uncovered_targets(board):
+    seed(board, ["C1"])
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    supervisor = make_supervisor(board, platform, worker, FakeClock(),
+                                 active_slots=1, workers=3)
+
+    assert supervisor._fill_scouts() == 1
+    assert supervisor._fill_scouts() == 0
+    assert supervisor._free_worker_ids() == ["worker-2", "worker-3"]
+
+
+def test_handoff_immediately_reclaims_a_reserved_scout(board):
+    seed(board, ["C1", "P1"])
+    board.set_challenge_status("P1", "parked", reason="test")
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    supervisor = make_supervisor(board, platform, worker, FakeClock(),
+                                 active_slots=1, workers=3)
+
+    supervisor.tick()
+    assert set(supervisor._scouts) == {"worker-2", "worker-3"}
+
+    assert supervisor.handoff("C1", reason="test_handoff") is True
+    assert worker.starts[-1].challenge_code == "C1"
+    assert worker.starts[-1].worker_id == "worker-2"
+    assert any(event["kind"] == "worker_stopped"
+               and event["payload"]["worker_id"] == "worker-2"
+               and event["payload"]["reason"] == "reclaimed_for_handoff"
+               for event in board.events())
 
 
 def test_relative_kb_dir_is_anchored_at_the_repo_root(

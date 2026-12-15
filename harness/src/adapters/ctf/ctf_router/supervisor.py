@@ -109,12 +109,10 @@ OPERATOR_SENDER = "operator"
 MAX_OPERATOR_DIRECTIVES = 5
 MAX_OPERATOR_DIRECTIVE_CHARS = 600
 REAUDIT_TICK_INTERVAL = 10
-# A scout start is keyed by (challenge, worker), not by challenge alone. The
-# old challenge-wide cooldown left reserve workers idle when every open
-# challenge had already been read once, even though another worker could
-# still produce a different lead. Full scout sessions run longer than this,
-# so only rapid restarts are throttled.
+# A scout retry needs both a fresh angle and a cooldown for that worker and
+# challenge. New facts can earn a small number of follow-up angles.
 SCOUT_RETRY_SECONDS = 60.0
+MAX_SCOUT_FOLLOWUP_ANGLES = 2
 SCOUT_ANGLES = (
     "map the attack surface and enumerate input classes",
     "inspect attachments and static artifacts for reusable primitives",
@@ -276,6 +274,10 @@ class RouterSupervisor:
         self._scouts: dict[str, str] = {}
         self._scouted: set[str] = set()
         self._scout_started_at: dict[tuple[str, str], float] = {}
+        self._scout_attempts: set[tuple[str, str, str]] = set()
+        self._scout_unleased_attempts: Counter[str] = Counter()
+        self._scout_output_credits: Counter[str] = Counter()
+        self._scout_multiflag_stage: dict[str, tuple[int, int]] = {}
         self._handle_started_tick: dict[str, int] = {}
         self._reports: dict[str, list[WorkerReport]] = {}
         # Per-worker report counter. The board deduplicates usage by
@@ -1076,7 +1078,8 @@ class RouterSupervisor:
             targets.append((challenge, leased))
             seen.add(code)
 
-        for challenge in self.scheduler.next_candidates():
+        for challenge in self.scheduler.next_candidates(
+                include_multiflag=True):
             add(challenge)
         for challenge in self.board.list_challenges():
             if challenge.status == CHALLENGE_PARKED:
@@ -1087,75 +1090,126 @@ class RouterSupervisor:
             if challenge.code in leased_codes:
                 add(challenge, leased=True)
         if prefer_local:
-            targets.sort(key=lambda item: (
-                0 if self._local_first_reason(item[0]) else 1))
+            def capacity_priority(item: tuple[Any, bool]) -> int:
+                challenge, leased = item
+                code = str(challenge.code)
+                if self._local_first_reason(challenge):
+                    return 0
+                if (leased and challenge.flag_count > 1
+                        and challenge.correct_flags < challenge.flag_count):
+                    return 1
+                if (self._pending.get(code)
+                        or code in self._submission_recovery
+                        or code in self._submission_leases
+                        or code in self._handoff_codes):
+                    return 2
+                return 3
+
+            targets.sort(key=capacity_priority)
         return targets
 
-    def _fill_scouts(self) -> int:
-        """Keep every spare worker reading an unsolved challenge.
+    def _available_scout_angle(self, challenge_code: str, worker_id: str,
+                               planned: set[str]) -> str | None:
+        used = planned | {
+            angle for code, _worker, angle in self._scout_attempts
+            if code == challenge_code}
+        return next((angle for angle in SCOUT_ANGLES
+                     if angle not in used
+                     and (challenge_code, worker_id, angle)
+                     not in self._scout_attempts), None)
 
-        Each target first gets one scout. A leased multi-flag challenge gets
-        up to three scouts for its remaining flags. If more workers are free
-        than there are unleased targets, the surplus workers take extra
-        angles on those same targets instead of staying idle. A scout never
-        acquires a lease or starts a container; it reads the description and
-        attachments from its own work dir and reports evidence to the board.
-        """
-        started = 0
-        now = self._now()
-        free = self._free_worker_ids()
-        if not free:
-            return 0
-        prefer_local = now < self._capacity_until
-        targets = self._scout_targets(prefer_local=prefer_local)
-        if not targets:
-            return 0
+    def _plan_scouts(self, targets: list[tuple[Any, bool]],
+                     available: list[str], now: float
+                     ) -> list[tuple[Any, bool, str, str]]:
+        """Allocate free workers to unseen targets and bounded follow-ups."""
         active_counts = Counter(self._scouts.values())
-        planned: list[tuple[Any, bool, int]] = []
+        planned: list[tuple[Any, bool, str, str]] = []
         planned_counts: Counter[str] = Counter()
+        planned_stage_counts: Counter[tuple[str, int]] = Counter()
+        planned_unleased_counts: Counter[str] = Counter()
+        planned_angles: dict[str, set[str]] = {}
 
-        def plan(challenge, leased: bool) -> None:
+        def plan(challenge, leased: bool, *,
+                 uncovered_only: bool = False) -> bool:
             code = str(challenge.code)
-            planned.append((challenge, leased, planned_counts[code]))
-            planned_counts[code] += 1
+            parked = challenge.status == CHALLENGE_PARKED
+            flags = int(challenge.flag_count)
+            stage = int(challenge.correct_flags)
+            multi_stage = flags > 1 and not parked
+            if (uncovered_only and not leased and not parked
+                    and self._scout_unleased_attempts[code] > 0):
+                return False
+            if multi_stage:
+                remaining = max(1, flags - stage)
+                wanted = min(remaining, 3)
+                current = self._scout_multiflag_stage.get(code)
+                stage_attempts = (current[1] if current is not None
+                                  and current[0] == stage else 0)
+                if (stage_attempts + planned_stage_counts[(code, stage)]
+                        >= wanted
+                        or active_counts[code] + planned_counts[code]
+                        >= wanted):
+                    return False
+            elif not parked:
+                allowed = 1 + min(
+                    MAX_SCOUT_FOLLOWUP_ANGLES,
+                    self._scout_output_credits[code])
+                if (self._scout_unleased_attempts[code]
+                        + planned_unleased_counts[code] >= allowed):
+                    return False
+            for worker_id in available:
+                if (now - self._scout_started_at.get(
+                        (code, worker_id), 0.0) < SCOUT_RETRY_SECONDS):
+                    continue
+                angle = self._available_scout_angle(
+                    code, worker_id, planned_angles.setdefault(code, set()))
+                if angle is None:
+                    continue
+                planned.append((challenge, leased, worker_id, angle))
+                available.remove(worker_id)
+                planned_angles[code].add(angle)
+                planned_counts[code] += 1
+                if multi_stage:
+                    planned_stage_counts[(code, stage)] += 1
+                if not leased:
+                    planned_unleased_counts[code] += 1
+                return True
+            return False
 
         for challenge, leased in targets:
-            if not leased:
-                plan(challenge, False)
-                continue
-            remaining = max(1, int(challenge.flag_count)
-                            - int(challenge.correct_flags))
-            wanted = min(remaining, 3)
-            while active_counts[challenge.code] + planned_counts[challenge.code] < wanted:
-                plan(challenge, True)
-        unleased = [challenge for challenge, leased in targets if not leased]
-        if prefer_local:
-            offline = [challenge for challenge in unleased
-                       if self._local_first_reason(challenge)]
-            if offline:
-                unleased = offline
-        if unleased:
-            index = 0
-            while len(planned) < len(free):
-                plan(unleased[index % len(unleased)], False)
-                index += 1
-        for challenge, leased, angle_index in planned:
-            free = self._free_worker_ids()
-            if not free:
+            plan(challenge, leased, uncovered_only=True)
+        for challenge, leased in targets:
+            if int(challenge.flag_count) > 1:
+                while available and plan(challenge, leased):
+                    pass
+        while available:
+            added = False
+            for challenge, leased in targets:
+                if challenge.status == CHALLENGE_PARKED:
+                    added = plan(challenge, leased) or added
+            if not added:
                 break
-            worker_id = next(
-                (candidate for candidate in free
-                 if now - self._scout_started_at.get(
-                     (challenge.code, candidate), 0.0) >= SCOUT_RETRY_SECONDS),
-                None)
-            if worker_id is None:
+        for challenge, leased in targets:
+            code = str(challenge.code)
+            if leased or challenge.status == CHALLENGE_PARKED:
                 continue
+            if self._scout_unleased_attempts[code] == 0:
+                continue
+            while available and plan(challenge, leased):
+                pass
+        return planned
+
+    def _start_scouts(self, planned: list[tuple[Any, bool, str, str]],
+                      now: float) -> int:
+        """Start the planned read-only workers and record bounded attempts."""
+        started = 0
+        for challenge, leased, worker_id, angle in planned:
+            code = str(challenge.code)
             work_dir = (self.work_root / "scouts"
-                        / safe_challenge_dir_name(challenge.code) / worker_id)
+                        / safe_challenge_dir_name(code) / worker_id)
             self._download_attachments(challenge, work_dir=work_dir)
             remaining = max(1, int(challenge.flag_count)
                             - int(challenge.correct_flags))
-            angle = SCOUT_ANGLES[angle_index % len(SCOUT_ANGLES)]
             hypothesis = (
                 f"read-only reconnaissance for the remaining {remaining} "
                 f"flag(s); {angle}" if leased else
@@ -1171,18 +1225,40 @@ class RouterSupervisor:
                     300, self.scheduler.budget_for(challenge)))
             if self._start_handle(task) is None:
                 continue
-            self._scouted.add(challenge.code)
-            self._scout_started_at[(challenge.code, worker_id)] = now
-            self._scouts[worker_id] = challenge.code
+            self._scouted.add(code)
+            self._scout_attempts.add((code, worker_id, angle))
+            self._scout_started_at[(code, worker_id)] = now
+            self._scouts[worker_id] = code
+            if not leased:
+                self._scout_unleased_attempts[code] += 1
+            if (int(challenge.flag_count) > 1
+                    and challenge.status != CHALLENGE_PARKED):
+                stage = int(challenge.correct_flags)
+                previous = self._scout_multiflag_stage.get(code)
+                attempts = (previous[1] + 1 if previous is not None
+                            and previous[0] == stage else 1)
+                self._scout_multiflag_stage[code] = (stage, attempts)
             self.metrics["scouts_started"] += 1
             started += 1
             self._emit("scout_started", {
-                "challenge_code": challenge.code, "worker_id": worker_id,
+                "challenge_code": code, "worker_id": worker_id,
                 "difficulty": challenge.difficulty,
                 "flag_count": challenge.flag_count,
                 "remaining_flags": remaining, "leased": leased,
                 "angle": angle, "work_dir": str(work_dir)})
         return started
+
+    def _fill_scouts(self) -> int:
+        """Use reserve workers on uncovered targets and bounded follow-ups."""
+        now = self._now()
+        available = self._free_worker_ids()
+        if not available:
+            return 0
+        targets = self._scout_targets(prefer_local=now < self._capacity_until)
+        if not targets:
+            return 0
+        planned = self._plan_scouts(targets, available, now)
+        return self._start_scouts(planned, now)
 
     def _worker_task(self, challenge, worker_id: str, intent: Intent, *,
                      fresh: bool, resume: bool = False,
@@ -1506,6 +1582,10 @@ class RouterSupervisor:
                                        report, self._emit)
         pending = self._pending.setdefault(code, [])
         new_flags = queue_report_flags(pending, report)
+        if new_facts or new_flags:
+            self._scout_output_credits[code] = min(
+                MAX_SCOUT_FOLLOWUP_ANGLES,
+                self._scout_output_credits[code] + new_facts + new_flags)
         if new_flags and worker_id in self._scouts:
             self._submission_recovery.add(code)
         if not pending:
