@@ -1,4 +1,4 @@
-"""离线 TUI 的任务恢复与副作用协调场景。"""
+"""离线运行时的任务恢复与副作用协调场景。"""
 from __future__ import annotations
 
 import json

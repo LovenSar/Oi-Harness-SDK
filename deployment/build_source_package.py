@@ -17,7 +17,7 @@ ROOT_FILES = ['cortex.py', 'gateway.py', 'champion_agent.py', 'vocabulary.py',
               'solve_one.sh', 'Dockerfile', 'compose.yaml', '.dockerignore', '.gitignore', '.gitattributes', '.env.example',
               'README.md', 'verify_package.py']
 BRAIN_FILES = ['app.py', 'Dockerfile', 'requirements-docker.txt', 'requirements-optional.txt', '.dockerignore', '.gitignore', 'LICENSE', 'README.md']
-DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools/kb', 'harness/docs', 'harness/src', '.github', 'agent_runtime',
+DIRECTORIES = ['deployment', 'harness/verification/tests', 'harness/knowledge', 'harness/tools/kb', 'harness/tools/terminal', 'harness/verification/bench', 'harness/docs', 'harness/src', '.github', 'agent_runtime',
                'brain/aovs', 'brain/tests', 'brain/examples']
 KB_DIRECTORIES = ['knowledge_local/corpus']
 KB_FILES = ['knowledge_local/index/knowledge.sqlite', 'knowledge_local/manifest.json']

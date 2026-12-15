@@ -1,4 +1,4 @@
-"""离线 TUI 场景：只使用脚本模型、假工具和本地 SQLite 账本。"""
+"""离线运行时场景：只使用脚本模型、假工具和本地 SQLite 账本。"""
 from __future__ import annotations
 
 import json

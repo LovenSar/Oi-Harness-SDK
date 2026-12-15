@@ -14,7 +14,7 @@ from oi_core.observability.diagnostics import task_diagnostic_identity
 from oi_core.observability.trace_stream import runtime_trace_tree
 from oi_core.storage_common import RuntimeStoreError
 from oi_core.task_driver import TaskAdapter, TaskDriver, TurnDecision
-from tools.tui.diagnostics import TraceReader, filter_events
+from oi_core.observability.trace_reader import TraceReader, filter_events
 
 
 class NoRunRuntime:

@@ -21,8 +21,8 @@ from oi_core.engine.runtime import AgentRuntime  # noqa: E402
 from oi_core.errors import ModelErrorKind, ModelRequestError  # noqa: E402
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities  # noqa: E402
 from oi_core.observability.diagnostics import RuntimeDiagnostics  # noqa: E402
-from tools.tui import diagnostics as tui_diagnostics  # noqa: E402
-from tools.tui.diagnostics import TraceReader  # noqa: E402
+from oi_core.observability import trace_reader as tui_diagnostics  # noqa: E402
+from oi_core.observability.trace_reader import TraceReader  # noqa: E402
 from tools.web_chat.model import OpenAIChatAdapter  # noqa: E402
 
 

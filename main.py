@@ -450,12 +450,6 @@ def build_parser() -> argparse.ArgumentParser:
                         default=True,
                         help="stop a previous instance before starting (default); "
                              "--no-force refuses instead")
-    parser.add_argument("--tui", action="store_true",
-                        help="open the optional Chinese terminal interface")
-    parser.add_argument("--scenario", metavar="NAME",
-                        help="run one offline scenario in the terminal interface")
-    parser.add_argument("--inspect", type=Path, metavar="RUNTIME_DB",
-                        help="open a runtime database read-only in the terminal interface")
     return parser
 
 
@@ -463,30 +457,6 @@ def main(argv: list[str] | None = None) -> int:
     _force_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
-    if (args.scenario is not None or args.inspect is not None) and not args.tui:
-        parser.error("--scenario and --inspect require --tui")
-    if args.scenario is not None and args.inspect is not None:
-        parser.error("--scenario and --inspect cannot be used together")
-    if args.tui:
-        if args.prompt_path is not None or args.workdir is not None:
-            parser.error("--tui cannot be combined with PROMPT or --workdir")
-        if args.stop or args.status or args.check:
-            parser.error("--tui cannot be combined with --stop, --status, or --check")
-        try:
-            from tools.tui.app import run_tui
-        except ImportError as exc:
-            print(f"{FAIL} TUI 依赖或模块不可用：{type(exc).__name__}: {exc}")
-            print('安装 TUI 依赖：python -m pip install -e ".[tui]"')
-            return 2
-        return run_tui(
-            workspace=args.workspace,
-            model=args.model,
-            base_url=args.base_url,
-            context_window=args.context_window,
-            compact_budget=args.compact_budget,
-            scenario=args.scenario,
-            inspect_path=args.inspect,
-        )
     if args.stop:
         return _stop(args.port)
     if args.status:

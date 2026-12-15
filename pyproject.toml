@@ -9,9 +9,6 @@ description = "Provider-neutral execution kernel for domain adapters."
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27", "orjson>=3.10"]
 
-[project.optional-dependencies]
-tui = ["textual>=8.2,<9"]
-
 [tool.setuptools.packages.find]
 where = ["harness/src"]
 include = ["oi_core*"]

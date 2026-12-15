@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from oi_core.contracts import ModelResponse, ToolCall
 from tools.web_chat.model import OpenAIChatAdapter
-from tools.tui.session import TerminalSession, list_sessions
+from harness.tools.terminal.session import TerminalSession, list_sessions
 
 
 class OfflineAdapter(OpenAIChatAdapter):
@@ -68,7 +68,7 @@ def _tool_response(name: str, arguments: dict) -> ModelResponse:
 
 def _make_session(root: Path, responses, **kwargs) -> TerminalSession:
     factory = lambda **adapter_kwargs: OfflineAdapter(responses, **adapter_kwargs)
-    with patch("tools.tui.session.OpenAIChatAdapter", side_effect=factory), \
+    with patch("harness.tools.terminal.session.OpenAIChatAdapter", side_effect=factory), \
             patch("tools.web_chat.server.ProviderStore",
                   side_effect=AssertionError("ProviderStore must not be constructed")):
         return TerminalSession(root, **kwargs)
@@ -183,7 +183,7 @@ class TerminalSessionTests(unittest.TestCase):
             session_time = SimpleNamespace(
                 monotonic=lambda: now[0], time=time.time, sleep=time.sleep,
             )
-            with patch("tools.tui.session.time", session_time):
+            with patch("harness.tools.terminal.session.time", session_time):
                 session = _make_session(Path(tmp), [
                     _tool_response("write_file", {"path": "first.txt", "content": "one"}),
                 ])
@@ -215,7 +215,7 @@ class TerminalSessionTests(unittest.TestCase):
             session_time = SimpleNamespace(
                 monotonic=lambda: now[0], time=time.time, sleep=time.sleep,
             )
-            with patch("tools.tui.session.time", session_time):
+            with patch("harness.tools.terminal.session.time", session_time):
                 session = _make_session(Path(tmp), [
                     _tool_response("write_file", {"path": "rejected.txt", "content": "no"}),
                 ])

@@ -117,7 +117,7 @@ def _display_arguments(value: Any) -> tuple[str, str]:
 
 
 def _clean(text: str, limit: int = 2000) -> str:
-    from .diagnostics import clean_text
+    from oi_core.observability.trace_reader import clean_text
 
     return clean_text(text, limit=limit)
 

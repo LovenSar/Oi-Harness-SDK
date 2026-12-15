@@ -10,7 +10,7 @@ from threading import Event
 from unittest.mock import patch
 
 from oi_core import SQLiteRuntimeStore
-from tools.tui.scenarios import SCENARIOS, run_scenario
+from harness.verification.bench.scenarios import SCENARIOS, run_scenario
 
 
 _REQUIRED_CHECKS = {

@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 
-from tools.tui import diagnostics
-from tools.tui.diagnostics import TraceReader, clean_text, filter_events, panel_text
+from oi_core.observability import trace_reader as diagnostics
+from oi_core.observability.trace_reader import TraceReader, clean_text, filter_events, panel_text
 
 
 class DiagnosticsTextTests(unittest.TestCase):
