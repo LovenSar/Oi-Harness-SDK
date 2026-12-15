@@ -6,8 +6,8 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.tasks.kernel import (
+from oi_core.budget import RequestAttemptBudget
+from oi_core.tasks.kernel import (
     GLOBAL_CHILD_TOOL_DENY,
     ChildSpec,
     RoleProfile,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.gateway_headers import gateway_session_headers
+from oi_core.gateway_headers import gateway_session_headers
 
 
 class GatewayHeaderTests(unittest.TestCase):

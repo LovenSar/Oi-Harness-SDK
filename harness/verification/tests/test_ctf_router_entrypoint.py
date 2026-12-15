@@ -1,4 +1,4 @@
-"""The documented ``python -m agent_runtime.domains.ctf_router`` entrypoint runs."""
+"""The documented ``python -m adapters.ctf.ctf_router`` entrypoint runs."""
 from __future__ import annotations
 
 import subprocess
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "agent_runtime.domains.ctf_router", *args],
+        [sys.executable, "-m", "adapters.ctf.ctf_router", *args],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=120, check=False)
 

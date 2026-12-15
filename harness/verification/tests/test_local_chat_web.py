@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"
 import local_chat
 import local_chat_router
 import local_chat_web
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.storage import SQLiteRuntimeStore
 from local_chat_fakes import AmbiguousToolAgent, FakeAgent
 
 

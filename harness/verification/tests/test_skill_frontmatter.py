@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from agent_runtime.skills import (
+from oi_core.skills import (
     format_skills,
     parse_frontmatter,
     select_skills,

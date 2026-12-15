@@ -24,8 +24,8 @@ SOURCE_ROOT = ROOT / "harness" / "src"
 if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from agent_runtime.observability import trace_stream  # noqa: E402
-from agent_runtime.domains.ctf_router.watchdog import (  # noqa: E402
+from oi_core.observability import trace_stream  # noqa: E402
+from adapters.ctf.ctf_router.watchdog import (  # noqa: E402
     DEFAULT_STOP_FILE as WATCHDOG_STOP_FILE,
     pid_alive,
     terminate_tree,
@@ -911,7 +911,7 @@ def launch(seed_sessions: list[str] | None = None, *,
     except ValueError:
         budget_scale = 6.0
     command = [
-        python, "-m", "agent_runtime.domains.ctf_router",
+        python, "-m", "adapters.ctf.ctf_router",
         "--api-style", config["style"],
         "--platform-base", config["base"],
         "--token-env", config["token_env"],
@@ -960,7 +960,7 @@ def launch(seed_sessions: list[str] | None = None, *,
         popen_options["creationflags"] = (
             subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
     watchdog_command = [
-        python, "-m", "agent_runtime.domains.ctf_router.watchdog",
+        python, "-m", "adapters.ctf.ctf_router.watchdog",
         "--spec", str(spec_path),
     ]
     try:

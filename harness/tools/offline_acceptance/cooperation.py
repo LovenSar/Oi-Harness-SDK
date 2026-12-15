@@ -13,9 +13,9 @@ import statistics
 import time
 from typing import Any
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.contracts import RunResult, RunStatus
-from agent_runtime.tasks import ChildRuntime, SubagentDispatcher, SubagentRequest
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import RunResult, RunStatus
+from oi_core.tasks import ChildRuntime, SubagentDispatcher, SubagentRequest
 
 # Each child waits this long, so a serial run costs children * CHILD_DELAY and
 # a parallel run costs roughly one delay. The delay must dominate thread start

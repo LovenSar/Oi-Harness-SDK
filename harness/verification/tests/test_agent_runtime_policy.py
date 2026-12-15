@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from agent_runtime.contracts import ToolCall
-from agent_runtime.policy import (
+from oi_core.contracts import ToolCall
+from oi_core.policy import (
     AllowAllPolicy,
     ApprovalGrant,
     CapabilityPolicy,
@@ -13,8 +13,8 @@ from agent_runtime.policy import (
     command_matches,
     deny_rule_from_expression,
 )
-from agent_runtime.policy._core import spec_is_scheduling_read_only
-from agent_runtime.tools import TOOL_SPECS, ToolSpec
+from oi_core.policy._core import spec_is_scheduling_read_only
+from oi_core.tools import TOOL_SPECS, ToolSpec
 
 # 平台提交已从内核注册表移除；策略测试只关心「需要 platform.submit 能力的
 # 非只读工具」这一形状，本地构造 spec 即可，不再依赖 TOOL_SPECS。

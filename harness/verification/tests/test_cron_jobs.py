@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.scheduling.jobs import CronJob, load_jobs, save_jobs
+from oi_core.scheduling.jobs import CronJob, load_jobs, save_jobs
 
 
 class CronJobTests(unittest.TestCase):

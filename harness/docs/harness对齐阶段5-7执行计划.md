@@ -71,8 +71,8 @@
 
 | 任务 | 内容 | 落点 |
 |---|---|---|
-| 25（已完成） | 数据驱动多网关兼容头 | `agent_runtime/gateway_headers.py`，规则表匹配主机，OpenCode 加 `x-opencode-session` |
-| 26（已完成） | 80% 主动压缩 | `agent_runtime/context.py` 的 `maybe_auto_compact_messages`，engine 主循环集成，不额外调模型 |
+| 25（已完成） | 数据驱动多网关兼容头 | `harness/src/oi_core/gateway_headers.py`，规则表匹配主机，OpenCode 加 `x-opencode-session` |
+| 26（已完成） | 80% 主动压缩 | `harness/src/oi_core/context/` 的 `maybe_auto_compact_messages`，engine 主循环集成，不额外调模型 |
 | 27（已完成） | CTF/本地默认模型参数 | `.env.example` 默认 OpenCode、窗口 262144、输出 65536，密钥留空 |
 | 28（已完成） | AOVS 两个默认 profile | `brain/deployment/profiles.json` 的 opencode-flash、deepseek-flash，providers 自动注入网关头 |
 

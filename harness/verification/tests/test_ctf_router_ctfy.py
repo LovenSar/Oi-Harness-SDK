@@ -13,11 +13,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from agent_runtime.domains.ctf_router.contracts import Challenge
-from agent_runtime.domains.ctf_router.ctfy import (
+from adapters.ctf.ctf_router.contracts import Challenge
+from adapters.ctf.ctf_router.ctfy import (
     DIFFICULTY_POINTS, CtfyPlatformClient,
 )
-from agent_runtime.domains.ctf_router.platform import (
+from adapters.ctf.ctf_router.platform import (
     ERROR_AUTH, ERROR_DUPLICATE, ERROR_INVALID_STATE, ERROR_RATE_LIMIT,
     PlatformError,
 )

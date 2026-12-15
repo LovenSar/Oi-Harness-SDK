@@ -4,8 +4,8 @@ from __future__ import annotations
 import threading
 import re
 
-from agent_runtime.contracts import ToolCall, ToolResult
-from agent_runtime.tools import TOOL_SPECS, shell_exit_code, split_status_marker
+from oi_core.contracts import ToolCall, ToolResult
+from oi_core.tools import TOOL_SPECS, shell_exit_code, split_status_marker
 
 
 MAX_TOOL_OUTPUT = 4000

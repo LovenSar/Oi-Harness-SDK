@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from agent_runtime.mcp import MCPClient, MCPError, MCPSessionError
+from oi_core.extensions.mcp_client import MCPClient, MCPError, MCPSessionError
 
 SERVER = textwrap.dedent('''
     import json

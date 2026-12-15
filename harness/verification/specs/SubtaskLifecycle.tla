@@ -13,14 +13,14 @@
  *       reserve_child/create_child 派生受限子预算并登记子任务，对应 grant；
  *       _record 对同一 child_id 的第二次终态记录直接拒绝
  *       （"child outcome was already recorded"），终态只登记一次。
- *   - agent_runtime/domains/ctf_router/supervisor.py
+ *   - harness/src/adapters/ctf/ctf_router/supervisor.py
  *       _validated_receipt 校验 receipt 的 child_id/domain/domain_status，
  *       不匹配即丢弃（worker_receipt_rejected）；
  *       _usage_counters 以 receipt 已观测的计数为准，None 逐项回退旧字段，
  *       父侧双读同一 report 不会把两个来源相加；
  *       _record_worker_usage 用稳定 usage_id = "report:{run_id}:{seq}"
  *       记账，同一 report 只入账一次。
- *   - agent_runtime/domains/ctf_router/board.py
+ *   - harness/src/adapters/ctf/ctf_router/board.py
  *       record_usage 按 usage_id 去重（_usage_seen）：重复 id 返回当前
  *       预算行，不重复累加。
  *

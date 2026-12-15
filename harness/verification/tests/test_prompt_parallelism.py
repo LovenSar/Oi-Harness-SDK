@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.domains import ctf_prompt
+from adapters.ctf import ctf_prompt
 
 
 def _deps(worker: bool) -> ctf_prompt.PromptDeps:

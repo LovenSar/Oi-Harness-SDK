@@ -3,7 +3,7 @@
 \* platform flag receipt keeps its authority, and attempts from an older epoch
 \* stop appearing in the replacement worker's avoid set.
 \*
-\* Maps to agent_runtime/domains/ctf_router:
+\* Maps to harness/src/adapters/ctf/ctf_router:
 \*   board._bump_epoch          -> BumpEpoch
 \*   board.add_fact             -> AddFact / Reobserve
 \*   board.create_intent        -> AddIntent

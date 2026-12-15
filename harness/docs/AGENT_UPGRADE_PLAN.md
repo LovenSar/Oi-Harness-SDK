@@ -1,5 +1,7 @@
 # Oi-CTF-Harness 智能体能力升级计划
 
+> **历史版本说明：** 本文保留当时的回归/升级记录，旧 Runtime 路径仅用于 Git 历史定位。现行源码以根 README 和 oi_core、adapters 为准。
+
 ## 1. 目标与判断
 
 当前 `champion_agent.py` 是一个可运行的 CTF 解题器，但不是成熟的 agent runtime。主要差距不在模型，而在四层工程能力：

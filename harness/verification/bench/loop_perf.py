@@ -24,7 +24,7 @@ SOURCE_ROOT = REPO_ROOT / "harness" / "src"
 if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from agent_runtime.domains.ctf_tools import shell as ctf_shell  # noqa: E402
+from adapters.ctf.ctf_tools import shell as ctf_shell  # noqa: E402
 from oi_core.context._core import (  # noqa: E402
     _cached_flat_message_utf8_bytes,
     _cached_text_utf8_bytes,

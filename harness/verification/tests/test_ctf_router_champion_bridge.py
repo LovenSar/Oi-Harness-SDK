@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from agent_runtime.domains.ctf_router import Challenge, RouterBoard
-from agent_runtime.domains.ctf_router.champion_bridge import (
+from adapters.ctf.ctf_router import Challenge, RouterBoard
+from adapters.ctf.ctf_router.champion_bridge import (
     MIN_ATTEMPTS, import_trials, trial_evidence_ref, trial_facts,
 )
-from agent_runtime.domains.ctf_router.contracts import BoardError
+from adapters.ctf.ctf_router.contracts import BoardError
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def test_a2_undecided_or_thin_trials_are_never_moved():
 
 
 def test_a2_a_handmade_fact_without_evidence_is_still_rejected_by_the_board(board):
-    from agent_runtime.domains.ctf_router import Fact
+    from adapters.ctf.ctf_router import Fact
     with pytest.raises(BoardError):
         board.add_fact(Fact(fact_id="bad-1", challenge_code="C1", kind="ruled_out",
                             statement="trust me", evidence_ref=""))

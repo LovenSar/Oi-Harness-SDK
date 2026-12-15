@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from agent_runtime.domains.ctf_router import (
+from adapters.ctf.ctf_router import (
     Challenge, Fact, FlagCandidate, Intent, RouterBoard, WorkerReport,
 )
-from agent_runtime.domains.ctf_router import context as context_module
-from agent_runtime.domains.ctf_router import handoff
-from agent_runtime.domains.ctf_router.context import (
+from adapters.ctf.ctf_router import context as context_module
+from adapters.ctf.ctf_router import handoff
+from adapters.ctf.ctf_router.context import (
     CompressedContext, ContextBudget, RouterContextCompressor,
 )
 

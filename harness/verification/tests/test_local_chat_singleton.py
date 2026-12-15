@@ -69,7 +69,7 @@ class SingletonTests(unittest.TestCase):
         self.assertFalse(singleton._project_process(process(["python", "main.py", "ctf"]), root))
         spec = str(root / "_temp" / "runs" / "one" / "router_watchdog_spec.json")
         self.assertTrue(singleton._project_process(process([
-            "python", "-m", "agent_runtime.domains.ctf_router.watchdog", "--spec", spec]), root))
+            "python", "-m", "adapters.ctf.ctf_router.watchdog", "--spec", spec]), root))
 
     def test_stale_registry_does_not_kill_a_reused_pid(self):
         with tempfile.TemporaryDirectory() as temporary:

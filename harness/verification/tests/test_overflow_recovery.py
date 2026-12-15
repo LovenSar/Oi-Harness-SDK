@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.context import (
+from oi_core.context import (
     CompactionError,
     OverflowRecovery,
 )
-from agent_runtime.contracts import RunStatus
-from agent_runtime.engine import AgentRuntime
+from oi_core.contracts import RunStatus
+from oi_core.engine import AgentRuntime
 
 
 class OverflowRecoveryTests(unittest.TestCase):

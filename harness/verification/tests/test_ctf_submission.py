@@ -1,9 +1,10 @@
 import unittest
 
-from agent_runtime.domains.ctf_submission import (
+from adapters.ctf.ctf_submission import (
     SubmissionState, adjudicate_answer, local_answer_verifier,
     record_answer_text, submission_rejection_limit)
-from agent_runtime.verifier import LocalVerifier, normalize_answer, submission_value
+from oi_core.verifier import LocalVerifier
+from adapters.ctf.verifier import normalize_ctf_answer as normalize_answer, submission_value
 
 
 class SubmissionStateTests(unittest.TestCase):
@@ -121,7 +122,7 @@ class RejectionPolicyTests(unittest.TestCase):
 
 class FullySolvedSemanticsTests(unittest.TestCase):
     def test_local_verifier_decision_marks_task_solved(self):
-        from agent_runtime.domains.ctf_runtime import ctf_task_fully_solved
+        from adapters.ctf.ctf_runtime import ctf_task_fully_solved
 
         task = {"questions": [{"id": "flag", "answer_type": "flag",
                                "expected_answer": "FLAG{local_2026}"}]}

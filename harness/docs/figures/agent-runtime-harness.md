@@ -1,6 +1,6 @@
 # 当前智能体 Runtime Harness 架构
 
-按当前仓库源码整理。默认运行 `CHAMPION_RUNTIME=core`，由 `agent_runtime/` 共享内核承接状态、规划、校验和上下文辅助模块。`v1`/`v2` 模式均已裁撤，入口明确拒绝。
+按当前仓库源码整理。默认运行 `CHAMPION_RUNTIME=core`，由 `harness/src/oi_core/` 共享内核承接状态、规划、校验和上下文辅助模块。`v1`/`v2` 模式均已裁撤，入口明确拒绝。
 
 ```mermaid
 flowchart TB
@@ -25,7 +25,7 @@ flowchart TB
   artifacts["result.json · blackboard.json<br/>runtime_state.json · artifacts/"]
   evaluator["平台评分 / gateway 回执"]
 
-  subgraph runtimeModules["agent_runtime 共享内核（core）"]
+  subgraph runtimeModules["oi_core 共享内核（core）"]
     direction LR
     toolMeta["tools.py<br/>schema 与只读并发约束"]
     context["context.py / artifacts.py<br/>上下文压缩与长输出落盘"]

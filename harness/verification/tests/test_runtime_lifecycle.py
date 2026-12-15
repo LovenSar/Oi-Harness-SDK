@@ -2,24 +2,24 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.contracts import (
+from oi_core.contracts import (
     Checkpoint, Lifecycle, LifecycleState, Message, ModelEvent, ProtocolError,
     RunOutcome, RunStatus,
 )
-from agent_runtime.engine import AgentRuntime
+from oi_core.engine import AgentRuntime
 
 
 class RecordingModel:
     def complete(self, _messages):
-        from agent_runtime.contracts import ModelResponse
+        from oi_core.contracts import ModelResponse
         return ModelResponse(text="done", history_items=({"role": "assistant", "content": "done"},))
 
 
 class LifecycleContractTests(unittest.TestCase):
     def test_new_records_and_reexports_keep_one_definition(self):
-        from agent_runtime.contracts import PolicyDecision, ToolSpec
-        from agent_runtime.policy import PolicyDecision as PolicyDecisionSource
-        from agent_runtime.tools import ToolSpec as ToolSpecSource
+        from oi_core.contracts import PolicyDecision, ToolSpec
+        from oi_core.policy import PolicyDecision as PolicyDecisionSource
+        from oi_core.tools import ToolSpec as ToolSpecSource
 
         self.assertIs(ToolSpec, ToolSpecSource)
         self.assertIs(PolicyDecision, PolicyDecisionSource)

@@ -116,7 +116,7 @@ class AgentRegressions(unittest.TestCase):
         self.assertEqual(bb["trials"]["jwt"]["reward"], 0.5)
 
     def test_uct_matches_logarithmic_exploration(self):
-        from agent_runtime.domains.ctf_strategy import uct_score
+        from adapters.ctf.ctf_strategy import uct_score
         exploration = agent.DEFAULT_EXPLORATION or 1.4
         self.assertAlmostEqual(uct_score({"n": 4, "conf": 0.2}, 10),
                                0.2 + exploration * math.sqrt(math.log(10) / 4))

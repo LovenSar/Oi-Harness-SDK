@@ -8,11 +8,11 @@ from contextlib import closing
 from itertools import count
 from threading import Event
 
-from agent_runtime.contracts import ModelResponse, RunStatus, ToolCall, ToolHookDecision
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.observability.metrics import error_rates
-from agent_runtime.policy import ApprovalGrant, CapabilityPolicy, PolicyRequest
-from agent_runtime.tools import TOOL_SPECS
+from oi_core.contracts import ModelResponse, RunStatus, ToolCall, ToolHookDecision
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.observability.metrics import error_rates
+from oi_core.policy import ApprovalGrant, CapabilityPolicy, PolicyRequest
+from oi_core.tools import TOOL_SPECS
 
 
 _READ = ToolCall("read-fixture", "read_file", {"path": "manual.md"})

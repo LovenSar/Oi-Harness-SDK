@@ -11,21 +11,25 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from agent_runtime.artifacts import spill_output
-from agent_runtime.context import (SUMMARY_PREFIX, compact_messages,
+from oi_core.resources.spill import spill_output
+from oi_core.context import (SUMMARY_PREFIX, compact_messages,
                                    summary_budget_chars)
-from agent_runtime.planner import format_plan, initial_plan, should_replan, weakness_hint
-from agent_runtime.skills import format_skills, select_skills
-from agent_runtime.state import PlanStep, RuntimeState
-from agent_runtime.tools import TOOL_SPECS, format_catalog, validate_tool_call
+from oi_core.planner import format_plan, initial_plan, should_replan, weakness_hint
+from oi_core.skills import format_skills, select_skills
+from oi_core.state import PlanStep, RuntimeState
+from oi_core.tools import TOOL_SPECS, format_catalog, validate_tool_call
 from types import SimpleNamespace
 
-from agent_runtime.contracts import DomainOutcome, ProtocolError
-from agent_runtime.verifier import (LocalVerifier, ReproductionVerifier,
-                                    VerifierDecision, answer_error,
-                                    is_placeholder_flag, iter_flag_candidates,
-                                    normalize_answer, select_verifier,
-                                    submission_value)
+from oi_core.contracts import DomainOutcome, ProtocolError
+from oi_core.verifier import (LocalVerifier,
+    ReproductionVerifier,
+    VerifierDecision,
+    answer_error,
+    select_verifier)
+from adapters.ctf.verifier import (is_placeholder_flag,
+    iter_flag_candidates,
+    normalize_ctf_answer as normalize_answer,
+    submission_value)
 from adapters.ctf.verifier import FlagRetainedValuePolicy
 
 # Domain values survive compaction only through the domain's own policy.

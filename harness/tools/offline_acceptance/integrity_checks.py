@@ -7,7 +7,7 @@ import json
 import secrets
 from dataclasses import asdict, dataclass, replace
 
-from agent_runtime.context import compact_messages
+from oi_core.context import compact_messages
 
 from .manual_cases import sample_manual
 from .manuals import ManualSnapshot

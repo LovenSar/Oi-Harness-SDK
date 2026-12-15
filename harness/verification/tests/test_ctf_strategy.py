@@ -4,11 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.domains.ctf_strategy import (
+from adapters.ctf.ctf_strategy import (
     pick_technique, progress_signature, record_trial, technique_hint, uct_score,
 )
-from agent_runtime.planner import should_replan
-from agent_runtime.state import RuntimeState
+from oi_core.planner import should_replan
+from oi_core.state import RuntimeState
 
 
 class UCTStrategyTests(unittest.TestCase):

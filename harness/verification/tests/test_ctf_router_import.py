@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.import_session import import_session
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.import_session import import_session
 
 
 def test_import_projects_confirmed_answers_and_rejects_guesses(tmp_path):

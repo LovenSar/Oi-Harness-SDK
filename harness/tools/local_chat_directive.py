@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from agent_runtime.orchestration import MailboxError, send_message
+from oi_core.orchestration import MailboxError, send_message
 
 OPERATOR_SENDER = "operator"
 MAX_DIRECTIVE_CHARS = 600

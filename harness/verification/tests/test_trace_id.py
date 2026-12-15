@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.contracts import ModelResponse
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.observability import trace_stream as ts
-from agent_runtime.policy import AllowAllPolicy
+from oi_core.contracts import ModelResponse
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.observability import trace_stream as ts
+from oi_core.policy import AllowAllPolicy
 
 
 def _response(text="done"):

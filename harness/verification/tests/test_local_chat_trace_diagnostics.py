@@ -10,8 +10,8 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 from local_chat_trace import session_trajectory
-from agent_runtime.contracts import RuntimeEvent
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.contracts import RuntimeEvent
+from oi_core.storage import SQLiteRuntimeStore
 
 
 class TrajectoryDiagnosticsTests(unittest.TestCase):

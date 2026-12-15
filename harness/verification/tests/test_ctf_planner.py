@@ -5,13 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.contracts import SessionSpec
-from agent_runtime.domains.ctf_planner import (
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import SessionSpec
+from adapters.ctf.ctf_planner import (
     build_planner_prompt, ctf_planner_message, ctf_planner_metadata,
     ctf_planner_session_id, has_ctf_planner_message, run_ctf_planner,
 )
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.storage import SQLiteRuntimeStore
 
 
 class PlannerPromptTests(unittest.TestCase):

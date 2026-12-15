@@ -4,9 +4,9 @@ from __future__ import annotations
 import threading
 from uuid import uuid4
 
-from agent_runtime.contracts import ProtocolError
-from agent_runtime.request_status import from_session_input
-from agent_runtime.storage_common import RequestIdConflict, RuntimeStoreError
+from oi_core.contracts import ProtocolError
+from oi_core.request_status import from_session_input
+from oi_core.storage_common import RequestIdConflict, RuntimeStoreError
 from local_chat_session import local_chat_run_request
 
 

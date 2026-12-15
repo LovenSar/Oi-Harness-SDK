@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from agent_runtime.observability.probes import safe_metrics
+from oi_core.observability.probes import safe_metrics
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))

@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.contracts import RouterDecision
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import RouterSupervisor
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.domains.ctf_router.worker import FakeWorker
-from agent_runtime.orchestration import Advice
-from agent_runtime.orchestration.mailbox import MailboxStore, send_message
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.contracts import RouterDecision
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from adapters.ctf.ctf_router.worker import FakeWorker
+from oi_core.orchestration import Advice
+from oi_core.orchestration.mailbox import MailboxStore, send_message
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "harness" / "tools"))
@@ -136,7 +136,7 @@ def test_a_worker_note_is_not_an_operator_directive(tmp_path):
 
 
 def test_the_role_prompt_puts_the_operator_above_the_commander():
-    from agent_runtime.domains.ctf_router import commander as commander_module
+    from adapters.ctf.ctf_router import commander as commander_module
 
     assert "operator_directives" in commander_module._CTF_ROLE
     assert "优先级高于" in commander_module._CTF_ROLE

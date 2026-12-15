@@ -18,16 +18,16 @@ import sqlite3
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from agent_runtime.domains.ctf_router import (
+from adapters.ctf.ctf_router import (
     Challenge, Fact, Intent, RouterBoard,
 )
-from agent_runtime.domains.ctf_router import context as context_module
-from agent_runtime.domains.ctf_router import contracts as contracts_module
-from agent_runtime.domains.ctf_router import handoff
-from agent_runtime.domains.ctf_router.contracts import (
+from adapters.ctf.ctf_router import context as context_module
+from adapters.ctf.ctf_router import contracts as contracts_module
+from adapters.ctf.ctf_router import handoff
+from adapters.ctf.ctf_router.contracts import (
     BoardError, FACT_STATUS_ACTIVE, FACT_STATUS_REVERIFY,
 )
-from agent_runtime.domains.ctf_router.handoff import (
+from adapters.ctf.ctf_router.handoff import (
     build_dossier, signature_allowed, validate_new_intent,
 )
 

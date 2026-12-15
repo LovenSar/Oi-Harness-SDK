@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from agent_runtime.domains.ctf_tools import shell as ctf_shell
+from adapters.ctf.ctf_tools import shell as ctf_shell
 from oi_core.budget import payload_utf8_bytes as budget_payload_utf8_bytes
 from oi_core.context._core import (
     _ESTIMATION_CACHE_SIZE,

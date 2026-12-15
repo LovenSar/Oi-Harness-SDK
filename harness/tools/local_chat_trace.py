@@ -9,7 +9,7 @@ emit these event kinds and the panel will show them without a UI change:
 
 Events are grouped by the runtime ``turn_id`` they carry.  The projection also
 derives frontend-renderable ``diagnostics`` and ``metrics`` from the probe
-events emitted by ``agent_runtime.observability.probes``.  Diagnostics are
+events emitted by ``oi_core.observability.probes``.  Diagnostics are
 advisory: they describe what the journal recorded and never stop a run.
 """
 from __future__ import annotations

@@ -4,13 +4,12 @@ from __future__ import annotations
 import hashlib
 import unittest
 
-from agent_runtime.contracts import ModelResponse, ToolCall
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.legacy import LegacyModelAdapter
-from agent_runtime.observability.probes import (benchmark_command_action,
-                                                ctf_action_probe, message_shape,
-                                                safe_metrics)
-from agent_runtime.policy import AllowAllPolicy
+from oi_core.contracts import ModelResponse, ToolCall
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.legacy import LegacyModelAdapter
+from adapters.ctf.probes import benchmark_command_action, ctf_action_probe
+from oi_core.observability.probes import message_shape, safe_metrics
+from oi_core.policy import AllowAllPolicy
 
 
 class _Model:

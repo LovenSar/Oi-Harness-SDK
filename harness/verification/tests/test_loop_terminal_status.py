@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import pytest
 
-from agent_runtime.contracts import ModelResponse, ProtocolError, RunResult, RunStatus
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.errors import ModelErrorKind, ModelRequestError
-from agent_runtime.policy import AllowAllPolicy
+from oi_core.contracts import ModelResponse, ProtocolError, RunResult, RunStatus
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.policy import AllowAllPolicy
 
 
 def _response(text="done", finish_reason="stop"):

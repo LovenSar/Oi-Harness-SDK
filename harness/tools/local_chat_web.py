@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from agent_runtime.storage import RuntimeStoreError
+from oi_core.storage import RuntimeStoreError
 import local_chat_directive as directive_console
 import local_chat_platform as platform_console
 import local_chat_router as router_console

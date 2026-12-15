@@ -13,9 +13,9 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from agent_runtime.extensions.mcp_client import MCPClient, MCPError
-from agent_runtime.extensions.mcp_http import MCPHttpClient
-from agent_runtime.extensions.mcp_lifecycle import (
+from oi_core.extensions.mcp_client import MCPClient, MCPError
+from adapters.ctf.mcp_http import MCPHttpClient
+from oi_core.extensions.mcp_lifecycle import (
     ConnectionLifecycle,
     ConnectionState,
     classify_error,

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.orchestration.scratchpad import MAX_CHARS, Scratchpad
+from oi_core.orchestration.scratchpad import MAX_CHARS, Scratchpad
 
 
 class ScratchpadTests(unittest.TestCase):
@@ -44,7 +44,7 @@ class ScratchpadTests(unittest.TestCase):
         self.assertIn("spill_output", source)
         self.assertNotIn("os.sep", source)
         self.assertNotIn("ctypes", source)
-        blackboard = Path("harness/src/agent_runtime/domains/ctf_blackboard.py").read_text(encoding="utf-8")
+        blackboard = Path("harness/src/adapters/ctf/ctf_blackboard.py").read_text(encoding="utf-8")
         self.assertIn("def render_briefing", blackboard)
 
 

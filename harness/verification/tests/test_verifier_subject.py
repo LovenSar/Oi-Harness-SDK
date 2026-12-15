@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from agent_runtime.contracts import DomainOutcome
-from agent_runtime.verifier import VerifierDecision
+from oi_core.contracts import DomainOutcome
+from oi_core.verifier import VerifierDecision
 
 
 def test_subject_id_defaults_to_empty():

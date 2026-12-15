@@ -14,10 +14,10 @@ SOURCE_ROOT = ROOT / "harness" / "src"
 if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from agent_runtime.domains.ctf_reconciliation import (  # noqa: E402
+from adapters.ctf.ctf_reconciliation import (  # noqa: E402
     CTFReconciliationError, CTFReconciliationService, read_submission_history,
 )
-from agent_runtime.storage import RuntimeStoreError  # noqa: E402
+from oi_core.storage import RuntimeStoreError  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

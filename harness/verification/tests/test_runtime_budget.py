@@ -6,12 +6,12 @@ import time
 import unittest
 from pathlib import Path
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.contracts import ModelResponse, RunStatus
-from agent_runtime.engine import AgentRuntime
-from agent_runtime.errors import ModelErrorKind, ModelRequestError
-from agent_runtime.legacy import LegacyModelAdapter
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import ModelResponse, RunStatus
+from oi_core.engine import AgentRuntime
+from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.legacy import LegacyModelAdapter
+from oi_core.storage import SQLiteRuntimeStore
 
 
 class EmptyTools:

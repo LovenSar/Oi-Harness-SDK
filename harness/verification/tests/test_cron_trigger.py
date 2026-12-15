@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 
-from agent_runtime.scheduling.trigger import claim_job, jitter_delay
+from oi_core.scheduling.trigger import claim_job, jitter_delay
 
 
 class CronTriggerTests(unittest.TestCase):

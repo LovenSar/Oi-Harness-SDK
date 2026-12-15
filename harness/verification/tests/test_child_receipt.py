@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.orchestration.mailbox import (
+from oi_core.budget import RequestAttemptBudget
+from oi_core.orchestration.mailbox import (
     MAX_PAYLOAD_CHARS,
     MailboxStore,
     post_completion,
 )
-from agent_runtime.tasks.kernel import (
+from oi_core.tasks.kernel import (
     SubtaskKernel,
     SubtaskLimitError,
     completion_payload,

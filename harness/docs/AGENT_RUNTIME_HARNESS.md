@@ -1,6 +1,6 @@
 # Oi-CTF-Harness 通用运行时架构与迁移基线
 
-> **退役说明：** 本文包含旧 AOVS 工作台、旧网关和兼容层的设计与迁移史。这些旧应用已从现行源码退役；保留的契约设计仍可供参考，现行入口及实际代码边界以[根 README](../../README.md)为准。
+> **退役说明：** 本文包含旧 AOVS 工作台、旧网关和兼容层的设计与迁移史。这些旧应用和兼容包均已从现行源码退役。本文的 AOVS 运行叙述及旧路径记录属于历史设计；不代表当前实现。现行入口及实际代码边界以[根 README](../../README.md)为准。
 
 > **设计集版本：** `0.3.0`（兼容性能力增量）<br />
 > **源码配对：** 以包含本版文档的 Git 提交为准。<br />
@@ -22,11 +22,11 @@ Oi-CTF-Harness 的目标是单用户、多会话的平台：命令行、网页�
 |---|---|---|---|
 | 进程入口 | 解析启动模式，把控制权交给相应入口适配器 | 定义模型调用协议或替代运行内核 | `main.py` |
 | 入口适配器 | 校验、解码并接收 Prompt；创建/恢复会话；把输入交给任务入口 | 领域判断和模型供应商差异 | `tools/local_chat_cli.py`、`harness/tools/local_chat.py`、`harness/tools/local_chat_inputs.py` |
-| 领域/任务适配器 | 将一个任务拆成运行单元，提供消息、模型、工具、预算与停止/验收逻辑 | 复制共享模型-工具对话循环 | `agent_runtime/task_driver.py`；`agent_runtime/domains/` |
-| `TaskDriver` | 管理持久任务状态、运行单元循环、取消、代际归属和检查点提交 | 解释 CTF、研究或编程结果的领域语义 | `agent_runtime/task_driver.py`、`agent_runtime/task_storage.py` |
-| `AgentRuntime` | 驱动共享模型—工具循环、生命周期、预算、上下文、授权、结果配对和运行账本 | 决定领域任务是否成功 | `agent_runtime/engine/`、`agent_runtime/contracts.py` |
-| 模型适配器 | 把共享模型请求/响应转换为提供方协议，并保留拒绝、用量、错误和续接字段 | 决定工具权限或平台答案是否可信 | `agent_runtime/engine/adapters.py` 与各领域适配器 |
-| 工具执行器 | 将规范化调用路由到具体能力，返回与调用 ID 对应的结果 | 把“命令返回 0”提升为领域成功 | `agent_runtime/engine/tool_batch.py`、领域工具执行器 |
+| 领域/任务适配器 | 将一个任务拆成运行单元，提供消息、模型、工具、预算与停止/验收逻辑 | 复制共享模型-工具对话循环 | `harness/src/oi_core/task_driver.py`；`harness/src/adapters/` |
+| `TaskDriver` | 管理持久任务状态、运行单元循环、取消、代际归属和检查点提交 | 解释 CTF、研究或编程结果的领域语义 | `harness/src/oi_core/task_driver.py`、`harness/src/oi_core/task_storage.py` |
+| `AgentRuntime` | 驱动共享模型—工具循环、生命周期、预算、上下文、授权、结果配对和运行账本 | 决定领域任务是否成功 | `harness/src/oi_core/engine/`、`harness/src/oi_core/contracts.py` |
+| 模型适配器 | 把共享模型请求/响应转换为提供方协议，并保留拒绝、用量、错误和续接字段 | 决定工具权限或平台答案是否可信 | `harness/src/oi_core/engine/adapters.py` 与各领域适配器 |
+| 工具执行器 | 将规范化调用路由到具体能力，返回与调用 ID 对应的结果 | 把“命令返回 0”提升为领域成功 | `harness/src/oi_core/engine/tools.py`、领域工具执行器 |
 | 领域验证器/回执方 | 按领域权威判定任务目标是否达成，并提供可核对证据 | 接受模型自述作为事实 | `DomainOutcome`、CTF 平台回执、领域账本 |
 
 `main.py` 是当前常用的**进程启动入口**，不是唯一的网络 API，也不意味着所有调用都必须经过 `Chat`。共享的稳定边界是版本化的 `SessionSpec`、`RunRequest`、`AgentRuntime` 及领域适配器契约。入口变化不应复制主循环；模型替换不应改变 CTF/ACM 等领域验收；领域变化不应把业务状态塞进核心循环。
@@ -87,7 +87,7 @@ flowchart TB
 
 这个切分允许领域流程在没有模型调用的回合中推进（例如 review、pending reconciliation），也允许一次领域任务跨多个 Runtime 运行单元；它不等于已存在通用的多智能体调度器。当前没有共享父子 Agent 配额、并行 agent 生命周期和子结果验收契约；领域自己的规划/分支编排仍是领域状态机。
 
-共享 `LifecycleState` 是单次 Runtime 的运行状态约束，包含排队、准备、模型请求、响应提交、工具等待/执行/结果提交、审批、暂停、取消、失败和待核对等阶段。状态边由 `agent_runtime/contracts.py` 明确限制，非法迁移抛 `ProtocolError`。`MODEL_STREAMING` 是生命周期枚举名；当前默认模型适配器主要返回完整响应，不能据此声称已有端到端流式传输。
+共享 `LifecycleState` 是单次 Runtime 的运行状态约束，包含排队、准备、模型请求、响应提交、工具等待/执行/结果提交、审批、暂停、取消、失败和待核对等阶段。状态边由 `harness/src/oi_core/contracts.py` 明确限制，非法迁移抛 `ProtocolError`。`MODEL_STREAMING` 是生命周期枚举名；当前默认模型适配器主要返回完整响应，不能据此声称已有端到端流式传输。
 
 下图是目标职责图，不是当前部署图。特别是通用子任务调度、共享隔离执行配置、完整扩展生命周期和资源租约仍有未实现部分；当前状态以功能包边界表中的“当前实现与缺口”为准。
 
@@ -145,21 +145,21 @@ AOVS 的默认 profile 在 `brain/deployment/profiles.json` 中，共两个：`o
 
 ## 功能包边界
 
-这些边界按职责划分，不要求每一行变成独立服务或 Python 子包。当前模块仍以 `agent_runtime/` 下的单职责文件为主，避免为了目录形状拆成大量小文件。
+这些边界按职责划分，不要求每一行变成独立服务或 Python 子包。当前通用实现统一位于 `harness/src/oi_core/`，真实领域实现位于 `harness/src/adapters/`，旧 `agent_runtime` 包已退役。下表保留原设计职责和历史调用描述作为契约演进记录。
 
 | 目标包 | 职责与不变量 | 当前实现与缺口 |
 |---|---|---|
 | `sessions` | 会话创建、恢复、输入排队、指导、审批、取消、事件订阅、单写者 | `harness/tools/local_chat.py` 的排队输入和指导与 UI 接收事件在 SQLite 同一事务持久化；空闲会话恢复时载入未消费输入，运行开始或指导消息落盘时原子标记消费。`RunRequest` 的请求 ID 作为输入幂等键；重发同 ID 同内容只返回已有状态，同 ID 不同内容返回冲突。预算快照随输入保存，恢复排队输入时沿用原限制。SQLite 会话租约阻止跨进程并发推进，并提供 `--inspect-session`、`--recover-interrupted`、`--resume-approval`、`--resume-reconciliation`、`:approvals`、`:reconciliations`、`:approve <run-id> <call-id>`、`:reject <run-id> <call-id>`、`:reconcile <run-id> <call-id> <outcome> --confirm <evidence>`、`--max-request-attempts`、`--max-run-tokens`、`--context-window-tokens` 和可选的 `--run-timeout-seconds`。未知结果会阻止新运行；核对只写入人工报告并解除阻塞，不会续跑旧模型调用或重放工具，之后必须有新的用户输入。网页提供审批及人工核对入口。 |
-| `engine` | 运行状态转换、模型与工具阶段、停止条件、协议收尾 | `agent_runtime/engine/`（`_core.py`、`run_loop.py`）是共享循环。请求次数和估算 token 预算会在每次提供方尝试前准入；已知提供方用量用于结算，缺失时按保留量计入。可配置的 `context_window_tokens` 会在请求前压缩临时历史视图、限制输出预算；系统提示和最新输入仍放不下时不发送请求。CTF 可由任务 `context_window_tokens` 或 `CHAMPION_CONTEXT_WINDOW_TOKENS` 配置；本地聊天可用 `--context-window-tokens` 配置。当前各适配器的估算仍使用 UTF-8 字节代理，不是提供方的精确 tokenizer。CTF 求解和重规划请求都经共享循环，但 CTF 外层仍逐轮负责领域调度；重规划结果写入独立、按回合确定身份的运行账本，恢复时复用已完成结果，对中断请求不自动重放。AOVS core 每个共享运行只接收一个完整模型响应和对应工具批次，工具结果与研究检查点核对并提交后，外层调度器才请求下一响应。AOVS core 的外层编排已由 run 级 TaskDriver 驱动：`AOVSRunAdapter` 持有长生命周期任务（会话 `aovs-run-{rid}`，本身不跑 runtime），每个 step 仍在各自 step 会话经 `AOVSCoreBridge` 构建一次 runtime；review、pending、search 等不跑 solver 的分支走 driver 旁路轮，旧手动 `_worker` 改名 `_legacy_worker` 保留，供非 core 路径继续使用。 |
+| `engine` | 运行状态转换、模型与工具阶段、停止条件、协议收尾 | `harness/src/oi_core/engine/`（`runtime.py`、`loop.py`）是共享循环。请求次数和估算 token 预算会在每次提供方尝试前准入；已知提供方用量用于结算，缺失时按保留量计入。可配置的 `context_window_tokens` 会在请求前压缩临时历史视图、限制输出预算；系统提示和最新输入仍放不下时不发送请求。CTF 可由任务 `context_window_tokens` 或 `CHAMPION_CONTEXT_WINDOW_TOKENS` 配置；本地聊天可用 `--context-window-tokens` 配置。当前各适配器的估算仍使用 UTF-8 字节代理，不是提供方的精确 tokenizer。CTF 求解和重规划请求都经共享循环，但 CTF 外层仍逐轮负责领域调度；重规划结果写入独立、按回合确定身份的运行账本，恢复时复用已完成结果，对中断请求不自动重放。AOVS core 每个共享运行只接收一个完整模型响应和对应工具批次，工具结果与研究检查点核对并提交后，外层调度器才请求下一响应。AOVS core 的外层编排已由 run 级 TaskDriver 驱动：`AOVSRunAdapter` 持有长生命周期任务（会话 `aovs-run-{rid}`，本身不跑 runtime），每个 step 仍在各自 step 会话经 `AOVSCoreBridge` 构建一次 runtime；review、pending、search 等不跑 solver 的分支走 driver 旁路轮，旧手动 `_worker` 改名 `_legacy_worker` 保留，供非 core 路径继续使用。 |
 | `models` | 原生消息、流解析、提供方错误分类、有限重试 | `legacy.py`、`domains/ctf.py` 与 `brain/aovs/runtime_adapter.py` 均实现共享模型边界。AOVS `--runtime core` 将主模型、独立审查模型以及候选分支/选择器回合接入共享循环，同时经 AOVS `_invoke` 继续使用研究侧调用预算和账本；适配器保留原生续接消息、调用 ID、提供方用量、拒绝和不完整状态。主模型工具由 `AOVSToolExecutor` 送回研究侧校验和副作用账本；审查工具由受限执行器送回同一审查校验和操作账本。分支工具只访问只读快照；每个分支轮次和候选选择都有独立运行记录。主模型/审查运行结束前会核验每个调用的编号、工具名、参数摘要和研究操作回执；研究账本缺失或仍未决时，结果进入 AOVS 人工核对流程，阻止下一次模型请求。分支运行只访问只读快照，使用共享工具账本，不创建领域副作用回执；恢复时复用同一证据快照下已完成的搜索结果，遇到中断记录或已变化快照则不重放模型调用，也不采用旧候选。研究调度器、分支编排、快照生成和引用门仍在共享循环之外。模型请求错误带有类型、状态码、可重试标记、请求尝试数和可用用量。尝试感知适配器在每次提供方尝试前申请预算；重试等待受剩余期限约束。`--max-run-tokens` 使用 UTF-8 请求字节代理估算输入，并将剩余额度作为提供方输出上限；不是精确 tokenizer 计数，提供方实报仍可能与估算有差异。认证错误不重试；限流按服务端等待值退避，超过本地 60 秒等待上限则返回错误。网关特有的路由头由 `gateway_headers.py` 数据驱动：`gateway_session_headers(base_url, session_id)` 按规则表匹配主机，目前一条规则把 `opencode.ai` 精确匹配或子域名映射到 `x-opencode-session`，主机匹配用精确或子域名判断以防假域名冒充，标准 OpenAI 兼容网关（DeepSeek、OpenAI）返回空头。共享流事件和跨提供方续接转换未完成。 |
 | `tools` | 注册、参数校验、唯一调用管线、并发调度、结果规范化 | `tools.py`、`tool_execution.py`、`domains/ctf.py` 已有元数据、参数拒绝、读操作并发和结果配对。并发调度要求 `read_only`、`parallel_safe` 和 `effect=READ` 同时成立；任何写入、不可逆或未知效果即使误标为可并发，也会串行执行。共享内核增加了结构化的执行前钩子和执行后观察钩子；前钩子拿到只读参数快照，可以继续、阻断或提供替代参数，替代参数会触发重新 schema 校验和策略授权，权限本身仍只由策略授予。前钩子失败时调用不执行，后钩子失败会留诊断事件且不覆盖真实工具结果。钩子目前是可信同步宿主回调，第三方钩子的隔离、超时及网络能力检查仍未实现。shell 结果现在带结构化 `exit_code`：执行器在裁剪输出前读出退出码，裁剪与 artifact 预览都会保留尾部状态标记（`[exit N]`、`[CANCELLED]`、`[TIMEOUT Ns]`、`[OUTPUT LIMIT]`），被取消或超时的运行退出码记为未知而不是 0。 |
 | `policy` | 允许、拒绝、审批，授权版本与参数绑定 | `policy.py` 支持能力声明、执行前重查和精确审批授权。SQLite 会为待审批调用保存原始参数、参数摘要、工作区、策略版本和所需能力；`ApprovalResumer` 只为一条已存调用创建临时授权，并在执行前再次按当前策略校验。 |
 | `context` | 提示词、历史视图、容量估算、压缩、技能和知识加载 | `context.py` 做确定性字符压缩，保留开头的系统/开发指令和模型响应前的首条用户任务，并按调用 ID 保留完整原生工具调用/结果组；共享引擎可以依据显式配置的估算窗口压缩仅供本次请求使用的副本，并按剩余窗口限制输出；原始会话历史不被压缩覆盖。窗口配置写入 `SessionSpec` 并参与本地、CTF及AOVS core会话身份校验。AOVS core按模型配置窗口扣除安全余量后约束共享请求，研究侧输入预算和上下文重建继续作为更严格的领域门槛。容量估算仍受提供方 tokenizer 支持情况限制。压缩事件记录被折叠消息的序号范围和摘要 SHA-256，不保存摘要正文。模型调用前先做主动压缩：`maybe_auto_compact_messages` 按 `DEFAULT_AUTO_COMPACT_RATIO=0.8` 估算当前消息，达到窗口 80% 阈值就复用确定性 `compact_messages` 折叠，不额外调用模型、不产生 token 费用，并返回含触发估算、阈值和摘要 SHA-256 的 provenance；确定性折叠无法再压缩时返回未触发，交给被动溢出兜底，避免空事件。 |
 | `storage` | 会话、消息、事件、工具账本、预算和检查点 | `storage.py` 使用 SQLite WAL、完整同步和有序写入；`storage_inputs.py` 原子保存输入幂等键、预算快照与最终运行关联，重复输入不会再排队或执行；审批记录由 `approval_storage.py` 管理，保存原调用及续跑运行关联。`reconciliation_storage.py` 原子保存未知调用的人工结论、证据、审计消息和 UI 事件；结论标记为非权威回执，重复提交相同报告幂等，冲突报告拒绝。只有会话内所有未知调用核对后才解除阻塞，并将运行标为 `reconciled`；原模型调用和工具不会重放。进程恰好在工具结果入账前崩溃时，会在解除阻塞前补齐本地聊天的结果消息；遇到部分提交或数据损坏则保持阻塞。工具调用账本保存领域、领域操作 ID、工具名和调用状态；AOVS每个响应结束时将它与研究操作表核对，并验证任务、工具名和参数摘要。缺失回执会补记为结果未知并进入AOVS人工核对；研究账本的 `started`/`unknown` 状态会覆盖共享账本的成功表象。AOVS回执确认以 `domain_receipt_recorded` 事件写入共享运行日志，只保存规范化领域回执的摘要；人工核对追加一条引用前序摘要的记录。业务审批决定以 `domain_approval_resolved` 事件保存审批状态和结果摘要；共享事件写入失败时恢复会被阻止，可幂等重试，取消审批也会同步。报告草稿与人工验收通过 `domain_event_storage.py` 写入独立的 `domain_events` 表；来源为研究库事件编号和摘要，报告及验证摘要绑定到事件，重复写入幂等，事件身份内容冲突则阻止恢复。`needs_reconciliation` 与 `operation_reconciled` 也按来源编号及原始事件摘要镜像；共享投影只保留操作标识、阶段、核对结论和计数，不保存错误正文、证据文本或中止调用列表。人工核对完成后立即同步；core 启动扫描含报告或核对事件的运行，以修复跨库中断。研究库仍是事实源，两库没有跨库事务；回合结束、恢复和验收入口会幂等补齐镜像。旧版来源事件缺少报告摘要时显式标记内容身份不完整。调用回执、审批和报告事件均按来源标识恢复，不重复分派工具副作用。运行结束记录会累计模型请求尝试数、提供方 token 用量及估算预算消耗。请求次数和本地聊天/CTF core 的估算 token 可设上限；CTF core 将调用预留、累计尝试数和 token 预算写入 `runtime_state.json`，并在 `WORK_DIR/runtime.sqlite3` 保存会话历史、每轮运行、工具参数和结果。CTF 每批工具结果处理后写入 `ctf_tool_results_applied` 事件，事件保存该批每个调用结果的 SHA-256；重启会核对结果载荷与处理标记，发现账本漂移则停止。人工或平台回执替换未知结果时，新标记会绑定前一哈希及回执记录中的旧载荷。旧版仅含调用编号的标记仍可读取。未处理结果、活动运行或旧检查点缺少会话身份时停止，不重放副作用。美元费用预算、依赖快照和完整通用恢复协议未完成。 |
 | `resources` | 工作区、文件版本、进程、浏览器、容器的所有权与清理 | 本地聊天和 CTF 工具调用的 `read_file` 返回哈希版本标记；共享 `write_file` 契约强制携带该哈希或 `missing`。`file_versions.py` 在跨进程文件锁内核对版本后原子替换，陈旧版本不会覆盖当前内容。完整哈希限制为64MiB；超出时不能用该接口覆盖已有文件。本地聊天和 CTF 的 shell 均支持超时、取消和进程树终止；CTF 入口捕获 SIGINT/SIGTERM 并传给模型请求和 shell。本地聊天浏览器状态按 `Chat` 实例隔离，并在会话重置或安全关闭后释放；CTF 浏览器状态按单次 `run_agent` 调用隔离，并在返回或异常时释放。容器和通用资源租约登记尚未完成。 |
-| `tasks` | 子智能体、后台任务、父子配额和结果交付 | `agent_runtime/tasks/kernel.py` 提供父子预算派生与子结果回执；`agent_runtime/tasks/subagent.py` 提供同进程子会话派发，子运行时在本进程内运行，拥有自己的消息历史和自己的会话记录，预算从父剩余额度派生，实际消耗经 `RequestAttemptBudget.charge_nested_tokens` 回冲父账本，父检查点的 `subtask_refs` 记录每次子运行引用。子会话不能再次派生子会话。通用后台任务调度与跨领域子任务编排仍未实现；现有 CTF 规划不能视为子智能体运行时。 |
+| `tasks` | 子智能体、后台任务、父子配额和结果交付 | `harness/src/oi_core/tasks/kernel.py` 提供父子预算派生与子结果回执；`harness/src/oi_core/tasks/subagent.py` 提供同进程子会话派发，子运行时在本进程内运行，拥有自己的消息历史和自己的会话记录，预算从父剩余额度派生，实际消耗经 `RequestAttemptBudget.charge_nested_tokens` 回冲父账本，父检查点的 `subtask_refs` 记录每次子运行引用。子会话不能再次派生子会话。通用后台任务调度与跨领域子任务编排仍未实现；现有 CTF 规划不能视为子智能体运行时。 |
 | `extensions` | 技能、钩子、MCP、语言服务的发现与生命周期 | stdio MCP 客户端按请求 ID 分发并发响应、忽略不支持的通知/服务端请求，将在途请求限制为32个、单消息限制为100万字符；仍未形成统一生命周期、权限和资源所有权管线。语言服务未接入。 |
-| `domains` | 编程、研究、CTF 的输入、工具、产物和验收适配 | `domains/ctf.py` 已接入；CTF core 以平台确认的已解题编号作为停止条件，最后一题确认后不再发起额外模型请求；CTF 外层仍管理重规划与领域状态，但重规划模型调用已经经 `AgentRuntime` 执行，并保存到独立的逐回合规划会话。已完成的规划结果可以恢复；执行中断的请求不重放，规划文本不可用，外层继续求解或按取消状态停止。注入父会话的规划消息带有确定性身份；如果进程在会话消息已提交、外层检查点尚未更新时退出，恢复会识别该计划并继续求解，不重复规划或注入。规划输出按纯文本处理，工具调用不会分派。AOVS 的主模型、独立审查模型/工具回合以及分支和选择器回合可用 `--runtime core` 进入共享循环；审查工具白名单、工具回执和审批恢复均与 AOVS 操作账本核对，分支只使用只读快照工具并将运行账本关联到候选。研究任务调度、分支编排、引用门和领域验收仍由 AOVS 管理。本地聊天已可用 `--domain programming` 选择编程适配器，共享 `AgentRuntime`、会话账本和工具管线，仅开放 `bash`、`read_file`、`write_file`；CTF 仍是默认域。研究入口尚未接入；编程运行已映射到 `DomainOutcome`。一次 Prompt 文件入口现在按请求内容做能力路由：`agent_runtime/domains/capability_router.py` 给出 `domain`、`mode`、`confidence` 和命中理由，路由决定写入会话元数据 `capability_routing`，可由同一请求文本复算；显式 `--domain ctf|programming` 覆盖路由。编程域的验收器不再只看有写入且模型声称通过：配置的验证命令必须全部运行、且在最后一次文件改动之后、且退出码为 0 才判 `accepted`；命令没跑判 `not_evaluated`，检查早于最后改动同样判 `not_evaluated`，退出码非 0 判 `rejected`，运行被取消或副作用未知判 `not_evaluated` / `needs_reconciliation`。编程域工具白名单为 `bash`、`read_file`、`write_file` 加 `subagent`。
+| `domains` | 编程、研究、CTF 的输入、工具、产物和验收适配 | `harness/src/adapters/ctf/provider.py` 已接入；CTF core 以平台确认的已解题编号作为停止条件，最后一题确认后不再发起额外模型请求；CTF 外层仍管理重规划与领域状态，但重规划模型调用已经经 `AgentRuntime` 执行，并保存到独立的逐回合规划会话。已完成的规划结果可以恢复；执行中断的请求不重放，规划文本不可用，外层继续求解或按取消状态停止。注入父会话的规划消息带有确定性身份；如果进程在会话消息已提交、外层检查点尚未更新时退出，恢复会识别该计划并继续求解，不重复规划或注入。规划输出按纯文本处理，工具调用不会分派。AOVS 的主模型、独立审查模型/工具回合以及分支和选择器回合可用 `--runtime core` 进入共享循环；审查工具白名单、工具回执和审批恢复均与 AOVS 操作账本核对，分支只使用只读快照工具并将运行账本关联到候选。研究任务调度、分支编排、引用门和领域验收仍由 AOVS 管理。本地聊天已可用 `--domain programming` 选择编程适配器，共享 `AgentRuntime`、会话账本和工具管线，仅开放 `bash`、`read_file`、`write_file`；CTF 仍是默认域。研究入口尚未接入；编程运行已映射到 `DomainOutcome`。一次 Prompt 文件入口现在按请求内容做能力路由：`harness/src/adapters/capability_router.py` 给出 `domain`、`mode`、`confidence` 和命中理由，路由决定写入会话元数据 `capability_routing`，可由同一请求文本复算；显式 `--domain ctf|programming` 覆盖路由。编程域的验收器不再只看有写入且模型声称通过：配置的验证命令必须全部运行、且在最后一次文件改动之后、且退出码为 0 才判 `accepted`；命令没跑判 `not_evaluated`，检查早于最后改动同样判 `not_evaluated`，退出码非 0 判 `rejected`，运行被取消或副作用未知判 `not_evaluated` / `needs_reconciliation`。编程域工具白名单为 `bash`、`read_file`、`write_file` 加 `subagent`。
 | `observability` | 关联运行、请求、调用的事件、用量、耗时和诊断 | `RuntimeEvent`、SQLite 事件及可续读 UI 事件已存在；运行循环新增 `model_started`、`model_completed`、`context_compacted`、`tool_started`、`tool_completed` 和 `run_summary` 探针，记录请求形状、系统提示词摘要、估算上下文占用、首字节时间、模型/工具耗时、压缩前后规模和解析方式。本地聊天适配器补充 `guard_observation`、`guard_reflection`、`guard_stop`、`ctf_action` 和 `steer_injected`。轨迹投影从同一事件账本生成诊断、TTFT/耗时百分位、token 与上下文指标，前端提供运行摘要、时间条、轮次徽章、诊断面板和七列原始事件表。实现与字段口径见 [运行可观测性](OBSERVABILITY.md)。指标导出、美元费用预算和慢订阅者背压仍未完成。 |
 
 ## 工具调用、授权和副作用确认
@@ -179,7 +179,7 @@ AOVS 的默认 profile 在 `brain/deployment/profiles.json` 中，共两个：`o
 
 ## 共享契约
 
-`agent_runtime/contracts.py` 已定义 `SessionSpec`、`RunRequest`、`RequestStatus`、`ToolCall`、`ToolResult`、`ModelResponse`、`RuntimeEvent`、`RunResult`、`RunStatus` 与 `DomainOutcome`。它们是当前可复用协议，不等于目标接口全部完成。
+`harness/src/oi_core/contracts.py` 已定义 `SessionSpec`、`RunRequest`、`RequestStatus`、`ToolCall`、`ToolResult`、`ModelResponse`、`RuntimeEvent`、`RunResult`、`RunStatus` 与 `DomainOutcome`。它们是当前可复用协议，不等于目标接口全部完成。
 
 | 目标对象 | 当前状态 | 仍需补齐 |
 |---|---|---|

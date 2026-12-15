@@ -5,7 +5,7 @@ import json
 import pytest
 
 from adapters.ctf import champion_agent as agent
-from agent_runtime.orchestration import MailboxStore
+from oi_core.orchestration import MailboxStore
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +90,7 @@ def test_a_peer_message_is_consumed_by_the_receiving_worker(tmp_path, monkeypatc
     db = configured(tmp_path, monkeypatch, ident="C2")
     agent.send_agent_message({"to": "C1", "text": "token rotates every 60s"})
 
-    from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter
+    from adapters.ctf.ctf_run_adapter import CTFRunAdapter
 
     class State:
         def __init__(self):

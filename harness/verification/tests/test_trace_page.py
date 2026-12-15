@@ -9,10 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-from agent_runtime.contracts import RuntimeEvent  # noqa: E402
-from agent_runtime.domains.ctf_router.board import RouterBoard  # noqa: E402
-from agent_runtime.observability import trace_stream  # noqa: E402
-from agent_runtime.storage import SQLiteRuntimeStore  # noqa: E402
+from oi_core.contracts import RuntimeEvent  # noqa: E402
+from adapters.ctf.ctf_router.board import RouterBoard  # noqa: E402
+from oi_core.observability import trace_stream  # noqa: E402
+from oi_core.storage import SQLiteRuntimeStore  # noqa: E402
 
 
 class RuntimeTraceTests(unittest.TestCase):

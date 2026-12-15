@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call
 
-from agent_runtime.contracts import ModelResponse, RunStatus, RunResult, ToolCall, ToolResult
-from agent_runtime.policy import CapabilityPolicy, PolicyRequest
-from agent_runtime.storage import SQLiteRuntimeStore
-from agent_runtime.task_driver import TaskAdapter, TaskDriver, TurnDecision
+from oi_core.contracts import ModelResponse, RunStatus, RunResult, ToolCall, ToolResult
+from oi_core.policy import CapabilityPolicy, PolicyRequest
+from oi_core.storage import SQLiteRuntimeStore
+from oi_core.task_driver import TaskAdapter, TaskDriver, TurnDecision
 from adapters.ctf.tools import CTF_TOOL_SPECS
 from oi_core.contracts import ProtocolError
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from agent_runtime.domains.ctf_router.strategy import build_plan
+from adapters.ctf.ctf_router.strategy import build_plan
 
 
 def test_web_plan_has_a_goal_technique_and_success_signal():

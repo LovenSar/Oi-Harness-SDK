@@ -13,9 +13,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 import local_chat
 from local_chat_fakes import FakeAgent
-from agent_runtime.contracts import ToolCall, ToolResult
-from agent_runtime.observability.probes import ctf_action_probe
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.contracts import ToolCall, ToolResult
+from adapters.ctf.probes import ctf_action_probe
+from oi_core.storage import SQLiteRuntimeStore
 
 
 class RecordingRuntime:

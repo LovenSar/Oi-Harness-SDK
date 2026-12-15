@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 import local_chat
-from agent_runtime.domains.capability_router import route_request
-from agent_runtime.storage import SQLiteRuntimeStore
+from adapters.capability_router import route_request
+from oi_core.storage import SQLiteRuntimeStore
 from local_chat_fakes import FakeAgent
 
 

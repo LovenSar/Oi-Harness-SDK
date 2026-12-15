@@ -8,10 +8,10 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from agent_runtime.state import RuntimeState
-from agent_runtime.storage import SQLiteRuntimeStore
-from agent_runtime.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
-from agent_runtime.domains.ctf_journal import CTFRunJournal
+from oi_core.state import RuntimeState
+from oi_core.storage import SQLiteRuntimeStore
+from oi_core.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
+from adapters.ctf.ctf_journal import CTFRunJournal
 from test_champion_agent import agent, setup_env
 
 

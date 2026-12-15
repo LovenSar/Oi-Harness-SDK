@@ -12,19 +12,19 @@ from dataclasses import replace
 
 import pytest
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.contracts import (
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.contracts import (
     Challenge, Fact, FlagCandidate, Intent, LeaseConflictError, WorkerReport,
 )
-from agent_runtime.domains.ctf_router.platform import (
+from adapters.ctf.ctf_router.platform import (
     ERROR_AUTH, ERROR_CAPACITY, ERROR_DUPLICATE, ERROR_INVALID_STATE,
     ERROR_NETWORK, ERROR_PAUSED, ERROR_RATE_LIMIT, ERROR_TASK_FINISHED,
     ERROR_UNKNOWN, PlatformClient, PlatformError, classify_error,
 )
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import RouterSupervisor
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.domains.ctf_router.worker import (
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from adapters.ctf.ctf_router.worker import (
     CommandWorker, DEFAULT_PARENT_ID, FakeWorker, FakeWorkerHandle, WorkerTask,
     _prepare_work_dir, _synthesize_receipt,
 )
@@ -239,7 +239,7 @@ def test_scout_restarts_after_its_pair_cooldown_not_a_challenge_cooldown(board):
 
 def test_relative_kb_dir_is_anchored_at_the_repo_root(
         board, tmp_path, monkeypatch):
-    from agent_runtime.domains.ctf_router import supervisor as supervisor_module
+    from adapters.ctf.ctf_router import supervisor as supervisor_module
 
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
@@ -952,7 +952,7 @@ def test_vpn_failure_does_not_block_the_worker(board, tmp_path, monkeypatch):
         stderr = "Access is denied."
 
     monkeypatch.setattr(
-        "agent_runtime.domains.ctf_router.supervisor.subprocess.run",
+        "adapters.ctf.ctf_router.supervisor.subprocess.run",
         lambda *args, **kwargs: Result())
     worker = FakeWorker(_idle, auto_stop=False)
     supervisor = make_supervisor(board, platform, worker, FakeClock(),
@@ -975,7 +975,7 @@ def test_vpn_ready_event_is_emitted_after_a_successful_setup(board, tmp_path, mo
         stderr = ""
 
     monkeypatch.setattr(
-        "agent_runtime.domains.ctf_router.supervisor.subprocess.run",
+        "adapters.ctf.ctf_router.supervisor.subprocess.run",
         lambda *args, **kwargs: Result())
     worker = FakeWorker(_idle, auto_stop=False)
     supervisor = make_supervisor(board, platform, worker, FakeClock(),
@@ -1009,7 +1009,7 @@ def test_wireguard_endpoint_is_resolved_before_install(board, tmp_path,
         return Result()
 
     monkeypatch.setattr(
-        "agent_runtime.domains.ctf_router.supervisor.subprocess.run", fake_run)
+        "adapters.ctf.ctf_router.supervisor.subprocess.run", fake_run)
     config = ("[Interface]\nAddress = 172.16.1.254/32\n"
               "[Peer]\nPublicKey = key\n"
               "Endpoint = node1.tpctf.ctfy.run:41000\n"
@@ -1045,7 +1045,7 @@ def test_vpn_resolution_rewrites_internal_hosts_to_tunnel_ips(
         return Result()
 
     monkeypatch.setattr(
-        "agent_runtime.domains.ctf_router.supervisor.subprocess.run", fake_run)
+        "adapters.ctf.ctf_router.supervisor.subprocess.run", fake_run)
     worker = FakeWorker(_idle, auto_stop=False)
     supervisor = make_supervisor(board, platform, worker, FakeClock(),
                                  work_root=tmp_path)
@@ -1306,7 +1306,7 @@ def test_request_json_any_accepts_arrays_and_forwards_headers(monkeypatch):
 
 
 def test_platform_network_failure_is_retryable(monkeypatch):
-    import agent_runtime.domains.ctf_router.platform as platform_module
+    import adapters.ctf.ctf_router.platform as platform_module
 
     calls = []
 
@@ -1325,7 +1325,7 @@ def test_platform_network_failure_is_retryable(monkeypatch):
 
 
 def test_platform_client_uses_the_benchmark_header_and_redacts_the_token(monkeypatch):
-    import agent_runtime.domains.ctf_router.platform as platform_module
+    import adapters.ctf.ctf_router.platform as platform_module
 
     token = "secret-token-value"
     client = PlatformClient("https://bench.test", token)
@@ -1351,7 +1351,7 @@ def test_platform_client_uses_the_benchmark_header_and_redacts_the_token(monkeyp
 
 
 def test_platform_client_retries_rate_limits_and_parses_the_list(monkeypatch):
-    import agent_runtime.domains.ctf_router.platform as platform_module
+    import adapters.ctf.ctf_router.platform as platform_module
 
     calls = {"count": 0}
     sleeps = []

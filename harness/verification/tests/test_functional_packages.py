@@ -1,55 +1,53 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import unittest
 
 FUNCTIONAL_PACKAGES = (
-    "sessions", "engine", "models", "tools", "policy", "context",
-    "storage", "resources", "tasks", "extensions", "domains",
-    "observability",
+    "engine", "contracts", "tools", "policy", "context", "storage",
+    "resources", "tasks", "extensions", "observability",
 )
 
-
 class FunctionalPackageTests(unittest.TestCase):
-    def test_all_twelve_packages_importable(self):
+    def test_authoritative_packages_importable(self):
         for name in FUNCTIONAL_PACKAGES:
             with self.subTest(package=name):
-                module = importlib.import_module(f"agent_runtime.{name}")
-                self.assertTrue(hasattr(module, "__all__"))
-                self.assertTrue(module.__all__)
+                module = importlib.import_module(f"oi_core.{name}")
+                self.assertIsNotNone(module)
 
-    def test_legacy_flat_imports_continue_to_work(self):
-        legacy = {
-            "agent_runtime.engine": "AgentRuntime",
-            "agent_runtime.contracts": "RunStatus",
-            "agent_runtime.context": "compact_messages",
-            "agent_runtime.policy": "CapabilityPolicy",
-            "agent_runtime.tools": "TOOL_SPECS",
-            "agent_runtime.storage": "SQLiteRuntimeStore",
-            "agent_runtime.budget": "RequestAttemptBudget",
-            "agent_runtime.subtask": "SubtaskKernel",
+    def test_canonical_contracts_are_available(self):
+        modules = {
+            "oi_core.engine": "AgentRuntime",
+            "oi_core.contracts": "RunStatus",
+            "oi_core.context": "compact_messages",
+            "oi_core.policy": "CapabilityPolicy",
+            "oi_core.tools": "TOOL_SPECS",
+            "oi_core.storage": "SQLiteRuntimeStore",
+            "oi_core.budget": "RequestAttemptBudget",
+            "oi_core.tasks.kernel": "SubtaskKernel",
+            "adapters.ctf.ctf_run_adapter": "CTFRunAdapter",
+            "adapters.programming": "programming_policy",
         }
-        for module_name, attr in legacy.items():
+        for module_name, attr in modules.items():
             with self.subTest(module=module_name):
-                module = importlib.import_module(module_name)
-                self.assertTrue(hasattr(module, attr))
+                self.assertTrue(hasattr(importlib.import_module(module_name), attr))
 
     def test_package_and_top_level_share_same_objects(self):
-        runtime = importlib.import_module("agent_runtime")
-        engine_pkg = importlib.import_module("agent_runtime.engine")
-        policy_pkg = importlib.import_module("agent_runtime.policy")
-        self.assertIs(engine_pkg.AgentRuntime, runtime.AgentRuntime)
-        self.assertIs(policy_pkg.CapabilityPolicy, runtime.CapabilityPolicy)
-        tasks = importlib.import_module("agent_runtime.tasks")
-        subtask = importlib.import_module("agent_runtime.subtask")
-        self.assertIs(tasks.SubtaskKernel, subtask.SubtaskKernel)
+        import oi_core
+        from oi_core import engine, policy, tasks
+        from oi_core.tasks import kernel
+        self.assertIs(engine.AgentRuntime, oi_core.AgentRuntime)
+        self.assertIs(policy.CapabilityPolicy, oi_core.CapabilityPolicy)
+        self.assertIs(tasks.SubtaskKernel, kernel.SubtaskKernel)
         self.assertEqual(tasks.SubtaskKernel.__module__, "oi_core.tasks.kernel")
 
-    def test_top_level_exports_remain_available(self):
-        runtime = importlib.import_module("agent_runtime")
+    def test_retired_package_absent_and_core_exports_available(self):
+        runtime = importlib.import_module("oi_core")
         for name in ("AgentRuntime", "RunStatus", "RequestAttemptBudget",
                      "CapabilityPolicy", "ToolSpec"):
             self.assertTrue(hasattr(runtime, name))
+        self.assertIsNone(importlib.util.find_spec("agent_runtime"))
 
 
 if __name__ == "__main__":

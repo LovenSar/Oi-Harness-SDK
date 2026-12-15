@@ -25,14 +25,14 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.contracts import (
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.contracts import (
     Challenge, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS,
 )
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import RouterSupervisor
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.domains.ctf_router.worker import FakeWorker
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from adapters.ctf.ctf_router.worker import FakeWorker
 
 EASY_COUNT, MEDIUM_COUNT, HARD_COUNT = 9, 25, 29
 TOTAL_CHALLENGES = EASY_COUNT + MEDIUM_COUNT + HARD_COUNT

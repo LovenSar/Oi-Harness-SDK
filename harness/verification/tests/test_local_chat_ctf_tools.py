@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"
 import local_chat
 
 from local_chat_fakes import FakeAgent
-from agent_runtime.contracts import ToolCall
+from oi_core.contracts import ToolCall
 
 
 class CtfToolRegistrationTests(unittest.TestCase):

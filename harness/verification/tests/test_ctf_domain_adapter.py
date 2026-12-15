@@ -5,12 +5,12 @@ import threading
 import unittest
 from pathlib import Path
 
-from agent_runtime.domains.ctf import CTFModelAdapter, CTFToolExecutor
-from agent_runtime.domains.ctf_run_adapter import harvest_flag_candidate
-from agent_runtime.domains.ctf_tools import ToolBinding
-from agent_runtime.contracts import (ModelRequestContext, ModelResponse, RunStatus,
+from adapters.ctf.provider import CTFModelAdapter, CTFToolExecutor
+from adapters.ctf.ctf_run_adapter import harvest_flag_candidate
+from adapters.ctf.ctf_tools import ToolBinding
+from oi_core.contracts import (ModelRequestContext, ModelResponse, RunStatus,
                                      ToolCall, ToolResult)
-from agent_runtime.engine import AgentRuntime
+from oi_core.engine import AgentRuntime
 
 
 class CTFDomainAdapterTests(unittest.TestCase):
@@ -253,7 +253,7 @@ class CTFDomainAdapterTests(unittest.TestCase):
 class CTFDomainCapabilitiesTests(unittest.TestCase):
     def test_the_ctf_run_hands_domain_capabilities_to_the_kernel(self):
         """An unbound door degrades to empty notes, weights, and flag retention."""
-        from agent_runtime.domains.ctf_run_adapter import _ctf_domain_capabilities
+        from adapters.ctf.ctf_run_adapter import _ctf_domain_capabilities
 
         capabilities = _ctf_domain_capabilities()
         self.assertEqual(type(capabilities.retained()).__name__,

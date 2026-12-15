@@ -107,7 +107,7 @@ def _insert_invocations(db, session: str, rows: list[dict]) -> None:
 
 
 def test_pending_query_matches_full_traversal(store):
-    from agent_runtime.domains.ctf_journal import CTFRunJournal
+    from adapters.ctf.ctf_journal import CTFRunJournal
 
     store.create_session("s1", {"workspace": "/tmp"})
     store.begin_run("s1", "r1")

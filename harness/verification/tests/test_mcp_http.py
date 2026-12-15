@@ -12,7 +12,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from agent_runtime.mcp_http import MCPHttpClient, MCPHttpError, MCPSessionError, _decode_body
+from adapters.ctf.mcp_http import MCPHttpClient, MCPHttpError, MCPSessionError, _decode_body
 
 
 class MCPHttpTests(unittest.TestCase):

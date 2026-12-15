@@ -1,6 +1,6 @@
 # Oi-CTF-Harness CTF Router 使用指南
 
-本指南说明 Oi-CTF-Harness 中 `harness/src/agent_runtime/domains/ctf_router/` 的运行方式和当前边界。实现细节与完整验收契约见 `docs/CTF_ROUTER_IMPLEMENTATION.md`。
+本指南说明 Oi-CTF-Harness 中 `harness/src/adapters/ctf/ctf_router/` 的运行方式和当前边界。实现细节与完整验收契约见 `docs/CTF_ROUTER_IMPLEMENTATION.md`。
 
 ## 架构
 
@@ -38,29 +38,29 @@ RouterSupervisor（唯一控制面）
 
 ```bash
 # 查看本地题板，不访问网络
-PYTHONPATH=harness/src python -m agent_runtime.domains.ctf_router --dry-run
+PYTHONPATH=harness/src python -m adapters.ctf.ctf_router --dry-run
 
 # 真实运行
 export BENCHMARK_BASE_URL="https://bench.example"
 export BENCHMARK_TOKEN="..."
 export CTF_WORKER="$(pwd)/tools/ctf_worker_main.py"
-PYTHONPATH=harness/src python -m agent_runtime.domains.ctf_router \
+PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
   --command "python $CTF_WORKER --work-dir {work_dir} --challenge {challenge_code} --worker-id {worker_id} --intent-id {intent_id} --task-json {task_json}" \
   --workers 5 --active-slots 3 --tick 2 \
   --db ctf_router.sqlite3 --work-root work
 
 # 限时运行
-PYTHONPATH=harness/src python -m agent_runtime.domains.ctf_router --duration 3600 --command '...'
+PYTHONPATH=harness/src python -m adapters.ctf.ctf_router --duration 3600 --command '...'
 
 # ctfy.io：只拉取一次远端题目列表，不启动实例、不提交
 export CTFY_TOKEN="..."
 export CTFY_COMPETITION_ID="..."
-PYTHONPATH=harness/src python -m agent_runtime.domains.ctf_router \
+PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
   --api-style ctfy --competition-id "$CTFY_COMPETITION_ID" \
   --token-env CTFY_TOKEN --list-remote
 
 # ctfy.io：真实运行
-PYTHONPATH=harness/src python -m agent_runtime.domains.ctf_router \
+PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
   --api-style ctfy --competition-id "$CTFY_COMPETITION_ID" \
   --command "python /abs/path/tools/ctf_worker_main.py --work-dir {work_dir} --challenge {challenge_code} --worker-id {worker_id} --intent-id {intent_id} --task-json {task_json}" \
   --workers 5 --active-slots 3

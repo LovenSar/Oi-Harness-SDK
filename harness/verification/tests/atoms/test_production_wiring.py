@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 
-from agent_runtime.domains.ctf_run_adapter import (
+from adapters.ctf.ctf_run_adapter import (
     COMPACT_KEEP_RECENT_TOKENS,
     MICRO_COMPACT_TOOL_ALLOWLIST,
     MICRO_COMPACT_WINDOW_RATIO,

@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from agent_runtime.contracts import RunRequest, SessionSpec
+from oi_core.contracts import RunRequest, SessionSpec
 
 
 def local_chat_session_spec(workspace: Path, policy,

@@ -2,7 +2,7 @@
 \* D2 periodic reviewer: a model opinion may age a conclusion, but it can
 \* never create, revoke, or outrank a platform verdict.
 \*
-\* Maps to agent_runtime/domains/ctf_router:
+\* Maps to harness/src/adapters/ctf/ctf_router:
 \*   board.mark_fact_reverify  -> ReviewerReverify
 \*   board.add_fact(flag)      -> PlatformSolve
 \*   board._bump_epoch         -> BumpEpoch

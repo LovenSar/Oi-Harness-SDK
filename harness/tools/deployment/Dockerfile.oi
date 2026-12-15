@@ -73,7 +73,7 @@ RUN set -eux; \
     ln -sfn /etc/systemd/system/oi-prestart.timer /etc/systemd/system/timers.target.wants/oi-prestart.timer; \
     test -x /opt/oi-agent/venv/bin/python; \
     /opt/oi-agent/venv/bin/python -m py_compile /opt/oi-agent/commander.py /opt/oi-agent/commander_self.py /opt/oi-agent/oi_event_gate.py /opt/oi-agent/oi_event_watch.py /opt/oi-agent/platform_client.py /opt/oi-agent/platform_snapshot.py /opt/oi-agent/platform_action.py; \
-    /opt/oi-agent/venv/bin/python -m compileall -q /opt/oi-agent/self/harness/src/agent_runtime /opt/oi-agent/self/harness/src/adapters/ctf/champion_agent.py
+    /opt/oi-agent/venv/bin/python -m compileall -q /opt/oi-agent/self/harness/src/oi_core /opt/oi-agent/self/harness/src/adapters /opt/oi-agent/self/harness/src/adapters/ctf/champion_agent.py
 
 WORKDIR /app/cases
 STOPSIGNAL SIGRTMIN+3

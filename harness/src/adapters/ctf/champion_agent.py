@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AOVS-Cortex 执行层（L1）——DESIGN_fusion.md §9 契约执行器 + §3.3/§18.2 UCT。
+"""CTF-Cortex 执行层（L1）——DESIGN_fusion.md §9 契约执行器 + §3.3/§18.2 UCT。
 
 契约（§9）：输入 context_seed.json + task.json + 凭据 env；
 输出 result.json(schema 3) + blackboard.json（含 trials 统计）。
@@ -67,33 +67,33 @@ from oi_core.storage.atomic import (atomic_json, parse_env_file, read_artifact,
 from adapters.ctf.http_support import HTTP_TIMING, current_timing, request_json
 
 try:
-    from agent_runtime.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
+    from oi_core.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
 except ImportError:
     WINDOWS_SHELL_GATE = WindowsProcessJob = None
 
 try:
-    from agent_runtime.artifacts import spill_output
-    from agent_runtime.budget import (BudgetCheckpointError, CheckpointedRequestBudget,
+    from oi_core.resources.spill import spill_output
+    from oi_core.budget import (BudgetCheckpointError, CheckpointedRequestBudget,
                                       RequestAttemptBudget, estimate_request_tokens)
-    from agent_runtime.context import compact_messages
-    from agent_runtime.contracts import RunStatus, SessionSpec, ToolResult
-    from agent_runtime.gateway_headers import gateway_session_headers
-    from agent_runtime.errors import ModelRequestError
-    from agent_runtime.file_versions import FileVersionManager, resolve_workspace_path
+    from oi_core.context import compact_messages
+    from oi_core.contracts import RunStatus, SessionSpec, ToolResult
+    from oi_core.gateway_headers import gateway_session_headers
+    from oi_core.errors import ModelRequestError
+    from oi_core.file_versions import FileVersionManager, resolve_workspace_path
     from adapters.ctf.provider import CTFModelAdapter, CTFToolExecutor
-    from agent_runtime.domains.ctf_submission import SubmissionState
-    from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter
-    from agent_runtime.domains.ctf_blackboard import Blackboard
-    from agent_runtime.domains.ctf_context import (
+    from adapters.ctf.ctf_submission import SubmissionState
+    from adapters.ctf.ctf_run_adapter import CTFRunAdapter
+    from adapters.ctf.ctf_blackboard import Blackboard
+    from adapters.ctf.ctf_context import (
         CTFToolContext, DomainServices, RunLimits)
-    from agent_runtime.domains.ctf_tools import ToolBinding
-    from agent_runtime.domains.ctf_tools import registry as _ctf_tools_registry
-    from agent_runtime.domains.ctf_tools import _support as _ctf_tools_support
-    from agent_runtime.domains.ctf_tools import files as _ctf_tools_files
-    from agent_runtime.domains.ctf_tools import shell as _ctf_tools_shell
-    from agent_runtime.domains.ctf_tools import browser as _ctf_tools_browser
-    from agent_runtime.domains.ctf_tools import knowledge as _ctf_tools_knowledge
-    from agent_runtime.domains.ctf_platform import (
+    from adapters.ctf.ctf_tools import ToolBinding
+    from adapters.ctf.ctf_tools import registry as _ctf_tools_registry
+    from adapters.ctf.ctf_tools import _support as _ctf_tools_support
+    from adapters.ctf.ctf_tools import files as _ctf_tools_files
+    from adapters.ctf.ctf_tools import shell as _ctf_tools_shell
+    from adapters.ctf.ctf_tools import browser as _ctf_tools_browser
+    from adapters.ctf.ctf_tools import knowledge as _ctf_tools_knowledge
+    from adapters.ctf.ctf_platform import (
         MessageBudget, available_platform_tools,
         case_card_tags as _platform_case_card_tags,
         is_reverse_challenge as _platform_is_reverse_challenge,
@@ -101,53 +101,53 @@ try:
         render_fleet_status as _platform_fleet_status,
         send_agent_message as _platform_send_message,
         task_with_tags as _platform_task_with_tags)
-    from agent_runtime.task_driver import TaskDriver
-    from agent_runtime.domains.ctf_journal import (CTFJournalError, CTFRunJournal,
+    from oi_core.task_driver import TaskDriver
+    from adapters.ctf.ctf_journal import (CTFJournalError, CTFRunJournal,
                                                    CTFWorkspaceLease)
-    from agent_runtime.domains.ctf_runtime import (
+    from adapters.ctf.ctf_runtime import (
         DEFAULT_CTF_RUN_TIMEOUT_SECONDS, RuntimeDeadlineUnknownError,
         ctf_task_fingerprint, ctf_task_fully_solved,
         prepare_ctf_run_deadline, run_timeout_limit,
     )
-    from agent_runtime.domains.ctf_config import (
+    from adapters.ctf.ctf_config import (
         build_run_limits as _config_build_limits,
         context_window_limit as _config_context_window_limit,
         model_token_limit as _config_model_token_limit,
         turn_limit as _config_turn_limit,
     )
-    from agent_runtime.domains import ctf_prompt as _ctf_prompt  # noqa: F401
-    from agent_runtime.domains import ctf_result as _ctf_result  # noqa: F401
-    from agent_runtime.domains import ctf_usage as _ctf_usage
-    from agent_runtime.domains import ctf_tool_calls as _ctf_tool_calls
-    from agent_runtime.domains import ctf_model_client as _ctf_model_client
-    from agent_runtime.domains.ctf_strategy import (
+    from adapters.ctf import ctf_prompt as _ctf_prompt  # noqa: F401
+    from adapters.ctf import ctf_result as _ctf_result  # noqa: F401
+    from adapters.ctf import ctf_usage as _ctf_usage
+    from adapters.ctf import ctf_tool_calls as _ctf_tool_calls
+    from adapters.ctf import ctf_model_client as _ctf_model_client
+    from adapters.ctf.ctf_strategy import (
         DEFAULT_EXPLORATION, pick_technique,
     )
-    from agent_runtime.domains.ctf_strategy import record_trial as strategy_record_trial
-    from agent_runtime.domains.ctf_planner import (
+    from adapters.ctf.ctf_strategy import record_trial as strategy_record_trial
+    from adapters.ctf.ctf_planner import (
         ctf_planner_message, has_ctf_planner_message, run_ctf_planner,
     )
-    from agent_runtime.deadlines import schedule_deadline_cancellation
-    from agent_runtime.engine import AgentRuntime
-    from agent_runtime.model_limits import (FALLBACK_CONTEXT_WINDOW_TOKENS,
+    from oi_core.deadlines import schedule_deadline_cancellation
+    from oi_core.engine import AgentRuntime
+    from oi_core.model_limits import (FALLBACK_CONTEXT_WINDOW_TOKENS,
                                            resolve_context_window)
-    from agent_runtime.note_memory import (append_tool_line, ensure_original_prompt,
+    from oi_core.note_memory import (append_tool_line, ensure_original_prompt,
                                            read_note_summary)
     from adapters.ctf.verifier import prompt_snapshot
-    from agent_runtime.orchestration import (
+    from oi_core.orchestration import (
         MAX_MESSAGE_CHARS, MESSAGE_KINDS,
         send_message as deliver_agent_message,
     )
-    from agent_runtime.policy import CapabilityPolicy
-    from agent_runtime.planner import format_plan, initial_plan, should_replan
-    from agent_runtime.state import RuntimeState
-    from agent_runtime.tools import TOOL_SPECS, read_only_tool_names
-    from agent_runtime.tools import validate_tool_call as registry_validate
+    from oi_core.policy import CapabilityPolicy
+    from oi_core.planner import format_plan, initial_plan, should_replan
+    from oi_core.state import RuntimeState
+    from oi_core.tools import TOOL_SPECS, read_only_tool_names
+    from oi_core.tools import validate_tool_call as registry_validate
     from adapters.ctf.tools import CTF_TOOL_SPECS, validate_ctf_call
-    from agent_runtime.verifier import answer_error as verified_answer_error
-    from agent_runtime.verifier import normalize_answer, submission_value
+    from oi_core.verifier import answer_error as verified_answer_error
+    from adapters.ctf.verifier import normalize_ctf_answer as normalize_answer, submission_value
     from adapters.ctf.verifier import is_placeholder_flag
-    from agent_runtime.storage_common import RuntimeStoreError
+    from oi_core.storage_common import RuntimeStoreError
     # 内核通用表叠加 CTF 域内表；域内规格由 adapter 装配点注入运行时。
     TOOL_SPECS = {**TOOL_SPECS, **CTF_TOOL_SPECS}
 except ImportError:  # degraded image or an incomplete local install
@@ -331,7 +331,7 @@ _RUNTIME_TASK_CTX = ContextVar("champion_runtime_task", default=None)
 
 
 class _LegacySubmissionState:
-    """Degraded-image fallback; the real type lives in agent_runtime."""
+    """Degraded-image fallback; the real type lives in oi_core."""
 
     def __init__(self):
         self.max_rejections = 3
@@ -939,7 +939,7 @@ def list_submissions(challenge_id, *, limit=100, offset=0):
 
 # ── 工具 ─────────────────────────────────────────────────────────────────
 # ── 工具 ─────────────────────────────────────────────────────────────────
-# shell/files 实现已迁入 agent_runtime.domains.ctf_tools；这里保留旧签名
+# shell/files 实现已迁入 adapters.ctf.ctf_tools；这里保留旧签名
 # 薄包装，供 core 装配、既有测试与 local_chat 调用。
 
 def _bash_executable():
@@ -1162,7 +1162,7 @@ FORMAT_REMINDER_HARD = ('Stop describing. Emit one complete tool call: '
 
 
 # ── 系统提示词（§18.2：试验场格式 + 种子投影 + 知识卡）────────────────────
-# 知识库/案卷实现已迁入 agent_runtime.domains.ctf_tools.knowledge；这里只保留
+# 知识库/案卷实现已迁入 adapters.ctf.ctf_tools.knowledge；这里只保留
 # 同签名薄包装，供 prompt 装配、core 工具绑定与既有测试使用。
 
 KNOWLEDGE_CHARS = (_ctf_tools_knowledge.KNOWLEDGE_CHARS

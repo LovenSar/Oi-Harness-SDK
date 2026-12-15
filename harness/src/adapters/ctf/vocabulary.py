@@ -1,4 +1,4 @@
-"""AOVS-Cortex 规范词汇表（R2，DESIGN_fusion.md §25）。
+"""CTF-Cortex 规范词汇表（R2，DESIGN_fusion.md §25）。
 
 lesson.pattern 的唯一合法取值域：写入端强制归一，同义变体在入口处消解，
 投影匹配退化为词汇表上的精确集合运算。词汇表外模式落 custom:* 前缀

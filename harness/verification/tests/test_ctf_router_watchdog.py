@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 
-from agent_runtime.domains.ctf_router.watchdog import (
+from adapters.ctf.ctf_router.watchdog import (
     RouterWatchdog, WatchdogSpec, pid_alive,
 )
 

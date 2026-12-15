@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.contracts import ModelResponse, RunStatus
-from agent_runtime.domains.ctf import CTFModelAdapter
-from agent_runtime.domains.ctf_model_client import ModelClient
-from agent_runtime.domains.ctf_usage import UsageMeter
-from agent_runtime.engine import AgentRuntime
-from agent_runtime.errors import ModelRequestError
-from agent_runtime.policy import AllowAllPolicy
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import ModelResponse, RunStatus
+from adapters.ctf.provider import CTFModelAdapter
+from adapters.ctf.ctf_model_client import ModelClient
+from adapters.ctf.ctf_usage import UsageMeter
+from oi_core.engine import AgentRuntime
+from oi_core.errors import ModelRequestError
+from oi_core.policy import AllowAllPolicy
 
 
 def _response(text="", finish_reason="stop"):

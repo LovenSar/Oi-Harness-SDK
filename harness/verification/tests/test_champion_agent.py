@@ -627,7 +627,7 @@ class AgentLoopTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
     def test_worker_shell_reaps_children_on_exit_and_timeout(self):
-        from agent_runtime.domains.ctf_router.watchdog import pid_alive
+        from adapters.ctf.ctf_router.watchdog import pid_alive
 
         for timeout_parent in (False, True):
             with self.subTest(timeout_parent=timeout_parent):
@@ -679,7 +679,7 @@ class AgentLoopTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
     def test_worker_exit_closes_the_shell_process_job(self):
-        from agent_runtime.domains.ctf_router.watchdog import pid_alive
+        from adapters.ctf.ctf_router.watchdog import pid_alive
 
         marker = self.root / "child.pid"
         snippet = (
@@ -1020,7 +1020,7 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(agent._decode_tool_output("中文".encode("gbk")), "中文")
 
     def test_decode_prefers_gb18030_over_cp1252_western_codepage(self):
-        from agent_runtime.domains.ctf_tools import files as ctf_files
+        from adapters.ctf.ctf_tools import files as ctf_files
 
         with patch("locale.getpreferredencoding", return_value="cp1252"):
             self.assertEqual(agent._decode_tool_output("中文".encode("gbk")), "中文")

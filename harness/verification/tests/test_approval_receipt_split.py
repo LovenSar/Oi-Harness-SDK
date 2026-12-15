@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.approval_resume import ApprovalResumer
-from agent_runtime.contracts import ModelResponse, ToolCall, ToolResult
-from agent_runtime.engine import AgentRuntime
-from agent_runtime.policy import CapabilityPolicy, PolicyRequest
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
-from agent_runtime.storage_common import encode_json
-from agent_runtime.tools import ToolEffect, ToolSpec
+from oi_core.approval_resume import ApprovalResumer
+from oi_core.contracts import ModelResponse, ToolCall, ToolResult
+from oi_core.engine import AgentRuntime
+from oi_core.policy import CapabilityPolicy, PolicyRequest
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.storage_common import encode_json
+from oi_core.tools import ToolEffect, ToolSpec
 
 
 APPROVAL_TOOL = ToolSpec("write_sample", required=("entry",),

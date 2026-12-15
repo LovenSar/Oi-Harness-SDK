@@ -22,10 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"
 import local_chat
 import local_chat_web
 from local_chat_fakes import AmbiguousToolAgent, FakeAgent
-from agent_runtime.contracts import ToolCall
-from agent_runtime.context import SUMMARY_PREFIX, compact_messages
-from agent_runtime.policy import CapabilityPolicy
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.contracts import ToolCall
+from oi_core.context import SUMMARY_PREFIX, compact_messages
+from oi_core.policy import CapabilityPolicy
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 
 _agent_spec = importlib.util.spec_from_file_location(
     "local_chat_workspace_agent", Path(__file__).resolve().parents[3] / "harness" / "src" / "adapters" / "ctf" / "champion_agent.py")

@@ -12,10 +12,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_runtime.contracts import ToolCall
-from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter, pending_flag_reminder
-from agent_runtime.task_driver import TaskDriver
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.contracts import ToolCall
+from adapters.ctf.ctf_run_adapter import CTFRunAdapter, pending_flag_reminder
+from oi_core.task_driver import TaskDriver
+from oi_core.storage import SQLiteRuntimeStore
 from test_champion_agent import agent, setup_env
 
 
@@ -332,8 +332,8 @@ if __name__ == "__main__":
 class TrialPolicyTests(unittest.TestCase):
     def _adapter(self, techniques):
         import re
-        from agent_runtime.domains import ctf_strategy
-        from agent_runtime.state import RuntimeState
+        from adapters.ctf import ctf_strategy
+        from oi_core.state import RuntimeState
 
         adapter = CTFRunAdapter.__new__(CTFRunAdapter)
         adapter.bb = {"hints": []}
@@ -572,7 +572,7 @@ class LocalRecordAnswerTests(unittest.TestCase):
         return adapter, captured
 
     def _run_record(self, adapter, answer):
-        from agent_runtime.contracts import ToolResult
+        from oi_core.contracts import ToolResult
         arguments = {"question_id": "flag", "answer": answer}
         output = adapter._run_record_answer(None, {"tool": "record_answer",
                                                     **arguments})
@@ -635,7 +635,7 @@ class TurnCompletionMappingTests(unittest.TestCase):
 
     def _result(self):
         from types import SimpleNamespace
-        from agent_runtime.contracts import RunStatus
+        from oi_core.contracts import RunStatus
         return SimpleNamespace(status=RunStatus.COMPLETED, tool_calls=[],
                                retryable=None, error="", error_kind="")
 
@@ -658,7 +658,7 @@ class ResumeBudgetSeedTests(unittest.TestCase):
 
     def _state(self, *, attempts=0, tokens=0, reserved=0,
                saved_attempts=10, saved_tokens=5000):
-        from agent_runtime.state import RuntimeState
+        from oi_core.state import RuntimeState
         return RuntimeState(
             challenge_id="t1",
             budget_accounting_version=1,

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 from harness.tools.kb import kb_index  # noqa: E402
 from harness.tools.kb import kb_sources  # noqa: E402
-from agent_runtime.domains.ctf_tools import knowledge  # noqa: E402
+from adapters.ctf.ctf_tools import knowledge  # noqa: E402
 
 
 class KnowledgeIndexTests(unittest.TestCase):

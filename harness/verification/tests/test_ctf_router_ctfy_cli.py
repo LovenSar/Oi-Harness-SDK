@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.contracts import Challenge, WorkerReport
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import (
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.contracts import Challenge, WorkerReport
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import (
     MAX_WORKER_RESTARTS, RouterSupervisor,
 )
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.domains.ctf_router.worker import FakeWorker
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from adapters.ctf.ctf_router.worker import FakeWorker
 
 
 class FakeClock:

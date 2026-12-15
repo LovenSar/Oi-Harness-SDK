@@ -24,15 +24,15 @@ from adapters.ctf.router_vpn import (
     vpn_dns_server,
     vpn_pending,
 )
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.contracts import Challenge, Fact, WorkerReport
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import (
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.contracts import Challenge, Fact, WorkerReport
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import (
     RouterSupervisor,
     _redact_case_text,
 )
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.domains.ctf_router.worker import FakeWorker
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from adapters.ctf.ctf_router.worker import FakeWorker
 
 
 class _RecordingBoard:
@@ -359,7 +359,7 @@ def test_supervisor_delegates_vpn_and_archiver(tmp_path: Path, monkeypatch) -> N
             )
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr("agent_runtime.domains.ctf_router.supervisor.subprocess.run", fake_run)
+    monkeypatch.setattr("adapters.ctf.ctf_router.supervisor.subprocess.run", fake_run)
     kb_dir = tmp_path / "kb"
     monkeypatch.setenv("CTFY_KB_DIR", str(kb_dir))
 

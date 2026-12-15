@@ -5,11 +5,11 @@ from copy import deepcopy
 import time
 from typing import Any
 
-from agent_runtime.approval_resume import ApprovalResumer
-from agent_runtime.contracts import RunResult, ToolCall, ToolResult
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.legacy import LegacyModelAdapter
-from agent_runtime.storage import RuntimeStoreError
+from oi_core.approval_resume import ApprovalResumer
+from oi_core.contracts import RunResult, ToolCall, ToolResult
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.legacy import LegacyModelAdapter
+from oi_core.storage import RuntimeStoreError
 
 from local_chat_tools import ChatToolExecutor
 

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 from adapters.ctf import champion_agent  # noqa: E402
-from agent_runtime.tools import TOOL_SPECS  # noqa: E402
+from oi_core.tools import TOOL_SPECS  # noqa: E402
 
 
 def test_platform_configuration_is_not_a_registered_tool():

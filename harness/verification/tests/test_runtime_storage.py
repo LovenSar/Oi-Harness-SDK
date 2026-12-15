@@ -9,11 +9,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_runtime.contracts import (ModelResponse, ProtocolError, RunRequest,
+from oi_core.contracts import (ModelResponse, ProtocolError, RunRequest,
                                      RuntimeEvent, ToolCall, ToolResult)
-from agent_runtime.policy import CapabilityPolicy, PolicyRequest
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
-from agent_runtime.storage_common import RequestIdConflict
+from oi_core.policy import CapabilityPolicy, PolicyRequest
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.storage_common import RequestIdConflict
 from oi_core.storage.sqlite_util import open_sqlite
 from oi_core.tools import ToolEffect, ToolSpec
 
@@ -649,7 +649,7 @@ class RuntimeStorageTests(unittest.TestCase):
         self.store.begin_run("s1", "r1")
         child = subprocess.run(
             [sys.executable, "-c",
-             "from agent_runtime.leases import SessionLeaseRegistry; "
+             "from oi_core.resources.leases import SessionLeaseRegistry; "
              "import sys; r=SessionLeaseRegistry(sys.argv[1]); "
              "print(r.try_acquire(sys.argv[2]))",
              str(self.path) + ".leases", "s1"],

@@ -4,19 +4,19 @@ import json
 
 import pytest
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.commander import CommanderError
-from agent_runtime.domains.ctf_router.contracts import (
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.commander import CommanderError
+from adapters.ctf.ctf_router.contracts import (
     FACT_STATUS_ACTIVE, FACT_STATUS_REVERIFY, BoardError, Challenge, Fact,
 )
-from agent_runtime.domains.ctf_router.reviewer import (
+from adapters.ctf.ctf_router.reviewer import (
     ADVISORY_ACTIONS, EXECUTABLE_ACTIONS, REVIEWER_ACTIONS, Reviewer,
     parse_advice,
 )
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import RouterSupervisor
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.orchestration import Advice, CommanderConfig
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from oi_core.orchestration import Advice, CommanderConfig
 
 
 class FakeClock:

@@ -18,7 +18,7 @@
 
 ## 文件边界
 
-新增包 `agent_runtime/domains/ctf_router/`：
+新增包 `harness/src/adapters/ctf/ctf_router/`：
 
 | 文件 | 所有者 | 职责 |
 |---|---|---|
@@ -67,7 +67,7 @@
 
 - `harness/tools/local_chat.py`
 - `champion_agent.py`
-- `agent_runtime/observability/probes.py`
+- `harness/src/adapters/ctf/probes.py`
 - `harness/verification/tests/test_local_chat_resume_context.py`
 - `harness/verification/tests/test_usage_cache_tokens.py`
 
@@ -204,7 +204,7 @@ Worker 可以上报 `stuck`，但最终动作由 Router 决定。Router 的判�
 
 - 平台 API：legacy 走 `http_support.request_json`，端点 `/openapi/v1/challenges`、`/start`、`/close`、`/submit`；ctfy 走 `/api/v1/competitions/{id}/challenges`、`/api/v1/instances`、`/api/v1/submissions`、`/api/v1/challenges/{id}/solve-attempts` 和附件端点。
 - 单题执行：`champion_agent.run_agent` / `build_ctf_run_adapter`；不要改它们的语义。
-- 存储：可以复用 `agent_runtime/storage/_core.py` 的 SQLite 连接习惯，但题板单独一个 `ctf_router.sqlite3`，避免和运行 journal 耦合。
+- 存储：可以复用 `harness/src/oi_core/storage/_core.py` 的 SQLite 连接习惯，但题板单独一个 `ctf_router.sqlite3`，避免和运行 journal 耦合。
 - 可观测性：事件写题板 `events`；指标至少包含 `started`、`closed`、`solved`、`handoff`、`stagnated`、`duplicate_intent`、`calls`、`input_tokens`、`cache_read_tokens`、`beat_median`、`missed_median`、`capacity_probes`、`orphans_reaped`。
 
 ## 验收

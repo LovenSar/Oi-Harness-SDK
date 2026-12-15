@@ -4,8 +4,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.tasks.kernel import (
+from oi_core.budget import RequestAttemptBudget
+from oi_core.tasks.kernel import (
     FORK_TOOL_PLACEHOLDER,
     MAX_NESTING_DEPTH,
     ForkOrigin,

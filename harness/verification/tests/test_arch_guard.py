@@ -146,31 +146,15 @@ class ArchGuardTests(unittest.TestCase):
             ],
         )
 
-    def test_agent_runtime_freeze_catches_new_defs_and_allows_shims(self) -> None:
+    def test_agent_runtime_retirement_rejects_shims_and_imports(self) -> None:
         root = self.make_repo()
-        _write(
-            root,
-            "harness/src/agent_runtime/shim.py",
-            "from oi_core.engine import run_loop\nALIAS = run_loop\n",
-        )
-        _write(
-            root,
-            "harness/src/agent_runtime/added.py",
-            (
-                "def sync_fn():\n    pass\n\n"
-                "async def async_fn():\n    pass\n\n"
-                "class AddedCls:\n    pass\n"
-            ),
-        )
+        _write(root, "harness/src/agent_runtime/shim.py", "from oi_core.engine import AgentRuntime\n")
+        _write(root, "prod/stale.py", "import agent_runtime\nfrom agent_runtime.engine import AgentRuntime\n")
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["agent_runtime_freeze"])
         self.assertFalse(report["passed"])
         self.assertEqual(
-            [v["location"] for v in report["violations"]],
-            [
-                "harness/src/agent_runtime/added.py:1",
-                "harness/src/agent_runtime/added.py:4",
-                "harness/src/agent_runtime/added.py:7",
-            ],
+            sorted(v["location"] for v in report["violations"]),
+            ["harness/src/agent_runtime/shim.py:1", "prod/stale.py:1", "prod/stale.py:2"],
         )
 
     def test_raw_urlopen_ban_catches_calls_and_skips_excluded_dirs(self) -> None:

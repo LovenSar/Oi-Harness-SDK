@@ -5,16 +5,16 @@ import json
 import unittest
 from pathlib import Path
 
-from agent_runtime.contracts import ToolCall
-from agent_runtime.plan_mode import (
+from oi_core.contracts import ToolCall
+from oi_core.plan_mode import (
     apply_plan_approval,
     apply_saved_plan_phase,
     exit_plan,
     request_plan_approval,
 )
-from agent_runtime.policy import CapabilityPolicy, PolicyAction, PolicyRequest
-from agent_runtime.state import PlanStep, RuntimeState
-from agent_runtime.tools import TOOL_SPECS
+from oi_core.policy import CapabilityPolicy, PolicyAction, PolicyRequest
+from oi_core.state import PlanStep, RuntimeState
+from oi_core.tools import TOOL_SPECS
 from adapters.ctf.tools import merged_tool_specs
 
 
@@ -109,7 +109,7 @@ class PlanPhaseEntryTests(unittest.TestCase):
         self.assertEqual(state.phase, "execute")
 
     def test_adapter_applies_the_phase_before_the_loop(self):
-        source = Path("harness/src/agent_runtime/domains/ctf_run_adapter.py").read_text(encoding="utf-8")
+        source = Path("harness/src/adapters/ctf/ctf_run_adapter.py").read_text(encoding="utf-8")
         self.assertIn("apply_saved_plan_phase(self.state, self.policy, self.task)", source)
 
     def test_oi_env_flags_and_custom_prefix(self):

@@ -16,7 +16,7 @@ from typing import Any, Iterable, Mapping
 
 from ..storage_common import RuntimeStoreError
 
-# 与 agent_runtime.domains.ctf_journal.RESULT_STATES 对齐的已应用调用状态；
+# 与 adapters.ctf.ctf_journal.RESULT_STATES 对齐的已应用调用状态；
 # storage 层不反向依赖 journal，这里显式复制同一闭合集合，新增状态需两处同步。
 _APPLIED_STATES = {
     "result_committed", "unknown_result_committed",

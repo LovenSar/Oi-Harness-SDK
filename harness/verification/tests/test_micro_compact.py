@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.context import (
+from oi_core.context import (
     MICRO_COMPACT_CLEARED,
     micro_compact_messages,
 )

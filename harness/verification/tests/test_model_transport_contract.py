@@ -9,8 +9,8 @@ from unittest.mock import patch
 import pytest
 
 from adapters.ctf.mcp_http import MCPHttpClient, MCPHttpError, MCPSessionError
-from agent_runtime.domains import ctf_model_client
-from agent_runtime.domains.ctf_model_client import ModelClient
+from adapters.ctf import ctf_model_client
+from adapters.ctf.ctf_model_client import ModelClient
 from oi_core.orchestration import commander as commander_mod
 from oi_core.orchestration.commander import Commander, CommanderConfig, CommanderError
 from oi_core.transport import HTTP_TIMING, close_pooled_clients, dumps_bytes, loads

@@ -9,16 +9,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_runtime.contracts import (ModelRequestContext, ModelResponse, RunStatus, ToolCall,
+from oi_core.contracts import (ModelRequestContext, ModelResponse, RunStatus, ToolCall,
                                      ToolResult)
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.deadlines import schedule_deadline_cancellation
-from agent_runtime.errors import ModelErrorKind, ModelRequestError
-from agent_runtime.legacy import LegacyModelAdapter
-from agent_runtime.approval_resume import ApprovalResumer
-from agent_runtime.policy import AllowAllPolicy, CapabilityPolicy
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
-from agent_runtime.tools import TOOL_SPECS, ToolEffect, ToolSpec
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.deadlines import schedule_deadline_cancellation
+from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.legacy import LegacyModelAdapter
+from oi_core.approval_resume import ApprovalResumer
+from oi_core.policy import AllowAllPolicy, CapabilityPolicy
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
 from adapters.ctf.tools import merged_tool_specs
 
 # 内核通用表叠加 CTF 域内表；这些用例直接调用 submit_flag/kb_search，

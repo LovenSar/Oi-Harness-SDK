@@ -7,12 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
-from agent_runtime.domains.ctf_journal import (
+from oi_core.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
+from adapters.ctf.ctf_journal import (
     CTFJournalError, CTFRunJournal, CTFWorkspaceLease,
 )
-from agent_runtime.state import RuntimeState
-from agent_runtime.tools import TOOL_SPECS
+from oi_core.state import RuntimeState
+from oi_core.tools import TOOL_SPECS
 
 
 class CTFRunJournalTests(unittest.TestCase):
@@ -218,7 +218,7 @@ class CTFRunJournalTests(unittest.TestCase):
         self.assertIsNotNone(lease)
         script = (
             "import sys; "
-            "from agent_runtime.domains.ctf_journal import CTFWorkspaceLease; "
+            "from adapters.ctf.ctf_journal import CTFWorkspaceLease; "
             "lease = CTFWorkspaceLease.acquire(sys.argv[1]); "
             "print('busy' if lease is None else 'acquired'); "
             "lease.close() if lease is not None else None"

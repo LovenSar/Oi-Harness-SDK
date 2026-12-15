@@ -14,8 +14,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 import local_chat  # noqa: E402
 
-from agent_runtime.budget import estimate_request_tokens  # noqa: E402
-from agent_runtime.storage import SQLiteRuntimeStore  # noqa: E402
+from oi_core.budget import estimate_request_tokens  # noqa: E402
+from oi_core.storage import SQLiteRuntimeStore  # noqa: E402
 from local_chat_fakes import FakeAgent  # noqa: E402
 from oi_core.budget import reset_token_ratio  # noqa: E402
 

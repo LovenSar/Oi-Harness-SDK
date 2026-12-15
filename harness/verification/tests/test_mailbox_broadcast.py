@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.orchestration.mailbox import (
+from oi_core.orchestration.mailbox import (
     MAX_MESSAGE_CHARS,
     MESSAGE_KINDS,
     MailboxError,

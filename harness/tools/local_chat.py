@@ -64,26 +64,26 @@ SOURCE_ROOT = ROOT / "harness" / "src"
 if SOURCE_ROOT.is_dir():
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from agent_runtime.budget import estimate_request_tokens
-from agent_runtime.context import (LlmAutoCompactor, OverflowRecovery,
+from oi_core.budget import estimate_request_tokens
+from oi_core.context import (LlmAutoCompactor, OverflowRecovery,
                                    compact_messages_to_fit, summary_budget_chars)
-from agent_runtime.contracts import (ProtocolError, RunRequest, RunStatus, SessionSpec, ToolCall,
+from oi_core.contracts import (ProtocolError, RunRequest, RunStatus, SessionSpec, ToolCall,
                                      ToolResult)
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.file_versions import FileVersionManager, resolve_workspace_path
-from agent_runtime.legacy import LegacyModelAdapter
-from agent_runtime.model_limits import resolve_context_window
-from agent_runtime.observability.probes import (CHALLENGE_ID_RE,
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.file_versions import FileVersionManager, resolve_workspace_path
+from oi_core.legacy import LegacyModelAdapter
+from oi_core.model_limits import resolve_context_window
+from adapters.ctf.probes import (CHALLENGE_ID_RE,
                                                 benchmark_command_action,
                                                 ctf_action_probe)
-from agent_runtime.policy import CapabilityPolicy, default_deny_rules
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
-from agent_runtime.storage_common import RequestIdConflict
-from agent_runtime.tasks import SubagentRequest
-from agent_runtime.task_driver import TaskAdapter, TaskDriver, TurnDecision
-from agent_runtime.tools import TOOL_SPECS, normalized_commands
-from agent_runtime.verifier import iter_flag_candidates
-from agent_runtime.domains.programming import (PROGRAMMING_TOOL_HELP,
+from oi_core.policy import CapabilityPolicy, default_deny_rules
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.storage_common import RequestIdConflict
+from oi_core.tasks import SubagentRequest
+from oi_core.task_driver import TaskAdapter, TaskDriver, TurnDecision
+from oi_core.tools import TOOL_SPECS, normalized_commands
+from adapters.ctf.verifier import iter_flag_candidates
+from adapters.programming import (PROGRAMMING_TOOL_HELP,
                                                programming_outcome_event,
                                                programming_policy,
                                                programming_prompt,

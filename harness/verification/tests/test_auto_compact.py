@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.context import (
+from oi_core.context import (
     DEFAULT_AUTO_COMPACT_RATIO,
     CompactionError,
     maybe_auto_compact_messages,

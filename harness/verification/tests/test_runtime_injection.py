@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from agent_runtime.contracts import ModelResponse, RunStatus
-from agent_runtime.engine import AgentRuntime, RuntimeHooks
-from agent_runtime.policy import AllowAllPolicy
+from oi_core.contracts import ModelResponse, RunStatus
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.policy import AllowAllPolicy
 
 
 def _done():

@@ -3,7 +3,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from agent_runtime.note_memory import (
+from oi_core.note_memory import (
     ORIGINAL_MARK, SUPPLEMENT_MARK, append_tool_line, ensure_original_prompt,
     ledger_weights, line_weight, read_note_summary,
 )
@@ -49,7 +49,7 @@ def test_notes_summary_and_weights_come_from_the_external_files():
 import unittest
 from datetime import date
 
-from agent_runtime.note_memory import (
+from oi_core.note_memory import (
     classify_note, is_derivable, load_memory_index, normalize_note_dates,
     rebuild_memory_index,
 )

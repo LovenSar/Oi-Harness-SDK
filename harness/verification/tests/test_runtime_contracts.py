@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.contracts import (DomainOutcome, ModelResponse, ProtocolError,
+from oi_core.contracts import (DomainOutcome, ModelResponse, ProtocolError,
                                      RequestStatus, RunRequest, SessionSpec, ToolCall)
-from agent_runtime.request_status import from_gateway_job, from_research_run, from_session_input
+from oi_core.request_status import from_gateway_job, from_research_run, from_session_input
 
 
 class SessionSpecTests(unittest.TestCase):

@@ -4,17 +4,17 @@ import json
 
 import pytest
 
-from agent_runtime.domains.ctf_router.board import RouterBoard
-from agent_runtime.domains.ctf_router.commander import (
+from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.commander import (
     Commander, CommanderAdvice, CommanderConfig, parse_advice,
 )
-from agent_runtime.domains.ctf_router.contracts import (
+from adapters.ctf.ctf_router.contracts import (
     ACTION_VERIFY, Challenge, Intent, RouterDecision,
 )
-from agent_runtime.domains.ctf_router.scheduler import Scheduler
-from agent_runtime.domains.ctf_router.supervisor import RouterSupervisor
-from agent_runtime.domains.ctf_router.verifier import FlagVerifier
-from agent_runtime.orchestration import MailboxStore
+from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.verifier import FlagVerifier
+from oi_core.orchestration import MailboxStore
 
 
 class FakeClock:
@@ -319,7 +319,7 @@ def test_worker_updates_reach_the_commander_brief(board, tmp_path):
 def test_commander_failure_falls_back_to_rules(board):
     class BrokenCommander:
         def advise(self, _brief):
-            from agent_runtime.domains.ctf_router.commander import (
+            from adapters.ctf.ctf_router.commander import (
                 CommanderError,
             )
             raise CommanderError("gateway down")

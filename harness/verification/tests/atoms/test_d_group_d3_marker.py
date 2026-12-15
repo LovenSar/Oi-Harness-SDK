@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from agent_runtime.domains.ctf_journal import CTFRunJournal, CTFJournalError
+from adapters.ctf.ctf_journal import CTFRunJournal, CTFJournalError
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
 from oi_core.storage import SQLiteRuntimeStore
 

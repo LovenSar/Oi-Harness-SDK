@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from agent_runtime.domains.ctf_router import (
+from adapters.ctf.ctf_router import (
     Challenge, DuplicateIntentError, Fact, HandoffViolation, Intent,
     LeaseConflictError, LeaseLimitError, RouterBoard, Scheduler,
     StagnationSignals, WorkerReport, build_dossier, evaluate,

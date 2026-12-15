@@ -1,4 +1,4 @@
-"""AOVS-Cortex 图谱层（L3，唯一真相层）——纯库，无网络无进程。
+"""CTF-Cortex 图谱层（L3，唯一真相层）——纯库，无网络无进程。
 
 依据 DESIGN_fusion.md v3.2 实现：
 - §1.1 DDL + 触发器：I1 append-only、lesson 唯一合法 UPDATE=sample_count 增加

@@ -1,4 +1,5 @@
 > 当前源码路径为 `harness/verification/specs/`。下文历史执行证据的原始路径和结果保持不变；复现时请使用当前目录。
+> 2026-12-15：旧 Runtime 兼容包已退役，原冻结门禁升级为禁止旧源码与旧静态导入（规则名保持兼容）；本次仅更新模型对应源码位置，不代表重新执行形式化验证。
 
 > **PR 1–7 对齐核查记录（2026-12-01）**：
 > - 运行时形式化模型现状：`RunRecovery.tla`、`TurnTermination.tla`、`LedgerIntegrity.als`（2026-11-26 / 11-29 实跑通过）与后续补充的 `SubtaskLifecycle.tla`（2026-11-30，`subtask-lifecycle-run.log`，30,577 states / 10,192 distinct states）、`AdapterContract.als`（2026-11-30，`alloy-adapter-contract.log`，8 项 check `UNSAT` / 2 项 witness `SAT`）继续对应 `oi_core/` 内核契约；PR 1–7 未更改上述状态机与账本不变量。
@@ -19,11 +20,11 @@
 - **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
 - **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`oi_core/budget.py`（有界撤销与保留 quota）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
 - **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `oi_core/tasks/process_worker.py`。
-- **TLA+ 环境 epoch 与结论失效**：`EpochLifecycle.tla/.cfg`，检查重置/实例变更后 epoch 单调、旧结论不再 active、旧签名不进 avoid 集、平台 flag 回执不被降级，对应 `agent_runtime/domains/ctf_router/board.py`（`_bump_epoch`、`reset_challenge_progress`、`add_fact`）与 `handoff.py`（`build_dossier`）。
+- **TLA+ 环境 epoch 与结论失效**：`EpochLifecycle.tla/.cfg`，检查重置/实例变更后 epoch 单调、旧结论不再 active、旧签名不进 avoid 集、平台 flag 回执不被降级，对应 `harness/src/adapters/ctf/ctf_router/board.py`（`_bump_epoch`、`reset_challenge_progress`、`add_fact`）与 `handoff.py`（`build_dossier`）。
 - **TLA+ 周期审查员与平台回执**：`ReviewerPass.tla/.cfg`，检查 reviewer 只能降级结论、不能创建或撤销平台 solved、epoch 不回退，对应 `board.py`（`mark_fact_reverify`、`add_fact`）与 `supervisor.py`（`_reviewer_pass`、`_apply_reviewer_advice`）。
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
 - **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
-- **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `agent_runtime/domains/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
+- **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `harness/src/adapters/ctf/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
 - **Alloy 经验卡来源**：`SkillCardProvenance.als`，对应 `tools/trace2skill.py` 的 `cluster`/`gate`/`rule_validate`/`write_incoming`。
 - **Alloy 靶机寻址契约**：`TargetRegistry.als`，对应 `adapters/awd/targets.py` 与 `adapters/awd/primitives.py` 的 I5a 契约。
 
@@ -164,7 +165,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 
 ### EPO：环境 epoch 与结论失效（D1）
 
-实现位置：`agent_runtime/domains/ctf_router/board.py` 的 `_bump_epoch`、`reset_challenge_progress`、`upsert_challenges`、`add_fact`，`handoff.py` 的 `build_dossier`，`context.py` 的 `_fact_priority`/`_label_fact`。检查名位于 `EpochLifecycle.cfg:6-13`，表达式位于 `EpochLifecycle.tla`。
+实现位置：`harness/src/adapters/ctf/ctf_router/board.py` 的 `_bump_epoch`、`reset_challenge_progress`、`upsert_challenges`、`add_fact`，`handoff.py` 的 `build_dossier`，`context.py` 的 `_fact_priority`/`_label_fact`。检查名位于 `EpochLifecycle.cfg:6-13`，表达式位于 `EpochLifecycle.tla`。
 
 | ID | 检查名 | 约束 |
 |---|---|---|
@@ -185,7 +186,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 
 ### REV：周期审查员与平台回执（D2）
 
-实现位置：`agent_runtime/domains/ctf_router/reviewer.py`（动作表与角色 prompt）、`supervisor.py` 的 `_reviewer_pass`/`_reviewer_brief`/`_apply_reviewer_advice`、`board.py` 的 `mark_fact_reverify`。检查名位于 `ReviewerPass.cfg:6-12`，表达式位于 `ReviewerPass.tla`。
+实现位置：`harness/src/adapters/ctf/ctf_router/reviewer.py`（动作表与角色 prompt）、`supervisor.py` 的 `_reviewer_pass`/`_reviewer_brief`/`_apply_reviewer_advice`、`board.py` 的 `mark_fact_reverify`。检查名位于 `ReviewerPass.cfg:6-12`，表达式位于 `ReviewerPass.tla`。
 
 | ID | 检查名 | 约束 |
 |---|---|---|

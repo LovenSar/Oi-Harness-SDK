@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from agent_runtime.contracts import RunStatus
-from agent_runtime.task_driver import TurnDecision
+from oi_core.contracts import RunStatus
+from oi_core.task_driver import TurnDecision
 from oi_core.adapter_contract import (
     assert_adapter_contract,
     is_turn_decision,

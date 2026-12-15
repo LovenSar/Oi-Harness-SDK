@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_runtime.contracts import ModelResponse, ToolCall
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.contracts import ModelResponse, ToolCall
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 
 
 class RuntimeTaskTests(unittest.TestCase):

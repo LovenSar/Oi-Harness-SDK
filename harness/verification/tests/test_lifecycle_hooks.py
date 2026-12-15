@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from agent_runtime.hooks import (
+from oi_core.extensions.hooks import (
     CompactHookContext,
     LifecycleHookContext,
     HookTimeoutError,

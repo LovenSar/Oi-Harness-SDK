@@ -8,17 +8,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_runtime.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
-from agent_runtime.domains.ctf_journal import CTFRunJournal
-from agent_runtime.domains.ctf_reconciliation import (
+from oi_core.contracts import ModelResponse, SessionSpec, ToolCall, ToolResult
+from adapters.ctf.ctf_journal import CTFRunJournal
+from adapters.ctf.ctf_reconciliation import (
     CTFReconciliationError, CTFReconciliationService, read_submission_history,
 )
-from agent_runtime.domains.ctf_gateway_reconciliation import (
+from adapters.ctf.ctf_gateway_reconciliation import (
     gateway_domain_outcome, reconcile_gateway_submissions,
 )
-from agent_runtime.state import RuntimeState
-from agent_runtime.storage import SQLiteRuntimeStore
-from agent_runtime.tools import TOOL_SPECS
+from oi_core.state import RuntimeState
+from oi_core.storage import SQLiteRuntimeStore
+from oi_core.tools import TOOL_SPECS
 
 
 class CTFReconciliationTests(unittest.TestCase):
@@ -358,7 +358,7 @@ class CTFReconciliationTests(unittest.TestCase):
         }
         receipt_path = self.work / ".verified" / "job-test.json"
 
-        with patch("agent_runtime.domains.ctf_gateway_reconciliation.record_submission",
+        with patch("adapters.ctf.ctf_gateway_reconciliation.record_submission",
                    side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 reconcile_gateway_submissions(

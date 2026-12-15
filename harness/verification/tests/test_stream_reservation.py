@@ -4,15 +4,15 @@ from __future__ import annotations
 import inspect
 import unittest
 
-from agent_runtime.domains.ctf_model_client import ModelClient
-from agent_runtime.engine import AgentRuntime
-from agent_runtime.engine.tool_batch import ToolExecutionMixin
-from agent_runtime.policy import AllowAllPolicy
+from adapters.ctf.ctf_model_client import ModelClient
+from oi_core.engine import AgentRuntime
+from oi_core.engine.tools import ToolExecutionMixin
+from oi_core.policy import AllowAllPolicy
 
 
 class _Model:
     def complete(self, _messages):
-        from agent_runtime.contracts import ModelResponse
+        from oi_core.contracts import ModelResponse
         return ModelResponse(text="done", tool_calls=(), history_items=())
 
 

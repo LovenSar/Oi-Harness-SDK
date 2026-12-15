@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.policy._core import CapabilityPolicy
-from agent_runtime.scheduling.gate import is_due, remote_trigger_allowed, scan_missed
-from agent_runtime.scheduling.jobs import CronJob
+from oi_core.policy._core import CapabilityPolicy
+from oi_core.scheduling.gate import is_due, remote_trigger_allowed, scan_missed
+from oi_core.scheduling.jobs import CronJob
 
 
 class CronGateTests(unittest.TestCase):

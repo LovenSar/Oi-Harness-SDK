@@ -5,8 +5,8 @@ import json
 import unittest
 from pathlib import Path
 
-from agent_runtime.extensions.mcp_lifecycle import ConnectionState
-from agent_runtime.extensions.mcp_naming import (
+from oi_core.extensions.mcp_lifecycle import ConnectionState
+from oi_core.extensions.mcp_naming import (
     dispatch_tool,
     parse_qualified,
     project_tool_list,
@@ -14,8 +14,8 @@ from agent_runtime.extensions.mcp_naming import (
     routes_for_server,
     sanitize_tool_name,
 )
-from agent_runtime.domains.ctf_tools.browser import mcp_invoke
-from agent_runtime.domains.ctf_tools.registry import mcp_route_table
+from adapters.ctf.ctf_tools.browser import mcp_invoke
+from adapters.ctf.ctf_tools.registry import mcp_route_table
 
 
 class _Client:

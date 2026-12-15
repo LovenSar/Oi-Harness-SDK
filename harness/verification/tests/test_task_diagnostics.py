@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.storage import SQLiteRuntimeStore
 from oi_core.observability.diagnostics import task_diagnostic_identity
 from oi_core.observability.trace_stream import runtime_trace_tree
 from oi_core.storage_common import RuntimeStoreError

@@ -6,8 +6,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_runtime.budget import RequestAttemptBudget, budget_warn_level
-from agent_runtime.engine.run_loop import _emit_budget_warn
+from oi_core.budget import RequestAttemptBudget, budget_warn_level
+from oi_core.engine.loop import _emit_budget_warn
 
 
 class WarnLevelTests(unittest.TestCase):

@@ -5,16 +5,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_champion_agent import agent
-from agent_runtime.verifier import COMPLETION_LABELS, VerifierDecision, completion_label
+from oi_core.verifier import COMPLETION_LABELS, VerifierDecision, completion_label
 
 ROOT = Path(__file__).resolve().parents[3]
 CORE_FILES = [
     "harness/src/adapters/ctf/champion_agent.py",
-    "harness/src/agent_runtime/verifier.py",
-    "harness/src/agent_runtime/domains/ctf.py",
-    "harness/src/agent_runtime/domains/ctf_runtime.py",
-    "harness/src/agent_runtime/domains/ctf_submission.py",
-    "harness/src/agent_runtime/domains/ctf_run_adapter.py",
+    "harness/src/oi_core/verifier.py",
+    "harness/src/adapters/ctf/verifier.py",
+    "harness/src/adapters/ctf/provider.py",
+    "harness/src/adapters/ctf/ctf_runtime.py",
+    "harness/src/adapters/ctf/ctf_submission.py",
+    "harness/src/adapters/ctf/ctf_run_adapter.py",
 ]
 PLATFORM_RECONCILIATION = {
     "ctf_gateway_reconciliation", "gateway_domain_outcome",
@@ -38,7 +39,7 @@ class PlatformBoundaryTests(unittest.TestCase):
 
     def test_core_has_no_platform_only_completion_wording(self):
         for relative in ("harness/src/adapters/ctf/champion_agent.py",
-                         "harness/src/agent_runtime/domains/ctf_run_adapter.py"):
+                         "harness/src/adapters/ctf/ctf_run_adapter.py"):
             source = (ROOT / relative).read_text(encoding="utf-8")
             with self.subTest(file=relative):
                 self.assertNotIn("platform-confirmed", source)

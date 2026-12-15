@@ -97,7 +97,7 @@ class HostedKnowledgeTests(unittest.TestCase):
 
     def test_legacy_docs_fts_index_still_answers_searches(self):
         index = self.make_legacy_index()
-        from agent_runtime.domains.ctf_tools import knowledge
+        from adapters.ctf.ctf_tools import knowledge
         with patch.dict(os.environ, {"CTFY_KB_INDEX": str(index)}):
             hits = agent.kb_search("Zebra")
             status = []

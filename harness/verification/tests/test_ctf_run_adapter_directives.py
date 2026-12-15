@@ -3,9 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter
-from agent_runtime.domains.ctf_tools import ToolBinding
-from agent_runtime.orchestration import MailboxStore
+from adapters.ctf.ctf_run_adapter import CTFRunAdapter
+from adapters.ctf.ctf_tools import ToolBinding
+from oi_core.orchestration import MailboxStore
 
 
 class FakeState:

@@ -1,6 +1,6 @@
 // EpochFacts: D1 记忆失效机制的关系完整性。
 //
-// 建模依据（agent_runtime/domains/ctf_router/）：
+// 建模依据（harness/src/adapters/ctf/ctf_router/）：
 //   contracts.py  Fact 的 kind/status/epoch/evidence_ref
 //   board.py      add_fact 的结论类证据校验、_bump_epoch 的降级与 flag 豁免
 //   handoff.py    build_dossier 的 avoid 集按 epoch 过滤

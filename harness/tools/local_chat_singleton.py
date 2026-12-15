@@ -285,8 +285,8 @@ def _project_process(process: Process, root: Path) -> bool:
     command = " ".join(lowered)
     if not cwd_matches and root_text + "/_temp/" not in command:
         return False
-    return ("agent_runtime.domains.ctf_router" in lowered or
-            "agent_runtime.domains.ctf_router.watchdog" in lowered or
+    return ("adapters.ctf.ctf_router" in lowered or
+            "adapters.ctf.ctf_router.watchdog" in lowered or
             any(arg.endswith("/ctf_worker_main.py") for arg in lowered))
 
 

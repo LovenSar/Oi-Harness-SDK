@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.directives import (
+from oi_core.directives import (
     LocalFileDirectiveSource, MailboxDirectiveSource, NullDirectiveSource,
     select_directive_source,
 )

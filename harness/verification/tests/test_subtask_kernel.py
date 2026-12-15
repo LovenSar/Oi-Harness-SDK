@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.subtask import (
+from oi_core.budget import RequestAttemptBudget
+from oi_core.tasks.kernel import (
     SubtaskKernel,
     SubtaskLimitError,
 )

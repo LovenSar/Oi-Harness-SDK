@@ -15,10 +15,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from adapters.ctf.tools import merged_tool_specs
-from agent_runtime.domains.ctf_context import CTFToolContext, RunLimits
-from agent_runtime.domains.ctf_tools import ToolBinding, build, missing_specs
-from agent_runtime.domains.ctf_tools import browser as ctf_browser
-from agent_runtime.tools import TOOL_SPECS, read_only_tool_names
+from adapters.ctf.ctf_context import CTFToolContext, RunLimits
+from adapters.ctf.ctf_tools import ToolBinding, build, missing_specs
+from adapters.ctf.ctf_tools import browser as ctf_browser
+from oi_core.tools import TOOL_SPECS, read_only_tool_names
 
 SPECS = merged_tool_specs(TOOL_SPECS)
 
@@ -237,7 +237,7 @@ class BrowserOobCancelTests(unittest.TestCase):
 
     def test_adapter_release_resources_closes_browser_and_oob(self) -> None:
         from unittest.mock import Mock
-        from agent_runtime.domains.ctf_run_adapter import CTFRunAdapter
+        from adapters.ctf.ctf_run_adapter import CTFRunAdapter
         adapter = CTFRunAdapter.__new__(CTFRunAdapter)
         browser_mock, pw_mock, page_mock = Mock(), Mock(), Mock()
         browser_state = {"browser": browser_mock, "pw": pw_mock, "page": page_mock}

@@ -9,8 +9,8 @@ from datetime import date
 from time import perf_counter
 from unittest.mock import patch
 
-from agent_runtime import note_memory
-from agent_runtime.observability.metrics import error_rates, percentile
+from oi_core import note_memory
+from oi_core.observability.metrics import error_rates, percentile
 
 from .manual_cases import sample_manual
 from .manuals import ManualSnapshot

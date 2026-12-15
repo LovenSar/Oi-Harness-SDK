@@ -5,10 +5,10 @@ import threading
 
 import pytest
 
-from agent_runtime.orchestration import (
+from oi_core.orchestration import (
     MAX_MESSAGE_CHARS, MailboxError, MailboxStore, send_message,
 )
-from agent_runtime.orchestration import mailbox as mailbox_module
+from oi_core.orchestration import mailbox as mailbox_module
 
 
 @pytest.fixture()

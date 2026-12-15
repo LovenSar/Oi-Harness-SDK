@@ -8,7 +8,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from agent_runtime.observability.metrics import (
+from oi_core.observability.metrics import (
     alerts_enabled, detect_anomalies, emit_anomalies, error_rates, percentile,
     tool_latency,
 )

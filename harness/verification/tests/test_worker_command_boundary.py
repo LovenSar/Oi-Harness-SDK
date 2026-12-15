@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from adapters.ctf import champion_agent
-from agent_runtime.domains.ctf_tools import shell as ctf_shell
+from adapters.ctf.ctf_tools import shell as ctf_shell
 
 
 def _boundary(command: str) -> str:
@@ -142,7 +142,7 @@ def test_run_bash_wait_timeout_preserves_captured_output():
                     raise subprocess.TimeoutExpired(self._inner.args, timeout)
                 return self._inner.wait(timeout=timeout)
 
-        with patch("agent_runtime.domains.ctf_tools.shell.subprocess.Popen",
+        with patch("adapters.ctf.ctf_tools.shell.subprocess.Popen",
                    side_effect=SlowWaitPopen):
             out = ctf_shell.run_bash("printf 'captured-before-wait-timeout\\n'",
                                      timeout=5, work_dir=tmp)

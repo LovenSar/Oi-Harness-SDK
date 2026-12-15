@@ -26,7 +26,7 @@ knowledge/
 
 ## Frontmatter 元数据契约
 
-`knowledge/**/*.md` 支持可选 YAML frontmatter，构建器（`harness/tools/kb/kb_sources.py`）与运行时检索（`agent_runtime/domains/ctf_tools/knowledge.py`）会解析以下字段并注入检索标签与正文索引：
+`knowledge/**/*.md` 支持可选 YAML frontmatter，构建器（`harness/tools/kb/kb_sources.py`）与运行时检索（`harness/src/adapters/ctf/ctf_tools/knowledge.py`）会解析以下字段并注入检索标签与正文索引：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -43,7 +43,7 @@ knowledge/
 
 - `ctf_cases/` 与含 `CTFARENA-*` 编号的实战案卷默认标记 `scope="case"` 并绑定 `case_id`。
 - 技术卡片（`vulnerabilities/`、`skills/`、`frameworks/`、`protocols/`、`knowledge_base/`）与参考文档（`tooling/`、`technologies/`、`analysis/`、`cloud/`）分别标记为 `scope="technique"` 与 `scope="reference"`。
-- 检索入口 `harness/tools/kb/kb_index.py:search(...)` 与 `agent_runtime/domains/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
+- 检索入口 `harness/tools/kb/kb_index.py:search(...)` 与 `harness/src/adapters/ctf/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
 
 ## 独立构建工作流（`harness/tools/kb/kb_build.py`）
 

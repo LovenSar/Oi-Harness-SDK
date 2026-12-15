@@ -7,8 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 import local_chat_tools
-from agent_runtime.contracts import ToolCall
-from agent_runtime.tools import (
+from oi_core.contracts import ToolCall
+from oi_core.tools import (
     is_abnormal_termination,
     parse_exit_code,
     shell_exit_code,

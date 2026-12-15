@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location("model_usage_agent", ROOT / "harne
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
-from agent_runtime.domains.ctf_usage import UsageMeter
+from adapters.ctf.ctf_usage import UsageMeter
 
 
 class ModelUsageTests(unittest.TestCase):

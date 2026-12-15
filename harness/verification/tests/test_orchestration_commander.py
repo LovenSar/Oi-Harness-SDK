@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_runtime.orchestration import (
+from oi_core.orchestration import (
     Commander, CommanderConfig, CommanderError, parse_advice,
 )
 from oi_core.orchestration import commander as commander_module

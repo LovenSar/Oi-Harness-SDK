@@ -12,9 +12,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-from agent_runtime.contracts import RuntimeEvent  # noqa: E402
-from agent_runtime.observability import trace_stream  # noqa: E402
-from agent_runtime.storage import SQLiteRuntimeStore  # noqa: E402
+from oi_core.contracts import RuntimeEvent  # noqa: E402
+from oi_core.observability import trace_stream  # noqa: E402
+from oi_core.storage import SQLiteRuntimeStore  # noqa: E402
 from oi_core.contracts import ModelRequestContext, ModelResponse  # noqa: E402
 from oi_core.engine.adapters import RuntimeHooks  # noqa: E402
 from oi_core.engine.runtime import AgentRuntime  # noqa: E402

@@ -26,7 +26,7 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 
 ## 2. 事件分类
 
-探针载荷统一使用 JSON 安全值。`agent_runtime/observability/probes.py` 提供三个公共约束：
+探针载荷统一使用 JSON 安全值。`harness/src/oi_core/observability/probes.py` 提供三个公共约束：
 
 - `safe_metrics` 删除 NaN、无穷值和非 JSON 类型，字符串截断到 500 字符，列表最多保留 20 项。
 - `message_shape` 只统计消息数量、字符数、角色分布、工具结果数量与系统提示词摘要。
@@ -34,12 +34,12 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 
 | 事件 | 生产者 | 主要字段 | 主要消费者 |
 |---|---|---|---|
-| `model_started` | `agent_runtime/engine/run_loop.py:193` | `turn`、`message_count`、`message_chars`、`role_counts`、`tool_result_count`、`system_sha256`、`estimated_request_tokens`、`context_window_tokens`、`output_token_limit`、`micro_compacted`、`compacted` | 轮次头、上下文峰值、系统提示词漂移诊断 |
-| `model_completed` | `agent_runtime/engine/run_loop.py:451` | `duration_seconds`、`ttft_seconds`、`finish_reason`、`incomplete`、`request_attempts`、`input_tokens`、`output_tokens`、`tool_calls`、`tool_names`、`metrics` | 模型耗时、TTFT、重试与截断诊断、解析诊断 |
-| `context_compacted` | `agent_runtime/engine/run_loop.py:224`、`harness/tools/local_chat.py:633` | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
-| `tool_started` | `agent_runtime/engine/run_loop.py:498` | `call_id`、`name`、`ordinal` | 工具行起止时间 |
-| `tool_completed` | `agent_runtime/engine/run_loop.py:523` | `call_id`、`name`、`status`、`error`、`duration_seconds`、`output_chars`、`artifact_uri`、`side_effect_unknown` | 工具行、失败/未知副作用/落盘诊断 |
-| `run_summary` | `agent_runtime/engine/run_loop.py:606` | 状态、停止原因、轮数、工具数、请求次数、token、总耗时、模型耗时、工具耗时、压缩次数、TTFT 均值 | 运行摘要、时间条、运行级指标 |
+| `model_started` | `harness/src/oi_core/engine/loop.py` | `turn`、`message_count`、`message_chars`、`role_counts`、`tool_result_count`、`system_sha256`、`estimated_request_tokens`、`context_window_tokens`、`output_token_limit`、`micro_compacted`、`compacted` | 轮次头、上下文峰值、系统提示词漂移诊断 |
+| `model_completed` | `harness/src/oi_core/engine/loop.py` | `duration_seconds`、`ttft_seconds`、`finish_reason`、`incomplete`、`request_attempts`、`input_tokens`、`output_tokens`、`tool_calls`、`tool_names`、`metrics` | 模型耗时、TTFT、重试与截断诊断、解析诊断 |
+| `context_compacted` | `harness/src/oi_core/engine/loop.py`、`harness/tools/local_chat.py:633` | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
+| `tool_started` | `harness/src/oi_core/engine/loop.py` | `call_id`、`name`、`ordinal` | 工具行起止时间 |
+| `tool_completed` | `harness/src/oi_core/engine/loop.py` | `call_id`、`name`、`status`、`error`、`duration_seconds`、`output_chars`、`artifact_uri`、`side_effect_unknown` | 工具行、失败/未知副作用/落盘诊断 |
+| `run_summary` | `harness/src/oi_core/engine/loop.py` | 状态、停止原因、轮数、工具数、请求次数、token、总耗时、模型耗时、工具耗时、压缩次数、TTFT 均值 | 运行摘要、时间条、运行级指标 |
 | `guard_observation` | `harness/tools/local_chat.py:612` | `reason`、`no_progress`、`count`、`new_flags`、`notes_changed`、`benchmark_action`、`file_written` | 停滞诊断、轮次证据 |
 | `guard_reflection` | `harness/tools/local_chat.py:506` | `reason`、`no_progress` | 停滞诊断 |
 | `guard_stop` | `harness/tools/local_chat.py:502` | `reason` | 运行终止诊断 |
@@ -161,7 +161,7 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 
 ## 9. 轨迹流（Router / Worker）
 
-`agent_runtime/observability/trace_stream.py` 把两类账本归一化成同一个信封：`seq / time / type / turn / step / lane / summary / data`。
+`harness/src/oi_core/observability/trace_stream.py` 把两类账本归一化成同一个信封：`seq / time / type / turn / step / lane / summary / data`。
 
 - Worker：`work_dir/runtime.sqlite3` 的 `events` 表，按 session 内 `sequence` 排序。
 - Router：题板 `events` 表，按全局 `seq` 排序。

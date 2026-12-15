@@ -6,15 +6,15 @@ import threading
 import unittest
 from pathlib import Path
 
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.contracts import ToolCall
-from agent_runtime.domains.ctf_usage import UsageMeter
-from agent_runtime.observability.trace_stream import runtime_trace_page
-from agent_runtime.plan_review import open_plan_review_session, run_plan_review
-from agent_runtime.policy import PolicyAction, PolicyRequest
-from agent_runtime.state import PlanStep, RuntimeState
-from agent_runtime.storage import SQLiteRuntimeStore
-from agent_runtime.tools import TOOL_SPECS, read_only_tool_names
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import ToolCall
+from adapters.ctf.ctf_usage import UsageMeter
+from oi_core.observability.trace_stream import runtime_trace_page
+from oi_core.plan_review import open_plan_review_session, run_plan_review
+from oi_core.policy import PolicyAction, PolicyRequest
+from oi_core.state import PlanStep, RuntimeState
+from oi_core.storage import SQLiteRuntimeStore
+from oi_core.tools import TOOL_SPECS, read_only_tool_names
 
 
 class PlanReviewSessionTests(unittest.TestCase):

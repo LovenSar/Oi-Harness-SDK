@@ -12,11 +12,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 sys.path.insert(0, str(Path(__file__).parent))
 import local_chat
-from agent_runtime.budget import RequestAttemptBudget
-from agent_runtime.contracts import RunResult, RunStatus
-from agent_runtime.storage import SQLiteRuntimeStore
+from oi_core.budget import RequestAttemptBudget
+from oi_core.contracts import RunResult, RunStatus
+from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tasks.kernel import partition_completions
-from agent_runtime.tasks import (ChildRuntime, SubagentDispatcher,
+from oi_core.tasks import (ChildRuntime, SubagentDispatcher,
                                  SubagentRequest, SubtaskKernel)
 from local_chat_fakes import FakeAgent
 

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_runtime.file_versions import FileVersionError, FileVersionManager
+from oi_core.file_versions import FileVersionError, FileVersionManager
 
 
 class FileVersionManagerTests(unittest.TestCase):
@@ -131,7 +131,7 @@ class FileVersionManagerTests(unittest.TestCase):
             manager = FileVersionManager(root, root / "locks")
             version = hashlib.sha256(b"base").hexdigest()
             script = (
-                "from agent_runtime.file_versions import FileVersionManager; import sys; "
+                "from oi_core.file_versions import FileVersionManager; import sys; "
                 "print('ready', flush=True); "
                 "print(FileVersionManager(sys.argv[1], sys.argv[2]).write("
                 "'shared.txt', 'child', expected_sha256=sys.argv[3]))"

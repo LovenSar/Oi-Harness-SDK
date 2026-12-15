@@ -55,57 +55,10 @@ SKIP_DIRS: frozenset[str] = frozenset({
 RATCHET: dict[str, dict[str, int]] = {
     "oi_core_isolation": {},
     "oi_core_domain_leak": {},
-    "agent_runtime_freeze": {
-        "harness/src/agent_runtime/contracts.py": 1,
-        "harness/src/agent_runtime/domains/capability_router.py": 3,
-        "harness/src/agent_runtime/domains/ctf_blackboard.py": 7,
-        "harness/src/agent_runtime/domains/ctf_config.py": 12,
-        "harness/src/agent_runtime/domains/ctf_context.py": 3,
-        "harness/src/agent_runtime/domains/ctf_gateway_reconciliation.py": 2,
-        "harness/src/agent_runtime/domains/ctf_journal.py": 3,
-        "harness/src/agent_runtime/domains/ctf_model_client.py": 8,
-        "harness/src/agent_runtime/domains/ctf_planner.py": 11,
-        "harness/src/agent_runtime/domains/ctf_platform/__init__.py": 1,
-        "harness/src/agent_runtime/domains/ctf_platform/mailbox.py": 5,
-        "harness/src/agent_runtime/domains/ctf_platform/tasks.py": 4,
-        "harness/src/agent_runtime/domains/ctf_prompt.py": 22,
-        "harness/src/agent_runtime/domains/ctf_reconciliation.py": 4,
-        "harness/src/agent_runtime/domains/ctf_result.py": 9,
-        "harness/src/agent_runtime/domains/ctf_router/__main__.py": 13,
-        "harness/src/agent_runtime/domains/ctf_router/board.py": 4,
-        "harness/src/agent_runtime/domains/ctf_router/commander.py": 3,
-        "harness/src/agent_runtime/domains/ctf_router/context.py": 11,
-        "harness/src/agent_runtime/domains/ctf_router/contracts.py": 19,
-        "harness/src/agent_runtime/domains/ctf_router/ctfy.py": 13,
-        "harness/src/agent_runtime/domains/ctf_router/handoff.py": 10,
-        "harness/src/agent_runtime/domains/ctf_router/import_session.py": 5,
-        "harness/src/agent_runtime/domains/ctf_router/platform.py": 11,
-        "harness/src/agent_runtime/domains/ctf_router/scheduler.py": 2,
-        "harness/src/agent_runtime/domains/ctf_router/stagnation.py": 4,
-        "harness/src/agent_runtime/domains/ctf_router/strategy.py": 2,
-        "harness/src/agent_runtime/domains/ctf_router/champion_bridge.py": 3,
-        "harness/src/agent_runtime/domains/ctf_router/reviewer.py": 3,
-        "harness/src/agent_runtime/domains/ctf_router/supervisor.py": 3,
-        "harness/src/agent_runtime/domains/ctf_router/supervisor_support.py": 10,
-        "harness/src/agent_runtime/domains/ctf_router/verifier.py": 5,
-        "harness/src/agent_runtime/domains/ctf_router/watchdog.py": 5,
-        "harness/src/agent_runtime/domains/ctf_router/worker.py": 20,
-        "harness/src/agent_runtime/domains/ctf_run_adapter.py": 10,
-        "harness/src/agent_runtime/domains/ctf_runtime.py": 5,
-        "harness/src/agent_runtime/domains/ctf_strategy.py": 5,
-        "harness/src/agent_runtime/domains/ctf_submission.py": 5,
-        "harness/src/agent_runtime/domains/ctf_tool_calls.py": 18,
-        "harness/src/agent_runtime/domains/ctf_tools/_support.py": 3,
-        "harness/src/agent_runtime/domains/ctf_tools/browser.py": 17,
-        "harness/src/agent_runtime/domains/ctf_tools/files.py": 10,
-        "harness/src/agent_runtime/domains/ctf_tools/knowledge.py": 23,
-        "harness/src/agent_runtime/domains/ctf_tools/registry.py": 5,
-        "harness/src/agent_runtime/domains/ctf_tools/shell.py": 13,
-        "harness/src/agent_runtime/domains/programming.py": 6,
-    },
+    "agent_runtime_freeze": {},
     "raw_urlopen_ban": {},
     "raw_sqlite_connect_ban": {
-        "harness/src/agent_runtime/domains/ctf_router/board.py": 1,
+        "harness/src/adapters/ctf/ctf_router/board.py": 1,
         "harness/src/adapters/ctf/cortex.py": 1,
         "harness/src/oi_core/observability/metrics.py": 1,
         "harness/src/oi_core/observability/trace_stream.py": 1,
@@ -117,7 +70,7 @@ RATCHET: dict[str, dict[str, int]] = {
         "harness/tools/web_chat/sessions.py": 1,
     },
     "no_hardcoded_platform_submit": {
-        "harness/src/agent_runtime/domains/ctf_router/ctfy.py": 3,
+        "harness/src/adapters/ctf/ctf_router/ctfy.py": 3,
         "harness/tools/local_chat_platform.py": 1,
         "harness/tools/local_harness.py": 2,
     },
@@ -234,21 +187,23 @@ def check_oi_core_domain_leak(root: Path) -> list[Violation]:
 
 
 def check_agent_runtime_freeze(root: Path) -> list[Violation]:
-    """Prevent new top-level definitions inside frozen `agent_runtime/`."""
-    findings: list[Violation] = []
-    def_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    for rel, path in _iter_py_files(root / "harness" / "src" / "agent_runtime", root):
-        tree = _parse_ast(path)
-        for node in tree.body:
-            if isinstance(node, def_types):
-                findings.append(
-                    Violation(
-                        "agent_runtime_freeze",
-                        rel,
-                        node.lineno,
-                        f"top-level {type(node).__name__} '{node.name}'",
-                    )
-                )
+    """Reject reintroduction of the retired compatibility package or imports."""
+    findings = [
+        Violation("agent_runtime_freeze", rel, 1, "retired runtime source file")
+        for rel, _ in _iter_py_files(root / "harness" / "src" / "agent_runtime", root)
+    ]
+    for rel, path in _iter_production_py_files(root):
+        for node in ast.walk(_parse_ast(path)):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                modules = [node.module or ""]
+            else:
+                continue
+            for module in modules:
+                if module.split(".", 1)[0] == "agent_runtime":
+                    findings.append(Violation("agent_runtime_freeze", rel, node.lineno,
+                                              f"import of retired runtime '{module}'"))
     return findings
 
 

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_runtime.domains import ctf_config
+from adapters.ctf import ctf_config
 
 
 class TurnLimitTests(unittest.TestCase):
@@ -100,7 +100,7 @@ class MergeSettingsTests(unittest.TestCase):
         self.assertEqual(ctf_config.resolve_policy_first_non_empty([{}, [], ""]), {})
 
     def test_merge_has_no_io(self):
-        source = Path("harness/src/agent_runtime/domains/ctf_config.py").read_text(encoding="utf-8")
+        source = Path("harness/src/adapters/ctf/ctf_config.py").read_text(encoding="utf-8")
         merge = source.split("def merge_settings", 1)[1].split("def resolve_policy", 1)[0]
         self.assertNotIn("open(", merge)
         self.assertNotIn("urllib", merge)

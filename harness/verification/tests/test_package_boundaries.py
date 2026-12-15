@@ -59,11 +59,11 @@ class PackageBoundaryTests(unittest.TestCase):
         self.assertFalse(any('private-data' in p.read_text('utf-8') for p in self.destination.rglob('*') if p.is_file()))
 
     def test_runtime_and_skill_files_are_packaged(self):
-        self.write('harness/src/agent_runtime/state.py', 'runtime fixture')
+        self.write('harness/src/oi_core/state.py', 'runtime fixture')
         self.write('knowledge/skills/injection/SKILL.md', 'skill fixture')
-        with patch.object(packaging, 'DIRECTORIES', ['harness/src/agent_runtime', 'knowledge/skills']):
+        with patch.object(packaging, 'DIRECTORIES', ['harness/src/oi_core', 'knowledge/skills']):
             packaging.package(self.destination)
-        self.assertTrue((self.destination / 'harness/src/agent_runtime/state.py').is_file())
+        self.assertTrue((self.destination / 'harness/src/oi_core/state.py').is_file())
         self.assertTrue((self.destination / 'knowledge/skills/injection/SKILL.md').is_file())
         self.assertEqual(self.verify(self.destination), 0)
 

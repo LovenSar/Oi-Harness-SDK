@@ -9,8 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 import local_chat
-from agent_runtime.contracts import DomainOutcome, RunResult, RunStatus, ToolCall, ToolResult
-from agent_runtime.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.contracts import DomainOutcome, RunResult, RunStatus, ToolCall, ToolResult
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 from local_chat_fakes import FakeAgent
 
 

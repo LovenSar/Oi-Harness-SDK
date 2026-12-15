@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from agent_runtime.contracts import SessionSpec
-from agent_runtime.domains import ctf_result
-from agent_runtime.domains.ctf_runtime import ctf_task_fingerprint
+from oi_core.contracts import SessionSpec
+from adapters.ctf import ctf_result
+from adapters.ctf.ctf_runtime import ctf_task_fingerprint
 
 
 class CoreResultTests(unittest.TestCase):
