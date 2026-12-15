@@ -216,6 +216,47 @@ def test_scheduler_prefers_easy_and_medium_during_opening(board):
     assert normal == ["hard", "easy", "medium"]
 
 
+def test_scheduler_opening_puts_single_flag_challenges_before_multiflag(board):
+    board.upsert_challenges([
+        make_challenge("single-easy", "easy", 100),
+        make_challenge("single-medium", "medium", 100),
+        make_challenge("single-hard", "hard", 1000),
+        make_challenge("multi-easy", "easy", 1200, flag_count=4),
+    ])
+    scheduler = Scheduler(board)
+
+    opening = [challenge.code for challenge in
+               scheduler.next_candidates(opening=True)]
+
+    assert opening == [
+        "single-easy", "single-medium", "single-hard", "multi-easy"]
+
+
+def test_scheduler_allows_only_one_active_multiflag_lease(board):
+    board.upsert_challenges([
+        make_challenge("multi-1", "easy", 1200, flag_count=4),
+        make_challenge("multi-2", "medium", 1200, flag_count=4),
+    ])
+    scheduler = Scheduler(board)
+
+    assert [challenge.code for challenge in scheduler.next_candidates()] == [
+        "multi-1"]
+    first = scheduler.assign("w1", "multi-1")
+
+    assert first is not None and first.challenge_code == "multi-1"
+    assert scheduler.next_candidates() == []
+    assert [challenge.code for challenge in
+            scheduler.next_candidates(include_multiflag=True)] == ["multi-2"]
+    assert scheduler.assign("w2", "multi-2") is None
+
+    lease = board.active_leases()[0]
+    assert board.release_lease(lease.lease_id, reason="test") is True
+    assert [challenge.code for challenge in scheduler.next_candidates(
+        exclude={"multi-1"})] == ["multi-2"]
+    second = scheduler.assign("w2", "multi-2")
+    assert second is not None and second.challenge_code == "multi-2"
+
+
 def test_scheduler_assign_fills_only_the_three_leases(board):
     board.upsert_challenges([make_challenge(f"C{i}") for i in range(5)])
     scheduler = Scheduler(board)

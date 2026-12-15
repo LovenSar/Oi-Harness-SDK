@@ -1751,9 +1751,10 @@ def test_idle_workers_scout_hard_and_multiflag_when_simple_queue_is_empty(board)
 
     supervisor.tick()
 
-    assert len(board.active_leases()) == 2
+    assert len(board.active_leases()) == 1
     scouts = [task for task in worker.starts if task.mode == "scout"]
-    assert len(scouts) == 3
+    assert len(scouts) == 4
+    assert len({task.challenge_code for task in scouts}) == 4
     assert all(task.challenge["flag_count"] == 3 for task in scouts)
 
 

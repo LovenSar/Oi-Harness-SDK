@@ -14,6 +14,7 @@ from adapters.ctf.ctf_router.contracts import (
 
 DEFAULT_ASSIGN_LEASE_SECONDS = 900
 LEASE_SECONDS_MARGIN = 300
+MAX_ACTIVE_MULTIFLAG_LEASES = 1
 
 
 def priority_score(challenge: Challenge) -> float:
@@ -65,18 +66,30 @@ class Scheduler:
 
     def next_candidates(self, limit: int | None = None, *,
                         exclude: Iterable[str] = (),
-                        opening: bool | None = None) -> list[Challenge]:
+                        opening: bool | None = None,
+                        include_multiflag: bool = False
+                        ) -> list[Challenge]:
         """Return unparked, unlocked challenges in start order.
 
         Primary key is ``points / expected_seconds``. Unstarted challenges
         win ties, then easy before medium before hard. While fewer than
-        ``lease_limit`` leases are active, easy/medium challenges sort ahead
-        of hard ones so the opening fill avoids hard targets first.
+        ``lease_limit`` leases are active, single-flag easy/medium challenges
+        sort first, followed by other single-flag challenges and then
+        multi-flag challenges. By default, the returned candidates contain
+        only as many multi-flag challenges as can still be leased. Scout
+        enumeration may set ``include_multiflag`` to inspect the full queue.
         """
         excluded = {str(code) for code in exclude}
-        leased = {lease.challenge_code for lease in self.board.active_leases()}
+        active_leases = self.board.active_leases()
+        leased = {lease.challenge_code for lease in active_leases}
+        challenges = self.board.list_challenges()
+        by_code = {challenge.code: challenge for challenge in challenges}
+        active_multiflag = sum(
+            1 for lease in active_leases
+            if (challenge := by_code.get(lease.challenge_code)) is not None
+            and challenge.flag_count > 1)
         eligible = [
-            challenge for challenge in self.board.list_challenges()
+            challenge for challenge in challenges
             if challenge.code not in excluded
             and challenge.code not in leased
             and challenge.status != CHALLENGE_PARKED
@@ -84,13 +97,34 @@ class Scheduler:
         ]
         if opening is None:
             opening = len(leased) < self.lease_limit
-        ordered = sorted(eligible, key=lambda challenge: (
-            0 if opening and difficulty_rank(challenge.difficulty) <= 1 else 1,
-            -priority_score(challenge),
-            0 if not self.is_started(challenge) else 1,
-            difficulty_rank(challenge.difficulty),
-            challenge.code,
-        ))
+        if opening:
+            ordered = sorted(eligible, key=lambda challenge: (
+                0 if challenge.flag_count == 1
+                and difficulty_rank(challenge.difficulty) <= 1
+                else 1 if challenge.flag_count == 1 else 2,
+                -priority_score(challenge),
+                0 if not self.is_started(challenge) else 1,
+                difficulty_rank(challenge.difficulty),
+                challenge.code,
+            ))
+        else:
+            ordered = sorted(eligible, key=lambda challenge: (
+                -priority_score(challenge),
+                0 if not self.is_started(challenge) else 1,
+                difficulty_rank(challenge.difficulty),
+                challenge.code,
+            ))
+        if not include_multiflag:
+            allowed_multiflag = max(
+                0, MAX_ACTIVE_MULTIFLAG_LEASES - active_multiflag)
+            filtered: list[Challenge] = []
+            for challenge in ordered:
+                if challenge.flag_count > 1:
+                    if allowed_multiflag <= 0:
+                        continue
+                    allowed_multiflag -= 1
+                filtered.append(challenge)
+            ordered = filtered
         return ordered if limit is None else ordered[:max(0, int(limit))]
 
     # ------------------------------------------------------------------
@@ -123,6 +157,12 @@ class Scheduler:
             if challenge.status in TERMINAL_CHALLENGE_STATUSES:
                 raise BoardError(
                     f"challenge {challenge.code!r} is {challenge.status}")
+            if challenge.flag_count > 1 and any(
+                    (leased_challenge := self.board.get_challenge(
+                        lease.challenge_code)) is not None
+                    and leased_challenge.flag_count > 1
+                    for lease in active):
+                return None
         seconds = self.budget_for(challenge)
         lease = self.board.acquire_lease(
             challenge.code, worker_id,
