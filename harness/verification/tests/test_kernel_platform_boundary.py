@@ -10,11 +10,11 @@ from agent_runtime.verifier import COMPLETION_LABELS, VerifierDecision, completi
 ROOT = Path(__file__).resolve().parents[3]
 CORE_FILES = [
     "champion_agent.py",
-    "agent_runtime/verifier.py",
-    "agent_runtime/domains/ctf.py",
-    "agent_runtime/domains/ctf_runtime.py",
-    "agent_runtime/domains/ctf_submission.py",
-    "agent_runtime/domains/ctf_run_adapter.py",
+    "harness/src/agent_runtime/verifier.py",
+    "harness/src/agent_runtime/domains/ctf.py",
+    "harness/src/agent_runtime/domains/ctf_runtime.py",
+    "harness/src/agent_runtime/domains/ctf_submission.py",
+    "harness/src/agent_runtime/domains/ctf_run_adapter.py",
 ]
 PLATFORM_RECONCILIATION = {
     "ctf_gateway_reconciliation", "gateway_domain_outcome",
@@ -38,7 +38,7 @@ class PlatformBoundaryTests(unittest.TestCase):
 
     def test_core_has_no_platform_only_completion_wording(self):
         for relative in ("champion_agent.py",
-                         "agent_runtime/domains/ctf_run_adapter.py"):
+                         "harness/src/agent_runtime/domains/ctf_run_adapter.py"):
             source = (ROOT / relative).read_text(encoding="utf-8")
             with self.subTest(file=relative):
                 self.assertNotIn("platform-confirmed", source)

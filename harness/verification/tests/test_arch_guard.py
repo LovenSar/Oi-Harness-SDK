@@ -157,12 +157,12 @@ class ArchGuardTests(unittest.TestCase):
         root = self.make_repo()
         _write(
             root,
-            "agent_runtime/shim.py",
+            "harness/src/agent_runtime/shim.py",
             "from oi_core.engine import run_loop\nALIAS = run_loop\n",
         )
         _write(
             root,
-            "agent_runtime/added.py",
+            "harness/src/agent_runtime/added.py",
             (
                 "def sync_fn():\n    pass\n\n"
                 "async def async_fn():\n    pass\n\n"
@@ -174,9 +174,9 @@ class ArchGuardTests(unittest.TestCase):
         self.assertEqual(
             [v["location"] for v in report["violations"]],
             [
-                "agent_runtime/added.py:1",
-                "agent_runtime/added.py:4",
-                "agent_runtime/added.py:7",
+                "harness/src/agent_runtime/added.py:1",
+                "harness/src/agent_runtime/added.py:4",
+                "harness/src/agent_runtime/added.py:7",
             ],
         )
 

@@ -109,7 +109,7 @@ class PlanPhaseEntryTests(unittest.TestCase):
         self.assertEqual(state.phase, "execute")
 
     def test_adapter_applies_the_phase_before_the_loop(self):
-        source = Path("agent_runtime/domains/ctf_run_adapter.py").read_text(encoding="utf-8")
+        source = Path("harness/src/agent_runtime/domains/ctf_run_adapter.py").read_text(encoding="utf-8")
         self.assertIn("apply_saved_plan_phase(self.state, self.policy, self.task)", source)
 
     def test_oi_env_flags_and_custom_prefix(self):

@@ -47,7 +47,11 @@ def _identity(value: Any) -> Any:
 
 def _repo_root() -> Path:
     # agent_runtime/domains/ctf_tools/knowledge.py -> 仓库根
-    return Path(__file__).resolve().parents[3]
+    source_root = Path(__file__).resolve().parents[3]
+    # Source checkout nests this package under harness/src; the image flattens it.
+    if source_root.name == "src" and source_root.parent.name == "harness":
+        return source_root.parent.parent
+    return source_root
 
 
 def _env_path(name: str, default: str) -> Path:

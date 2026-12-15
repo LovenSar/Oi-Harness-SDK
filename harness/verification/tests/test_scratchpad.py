@@ -44,7 +44,7 @@ class ScratchpadTests(unittest.TestCase):
         self.assertIn("spill_output", source)
         self.assertNotIn("os.sep", source)
         self.assertNotIn("ctypes", source)
-        blackboard = Path("agent_runtime/domains/ctf_blackboard.py").read_text(encoding="utf-8")
+        blackboard = Path("harness/src/agent_runtime/domains/ctf_blackboard.py").read_text(encoding="utf-8")
         self.assertIn("def render_briefing", blackboard)
 
 

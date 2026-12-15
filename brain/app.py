@@ -14,6 +14,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 REPO_ROOT=ROOT.parent
 if str(REPO_ROOT) not in sys.path:sys.path.insert(0,str(REPO_ROOT))
+SOURCE_ROOT=REPO_ROOT/"harness"/"src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:sys.path.insert(0,str(SOURCE_ROOT))
 
 def _force_utf8_console() -> None:
     # Windows legacy codepage consoles raise charmap UnicodeEncodeError on Chinese

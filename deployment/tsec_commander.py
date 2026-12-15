@@ -188,7 +188,7 @@ def worker_env(work: Path, timeout: int) -> dict[str, str]:
     child.update({
         "CTFY_WORK_DIR": str(work),
         "CHAMPION_RUNTIME": "core",
-        "PYTHONPATH": str(SELF),
+        "PYTHONPATH": os.pathsep.join([str(SELF / "harness" / "src"), str(SELF)]),
         "PYTHONUNBUFFERED": "1",
         "CTFY_AGENT_DEADLINE_SECONDS": str(timeout),
         "LLM_API_KEY": key,

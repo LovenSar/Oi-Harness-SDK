@@ -84,6 +84,8 @@ from .worker import (
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+if _REPO_ROOT.name == "src" and _REPO_ROOT.parent.name == "harness":
+    _REPO_ROOT = _REPO_ROOT.parent.parent
 DEFAULT_TICK_SECONDS = 2.0
 DEFAULT_STARTUP_GRACE_SECONDS = 30.0
 DEFAULT_CAPACITY_BACKOFF_SECONDS = 10.0

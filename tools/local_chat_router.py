@@ -20,6 +20,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+SOURCE_ROOT = ROOT / "harness" / "src"
+if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
 from agent_runtime.observability import trace_stream  # noqa: E402
 from agent_runtime.domains.ctf_router.watchdog import (  # noqa: E402
@@ -962,7 +965,8 @@ def launch(seed_sessions: list[str] | None = None, *,
     ]
     try:
         process = subprocess.Popen(
-            watchdog_command, cwd=str(ROOT), env=dict(os.environ),
+            watchdog_command, cwd=str(ROOT), env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                [str(SOURCE_ROOT), str(ROOT), os.environ.get("PYTHONPATH", "")])},
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             **popen_options)
     except OSError as exc:

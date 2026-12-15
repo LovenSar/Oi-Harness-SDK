@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _scan_bytes(data: bytes) -> list[str]:
     sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "harness" / "src"))
     from agent_runtime.verifier import iter_flag_candidates
     return list(iter_flag_candidates(data.decode("latin1", "ignore")))
 
