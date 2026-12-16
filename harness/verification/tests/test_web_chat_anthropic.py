@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from hypothesis import given, settings, strategies as st
 
 from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
 
@@ -115,6 +119,94 @@ class ResponseTests(unittest.TestCase):
         self.assertEqual(response.tool_calls[0].arguments, {"command": "ls"})
         self.assertEqual(response.output_tokens, 5)
         self.assertEqual(deltas[:2], [("reasoning", "think"), ("content", "hel")])
+
+
+class UsageAndLatencyTests(unittest.TestCase):
+    @settings(max_examples=40, deadline=None)
+    @given(*[st.integers(0, 10**7) for _ in range(3)])
+    def test_total_includes_cached_and_created_tokens_once(self, raw, hit, created):
+        usage = dict(input_tokens=raw, cache_read_input_tokens=hit, cache_creation_input_tokens=created,
+                     output_tokens=3)
+        adapter = make_adapter()
+        response = adapter._from_message({"usage": usage}, 2.0, False)
+        self.assertEqual(response.input_tokens, raw + hit + created)
+        self.assertEqual(response.metrics["cache_read_tokens"], hit)
+        self.assertIsNone(response.metrics["ttft_seconds"])
+        adapter._stream_chunks = lambda *a, **kw: iter([
+            {"type": "message_start", "message": {"usage": usage}},
+            {"type": "message_delta", "usage": {**usage, "output_tokens": 5}},
+            {"type": "message_delta", "usage": {"output_tokens": 8}},
+        ])
+        streamed = adapter._complete([], None)
+        self.assertEqual(streamed.input_tokens, raw + hit + created)
+        self.assertEqual(streamed.output_tokens, 8)
+        self.assertEqual(streamed.metrics["cache_read_tokens"], hit)
+        self.assertEqual(adapter.input_tokens, 2 * (raw + hit + created))
+        self.assertIsNone(streamed.metrics["ttft_seconds"])
+
+    def test_uncertain_usage_is_not_a_false_zero(self):
+        adapter = make_adapter()
+        response = adapter._from_message({"usage": {"input_tokens": 6}}, 0.1, False)
+        self.assertEqual(response.input_tokens, 6)
+        self.assertNotIn("cache_read_tokens", response.metrics)
+        for bad in [True, -1, 1.5, "6", [], 2**65]:
+            for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+                usage = {"input_tokens": 1, "cache_read_input_tokens": 0, k: bad, "output_tokens": 3}
+                response = adapter._from_message({"usage": usage}, 0.1, False)
+                self.assertIsNone(response.input_tokens)
+                self.assertNotIn("cache_read_tokens", response.metrics)
+                self.assertEqual(response.output_tokens, 3)
+        self.assertIsNone(adapter._from_message({"usage":{"cache_read_input_tokens":4}}, 1, False).input_tokens)
+
+    def test_revised_final_input_replaces_estimate_and_preserves_omitted_fields(self):
+        adapter = make_adapter()
+        adapter._stream_chunks = lambda *a, **kw: iter([
+            {"type": "message_start", "message": {"usage": {
+                "input_tokens": 1128, "cache_creation_input_tokens": 12}}},
+            {"type": "message_delta", "usage": {
+                "input_tokens": 180, "cache_read_input_tokens": 1280, "output_tokens": 72}},
+        ])
+        response = adapter._complete([], None)
+        self.assertEqual(response.input_tokens, 1472)
+        self.assertEqual(response.metrics["cache_read_tokens"], 1280)
+        self.assertEqual(response.output_tokens, 72)
+
+    def test_stream_replaced_by_whole_json_does_not_report_latency_as_ttft(self):
+        adapter = make_adapter(stream=True)
+        body = {"content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 2, "cache_read_input_tokens": 9, "output_tokens": 1}}
+        adapter._stream_chunks = lambda *a, **kw: iter([{"__blocking__": body}])
+        response = adapter._complete([{"role": "user", "content": "hi"}], None)
+        self.assertEqual((response.text, response.input_tokens), ("ok", 11))
+        self.assertFalse(response.metrics["stream"])
+        self.assertIsNone(response.metrics["ttft_seconds"])
+        self.assertEqual(response.metrics["cache_read_tokens"], 9)
+
+    def test_ttft_is_the_first_nonempty_output_not_ping_or_header(self):
+        for first in [
+            {"type":"content_block_start", "content_block":{"type":"tool_use","name":"Read"}},
+            {"type":"content_block_start", "content_block":{"type":"text","text":"start"}},
+            {"type":"content_block_delta", "delta":{"type":"thinking_delta","thinking":"part"}},
+            {"type":"content_block_delta", "delta":{"type":"text_delta","text":"a"}},
+            {"type":"content_block_delta", "delta":{"type":"input_json_delta","partial_json":"{}"}},
+        ]:
+            now = [0]
+            def events(*args, **kwargs):
+                for i, row in enumerate([
+                    {"type":"ping"},
+                    {"type":"message_start", "message":{"usage":{"input_tokens":1}}},
+                    {"type":"content_block_start","content_block":{"type":"text","text":""}},
+                    {"type":"content_block_delta","delta":{"type":"text_delta","text":""}},
+                    first, {"type":"message_stop"},
+                ], 1):
+                    now[0] = i
+                    yield row
+            adapter = make_adapter()
+            adapter._stream_chunks = events
+            with patch("adapters.model.anthropic_messages.time", SimpleNamespace(monotonic=lambda:now[0])):
+                result = adapter._stream_response({}, started=0)
+            self.assertEqual(result.metrics["ttft_seconds"], 5)
+            self.assertEqual(result.metrics["elapsed_seconds"], 6)
 
 
 class ThinkingBudgetTests(unittest.TestCase):

@@ -81,6 +81,41 @@ STATIC_CAPABILITIES: dict[str, ModelCapabilities] = {
 }
 
 
+def _token_count(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def _usage_fields(usage: Any, citations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Translate the final per-field Messages counters into inclusive kernel input."""
+    data = usage if isinstance(usage, Mapping) else {}
+    metrics: dict[str, Any] = {"citations": citations} if citations else {}
+    total = _token_count(data.get("input_tokens"))
+    for name in ("cache_read_input_tokens", "cache_creation_input_tokens"):
+        if name in data and total is not None:
+            count = _token_count(data[name])
+            total = _token_count(total + count) if count is not None else None
+    if total is not None and "cache_read_input_tokens" in data:
+        metrics["cache_read_tokens"] = data["cache_read_input_tokens"]
+    return dict(input_tokens=total, output_tokens=_token_count(data.get("output_tokens")),
+                extra_metrics=metrics)
+
+
+def _has_output(chunk: Mapping[str, Any]) -> bool:
+    """Count only generated text, thinking or tool content, never a heartbeat or envelope."""
+    if chunk.get("type") == "content_block_start":
+        block = chunk.get("content_block")
+        fields = {"text": "text", "thinking": "thinking", "tool_use": "name"}
+    elif chunk.get("type") == "content_block_delta":
+        block = chunk.get("delta")
+        fields = {"text_delta": "text", "thinking_delta": "thinking", "input_json_delta": "partial_json"}
+    else:
+        return False
+    if not isinstance(block, Mapping) or not isinstance(block.get("type"), str):
+        return False
+    key = fields.get(block["type"])
+    return key is not None and isinstance(block.get(key), str) and bool(block[key])
+
+
 class _BufferedResponse:
     """Context-managed byte response wrapper preserving ``.read()``."""
 
@@ -295,15 +330,12 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     name=str(block.get("name") or ""),
                     arguments=dict(arguments) if isinstance(arguments, Mapping) else {},
                     ordinal=index, native=dict(block)))
-        usage = body.get("usage") or {}
         return self._assemble(
             text="".join(text_parts), reasoning="".join(reasoning_parts),
             tool_calls=tuple(calls),
             finish_reason=_STOP_REASONS.get(str(body.get("stop_reason") or ""), "stop"),
-            input_tokens=usage.get("input_tokens"),
-            output_tokens=usage.get("output_tokens"),
-            elapsed=elapsed, ttft=elapsed, streaming=streaming,
-            extra_metrics={"citations": citations} if citations else None,
+            elapsed=elapsed, ttft=None, streaming=streaming,
+            **_usage_fields(body.get("usage"), citations),
             request_attempts=self._current_attempts())
 
     def _stream_response(self, payload: Mapping[str, Any], started: float,
@@ -341,10 +373,12 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                         emitted_partial=emitted_partial,
                         request_attempts=self._current_attempts(),
                     )
-                if first_chunk_at is None:
+                if first_chunk_at is None and _has_output(chunk):
                     first_chunk_at = time.monotonic()
                 if kind == "message_start":
-                    usage.update((chunk.get("message") or {}).get("usage") or {})
+                    initial = (chunk.get("message") or {}).get("usage")
+                    if isinstance(initial, Mapping):
+                        usage.update(initial)
                 elif kind == "content_block_start":
                     index = int(chunk.get("index") or 0)
                     block = chunk.get("content_block") or {}
@@ -384,7 +418,10 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 elif kind == "message_delta":
                     delta = chunk.get("delta") or {}
                     stop_reason = str(delta.get("stop_reason") or stop_reason)
-                    usage.update(chunk.get("usage") or {})
+                    # A gateway can revise the provisional input count downwards.
+                    # Retain omitted fields, replace repeated cumulative counters.
+                    if isinstance(chunk.get("usage"), Mapping):
+                        usage.update(chunk["usage"])
         finally:
             if reserve_token is not None:
                 _REQUEST_RESERVE.reset(reserve_token)
@@ -414,12 +451,10 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             text="".join(text_parts), reasoning="".join(reasoning_parts),
             tool_calls=tuple(calls),
             finish_reason=_STOP_REASONS.get(stop_reason, "stop"),
-            input_tokens=usage.get("input_tokens"),
-            output_tokens=usage.get("output_tokens"),
             elapsed=elapsed,
-            ttft=(first_chunk_at - started) if first_chunk_at else None,
+            ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
-            extra_metrics={"citations": citations} if citations else None,
+            **_usage_fields(usage, citations),
             request_attempts=self._current_attempts())
 
     # -- low-level requests ------------------------------------------

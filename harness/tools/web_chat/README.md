@@ -228,6 +228,10 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
   - `OpenAI 兼容` → `POST /v1/chat/completions`
   - `Anthropic Messages` → `POST /v1/messages`，`tool_use` / `thinking`
     与内核的 `ToolCall` / `reasoning` 自动互转。
+    依照 [Messages 用量定义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)，
+    总输入为未缓存输入、缓存读取与缓存写入之和。流式计数按字段取最后一次报告，
+    缺少缓存读数时保留未知。TTFT 从请求开始计到首段非空文本、思考内容、工具名或参数增量。
+    心跳和消息头不计入首段输出，非流式响应只记录总耗时。
 - 右栏：检测连接、同步模型、按 provider 分组搜索。
 - 模型行显示能力标签：👁 多模态、🧠 思考、🔧 工具；点击即切换当前模型。
 - 切换模型会重新读取 `/v1/models`，同步上下文上限、输出上限、思考档位；
