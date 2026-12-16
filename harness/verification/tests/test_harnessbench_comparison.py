@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from adapters.harnessbench.comparison import Pair, Trial, stable_completion
+from adapters.harnessbench.comparison import Pair, Trial, Trio, stable_completion
 
 
 def trial(side, batch="run1", **updates):
@@ -19,6 +19,65 @@ def trial(side, batch="run1", **updates):
 
 def pair(batch="run1"):
     return Pair(trial("oi", batch), trial("cc", batch))
+
+
+def trio(batch="run1"):
+    a, b, c = [trial(side, batch) for side in ("oi", "cc", "cherry")]
+    shared = dict(sdk_sha="1"*64, engine_sha="2"*64, bridge_sha="3"*64)
+    return Trio(a, replace(b, start={**b.start, **shared}),
+                replace(c, start={**c.start, **shared, "runtime_sha": "4"*64}))
+
+
+def test_trio_needs_three_observed_clients_and_the_same_engine():
+    t = trio()
+    assert t.comparable and t.cherry.clean
+    assert replace(t, cherry=t.cc).exclusion == "client"
+    assert replace(t, cherry=trial("cherry", cause="429")).exclusion == "service"
+    assert replace(t, oi=replace(t.oi, receipt_verified=None)).exclusion == "trace"
+    for key in ("gw", "prompt_sha", "batch", "input_sha", "engine_sha", "sdk_sha", "bridge_sha"):
+        bad = replace(t.cherry, start={**t.cherry.start, key: "9"*64})
+        assert replace(t, cherry=bad).exclusion == "different_" + key
+    for key in ("runtime_sha", "sdk_sha", "engine_sha", "bridge_sha"):
+        bad = replace(t.cherry, start={**t.cherry.start, key: None})
+        assert not replace(t, cherry=bad).comparable
+    for key in ("judge_sha", "control_sha"):
+        bad = replace(t.cherry, grade={**t.cherry.grade, key:"9"*64})
+        assert replace(t, cherry=bad).exclusion == "different_" + key
+
+
+def test_three_way_stability_does_not_merge_backends_or_mixed_experiments():
+    a, b = trio("a"), trio("b")
+    def stable(other):
+        return stable_completion([a, other], "cherry", expected=("a", "b"))
+    assert stable(b) is True
+    assert stable(pair("b")) is None
+    changed = replace(b.cherry, start={**b.cherry.start,"runtime_sha":"a"*64})
+    assert stable(replace(b,cherry=changed)) is None
+    failed = replace(b.cherry, run={**b.cherry.run, "status":"failed"})
+    assert stable(replace(b,cherry=failed)) is False
+
+
+def test_trio_requires_matching_workspace_and_sequence_when_continuing():
+    t = trio()
+    def stage(trial, n=1):
+        return replace(trial, start={**trial.start, "initial_workspace": "f"*64, "sequence": n})
+    left, right = stage(t.oi), stage(t.cc)
+    assert Trio(left, right, t.cherry).exclusion == "missing_session"
+    assert Trio(left, right, stage(t.cherry, True)).exclusion == "missing_session"
+    assert Trio(left, right, stage(t.cherry, 2)).exclusion == "different_sequence"
+    assert Trio(left, right, stage(t.cherry)).comparable
+    def second(trial, first):
+        return replace(stage(trial, 2), preceding=((first, "a"*64, "b"*64),))
+    a, b = second(t.oi, "A"), second(t.cc, "A")
+    assert Trio(a, b, stage(t.cherry, 2)).exclusion == "missing_history"
+    assert Trio(a, b, second(t.cherry, "B")).exclusion == "different_history"
+    assert Trio(a, b, second(t.cherry, "A")).comparable
+
+
+@pytest.mark.parametrize("update", [{"outcome":"aborted"}, {"facts":["accepted"]}, {"facts":"placed"}])
+def test_ambiguous_delivery_is_not_a_clean_exit(update):
+    c = trial("cherry", **update)
+    assert c.artifact is True and c.clean is False
 
 
 def test_cli_success_with_rate_limit_is_not_a_solution():

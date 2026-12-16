@@ -99,14 +99,27 @@ OI 内核无需安装外部引擎。这里仅接入 Cherry 的 Claude 运行时�
 及 [Claude 适配器](https://github.com/CherryHQ/cherry-studio/blob/05c7e045979bbc49d67f3c48918ead6bec76e842/packages/agent-runtime-claude-code/README.md)。
 可在仓库根目录运行 `node --test harness/verification/tests/test_runtime_access.mjs` 验证生命周期契约。
 
-### 两端对比
+### 两端与三端对比
 
 [配对判定](../../src/adapters/harnessbench/comparison.py) 仅比较同批次、同题面和初始文件摘要、
 同网关、同模型标识与预算、同判题和参考校验版本的两次运行。将启动清单、运行摘要、
 判题结果和独立校验结果组装为 <code>Trial</code>，通过 <code>Pair.exclusion</code> 查看排除原因。
 两边都只有旧摘要时，可单独形成历史组，不得补造事件或混入带回执的重复试验。
 
-服务拒绝、额度耗尽或判断条件不完整时保留缺失值。要换模型就两边一起重跑，
+三端比较使用 `Trio(oi, cc, cherry)`。两个 Claude 客户端共用同一份 CLI、SDK 和宿主桥接程序，
+分别核对 `engine_sha`、`sdk_sha`、`bridge_sha`，另记录 Cherry 的 `runtime_sha`。
+连续会话还需相同的初始工作区摘要和题目顺序。用此前逐条核验的启动清单组装
+`Trial.preceding`，按顺序放入每条的 `(id, prompt_sha, input_sha)`，首题为空元组。
+每端都须有独立核验的回执。组装运行摘要时保留已核对的 `outcome` 和 Cherry 的 `facts`。
+检查组装产物时，单独确认 Cherry 的 `archiveWorker.mjs` 位于运行时模块旁。
+分别记录退出码、运行时错误、归档重读结果与产物判分。后补的归档不能更改原始关停结论。
+
+宿主将工具块、流事件、系统事件、钩子和已核对的结果传给 `Evidence.on_sdk_record`。
+结果以输入标识的 SHA-256 绑定启动清单。Cherry 还记录投递状态，单有 `accepted` 不能判定完成。
+调用 `audit_trace(..., expected_client=side, expected_input=input_digest)` 时传入预期客户端
+和输入摘要。OI 的运行账本以运行标识校验，省略 `expected_input`。
+
+服务拒绝、额度耗尽或判断条件不完整时保留缺失值。要换模型就各端一起重跑，
 单独分组。分别报告产物通过与正常退出且通过。跨次稳定性用
 <code>stable_completion</code> 核对预先约定的全部批次，缺轮、重复批次或换题都不可判定。
 

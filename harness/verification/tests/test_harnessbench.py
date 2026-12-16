@@ -1,5 +1,6 @@
 """Metadata, lifecycle and integrity contracts for benchmark runs."""
 import asyncio
+import hashlib
 import json
 from dataclasses import replace
 
@@ -21,6 +22,57 @@ def read(path):
     text = path.read_text(encoding="utf8")
     assert PRIVATE not in text
     return [json.loads(line) for line in text.splitlines()]
+
+
+@pytest.mark.parametrize("side", ["cc", "cherry"])
+def test_runtime_session_projection_is_bound_to_client_and_input(tmp_path, side):
+    path = tmp_path / "trace"
+    trace = Evidence(path, side, START)
+    emit = trace.on_sdk_record
+    emit(dict(type="system", subtype="init", session_id=PRIVATE))
+    emit(dict(type="hook", hook_event_name="PreToolUse", tool_name="Read", tool_use_id=PRIVATE))
+    emit(dict(type="tool_use", id=PRIVATE, name="Read", input=PRIVATE))
+    emit(dict(type="tool_result", tool_use_id=PRIVATE, is_error=False, content=PRIVATE))
+    emit(dict(type="hook", hook_event_name="PostToolUse", tool_name="Read", tool_use_id=PRIVATE))
+    emit(dict(type="result", session_id=PRIVATE, inputId=PRIVATE, outcome="completed",
+              facts=["accepted", PRIVATE, "placed"], subtype="success", is_error=False,
+              stop_reason="end_turn", usage={"input_tokens": 12, "raw": PRIVATE}))
+    receipt = trace.finish()
+    result = read(path)[-1]
+    assert result["status"] == "completed" and result["input_tokens"] == 12
+    assert result.get("facts") == (["accepted", "placed"] if side == "cherry" else None)
+    digest = hashlib.sha256(PRIVATE.encode()).hexdigest()
+    audit = audit_trace(path, START, receipt, expected_client=side, expected_input=digest)
+    assert audit and audit.paired and audit.requests == audit.pre_hooks == audit.post_hooks == 1
+    other = "cherry" if side == "cc" else "cc"
+    assert audit_trace(path, START, receipt, expected_client=other) is None
+    assert audit_trace(path, START, receipt, expected_input="b"*64) is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"inputId": None}, {"outcome": "unknown"}, {"facts": ["accepted"]}, {"is_error": True},
+    {"terminal_reason": "api_error"}, {"api_error_status": 429}, {"stop_reason": "max_tokens"},
+])
+def test_ambiguous_cherry_result_is_never_success(tmp_path, bad):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cherry", START)
+    record = dict(type="result", inputId="a", outcome="completed", facts=["placed"],
+                  session_id="session", subtype="success", is_error=False, stop_reason="end_turn")
+    trace.on_sdk_record({**record, **bad})
+    trace.finish()
+    assert read(path)[-1]["status"] == "failed"
+
+
+@pytest.mark.parametrize("side", ["cc", "cherry"])
+def test_host_result_cannot_inherit_session_from_init(tmp_path, side):
+    path = tmp_path / "trace"
+    trace = Evidence(path, side, START)
+    trace.on_sdk_record(dict(type="system", subtype="init", session_id=PRIVATE))
+    trace.on_sdk_record(dict(type="result", inputId="a", outcome="completed", facts=["placed"],
+                             subtype="success", is_error=False, stop_reason="end_turn"))
+    receipt = trace.finish()
+    assert read(path)[-1]["status"] == "failed"
+    assert audit_trace(path, START, receipt, expected_client=side) is None
 
 
 def test_runtime_projection_links_tools_and_separates_terminal(tmp_path):

@@ -29,6 +29,8 @@ _STATUSES = {
     "error_during_execution", "error_max_turns", "error_max_budget_usd", "stop_sequence",
 }
 _HOOKS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop")
+_SDK_CLIENTS = ("cc", "cherry")
+_DELIVERY = ("dispatch-started", "accepted", "queued", "placed")
 _RUNTIME = {
     "run_started", "model_started", "model_completed", "tool_started", "tool_completed",
     "checkpoint_saved", "run_summary", "run_finished", "model_batch_rejected",
@@ -104,7 +106,7 @@ class Evidence:
     """Observe one run. SDK imports are lazy so the Oi adapter stays standalone."""
 
     def __init__(self, path: Path, client: str, start_sha256: str):
-        if client not in {"oi", "cc"} or not re.fullmatch("[0-9a-f]{64}", start_sha256):
+        if client not in ("oi", *_SDK_CLIENTS) or not re.fullmatch("[0-9a-f]{64}", start_sha256):
             raise ValueError("Invalid trace identity")
         self._client = client
         self._lock = RLock()
@@ -158,11 +160,14 @@ class Evidence:
 
     async def hook(self, data: Mapping[str, Any], tool_use_id: str | None, context: Any) -> dict:
         """Observe lifecycle boundaries only. Never authorize or change a call."""
+        self._hook(data, tool_use_id)
+        return {}
+
+    def _hook(self, data: Mapping[str, Any], tool_use_id: str | None) -> None:
         name = data.get("hook_event_name")
-        if self._client == "cc" and isinstance(name, str) and name in _HOOKS:
+        if self._client in _SDK_CLIENTS and isinstance(name, str) and name in _HOOKS:
             self._emit("hook", event=name, call=_tag(tool_use_id or data.get("tool_use_id")),
                        tool=_enum(data.get("tool_name"), _NAMES) if "tool_name" in data else None)
-        return {}
 
     def sdk_hooks(self) -> dict:
         from claude_agent_sdk import HookMatcher
@@ -216,6 +221,57 @@ class Evidence:
         elif kind == "message_stop":
             self._close_stream(parent, "stop", now)
 
+    def on_sdk_record(self, record: Mapping[str, Any]) -> None:
+        """Ingest a flattened live SDK event or a reconciled result from a runtime host."""
+        if self._client not in _SDK_CLIENTS:
+            return
+        kind = record.get("type")
+        if kind == "stream_event":
+            self._stream_event(record.get("event"), record.get("parent_tool_use_id"))
+        elif kind == "hook":
+            self._hook(record, None)
+        elif kind == "system" and record.get("subtype") in ("init", "compact_boundary"):
+            self._emit(record["subtype"], session=_tag(record.get("session_id")))
+        elif kind == "rate_limit_event":
+            self._emit("rate_limit", status=_enum(record.get("status")))
+        elif kind == "tool_use":
+            self._emit("tool_started", call=_tag(record.get("id")), tool=_enum(record.get("name"), _NAMES))
+        elif kind == "tool_result":
+            self._emit("tool_completed", call=_tag(record.get("tool_use_id")),
+                       status="failed" if record.get("is_error") else "completed")
+        elif kind == "result":
+            self._result(record, reconciled=True)
+
+    def _result(self, record: Mapping[str, Any], *, reconciled: bool) -> None:
+        self._flush_streams("result")
+        data = record.get("usage")
+        usage = _metrics(data) if isinstance(data, Mapping) else {}
+        completed = (record.get("is_error") is False and record.get("subtype") == "success"
+                     and record.get("api_error_status") is None)
+        metadata = {}
+        if reconciled:
+            input_id = _tag(record.get("inputId"))
+            outcome = _enum(record.get("outcome"), {"completed", "failed", "unknown", "aborted", "unanswered"})
+            metadata.update(input_id=input_id, outcome=outcome)
+            completed = (completed and input_id is not None and _tag(record.get("session_id")) is not None
+                         and outcome == "completed"
+                         and record.get("stop_reason") in ("end_turn", None)
+                         and record.get("terminal_reason") in ("completed", None)
+                         and (record.get("stop_reason") == "end_turn"
+                              or record.get("terminal_reason") == "completed"))
+            if self._client == "cherry":
+                raw = record.get("facts")
+                facts = [f for f in _DELIVERY if isinstance(raw, list) and f in raw]
+                metadata["facts"] = facts
+                completed = completed and "placed" in facts
+        self._emit("result", session=_tag(record.get("session_id")),
+                   status="completed" if completed else "failed", **metadata,
+                   subtype=_enum(record.get("subtype")), stop=_enum(record.get("stop_reason")),
+                   turns=_number(record.get("num_turns")), duration_ms=_number(record.get("duration_ms")),
+                   api_ms=_number(record.get("duration_api_ms")), denials=_number(record.get("denials")),
+                   api_status=_number(record.get("api_error_status")),
+                   **{k: v for k, v in usage.items() if k.endswith("_tokens")})
+
     def on_message(self, message: Any) -> None:
         from claude_agent_sdk import (
             AssistantMessage, RateLimitEvent, ResultMessage, StreamEvent, SystemMessage,
@@ -227,29 +283,24 @@ class Evidence:
         if isinstance(message, StreamEvent):
             self._stream_event(message.event, message.parent_tool_use_id)
         elif isinstance(message, SystemMessage) and message.subtype in ("init", "compact_boundary"):
-            self._emit(message.subtype, session=_tag(message.data.get("session_id")))
+            self.on_sdk_record(dict(type="system", subtype=message.subtype, session_id=message.data.get("session_id")))
         elif isinstance(message, RateLimitEvent):
-            self._emit("rate_limit", status=_enum(message.rate_limit_info.status))
+            self.on_sdk_record(dict(type="rate_limit_event", status=message.rate_limit_info.status))
         elif isinstance(message, (AssistantMessage, UserMessage)):
             if not isinstance(message.content, list):
                 return
             for block in message.content:
                 if isinstance(block, ToolUseBlock):
-                    self._emit("tool_started", call=_tag(block.id), tool=_enum(block.name, _NAMES))
+                    self.on_sdk_record(dict(type="tool_use", id=block.id, name=block.name))
                 elif isinstance(block, ToolResultBlock):
-                    self._emit("tool_completed", call=_tag(block.tool_use_id),
-                               status="failed" if block.is_error else "completed")
+                    self.on_sdk_record(dict(type="tool_result", tool_use_id=block.tool_use_id, is_error=block.is_error))
         elif isinstance(message, ResultMessage):
-            self._flush_streams("result")
-            usage = {k: v for k, v in _metrics(message.usage or {}).items() if k.endswith("_tokens")}
-            self._emit("result", session=_tag(message.session_id),
-                       status="completed" if message.is_error is False and message.subtype == "success"
-                       else "failed",
-                       subtype=_enum(message.subtype), stop=_enum(message.stop_reason),
-                       turns=_number(message.num_turns), duration_ms=_number(message.duration_ms),
-                       api_ms=_number(message.duration_api_ms), denials=len(message.permission_denials or []),
-                       api_status=_number(getattr(message, "api_error_status", None)),
-                       **usage)
+            self._result(dict(session_id=message.session_id, is_error=message.is_error,
+                              subtype=message.subtype, stop_reason=message.stop_reason,
+                              num_turns=message.num_turns, duration_ms=message.duration_ms,
+                              duration_api_ms=message.duration_api_ms, usage=message.usage,
+                              denials=len(message.permission_denials or []),
+                              api_error_status=getattr(message, "api_error_status", None)), reconciled=False)
 
 
 @dataclass(frozen=True)
@@ -310,7 +361,8 @@ class _ToolLedger:
         )
 
 
-def audit_trace(path: Path, start_sha256: str, receipt: Receipt) -> ToolAudit | None:
+def audit_trace(path: Path, start_sha256: str, receipt: Receipt, *,
+                expected_client: str | None = None, expected_input: str | None = None) -> ToolAudit | None:
     """Return tool coverage for an intact log. Missing hooks do not prove non-execution."""
     if receipt.dropped or not receipt.terminal or not re.fullmatch("[0-9a-f]{64}", start_sha256):
         return None
@@ -326,7 +378,8 @@ def audit_trace(path: Path, start_sha256: str, receipt: Receipt) -> ToolAudit | 
                         or record.get("prev") != previous):
                     return None
                 current = record.get("client")
-                if current not in ("oi", "cc") or (client and current != client):
+                if (current not in ("oi", *_SDK_CLIENTS) or (client and current != client)
+                        or (expected_client is not None and current != expected_client)):
                     return None
                 client = current
                 key = record.get("run" if client == "oi" else "session")
@@ -341,12 +394,17 @@ def audit_trace(path: Path, start_sha256: str, receipt: Receipt) -> ToolAudit | 
                     source_seq = seq
                 tools.observe(record)
                 terminal = record.get("kind") == ("run_finished" if client == "oi" else "result")
+                if terminal and expected_input is not None and record.get("input_id") != expected_input:
+                    return None
+                if (terminal and (client == "cherry" or "outcome" in record)
+                        and not (key and record.get("input_id"))):
+                    return None
                 previous = _hash(line)
     except (OSError, TypeError, ValueError, RecursionError):
         return None
     if not (terminal and identity and count == receipt.records and previous == receipt.sha256):
         return None
-    return tools.summary(client == "cc")
+    return tools.summary(client in _SDK_CLIENTS)
 
 
 def verify_trace(path: Path, start_sha256: str, receipt: Receipt) -> bool:
