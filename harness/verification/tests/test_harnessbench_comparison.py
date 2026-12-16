@@ -1,5 +1,8 @@
 """Observed status conflicts and paired evaluation invariants."""
 from dataclasses import replace
+import hashlib
+import json
+from unittest.mock import patch
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -7,6 +10,8 @@ from hypothesis import given, settings, strategies as st
 from adapters.harnessbench.comparison import (
     Pair, Trial, Trio, session_completion, stable_completion, stable_session_completion,
 )
+from adapters.harnessbench.evidence import Evidence
+from adapters.harnessbench.recording import sdk_session_api_deltas_ms
 
 
 def trial(side, batch="run1", **updates):
@@ -170,6 +175,78 @@ def stages():
             members.append(Trial(start, run, {**item.grade, "final_product": "a"*64}, True, prior))
         return Trio(*members)
     return stage(1), stage(2)
+
+
+def _counter_session(folder, side, counters=(60, 140), *, fault=None):
+    group, records = [], []
+    for i, stage in enumerate(stages()):
+        member = getattr(stage, side)
+        uid = f"request-{i}"
+        start = dict(member.start, input_id=hashlib.sha256(uid.encode()).hexdigest(), data="fixture")
+        run = dict(member.run, session_digest=hashlib.sha256(side.encode()).hexdigest())
+        group.append(replace(stage, **{side: replace(member, start=start, run=run)}))
+        data = json.dumps(start).encode()
+        path = folder / str(i)
+        with patch("adapters.harnessbench.evidence.time.monotonic", return_value=1.0) as now:
+            trace = Evidence(path, side, hashlib.sha256(data).hexdigest())
+            now.return_value = 1.09 if fault == "elapsed" else 1.12
+            trace.on_sdk_record(dict(type="result", session_id="other" if fault == "foreign" else side,
+                                     inputId=uid, stop_reason="end_turn", subtype="success",
+                                     is_error=fault == "status", outcome="completed", facts=["placed"],
+                                     duration_ms=100, duration_api_ms=counters[i]))
+            records.append((data, path, trace.finish()))
+    return dict(stages=group, side=side, expected=("one", "two"), recordings=records)
+
+
+@pytest.mark.parametrize("side", ["cc", "cherry"])
+def test_session_counters_do_not_double_count_the_first_input(tmp_path, side):
+    args = _counter_session(tmp_path, side)
+    assert sdk_session_api_deltas_ms(**args) == (60, 80)
+    args["stages"].reverse()
+    assert sdk_session_api_deltas_ms(**args) is None
+
+
+@pytest.mark.parametrize("counters", [
+    (10, 90), (90, 70), (60, 161), (130, 170), (None, 130), (60, 130.5),
+    (True, 101), (60, 2**63),
+])
+def test_ambiguous_missing_reset_or_unbounded_counters_are_unknown(tmp_path, counters):
+    args = _counter_session(tmp_path, "cc", counters)
+    assert sdk_session_api_deltas_ms(**args) is None
+
+
+def test_sdk_duration_cannot_outlast_observed_elapsed_time(tmp_path):
+    args = _counter_session(tmp_path, "cherry", fault="elapsed")
+    assert sdk_session_api_deltas_ms(**args) is None
+
+
+@pytest.mark.parametrize("fault", ["foreign", "order", "manifest", "hash", "dropped", "status"])
+def test_session_counter_requires_its_own_verified_results(tmp_path, fault):
+    args = _counter_session(tmp_path, "cherry", fault=fault)
+    data, path, receipt = args["recordings"][0]
+    if fault == "order":
+        args["recordings"].reverse()
+    elif fault == "manifest":
+        args["recordings"][0] = (data + b" ", path, receipt)
+    elif fault == "hash":
+        args["recordings"][0] = (data, path, replace(receipt, sha256="0"*64))
+    elif fault == "dropped":
+        args["recordings"][0] = (data, path, replace(receipt, dropped=1))
+    with pytest.raises(ValueError):
+        sdk_session_api_deltas_ms(**args)
+
+
+@settings(max_examples=16, database=None)
+@given(st.integers(1, 100), st.integers(1, 100))
+def test_only_unambiguous_session_increments_can_be_summed(first, second):
+    from adapters.harnessbench.recording import _counter_deltas_ms
+
+    total = first + second
+    result = _counter_deltas_ms([(first, 100, 120), (total, 100, 120)])
+    if total <= 100:
+        assert result is None
+    else:
+        assert result == (first, second) and sum(result) == total
 
 
 def test_session_needs_the_declared_order_and_actual_prefix():

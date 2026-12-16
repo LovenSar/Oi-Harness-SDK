@@ -209,6 +209,17 @@ Cherry 另将 `onError` 交给运行时，在 `await access.close()` 之后再�
 调用 `audit_trace(..., expected_client=side, expected_input=input_digest)` 时传入预期客户端
 和输入摘要。OI 的运行账本以运行标识校验，省略 `expected_input`。
 
+连续会话的 [SDK 结果](https://code.claude.com/docs/en/agent-sdk/typescript)提供
+`duration_api_ms`，事件里原样记作 `api_ms`。同一进程多次输入时，观察到该值可能持续累加。
+若能确认从零开始、同一会话逐个提交且没有并发输入，使用
+[`sdk_session_api_deltas_ms`](../../src/adapters/harnessbench/recording.py)
+估算每次输入的增量。传入按顺序核验的 `Trio` 列表、`cc` 或 `cherry`、项目顺序 `expected`，
+以及每题的 `(启动清单原始字节, 事件路径, Receipt)` 组成的 `recordings` 列表。
+函数核对整段成绩、归档、事件链和输入归属。清单或终态冲突时抛出 `ValueError`。
+整段未通过、计时缺失、倒退、差分超过当题耗时或所有原值都能解释为单题耗时时返回 `None`。
+保持原始分数与耗时，单独报告缺失的计时。各题增量之和应等于会话末值。
+增量只用于分析 SDK 计数，跨客户端速度比较仍采用同一计时边界的实测耗时。
+
 服务拒绝、额度耗尽或判断条件不完整时保留缺失值。要换模型就各端一起重跑，
 单独分组。分别报告产物通过与正常退出且通过。跨次稳定性用
 <code>stable_completion</code> 核对预先约定的全部批次，缺轮、重复批次或换题都不可判定。

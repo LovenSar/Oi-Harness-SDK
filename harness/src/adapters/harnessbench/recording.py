@@ -1,4 +1,4 @@
-"""Reconcile one isolated input with its sealed events and independent host archive.
+"""Reconcile isolated inputs and measure verified SDK sessions from sealed events.
 
 The host owns the private, closed recording and checks the fixture, judge and product
 digests separately. Shared sessions require ordered history and session_completion.
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from .comparison import Trial, _digest, _same
+from .comparison import Trial, Trio, _digest, _same, session_completion
 from .evidence import Receipt, ToolAudit, _enum, audit_trace
 
 
@@ -65,19 +65,8 @@ def _check_sdk(archive: SdkArchive, start: dict, run: dict, end: dict) -> None:
             raise ValueError("Cherry delivery or reader mismatch")
 
 
-def verify_recording(*, client: str, manifest: bytes, path: Path, receipt: Receipt,
-                     run: Mapping, grade: Mapping | None, archive: JournalEnd | SdkArchive) -> Recording:
-    """Validate before constructing a Trial. An invalid recording is not a failed grade."""
-    start = json.loads(manifest)
-    summary = deepcopy(dict(run))
-    status = summary.get("status")
-    if (client not in ("oi", "cc", "cherry") or not isinstance(start, dict)
-            or start.get("side") != client or "sequence" in start or "initial_workspace" in start
-            or not isinstance(start.get("model"), str) or not start["model"].strip()
-            or not _matches(summary, verified=True, model=[start["model"]])
-            or not isinstance(status, str) or not status.strip()):
-        raise ValueError("Invalid single-input manifest or summary")
-    uid = start.get("input_id")
+def _checked_end(client: str, manifest: bytes, path: Path, receipt: Receipt,
+                 uid: str | None) -> tuple[ToolAudit, dict]:
     if ((client != "oi" and not _digest(uid)) or receipt.terminal is not True
             or type(receipt.records) is not int or not _same(receipt.dropped, 0)):
         raise ValueError("Invalid input identity or receipt")
@@ -93,7 +82,22 @@ def verify_recording(*, client: str, manifest: bytes, path: Path, receipt: Recei
             last = line
     if hashlib.sha256(last).hexdigest() != receipt.sha256:
         raise ValueError("Terminal record changed")
-    end = json.loads(last)
+    return audit, json.loads(last)
+
+
+def verify_recording(*, client: str, manifest: bytes, path: Path, receipt: Receipt,
+                     run: Mapping, grade: Mapping | None, archive: JournalEnd | SdkArchive) -> Recording:
+    """Validate before constructing a Trial. An invalid recording is not a failed grade."""
+    start = json.loads(manifest)
+    summary = deepcopy(dict(run))
+    status = summary.get("status")
+    if (client not in ("oi", "cc", "cherry") or not isinstance(start, dict)
+            or start.get("side") != client or "sequence" in start or "initial_workspace" in start
+            or not isinstance(start.get("model"), str) or not start["model"].strip()
+            or not _matches(summary, verified=True, model=[start["model"]])
+            or not isinstance(status, str) or not status.strip()):
+        raise ValueError("Invalid single-input manifest or summary")
+    audit, end = _checked_end(client, manifest, path, receipt, start.get("input_id"))
     if client == "oi":
         if (not isinstance(archive, JournalEnd) or not _digest(archive.run_sha)
                 or archive.status != status or not _matches(end, run=archive.run_sha, status=_enum(status))):
@@ -104,3 +108,50 @@ def verify_recording(*, client: str, manifest: bytes, path: Path, receipt: Recei
         raise ValueError("Missing SDK archive")
     summary["archive_verified"] = True
     return Recording(Trial(start, summary, deepcopy(grade), True), audit)
+
+
+def _counter_deltas_ms(samples: list[tuple[Any, Any, Any]]) -> tuple[int, ...] | None:
+    previous = 0
+    increments = []
+    exceeds_one_input = False
+    for counter, duration, elapsed in samples:
+        if any(type(n) is not int or not 0 <= n < 2**63 for n in (counter, duration, elapsed)):
+            return None
+        delta = counter - previous
+        if not 0 <= delta <= duration <= elapsed:
+            return None
+        increments.append(delta)
+        previous = counter
+        exceeds_one_input |= counter > duration
+    # An increasing sequence of independent timings also telescopes. Withhold
+    # the estimate if every raw sample fits inside its own input.
+    return tuple(increments) if exceeds_one_input else None
+
+
+def sdk_session_api_deltas_ms(stages: list[Trio], side: str, *, expected: tuple[str, ...],
+                              recordings: list[tuple[bytes, Path, Receipt]]) -> tuple[int, ...] | None:
+    """Estimate SDK counter increments for one fresh, sequential, successful session.
+
+    Supply original (manifest, trace path, receipt) triples in input order. Only
+    use for runners with a zero initial counter and no overlapping inputs. Missing
+    or ambiguous measurements stay unknown. Inconsistent evidence raises.
+    """
+    if side not in ("cc", "cherry"):
+        raise ValueError("Expected a Claude SDK client")
+    if len(recordings) != len(stages) or session_completion(stages, side, expected=expected) is not True:
+        return None
+    samples = []
+    for stage, (data, path, receipt) in zip(stages, recordings, strict=True):
+        trial = getattr(stage, side)
+        start = json.loads(data)
+        if (not isinstance(start, dict) or start.keys() != trial.start.keys()
+                or any(not _same(start[k], v) for k, v in trial.start.items())):
+            raise ValueError("SDK timing manifest mismatch")
+        _, end = _checked_end(side, data, path, receipt, start["input_id"])
+        if (not _matches(end, session=trial.run["session_digest"], status="completed",
+                         subtype="success", outcome="completed")
+                or end.get("api_status") is not None
+                or (side == "cherry" and end.get("facts") != trial.run["facts"])):
+            raise ValueError("SDK timing result mismatch")
+        samples.append((end.get("api_ms"), end.get("duration_ms"), end.get("elapsed_ms")))
+    return _counter_deltas_ms(samples)
