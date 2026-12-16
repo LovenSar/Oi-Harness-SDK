@@ -33,6 +33,13 @@
 多文件任务可用 <code>fixture_catalog(list_dir_spec, python=True)</code> 同时取得运行时工具表、
 模型参数定义和工具使用提示。将 <code>BATCH_FILE_SPECS</code> 中的调用统一分派给
 同一个 <code>FixtureTools.execute</code>。仅在有独立解释器时传入 <code>python=True</code>。
+
+同一会话连续处理多个独立编程项目时，宿主可选用
+`fixture_catalog(list_dir_spec, python=True, continuous=True)`，把返回的提示加入本会话的系统消息。
+提示要求只复用方法，每次重新核对当前项目的文件。输入和操作明确时可合并处理与检查，
+保留指定命令及顺序，遇错立即停止本次合并操作，重新打开产物验证。
+此选项默认关闭，未启用隔离 Python 时无效。工具权限、参数和单条回复保护保持不变。
+
 <code>read_files</code> 接受1至20个相对路径，分别标记内容版本与截断状态。
 SDK 对单条回复最多接收12个工具调用，不限制一项任务累计发出多少次调用。
 评测运行器可在构建 <code>AgentRuntime</code> 时显式设置

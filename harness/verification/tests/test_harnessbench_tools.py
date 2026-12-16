@@ -455,6 +455,26 @@ def test_extraction_guidance_links_previews_to_original_lines(python):
     assert "original matching lines" in guide and "punctuation inside values" in guide
 
 
+@pytest.mark.parametrize("python", [False, True])
+@pytest.mark.parametrize("recycle", [False, True])
+def test_continuous_guidance_is_local_to_the_python_session(python, recycle):
+    entry = ToolSpec("list_dir", ("path",), read_only=True)
+    options = dict(python=python, recycle=recycle)
+    default = fixture_catalog(entry, **options)
+    specs, schemas, guide = fixture_catalog(entry, continuous=True, **options)
+    assert (specs, schemas) == default[:2]
+    assert fixture_catalog(entry, **options) == default
+    assert fixture_catalog(entry, continuous=False, **options) == default
+    if not python:
+        assert guide == default[2]
+        return
+    before, marker, after = default[2].partition("Use run_python(command)")
+    assert marker and guide.startswith(before) and guide.endswith(marker + after)
+    assert "reuse methods, never prior answers" in guide and "reuse methods" not in default[2]
+    assert "independent checks" in guide and "Keep required commands intact and in order" in guide
+    assert "Stop on the first failure" in guide and "re-open outputs to verify" in guide
+
+
 def test_batched_files_preserve_individual_write_guards(tmp_path):
     names = [f"part{i}.py" for i in range(20)]
     for idx, name in enumerate(names):

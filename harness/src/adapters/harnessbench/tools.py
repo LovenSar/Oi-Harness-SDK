@@ -66,10 +66,18 @@ BATCH_GUIDANCE = (
     "Make changes in small groups across replies, and verify each group before continuing. "
     f"Use at most {MAX_CALLS_PER_RESPONSE} calls in one reply. Continue across as many replies as needed."
 )
+CONTINUOUS_PYTHON_GUIDANCE = (
+    "For a continuing conversation, reuse methods, never prior answers. "
+    "Base every change on the current project's own files. "
+    "When inputs and operations are known, combine related processing and independent checks "
+    "into one run_python call where practical. "
+    "Keep required commands intact and in order. Stop on the first failure, "
+    "re-open outputs to verify, and report a short check summary."
+)
 
 
 def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
-                    recycle: bool = False) -> tuple[dict, list, str]:
+                    recycle: bool = False, continuous: bool = False) -> tuple[dict, list, str]:
     """Build matching runtime and model schemas for the isolated programming runner."""
     from adapters.model.openai_chat import tool_schemas
 
@@ -77,6 +85,8 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
     guidance = f"{GUIDANCE} {BATCH_GUIDANCE}"
     if python:
         specs[PYTHON_SPEC.name] = PYTHON_SPEC
+        if continuous:
+            guidance += " " + CONTINUOUS_PYTHON_GUIDANCE
         guidance += " " + PYTHON_GUIDANCE
     if recycle:
         specs[RECYCLE_SPEC.name] = RECYCLE_SPEC
