@@ -2,9 +2,18 @@
 from __future__ import annotations
 
 import json
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from oi_core.engine import AgentRuntime
+from oi_core.model_capabilities import resolve_model_capabilities
+from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
+from harness.tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.server import ChatSession
 
 from harness.tools.web_chat.providers import ProviderStore, model_summary
 
@@ -58,6 +67,124 @@ class ProviderStoreTests(unittest.TestCase):
             payload = json.dumps(store.snapshot())
             self.assertNotIn("secret-key-9999", payload)
             self.assertIn("9999", payload)
+
+
+class WindowSelectionTests(unittest.TestCase):
+    catalog = {"data": [{"id": "a", "context_length": 512000},
+                       {"id": "b", "limit": {"context": 4096}},
+                       {"id": "bad", "context_window": False}]}
+
+    def test_sdk_uses_exact_model_and_reuses_successful_discovery(self):
+        adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="a")
+        with patch.object(adapter, "_get_json", return_value=self.catalog) as fetch:
+            for name, size in [("a", 512000), ("a", 512000), ("b", 4096), ("ab", None)]:
+                adapter.model = name
+                runtime = AgentRuntime(adapter, object(), [])
+                self.assertEqual(runtime.context_window_tokens, size)
+            self.assertEqual(fetch.call_count, 3)
+            self.assertIsNone(adapter.capabilities)
+        self.assertEqual(model_summary(self.catalog["data"][1])["context_window"], 4096)
+
+    def test_partial_metadata_preserves_tools_but_respects_explicit_false(self):
+        for cls in (OpenAIChatAdapter, AnthropicMessagesAdapter):
+            adapter = cls(base_url="http://mock.invalid/v1", model="a", stream=False)
+            adapter.tool_schemas = [{"type": "function", "function": {
+                "name": "sum", "description": "sum", "parameters": {"type": "object"}}}]
+            for flags in ({}, {"supports_tools": False}, {"supports_tools": True}):
+                entry = dict(id="a", context_length=4096, **flags)
+                with patch.object(adapter, "_get_json", return_value={"data": [entry]}):
+                    self.assertEqual(adapter.discover().context_window_tokens, 4096)
+                messages = [{"role": "user", "content": "hi"}]
+                if cls is AnthropicMessagesAdapter:
+                    payload = adapter._payload(messages, None, None)
+                else:
+                    with patch.object(adapter, "_post", return_value={"choices": []}) as post:
+                        adapter.complete(messages)
+                        payload = post.call_args.args[0]
+                self.assertEqual("tools" in payload, flags.get("supports_tools", True))
+
+    def test_provider_change_invalidates_old_limits_and_respects_compact_override(self):
+        adapter = OpenAIChatAdapter(base_url="http://one.invalid/v1", model="a")
+        default = adapter.output_token_limit
+        with patch.object(adapter, "_get_json", side_effect=[
+            {"data": [{"id": "a", "context_length": 32000, "max_output_tokens": 600}]},
+            {"data": [{"id": "a", "context_length": 3000}]},
+        ]):
+            first = AgentRuntime(adapter, object(), [], compact_budget_tokens=10000)
+            self.assertEqual((first.compact_budget_tokens, adapter.output_token_limit), (10000, 600))
+            adapter.base_url = "http://two.invalid/v1"
+            pinned = AgentRuntime(adapter, object(), [], context_window_tokens=8000)
+            self.assertEqual(pinned.model.output_token_limit, default)
+            second = AgentRuntime(adapter, object(), [], compact_budget_tokens=10000)
+            self.assertEqual((second.context_window_tokens, second.compact_budget_tokens), (3000, 3000))
+            self.assertEqual(adapter.output_token_limit, default)
+
+    def test_runtime_cannot_bind_an_adapter_to_the_previous_window(self):
+        entered, release, binding = threading.Event(), threading.Event(), threading.Event()
+        with TemporaryDirectory() as td, patch.object(
+                OpenAIChatAdapter, "_get_json", return_value=self.catalog) as fetch:
+            chat = ChatSession(Path(td), model="a", use_journal=False, base_url="http://mock.invalid/v1")
+
+            def delayed(path):
+                entered.set()
+                release.wait(5)
+                return self.catalog
+
+            def bind():
+                binding.set()
+                return chat._runtime([])
+
+            fetch.side_effect = delayed
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    switch = pool.submit(chat.select_model, "b")
+                    self.assertTrue(entered.wait(3))
+                    pending = pool.submit(bind)
+                    self.assertTrue(binding.wait(3))
+                    self.assertFalse(pending.done())
+                    release.set()
+                    self.assertEqual(switch.result(3)["context_window_tokens"], 4096)
+                    runtime = pending.result(3)
+                    self.assertEqual((runtime.model.model, runtime.context_window_tokens), ("b", 4096))
+            finally:
+                release.set()
+                chat.close()
+
+    def test_chat_recomputes_window_and_handles_bad_or_unavailable_catalog(self):
+        with TemporaryDirectory() as td, patch.object(
+                OpenAIChatAdapter, "_get_json", return_value=self.catalog) as fetch:
+            chat = ChatSession(Path(td), base_url="http://mock.invalid/v1", model="a", use_journal=False)
+            try:
+                for name, window, budget in [
+                    ("a", 512000, 512000), ("b", 4096, 4096), ("bad", 32000, 16000),
+                ]:
+                    if name != "a":
+                        chat.select_model(name)
+                    rt = chat._runtime([])
+                    self.assertEqual((rt.context_window_tokens, rt.compact_budget_tokens), (window, budget))
+                    self.assertEqual(chat.snapshot()["context_window_tokens"], window)
+                self.assertEqual(fetch.call_count, 3)
+                fetch.side_effect = TimeoutError
+                chat.select_model("a")
+                self.assertEqual((chat.context_window, chat.compact_budget), (32000, 16000))
+            finally:
+                chat.close()
+
+    def test_chat_pins_explicit_budgets_across_model_changes(self):
+        with TemporaryDirectory() as td, patch.object(
+                OpenAIChatAdapter, "_get_json", return_value=self.catalog):
+            chat = ChatSession(Path(td), model="a", context_window=3000, compact_budget=2000,
+                               use_journal=False, base_url="http://mock.invalid/v1")
+            try:
+                chat.select_model("b")
+                self.assertEqual(chat.capabilities.context_window_tokens, 4096)
+                self.assertEqual((chat.context_window, chat.compact_budget), (3000, 2000))
+                self.assertEqual(chat.snapshot()["capabilities"]["catalog_window_tokens"], 4096)
+                chat.capabilities = resolve_model_capabilities(
+                    catalog={"supports_tools": True}, assumed={"context_window_tokens": 3000})
+                self.assertIsNone(chat.snapshot()["capabilities"]["catalog_window_tokens"])
+            finally:
+                chat.close()
 
 
 class ModelSummaryTests(unittest.TestCase):

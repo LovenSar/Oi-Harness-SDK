@@ -34,7 +34,7 @@ from ..contracts import (
 )
 from ..deadlines import schedule_deadline_cancellation
 from ..errors import ModelErrorKind, ModelRequestError
-from ..model_capabilities import CapabilitySource, ModelCapabilities
+from ..model_capabilities import CapabilitySource, ModelCapabilities, runtime_model_window
 from ..observability.diagnostics import safe_diagnostic_identifier
 from .hooks import (
     LifecycleHookContext,
@@ -1112,10 +1112,14 @@ class RunLoopMixin:
         if decision.action is NextAction.SWITCH_FALLBACK:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
             self.model, self._runtime_conn_streak = self._fallback_model, 0
+            self._apply_model_window(*runtime_model_window(
+                self.model, self._explicit_context_window, None))
             self._runtime_retry_streak = 0
             self._fallback_used = True
             self._emit("model_fallback", reason="connection_failures",
-                       threshold=self._fallback_threshold, error_kind=totals.error_kind)
+                       threshold=self._fallback_threshold, error_kind=totals.error_kind,
+                       context_window_tokens=self.context_window_tokens,
+                       compact_budget_tokens=self.compact_budget_tokens)
             return "continue"
         if decision.action is NextAction.RETRY:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)

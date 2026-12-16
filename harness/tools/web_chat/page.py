@@ -857,13 +857,21 @@ async function refresh() {
       sessionPath.title = sessionCopyText(activeRecord);
       sessionPath.onclick = () => copySessionInfo(activeRecord, null);
     }
-    metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking');
+    const windowTokens = data.context_window_tokens;
+    const declared = data.capabilities?.catalog_window_tokens;
+    metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking')
+      + (windowTokens ? ' · ctx ' + windowTokens.toLocaleString() : '');
+    metaEl.title = '生效窗口 ' + (windowTokens ?? '未知')
+      + ' · 目录上报 ' + (declared ?? '未知')
+      + ' · 压缩预算 ' + (data.compact_budget_tokens ?? '未知');
     renderLastRun(data.last_run);
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     stateEl.innerHTML = highlightJson(JSON.stringify({
       busy: data.busy, status: data.status,
       messages: data.message_count ?? data.messages.length,
       model: data.model, base_url: data.base_url, stream: data.stream,
+      context_window_tokens: windowTokens, context_window_source: data.context_window_source,
+      compact_budget_tokens: data.compact_budget_tokens,
       reasoning_effort: data.reasoning_effort, journal: data.journal,
       usage: data.usage, live: data.live,
       last_run: data.last_run,

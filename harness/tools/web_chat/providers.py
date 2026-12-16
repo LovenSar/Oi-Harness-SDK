@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from oi_core.model_capabilities import capabilities_from_catalog
 from oi_core.transport import loads, request_bytes
 
 DEFAULT_PROVIDER_ID = "default"
@@ -34,7 +35,7 @@ def model_summary(item: dict[str, Any]) -> dict[str, Any]:
         "id": model_id,
         "display_name": str(item.get("display_name") or model_id),
         "provider": str(item.get("owned_by") or model_id.split("/")[0]),
-        "context_window": item.get("context_window") or item.get("context_length"),
+        "context_window": capabilities_from_catalog(item).get("context_window_tokens"),
         "max_output_tokens": item.get("max_output_tokens"),
         "reasoning": bool(item.get("reasoning")),
         "reasoning_levels": list(levels),

@@ -9,10 +9,27 @@ from __future__ import annotations
 from oi_core.model_capabilities import (
     CapabilitySource,
     ModelCapabilities,
+    advertised_window,
     capabilities_from_catalog,
     catalog_entry,
     resolve_model_capabilities,
 )
+
+
+def test_catalog_window_rejects_invalid_values_and_keeps_searching():
+    for bad in (True, 0, -3, 17.5, "9.1", "unknown", 10**500):
+        entry = {"context_window": bad, "context_length": "8192"}
+        assert capabilities_from_catalog(entry)["context_window_tokens"] == 8192
+    for entry in ({"context_window_tokens": 4096}, {"top_provider": {"context_length": 4096}}):
+        assert capabilities_from_catalog(entry)["context_window_tokens"] == 4096
+
+
+def test_assumptions_never_become_provider_window_limits():
+    for catalog in (None, {"supports_tools": True}):
+        cap = resolve_model_capabilities(catalog=catalog, assumed={"context_window_tokens": 8192})
+        assert cap.context_window_tokens == 8192
+        assert "context_window_tokens" in cap.assumed_fields
+        assert advertised_window(cap) is None
 
 
 def test_declared_wins_over_catalog():

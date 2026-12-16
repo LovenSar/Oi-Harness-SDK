@@ -11,7 +11,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 
 from ..capabilities import DomainCapabilities, default_capabilities
-from ..model_capabilities import ModelCapabilities
+from ..model_capabilities import ModelCapabilities, runtime_model_window
 from ..contracts import (
     ModelResponse,
     ModelRequestContext,
@@ -485,6 +485,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
             raise ValueError("reasoning_effort must be a non-empty string or None")
+        self._explicit_context_window = context_window_tokens
+        self._explicit_compact_budget = compact_budget_tokens
+        self._micro_compact_window_ratio = micro_compact_window_ratio
+        model_capabilities, context_window_tokens = runtime_model_window(
+            model, context_window_tokens, model_capabilities)
         if (reasoning_effort is not None and model_capabilities is not None
                 and model_capabilities.reasoning_levels
                 and reasoning_effort not in model_capabilities.reasoning_levels):
@@ -567,13 +572,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._max_transient_retries = 2
         # Injected tunables: continuation budget and micro-compact thresholds
         # are per-run so they can be ablated without editing module globals.
-        self._model_capabilities = model_capabilities
+        self._apply_model_window(model_capabilities, context_window_tokens)
         self._max_output_continuations = max_output_continuations
         self._micro_compact_min_chars = micro_compact_min_chars
-        # 按窗口比例触发轻量压缩：窗口存在且给了比例时，阈值换成 token 预算，
-        # 与 auto 触发共用同一把已校准的尺子，只是提前到更低的占比。
-        self._micro_compact_min_tokens: int | None = _micro_compact_token_threshold(
-            context_window_tokens, micro_compact_window_ratio)
         self._micro_compact_keep_recent = micro_compact_keep_recent
         self._micro_compact_idle_secs = micro_compact_idle_secs
         # 净省 token 门槛与工具名白名单：白名单 None 表示不过滤，落地为
@@ -582,9 +583,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._micro_compact_tool_allowlist = (
             tuple(micro_compact_tool_allowlist)
             if micro_compact_tool_allowlist is not None else None)
-        # C1：上一轮 provider 返回的真实输入用量；None 表示本轮触发尺子只能
-        # 退回本地估算。C4：上一轮是否发生过 auto 压缩，供 rapid refill 护栏。
-        self._last_provider_input_tokens: int | None = None
+        # C4：上一轮是否发生过 auto 压缩，供 rapid refill 护栏。
         self._auto_compacted_last_turn = False
         # 尾部保留 token 原始两值原样落地，有效预算由 context_prep 合并计算；
         # keep_recent_tokens 为 None 时沿用既有按条数 keep_recent 路径，行为不变。
@@ -606,14 +605,6 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._turn_id = ""
         self.max_turns = max_turns
         self.request_budget = budget
-        self.context_window_tokens = context_window_tokens
-        # 压缩预算可以和物理窗口不同：物理窗口决定输出上限与硬阻塞，
-        # 压缩预算决定什么时候开始折叠。真实模型窗口动辄 1M，按窗口比例
-        # 触发压缩等于永不触发，成本会失控；预算默认回落到物理窗口，
-        # 显式给定时只影响 auto/to_fit 的触发点。
-        self.compact_budget_tokens = (
-            compact_budget_tokens
-            if compact_budget_tokens is not None else context_window_tokens)
         self.auto_compact_ratio = auto_compact_ratio
         self._overflow_recovery = _resolve_overflow_recovery(overflow_recovery)
         self.lifecycle = Lifecycle(observer=self._observe_lifecycle)
@@ -720,6 +711,18 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 self._diagnostics.note_drop()
             except Exception:
                 pass
+
+    def _apply_model_window(self, capabilities: ModelCapabilities | None,
+                            window: int | None) -> None:
+        """Keep the physical limit, compaction triggers and the request snapshot in sync."""
+        self._model_capabilities = capabilities
+        self.context_window_tokens = window
+        budget = self._explicit_compact_budget
+        self.compact_budget_tokens = (window if budget is None else
+                                      min(budget, window) if window is not None else budget)
+        self._micro_compact_min_tokens = _micro_compact_token_threshold(
+            window, self._micro_compact_window_ratio)
+        self._last_provider_input_tokens = None
 
     def _model_observation_callback(self, request_number: int | None):
         try:

@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from uuid import uuid4
 
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.model_capabilities import CapabilitySource, adapter_capabilities, advertised_window
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
@@ -148,14 +150,23 @@ class HubLogHandler(logging.Handler):
             pass
 
 
+def _with_model_lock(method):
+    """Serialize provider selection and runtime binding without holding the run lock."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._model_lock:
+            return method(self, *args, **kwargs)
+    return locked
+
+
 class ChatSession:
     """One conversation, serialized through a single worker thread per run."""
 
     _runtime_tool_specs = WEB_TOOL_SPECS
 
     def __init__(self, workspace: Path, *, model: str | None = None,
-                 base_url: str | None = None, context_window: int = 32000,
-                 compact_budget: int = 16000, adapter: Any | None = None,
+                 base_url: str | None = None, context_window: int | None = None,
+                 compact_budget: int | None = None, adapter: Any | None = None,
                  executor: Any | None = None, use_journal: bool = True,
                  session_id: str = "web-chat",
                  providers: Any | None = None,
@@ -190,8 +201,10 @@ class ChatSession:
                 self.adapter.base_url = active.base_url
             if active.model:
                 self.adapter.model = active.model
-        discover = getattr(self.adapter, "discover", None)
-        self.capabilities = discover() if callable(discover) else None
+        self._window_override = context_window
+        self._budget_override = compact_budget
+        self._model_lock = threading.RLock()
+        self._refresh_model_limits()
         self._ensure_session()
         self.messages: list[dict[str, Any]] = self._load_messages()
         if approval:
@@ -209,8 +222,6 @@ class ChatSession:
         # created per run so a previous stop cannot cancel the next message.
         self.cancel_event = threading.Event()
         self.last_run: dict[str, Any] = self._load_last_run()
-        self.context_window = context_window
-        self.compact_budget = compact_budget
         self.pending_approvals: list[dict[str, Any]] = []
         # Queue entries wait for the next run; steers are spliced into the
         # next model request of the active run. Both are mirrored into the
@@ -792,6 +803,7 @@ class ChatSession:
         self.subagent_bridge.cancel_all()
         return {"ok": True, "stopping": True, "run_id": run_id}
 
+    @_with_model_lock
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
                  start_input_id: str | None = None) -> AgentRuntime:
@@ -909,12 +921,28 @@ class ChatSession:
             self._start_next_queued()
 
     # -- providers ----------------------------------------------------
+    def _refresh_model_limits(self) -> None:
+        self.capabilities = adapter_capabilities(self.adapter, refresh=True)
+        declared = advertised_window(self.capabilities)
+        if self._window_override is not None:
+            self.context_window, self.window_source = self._window_override, "explicit"
+        elif declared is not None:
+            self.context_window, self.window_source = declared, self.capabilities.source.value
+        else:
+            self.context_window, self.window_source = 32000, "fallback"
+        budget = self._budget_override
+        if budget is None:
+            budget = 16000 if self.window_source == "fallback" else self.context_window
+        self.compact_budget = min(budget, self.context_window)
+
     def _capabilities_payload(self) -> dict[str, Any] | None:
         capabilities = self.capabilities
         if capabilities is None:
             return None
         return {
             "context_window_tokens": capabilities.context_window_tokens,
+            "catalog_window_tokens": (advertised_window(capabilities)
+                                      if capabilities.source is CapabilitySource.CATALOG else None),
             "max_output_tokens": capabilities.max_output_tokens,
             "supports_tools": capabilities.supports_tools,
             "supports_reasoning": capabilities.supports_reasoning,
@@ -939,6 +967,7 @@ class ChatSession:
             tool_specs=WEB_TOOL_SPECS,
             on_delta=self._on_delta)
 
+    @_with_model_lock
     def apply_provider(self, provider_id: str) -> dict[str, Any]:
         provider = self.providers.select(provider_id)
         if provider is None:
@@ -950,8 +979,7 @@ class ChatSession:
             if provider.model:
                 self.adapter.model = provider.model
             self.adapter.api_key = provider.api_key
-        discover = getattr(self.adapter, "discover", None)
-        self.capabilities = discover() if callable(discover) else None
+        self._refresh_model_limits()
         levels = (tuple(self.capabilities.reasoning_levels)
                   if self.capabilities is not None else ())
         if (self.reasoning_effort not in {"", "auto"} and levels
@@ -961,8 +989,12 @@ class ChatSession:
                          base_url=provider.base_url, model=self.adapter.model)
         return {"ok": True, "provider": provider.public(),
                 "model": getattr(self.adapter, "model", ""),
+                "context_window_tokens": self.context_window,
+                "compact_budget_tokens": self.compact_budget,
+                "context_window_source": self.window_source,
                 "capabilities": self._capabilities_payload()}
 
+    @_with_model_lock
     def select_model(self, model_id: str) -> dict[str, Any]:
         model_id = str(model_id or "").strip()
         if not model_id:
@@ -1002,6 +1034,7 @@ class ChatSession:
         return {"ok": True, "models": len(models), "seconds": round(elapsed, 3),
                 "provider": provider.public()}
 
+    @_with_model_lock
     def provider_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action") or "")
         provider_id = str(payload.get("provider_id") or "")
@@ -1027,6 +1060,7 @@ class ChatSession:
         return {"error": "unknown action"}
 
     # -- subagents ----------------------------------------------------
+    @_with_model_lock
     def new_child_adapter(self) -> Any:
         """A non-streaming adapter for a child; tests may inject a fake parent."""
         adapter = self.adapter
@@ -1173,7 +1207,7 @@ class ChatSession:
         return preview
 
     def snapshot(self) -> dict[str, Any]:
-        with self.lock:
+        with self._model_lock, self.lock:
             now = time.monotonic()
             window = [(stamp, size) for stamp, size in self._delta_events
                       if stamp >= now - LIVE_WINDOW_SECONDS]
@@ -1193,6 +1227,9 @@ class ChatSession:
                 "workspace": str(self.workspace),
                 "stream": bool(getattr(self.adapter, "stream", False)),
                 "reasoning_effort": self.reasoning_effort,
+                "context_window_tokens": self.context_window,
+                "compact_budget_tokens": self.compact_budget,
+                "context_window_source": self.window_source,
                 "capabilities": self._capabilities_payload(),
                 "providers": self.providers.snapshot(),
                 "journal": str(self.journal_dir) if self.store else "",
@@ -1711,8 +1748,8 @@ def main() -> None:
     parser.add_argument("--workspace", default="_temp/web_chat")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", default=None)
-    parser.add_argument("--context-window", type=int, default=32000)
-    parser.add_argument("--compact-budget", type=int, default=16000)
+    parser.add_argument("--context-window", type=int, help="Override the model context window")
+    parser.add_argument("--compact-budget", type=int, help="Limit the automatic compaction budget")
     parser.add_argument("--no-journal", action="store_true")
     parser.add_argument("--no-stream", action="store_true")
     parser.add_argument("--worker-smoke", action=argparse.BooleanOptionalAction,

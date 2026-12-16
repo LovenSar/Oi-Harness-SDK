@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import sys
 from typing import Any, Callable, Mapping, Sequence
 
 
@@ -47,7 +48,8 @@ _CAPABILITY_FIELDS = (
 # Catalog keys probed for a context window, mirroring the OpenAI-compatible
 # field names seen across real providers.
 _CONTEXT_KEYS = (
-    "limit.context", "context_window", "context_length", "max_context_length",
+    "limit.context", "context_window_tokens", "context_window", "context_length",
+    "top_provider.context_length", "max_context_length",
     "max_model_len", "max_input_tokens", "input_token_limit", "context",
 )
 # Catalog keys probed for a max output completion token count.
@@ -128,6 +130,51 @@ class ModelCapabilities:
     assumed_fields: tuple[str, ...] = ()
 
 
+def _window_size(value: Any) -> int | None:
+    """Only whole, representable token counts can become runtime limits."""
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdecimal():
+        value = positive_int(value)
+    return value if type(value) is int and 0 < value <= sys.maxsize else None
+
+
+def advertised_window(capabilities: ModelCapabilities | None) -> int | None:
+    if not isinstance(capabilities, ModelCapabilities):
+        return None
+    if ("context_window_tokens" in capabilities.assumed_fields
+            or "static_fallback" in capabilities.assumed_fields):
+        return None
+    return _window_size(capabilities.context_window_tokens)
+
+
+def adapter_capabilities(model: Any, *, refresh: bool = False) -> ModelCapabilities | None:
+    """Read a matching snapshot or let the adapter perform protocol-specific discovery."""
+    try:
+        current = getattr(model, "capabilities", None)
+        if not refresh and isinstance(current, ModelCapabilities):
+            return current
+        discover = getattr(model, "discover", None)
+        value = discover() if callable(discover) else current
+    except Exception:
+        return None
+    return value if isinstance(value, ModelCapabilities) else None
+
+
+def runtime_model_window(model: Any, explicit: int | None,
+                         snapshot: ModelCapabilities | None) -> tuple[ModelCapabilities | None, int | None]:
+    """Do not introduce context controls on legacy, non-estimating adapters."""
+    if explicit is not None:
+        return snapshot, explicit
+    if (not callable(getattr(model, "complete_with_context", None))
+            or not callable(getattr(model, "estimate_request_tokens", None))):
+        return snapshot, None
+    limit = getattr(model, "output_token_limit", None)
+    if type(limit) is not int or limit < 1:
+        return snapshot, None
+    if snapshot is None:
+        snapshot = adapter_capabilities(model)
+    return snapshot, advertised_window(snapshot)
+
+
 def _catalog_int(item: Mapping[str, Any], keys: Sequence[str]) -> int | None:
     for key in keys:
         parsed = _positive_int(_dig(item, key))
@@ -180,7 +227,8 @@ def capabilities_from_catalog(item: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(item, Mapping):
         return {}
     extracted: dict[str, Any] = {}
-    window = _catalog_int(item, _CONTEXT_KEYS)
+    window = next((n for key in _CONTEXT_KEYS
+                   if (n := _window_size(_dig(item, key))) is not None), None)
     if window is not None:
         extracted["context_window_tokens"] = window
     output = _catalog_int(item, _OUTPUT_KEYS)
@@ -225,7 +273,7 @@ def catalog_entry(payload: Any, model_id: str) -> Mapping[str, Any] | None:
 # Per-field extractor used by the resolver. Returns the validated value or
 # None when the source did not provide a usable one.
 _EXTRACTORS = {
-    "context_window_tokens": lambda v: _positive_int(v),
+    "context_window_tokens": _window_size,
     "max_output_tokens": lambda v: _positive_int(v),
     "supports_tools": lambda v: _strict_bool(v),
     "parallel_tool_calls": lambda v: _strict_bool(v),
@@ -293,10 +341,10 @@ def resolve_model_capabilities(
                 break
         if source_used is None:
             value = _FIELD_DEFAULTS[field_name]
+        if source_used in (None, CapabilitySource.ASSUMED):
             assumed_fields.append(field_name)
-        else:
-            if source_used not in present_sources:
-                present_sources.append(source_used)
+        elif source_used not in present_sources:
+            present_sources.append(source_used)
         merged[field_name] = value
 
     if present_sources:

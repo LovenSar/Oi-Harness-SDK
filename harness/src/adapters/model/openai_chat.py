@@ -267,8 +267,7 @@ class OpenAIChatAdapter:
             else (os.environ.get("OI_WEB_RETRIES") or DEFAULT_MAX_ATTEMPTS)
         )
         self.max_attempts = max(1, int(raw_attempts))
-        self._explicit_output_limit = max_output_tokens is not None
-        self.output_token_limit = max_output_tokens or DEFAULT_OUTPUT_TOKENS
+        self._configured_output_limit = max_output_tokens
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
         self.capabilities: ModelCapabilities | None = None
         self.endpoint = "/chat/completions"
@@ -363,6 +362,32 @@ class OpenAIChatAdapter:
         return True
 
     # -- catalog ------------------------------------------------------
+    @property
+    def capabilities(self) -> ModelCapabilities | None:
+        if self._capability_identity != (self.base_url, self.model):
+            return None
+        return self._capabilities
+
+    @capabilities.setter
+    def capabilities(self, value: ModelCapabilities | None) -> None:
+        self._capability_identity = (self.base_url, self.model)
+        self._capabilities = value
+
+    @property
+    def output_token_limit(self) -> int:
+        caps = self.capabilities
+        advertised = caps.max_output_tokens if caps else None
+        return self._configured_output_limit or advertised or DEFAULT_OUTPUT_TOKENS
+
+    @output_token_limit.setter
+    def output_token_limit(self, value: int) -> None:
+        self._configured_output_limit = value
+
+    def _tools_allowed(self) -> bool:
+        # A catalog listing just the context length says nothing about tools.
+        caps = self.capabilities
+        return caps is None or "supports_tools" in caps.assumed_fields or caps.supports_tools
+
     def _get_json(self, path: str) -> dict[str, Any]:
         raw = self._request_bytes_with_retry(
             "GET",
@@ -375,6 +400,7 @@ class OpenAIChatAdapter:
 
     def discover(self) -> ModelCapabilities | None:
         """Read /v1/models and adopt this model's advertised capabilities."""
+        self.capabilities = None
         try:
             body = self._get_json("/models")
         except Exception:
@@ -391,9 +417,6 @@ class OpenAIChatAdapter:
 
     def apply_capabilities(self, capabilities: ModelCapabilities) -> None:
         self.capabilities = capabilities
-        limit = capabilities.max_output_tokens
-        if limit and not self._explicit_output_limit:
-            self.output_token_limit = limit
 
     # -- transport ----------------------------------------------------
     @staticmethod
@@ -939,9 +962,7 @@ class OpenAIChatAdapter:
                 "max_tokens": requested,
             }
             self.last_request_messages = payload["messages"]
-            supports_tools = (self.capabilities.supports_tools
-                              if self.capabilities is not None else True)
-            if self.tool_schemas and supports_tools and allow_tool_calls:
+            if self.tool_schemas and self._tools_allowed() and allow_tool_calls:
                 payload["tools"] = self.tool_schemas
                 payload["tool_choice"] = "auto"
             selected_effort = effort if effort is not None else self.reasoning_effort

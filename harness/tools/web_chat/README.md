@@ -185,6 +185,25 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 - 切换模型会重新读取 `/v1/models`，同步上下文上限、输出上限、思考档位；
   当前档位不被新模型支持时自动退回「自动」。
 
+### 上下文窗口
+
+默认按当前供应商和完整模型 ID 匹配目录。页头的 `ctx` 是生效窗口，
+悬停可查看目录上报值和压缩预算。状态接口的 `context_window_tokens`、
+`context_window_source` 和 `compact_budget_tokens` 分别记录这次选择的结果。
+缺少有效窗口时，Web 会话回退到32000个token和16000个token的压缩预算。
+切换供应商或模型会重新计算这两个值。
+
+直接构造 `AgentRuntime(model, tools, messages)` 时，支持请求估算、上下文调用和
+输出上限的适配器会使用已有的模型能力快照，缺失时由适配器的 `discover()` 获取。
+已持有快照可传 `model_capabilities`，也可用 `context_window_tokens` 显式指定窗口。
+显式窗口优先，未匹配到有效声明的裸 SDK 沿用原先无窗口限制的行为。
+运行中切到备用模型时会重新匹配，旧模型的用量估计不会传给新模型。
+
+默认压缩预算跟随生效窗口，自动压缩仍按预算的80%触发。
+长会话需要控制输入量时可单独调低 `compact_budget_tokens`。
+控制台对应参数为 `--context-window` 和 `--compact-budget`，
+只设置压缩预算即可保留自动匹配。预算最多取生效窗口大小。
+
 API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址与当前模型；
 重启后需要重新输入 Key（或通过 `OI_WEB_API_KEY` 提供）。
 
