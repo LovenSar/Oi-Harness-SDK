@@ -204,6 +204,32 @@ def test_large_python_failure_preserves_last_diagnostic(tail, hint):
     assert hint in r.error
 
 
+def test_declared_arrays_match_provider_schemas_and_accept_nested_arguments():
+    from adapters.model.anthropic_messages import AnthropicMessagesAdapter
+    from adapters.model.openai_chat import OpenAIChatAdapter
+    from oi_core.tools._core import validate_spec_call
+
+    spec = ToolSpec("convert", ("rows",), ("columns",), array_fields=("rows", "columns"))
+    schema = tool_schemas({spec.name: spec})[0]
+    params = schema["function"]["parameters"]
+    assert params["required"] == ["rows"]
+    assert params["properties"]["rows"] == {"type": "array", "items": {}}
+    assert params["properties"]["columns"] == params["properties"]["rows"]
+    adapter = AnthropicMessagesAdapter(base_url="http://mock.invalid/v1", model="m",
+                                       tool_specs={spec.name: spec})
+    assert adapter._anthropic_tools()[0]["input_schema"] == params
+    call, = OpenAIChatAdapter._parse_tool_calls([{
+        "id": "a", "function": {"name": "convert", "arguments": '{"rows":[["A","B"]]}'}}])
+    assert call.arguments["rows"] == [["A", "B"]]
+    assert validate_spec_call(spec, call.arguments) is None
+    mixed = ToolSpec("convert", ("rows", "timeout"), array_fields=("rows",))
+    fields = tool_schemas({"convert": mixed})[0]["function"]["parameters"]["properties"]
+    assert fields["timeout"] == {"type": "string"}
+    assert validate_spec_call(mixed, {"rows": [], "timeout": "short"}) is None
+    built_in = tool_schemas({"read_file": TOOL_SPECS["read_file"]})[0]["function"]
+    assert built_in["parameters"]["properties"]["max_chars"]["type"] == "integer"
+
+
 def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
     directory = ToolSpec("list_dir", ("path",), read_only=True)
     specs, schemas, _ = fixture_catalog(directory)

@@ -41,10 +41,17 @@ class ToolSpec:
     # any time.  Such results can be cleared from old turns to reclaim
     # context, because losing them costs tokens but loses no state.
     micro_compactable: bool = False
+    # Custom tools can declare JSON arrays. Element semantics belong to the adapter.
+    array_fields: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.max_output_chars) is not int or self.max_output_chars < 1:
             raise ValueError("max_output_chars must be a positive integer")
+        if (not isinstance(self.array_fields, tuple)
+                or any(not isinstance(k, str) or k not in (*self.required, *self.optional)
+                       for k in self.array_fields)
+                or len(set(self.array_fields)) != len(self.array_fields)):
+            raise ValueError("array_fields must be a tuple of unique registered argument names")
 
 
 TOOL_SPECS = {
@@ -314,8 +321,8 @@ def validate_spec_call(spec: ToolSpec, call: Mapping[str, Any]) -> str | None:
     内置工具的专属语义（超时范围、枚举取值、列表长度等）由
     :func:`validate_tool_call` 按工具名分支处理；领域注入的自定义规格没有
     专属分支，preflight 在这里就把必填缺失、多余字段与必填类型不符拦下，
-    避免非法形状流入执行层。optional 字段的类型由工具自身实现解释，通用
-    层不臆断。
+    避免非法形状流入执行层。显式声明的数组只检查外层类型，元素结构和
+    其余 optional 字段由工具自身解释。
     """
     if not isinstance(call, Mapping):
         return "Error: tool call must be an object"
@@ -326,8 +333,11 @@ def validate_spec_call(spec: ToolSpec, call: Mapping[str, Any]) -> str | None:
     unexpected = sorted(set(call) - allowed)
     if unexpected:
         return f"Error: unexpected argument(s) for {spec.name}: {', '.join(unexpected)}"
+    for key in spec.array_fields:
+        if key in call and not isinstance(call[key], list):
+            return f"Error: {key} must be an array"
     for key in spec.required:
-        if not isinstance(call.get(key), str):
+        if key not in spec.array_fields and not isinstance(call.get(key), str):
             return f"Error: {key} must be text"
     return None
 

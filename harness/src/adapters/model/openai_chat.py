@@ -144,8 +144,11 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     for name, spec in specs.items():
         properties = {}
         for field in (*spec.required, *spec.optional):
-            entry = {"type": "integer" if field in INTEGER_ARGUMENTS else "string"}
-            if field in ARGUMENT_DESCRIPTIONS:
+            numeric = field in INTEGER_ARGUMENTS and field not in spec.required
+            entry = {"type": "integer" if numeric else "string"}
+            if field in getattr(spec, "array_fields", ()):
+                entry = {"type": "array", "items": {}}
+            elif field in ARGUMENT_DESCRIPTIONS and (field not in INTEGER_ARGUMENTS or numeric):
                 entry["description"] = ARGUMENT_DESCRIPTIONS[field]
             properties[field] = entry
         schemas.append({

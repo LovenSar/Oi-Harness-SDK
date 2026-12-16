@@ -199,6 +199,29 @@ def test_preflight_rejects_wrong_required_type_for_custom_spec():
     assert "path must be text" in result.error
 
 
+def test_custom_arrays_are_declared_and_follow_normal_preflight_policy():
+    spec = ToolSpec("convert", ("rows", "format"), ("columns",),
+                    array_fields=("rows", "columns"))
+    host = _Host(specs={"convert": spec})
+    args = {"format": "csv", "rows": [["a", "b"], ["c", "d"]]}
+    call = _call(name="convert", arguments=args)
+    result, decision = host._preflight(call)
+    assert result is None and decision.action is PolicyAction.ALLOW
+    assert call.arguments == args
+    for field, value in [("rows", "abc"), ("rows", None), ("columns", {}), ("format", [])]:
+        result, _ = host._preflight(_call(name="convert", arguments={**args, field: value}))
+        assert result.status == "rejected" and field in result.error
+    denied = _Host(specs={"convert": spec}, policy=_FixedPolicy(PolicyAction.DENY))
+    result, _ = denied._preflight(call)
+    assert result.status == "rejected"
+
+
+@pytest.mark.parametrize("fields", ["rows", ("missing",), ("rows", "rows"), (1,)])
+def test_array_declarations_must_name_unique_registered_fields(fields):
+    with pytest.raises(ValueError, match="array_fields"):
+        ToolSpec("convert", ("rows",), array_fields=fields)
+
+
 def test_preflight_allow_returns_decision_only():
     host = _Host()
     result, decision = host._preflight(_call())
