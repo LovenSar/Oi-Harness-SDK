@@ -134,6 +134,13 @@ OI 内核无需安装外部引擎。这里仅接入 Cherry 的 Claude 运行时�
 检查组装产物时，单独确认 Cherry 的 `archiveWorker.mjs` 位于运行时模块旁。
 分别记录退出码、运行时错误、归档重读结果与产物判分。后补的归档不能更改原始关停结论。
 
+每题独立启动时，使用 [`verify_recording`](../../src/adapters/harnessbench/recording.py)。
+传入启动清单原始字节、事件路径、独立回执、运行摘要和判分。OI 另传从本次账本读取的
+`JournalEnd`，两个 SDK 入口传 `SdkArchive`，包括关闭记录、新进程回读结果与预先固定的读取器摘要。
+用返回的 `trial` 组装 `Trio`，用 `audit` 核对工具覆盖。证据冲突时单列该次运行。
+判题器、初始文件和最终产物的摘要仍由宿主独立复算。产物通过但终态为待核对时，
+`trial.artifact` 为真，`trial.clean` 为假。连续会话按下文的顺序规则另行核对。
+
 宿主将工具块、流事件、系统事件、钩子和已核对的结果传给 `Evidence.on_sdk_record`。
 每个会话创建一个 [`observeSdk(write)`](../../src/adapters/harnessbench/sdk_observer.mjs)，
 将 `hooks` 交给 SDK，将 `onMessage` 交给接入层。仅在 `submit` 返回后调用
