@@ -36,6 +36,23 @@
 仅当运行器提供独立的 Python 沙箱时才注册 <code>PYTHON_SPEC</code>，通过
 <code>run_python(call, sandbox)</code> 调用该解释器。不可把这个回调绑定到宿主机 Shell。
 
+### 可复核的运行证据
+
+[评测事件记录](../../src/adapters/harnessbench/evidence.py)按题、按客户端各创建一份。
+先封存题面、初始文件的摘要及模型、批次、客户端和种子，再以该清单的 SHA-256 作为
+首条记录的前序摘要。运行器把返回的回执单独保存，用 <code>verify_trace</code> 重新核对。
+这能查出记录缺失、乱序和改写。若回执与日志同时被替换，仍需外部可信副本核查。
+
+- Harness 通过 <code>RuntimeHooks.on_event</code> 传递运行时事件。若回调未包含
+  <code>run_finished</code>，在退出后从本轮持久化账本补读这条终态事件一次。
+- Claude Code 使用 [Agent SDK 的钩子](https://code.claude.com/docs/en/agent-sdk/hooks)
+  和类型化消息。将 <code>sdk_hooks()</code> 交给客户端，逐条调用 <code>on_message</code>。
+  钩子只观察，不改变授权。工具计数以消息为准，钩子留作交叉核对。首个内容增量的到达耗时
+  单列，不能与模型 TTFT 混用。
+- 参考 [Claude Code Book](https://github.com/lintsinghua/claude-code-book) 第2、7、8章，
+  区分工具结果、上下文压缩和会话终态。记录器只保存允许的元数据与标识摘要，
+  不复制对话、推理、参数或工具输出。最终判题、客户端正常退出、证据完整性分别统计。
+
 ## 本机 Router Worker 池只读观察
 
 默认选中的「Worker」页签在桌面右侧栏显示、在手机沿用现有抽屉，通过
