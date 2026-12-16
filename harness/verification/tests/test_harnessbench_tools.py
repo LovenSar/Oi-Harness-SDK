@@ -298,6 +298,8 @@ def test_value_error_from_an_invoked_interpreter_requires_reconciliation():
     "数据_1={'a': \"don't split; &&\"}\nprint(数据_1)",
     "def add(a, b):\n    return a + b\nprint(add(1, 2))",
     "async def check():\n    return 1",
+    "for name in ['one', \"two's\"]:\n    print(name)\n    print('x; &&')",
+    "for 编号 in range(2):\r\n    print(编号)\r\n",
     "\r\n \r\nvalue = 42\nprint(value)",
     """open("a b.txt", "w").write("don't split this; &&")""",
     "open ('input.csv', encoding='utf-8').read()",
@@ -329,7 +331,9 @@ def test_source_assignments_roundtrip_without_shell_splitting(text):
 
 @pytest.mark.parametrize("source", ["ls -la", "echo hi", "pythonish", "printable", "import x\x00",
                                     "x == 1", "1name = 3", "definitely", "def f", "echo x=5",
-                                    "open file.txt", "opener(file)", "open('x')\x00"])
+                                    "open file.txt", "opener(file)", "open('x')\x00",
+                                    "for x in a b; do echo x; done", "for i in []\n    pass",
+                                    "for x in :\n    pass", "for item in []:\n    print('\x00')"])
 def test_unknown_interpreter_forms_are_rejected(source):
     r = run_python(ToolCall("r", "run_python", {"command": source}),
                    lambda _: pytest.fail("unexpected interpreter call"))
