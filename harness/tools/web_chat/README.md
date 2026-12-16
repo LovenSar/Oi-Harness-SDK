@@ -144,6 +144,10 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
   OI 按模型响应之后的工具请求核对，SDK 按结束事件之前的工具请求核对。仅统计正常完成、
   工具回执成对且以无工具消息结束的串行根会话。缺失边界、交错子流、重复标识或不一致时
   `messages` 为 `None`，仍可单独检查原有工具账目。消息数不能用来推断网络重试次数。
+  `messages.tool_groups` 按同一条回复请求的工具类别组合统计消息数。类别为 `read`、`write`、
+  `list`、`search`、`python` 和 `other`（已知的其他操作）。每组的 `kinds` 去重并排序，
+  所有组的 `messages` 之和等于 `with_tools`。无工具时返回空元组，工具名缺失或无法识别时
+  仅此统计为 `None`。组合不证明并行执行、操作同一文件或调用成功。原始日志无需新增字段。
 - 对完整的 Messages 流，`delta_counts` 分别记录非空正文增量的 `text_chunks`、`text_chars`
   和工具参数增量的 `tool_chunks`、`tool_chars`。字符数按 Unicode 码点计。
   只统计 `text_delta` 与 `input_json_delta`，排除初始块、思考、签名及空增量。

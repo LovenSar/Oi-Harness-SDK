@@ -2,6 +2,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from itertools import combinations
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -15,7 +16,7 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _round_audit(tmp_path, client, sizes, *, defect="", turns=7):
+def _round_audit(tmp_path, client, sizes, *, defect="", turns=7, tools=None):
     path = tmp_path / "counts"
     start = digest("manifest")
     trace = Evidence(path, client, start)
@@ -43,10 +44,11 @@ def _round_audit(tmp_path, client, sizes, *, defect="", turns=7):
             stream("message_start", message={"id": identity})
         for j in range(n):
             key = f"{index}:{j}"
+            name = tools[index][j] if tools else ("read_file" if client == "oi" else "Read")
             if client == "oi":
-                oi("tool_started", name="read_file", call_id=key)
+                oi("tool_started", name=name, call_id=key)
             else:
-                trace.on_sdk_record(dict(type="tool_use", name="Read", id=key))
+                trace.on_sdk_record(dict(type="tool_use", name=name, id=key))
         if client != "oi":
             reason = "tool_use" if n and defect != "stop" else "end_turn"
             stream("message_delta", delta={"stop_reason": reason})
@@ -57,7 +59,8 @@ def _round_audit(tmp_path, client, sizes, *, defect="", turns=7):
             for j in reversed(range(n)):
                 key = f"{index}:{j}"
                 if client == "oi":
-                    oi("tool_completed", name="read_file", call_id=key, status="completed")
+                    oi("tool_completed", name=tools[index][j] if tools else "read_file",
+                       call_id=key, status="completed")
                 else:
                     trace.on_sdk_record(dict(type="tool_result", tool_use_id=key, is_error=False))
     if client == "oi":
@@ -69,6 +72,49 @@ def _round_audit(tmp_path, client, sizes, *, defect="", turns=7):
                                  outcome="completed", subtype="success", stop_reason="end_turn",
                                  is_error=False, num_turns=turns))
     return audit_trace(path, start, trace.finish(), expected_client=client)
+
+
+@pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
+def test_tool_groups_follow_message_boundaries_across_clients(tmp_path, client):
+    if client == "oi":
+        read, python, write, search, listing = "read_files", "run_python", "edit_text", "find_in_files", "list_dir"
+    else:
+        read, python, write, search, listing = "Read", "mcp__bench__run_python", "Edit", "Grep", "Glob"
+    tools = [[read, python, read], [python, read], [read], [python], [write], [search, listing], []]
+    audit = _round_audit(tmp_path, client, list(map(len, tools)), tools=tools)
+    assert audit.paired and audit.requests == 10
+    counts = audit.messages
+    assert counts.with_tools == 6 and counts.multiple_tools == 3
+    assert [(g.kinds, g.messages) for g in counts.tool_groups] == [
+        (("list", "search"), 1), (("python",), 1), (("python", "read"), 2),
+        (("read",), 1), (("write",), 1),
+    ]
+
+
+@pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
+def test_unknown_tool_drops_only_group_breakdown(tmp_path, client):
+    tools = [["read_file" if client == "oi" else "Read"], ["private-tool-name"], []]
+    audit = _round_audit(tmp_path, client, [1, 1, 0], tools=tools)
+    assert audit.paired and audit.requests == audit.results == 2
+    assert audit.messages.with_tools == 2 and audit.messages.tool_groups is None
+    assert "private-tool-name" not in repr(audit)
+    assert b"private-tool-name" not in (tmp_path / "counts").read_bytes()
+
+
+@pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
+def test_complete_text_only_response_has_no_tool_groups(tmp_path, client):
+    assert _round_audit(tmp_path, client, [0]).messages.tool_groups == ()
+
+
+def test_group_counts_are_bounded_by_tool_categories(tmp_path):
+    kinds = ("edit_text", "read_file", "find_text", "list_dir", "run_python", "recycle_file")
+    batches = [items for size in range(1, 7) for items in combinations(kinds, size)]
+    batches += [tuple(reversed(items)) for items in batches]
+    tools = [*batches, ()]
+    counts = _round_audit(tmp_path, "oi", list(map(len, tools)), tools=tools).messages
+    assert counts.with_tools == 126
+    assert len(counts.tool_groups) == len({g.kinds for g in counts.tool_groups}) == 63
+    assert all(g.messages == 2 for g in counts.tool_groups)
 
 
 @pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
@@ -108,7 +154,7 @@ def test_message_accounting_is_invariant_to_parallel_batch_sizes(sizes):
     for i, size in enumerate([*sizes, 0]):
         for _ in range(size):
             calls += 1
-            tally.observe(dict(kind="tool_started", client="cc"), calls)
+            tally.observe(dict(kind="tool_started", client="cc", tool="Read"), calls)
         tally.observe(dict(kind="sdk_stream", client="cc", complete=True, message=str(i),
                            boundary="stop", stop="tool_use" if size else "end_turn"), calls)
     tally.observe(dict(kind="result", client="cc", status="completed", stop="end_turn",
@@ -117,6 +163,8 @@ def test_message_accounting_is_invariant_to_parallel_batch_sizes(sizes):
     assert counts.total == len(sizes) + 1 and counts.with_tools == len(sizes)
     assert counts.multiple_tools == sum(n > 1 for n in sizes)
     assert counts.reported_turns == sum(sizes) + 1
+    assert sum(g.messages for g in counts.tool_groups) == len(sizes)
+    assert len(counts.tool_groups) == int(bool(sizes))
 
 
 def recording(tmp_path, client, *, status="completed", orphan=False, placed=True):

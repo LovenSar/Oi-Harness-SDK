@@ -21,11 +21,15 @@ from oi_core.contracts import RuntimeEvent
 if TYPE_CHECKING:
     from adapters.model.anthropic_messages import MessageDeltaCounts
 
-_NAMES = {
-    "Read", "Write", "Edit", "Glob", "Grep", "mcp__bench__run_python",
-    "read_file", "read_files", "write_file", "list_dir", "find_text", "find_in_files",
-    "edit_text", "run_python", "bash", "recycle_file", "mcp__bench__recycle_file",
+_TOOL_KINDS = {
+    "Read": "read", "read_file": "read", "read_files": "read",
+    "Write": "write", "Edit": "write", "write_file": "write", "edit_text": "write",
+    "Glob": "list", "list_dir": "list",
+    "Grep": "search", "find_text": "search", "find_in_files": "search",
+    "mcp__bench__run_python": "python", "run_python": "python",
+    "bash": "other", "recycle_file": "other", "mcp__bench__recycle_file": "other",
 }
+_NAMES = set(_TOOL_KINDS)
 _STATUSES = {
     "completed", "failed", "runtime_error", "protocol_error", "cancelled",
     "rejected", "timeout", "interrupted", "success", "error", "blocked",
@@ -389,12 +393,20 @@ class Evidence:
 
 
 @dataclass(frozen=True)
+class ToolGroup:
+    """Number of complete responses requesting exactly this set of tool kinds."""
+    kinds: tuple[str, ...]
+    messages: int
+
+
+@dataclass(frozen=True)
 class MessageCounts:
     """Comparable root message boundaries, independent of backend turn accounting."""
     total: int
     with_tools: int
     multiple_tools: int
     reported_turns: int | None
+    tool_groups: tuple[ToolGroup, ...] | None = None
 
 
 class _MessageTally:
@@ -407,6 +419,14 @@ class _MessageTally:
         self.pending = self.with_tools = self.multiple = 0
         self.ended = self.finished = False
         self.reported: int | None = None
+        self.kinds: set[str] = set()
+        self.groups: Counter[tuple[str, ...]] | None = Counter()
+
+    def _record_group(self) -> None:
+        # Six fixed categories bound the histogram to 63 nonempty combinations.
+        if self.groups is not None:
+            self.groups[tuple(sorted(self.kinds))] += 1
+        self.kinds.clear()
 
     def observe(self, row: dict, calls: int) -> None:
         if not self.valid:
@@ -417,6 +437,11 @@ class _MessageTally:
             self.valid = not (sdk or self.current or self.pending or self.ended) and bool(identity)
             self.current = identity
         elif kind == "tool_started":
+            name = row.get("tool")
+            if isinstance(name, str) and name in _TOOL_KINDS:
+                self.kinds.add(_TOOL_KINDS[name])
+            else:
+                self.groups = None
             if sdk:
                 self.valid = not self.ended
                 self.pending += 1
@@ -424,6 +449,7 @@ class _MessageTally:
                 self.valid = self.pending > 0 and identity == self.current
                 self.pending -= 1
                 if not self.pending:
+                    self._record_group()
                     self.current = None
         elif kind in ("sdk_stream", "model_completed"):
             if (self.ended or sdk != (kind == "sdk_stream") or not isinstance(identity, str)
@@ -433,6 +459,8 @@ class _MessageTally:
             if sdk:
                 n = self.pending
                 self.pending = 0
+                if n:
+                    self._record_group()
                 self.valid = (row.get("parent") is None and row.get("complete") is True
                               and row.get("boundary") == "stop"
                               and row.get("stop") == ("tool_use" if n else "end_turn"))
@@ -469,7 +497,10 @@ class _MessageTally:
     def counts(self) -> MessageCounts | None:
         if not self.valid or not self.finished or self.pending or self.current:
             return None
-        return MessageCounts(len(self.seen), self.with_tools, self.multiple, self.reported)
+        groups = None if self.groups is None else tuple(
+            ToolGroup(kinds, count) for kinds, count in sorted(self.groups.items())
+        )
+        return MessageCounts(len(self.seen), self.with_tools, self.multiple, self.reported, groups)
 
 
 @dataclass(frozen=True)
