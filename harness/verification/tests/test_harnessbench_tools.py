@@ -352,6 +352,8 @@ def test_value_error_from_an_invoked_interpreter_requires_reconciliation():
     "\r\n \r\nvalue = 42\nprint(value)",
     """open("a b.txt", "w").write("don't split this; &&")""",
     "open ('input.csv', encoding='utf-8').read()",
+    "with open('items.txt', encoding='utf-8') as stream:\n    print(sum(map(int, stream)))",
+    'with open ("file with spaces") as 数据:\r\n    print(数据.read())\r\n',
 ])
 def test_source_remains_one_interpreter_argument(source):
     commands = []
@@ -378,9 +380,25 @@ def test_source_assignments_roundtrip_without_shell_splitting(text):
     assert result.status == "completed" and commands == [["python", "-c", code]]
 
 
+@given(st.text(alphabet="a' \n\\\"$;界():", max_size=128))
+@settings(max_examples=50, database=None)
+def test_with_open_source_remains_one_argument(path):
+    code = f"with open({path!r}) as stream:\n    print(stream.read())"
+    commands = []
+
+    def capture(command):
+        commands.append(shlex.split(command))
+        return 0, ""
+
+    result = run_python(ToolCall("r", "run_python", {"command": code}), capture)
+    assert result.status == "completed" and commands == [["python", "-c", code]]
+
+
 @pytest.mark.parametrize("source", ["ls -la", "echo hi", "pythonish", "printable", "import x\x00",
                                     "x == 1", "1name = 3", "definitely", "def f", "echo x=5",
                                     "open file.txt", "opener(file)", "open('x')\x00",
+                                    "with opener('x') as f:\n    pass", "with open('x') as f\n    pass",
+                                    "with open('x') as 1f:\n    pass", "with open('x') as f:\n    print('\x00')",
                                     "for x in a b; do echo x; done", "for i in []\n    pass",
                                     "for x in :\n    pass", "for item in []:\n    print('\x00')"])
 def test_unknown_interpreter_forms_are_rejected(source):

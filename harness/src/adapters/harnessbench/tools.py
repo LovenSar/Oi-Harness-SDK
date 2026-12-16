@@ -52,11 +52,12 @@ GUIDANCE = (
 PYTHON_GUIDANCE = (
     "Use run_python(command) for checks, e.g. python file.py, python -c \"...\", "
     "or Python source starting with import, from, print(), open(), a variable assignment, "
-    "def or a multiline for loop with one loop variable. "
+    "def, a multiline for loop with one loop variable, or a multiline with open(...) as f: block. "
     "Only Python is supported. For file discovery use list_dir or Python pathlib."
 )
 _SOURCE_START = re.compile(
     r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
+    r"|with[ \t]+open[ \t]*\([^\r\n]+\)[ \t]+as[ \t]+[^\W\d]\w*[ \t]*:[ \t]*\r?\n"
     r"|for[ \t]+[^\W\d]\w*[ \t]+in[ \t]+[^\s:][^\r\n]*:[ \t]*\r?\n"
     r"|[^\W\d]\w*[ \t]*=(?!=)|(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*\()"
 )

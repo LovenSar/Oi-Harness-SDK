@@ -77,8 +77,9 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
 <code>run_python(call, sandbox)</code> 调用该解释器。不可把这个回调绑定到宿主机 Shell。
 回调按 POSIX 参数规则解析。工具接受 Python 命令，也能将以 <code>import</code>、
 <code>from … import</code>、<code>print()</code>、<code>open()</code>、单个变量赋值、函数定义
-或单变量的多行 <code>for</code> 循环（循环头为一行，以冒号结尾）开头的源码
-作为一个参数交给隔离解释器。其余源码请显式使用 <code>python -c</code> 或脚本文件。
+以及单变量的多行 <code>for</code> 循环或 <code>with open(...) as f:</code> 代码块开头的源码
+作为一个参数交给隔离解释器。后两种写法的首行以冒号结尾，代码体从下一行开始。
+首行只用于判断调用形式，语法由隔离解释器检查。其余源码请显式使用 <code>python -c</code> 或脚本文件。
 命令的引号或多行输入分隔符未闭合时，在调用解释器前拒绝，允许更正后继续。
 解释器启动后抛出的异常仍按副作用未知处理，须先核对。
 失败时保留输出首尾，便于查看末尾异常。资源耗尽时可改用小样例验证正确性，
