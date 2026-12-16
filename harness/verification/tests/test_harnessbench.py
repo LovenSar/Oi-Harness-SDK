@@ -373,6 +373,55 @@ def test_hooks_cross_check_by_identity_without_double_counting(tmp_path):
     assert audit.requests == audit.results == 2 and audit.paired
     assert audit.pre_hooks == 2 and audit.post_hooks == 1
     assert audit.pre_without_post_hook == 1 and audit.requests_without_pre_hook == 0
+    assert audit.hook_confirmed_results == 1 and audit.hook_outcome_conflicts == 0
+
+
+@pytest.mark.parametrize("client", ["cc", "cherry"])
+@pytest.mark.parametrize("failed", [True, False])
+def test_sdk_outcomes_are_checked_per_call_even_when_totals_match(tmp_path, client, failed):
+    path = tmp_path / "trace"
+    trace = Evidence(path, client, START)
+    emit = trace.on_sdk_record
+    ok, bad = "PostToolUse", "PostToolUseFailure"
+    # Reversed outcomes on a and b have identical aggregate success and failure counts.
+    for key in ("a", "b", "c", "d", "e"):
+        emit(dict(type="tool_use", id=key, name="Read"))
+        if key != "d":
+            emit(dict(type="hook", hook_event_name="PreToolUse", tool_use_id=key))
+    for key, name in (("b", ok), ("a", bad), ("c", bad if failed else ok), ("e", ok)):
+        emit(dict(type="hook", hook_event_name=name, tool_use_id=key))
+    for key, error in (("c", failed), ("d", True), ("a", False), ("b", True), ("e", False)):
+        emit(dict(type="tool_result", tool_use_id=key, is_error=error))
+    emit(dict(type="hook", hook_event_name=bad, tool_use_id="e"))
+    emit(dict(type="result", session_id=PRIVATE, inputId="item", outcome="completed",
+              subtype="success", is_error=False, facts=["placed"]))
+    audit = audit_trace(path, START, trace.finish())
+    assert audit.paired and audit.requests == audit.results == 5
+    assert audit.failures == 2 + failed and audit.post_failure_hooks == 2 + failed
+    assert audit.hook_confirmed_results == 1 and audit.hook_outcome_conflicts == 3
+    assert audit.requests_without_pre_hook == 1 and audit.unexpected_hooks == 1
+
+
+@given(st.permutations(("request", "result", "pre", "post")), st.booleans(),
+       st.sampled_from(("request", "result", "pre", "post", "none")))
+@settings(max_examples=60, database=None)
+def test_hook_confirmation_needs_unique_events_in_any_order(order, failed, duplicate):
+    from adapters.harnessbench.evidence import _ToolLedger
+
+    records = {
+        "request": dict(kind="tool_started"),
+        "result": dict(kind="tool_completed", status="failed" if failed else "completed"),
+        "pre": dict(kind="hook", event="PreToolUse"),
+        "post": dict(kind="hook", event="PostToolUseFailure" if failed else "PostToolUse"),
+    }
+    ledger = _ToolLedger()
+    for name in order:
+        for _ in range(1 + (name == duplicate)):
+            ledger.observe(dict(records[name], client="cc", call="call"))
+    audit = ledger.summary(True)
+    assert audit.hook_outcome_conflicts == 0
+    assert audit.hook_confirmed_results == int(duplicate == "none")
+    assert audit.paired == (duplicate not in ("request", "result"))
 
 
 def test_intact_trace_can_have_unresolved_calls(tmp_path):
@@ -387,6 +436,7 @@ def test_intact_trace_can_have_unresolved_calls(tmp_path):
     audit = audit_trace(path, START, receipt)
     assert (audit.missing_results, audit.unexpected_results, audit.duplicate_requests) == (2, 1, 1)
     assert not audit.paired and audit.requests_without_pre_hook is None
+    assert audit.hook_confirmed_results is audit.hook_outcome_conflicts is audit.post_failure_hooks is None
 
 
 @pytest.mark.parametrize("hook_ids,missing", [(("b",), 1), (("a", "a"), 0)])

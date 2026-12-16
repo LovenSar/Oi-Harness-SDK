@@ -131,6 +131,13 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
   收到失败结果但没有执行前钩子时，记录为缺少钩子证据，保留失败结果。不得据此断言
   工具已经执行或从未执行。参考第14章的恢复思路，复核时同时保留独立回执、账本与产物摘要。
 
+SDK 的 `ToolAudit.post_failure_hooks` 统计收到的
+[失败钩子](https://code.claude.com/docs/en/hooks#posttoolusefailure)次数。对请求和结果各有一条的调用，
+`hook_confirmed_results` 要求一个前置钩子和一个与结果一致的后置钩子。
+任一后置钩子与结果相反时，`hook_outcome_conflicts` 按调用计一次。缺失钩子不算冲突。
+这三个字段在 OI 路径上均为空。工具失败次数仍以结果消息为准。
+`paired` 只说明请求和返回一一对应，解读执行状态时应另查钩子覆盖率和冲突数。
+
 ### 外部运行时接入
 
 [通用会话接口](../../src/adapters/runtime/thread.mjs) 把一次提交的接收回执与最终结果分开。

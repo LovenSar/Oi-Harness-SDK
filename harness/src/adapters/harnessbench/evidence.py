@@ -338,6 +338,9 @@ class ToolAudit:
     requests_without_pre_hook: int | None
     pre_without_post_hook: int | None
     unexpected_hooks: int | None
+    post_failure_hooks: int | None = None
+    hook_confirmed_results: int | None = None
+    hook_outcome_conflicts: int | None = None
 
     @property
     def paired(self) -> bool:
@@ -352,6 +355,8 @@ class _ToolLedger:
         self.results = Counter()
         self.pre = Counter()
         self.post = Counter()
+        self.failure_hooks = Counter()
+        self.sdk_outcomes: dict[str | int, bool] = {}
         self.failures = 0
 
     def observe(self, record: dict) -> None:
@@ -363,15 +368,35 @@ class _ToolLedger:
             self.requests[key] += 1
         elif kind == "tool_completed":
             self.results[key] += 1
-            self.failures += int(record.get("status") in ("failed", "rejected"))
+            status = record.get("status")
+            self.failures += int(status in ("failed", "rejected"))
+            if record.get("client") in _SDK_CLIENTS and status in ("completed", "failed"):
+                self.sdk_outcomes[key] = status == "failed"
         elif kind == "hook":
             if record.get("event") == "PreToolUse":
                 self.pre[key] += 1
             elif record.get("event") in ("PostToolUse", "PostToolUseFailure"):
                 self.post[key] += 1
+                if record["event"] == "PostToolUseFailure":
+                    self.failure_hooks[key] += 1
+
+    def _hook_outcomes(self) -> tuple[int, int]:
+        """A missing hook is inconclusive. Count conflicting results once per unambiguous call."""
+        confirmed = conflicts = 0
+        for key, failed in self.sdk_outcomes.items():
+            if self.requests[key] != 1 or self.results[key] != 1:
+                continue
+            failures = self.failure_hooks[key]
+            successes = self.post[key] - failures
+            if (failed and successes) or (not failed and failures):
+                conflicts += 1
+            elif self.pre[key] == self.post[key] == 1:
+                confirmed += 1
+        return confirmed, conflicts
 
     def summary(self, sdk: bool) -> ToolAudit:
         matched_pre = self.pre & self.requests
+        confirmed, conflicts = self._hook_outcomes() if sdk else (None, None)
         return ToolAudit(
             self.requests.total(), self.results.total(), self.failures,
             (self.requests - self.results).total(), (self.results - self.requests).total(),
@@ -380,6 +405,8 @@ class _ToolLedger:
             (self.requests - self.pre).total() if sdk else None,
             (self.pre - self.post).total() if sdk else None,
             ((self.pre - self.requests).total() + (self.post - matched_pre).total()) if sdk else None,
+            post_failure_hooks=self.failure_hooks.total() if sdk else None,
+            hook_confirmed_results=confirmed, hook_outcome_conflicts=conflicts,
         )
 
 
