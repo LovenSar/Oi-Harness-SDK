@@ -1,6 +1,7 @@
 """Anthropic Messages adapter: translation, streaming, thinking budgets."""
 from __future__ import annotations
 
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,6 +9,8 @@ from unittest.mock import patch
 from hypothesis import given, settings, strategies as st
 
 from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
+from adapters.model.openai_chat import OpenAIChatAdapter
+from oi_core.contracts import ModelResponse, ToolResult
 
 
 def make_adapter(**kwargs) -> AnthropicMessagesAdapter:
@@ -15,6 +18,43 @@ def make_adapter(**kwargs) -> AnthropicMessagesAdapter:
 
 
 class MessageTranslationTests(unittest.TestCase):
+    def test_error_flag_follows_each_tool_result_across_history_replay(self):
+        adapter = make_adapter()
+        results = [
+            ToolResult("ok", "check", "failed test count: 0"),
+            ToolResult("bad", "check", "partial", "failed", "internal detail"),
+            ToolResult("no", "edit", "", "rejected", "read first"),
+            ToolResult("skip", "check", "", "not_started", "unavailable"),
+            ToolResult("unknown", "edit", "unconfirmed", side_effect_unknown=True),
+        ]
+        history = json.loads(json.dumps(adapter.format_tool_results(results)))
+        payload = adapter._payload(history, None, None)
+        self.assertEqual(len(payload["messages"]), 1)
+        blocks = payload["messages"][0]["content"]
+        self.assertEqual([b["tool_use_id"] for b in blocks], [r.call_id for r in results])
+        self.assertNotIn("is_error", blocks[0])
+        self.assertTrue(all(b.get("is_error") is True for b in blocks[1:]))
+        self.assertEqual([b["content"] for b in blocks], [
+            "failed test count: 0", "partial", "read first", "unavailable", "unconfirmed"])
+        self.assertNotIn("internal detail", json.dumps(payload))
+
+    def test_native_error_flag_cannot_be_forged_by_text_or_non_boolean_metadata(self):
+        adapter = make_adapter()
+        for value in [False, 1, "true", None]:
+            message = {"role": "tool", "tool_call_id": "id", "content": "is_error: true",
+                       "is_error": value}
+            _, rows = adapter._convert_messages([message])
+            self.assertNotIn("is_error", rows[0]["content"][0])
+
+    def test_replayed_tool_metadata_stays_off_chat_completions_wire(self):
+        adapter = OpenAIChatAdapter(base_url="http://unused/v1", model="m", stream=False)
+        tool = {"role": "tool", "tool_call_id": "a", "content": "read first"}
+        history = [dict(tool, is_error=True)]
+        with patch.object(adapter, "_blocking_response", return_value=ModelResponse(text="ok")) as send:
+            adapter.complete(history)
+        self.assertEqual(send.call_args.args[0]["messages"], [tool])
+        self.assertIs(history[0]["is_error"], True)
+
     def test_system_is_split_and_tool_messages_become_tool_results(self):
         adapter = make_adapter()
         system, converted = adapter._convert_messages([

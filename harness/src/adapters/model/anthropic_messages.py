@@ -230,11 +230,14 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     system.append(text)
                 continue
             if role == "tool":
-                append("user", [{
+                block: dict[str, Any] = {
                     "type": "tool_result",
                     "tool_use_id": str(message.get("tool_call_id") or ""),
                     "content": str(message.get("content") or ""),
-                }])
+                }
+                if message.get("is_error") is True:
+                    block["is_error"] = True
+                append("user", [block])
                 continue
             blocks: list[dict[str, Any]] = []
             content = message.get("content")

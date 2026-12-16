@@ -986,9 +986,15 @@ class OpenAIChatAdapter:
             ceiling = self.capabilities.max_output_tokens if self.capabilities else None
             if ceiling:
                 requested = min(requested, ceiling)
+            # The journal may include a failure marker for Messages. Chat
+            # Completions has no such tool field. Strip it only from the wire copy.
+            wire = [dict(item) for item in messages]
+            for item in wire:
+                if item.get("role") == "tool":
+                    item.pop("is_error", None)
             payload: dict[str, Any] = {
                 "model": self.model,
-                "messages": [dict(item) for item in messages],
+                "messages": wire,
                 "max_tokens": requested,
             }
             self.last_request_messages = payload["messages"]
@@ -1267,6 +1273,11 @@ class OpenAIChatAdapter:
         return max(1, chars // 4) + max(0, int(output_tokens))
 
     def format_tool_results(self, results: Sequence[ToolResult]) -> Sequence[Mapping[str, Any]]:
-        return [{"role": "tool", "tool_call_id": result.call_id,
-                 "content": result.output or result.error or ""}
-                for result in results]
+        messages = []
+        for result in results:
+            item: dict[str, Any] = {"role": "tool", "tool_call_id": result.call_id,
+                                    "content": result.output or result.error or ""}
+            if result.status != "completed" or result.side_effect_unknown:
+                item["is_error"] = True
+            messages.append(item)
+        return messages

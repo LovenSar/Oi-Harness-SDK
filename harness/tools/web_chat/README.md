@@ -90,6 +90,11 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
 同一工具的不同参数拒绝次数只统计 `rejected`。检查已执行且返回 `failed` 时，
 仍检查是否重复失败，但不占用参数拒绝次数。
 
+模型适配器按调用标识保留工具结果。未完成或副作用未知时，历史工具消息标记
+`is_error=true`。[Anthropic Messages](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)
+将该标记写入对应的 `tool_result`。Chat Completions 只在发出请求的副本中移除该字段。
+旧历史没有标记时保留原状，不能靠工具输出正文推测状态。此标记不会自动重试或改变审批结果。
+
 自定义工具可用 <code>ToolSpec("convert", ("rows",), array_fields=("rows",))</code>
 声明数组参数。模型工具表与运行时预检共用该声明，未声明的必填参数仍按文本校验。
 数组元素形状、数量和业务约束由适配器在产生副作用前校验，审批与执行权限保持不变。
