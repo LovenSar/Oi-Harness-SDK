@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 import ntpath
 import os
+import re
+import shlex
 import stat
 from pathlib import Path, PureWindowsPath
 from threading import RLock
@@ -39,9 +41,11 @@ GUIDANCE = (
     "write_file creates files or replaces small files you have read in full."
 )
 PYTHON_GUIDANCE = (
-    "Use run_python(command) for checks, e.g. python file.py or python -c \"...\". "
+    "Use run_python(command) for checks, e.g. python file.py, python -c \"...\", "
+    "or Python source starting with import, from or print(). "
     "Only Python is supported. For file discovery use list_dir or Python pathlib."
 )
+_SOURCE_START = re.compile(r"(?:import\s+\w|from\s+[\w.]+\s+import\b|print\s*\()")
 BATCH_GUIDANCE = (
     "For many small files, prefer read_files(paths) with an array of relative paths. "
     "Make changes in small groups across replies, and verify each group before continuing. "
@@ -284,8 +288,13 @@ class FixtureTools:
 def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> ToolResult:
     """Only pass a Python request to the runner's isolated interpreter, never a host shell."""
     command = call.arguments.get("command")
-    if (call.name != PYTHON_SPEC.name or not isinstance(command, str)
-            or command.split(maxsplit=1)[:1] not in (["python"], ["python3"], ["py"])):
+    if call.name != PYTHON_SPEC.name or not isinstance(command, str) or "\x00" in command:
+        return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
+    if _SOURCE_START.match(command.lstrip()):
+        # The fixture interpreter parses a POSIX-style argv. Pass the whole
+        # source as one argument without executing or compiling it on the host.
+        command = "python -c " + shlex.quote(command.lstrip())
+    elif command.split(maxsplit=1)[:1] not in (["python"], ["python3"], ["py"]):
         return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
     try:
         rc, body = sandbox(command)

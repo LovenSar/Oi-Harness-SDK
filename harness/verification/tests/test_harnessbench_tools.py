@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import shlex
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -163,6 +164,31 @@ def test_python_interpreter_interrupt_is_not_success():
 
     r = run_python(ToolCall("python", "run_python", {"command": "python x.py"}), broken)
     assert r.status == "failed" and r.error == "OSError" and r.side_effect_unknown
+
+
+@pytest.mark.parametrize("source", [
+    "import json\nprint(json.dumps({'x': 'hello'}))",
+    'from pathlib import Path\nprint(Path("a b").name)',
+    "from pathlib import(Path)\nprint(Path('a'))",
+    "from math import*\nprint(floor(2.5))",
+    """print("don't split ; && $()")""",
+])
+def test_source_remains_one_interpreter_argument(source):
+    commands = []
+
+    def sandbox(command):
+        commands.append(shlex.split(command))
+        return 0, "done"
+
+    r = run_python(ToolCall("r", "run_python", {"command": source}), sandbox)
+    assert r.status == "completed" and commands == [["python", "-c", source]]
+
+
+@pytest.mark.parametrize("source", ["ls -la", "echo hi", "pythonish", "printable", "import x\x00"])
+def test_unknown_interpreter_forms_are_rejected(source):
+    r = run_python(ToolCall("r", "run_python", {"command": source}),
+                   lambda _: pytest.fail("unexpected interpreter call"))
+    assert r.status == "rejected"
 
 
 @pytest.mark.parametrize("tail,hint", [

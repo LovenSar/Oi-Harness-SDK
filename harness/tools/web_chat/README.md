@@ -44,6 +44,8 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
 工具只处理16MiB以内的 UTF-8 题目文件。执行器必须串行化同一副本的修改。
 仅当运行器提供独立的 Python 沙箱时才注册 <code>PYTHON_SPEC</code>，通过
 <code>run_python(call, sandbox)</code> 调用该解释器。不可把这个回调绑定到宿主机 Shell。
+回调按 POSIX 参数规则解析。工具接受 Python 命令，也能将以 <code>import</code>、
+<code>from … import</code> 或 <code>print()</code> 开头的源码作为一个参数交给隔离解释器。
 失败时保留输出首尾，便于查看末尾异常。资源耗尽时可改用小样例验证正确性，
 性能结论仍须来自完整基准的独立判题。
 
