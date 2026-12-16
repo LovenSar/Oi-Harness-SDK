@@ -10,6 +10,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -176,10 +177,69 @@ class Evidence:
                        **usage)
 
 
-def verify_trace(path: Path, start_sha256: str, receipt: Receipt) -> bool:
-    """Check order, the input binding, the terminal event and the separate receipt."""
+@dataclass(frozen=True)
+class ToolAudit:
+    requests: int
+    results: int
+    failures: int
+    missing_results: int
+    unexpected_results: int
+    duplicate_requests: int
+    pre_hooks: int | None
+    post_hooks: int | None
+    requests_without_pre_hook: int | None
+    pre_without_post_hook: int | None
+    unexpected_hooks: int | None
+
+    @property
+    def paired(self) -> bool:
+        return not (self.missing_results or self.unexpected_results or self.duplicate_requests)
+
+
+class _ToolLedger:
+    """Join by opaque call identity. SDK messages and hooks need not arrive together."""
+
+    def __init__(self) -> None:
+        self.requests = Counter()
+        self.results = Counter()
+        self.pre = Counter()
+        self.post = Counter()
+        self.failures = 0
+
+    def observe(self, record: dict) -> None:
+        kind = record.get("kind")
+        call = record.get("call")
+        # Missing identities must never match one another.
+        key = call or record["seq"]
+        if kind == "tool_started":
+            self.requests[key] += 1
+        elif kind == "tool_completed":
+            self.results[key] += 1
+            self.failures += int(record.get("status") in ("failed", "rejected"))
+        elif kind == "hook":
+            if record.get("event") == "PreToolUse":
+                self.pre[key] += 1
+            elif record.get("event") in ("PostToolUse", "PostToolUseFailure"):
+                self.post[key] += 1
+
+    def summary(self, sdk: bool) -> ToolAudit:
+        matched_pre = self.pre & self.requests
+        return ToolAudit(
+            self.requests.total(), self.results.total(), self.failures,
+            (self.requests - self.results).total(), (self.results - self.requests).total(),
+            self.requests.total() - len(self.requests),
+            self.pre.total() if sdk else None, self.post.total() if sdk else None,
+            (self.requests - self.pre).total() if sdk else None,
+            (self.pre - self.post).total() if sdk else None,
+            ((self.pre - self.requests).total() + (self.post - matched_pre).total()) if sdk else None,
+        )
+
+
+def audit_trace(path: Path, start_sha256: str, receipt: Receipt) -> ToolAudit | None:
+    """Return tool coverage for an intact log. Missing hooks do not prove non-execution."""
     if receipt.dropped or not receipt.terminal or not re.fullmatch("[0-9a-f]{64}", start_sha256):
-        return False
+        return None
+    tools = _ToolLedger()
     previous, count, terminal = start_sha256, 0, False
     client, identity, source_seq = None, None, -1
     try:
@@ -189,23 +249,31 @@ def verify_trace(path: Path, start_sha256: str, receipt: Receipt) -> bool:
                 record = json.loads(line)
                 if (terminal or not isinstance(record, dict) or record.get("seq") != count
                         or record.get("prev") != previous):
-                    return False
+                    return None
                 current = record.get("client")
                 if current not in ("oi", "cc") or (client and current != client):
-                    return False
+                    return None
                 client = current
                 key = record.get("run" if client == "oi" else "session")
                 if key is not None:
                     if identity and key != identity:
-                        return False
+                        return None
                     identity = key
                 if client == "oi":
                     seq = record.get("source_seq")
                     if not key or type(seq) is not int or seq <= source_seq:
-                        return False
+                        return None
                     source_seq = seq
+                tools.observe(record)
                 terminal = record.get("kind") == ("run_finished" if client == "oi" else "result")
                 previous = _hash(line)
-    except (OSError, ValueError, RecursionError):
-        return False
-    return bool(terminal and identity and count == receipt.records and previous == receipt.sha256)
+    except (OSError, TypeError, ValueError, RecursionError):
+        return None
+    if not (terminal and identity and count == receipt.records and previous == receipt.sha256):
+        return None
+    return tools.summary(client == "cc")
+
+
+def verify_trace(path: Path, start_sha256: str, receipt: Receipt) -> bool:
+    """Integrity is independent of whether all started calls eventually returned."""
+    return audit_trace(path, start_sha256, receipt) is not None

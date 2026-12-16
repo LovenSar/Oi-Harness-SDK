@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from adapters.harnessbench.evidence import Evidence, _metrics, verify_trace
+from adapters.harnessbench.evidence import Evidence, _metrics, audit_trace, verify_trace
 from oi_core.contracts import RuntimeEvent
 
 START = "a" * 64
@@ -115,6 +115,60 @@ def test_official_sdk_result_and_hook_shapes(tmp_path):
     assert result["status"] == "failed" and boundary["kind"] == "compact_boundary"
     assert end["status"] == "failed" and end["api_status"] == 429
     assert end["turns"] == 2 and end["input_tokens"] == 33
+    audit = audit_trace(path, START, receipt)
+    assert audit.paired and audit.failures == 1
+    assert audit.requests_without_pre_hook == 1 and audit.pre_hooks == 0
+
+
+def test_hooks_cross_check_by_identity_without_double_counting(tmp_path):
+    sdk = pytest.importorskip("claude_agent_sdk")
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    trace.on_message(sdk.AssistantMessage(
+        content=[sdk.ToolUseBlock(k, "Read", {}) for k in ("a", "b")], model=PRIVATE))
+    for name, k in [("PreToolUse", "b"), ("PostToolUse", "b"), ("PreToolUse", "a")]:
+        assert asyncio.run(trace.hook({"hook_event_name": name}, k, None)) == {}
+    trace.on_message(sdk.UserMessage(content=[sdk.ToolResultBlock(k, PRIVATE, False)
+                                               for k in ("b", "a")]))
+    trace.on_message(sdk.ResultMessage(
+        subtype="success", duration_ms=12, duration_api_ms=10, is_error=False,
+        num_turns=2, session_id=PRIVATE))
+    audit = audit_trace(path, START, trace.finish())
+    assert audit.requests == audit.results == 2 and audit.paired
+    assert audit.pre_hooks == 2 and audit.post_hooks == 1
+    assert audit.pre_without_post_hook == 1 and audit.requests_without_pre_hook == 0
+
+
+def test_intact_trace_can_have_unresolved_calls(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "oi", START)
+    trace.on_event(event("tool_started", 1, call_id="a"))
+    trace.on_event(event("tool_started", 2, call_id="a"))
+    trace.on_event(event("tool_completed", 3, call_id="b"))
+    trace.on_event(event("run_finished", 4, status="cancelled"))
+    receipt = trace.finish()
+    assert verify_trace(path, START, receipt)
+    audit = audit_trace(path, START, receipt)
+    assert (audit.missing_results, audit.unexpected_results, audit.duplicate_requests) == (2, 1, 1)
+    assert not audit.paired and audit.requests_without_pre_hook is None
+
+
+@pytest.mark.parametrize("hook_ids,missing", [(("b",), 1), (("a", "a"), 0)])
+def test_orphaned_and_duplicate_hook_pairs_are_both_counted(tmp_path, hook_ids, missing):
+    sdk = pytest.importorskip("claude_agent_sdk")
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    trace.on_message(sdk.AssistantMessage(content=[sdk.ToolUseBlock("a", "Read", {})], model=PRIVATE))
+    for call in hook_ids:
+        for kind in ("PreToolUse", "PostToolUse"):
+            asyncio.run(trace.hook({"hook_event_name": kind}, call, None))
+    trace.on_message(sdk.UserMessage(content=[sdk.ToolResultBlock("a", PRIVATE, False)]))
+    trace.on_message(sdk.ResultMessage(
+        subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+        num_turns=1, session_id=PRIVATE))
+    audit = audit_trace(path, START, trace.finish())
+    assert audit.paired and audit.requests_without_pre_hook == missing
+    assert audit.unexpected_hooks == 2
 
 
 def test_only_first_content_delta_and_failed_subtype(tmp_path):
