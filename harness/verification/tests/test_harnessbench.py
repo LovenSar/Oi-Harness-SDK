@@ -75,6 +75,18 @@ def test_host_result_cannot_inherit_session_from_init(tmp_path, side):
     assert audit_trace(path, START, receipt, expected_client=side) is None
 
 
+def test_batch_search_name_is_visible_but_paths_and_pattern_are_private(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "oi", START)
+    for i, kind in enumerate(("tool_started", "tool_completed"), 1):
+        trace.on_event(event(kind, i, name="find_in_files", call_id=PRIVATE,
+                             arguments={"paths":[PRIVATE], "text":PRIVATE}, output=PRIVATE))
+    trace.on_event(event("run_finished", 3, status="completed"))
+    receipt = trace.finish()
+    assert read(path)[0]["tool"] == "find_in_files"
+    assert audit_trace(path, START, receipt).paired
+
+
 def test_runtime_projection_links_tools_and_separates_terminal(tmp_path):
     path = tmp_path / "trace"
     log = Evidence(path, "oi", START)

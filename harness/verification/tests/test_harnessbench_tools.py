@@ -243,6 +243,65 @@ def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
     assert "Shell command" not in str(schemas)
 
 
+def test_search_scans_beyond_batch_previews_without_authorizing_full_replacement(tmp_path):
+    tools = FixtureTools(tmp_path)
+    names = ["notes.md", "version.md", "other.md"]
+    for name in names:
+        suffix = "release [2] = 1.85" if name == "version.md" else "release 2 = 1"
+        (tmp_path / name).write_text("filler\n"*2000 + suffix, encoding="utf8")
+    preview = tools.execute(ToolCall("p", "read_files", {"paths": names}))
+    assert "1.85" not in preview.output
+    result = tools.execute(ToolCall("s", "find_in_files", {"paths": names, "text": "[2]"}))
+    assert result.status == "completed" and result.output.count("No matching line") == 2
+    assert "--- version.md" in result.output and "2001: release [2] = 1.85" in result.output
+    assert result.output.count("[sha256=") == 3
+    assert _run(tools, "write_file", "version.md", content="cut").status == "failed"
+    (tmp_path / "version.md").write_text("release [2] = 1.85", encoding="utf8")
+    stale = _run(tools, "edit_text", "version.md", old_text="1.85", new_text="1.90")
+    assert stale.status == "failed"
+
+
+def test_search_is_bounded_and_resumable_per_file(tmp_path):
+    names = [f"{i}.txt" for i in range(20)]
+    for name in names:
+        (tmp_path / name).write_text(("abc" + "x"*500 + "\n") * 40, encoding="utf8")
+    tools = FixtureTools(tmp_path, allow_write=False)
+    result = tools.execute(ToolCall("s", "find_in_files", {"paths": names, "text": "abc"}))
+    assert result.status == "completed"
+    assert len(result.output) <= BATCH_FILE_SPECS["find_in_files"].max_output_chars
+    assert result.output.count("[more matches") == len(names) and "--- 19.txt" in result.output
+    cursor = result.output.split("start_line=")[1].split("]")[0]
+    later = _run(tools, "find_text", "0.txt", text="abc", start_line=cursor)
+    assert int(cursor) > 1 and later.output.splitlines()[1].startswith(cursor + ": ")
+
+
+def test_batch_search_restricts_input_and_preserves_independent_failures(tmp_path):
+    (tmp_path / "good").write_bytes(b"sample")
+    tools = FixtureTools(tmp_path)
+    def search(paths, text="sample"):
+        return tools.execute(ToolCall("s", "find_in_files", {"paths": paths, "text": text}))
+    for invalid in ([], ["good"]*21, "good", [{}], [None], [1], [{"path": "good"}]):
+        assert search(invalid).status == "failed"
+    for invalid in ("", "abc\ndef", "x"*301, None, True):
+        assert search(["good"], invalid).status == "failed"
+    mixed = search(["good", "../outside", "notfound", ".git/config"])
+    assert mixed.status == "failed" and "1: sample" in mixed.output
+    assert "3 files" in mixed.error
+    assert search(["good"*6000]).status == "failed"
+
+
+def test_search_is_optional_fixture_tool_with_literal_array_schema():
+    specs, schemas, guide = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True))
+    spec = specs["find_in_files"]
+    assert spec.read_only and spec.parallel_safe and spec.retry_safe and spec.effect == ToolEffect.READ
+    assert "find_in_files" in guide and spec.array_fields == ("paths",)
+    params = next(s["function"]["parameters"] for s in schemas if s["function"]["name"] == spec.name)
+    assert set(params["required"]) == {"paths", "text"}
+    assert params["properties"]["paths"] == {"type":"array", "items":{"type":"string"},
+                                             "minItems":1, "maxItems":20}
+    assert params["properties"]["text"]["maxLength"] == 300
+
+
 def test_batched_files_preserve_individual_write_guards(tmp_path):
     names = [f"part{i}.py" for i in range(20)]
     for idx, name in enumerate(names):

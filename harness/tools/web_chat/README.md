@@ -41,6 +41,10 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
 默认关闭此纠正选项。观察 <code>model_batch_rejected</code> 可核对数量与纠正决策。
 先用 <code>read_file</code> 读取小文件。预览不完整时，用 <code>find_text</code>
 按行查找，再用 <code>edit_text</code> 替换唯一匹配的原文。文件版本改变后须重新读取。
+用 `find_in_files(paths, text)` 在至多20份指定文件中查找同一个区分大小写的单行字面量。
+搜索覆盖预览以外的内容，每份文件独立返回版本和行号。遇到分页标记，用
+`find_text(path, text, start_line)` 接续。搜索结果只算部分读取，不能单凭搜索覆盖整个文件。
+某个文件读取失败时保留其他文件的结果，整次调用记为失败。证据日志只记录工具名、调用标识摘要和状态。
 工具只处理16MiB以内的 UTF-8 题目文件。执行器必须串行化同一副本的修改。
 仅当运行器提供独立的 Python 沙箱时才注册 <code>PYTHON_SPEC</code>，通过
 <code>run_python(call, sandbox)</code> 调用该解释器。不可把这个回调绑定到宿主机 Shell。

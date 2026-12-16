@@ -30,7 +30,11 @@ FILE_SPECS = {
                           ("expected_sha256",), **_WRITE),
     "write_file": ToolSpec("write_file", ("path", "content"), ("expected_sha256",), **_WRITE),
 }
-BATCH_FILE_SPECS = {**FILE_SPECS, "read_files": TOOL_SPECS["read_files"]}
+BATCH_FILE_SPECS = {
+    **FILE_SPECS, "read_files": TOOL_SPECS["read_files"],
+    "find_in_files": ToolSpec("find_in_files", ("paths", "text"), array_fields=("paths",),
+                              max_output_chars=TOOL_SPECS["read_files"].max_output_chars, **_READ),
+}
 PYTHON_SPEC = ToolSpec("run_python", ("command",), effect=ToolEffect.WRITE,
                        capabilities=("shell.exec",))
 GUIDANCE = (
@@ -47,6 +51,7 @@ PYTHON_GUIDANCE = (
 )
 _SOURCE_START = re.compile(r"(?:import\s+\w|from\s+[\w.]+\s+import\b|print\s*\()")
 BATCH_GUIDANCE = (
+    "Use find_in_files(paths,text) to locate a literal across known files, including beyond previews. "
     "For many small files, prefer read_files(paths) with an array of relative paths. "
     "Make changes in small groups across replies, and verify each group before continuing. "
     f"Use at most {MAX_CALLS_PER_RESPONSE} calls in one reply. Continue across as many replies as needed."
@@ -66,10 +71,16 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False) -> tuple[dict, 
     for entry in schemas:
         fn = entry["function"]
         props = fn["parameters"]["properties"]
-        if fn["name"] == "read_files":
-            fn["description"] = "Read a batch of small UTF-8 files with independent version markers."
+        if fn["name"] in ("read_files", "find_in_files"):
             props["paths"] = {"type": "array", "items": {"type": "string"},
                               "minItems": 1, "maxItems": 20}
+        if fn["name"] == "read_files":
+            fn["description"] = "Read a batch of small UTF-8 files with independent version markers."
+        elif fn["name"] == "find_in_files":
+            fn["description"] = ("Search explicit UTF-8 files for one case-sensitive literal. "
+                                 "Return lines with file names and numbers. Continue with find_text.")
+            props["text"] = {"type": "string", "minLength": 1, "maxLength": 300,
+                             "description": "Single-line literal, not a regular expression."}
         elif fn["name"] == "run_python":
             fn["description"] = PYTHON_GUIDANCE
             props["command"]["description"] = "Python invocation in the isolated interpreter."
@@ -107,11 +118,16 @@ def _positive(value: object) -> int:
     return int(value)
 
 
-def _find(text: str, needle: str, start: int) -> str:
-    if not needle or "\n" in needle or "\r" in needle or len(needle) > 300:
+def _validate_needle(needle: object) -> None:
+    if (not isinstance(needle, str) or not needle or "\n" in needle or "\r" in needle
+            or len(needle) > 300):
         raise ValueError("Use a nonempty single-line literal up to 300 characters")
+
+
+def _find(text: str, needle: str, start: int, limit: int = _PAGE) -> str:
+    _validate_needle(needle)
     # Avoid allocating millions of strings for a large log file.
-    pos, number, remaining = 0, 0, _PAGE
+    pos, number, remaining = 0, 0, limit
     results = []
     while pos < len(text):
         number += 1
@@ -185,7 +201,7 @@ class FixtureTools:
                 raise
         return path
 
-    def _view(self, call: ToolCall, path: Path, text: str, version: str) -> str:
+    def _view(self, call: ToolCall, path: Path, text: str, version: str, limit: int) -> str:
         args = call.arguments
         if call.name == "read_file":
             size = min(_PAGE, _positive(args.get("max_chars", _PAGE)))
@@ -193,7 +209,7 @@ class FixtureTools:
             output = text[:size] + ("" if complete else "\n[preview only, use find_text / edit_text]")
         else:
             complete = False
-            output = _find(text, args["text"], _positive(args.get("start_line", 1)))
+            output = _find(text, args["text"], _positive(args.get("start_line", 1)), limit)
         already_read = self._seen.get(path) == (version, True)
         self._seen[path] = version, complete or already_read
         return f"[sha256={version}]\n{output}"
@@ -221,6 +237,17 @@ class FixtureTools:
 
     def _batch(self, call: ToolCall) -> ToolResult:
         args = dict(call.arguments, tool="read_files")
+        search = call.name == "find_in_files"
+        if search:
+            paths = args.get("paths")
+            if (set(call.arguments) != {"paths", "text"} or not isinstance(paths, list)
+                    or not all(isinstance(name, str) for name in paths)):
+                return ToolResult(call.id, call.name, "", "failed", "Use paths (string array) and text")
+            needle = args.pop("text")
+            try:
+                _validate_needle(needle)
+            except ValueError as exc:
+                return ToolResult(call.id, call.name, "", "failed", str(exc))
         error = validate_tool_call(args)
         if error:
             return ToolResult(call.id, call.name, "", "failed", error)
@@ -228,14 +255,16 @@ class FixtureTools:
         # file fully read if its tail is missing from the returned batch.
         paths = args["paths"]
         names = [p["path"] if isinstance(p, dict) else p for p in paths]
-        budget = TOOL_SPECS["read_files"].max_output_chars
+        budget = BATCH_FILE_SPECS[call.name].max_output_chars
         available = (budget - sum(map(len, names))) // len(names) - 200
         if available < 1:
             return ToolResult(call.id, call.name, "", "failed", "Use fewer or shorter paths")
         limit = min(available, args.get("max_chars", _PAGE))
         parts, failures = [], 0
         for name in names:
-            result = self.execute(ToolCall(call.id, "read_file", {"path": name, "max_chars": limit}))
+            child = (ToolCall(call.id, "find_text", {"path": name, "text": needle}) if search else
+                     ToolCall(call.id, "read_file", {"path": name, "max_chars": limit}))
+            result = self._file(child, limit)
             if result.status != "completed":
                 failures += 1
             parts.append(f"--- {name}\n{result.output or result.error[:150]}")
@@ -244,9 +273,12 @@ class FixtureTools:
                           f"{failures} files could not be read" if failures else "")
 
     def execute(self, call: ToolCall) -> ToolResult:
-        if call.name == "read_files":
+        if call.name in ("read_files", "find_in_files"):
             with self._lock:
                 return self._batch(call)
+        return self._file(call, _PAGE)
+
+    def _file(self, call: ToolCall, limit: int) -> ToolResult:
         spec = FILE_SPECS.get(call.name)
         if not spec or (not spec.read_only and not self.allow_write):
             return ToolResult(call.id, call.name, "", "rejected", "Unsupported or disabled task operation")
@@ -264,7 +296,7 @@ class FixtureTools:
                 version = _digest(data) if exists else "missing"
                 text = data.decode("utf-8")
                 if spec.read_only:
-                    return ToolResult(call.id, call.name, self._view(call, path, text, version))
+                    return ToolResult(call.id, call.name, self._view(call, path, text, version, limit))
                 updated = self._change(call, path, text, version)
                 if not exists:
                     writing = True
