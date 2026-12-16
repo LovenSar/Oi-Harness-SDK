@@ -51,8 +51,10 @@ PYTHON_GUIDANCE = (
 )
 _SOURCE_START = re.compile(r"(?:import\s+\w|from\s+[\w.]+\s+import\b|print\s*\()")
 BATCH_GUIDANCE = (
-    "Use find_in_files(paths,text) to locate a literal across known files, including beyond previews. "
-    "For many small files, prefer read_files(paths) with an array of relative paths. "
+    "For facts or values scattered across files, start with find_in_files(paths,text) "
+    "using a distinctive literal from the request. Check the finished result against the "
+    "original matching lines, including punctuation inside values. Use read_files(paths) "
+    "for full contents of small files. Large batches return previews. "
     "Make changes in small groups across replies, and verify each group before continuing. "
     f"Use at most {MAX_CALLS_PER_RESPONSE} calls in one reply. Continue across as many replies as needed."
 )
@@ -75,7 +77,8 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False) -> tuple[dict, 
             props["paths"] = {"type": "array", "items": {"type": "string"},
                               "minItems": 1, "maxItems": 20}
         if fn["name"] == "read_files":
-            fn["description"] = "Read a batch of small UTF-8 files with independent version markers."
+            fn["description"] = ("Read small UTF-8 files with independent versions. Large batches "
+                                 "return previews. For exact values across files, prefer find_in_files.")
         elif fn["name"] == "find_in_files":
             fn["description"] = ("Search explicit UTF-8 files for one case-sensitive literal. "
                                  "Return lines with file names and numbers. Continue with find_text.")

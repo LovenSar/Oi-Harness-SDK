@@ -302,6 +302,14 @@ def test_search_is_optional_fixture_tool_with_literal_array_schema():
     assert params["properties"]["text"]["maxLength"] == 300
 
 
+@pytest.mark.parametrize("python", [False, True])
+def test_extraction_guidance_links_previews_to_original_lines(python):
+    _, schemas, guide = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True), python=python)
+    read = next(s["function"] for s in schemas if s["function"]["name"] == "read_files")
+    assert "previews" in read["description"] and "find_in_files" in read["description"]
+    assert "original matching lines" in guide and "punctuation inside values" in guide
+
+
 def test_batched_files_preserve_individual_write_guards(tmp_path):
     names = [f"part{i}.py" for i in range(20)]
     for idx, name in enumerate(names):
