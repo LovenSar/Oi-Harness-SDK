@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { openClaude, openCherry } from '../../src/adapters/runtime/claude.mjs'
+
+const done = (id, extra = {}) => ({
+  type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn',
+  user_message_uuid: id, session_id: 'session', ...extra
+})
+const ok = value => ({ status: 'confirmed', value })
+
+function fixture(overrides = {}) {
+  const log = []
+  let sink
+  const observation = { drain: async () => log.push('drain'), stop: async () => log.push('stop') }
+  const handle = {
+    thread: { id: 'session' },
+    claude: { observe: async fn => { sink = fn; return ok(observation) } },
+    input: { followUp: { submit: async draft => {
+      log.push(draft.inputId)
+      return { status: 'acknowledged', inputId: draft.inputId, facts: ['dispatch-started'] }
+    } } },
+    interrupt: async () => ok(),
+    release: async () => log.push('release')
+  }
+  const runtime = {
+    create: async () => ok(handle),
+    lookupInput: async (_, id) => ({ inputId: id, outcome: 'completed', facts: ['placed'] }),
+    shutdown: async () => { log.push('shutdown'); return ok() },
+    ...overrides
+  }
+  return {
+    log, handle,
+    open: () => openCherry({ createClaudeCodeRuntime: () => runtime, options: {}, runtimeOptions: {},
+                             onMessage: m => log.push(m.type) }),
+    send: (...messages) => sink({ events: [], native: messages.map(message => ({ source: 'live', message })) }),
+    gap: () => sink({ events: [{type:'gap', reason:'disconnected'}], native: [] })
+  }
+}
+
+test('a dispatch receipt is not a result, only the matching root terminal settles it', async () => {
+  const f = fixture(), access = await f.open()
+  const waiting = access.submit({ inputId: 'a', text: 'question' })
+  await assert.rejects(access.submit({ inputId: 'b', text: 'other' }), /busy/)
+  f.send({ type: 'assistant' }, done('a', { parent_tool_use_id: 'child' }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(!f.log.includes('drain'))
+  f.send(done('a'))
+  const r = await waiting
+  assert.equal(r.outcome, 'completed')
+  assert.equal(r.inputId, 'a')
+  assert.ok(r.facts.includes('placed'))
+  assert.ok(f.log.includes('drain'))
+  await assert.rejects(access.submit({ inputId: 'a', text: 'duplicate' }), /duplicate/)
+  await access.close()
+  await access.close()
+  assert.deepEqual(f.log.slice(-3), ['stop','release','shutdown'])
+  await assert.rejects(access.submit({ inputId: 'b', text: 'closed' }), /closed/)
+})
+
+test('a missing or conflicting terminal cannot certify success', async () => {
+  for (const outcome of [undefined, 'failed', 'aborted', 'unanswered']) {
+    const f = fixture({ lookupInput: async () => ({ inputId:'a', outcome }) })
+    const access = await f.open()
+    const pending = access.submit({ inputId: 'a', text: 'work' })
+    f.send(done('a'))
+    assert.notEqual((await pending).outcome, 'completed')
+    await access.close()
+  }
+  const f = fixture()
+  const access = await f.open()
+  const pending = access.submit({ inputId: 'a', text: 'work' })
+  f.send(done('a', { is_error:true }))
+  assert.equal((await pending).outcome, 'failed')
+  await access.close()
+})
+
+test('source loss or wrong identity is terminal uncertainty, not replay', async () => {
+  for (const action of [f => f.gap(), f => f.send(done('b'))]) {
+    const f = fixture(), access = await f.open()
+    const pending = access.submit({ inputId: 'a', text: 'work' })
+    action(f)
+    await assert.rejects(pending)
+    await assert.rejects(access.submit({ inputId:'b',text:'another' }))
+    await access.close()
+    assert.equal(f.log.filter(x=>x==='shutdown').length, 1)
+  }
+})
+
+test('shutdown is attempted even if cleanup fails and unconfirmed shutdown is visible', async () => {
+  for (const broken of [true, false]) {
+    const f = fixture()
+    if (broken) f.handle.release = async () => {throw Error('release failed')}
+    const access = await f.open()
+    if (broken) await assert.rejects(access.close())
+    else await access.close()
+    assert.equal(f.log.at(-1),'shutdown')
+  }
+  const f = fixture({shutdown: async () => ({ status: 'unknown' })})
+  await assert.rejects((await f.open()).close(), /shutdown/)
+})
+
+test('one SDK reader handles two inputs and returns only observed terminal state', async () => {
+  const seen = []
+  let opened = 0
+  function query({prompt}) {
+    opened++
+    const reader = (async function* () {
+      for await (const input of prompt) {
+        yield { type: 'assistant' }
+        yield done(input.uuid, {stop_reason:input.message.content})
+      }
+    })()
+    return Object.assign(reader, {close: () => seen.push('close')})
+  }
+  const access = openClaude({query, options:{sessionId:'session'}, onMessage:m=>seen.push(m.type)})
+  assert.equal((await access.submit({ inputId:'a', text:'end_turn' })).outcome,'completed')
+  assert.equal((await access.submit({ inputId:'b', text:'max_tokens' })).outcome,'unanswered')
+  await access.close()
+  assert.equal(opened,1)
+  assert.deepEqual(seen,['assistant','result','assistant','result','close'])
+})
+
+test('opening failure releases the handle and shuts down the owner', async () => {
+  const f = fixture()
+  f.handle.claude.observe = async () => ({status:'unavailable'})
+  await assert.rejects(f.open(), /observe/)
+  assert.deepEqual(f.log, ['release','shutdown'])
+})
+
+test('wrong session, absent input ID, and a missing SDK terminal all fail closed', async () => {
+  for (const extra of [{session_id:'another'}, {user_message_uuid:undefined}]) {
+    const f = fixture(), access = await f.open()
+    const pending = access.submit({inputId:'a',text:'work'})
+    f.send(done('a',extra))
+    await assert.rejects(pending, /identity/)
+    await access.close()
+  }
+  const access = openClaude({ query: () => (async function* () {})(), options:{} })
+  await assert.rejects(access.submit({inputId:'b',text:'work'}), /without a result/)
+})
+
+test('an explicit interruption or error cannot be upgraded by a success subtype', async () => {
+  for (const [reason, outcome] of [['aborted_tools','aborted'],['api_error','failed']]) {
+    const f = fixture(), access = await f.open()
+    const pending = access.submit({inputId:'a',text:'work'})
+    await access.interrupt()
+    f.send(done('a',{terminal_reason:reason}))
+    assert.equal((await pending).outcome, outcome)
+    await access.close()
+  }
+})
+
+test('close rejects an in-flight request even when dispatch has not returned', async () => {
+  const f = fixture()
+  f.handle.input.followUp.submit = () => new Promise(() => {})
+  const access = await f.open()
+  const pending = access.submit({inputId:'a',text:'work'})
+  await Promise.all([access.close(), assert.rejects(pending, /closed/)])
+  assert.deepEqual(f.log, ['stop','release','shutdown'])
+})
+
+test('source loss or close can still end a pending reconciliation after the root result', async () => {
+  for (const phase of ['dispatch','lookup']) {
+    const waiting = Promise.withResolvers()
+    const f = fixture({lookupInput: () => { waiting.resolve(); return new Promise(() => {}) }})
+    if (phase === 'dispatch') f.handle.input.followUp.submit = () => new Promise(() => {})
+    const access = await f.open()
+    const pending = access.submit({inputId:'a',text:'work'})
+    f.send(done('a'))
+    if (phase === 'lookup') {
+      await waiting.promise
+      f.gap()
+      await assert.rejects(pending, /gap/)
+    } else {
+      await Promise.all([access.close(),assert.rejects(pending, /closed/)])
+    }
+    await access.close()
+  }
+})
+
+test('mismatched or missing input state invalidates the handle before returning facts', async () => {
+  for (const state of [undefined, {inputId:'b', facts:['placed'], outcome:'completed'}]) {
+    const f = fixture({ lookupInput: async () => state }), access = await f.open()
+    const pending = access.submit({inputId:'a',text:'work'})
+    f.send(done('a'))
+    await assert.rejects(pending, /identity/)
+    await assert.rejects(access.submit({inputId:'c',text:'next'}), /identity/)
+    await access.close()
+  }
+})

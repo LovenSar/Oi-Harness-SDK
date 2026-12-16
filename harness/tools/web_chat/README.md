@@ -80,6 +80,25 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
   收到失败结果但没有执行前钩子时，记录为缺少钩子证据，保留失败结果。不得据此断言
   工具已经执行或从未执行。参考第14章的恢复思路，复核时同时保留独立回执、账本与产物摘要。
 
+### 外部运行时接入
+
+[通用会话接口](../../src/adapters/runtime/thread.mjs) 把一次提交的接收回执与最终结果分开。
+宿主按顺序调用 `submit({inputId, text})`，每次分配新的 UUID。可用 `interrupt()` 请求中断，
+最终在 `finally` 中等待 `close()`。同一会话只允许一次在途提交。结果缺少对应的会话或输入标识、
+观察流出现缺口时，本次接入失效，先核查原会话再决定是否重试。
+
+[Claude 接入](../../src/adapters/runtime/claude.mjs) 提供两种宿主入口，用 Node.js 22 及以上版本。
+`openClaude({query, options, onMessage})` 使用官方 SDK 的单个消息读取器。
+`await openCherry({createClaudeCodeRuntime, runtimeOptions, options, onMessage})` 由 Cherry
+独占 SDK 读取器，订阅实时消息，等待观察队列清空，再从 `lookupInput` 核对输入终态。
+两者均由宿主注入工厂和运行配置。`onMessage` 是可信的同步回调，只应保存允许的元数据。
+关闭时按先停观察、再释放句柄、最后关闭运行时的顺序执行，未确认关闭会报错。
+OI 内核无需安装外部引擎。这里仅接入 Cherry 的 Claude 运行时，不需要启动桌面界面。
+
+接口依据 Cherry Studio 的[公共运行时](https://github.com/CherryHQ/cherry-studio/blob/05c7e045979bbc49d67f3c48918ead6bec76e842/packages/agent-runtime/README.md)
+及 [Claude 适配器](https://github.com/CherryHQ/cherry-studio/blob/05c7e045979bbc49d67f3c48918ead6bec76e842/packages/agent-runtime-claude-code/README.md)。
+可在仓库根目录运行 `node --test harness/verification/tests/test_runtime_access.mjs` 验证生命周期契约。
+
 ### 两端对比
 
 [配对判定](../../src/adapters/harnessbench/comparison.py) 仅比较同批次、同题面和初始文件摘要、
