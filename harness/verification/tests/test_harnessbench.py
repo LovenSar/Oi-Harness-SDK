@@ -94,6 +94,87 @@ def test_passive_hooks_and_unsupported_fields(tmp_path):
         "PreToolUse", "PostToolUseFailure", "PreCompact", "Stop"]
 
 
+def stream(trace, kind, parent=None, **payload):
+    sdk = pytest.importorskip("claude_agent_sdk")
+    trace.on_message(sdk.StreamEvent(uuid=PRIVATE, session_id=PRIVATE,
+                                    parent_tool_use_id=parent, event={"type": kind, **payload}))
+
+
+def finish_sdk(trace):
+    sdk = pytest.importorskip("claude_agent_sdk")
+    trace.on_message(sdk.ResultMessage(subtype="success", duration_ms=100, duration_api_ms=90,
+                                       is_error=False, num_turns=1, session_id=PRIVATE))
+    return trace.finish()
+
+
+def test_sdk_message_usage_is_cumulative_and_content_is_not_logged(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    stream(trace, "message_start", message={"id": PRIVATE, "usage": {
+        "input_tokens": 100, "output_tokens": 1, "cache_read_input_tokens": 16, "text": PRIVATE}})
+    stream(trace, "content_block_delta", delta={"type": "input_json_delta", "partial_json": PRIVATE})
+    stream(trace, "content_block_delta", delta={"type": "text_delta", "text": PRIVATE})
+    stream(trace, "message_delta", usage={"output_tokens": 8})
+    stream(trace, "message_delta", usage={"output_tokens": 11, "input_tokens": True},
+           delta={"stop_reason": "tool_use", "text": PRIVATE})
+    stream(trace, "message_stop")
+    receipt = finish_sdk(trace)
+    assert verify_trace(path, START, receipt)
+    first, metrics, result = read(path)
+    assert first["kind"] == "first_delta" and result["kind"] == "result"
+    assert metrics["kind"] == "sdk_stream" and metrics["complete"] is True
+    assert metrics["input_tokens"] == 100 and metrics["output_tokens"] == 11
+    assert metrics["cache_read_input_tokens"] == 16
+    assert metrics["stop"] == "tool_use" and metrics["first_kind"] == "input_json_delta"
+    assert 0 <= metrics["first_delta_ms"] <= metrics["stream_ms"]
+    assert "ttft_seconds" not in metrics
+
+
+def test_sdk_overlapping_streams_and_incomplete_boundaries(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    stream(trace, "message_start", message={"id": "root", "usage": {"output_tokens": 1}})
+    stream(trace, "message_start", parent=PRIVATE, message={"id": "child"})
+    stream(trace, "message_delta", parent=PRIVATE, usage={"output_tokens": 9},
+           delta={"stop_reason": "end_turn"})
+    stream(trace, "message_stop", parent=PRIVATE)
+    stream(trace, "message_stop")
+    stream(trace, "message_start", message={"id": "interrupted"})
+    stream(trace, "message_start", message={"id": "missing-stop"})
+    stream(trace, "message_delta", usage={"output_tokens": 4}, delta={"stop_reason": PRIVATE})
+    assert verify_trace(path, START, finish_sdk(trace))
+    child, root, interrupted, last, result = read(path)
+    assert child["parent"] and child["output_tokens"] == 9 and child["complete"]
+    assert "output_tokens" not in root and "parent" not in root
+    assert [x["boundary"] for x in (root, interrupted, last)] == ["stop", "replaced", "result"]
+    assert all(not x["complete"] for x in (root, interrupted, last))
+    assert last["stop"] == "other" and result["status"] == "completed"
+
+
+@pytest.mark.parametrize("reason", [True, "  ", None, [PRIVATE]])
+def test_invalid_stop_reason_does_not_certify_a_stream(tmp_path, reason):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    stream(trace, "message_start", message={"id": PRIVATE})
+    stream(trace, "message_delta", delta={"stop_reason": reason})
+    stream(trace, "message_stop")
+    assert verify_trace(path, START, finish_sdk(trace))
+    row, _ = read(path)
+    assert not row["complete"] and "stop" not in row
+
+
+def test_stream_interrupted_before_result_keeps_evidence_not_a_terminal(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    stream(trace, "message_start", message={"id": PRIVATE})
+    stream(trace, "message_delta", usage={"output_tokens": 17})
+    receipt = trace.finish()
+    assert not receipt.terminal and not verify_trace(path, START, receipt)
+    assert trace.finish() == receipt
+    row, = read(path)
+    assert not row["complete"] and row["boundary"] == "finish" and row["output_tokens"] == 17
+
+
 def test_official_sdk_result_and_hook_shapes(tmp_path):
     sdk = pytest.importorskip("claude_agent_sdk")
     path = tmp_path / "trace"

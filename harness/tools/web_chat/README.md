@@ -62,6 +62,12 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
   和类型化消息。将 <code>sdk_hooks()</code> 交给客户端，逐条调用 <code>on_message</code>。
   钩子只观察，不改变授权。工具计数以消息为准，钩子留作交叉核对。首个内容增量的到达耗时
   单列，不能与模型 TTFT 混用。
+- 启用 <code>include_partial_messages=True</code> 后，按父工具调用分别跟踪 SDK 消息流。
+  每条流只追加一条 <code>sdk_stream</code> 摘要。<code>first_delta_ms</code> 从
+  <code>message_start</code> 起算，<code>stream_ms</code> 只覆盖客户端观察到的流时段。
+  [流式协议](https://platform.claude.com/docs/en/build-with-claude/streaming)中用量为累计值，
+  每项保留最后一次有效读数，不重复相加。缺少停止原因、被新消息替换或只收到最终结果时，
+  已开始的流标为不完整。未收到起始事件时不推算流数，最终判题仍以产物为准。
 - 参考 [Claude Code Book](https://github.com/lintsinghua/claude-code-book) 第2、7、8章，
   区分工具结果、上下文压缩和会话终态。记录器只保存允许的元数据与标识摘要，
   不复制对话、推理、参数或工具输出。最终判题、客户端正常退出、证据完整性分别统计。

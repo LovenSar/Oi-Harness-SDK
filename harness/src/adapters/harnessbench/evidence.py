@@ -11,7 +11,7 @@ import math
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
@@ -73,6 +73,33 @@ class Receipt:
     dropped: int
 
 
+_STREAM_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                  "output_tokens")
+_DELTA_KINDS = {"text_delta", "thinking_delta", "input_json_delta", "signature_delta"}
+
+
+@dataclass
+class _MessageStream:
+    """Only SDK arrival times and counters, never text or partial tool inputs."""
+
+    started: float
+    message: str | None
+    usage: dict[str, int] = field(default_factory=dict)
+    stop: str | None = None
+    first_kind: str | None = None
+    first_delta_ms: int | None = None
+
+    def update_usage(self, values: Any, *, initial: bool = False) -> None:
+        if not isinstance(values, Mapping):
+            return
+        for key in _STREAM_TOKENS:
+            count = values.get(key)
+            if initial and key == "output_tokens":
+                continue  # message_start may contain a provisional count.
+            if type(count) is int and 0 <= count < 2**63:
+                self.usage[key] = count  # message_delta reports cumulative usage.
+
+
 class Evidence:
     """Observe one run. SDK imports are lazy so the Oi adapter stays standalone."""
 
@@ -83,6 +110,7 @@ class Evidence:
         self._lock = RLock()
         self._seq = self._dropped = 0
         self._terminal = self._first_delta = False
+        self._streams: dict[str | None, _MessageStream] = {}
         self._previous = start_sha256
         self._start = time.monotonic()
         self._file = Path(path).open("xb")
@@ -109,6 +137,7 @@ class Evidence:
 
     def finish(self) -> Receipt:
         with self._lock:
+            self._flush_streams("finish")
             self._file.close()
             return Receipt(self._seq, self._previous, self._terminal, self._dropped)
 
@@ -140,6 +169,53 @@ class Evidence:
 
         return {name: [HookMatcher(hooks=[self.hook])] for name in _HOOKS}
 
+    def _close_stream(self, parent: str | None, boundary: str, now: float) -> None:
+        stream = self._streams.pop(parent, None)
+        if stream is not None:
+            self._emit("sdk_stream", message=stream.message, parent=parent, boundary=boundary,
+                       complete=boundary == "stop" and stream.stop is not None,
+                       stop=stream.stop, stream_ms=round((now - stream.started) * 1000),
+                       first_kind=stream.first_kind, first_delta_ms=stream.first_delta_ms,
+                       **stream.usage)
+
+    def _flush_streams(self, boundary: str) -> None:
+        now = time.monotonic()
+        for parent in tuple(self._streams):
+            self._close_stream(parent, boundary, now)
+
+    def _stream_event(self, event: Any, parent_id: Any) -> None:
+        if not isinstance(event, Mapping):
+            return
+        kind = event.get("type")
+        if kind == "content_block_delta" and not self._first_delta:
+            self._first_delta = True
+            self._emit("first_delta")
+        parent = _tag(parent_id)
+        now = time.monotonic()
+        if kind == "message_start":
+            self._close_stream(parent, "replaced", now)
+            msg = event.get("message")
+            if isinstance(msg, Mapping):
+                stream = _MessageStream(now, _tag(msg.get("id")))
+                stream.update_usage(msg.get("usage"), initial=True)
+                self._streams[parent] = stream
+            return
+        stream = self._streams.get(parent)
+        if stream is None:
+            return
+        delta = event.get("delta")
+        if kind == "content_block_delta" and stream.first_delta_ms is None:
+            stream.first_delta_ms = round((now - stream.started) * 1000)
+            stream.first_kind = _enum(delta.get("type") if isinstance(delta, Mapping) else None,
+                                      _DELTA_KINDS)
+        elif kind == "message_delta":
+            stream.update_usage(event.get("usage"))
+            stop = delta.get("stop_reason") if isinstance(delta, Mapping) else None
+            if isinstance(stop, str) and stop.strip():
+                stream.stop = _enum(stop)
+        elif kind == "message_stop":
+            self._close_stream(parent, "stop", now)
+
     def on_message(self, message: Any) -> None:
         from claude_agent_sdk import (
             AssistantMessage, RateLimitEvent, ResultMessage, StreamEvent, SystemMessage,
@@ -149,9 +225,7 @@ class Evidence:
         if self._client != "cc":
             return
         if isinstance(message, StreamEvent):
-            if not self._first_delta and message.event.get("type") == "content_block_delta":
-                self._first_delta = True
-                self._emit("first_delta")
+            self._stream_event(message.event, message.parent_tool_use_id)
         elif isinstance(message, SystemMessage) and message.subtype in ("init", "compact_boundary"):
             self._emit(message.subtype, session=_tag(message.data.get("session_id")))
         elif isinstance(message, RateLimitEvent):
@@ -166,6 +240,7 @@ class Evidence:
                     self._emit("tool_completed", call=_tag(block.tool_use_id),
                                status="failed" if block.is_error else "completed")
         elif isinstance(message, ResultMessage):
+            self._flush_streams("result")
             usage = {k: v for k, v in _metrics(message.usage or {}).items() if k.endswith("_tokens")}
             self._emit("result", session=_tag(message.session_id),
                        status="completed" if message.is_error is False and message.subtype == "success"
