@@ -119,6 +119,26 @@ def test_model_evidence_keeps_only_bounded_transport_and_cache_counters(tmp_path
         assert not ({"attempt_headers_seconds", "attempt_request_bytes", "cache_read_tokens"} & r.keys())
 
 
+def test_attempt_phases_are_kept_together_only_when_they_explain_the_total(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "oi", START)
+    fields = ("attempt_prepare_seconds", "attempt_send_seconds", "attempt_wait_headers_seconds")
+    good = dict(zip(fields, [.007, .003, .09]))
+    good.update(attempt_headers_seconds=.1, body_sent_at=PRIVATE, trace=PRIVATE)
+    samples = [good, dict(good, attempt_headers_seconds=.100001),
+               dict(good, attempt_send_seconds=True), dict(good, attempt_send_seconds=-.001),
+               dict(good, attempt_headers_seconds=.2), dict(good, attempt_headers_seconds=None),
+               dict(good, attempt_wait_headers_seconds=float("inf")), dict(good, attempt_send_seconds=None)]
+    for i, values in enumerate(samples, 1):
+        trace.on_event(event("model_completed", i, metrics=values))
+    trace.finish()
+    first, rounded, *invalid = read(path)
+    for row in (first, rounded):
+        assert [row[k] for k in fields] == [.007, .003, .09]
+        assert "trace" not in row and "body_sent_at" not in row
+    assert all(not set(fields).intersection(row) for row in invalid)
+
+
 def test_runtime_projection_links_tools_and_separates_terminal(tmp_path):
     path = tmp_path / "trace"
     log = Evidence(path, "oi", START)

@@ -86,9 +86,15 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
 
 - Harness 通过 <code>RuntimeHooks.on_event</code> 传递运行时事件。若回调未包含
   <code>run_finished</code>，在退出后从本轮持久化账本补读这条终态事件一次。
-  在 `model_completed` 中保留可验证的缓存读取量和最后一次成功 HTTP 请求的两个指标。
+  在 `model_completed` 中保留可验证的缓存读取量和最后一次成功 HTTP 请求的指标。
   `attempt_request_bytes` 统计序列化请求体的字节数，`attempt_headers_seconds` 计量该次请求
-  从传输层开始到收到响应头的时间，包含服务端处理与网络等待。TTFT 以整次模型调用为准，
+  从传输层开始到收到响应头的时间，包含服务端处理与网络等待。
+  [HTTPX 传输事件](https://www.python-httpx.org/advanced/extensions/)齐全时，
+  `attempt_prepare_seconds` 计量开始发送请求头之前的准备和连接时间，
+  `attempt_send_seconds` 计量发送请求头及正文的时间，
+  `attempt_wait_headers_seconds` 计量正文发完到收到响应头的时间，含网络、排队和上游等待。
+  这三段合计等于 `attempt_headers_seconds`，容许微秒舍入差。缺少事件时整组省略。
+  最后一段不能用于单独推断模型推理时长或限流。TTFT 以整次模型调用为准，
   可能包含此前的重试退避。分段耗时有重叠，不能相加。只投影数值，不保存请求正文或头字段。
 - Claude Code 使用 [Agent SDK 的钩子](https://code.claude.com/docs/en/agent-sdk/hooks)
   和类型化消息。将 <code>sdk_hooks()</code> 交给客户端，逐条调用 <code>on_message</code>。

@@ -13,6 +13,7 @@ import pytest
 from oi_core.contracts import ModelRequestContext
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.transport import HTTP_TIMING, close_pooled_clients, current_timing, dumps_bytes, loads
+from adapters.model.openai_chat import _attempt_metrics
 
 from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
 from harness.tools.web_chat.model import OpenAIChatAdapter
@@ -342,6 +343,55 @@ def test_openai_reports_only_known_cache_reads(stream, details, expected):
     assert response.metrics.get("cache_read_tokens") == expected
 
 
+_PHASES = ("attempt_prepare_seconds", "attempt_send_seconds", "attempt_wait_headers_seconds")
+
+
+def _assert_attempt_phases(response):
+    metrics = response.metrics
+    durations = [metrics[k] for k in _PHASES]
+    assert all(type(v) is float and v >= 0 for v in durations)
+    assert sum(durations) == pytest.approx(metrics["attempt_headers_seconds"], abs=2.1e-6)
+    assert not any(k.endswith("_at") for k in metrics)
+
+
+def test_attempt_metrics_require_an_ordered_pair_from_the_last_attempt():
+    now = time.monotonic()
+    start = now - .25
+    base = dict(request_started_at=start, headers_at=now, status_code=200, request_bytes=92)
+    clean = _attempt_metrics(base)
+    assert clean == {"attempt_headers_seconds": .25, "attempt_request_bytes": 92}
+    for ready, sent in [(start - .1, start), (now, start), (now, now + .1),
+                        (True, now), (start, None), (float("nan"), now), (now, float("inf"))]:
+        assert _attempt_metrics(dict(base, send_started_at=ready, body_sent_at=sent)) == clean
+    metrics = _attempt_metrics(dict(base, send_started_at=start + .02, body_sent_at=start + .05))
+    assert [metrics[k] for k in _PHASES] == [.02, .03, .2]
+
+
+@pytest.mark.parametrize("version", ["http11", "http2"])
+def test_send_clock_forgets_incomplete_exchange_and_does_not_read_event_metadata(version):
+    from oi_core.transport.http import _send_timing
+
+    timing = dict(send_started_at=1.0, body_sent_at=2.0)
+    callback = _send_timing(timing)
+    assert timing == {}
+    callback(version + ".send_request_body.complete", object())
+    assert timing == {}
+    callback(version + ".send_request_headers.started", object())
+    callback(version + ".send_request_body.complete", object())
+    assert set(timing) == {"send_started_at", "body_sent_at"}
+    assert type(timing["send_started_at"]) is type(timing["body_sent_at"]) is float
+    assert timing["send_started_at"] <= timing["body_sent_at"]
+    callback(version + ".send_request_headers.started", object())
+    assert set(timing) == {"send_started_at"}
+    other = "http2" if version == "http11" else "http11"
+    callback(other + ".send_request_body.complete", object())
+    assert not timing
+    callback(version + ".send_request_headers.started", object())
+    callback(version + ".send_request_body.complete", object())
+    callback(version + ".send_request_body.complete", object())
+    assert not timing
+
+
 def test_last_attempt_telemetry_does_not_reuse_outer_timing():
     adapter = OpenAIChatAdapter(base_url="http://unused/v1", model="m", stream=True)
     stale = dict(request_started_at=2.0, headers_at=3.0, request_bytes=73, status_code=200)
@@ -444,6 +494,8 @@ def test_openai_retries_429_and_529_and_honors_budget(web_chat_server):
         assert b_resp.request_attempts == 2
         assert 0 <= b_resp.metrics["attempt_headers_seconds"] <= b_resp.metrics["elapsed_seconds"] + .001
         assert b_resp.metrics["attempt_request_bytes"] > 0
+        _assert_attempt_phases(resp)
+        _assert_attempt_phases(b_resp)
 
         # HTTP 429 surfaces immediately as RATE_LIMIT with Retry-After so core decides backoff/fallback.
         rl = OpenAIChatAdapter(
@@ -622,6 +674,7 @@ def test_anthropic_omits_empty_text_blocks_and_streams_and_retries(web_chat_serv
         assert r_resp.request_attempts == 2
         assert 0 <= r_resp.metrics["attempt_headers_seconds"] <= r_resp.metrics["elapsed_seconds"] + .001
         assert r_resp.metrics["attempt_request_bytes"] > 0
+        _assert_attempt_phases(r_resp)
 
         # 413 maps to CONTEXT_LIMIT and is not retried.
         err_adapter = AnthropicMessagesAdapter(

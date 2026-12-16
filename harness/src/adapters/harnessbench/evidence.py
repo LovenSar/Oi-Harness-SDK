@@ -30,6 +30,7 @@ _STATUSES = {
     "error_during_execution", "error_max_turns", "error_max_budget_usd", "stop_sequence",
 }
 _HOOKS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop")
+_HEADER_PHASES = ("attempt_prepare_seconds", "attempt_send_seconds", "attempt_wait_headers_seconds")
 _SDK_CLIENTS = ("cc", "cherry")
 _DELIVERY = ("dispatch-started", "accepted", "queued", "placed")
 _RUNTIME = {
@@ -154,6 +155,10 @@ class Evidence:
             seconds = _number(metrics.get("attempt_headers_seconds"))
             if seconds is not None:
                 extra["attempt_headers_seconds"] = seconds
+                phases = [_number(metrics.get(key)) for key in _HEADER_PHASES]
+                # Each interval and the total are independently rounded to microseconds.
+                if None not in phases and abs(sum(phases) - seconds) <= 2.1e-6:
+                    extra.update(zip(_HEADER_PHASES, phases))
             size = _number(metrics.get("attempt_request_bytes"))
             if type(size) is int:
                 extra["attempt_request_bytes"] = size

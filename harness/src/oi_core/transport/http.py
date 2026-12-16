@@ -6,7 +6,7 @@ flow through this module instead of raw ``urllib.request.urlopen``.
 from __future__ import annotations
 
 import atexit
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -742,6 +742,33 @@ def _find_in_chain(exc: BaseException, target_type: type[BaseException]) -> Base
     return None
 
 
+def _send_timing(timing: dict[str, Any]) -> Callable[[str, Any], None]:
+    """Observe only HTTPX phase boundaries. Never retain a request or trace payload."""
+    timing.pop("send_started_at", None)
+    timing.pop("body_sent_at", None)
+    pending = ""
+
+    def observe(event: str, _info: Any) -> None:
+        nonlocal pending
+        protocol, _, phase = event.partition(".")
+        if protocol not in ("http11", "http2"):
+            return
+        if phase == "send_request_headers.started":
+            # A proxy handshake can precede the actual exchange.
+            pending = protocol
+            timing["send_started_at"] = time.monotonic()
+            timing.pop("body_sent_at", None)
+        elif phase == "send_request_body.complete":
+            if pending == protocol:
+                timing["body_sent_at"] = time.monotonic()
+            else:
+                timing.pop("send_started_at", None)
+                timing.pop("body_sent_at", None)
+            pending = ""
+
+    return observe
+
+
 @contextmanager
 def stream_request(
     method: str,
@@ -806,6 +833,10 @@ def stream_request(
     try:
         with tracker:
             try:
+                timing = current_timing()
+                options = {}
+                if timing is not None and client is None and not follow_redirects:
+                    options["extensions"] = {"trace": _send_timing(timing)}
                 with active_client.stream(
                     method,
                     url,
@@ -813,6 +844,7 @@ def stream_request(
                     content=req_content,
                     timeout=httpx.Timeout(effective_timeout),
                     follow_redirects=follow_redirects,
+                    **options,
                 ) as response:
                     net_stream = response.extensions.get("network_stream")
                     tracker.track_stream(net_stream)

@@ -150,7 +150,14 @@ def _attempt_metrics(timing: Mapping[str, Any]) -> dict[str, int | float]:
             or type(timing.get("status_code")) is not int
             or not 200 <= timing["status_code"] < 300):
         return {}
-    return {"attempt_headers_seconds": round(headers - start, 6), "attempt_request_bytes": size}
+    result = {"attempt_headers_seconds": round(headers - start, 6), "attempt_request_bytes": size}
+    ready = timing.get("send_started_at")
+    sent = timing.get("body_sent_at")
+    if type(ready) is float and type(sent) is float and start <= ready <= sent <= headers:
+        result.update(attempt_prepare_seconds=round(ready - start, 6),
+                      attempt_send_seconds=round(sent - ready, 6),
+                      attempt_wait_headers_seconds=round(headers - sent, 6))
+    return result
 
 
 def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
