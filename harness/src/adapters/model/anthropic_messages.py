@@ -116,6 +116,52 @@ def _has_output(chunk: Mapping[str, Any]) -> bool:
     return key is not None and isinstance(block.get(key), str) and bool(block[key])
 
 
+class _MessagesClock:
+    """Measure one observable Messages envelope without retaining any content."""
+
+    def __init__(self) -> None:
+        self.start: float | None = None
+        self.first_delta: float | None = None
+        self.stop: float | None = None
+        self.has_reason = False
+        self.valid = True
+
+    def observe(self, chunk: Mapping[str, Any]) -> None:
+        kind = chunk.get("type")
+        if not self.valid:
+            return
+        if kind == "message_start":
+            if self.start is not None or not isinstance(chunk.get("message"), Mapping):
+                self.valid = False
+            else:
+                self.start = time.monotonic()
+        elif kind in ("content_block_start", "content_block_stop", "content_block_delta",
+                      "message_delta", "message_stop"):
+            if self.start is None or self.stop is not None:
+                self.valid = False
+            elif kind == "content_block_delta" and self.first_delta is None:
+                self.first_delta = time.monotonic()
+            elif kind == "message_delta":
+                delta = chunk.get("delta")
+                if delta is not None and not isinstance(delta, Mapping):
+                    self.valid = False
+                    return
+                reason = delta.get("stop_reason") if isinstance(delta, Mapping) else None
+                if isinstance(reason, str) and reason.strip():
+                    self.has_reason = True
+            elif kind == "message_stop":
+                self.stop = time.monotonic()
+
+    def metrics(self, started: float) -> dict[str, Any]:
+        if not self.valid or self.start is None or self.stop is None or not self.has_reason:
+            return {"stream_complete": False}
+        result = dict(stream_complete=True, stream_start_ms=round((self.start - started) * 1000),
+                      stream_ms=round((self.stop - self.start) * 1000))
+        if self.first_delta is not None:
+            result["first_delta_ms"] = round((self.first_delta - self.start) * 1000)
+        return result
+
+
 class _BufferedResponse:
     """Context-managed byte response wrapper preserving ``.read()``."""
 
@@ -348,6 +394,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         citations: list[dict[str, Any]] = []
         stop_reason = ""
         first_chunk_at: float | None = None
+        clock = _MessagesClock()
         emitted_partial = False
         self.last_streamed = True
         reserve_token = (
@@ -373,10 +420,12 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                         emitted_partial=emitted_partial,
                         request_attempts=self._current_attempts(),
                     )
+                clock.observe(chunk)
                 if first_chunk_at is None and _has_output(chunk):
                     first_chunk_at = time.monotonic()
                 if kind == "message_start":
-                    initial = (chunk.get("message") or {}).get("usage")
+                    message = chunk.get("message")
+                    initial = message.get("usage") if isinstance(message, Mapping) else None
                     if isinstance(initial, Mapping):
                         usage.update(initial)
                 elif kind == "content_block_start":
@@ -416,8 +465,9 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                         if isinstance(citation, Mapping):
                             citations.append(dict(citation))
                 elif kind == "message_delta":
-                    delta = chunk.get("delta") or {}
-                    stop_reason = str(delta.get("stop_reason") or stop_reason)
+                    delta = chunk.get("delta")
+                    if isinstance(delta, Mapping):
+                        stop_reason = str(delta.get("stop_reason") or stop_reason)
                     # A gateway can revise the provisional input count downwards.
                     # Retain omitted fields, replace repeated cumulative counters.
                     if isinstance(chunk.get("usage"), Mapping):
@@ -447,6 +497,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     arguments=arguments if isinstance(arguments, Mapping) else {},
                     ordinal=index))
         self.last_payload = {"streamed": True, "stop_reason": stop_reason}
+        fields = _usage_fields(usage, citations)
+        fields["extra_metrics"].update(clock.metrics(started))
         return self._assemble(
             text="".join(text_parts), reasoning="".join(reasoning_parts),
             tool_calls=tuple(calls),
@@ -454,7 +506,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
-            **_usage_fields(usage, citations),
+            **fields,
             request_attempts=self._current_attempts())
 
     # -- low-level requests ------------------------------------------

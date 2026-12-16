@@ -69,6 +69,29 @@ def _metrics(source: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k in _NUMERIC if (v := _number(source.get(k))) is not None}
 
 
+def _stream_metrics(metrics: Mapping[str, Any]) -> dict[str, Any]:
+    """Publish only complete intervals. Rounded millisecond components can differ by one."""
+    if metrics.get("stream") is not True:
+        return {}
+    if metrics.get("stream_complete") is False:
+        return {"stream_complete": False}
+    if metrics.get("stream_complete") is not True:
+        return {}
+    elapsed = _number(metrics.get("elapsed_seconds"))
+    start = _number(metrics.get("stream_start_ms"))
+    duration = _number(metrics.get("stream_ms"))
+    if (elapsed is None or type(start) is not int or type(duration) is not int
+            or start + duration > round(elapsed * 1000) + 1):
+        return {}
+    fields = dict(stream_complete=True, stream_start_ms=start, stream_ms=duration)
+    if "first_delta_ms" in metrics:
+        first = _number(metrics["first_delta_ms"])
+        if type(first) is not int or first > duration:
+            return {}
+        fields["first_delta_ms"] = first
+    return fields
+
+
 @dataclass(frozen=True)
 class Receipt:
     records: int
@@ -152,6 +175,7 @@ class Evidence:
         extra = _metrics(data)
         metrics = data.get("metrics")
         if event.kind == "model_completed" and isinstance(metrics, Mapping):
+            extra.update(_stream_metrics(metrics))
             seconds = _number(metrics.get("attempt_headers_seconds"))
             if seconds is not None:
                 extra["attempt_headers_seconds"] = seconds
@@ -213,12 +237,12 @@ class Evidence:
     def _stream_event(self, event: Any, parent_id: Any) -> None:
         if not isinstance(event, Mapping):
             return
+        now = time.monotonic()  # Timestamp receipt before the synchronous first-delta write.
         kind = event.get("type")
         if kind == "content_block_delta" and not self._first_delta:
             self._first_delta = True
             self._emit("first_delta")
         parent = _tag(parent_id)
-        now = time.monotonic()
         if kind == "message_start":
             self._close_stream(parent, "replaced", now)
             msg = event.get("message")

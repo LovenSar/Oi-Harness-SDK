@@ -113,6 +113,13 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
   这三段合计等于 `attempt_headers_seconds`，容许微秒舍入差。缺少事件时整组省略。
   最后一段不能用于单独推断模型推理时长或限流。TTFT 以整次模型调用为准，
   可能包含此前的重试退避。分段耗时有重叠，不能相加。只投影数值，不保存请求正文或头字段。
+- 使用 [Messages 流式协议](https://platform.claude.com/docs/en/build-with-claude/streaming) 时，
+  OI 在 `model_completed` 中另记 `stream_start_ms`，从模型调用开始计至收到 `message_start`。
+  `stream_ms` 计至 `message_stop`，可与 SDK 的 `sdk_stream.stream_ms` 对照。
+  `first_delta_ms` 和 `stream_ms` 都以 `message_start` 为零点。首个内容增量可为空，
+  所以不能用它替代 TTFT。没有增量时省略该项。缺少开始、停止原因或结束，或消息边界重复，
+  则 `stream_complete=False` 并省略分段时长。非流式响应没有这些字段。
+  仅比较完整的流。计时含客户端处理和传输，不能直接推算服务端生成速度。
 - Claude Code 使用 [Agent SDK 的钩子](https://code.claude.com/docs/en/agent-sdk/hooks)
   和类型化消息。将 <code>sdk_hooks()</code> 交给客户端，逐条调用 <code>on_message</code>。
   钩子只观察，不改变授权。工具计数以消息为准，钩子留作交叉核对。首个内容增量的到达耗时

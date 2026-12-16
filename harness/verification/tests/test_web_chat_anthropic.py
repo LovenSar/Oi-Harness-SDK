@@ -122,6 +122,50 @@ class ResponseTests(unittest.TestCase):
 
 
 class UsageAndLatencyTests(unittest.TestCase):
+    def timed_stream(self, events):
+        clock = [0.0]
+        def feed(*args, **kwargs):
+            for num, item in enumerate(events, 1):
+                clock[0] = num * .25
+                yield item
+            clock[0] += .5  # HTTP teardown is outside the Messages interval.
+        adapter = make_adapter()
+        adapter._stream_chunks = feed
+        with patch("adapters.model.anthropic_messages.time", SimpleNamespace(monotonic=lambda: clock[0])):
+            return adapter._stream_response({}, started=0).metrics
+
+    def test_messages_clock_matches_sdk_boundaries_and_keeps_ttft_distinct(self):
+        start = {"type": "message_start", "message": {}}
+        delta = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": ""}}
+        text = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}}
+        end = {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}
+        stop = {"type": "message_stop"}
+        ping = {"type": "ping"}
+        m = self.timed_stream([ping, start, ping, delta, text, end, stop, ping])
+        self.assertIs(m["stream_complete"], True)
+        self.assertEqual((m["stream_start_ms"], m["stream_ms"], m["first_delta_ms"]), (500, 1250, 500))
+        self.assertEqual((m["ttft_seconds"], m["elapsed_seconds"]), (1.25, 2.5))
+        silent = self.timed_stream([start, end, stop])
+        self.assertEqual(silent["stream_ms"], 500)
+        self.assertNotIn("first_delta_ms", silent)
+        self.assertIsNone(silent["ttft_seconds"])
+
+    def test_incomplete_or_ambiguous_messages_have_no_comparable_clock(self):
+        start = {"type": "message_start", "message": {}}
+        end = {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}
+        stop = {"type": "message_stop"}
+        for parts in ([start, end], [end, stop], [start, stop], [start, start, end, stop],
+                      [{"type": "message_start", "message": "bad"}, end, stop],
+                      [start, {"type": "message_delta", "delta": "bad"}, end, stop],
+                      [start, {"type": "message_delta", "delta": {"stop_reason": True}}, stop],
+                      [start, stop, end], [start, end, stop, stop], [end, start, end, stop],
+                      [start, end, stop, {"type": "content_block_delta", "delta": {}}],
+                      [{"type": "message_start"}, end, stop], [start, end, stop, start]):
+            with self.subTest(parts=parts):
+                m = self.timed_stream(parts)
+                self.assertIs(m["stream_complete"], False)
+                self.assertFalse({"stream_start_ms", "stream_ms", "first_delta_ms"} & m.keys())
+
     @settings(max_examples=40, deadline=None)
     @given(*[st.integers(0, 10**7) for _ in range(3)])
     def test_total_includes_cached_and_created_tokens_once(self, raw, hit, created):
@@ -179,6 +223,7 @@ class UsageAndLatencyTests(unittest.TestCase):
         response = adapter._complete([{"role": "user", "content": "hi"}], None)
         self.assertEqual((response.text, response.input_tokens), ("ok", 11))
         self.assertFalse(response.metrics["stream"])
+        self.assertNotIn("stream_complete", response.metrics)
         self.assertIsNone(response.metrics["ttft_seconds"])
         self.assertEqual(response.metrics["cache_read_tokens"], 9)
 

@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -158,6 +159,32 @@ def test_model_evidence_keeps_only_bounded_transport_and_cache_counters(tmp_path
         assert not ({"attempt_headers_seconds", "attempt_request_bytes", "cache_read_tokens"} & r.keys())
 
 
+def test_stream_intervals_are_bounded_by_their_message_and_call(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "oi", START)
+    valid = dict(stream=True, stream_complete=True, elapsed_seconds=1,
+                 stream_start_ms=200, stream_ms=800, first_delta_ms=50, text=PRIVATE)
+    cases = [valid, dict(valid, stream_ms=801, first_delta_ms=0),
+             {k:v for k,v in valid.items() if k != "first_delta_ms"},
+             dict(valid, stream_complete=False), dict(valid, first_delta_ms=801),
+             dict(valid, stream_ms=802), dict(valid, stream_start_ms=True),
+             dict(valid, first_delta_ms=-1), dict(valid, stream_ms=0.1),
+             dict(valid, stream=False), dict(valid, elapsed_seconds=float("nan")),
+             dict(valid, stream_ms=2**65), dict(valid, stream_complete=1)]
+    for i, m in enumerate(cases, 1):
+        trace.on_event(event("model_completed", i, metrics=m))
+    trace.on_event(event("tool_completed", len(cases)+1, metrics=valid))
+    trace.finish()
+    rows = read(path)
+    assert rows[0]["stream_complete"] is True and rows[0]["first_delta_ms"] == 50
+    assert rows[1]["stream_ms"] == 801 and rows[1]["first_delta_ms"] == 0
+    assert rows[2]["stream_start_ms"] == 200 and "first_delta_ms" not in rows[2]
+    assert rows[3]["stream_complete"] is False
+    for row in rows[3:]:
+        assert not {"stream_start_ms", "stream_ms", "first_delta_ms"} & row.keys()
+        assert row.get("stream_complete") is not True
+
+
 def test_attempt_phases_are_kept_together_only_when_they_explain_the_total(tmp_path):
     path = tmp_path / "trace"
     trace = Evidence(path, "oi", START)
@@ -260,6 +287,29 @@ def finish_sdk(trace):
     trace.on_message(sdk.ResultMessage(subtype="success", duration_ms=100, duration_api_ms=90,
                                        is_error=False, num_turns=1, session_id=PRIVATE))
     return trace.finish()
+
+
+def test_first_delta_clock_excludes_its_own_journal_write(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("adapters.harnessbench.evidence.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    path = tmp_path / "trace"
+    trace = Evidence(path, "cc", START)
+    emit = trace._emit
+
+    def slow_emit(kind, **fields):
+        if kind == "first_delta":
+            clock[0] += .5
+        emit(kind, **fields)
+
+    monkeypatch.setattr(trace, "_emit", slow_emit)
+    stream(trace, "message_start", message={"id": PRIVATE})
+    clock[0] = .25
+    stream(trace, "content_block_delta", delta={"type": "text_delta"})
+    stream(trace, "message_delta", delta={"stop_reason": "end_turn"})
+    stream(trace, "message_stop")
+    finish_sdk(trace)
+    _, metrics, _ = read(path)
+    assert (metrics["first_delta_ms"], metrics["stream_ms"]) == (250, 750)
 
 
 def test_sdk_message_usage_is_cumulative_and_content_is_not_logged(tmp_path):
