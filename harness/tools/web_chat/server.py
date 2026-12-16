@@ -42,6 +42,7 @@ from harness.tools.local_chat_trace import session_trajectory
 from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
+from . import process_view
 from .providers import ProviderStore, fetch_models
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
@@ -1334,6 +1335,22 @@ class ChatHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             self._send(200, PAGE, "text/html; charset=utf-8")
+            return
+        if path in process_view.ASSETS:
+            self._send(200, *process_view.asset(path))
+            return
+        if path == "/api/process-view":
+            query = parse_qs(urlparse(self.path).query)
+            selected = (query.get("node") or [""])[0]
+            try:
+                current = self.session
+                payload = process_view.snapshot(current, selected)
+                if current is not self.session:
+                    payload = {"state": "changed", "nodes": []}
+            except Exception:
+                self._json({"state": "unavailable", "nodes": []}, 503)
+                return
+            self._json(payload)
             return
         if path == "/api/router/status":
             if not self.server.worker_status_enabled:

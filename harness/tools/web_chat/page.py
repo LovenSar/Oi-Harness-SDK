@@ -10,6 +10,7 @@ PAGE = """<!DOCTYPE html>
 <title>Oi Kernel Console</title>
 <style>__THEME_CSS__
 __WEB_CHAT_WORKER_SLOTS_CSS__</style>
+<link rel="stylesheet" href="/console.css">
 </head>
 <body>
 <header>
@@ -24,6 +25,7 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
     <span class="chip path" id="session-path" title="点击复制 session 信息"></span>
   </div>
   <div class="header-actions">
+    <a class="process-link" href="/processes#local" aria-label="进程" title="查看当前对话和子代理的运行记录"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 13h5l3-9 4 16 3-7h5"/></svg>进程</a>
     <select id="effort" title="思考强度">
       <option value="auto">思考: 自动</option>
       <option value="low">思考: 低</option>
@@ -102,7 +104,7 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
       <span id="recovery-message" class="recovery-message"></span>
       <button id="recovery-action" class="recovery-action">恢复会话</button>
     </div>
-    <div id="chat"><div class="empty" id="chat-empty">发一条消息开始。思考、工具调用与内核事件在右侧。</div></div>
+    <div id="chat"><div class="empty" id="chat-empty">发送消息开始对话</div></div>
     <button id="scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">↓</button>
     <div id="statusbar">
       <span class="stat"><i>速度</i><b id="tps">0.0</b><em>tok/s</em></span>

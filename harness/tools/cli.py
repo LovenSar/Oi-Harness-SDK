@@ -385,6 +385,8 @@ def run(args: argparse.Namespace) -> int:
         thread.start()
 
         url = f"http://{host}:{port}/"
+        if prompt_text is None and worker_lifecycle is None:
+            url += "processes"
         print("")
         print(f"Oi Web Console  {url}")
         print(f"workspace={workspace}  {session_label}")
