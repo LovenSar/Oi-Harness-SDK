@@ -165,6 +165,19 @@ def test_python_interpreter_interrupt_is_not_success():
     assert r.status == "failed" and r.error == "OSError" and r.side_effect_unknown
 
 
+@pytest.mark.parametrize("tail,hint", [
+    ("Python sandbox limit: fuel exhausted", "unverified"),
+    ("AssertionError: boundary mismatch", "failing input"),
+    ("ModuleNotFoundError: unavailable", "sandbox capabilities"),
+])
+def test_large_python_failure_preserves_last_diagnostic(tail, hint):
+    call = ToolCall("check", "run_python", {"command": "python check.py"})
+    r = run_python(call, lambda _: (1, "header" + "x" * 20000 + tail))
+    assert r.status == "failed" and r.exit_code == 1
+    assert r.output.startswith("header") and r.output.endswith(tail) and len(r.output) <= 8000
+    assert hint in r.error
+
+
 def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
     directory = ToolSpec("list_dir", ("path",), read_only=True)
     specs, schemas, _ = fixture_catalog(directory)

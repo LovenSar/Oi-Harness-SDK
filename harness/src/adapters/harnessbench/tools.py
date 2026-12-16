@@ -294,6 +294,20 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
                           side_effect_unknown=True)
     preview = body[:_PAGE] + ("\n[output truncated]" if len(body) > _PAGE else "")
     if rc:
-        return ToolResult(call.id, call.name, preview, "failed",
-                          f"Python exited with {rc}. Inspect the output before retrying.", exit_code=rc)
+        # The exception and assertion are normally at the end of a traceback.
+        # These hints affect feedback only. A failed check is never a pass.
+        if len(body) > _PAGE:
+            preview = body[:_PAGE // 2] + "\n[output truncated]\n" + body[-_PAGE // 2:]
+        tail = body[-512:]
+        if "Python sandbox limit:" in tail:
+            hint = ("Interpreter resources exhausted. Performance remains unverified. "
+                    "Use a small deterministic correctness check instead of a timing workload.")
+        elif "PermissionError:" in tail or "ModuleNotFoundError:" in tail:
+            hint = ("Check the sandbox capabilities. Use a supported in-process check "
+                    "or report what could not be verified.")
+        else:
+            hint = ("Inspect the final exception. After editing, isolate the failing input "
+                    "in a small focused check before running the full test again.")
+        return ToolResult(call.id, call.name, preview, "failed", f"Python exited with {rc}. {hint}",
+                          exit_code=rc)
     return ToolResult(call.id, call.name, preview or "exit 0", exit_code=0)
