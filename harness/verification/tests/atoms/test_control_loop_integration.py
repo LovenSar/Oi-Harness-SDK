@@ -195,7 +195,7 @@ def test_connection_failure_stops_without_fallback():
     model_events = [payload for kind, payload in _events(journal) if kind == "runtime_error"]
     assert model_events and model_events[0]["category"] == "model"
     assert "timeout" in model_events[0]["error"]
-    assert primary.complete_calls == 1
+    assert primary.complete_calls + primary.context_calls == 1
 
 
 def test_connection_fallback_stops_after_switching_once():
@@ -213,8 +213,8 @@ def test_connection_fallback_stops_after_switching_once():
 
     fallback_events = [payload for kind, payload in _events(journal) if kind == "model_fallback"]
     assert len(fallback_events) == 1
-    assert primary.complete_calls == 3
-    assert backup.complete_calls == 1
+    assert primary.complete_calls + primary.context_calls == 3
+    assert backup.complete_calls + backup.context_calls == 1
     assert result.status is RunStatus.MODEL_ERROR
 
 
