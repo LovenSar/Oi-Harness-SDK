@@ -91,11 +91,11 @@ class AdjudicationTests(unittest.TestCase):
         self.assertNotIn("platform has not accepted", worker_text)
         self.assertNotIn("Router", worker_text)
 
-        authorized_text = record_answer_text(
-            "flag", decision, worker_mode=True, platform_authorized=True)
-        self.assertIn("local evidence only", authorized_text)
-        self.assertIn("platform has not accepted", authorized_text)
-        self.assertNotIn("✅ CORRECT", authorized_text)
+        managed_text = record_answer_text(
+            "flag", decision, worker_mode=True, router_managed=True)
+        self.assertIn("Router owns platform submission", managed_text)
+        self.assertIn("does not mean the platform accepted it", managed_text)
+        self.assertNotIn("✅ CORRECT", managed_text)
 
 
 class RejectionPolicyTests(unittest.TestCase):

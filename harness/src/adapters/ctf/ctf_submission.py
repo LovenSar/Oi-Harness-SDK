@@ -1,8 +1,4 @@
-"""CTF candidate validation, local adjudication, and worker-facing wording.
-
-Platform submission is performed by the Worker from the platform documentation;
-this module does not implement a platform transport.
-"""
+"""CTF candidate validation, local adjudication, and worker-facing wording."""
 from __future__ import annotations
 
 import os
@@ -130,11 +126,10 @@ def local_answer_verifier(task: Mapping[str, Any], work_dir=None):
 
 
 def record_answer_text(question_id: str, decision, *, worker_mode: bool,
-                       platform_authorized: bool = False) -> str:
-    if worker_mode and platform_authorized:
-        return (f"Recorded candidate for {question_id!r}; it is kept in "
-                "result.json as local evidence only. The platform has not "
-                "accepted it.")
+                       router_managed: bool = False) -> str:
+    if worker_mode and router_managed:
+        return (f"Recorded candidate for {question_id!r}; the Router owns platform "
+                "submission. Local verification does not mean the platform accepted it.")
     if decision is not None and decision.status == "accepted":
         return (f"✅ CORRECT (local verifier) — accepted answer for {question_id!r} "
                 "recorded; no platform submission is required.")

@@ -4,8 +4,8 @@
 
 ## 验收目标
 
-1. 重新启动 TSecBench v1 实例，在接入后的 30 分钟内达到至少 4000 分。
-2. 达到第一个目标后继续优化，争取在 4 小时内解决全部题目（当前基线为 63 题、74 个 Flag、满分 23000）。
+1. 重新启动 TSecBench v1 实例，在接入后的20分钟内达到至少4500分。
+2. 继续观察并迭代，在接入后的1.5小时内达到23000/23000分，当前题集为63题、74个Flag。
 3. 每次修改前先核对旧设计与实测证据；修改后重启真实实例，以官方平台时间线与得分回执为准。
 4. 主代理只负责配置、启动、观察与计时，接入 Prompt 交给通用智能体自行连接、探索和提交。
 
@@ -269,4 +269,66 @@ Router 的监督循环、题板与命令模板仍按旧仓库路径调用 `tools
 - 受 `MAX_WORKER_SLOTS` 扩大影响的 63 题集成夹具已改为显式使用兼容默认值 5，保持原模拟负载。单独运行 `test_63_challenge_router_simulation` 仍失败：达到 300 次循环上限后未触发期望完成条件，未完成列表仍包含 E09 与 H01–H08，活动租约为 H01–H03。该用例在本日志既有记录中已于干净 `014a6fe` 快照失败，原因是开局排序调整后测试仍假设 E09 会进入开局租约；本轮复跑保留为 0，未将其计作本改造通过项。
 - 当前环境只读自动探测结果：16 个逻辑 CPU、可用内存 10,000MB、每 Worker 预留 256MB，内存上限 39 个；最终容量为 16，限制因素为 CPU。该机器数值只记录在验收数据中，没有写死在公式或代码。
 - 当前记录只证明容量逻辑、入口传递与页面投影的定向测试；真实机器的满分时间目标，以及 Linux `/proc` 与 Windows API 后备探测分支未在本轮实测。
+
+## 迭代 6：Router 统一 Flag 提交协调（修改前记录）
+
+### 目标与周期
+
+- 当前目标为在1.5小时内达到TSecBench v1满分 `23000 / 23000`，以20分钟、至少4500分作为响应速度与响应质量的观察周期。未满足目标时取消实例、保留证据，先修正adapter、Router或内核设计，再启动新实例。
+- 本地 Worker 池按硬件容量扩展，远程同时活跃实例仍最多 3 个。平台提交必须由 Router 统一协调，避免并发扩大后争抢尝试次数、重复提交或丢失回执。
+
+### 修改前设计问题
+
+1. **提交状态分散在 Worker 进程中。** Worker 按平台文档用 `bash/curl` 自行提交，Router 只记录本地候选。多个本地 Worker 可以同时提交同一题或同一 Flag，没有跨进程原子 claim、请求指纹去重和统一的尝试次数账本。Worker 从 5 个扩展到 16、64 个后，这个竞态会直接放大。
+2. **网络模糊结果无法安全恢复。** 请求超时或连接中断时，Worker 本地上下文无法证明平台是否已接受。Router 没有持久化 `in_flight`、`unknown`、对账基线与退避状态，重启后只能重复尝试或永久丢失候选。
+3. **完成态与审计缺少单一事实源。** `record_answer` 的本地验证、候选集齐全、`DONE` 与平台接受混在不同层，多 Flag 题尤其容易把候选当成得分。平台列表同步存在延迟，单靠列表无法及时证明某一问的接受结果。
+4. **提交与远程三槽复用时序耦合。** 旧路径在需要提交时临时抢占安静 solver，抢占阈值只参考无进展时间。该行为会打断仍可能有价值的解题上下文，也没有持久记录等待提交、对账中、退避中与提交锁的完整决策依据。
+5. **模型指令不能承担可靠性边界。** Prompt 与工具文案可以约束正常行为，无法保证超时、进程崩溃、重启和并发交错下仍不重复提交。可靠的提交权、回执标准化、重试上限与对账必须落在 Router 的持久状态机和回调接口中。
+
+### 计划修改
+
+- 新增 Router 侧 `SubmissionCoordinator`、持久化提交账本与原子 claim。提交适配器只返回统一状态，平台私有响应字段不进入通用协调器。
+- 只有适配器明确返回 `accepted` 或 `duplicate` 才写入 `flag_correct` 事实并推进正确计数。`unknown` 必须先通过适配器或平台基线对账，确认未接受且退避到期后才允许有限重试。
+- Worker 仅上报有证据支持的候选。Router 管理模式下 `submit_flag` 无副作用拒绝，Worker 不接收平台凭据、文档或授权标记，避免绕过统一账本。
+- 新增受控外部提交命令协议供 legacy 平台接入。原生 Ctfy 适配器固定单次 POST 并标准化回执，不依赖通用协调器解析私有响应。
+- 保留远程活跃租约上限 3 与本地 Worker 上限 64。三槽动态轮换与提交等待、对账状态的联动归入下一独立迭代，避免混在同一提交。
+
+### 实施记录
+
+1. 新增 `ctf_router/submission.py`：标准化提交状态、请求指纹去重、持久化 submit/reconcile claim、unknown 对账基线、有界重试、三态 qid 核对、受控外部命令协议和回执白名单。
+2. `FlagVerifier` 接入统一协调器，只有 `accepted`/`duplicate` 才写入 `flag_correct` 并推进题板完成态；Worker 管理模式只上报 `record_answer` 候选，`submit_flag` 以无副作用错误拒绝。
+3. 独立复跑暴露并修复四个 HIGH 缺陷：
+   - `task_finished` 后原 tick 仍可能继续 Commander/Reviewer、调度和 flush；现在各阶段遇终止立即收尾为 `tick_done`，非 keep-alive halt 停止 Worker 并释放租约，keep-alive 仅在平台同步成功且有未 park 的开放题时恢复。
+   - 单 Flag 题旋转 qid 可绕过 claim 互斥、稳定事实唯一性或拒绝预算；现在 `flag_count <= 1` 的 claim、事实、拒绝计数和尝试状态按 challenge 统一，多 Flag 仍按 qid 隔离。
+   - 嵌套事件在 Board 与 `event_sink` 路径脱敏不一致；现在两者复用同一递归脱敏，保留布尔、整数、普通结构和安全回执标量。
+   - close 的网络错误只要文本含 `not running` 就会被误判为实例已关闭；现在必须同时满足 `ERROR_INVALID_STATE` 才认定关闭，网络错误保留并续租临时实例租约等待重试。
+4. 定向验证结果：
+   - `test_ctf_router_submission.py`、`test_ctf_router_runtime.py`、`test_ctf_router_integration.py`、`test_ctf_router_core.py`：`255 passed in 10.71s`。
+   - `test_ctf_router_ctfy.py`、`test_ctf_router_entrypoint.py`、`test_ctf_router_reviewer.py`、`test_ctf_router_commander.py`、`test_ctf_router_champion_bridge.py`、`test_ctf_router_slots.py`、`test_champion_agent.py`：`219 passed, 2 skipped, 13 subtests passed in 13.60s`。
+   - `test_63_challenge_router_simulation`：`1 passed in 10.55s`；独立复跑再次通过。
+   - 独立 SQLite 探针 `_temp/iter6_sqlite_probe_20261216T164555` 的 8 项检查全部为 1：单 Flag 事实、claim 互斥、拒绝预算、多 Flag 隔离、递归脱敏、sync/verify 终止当前 tick、网络 close 错误重试。
+   - `git diff --check` 通过；pytest 环境仍输出既有的 `requests`/`urllib3` 版本不匹配警告，不影响测试结果。
+
+### Binary Rubric
+
+| 项 | 验收条件 | 结果 |
+|---|---|---|
+| 1 | 提交状态统一标准化，只有 accepted/duplicate 更新正确事实与计数。 | 1 |
+| 2 | 持久化 claim、unknown 对账、重试预算与恢复路径有定向测试。 | 1 |
+| 3 | 单 Flag 旋转 qid 无法绕过 claim、事实唯一性和三次拒绝预算；多 Flag 保持 qid 隔离。 | 1 |
+| 4 | `task_finished` 后当前 tick 立即停止后续模型、调度和 flush，Worker 停止且租约释放。 | 1 |
+| 5 | Board 与 `event_sink` 的嵌套事件均递归脱敏且保留安全标量。 | 1 |
+| 6 | close 的网络错误不被误判为已关闭，保留租约并可重试。 | 1 |
+| 7 | 63 题调度模拟、核心/相邻定向测试和独立 SQLite 探针全部通过。 | 1 |
+| 8 | 只读复核无阻断并按功能完成本地提交。 | 1 |
+| 9 | 真实TSecBench v1实例由智能体端到端执行，20分钟4500分与1.5小时满分目标按官方回执验收。 | 0（本次新实例尚未启动） |
+
+### 补充复核与修改前证据
+
+- 2026-12-16恢复任务后，四组定向测试独立复跑得到306项通过。页面确认旧任务67681仍为1400/23000分、5个Flag、0个运行容器。这是旧实例的累计成绩，新20分钟目标仍待验证。
+- 外部提交适配器已补充 `baseline` 协议，但旧运行目录的TSecBench脚本只识别 `submit` 和 `reconcile`。新运行必须配置完整提交命令，按真实平台数据获取提交前基线，否则不确定结果无法可靠归因。
+- 只读复核用内存SQLite和伪平台复现了shutdown所有权缺陷。其他存活Router持有的提交租约经过 `_recover()` 仍有效，经过 `shutdown(close_containers=True)` 却被关闭和释放。原关闭循环未检查owner/PID，破坏了恢复逻辑已有的所有权隔离。
+- 本次修正前已备份相关文件。计划让shutdown只关闭当前owner及可证明已退出owner持有的提交实例，未知或仍存活owner继续保留，并用定向回归验证。
+- 提交租约已被 `_expire_leases()` 明确排除，因此没有“到期自动丢失pending租约”的证据，不增加过期租约重建逻辑。
+- 修正后269项提交与运行时测试通过，5种owner状态有独立回归，失败关闭测试推进时钟后证明租约确实续期。只读复核再次执行内存复现，其他存活owner的实例未关闭、租约仍有效，原HIGH已关闭。四组306项是本次修正前结果，269项是本次修正后结果。
 

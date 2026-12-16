@@ -117,6 +117,9 @@ def worker_command_boundary(command: str, work_root: Path, *,
     """
     if not is_worker:
         return ""
+    if re.search(r"(?<![\w.-])fleet_status(?![\w.-])", command,
+                 re.IGNORECASE):
+        return "Error: [not started] fleet_status is disabled for Router workers."
     root = Path(work_root).resolve()
     scrubbed = re.sub(r"https?://[^\s\"'`]+", " ", command)
     scrubbed = re.sub(r"(?:[?&][^\s=&]+)=[^\s&\"'`]*", " ", scrubbed)
@@ -361,21 +364,9 @@ def run_bash(command: Any, timeout: Any = 60, *,
     env_keys = {
         "PATH", "HOME", "TERM", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT",
         "COMSPEC", "PATHEXT"}
-    if is_worker:
-        if os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1":
-            env_keys.update({
-                "CTF_PLATFORM_AUTHORIZED", "CTF_PLATFORM_API_STYLE",
-                "CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV",
-                "CTF_PLATFORM_COMPETITION_ID", "CTF_PLATFORM_DOC",
-                "BENCHMARK_BASE_URL", "BENCHMARK_TOKEN",
-            })
-            for name_key in ("CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV"):
-                configured_name = str(os.environ.get(name_key) or "").strip()
-                if configured_name:
-                    env_keys.add(configured_name)
-    else:
+    if not is_worker:
         # The local commander may call the platform API directly. Router
-        # workers receive their platform settings through the explicit config.
+        # Workers never inherit platform settings.
         env_keys.update({"BENCHMARK_TOKEN", "CTFY_TOKEN",
                          "CTFY_PLATFORM_URL", "CTFY_BASE_URL",
                          "CTFY_COMPETITION_ID"})

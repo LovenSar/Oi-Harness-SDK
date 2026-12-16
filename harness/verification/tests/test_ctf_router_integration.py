@@ -9,7 +9,8 @@ Covered invariants:
 
 - only three active containers exist at any time and the fourth challenge
   waits for a released lease;
-- every easy and medium challenge is started before the first hard one;
+- all single-flag easy/medium challenges are resolved before the first hard;
+- remaining single-flag challenges, including hard, are scheduled before multi-flag work;
 - a stalled challenge is handed off with a dossier and a new hypothesis;
 - one active intent and one lease per challenge;
 - a worker's ``solved`` claim without a platform receipt changes nothing;
@@ -31,6 +32,9 @@ from adapters.ctf.ctf_router.contracts import (
 )
 from adapters.ctf.ctf_router.scheduler import Scheduler
 from adapters.ctf.ctf_router.supervisor import RouterSupervisor
+from adapters.ctf.ctf_router.submission import (
+    SubmissionRequest, SubmissionResult, SubmissionStatus,
+)
 from adapters.ctf.ctf_router.verifier import FlagVerifier
 from adapters.ctf.ctf_router.worker import FakeWorker
 
@@ -88,6 +92,7 @@ class SimPlatform:
         self.start_calls: list[str] = []
         self.close_calls: list[str] = []
         self.submit_calls: list[tuple[str, str]] = []
+        self.accepted_values: dict[str, set[tuple[str, str]]] = {}
 
     def list_challenges(self):
         return list(self.challenges.values())
@@ -111,14 +116,32 @@ class SimPlatform:
         self.submit_calls.append((challenge_code, flag))
         current = self.challenges[challenge_code]
         if flag not in expected_flags(challenge_code):
-            return {"correct": False,
-                    "correct_flag_count": current.correct_flags,
-                    "total_flag_count": current.flag_count}
+            return SubmissionResult(
+                SubmissionStatus.WRONG,
+                receipt={"status": "wrong", "accepted": False,
+                         "correct_flags": current.correct_flags,
+                         "flag_count": current.flag_count})
+        accepted = self.accepted_values.setdefault(challenge_code, set())
+        key = (question_id, flag)
+        if key in accepted:
+            return SubmissionResult(
+                SubmissionStatus.DUPLICATE,
+                receipt={"status": "duplicate", "duplicate": True,
+                         "correct_flags": current.correct_flags,
+                         "flag_count": current.flag_count})
+        accepted.add(key)
         correct = min(current.flag_count, current.correct_flags + 1)
         self.challenges[challenge_code] = replace(
             current, correct_flags=correct)
-        return {"correct": True, "correct_flag_count": correct,
-                "total_flag_count": current.flag_count}
+        return SubmissionResult(
+            SubmissionStatus.ACCEPTED,
+            receipt={"status": "accepted", "accepted": True,
+                     "correct_flags": correct,
+                     "flag_count": current.flag_count})
+
+    def submit_normalized(self, request: SubmissionRequest) -> SubmissionResult:
+        return self.submit(request.challenge_code, request.flag,
+                           request.question_id)
 
 
 def simulation_script(task, index: int):
@@ -197,33 +220,34 @@ class RouterSimulation:
         self.peak_active_leases = 0
         self.ticks = 0
         self.platform = SimPlatform(challenges)
-        self.worker = FakeWorker(simulation_script)
-        self.supervisor = self._build_supervisor()
-        # 底座不再代提交：模拟 worker 自己把已记录的候选提交到平台。
-        # 默认关闭，测试按阶段开启，避免在验证租约恢复前把 hard 题提前解决。
-        self._submitted_flags: set[tuple[str, str]] = set()
         self.auto_submit = False
+        self._deferred_flags: dict[str, list[dict]] = {}
+        self.worker = FakeWorker(self._worker_script)
+        self.supervisor = self._build_supervisor()
 
-    def _simulate_worker_submissions(self, *, include_hard: bool) -> None:
-        """Worker 自行提交：每个已记录候选只提交一次。
-
-        hard 候选默认延迟到收尾阶段，避免在验证租约恢复前把 hard 题解决。
-        """
-        for event in self.board.events(kind="flag_candidate_recorded"):
-            payload = event["payload"]
-            code = str(payload.get("challenge_code") or "")
-            flag = str(payload.get("flag") or "")
-            if not code or not flag:
-                continue
-            if not include_hard:
-                challenge = self.board.get_challenge(code)
-                if challenge is not None and challenge.difficulty == "hard":
-                    continue
-            key = (code, flag)
-            if key in self._submitted_flags:
-                continue
-            self._submitted_flags.add(key)
-            self.platform.submit(code, flag, str(payload.get("question_id") or ""))
+    def _worker_script(self, task, index: int):
+        report = simulation_script(task, index)
+        code = task.challenge_code
+        challenge = self.board.get_challenge(code)
+        defer = (code == FALSE_DONE_CODE or
+                 (challenge is not None and challenge.difficulty == "hard"))
+        if report and defer and not self.auto_submit:
+            flags = list(report.get("flags") or [])
+            if flags:
+                self._deferred_flags.setdefault(code, []).extend(flags)
+                report = {key: value for key, value in report.items()
+                          if key != "flags"}
+                if not report:
+                    report = None
+        queued = self._deferred_flags.get(code, [])
+        if self.auto_submit and queued:
+            if report is None:
+                report = {"status": "progress"}
+            report = dict(report)
+            report["flags"] = list(report.get("flags") or []) + [queued.pop(0)]
+            if not queued:
+                self._deferred_flags.pop(code, None)
+        return report
 
     def _build_supervisor(self) -> RouterSupervisor:
         scheduler = Scheduler(self.board, lease_limit=MAX_ACTIVE_LEASES,
@@ -237,7 +261,6 @@ class RouterSimulation:
 
     def tick(self):
         summary = self.supervisor.tick()
-        self._simulate_worker_submissions(include_hard=self.auto_submit)
         self.ticks += 1
         self.assert_invariants()
         return summary
@@ -361,59 +384,32 @@ def test_63_challenge_router_simulation(tmp_path):
         assert replacement.intent_id == new_intent.intent_id
         assert sim.supervisor.metrics["handoff"] == 1
 
-        # -- completion needs a platform receipt ----------------------------
-        sim.run_until(lambda: any(
-            event["payload"].get("challenge_code") == FALSE_DONE_CODE
-            for event in board.events(kind="worker_claimed_solved")))
-        claimed = board.get_challenge(FALSE_DONE_CODE)
-        assert claimed.flag_count == 2
-        assert claimed.status != "solved"
-        assert claimed.correct_flags == 0
-        assert FALSE_DONE_CODE not in sim.platform.close_calls
-
-        # 从这里开始由 worker 自行提交；router 只记录候选。
+        # -- all single-flag easy/medium before the first hard --------------
         sim.auto_submit = True
-        sim.run_until(
-            lambda: board.get_challenge(FALSE_DONE_CODE).correct_flags >= 1)
-        partial = board.get_challenge(FALSE_DONE_CODE)
-        assert partial.correct_flags == 1
-        assert partial.status != "solved"
-        assert FALSE_DONE_CODE not in sim.platform.close_calls
-
-        sim.run_until(
-            lambda: board.get_challenge(FALSE_DONE_CODE).status == "solved")
-        solved_multi = board.get_challenge(FALSE_DONE_CODE)
-        assert solved_multi.correct_flags == solved_multi.flag_count == 2
-        assert FALSE_DONE_CODE in sim.platform.close_calls
-        assert len([code for code, _flag in sim.platform.submit_calls
-                    if code == FALSE_DONE_CODE]) == 2
-        # 冻结提交，直到重启恢复阶段结束，保持 hard 租约集合稳定。
-        sim.auto_submit = False
-
-        # -- easy/medium before hard ----------------------------------------
-        sim.run_until(lambda: any(
-            board.get_challenge(code).difficulty == "hard"
-            for code in sim.platform.start_calls))
-        starts = list(sim.platform.start_calls)
-        first_hard = next(index for index, code in enumerate(starts)
-                          if board.get_challenge(code).difficulty == "hard")
-        non_hard = {challenge.code for challenge in challenges
-                    if challenge.difficulty != "hard"}
-        assert all(board.get_challenge(code).difficulty in {"easy", "medium"}
-                   for code in starts[:first_hard])
-        assert set(starts[:first_hard]) <= non_hard
-        # A scout can solve a queued easy/medium challenge without a container;
-        # such a challenge is absent from start_calls but must be solved first.
-        solved_without_start = non_hard - set(starts[:first_hard])
-        assert all(board.get_challenge(code).status == "solved"
-                   for code in solved_without_start)
-
-        # Wait until the three active leases are all hard challenges so the
-        # restart recovers a homogeneous working set.
         sim.run_until(lambda: {
             board.get_challenge(lease.challenge_code).difficulty
             for lease in board.active_leases()} == {"hard"})
+        starts = list(sim.platform.start_calls)
+        first_hard = next(index for index, code in enumerate(starts)
+                          if board.get_challenge(code).difficulty == "hard")
+        single_easy_medium = {
+            challenge.code for challenge in challenges
+            if challenge.flag_count == 1
+            and challenge.difficulty in {"easy", "medium"}}
+        assert all(
+            board.get_challenge(code).flag_count == 1
+            and board.get_challenge(code).difficulty in {"easy", "medium"}
+            for code in starts[:first_hard])
+        assert set(starts[:first_hard]) <= single_easy_medium
+        # A scout can solve a queued single-flag easy/medium challenge without
+        # a container; it must still be solved before the first hard starts.
+        solved_without_start = single_easy_medium - set(starts[:first_hard])
+        assert all(board.get_challenge(code).status == "solved"
+                   for code in solved_without_start)
 
+        # Freeze the three live hard leases at a real in-progress point. The
+        # multi-flag E09 remains queued until the single-flag queue is scheduled.
+        sim.auto_submit = False
         phase1 = sim.supervisor
         starts_before_restart = list(sim.platform.start_calls)
         closes_before_restart = list(sim.platform.close_calls)
@@ -424,7 +420,7 @@ def test_63_challenge_router_simulation(tmp_path):
         solved_before_restart = {
             challenge.code for challenge in board.list_challenges()
             if challenge.status in TERMINAL_STATUSES}
-        assert non_hard <= solved_before_restart
+        assert single_easy_medium <= solved_before_restart
 
         # -- restart: new supervisor, same board ----------------------------
         sim.restart()
@@ -440,8 +436,46 @@ def test_63_challenge_router_simulation(tmp_path):
         assert len(resumed) == 3
         assert all(task.fresh is False for task in resumed)
 
-        # -- finish the board ----------------------------------------------
+        # E09 can start after single-flag work. Its worker claim is not a
+        # platform receipt and must leave the challenge open and unclosed.
+        # 由 Router 的标准化平台适配器接收候选；Worker 只报告答案。
         sim.auto_submit = True
+        sim.run_until(lambda: any(
+            event["payload"].get("challenge_code") == FALSE_DONE_CODE
+            for event in board.events(kind="worker_claimed_solved")))
+        claimed = board.get_challenge(FALSE_DONE_CODE)
+        assert claimed.flag_count == 2
+        assert claimed.status != "solved"
+        assert claimed.correct_flags == 0
+        assert FALSE_DONE_CODE not in sim.platform.close_calls
+        single_flag_codes = {
+            challenge.code for challenge in challenges
+            if challenge.flag_count == 1}
+        all_started = set(starts_before_restart) | set(sim.platform.start_calls)
+        scout_solved = {
+            code for code in single_flag_codes
+            if board.get_challenge(code).status == "solved"}
+        assigned = {
+            handle.challenge_code
+            for handle in sim.supervisor._handles.values()}
+        assert single_flag_codes <= all_started | scout_solved | assigned
+
+        sim.run_until(
+            lambda: board.get_challenge(FALSE_DONE_CODE).correct_flags >= 1)
+        partial = board.get_challenge(FALSE_DONE_CODE)
+        assert partial.correct_flags == 1
+        assert partial.status != "solved"
+        assert FALSE_DONE_CODE not in sim.platform.close_calls
+
+        sim.run_until(
+            lambda: board.get_challenge(FALSE_DONE_CODE).status == "solved")
+        solved_multi = board.get_challenge(FALSE_DONE_CODE)
+        assert solved_multi.correct_flags == solved_multi.flag_count == 2
+        assert FALSE_DONE_CODE in sim.platform.close_calls
+        assert len([code for code, _flag in sim.platform.submit_calls
+                    if code == FALSE_DONE_CODE]) == 2
+
+        # -- finish the board ----------------------------------------------
         sim.run_until(lambda: all(
             challenge.status in TERMINAL_STATUSES
             for challenge in board.list_challenges()))

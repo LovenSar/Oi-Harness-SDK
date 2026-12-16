@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,10 +19,16 @@ from adapters.ctf.ctf_router.capacity import calculate_worker_capacity
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
+    env = {key: os.environ[key] for key in (
+        "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+        if key in os.environ}
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT / "harness" / "src")]
+        + [str(path) for path in sys.path if str(path)])
     return subprocess.run(
         [sys.executable, "-m", "adapters.ctf.ctf_router", *args],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=120, check=False)
+        errors="replace", timeout=120, check=False, env=env)
 
 
 def test_module_entrypoint_help() -> None:
@@ -82,14 +89,11 @@ def test_cli_workers_accept_auto_and_safe_explicit_range() -> None:
         router_cli.build_parser().parse_args(["--workers", "65"])
 
 
-def test_worker_platform_environment_contains_only_current_ctfy_config(
-        tmp_path: Path, monkeypatch) -> None:
-    document = tmp_path / "docs" / "current-platform.md"
-    document.parent.mkdir()
-    document.write_text("platform API documentation\n", encoding="utf-8")
-    monkeypatch.setenv("CTF_PLATFORM_DOC", str(document))
-    monkeypatch.setenv("BENCHMARK_TOKEN", "stale-legacy-dummy")
-    monkeypatch.setenv("CORTEX_AGENT_TOKEN", "stale-cortex-dummy")
+def test_router_managed_worker_environment_contains_names_for_exact_purging(
+        monkeypatch) -> None:
+    monkeypatch.setenv("CTF_PLATFORM_DOC", "private-doc-path")
+    monkeypatch.setenv("BENCHMARK_TOKEN", "dummy-platform-token")
+    monkeypatch.setenv("CORTEX_AGENT_TOKEN", "dummy-cortex-token")
     args = SimpleNamespace(
         platform_base="https://current.example",
         competition_id="competition-current")
@@ -98,66 +102,142 @@ def test_worker_platform_environment_contains_only_current_ctfy_config(
         args, "dummy-current-token", style="ctfy", token_env="CTFY_TOKEN")
 
     assert environment == {
-        "CTF_PLATFORM_AUTHORIZED": "1",
-        "CTF_PLATFORM_API_STYLE": "ctfy",
-        "CTF_PLATFORM_BASE_ENV": "CTFY_PLATFORM_URL",
+        "CTF_ROUTER_MANAGED_SUBMISSION": "1",
         "CTF_PLATFORM_TOKEN_ENV": "CTFY_TOKEN",
-        "CTFY_PLATFORM_URL": "https://current.example",
-        "CTFY_TOKEN": "dummy-current-token",
-        "CTF_PLATFORM_COMPETITION_ID": "competition-current",
-        "CTF_PLATFORM_DOC": str(document.resolve()),
+        "CTF_PLATFORM_BASE_ENV": "CTFY_PLATFORM_URL",
     }
     assert "BENCHMARK_TOKEN" not in environment
     assert "CORTEX_AGENT_TOKEN" not in environment
+    assert "CTF_PLATFORM_DOC" not in environment
 
 
-def test_worker_platform_environment_normalizes_relative_document(
-        tmp_path: Path, monkeypatch) -> None:
-    document = tmp_path / "docs" / "platform.md"
-    document.parent.mkdir()
-    document.write_text("platform API documentation\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CTF_PLATFORM_DOC", "docs/platform.md")
-    args = SimpleNamespace(platform_base="https://current.example",
-                           competition_id="")
+def test_submission_command_rejects_url_userinfo_but_accepts_urls_and_paths():
+    with pytest.raises(ValueError, match="URL userinfo"):
+        router_cli._parse_submission_command(
+            '["python", "adapter.py", "https://user:pass@host/submit"]')
+    with pytest.raises(ValueError, match="URL userinfo"):
+        router_cli._parse_submission_command(
+            '["python", "--endpoint=https://user@host/submit"]')
+    with pytest.raises(ValueError, match="malformed URI"):
+        router_cli._parse_submission_command(
+            '["python", "https://"]')
+    with pytest.raises(ValueError, match="malformed URI"):
+        router_cli._parse_submission_command(
+            '["python", "https:/host/submit"]')
+    with pytest.raises(ValueError, match="malformed URI"):
+        router_cli._parse_submission_command(
+            '["python", "ftp:/host/submit"]')
+    with pytest.raises(ValueError, match="credentials"):
+        router_cli._parse_submission_command(
+            '["python", "--token", "TEST_SECRET"]')
 
-    environment = router_cli._worker_platform_environment(
-        args, "dummy-current-token", style="legacy",
-        token_env="BENCHMARK_TOKEN")
-
-    assert environment["CTF_PLATFORM_DOC"] == str(document.resolve())
-
-
-@pytest.mark.parametrize("document_kind", ["missing", "nonexistent", "directory"])
-def test_worker_platform_environment_rejects_invalid_document(
-        tmp_path: Path, monkeypatch, document_kind: str) -> None:
-    if document_kind == "missing":
-        monkeypatch.delenv("CTF_PLATFORM_DOC", raising=False)
-    elif document_kind == "nonexistent":
-        monkeypatch.setenv("CTF_PLATFORM_DOC", str(tmp_path / "missing.md"))
-    else:
-        document = tmp_path / "directory"
-        document.mkdir()
-        monkeypatch.setenv("CTF_PLATFORM_DOC", str(document))
-    args = SimpleNamespace(platform_base="https://current.example",
-                           competition_id="")
-
-    with pytest.raises(ValueError, match="CTF_PLATFORM_DOC") as error:
-        router_cli._worker_platform_environment(
-            args, "DUMMY_PLATFORM_TOKEN", style="legacy",
-            token_env="BENCHMARK_TOKEN")
-
-    assert "DUMMY_PLATFORM_TOKEN" not in str(error.value)
+    assert router_cli._parse_submission_command(
+        '["python", "adapter.py", "https://host:8443/submit", "config/adapter.json"]') == (
+            "python", "adapter.py", "https://host:8443/submit",
+            "config/adapter.json")
 
 
-def test_worker_platform_environment_without_credentials_returns_empty(
+def test_custom_token_env_secret_reaches_both_event_redactors_without_leaking(
+        monkeypatch, tmp_path: Path, capsys) -> None:
+    token = "DUMMY_CUSTOM_ENV_VALUE_WITHOUT_SUFFIX"
+    token_env = "CUSTOM_PLATFORM_CREDENTIAL_SLOT"
+    status_path = tmp_path / "router-status.json"
+    monkeypatch.setenv(token_env, token)
+    captured = {}
+    sink_calls = []
+    real_board = router_cli.RouterBoard
+    real_supervisor = router_cli.RouterSupervisor
+
+    def board_factory(*args, **kwargs):
+        assert kwargs["redaction_secrets"] == (token,)
+        board = real_board(*args, **kwargs)
+        board.emit_event("direct_secret_probe", {
+            "nested": [{"raw": token}]})
+        captured["board"] = board
+        return board
+
+    class DummyPlatform:
+        base_url = "https://dummy.invalid"
+
+        def submit_normalized(self, _request):
+            raise AssertionError("the test must not submit")
+
+    class RecordingSupervisor:
+        def __init__(self, *args, **kwargs):
+            assert kwargs["redaction_secrets"] == (token,)
+            kwargs["event_sink"] = lambda kind, data: sink_calls.append(
+                (kind, data))
+            self.inner = real_supervisor(*args, **kwargs)
+            captured["supervisor"] = self.inner
+
+        def run(self, *, duration=None):
+            self.inner._emit("supervisor_secret_probe", {
+                "nested": [{"raw": token}]})
+            return self.inner.run(duration=duration)
+
+        def shutdown(self, *, close_containers=False):
+            result = self.inner.shutdown(close_containers=close_containers)
+            captured["events"] = self.inner.board.events()
+            return result
+
+    monkeypatch.setattr(router_cli, "RouterBoard", board_factory)
+    monkeypatch.setattr(router_cli, "RouterSupervisor", RecordingSupervisor)
+    monkeypatch.setattr(
+        router_cli, "_build_platform",
+        lambda _args, _token: DummyPlatform())
+
+    result = router_cli.main([
+        "--db", ":memory:", "--status", str(status_path),
+        "--platform-base", "https://dummy.invalid",
+        "--token-env", token_env, "--command", "python dummy_worker.py",
+        "--workers", "1", "--active-slots", "1", "--duration", "0",
+        "--keep-containers",
+    ])
+
+    output = capsys.readouterr()
+    assert result == 0
+    assert token not in output.out + output.err
+    assert token not in status_path.read_text(encoding="utf-8")
+    assert token not in repr(captured["board"])
+    assert token not in repr(captured["supervisor"])
+    assert all(token not in json.dumps(event, ensure_ascii=False)
+               for event in captured["events"])
+    assert all(token not in json.dumps(data, ensure_ascii=False)
+               for _kind, data in sink_calls)
+    assert any(kind == "direct_secret_probe" for kind, _payload
+               in ((event["kind"], event["payload"])
+                   for event in captured["events"]))
+    assert any(kind == "supervisor_secret_probe" for kind, _data in sink_calls)
+
+
+def test_external_submission_environment_keeps_configured_token_and_base(
         monkeypatch) -> None:
     monkeypatch.delenv("CTF_PLATFORM_DOC", raising=False)
-    args = SimpleNamespace(platform_base="https://legacy.example",
-                           competition_id="")
+    args = SimpleNamespace(
+        platform_base="https://ctfy.example/api", competition_id="comp-1")
 
-    environment = router_cli._worker_platform_environment(
-        args, "", style="legacy",
-        token_env="BENCHMARK_TOKEN")
+    environment = router_cli._submission_command_environment(
+        args, "dummy-token", style="ctfy", token_env="CTFY_TOKEN")
 
-    assert environment == {}
+    assert environment["CTFY_TOKEN"] == "dummy-token"
+    assert environment["CTFY_PLATFORM_URL"] == "https://ctfy.example/api"
+
+
+def test_dry_run_reports_external_transport_without_echoing_argv(
+        tmp_path: Path) -> None:
+    args = router_cli.build_parser().parse_args([
+        "--dry-run", "--db", str(tmp_path / "board.sqlite3"),
+        "--submission-command", '["python", "adapter.py"]'])
+    args._submission_argv = router_cli._parse_submission_command(
+        args.submission_command)
+    board = RouterBoard(str(tmp_path / "board.sqlite3"))
+    try:
+        summary = router_cli._dry_run_summary(
+            board, args, token_present=False, token_env="BENCHMARK_TOKEN",
+            api_style="legacy")
+    finally:
+        board.close()
+
+    assert summary["submission_transport"] == "external_command"
+    assert summary["submission_command_configured"] is True
+    assert "adapter.py" not in repr(summary)

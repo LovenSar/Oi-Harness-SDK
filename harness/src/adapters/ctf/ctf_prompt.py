@@ -138,22 +138,22 @@ def _scope_mode_lines(task: Mapping[str, Any]) -> list[str]:
     return []
 
 
-def _authorized_platform_worker(worker: bool) -> bool:
-    return worker and os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1"
+def _router_managed_worker(worker: bool) -> bool:
+    return (worker
+            and os.environ.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1")
 
 
 def _worker_platform_lines(worker: bool) -> list[str]:
-    if not _authorized_platform_worker(worker):
-        return []
-    return [
-        "",
-        "## Platform submission",
-        "Read the official platform API documentation at the path in $CTF_PLATFORM_DOC before submitting.",
-        "Use bash and curl according to that documentation. CTF_PLATFORM_BASE_ENV and CTF_PLATFORM_TOKEN_ENV name the environment variables containing the base URL and token; use Bash indirect expansion to reference their values without printing the token.",
-        "record_answer stores a local candidate only. It does not submit an answer or mean the platform accepted it.",
-        "The Router manages platform challenge listing and container start/close. Do not start or close containers yourself.",
-        "Continue until the platform confirms every answer is accepted, then reply exactly: DONE.",
-    ]
+    if _router_managed_worker(worker):
+        return [
+            "", "## Router-managed flag submission",
+            "Report each evidence-supported answer with record_answer as a candidate.",
+            "The Router alone submits candidates. Do not use bash, curl, browser requests, or another tool to submit answers.",
+            "Do not read platform credentials or platform API documentation; they are not available to this Worker.",
+            "record_answer and local verification do not mean the platform accepted an answer.",
+            "A candidate, a complete candidate list, or a DONE response must never be reported as solved.",
+        ]
+    return []
 
 
 def _instance_lines(task: Mapping[str, Any], workspace: Path, work: str,
@@ -169,9 +169,9 @@ def _instance_lines(task: Mapping[str, Any], workspace: Path, work: str,
         lines.append("**Published target endpoints**: " + json.dumps(task["target_endpoints"], ensure_ascii=False)[:4000])
     if (workspace / "instance_status.json").is_file():
         lines.append(f"Full launch status is in {work}/instance_status.json.")
-    if _authorized_platform_worker(worker):
-        lines.append("The Router manages this instance's lifecycle; follow the "
-                     "platform documentation for answer submission.")
+    if _router_managed_worker(worker):
+        lines.append("The Router manages this instance's lifecycle and flag submission. "
+                     "Report candidates with record_answer; do not submit them yourself.")
     elif worker:
         lines.append("Record answers with record_answer for local verification.")
     else:
@@ -211,10 +211,10 @@ def _questions_lines(task: Mapping[str, Any], worker: bool) -> list[str]:
             _question_line(q, worker=worker) for q in questions),
         "",
         "## Answer handling",
-        ("Record each concrete answer with record_answer as a local candidate; "
-         "this does not mean the platform accepted it. Submit using bash/curl "
-         "as documented at $CTF_PLATFORM_DOC."
-         if _authorized_platform_worker(worker) else
+        ("Record each evidence-supported answer with record_answer as a candidate. "
+         "The Router submits it; do not submit through bash/curl. Candidate recording "
+         "does not mean the platform accepted it."
+         if _router_managed_worker(worker) else
          "Record each concrete answer with record_answer for local grading."
          if worker else
          "Submit through the platform's own endpoint as its documentation "
@@ -321,8 +321,8 @@ def _tool_lines(deps: PromptDeps, work: str) -> list[str]:
         'read_files: {"tool":"read_files","paths":["a.txt","dir/b.bin"],"max_chars":12000} '
         'reads several workspace files in one call and returns one bounded preview.',
         ('record_answer: {"tool":"record_answer","question_id":"...","answer":"..."} '
-         'stores a local candidate in result.json; it does not submit or indicate '
-         'platform acceptance.' if _authorized_platform_worker(deps.worker) else
+         'stores a local candidate in result.json; Router submission is separate.'
+         if _router_managed_worker(deps.worker) else
          'record_answer: {"tool":"record_answer","question_id":"...","answer":"..."} '
          'records an answer for local grading.'),
         *platform_tool_lines(deps),
@@ -356,7 +356,8 @@ def _tool_lines(deps: PromptDeps, work: str) -> list[str]:
     return lines
 
 
-def rules_lines(*, local_worker: bool = False) -> list[str]:
+def rules_lines(*, local_worker: bool = False,
+                router_managed_worker: bool = False) -> list[str]:
     common = [
         "",
         "## Rules",
@@ -364,7 +365,13 @@ def rules_lines(*, local_worker: bool = False) -> list[str]:
         "2. NEVER GIVE UP until the flag is CORRECT.",
         "3. Ignore placeholder flags (CTF{flag}).",
     ]
-    if local_worker:
+    if router_managed_worker:
+        completion = [
+            "4. Record only answers supported by challenge evidence with record_answer; never brute-force answers.",
+            "5. The Router submits candidates. Do not submit with bash/curl and do not read platform credentials or documentation.",
+            "6. Candidate discovery, local verifier acceptance, and DONE do not prove platform acceptance; do not report solved.",
+        ]
+    elif local_worker:
         completion = [
             "4. Record only answers supported by challenge evidence with record_answer for local grading; never brute-force answers.",
             "5. If the local verifier rejects an answer, keep investigating and record a corrected answer.",
@@ -489,8 +496,8 @@ def build_system_prompt(task: Mapping[str, Any], seed: Mapping[str, Any],
     lines += challenge_section_lines(task, seed, trials, workspace, work, deps)
     lines += _tool_lines(deps, work)
     lines += rules_lines(
-        local_worker=(deps.worker
-                      and not _authorized_platform_worker(deps.worker)))
+        local_worker=(deps.worker and not _router_managed_worker(deps.worker)),
+        router_managed_worker=_router_managed_worker(deps.worker))
     lines += efficiency_lines()
     lines += parallelism_lines()
     return "\n".join(lines)

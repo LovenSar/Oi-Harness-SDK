@@ -18,6 +18,7 @@ leases without repeating start, close, or submit calls.
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import os
 import re
@@ -47,7 +48,7 @@ from oi_core.tasks.protocol import (
 )
 
 from adapters.ctf.ctf_router import stagnation
-from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.board import RouterBoard, redact_event_payload
 from adapters.ctf.ctf_router.contracts import (
     ACTION_ASSIGN, ACTION_CLOSE, ACTION_CONTINUE, ACTION_EXTEND, ACTION_HANDOFF,
     ACTION_PARK, ACTION_VERIFY, BoardError, CHALLENGE_CLOSED, CHALLENGE_LEASED,
@@ -69,7 +70,8 @@ from adapters.ctf.ctf_router.reviewer import (
 from adapters.ctf.ctf_router.context import RouterContextCompressor
 from adapters.ctf.ctf_router.handoff import HandoffViolation, build_dossier, validate_new_intent
 from adapters.ctf.ctf_router.platform import (
-    ERROR_AUTH, ERROR_CAPACITY, ERROR_INVALID_STATE, ERROR_PAUSED,
+    ERROR_AUTH, ERROR_CAPACITY, ERROR_DUPLICATE, ERROR_INVALID_STATE,
+    ERROR_NETWORK, ERROR_PAUSED,
     ERROR_RATE_LIMIT, ERROR_TASK_FINISHED, ERROR_UNKNOWN, PlatformError,
 )
 from adapters.ctf.ctf_router.scheduler import Scheduler
@@ -78,11 +80,13 @@ from adapters.ctf.ctf_router.supervisor_support import (
     NOT_RUNNING_RE, add_artifacts, capacity_limit, challenge_metadata,
     close_recorded, container_maybe_running, handoff_intent_fields,
     handoff_recorded, lease_seconds, queue_report_flags, store_report_facts,
+    process_is_alive, process_start_token,
 )
 from adapters.ctf.ctf_router.verifier import (
-    FLAG_CORRECT_KIND, VERIFY_DUPLICATE, VERIFY_INVALID,
+    FLAG_CORRECT_KIND, VERIFY_AUTH_ERROR, VERIFY_DUPLICATE, VERIFY_INVALID,
+    VERIFY_PROTOCOL_ERROR, VERIFY_RETRYABLE, VERIFY_RETRY_EXHAUSTED,
     VERIFY_PLATFORM_ERROR, VERIFY_TASK_FINISHED, VERIFY_UNCONFIRMED,
-    VERIFY_WRONG, FlagVerifier, VerificationResult,
+    VERIFY_UNKNOWN, VERIFY_WRONG, FlagVerifier, VerificationResult,
 )
 from adapters.ctf.ctf_router.worker import (
     DEFAULT_PARENT_ID, WorkerHandle, WorkerTask, safe_challenge_dir_name,
@@ -94,7 +98,24 @@ if _REPO_ROOT.name == "src" and _REPO_ROOT.parent.name == "harness":
 DEFAULT_TICK_SECONDS = 2.0
 DEFAULT_STARTUP_GRACE_SECONDS = 30.0
 DEFAULT_CAPACITY_BACKOFF_SECONDS = 10.0
+TEMP_SUBMISSION_LEASE_TTL_SECONDS = 120.0
+ROUTER_PROCESS_LEASE_TTL_SECONDS = 30.0
 MAX_STORED_REPORTS = 50
+_SUBMISSION_INSTANCE_EVENT_CATEGORIES = frozenset({
+    ERROR_AUTH, ERROR_CAPACITY, ERROR_DUPLICATE, ERROR_INVALID_STATE,
+    ERROR_NETWORK, ERROR_PAUSED, ERROR_RATE_LIMIT, ERROR_TASK_FINISHED,
+    ERROR_UNKNOWN, "start_failed", "close_failed", "close_unavailable",
+    "instance_not_ready", "board_state_unavailable", "lease_release_failed",
+})
+
+
+def _safe_submission_event_category(value: Any, fallback: str) -> str:
+    category = str(value or "")
+    if category in _SUBMISSION_INSTANCE_EVENT_CATEGORIES:
+        return category
+    return fallback
+
+
 # Phase 1 has no context compactor, so only extreme pressure forces a handoff.
 CONTEXT_HANDOFF_RATIO = 0.95
 # Aim below the historical median without ever handing out a tiny budget.
@@ -125,9 +146,6 @@ SCOUT_ANGLES = (
     "draft a concrete solve path with verification checkpoints",
     "challenge assumptions and test alternative interpretations",
 )
-# A local flag waiting for submission may reclaim an interactive slot only
-# after that solver has stopped producing progress for this long.
-SUBMISSION_PREEMPT_GRACE_SECONDS = 90.0
 # Competition sessions are separated by short pauses. Probe the next session
 # periodically without counting failed starts against every challenge.
 COMPETITION_PAUSED_RETRY_SECONDS = 60.0
@@ -185,7 +203,8 @@ class RouterSupervisor:
                  reviewer_interval: float = 600.0,
                  mailbox: Any = None,
                  event_sink=None,
-                 worker_capacity: CapacityDecision | None = None):
+                 worker_capacity: CapacityDecision | None = None,
+                 redaction_secrets: Iterable[str] = ()):
         max_workers = int(max_workers)
         active_slots = int(active_slots)
         auto_workers = max_workers <= 0
@@ -205,6 +224,29 @@ class RouterSupervisor:
         if float(tick_seconds) <= 0:
             raise ValueError("tick_seconds must be positive")
         self.board, self.scheduler = board, scheduler
+        self._router_process_pid = os.getpid()
+        self._router_process_token = process_start_token(self._router_process_pid)
+        if not self._router_process_token:
+            raise BoardError("Router process identity could not be verified")
+        self._router_process_owner = "router-{}-{}".format(
+            self._router_process_pid,
+            hashlib.sha256(self._router_process_token.encode("utf-8")).hexdigest()[:16])
+        previous_owner = board.router_process_lease()
+        expected_owner = None
+        if (previous_owner is not None
+                and previous_owner.get("owner_id") != self._router_process_owner):
+            alive = process_is_alive(
+                int(previous_owner.get("pid") or 0),
+                str(previous_owner.get("process_token") or ""))
+            if alive is not False:
+                raise BoardError("another Router process is alive or cannot be checked")
+            expected_owner = str(previous_owner.get("owner_id") or "")
+        if not board.claim_router_process_lease(
+                self._router_process_owner, self._router_process_pid,
+                self._router_process_token, now=time.time(),
+                lease_seconds=ROUTER_PROCESS_LEASE_TTL_SECONDS,
+                expected_owner_id=expected_owner):
+            raise BoardError("Router process lease is owned by another process")
         if auto_workers and hasattr(self.scheduler, "worker_slots"):
             self.scheduler.worker_slots = max_workers
         try:
@@ -221,6 +263,11 @@ class RouterSupervisor:
         self.work_root = Path(work_root)
         self._clock, self._sleep = clock, sleep
         self._event_sink = event_sink
+        if isinstance(redaction_secrets, str):
+            redaction_secrets = (redaction_secrets,)
+        self._redaction_secrets = tuple(
+            secret for secret in redaction_secrets
+            if isinstance(secret, str) and secret)
         self._capacity_backoff_seconds = float(capacity_backoff_seconds)
         self._startup_grace_seconds = float(startup_grace_seconds)
         self.worker_timeout_seconds = (float(worker_timeout_seconds)
@@ -339,7 +386,7 @@ class RouterSupervisor:
         # challenge so the submission path may start a temporary instance
         # instead of deferring forever on container_not_ready.
         self._submission_recovery: set[str] = set()
-        self._submission_leases: dict[str, str] = {}
+        self._pending_submission_closes: dict[str, str] = {}
         self._local_cache: dict[str, str] = {}
         self._replay_codes = frozenset(
             part.strip() for part in
@@ -370,6 +417,7 @@ class RouterSupervisor:
     # public loop
     # ------------------------------------------------------------------
     def tick(self) -> dict[str, Any]:
+        self._renew_router_process_lease()
         self._ticks += 1
         # Tunnel installation and DNS probing are synchronous on Windows.
         # One setup per tick keeps the heartbeat well inside the watchdog's
@@ -377,43 +425,81 @@ class RouterSupervisor:
         self._vpn_setup_budget = 1
         summary = {"tick": self._ticks, "synced": 0, "reports": 0, "verified": 0,
                    "decisions": 0, "closed": 0, "started": 0, "halted": ""}
+        if self._halted_reason and self._finish_halted_tick(summary):
+            return summary
         self._set_phase("sync")
         summary["synced"] = self.sync_challenges()
         self._resume_after_finish()
+        if self._task_finished:
+            self._stop_all_workers("task_finished")
+        if self._finish_halted_tick(summary):
+            return summary
         self._drain_provisioning()
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("recover")
         self._recover()
+        if self._finish_halted_tick(summary):
+            return summary
         self.reap()
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("poll")
         summary["reports"] = self.poll_workers()
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("verify")
         summary["verified"] = len(self.verify())
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("decide")
         summary["decisions"] = len(self.decide())
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("review")
         review = self._reviewer_pass()
         summary["reviewed"] = int(bool(review.get("called")))
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("close")
         summary["closed"] = self.close_finished()
+        if self._finish_halted_tick(summary):
+            return summary
         self._finalize_dead_handles()
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("fill")
-        if not self._halted_reason and not self._task_finished:
-            summary["started"] = self.fill_slots()
-            # Scouts read descriptions and attachments without a platform
-            # slot, so they must keep running while a capacity backoff blocks
-            # instance starts. fill_slots can return before reaching its old
-            # scout pass; this call is deliberately outside that guard.
-            if self.scheduler.global_allows():
-                summary["started"] += self._fill_scouts()
+        summary["started"] = self.fill_slots()
+        if self._finish_halted_tick(summary):
+            return summary
+        # Scouts read descriptions and attachments without a platform slot,
+        # so they must keep running while a capacity backoff blocks starts.
+        if self.scheduler.global_allows():
+            summary["started"] += self._fill_scouts()
+            if self._finish_halted_tick(summary):
+                return summary
         if (self._task_finished or self._board_complete()
                 or not self._has_actionable_challenge()
                 or len(self.board.active_leases()) < self.active_slots):
             self._reaudit_if_idle()
-        summary["halted"] = self._halted_reason
+            if self._finish_halted_tick(summary):
+                return summary
         self._flush_worker_work()
+        if self._finish_halted_tick(summary):
+            return summary
         self._set_phase("tick_done")
         self._write_status()
         return summary
+
+    def _finish_halted_tick(self, summary: dict[str, Any]) -> bool:
+        reason = self._halted_reason or (
+            "task_finished" if self._task_finished else "")
+        if not reason:
+            return False
+        summary["halted"] = reason
+        self._set_phase("tick_done")
+        self._write_status()
+        return True
 
     def run(self, duration: float | None = None,
             max_ticks: int | None = None) -> dict[str, Any]:
@@ -449,15 +535,39 @@ class RouterSupervisor:
         self._stop_requested = True
         self._finished = True
         self._set_phase("stopping")
-        codes = {lease.challenge_code for lease in self.board.active_leases()}
-        for worker_id in list(self._handles):
-            self._stop_handle(worker_id, "router_shutdown", release_lease=True)
+        codes = {lease.challenge_code for lease in self.board.active_leases()
+                 if not lease.worker_id.startswith("submission:")}
+        self._stop_all_workers("router_shutdown")
         if close_containers:
             for code in sorted(codes):
                 try:
                     self.platform.close(code)
                 except PlatformError as exc:
                     self._handle_platform_error("close", exc, code=code)
+            submission_leases = {
+                lease.lease_id: lease
+                for lease in self.board.active_leases()
+                if lease.worker_id.startswith("submission:")}
+            for lease in submission_leases.values():
+                owner = self.board.submission_instance_owner(lease.lease_id)
+                if owner is None:
+                    if lease.lease_id not in self._pending_submission_closes:
+                        self._emit("submission_lease_owner_unknown", {
+                            "challenge_code": lease.challenge_code,
+                            "lease_id": lease.lease_id})
+                        continue
+                elif (owner.get("owner_id") != self._router_process_owner
+                      and process_is_alive(
+                          int(owner.get("pid") or 0),
+                          str(owner.get("process_token") or "")) is not False):
+                    continue
+                code = self._pending_submission_closes.get(
+                    lease.lease_id, lease.challenge_code)
+                try:
+                    self._end_temporary_submission_instance(
+                        code, lease, reason="router_shutdown_submission")
+                except Exception:
+                    pass
         teardown_vpn_tunnels(self._vpn, run_command=subprocess.run)
         self._emit("router_shutdown", {"close_containers": bool(close_containers)})
         self._set_phase("stopped")
@@ -534,6 +644,8 @@ class RouterSupervisor:
                 # whatever solve time it exposes.
                 self._record_median_result(local.code)
         self._reap_orphans(remote)
+        if self._halted_reason or self._task_finished:
+            return changed
         self._emit("challenges_synced", {
             "remote": len(remote), "changed": changed, "solved": solved_now})
         return changed
@@ -545,6 +657,8 @@ class RouterSupervisor:
         and consume one of the platform's active slots. ``close_finished`` only
         handles terminal challenges; this pass handles the remaining orphans.
         """
+        if self._halted_reason or self._task_finished:
+            return 0
         active = {lease.challenge_code for lease in self.board.active_leases()}
         # Scouts read local copies and own no instance. Treating them as busy
         # kept expired containers alive and consumed the team's three slots.
@@ -572,6 +686,8 @@ class RouterSupervisor:
                     receipt = {"closed": True, "already_stopped": True}
                 else:
                     self._handle_platform_error("close", exc, code=code)
+                    if self._halted_reason or self._task_finished:
+                        return reaped
                     continue
             self.board.upsert_challenges([replace(
                 item, container_status="stopped", container_addr=None)])
@@ -603,7 +719,8 @@ class RouterSupervisor:
     # fill
     # ------------------------------------------------------------------
     def fill_slots(self) -> int:
-        if self._halted_reason or self._now() < self._capacity_until:
+        if (self._halted_reason or self._task_finished
+                or self._now() < self._capacity_until):
             return 0
         if not self.scheduler.global_allows():
             self._emit("global_budget_exhausted", self.scheduler.global_remaining())
@@ -692,6 +809,8 @@ class RouterSupervisor:
                     self.board.release_lease(
                         lease.lease_id, reason=f"start_failed:{exc.category}")
                 self._handle_platform_error("start", exc, code=code)
+                if self._halted_reason or self._task_finished:
+                    return started
                 break
             if not ready:
                 # The lease stays with this worker while the platform starts
@@ -725,6 +844,8 @@ class RouterSupervisor:
                 self._fresh_leases.discard(lease.lease_id)
             self.metrics["started"] += 1
             started += 1
+        if self._halted_reason or self._task_finished:
+            return started
         started += self._fill_local_solvers(local_codes)
         return started
 
@@ -908,89 +1029,12 @@ class RouterSupervisor:
                 continue
             code = str(getattr(handle, "challenge_code", ""))
             if (self._pending.get(code)
-                    or self._submission_leases.get(code)
                     or self._last_report.get(code) == REPORT_PROGRESS):
                 continue
             if now - self._progress_at.get(code, now) < 30.0:
                 continue
             return worker_id
         return None
-
-    def _preemptible_solver(self) -> str | None:
-        """Return the least productive interactive solver for submission.
-
-        Only workers that still hold an active lease can free a platform
-        slot. A worker with a pending flag, a submission lease, or a recent
-        progress report is protected. Among the rest, the one with the most
-        consecutive no-progress reports and the longest quiet period goes
-        first.
-        """
-        now = self._now()
-        leased = {lease.worker_id: lease for lease in self.board.active_leases()}
-        candidates: list[tuple[int, float, str]] = []
-        for worker_id, handle in self._handles.items():
-            task = getattr(handle, "task", None)
-            if str(getattr(task, "mode", "")) != "solve":
-                continue
-            if worker_id not in leased:
-                continue
-            code = str(getattr(handle, "challenge_code", ""))
-            if (self._pending.get(code)
-                    or self._submission_leases.get(code)
-                    or self._last_report.get(code) == REPORT_PROGRESS):
-                continue
-            quiet = now - self._progress_at.get(code, now)
-            if quiet < SUBMISSION_PREEMPT_GRACE_SECONDS:
-                continue
-            candidates.append(
-                (int(self._no_progress.get(code, 0)), quiet, worker_id))
-        if not candidates:
-            return None
-        return max(candidates)[2]
-
-    def _preempt_solver_for_submission(self, worker_id: str,
-                                       submission_code: str) -> bool:
-        """Close one quiet interactive instance and free its lease.
-
-        The container is closed before the lease is released so a platform
-        capacity limit actually sees the slot become available. If the close
-        fails, the solver keeps running and the submission stays deferred.
-        """
-        handle = self._handles.get(worker_id)
-        if handle is None:
-            return False
-        code = str(getattr(handle, "challenge_code", ""))
-        challenge = self.board.get_challenge(code)
-        if challenge is None:
-            return False
-        if container_maybe_running(challenge):
-            try:
-                receipt = self.platform.close(code)
-            except PlatformError as exc:
-                if (exc.category == ERROR_INVALID_STATE
-                        and NOT_RUNNING_RE.search(exc.message)):
-                    receipt = {"closed": True, "already_stopped": True}
-                else:
-                    self._handle_platform_error("close", exc, code=code)
-                    return False
-            self.board.upsert_challenges([replace(
-                challenge, container_status="stopped", container_addr=None)])
-            self._emit("platform_close", {
-                "challenge_code": code, "ok": True,
-                "status": challenge.status,
-                "already_stopped": bool(receipt.get("already_stopped")),
-                "reason": "submission_preemption"})
-        self._stop_handle(worker_id, "reclaimed_for_submission",
-                          release_lease=True)
-        self.metrics["preempted_for_submission"] = (
-            self.metrics.get("preempted_for_submission", 0) + 1)
-        self._emit("submission_preempted", {
-            "challenge_code": code, "worker_id": worker_id,
-            "submission_challenge": submission_code,
-            "quiet_seconds": round(
-                self._now() - self._progress_at.get(code, self._now()), 1),
-            "no_progress_reports": int(self._no_progress.get(code, 0))})
-        return True
 
     def _local_candidate_codes(self) -> set[str]:
         codes: set[str] = set()
@@ -1111,7 +1155,6 @@ class RouterSupervisor:
                     return 1
                 if (self._pending.get(code)
                         or code in self._submission_recovery
-                        or code in self._submission_leases
                         or code in self._handoff_codes):
                     return 2
                 return 3
@@ -1733,75 +1776,319 @@ class RouterSupervisor:
     # verify
     # ------------------------------------------------------------------
     def verify(self, codes: Iterable[str] | None = None) -> list[VerificationResult]:
+        if self._task_finished or self._halted_reason:
+            return []
+        self._renew_router_process_lease()
         allowed = {str(code) for code in codes} if codes is not None else None
         results: list[VerificationResult] = []
+        processed_submissions: set[str] = set()
         for code, pending in list(self._pending.items()):
             if allowed is not None and code not in allowed:
                 continue
             challenge = self.board.get_challenge(code)
-            if challenge is None or challenge.status in TERMINAL_CHALLENGE_STATUSES:
+            if (challenge is None
+                    or challenge.status in TERMINAL_CHALLENGE_STATUSES):
                 self._pending.pop(code, None)
-                self._release_submission_lease(code)
                 continue
-            # 候选记录不依赖平台提交槽：worker 自己提交，verifier 只记候选，
-            # 不借用提交槽或启动临时实例，避免槽满时阻塞候选入账。
-            remaining = []
             handle = self._handle_for_challenge(code)
             worker_id = getattr(handle, "worker_id", "") if handle else ""
-            for candidate in list(pending):
+            candidates = list(pending)
+            for index, candidate in enumerate(candidates):
                 result = self.verifier.submit(
-                    code, candidate, worker_artifacts=self._artifacts.get(code, ()),
-                    worker_id=worker_id)
+                    code, candidate,
+                    worker_artifacts=self._artifacts.get(code, ()),
+                    worker_id=worker_id,
+                    before_submit=self._prepare_submission_instance)
                 results.append(result)
-                if result.accepted and code in self._replay_codes:
-                    question_id = str(result.question_id or "flag")
-                    accepted = self._replay_accepted.setdefault(code, set())
-                    accepted.add(question_id)
-                    current = self.board.get_challenge(code)
-                    if (current is not None
-                            and len(accepted) >= max(1, int(current.flag_count or 1))):
-                        self._replay_done.add(code)
-                if result.accepted:
-                    if result.status != VERIFY_DUPLICATE:
-                        self.metrics["submits"] += 1
-                    self._worker_failures[code] = 0
-                    self._restart_blocked.pop(code, None)
-                    self._record_median_result(code)
-                    if result.solved:
-                        self.metrics["solved"] += 1
-                        self._local_codes.discard(code)
-                        self._submission_recovery.discard(code)
-                        self._archive_solved_case(code)
-                        self._stop_workers(code, reason="solved_by_receipt")
-                        self._emit("router_decision", RouterDecision(
-                            action=ACTION_CLOSE, challenge_code=code,
-                            worker_id=worker_id,
-                            reason="platform_receipt").to_dict())
-                elif result.status == VERIFY_TASK_FINISHED:
-                    self._halt("task_finished", result.reason)
-                elif result.status == VERIFY_UNCONFIRMED:
-                    # 提交由 worker 自己完成；router 只记录候选，不惩罚、不重试。
-                    self._worker_failures[code] = 0
-                    self._emit("flag_candidate_recorded", {
-                        "challenge_code": code,
-                        "question_id": result.question_id,
-                        "note": "worker submits it on the platform itself"})
-                elif result.status == VERIFY_PLATFORM_ERROR and result.retryable:
-                    remaining.append(candidate)
-                else:
-                    self._penalize_rejected_flag(code, worker_id, result)
-                    self._emit("flag_invalid", {
-                        "challenge_code": code, "question_id": result.question_id,
-                        "reason": result.reason[:300]})
-            if remaining:
-                self._pending[code] = remaining
+                if result.submission_id:
+                    processed_submissions.add(result.submission_id)
+                self._handle_verification_result(code, worker_id, result)
+                if self._task_finished or self._halted_reason:
+                    if index + 1 < len(candidates):
+                        self._pending[code] = candidates[index + 1:]
+                    break
             else:
                 self._pending.pop(code, None)
                 self._submission_recovery.discard(code)
-                self._release_submission_lease(code)
+            if self._task_finished or self._halted_reason:
+                return results
+        for result in self.verifier.recover(
+                allowed, exclude_submission_ids=processed_submissions,
+                before_submit=self._prepare_submission_instance):
+            results.append(result)
+            self._handle_verification_result(
+                result.challenge_code, result.source_worker, result)
+            if self._task_finished or self._halted_reason:
+                break
+        if self._task_finished or self._halted_reason:
+            return results
         if self._replay_codes:
             self._replay_done.update(self._replay_completed())
         return results
+
+    def _prepare_submission_instance(self, request):
+        """Prepare an instance only after the submission claim exists."""
+        code = str(request.challenge_code)
+        if self._submission_challenge_is_terminal(code):
+            return False, None
+        ready_check = getattr(self.platform, "submission_instance_ready", None)
+        if (not callable(ready_check)
+                or self.verifier.coordinator.adapter is None):
+            return True, None
+        try:
+            if ready_check(code):
+                if self._submission_challenge_is_terminal(code):
+                    return False, None
+                return True, None
+        except Exception:
+            pass
+        lease, ready = self._begin_temporary_submission_instance(code)
+        if not ready or lease is None:
+            return False, None
+        def cleanup():
+            return self._end_temporary_submission_instance(
+                code, lease, reason="submission_complete")
+        return True, cleanup
+
+    def _begin_temporary_submission_instance(self, challenge_code: str):
+        """Reserve a free slot and synchronously prepare one CTFy instance."""
+        code = str(challenge_code)
+        if self._submission_challenge_is_terminal(code):
+            return None, False
+        try:
+            slot_limit = min(
+                self.active_slots,
+                int(getattr(self.board, "lease_limit", self.active_slots)))
+            self.board.lease_limit = slot_limit
+            if len(self.board.active_leases()) >= slot_limit:
+                return None, False
+            worker_id = (f"submission:{self._router_process_owner}:"
+                         f"{uuid4().hex}")
+            lease = self.board.acquire_lease(
+                code, worker_id, ttl_seconds=TEMP_SUBMISSION_LEASE_TTL_SECONDS,
+                process_owner_id=self._router_process_owner,
+                process_pid=self._router_process_pid,
+                process_token=self._router_process_token)
+        except (BoardError, LeaseConflictError, LeaseLimitError):
+            return None, False
+        if self._submission_challenge_is_terminal(code):
+            self._release_submission_lease_locally(
+                code, lease, reason="terminal_before_submission_start")
+            return None, False
+        try:
+            receipt = self.platform.start(code)
+        except Exception as exc:
+            try:
+                self._end_temporary_submission_instance(
+                    code, lease, reason="submission_instance_start_failed")
+            except Exception:
+                pass
+            category = _safe_submission_event_category(
+                getattr(exc, "category", ""), "start_failed")
+            self._emit("submission_instance_unavailable", {
+                "challenge_code": code, "error_category": category})
+            return None, False
+        if self._submission_challenge_is_terminal(code):
+            try:
+                self._end_temporary_submission_instance(
+                    code, lease, reason="terminal_after_submission_start")
+            except Exception:
+                pass
+            return None, False
+        ready_check = getattr(self.platform, "submission_instance_ready", None)
+        if callable(ready_check):
+            try:
+                ready = bool(ready_check(code))
+            except Exception:
+                ready = False
+            if not ready:
+                try:
+                    self._end_temporary_submission_instance(
+                        code, lease, reason="submission_instance_not_ready")
+                except Exception:
+                    pass
+                self._emit("submission_instance_unavailable", {
+                    "challenge_code": code,
+                    "error_category": "instance_not_ready"})
+                return None, False
+        if self._submission_challenge_is_terminal(code):
+            try:
+                self._end_temporary_submission_instance(
+                    code, lease, reason="terminal_after_submission_readiness")
+            except Exception:
+                pass
+            return None, False
+        try:
+            challenge = self.board.get_challenge(code)
+            terminal_after_state_read = (
+                challenge is None
+                or challenge.status in TERMINAL_CHALLENGE_STATUSES)
+            if not terminal_after_state_read:
+                receipt = receipt if isinstance(receipt, Mapping) else {}
+                self.board.upsert_challenges([replace(
+                    challenge,
+                    container_status=str(receipt.get("container_status")
+                                         or "available"),
+                    container_addr=(receipt.get("container_addr")
+                                    or receipt.get("address")
+                                    or challenge.container_addr))])
+                terminal_after_state_read = (
+                    self._submission_challenge_is_terminal(code))
+        except Exception:
+            terminal_after_state_read = False
+            state_unavailable = True
+        else:
+            state_unavailable = False
+        if terminal_after_state_read:
+            try:
+                self._end_temporary_submission_instance(
+                    code, lease, reason="terminal_after_submission_state")
+            except Exception:
+                pass
+            return None, False
+        if state_unavailable:
+            try:
+                self._end_temporary_submission_instance(
+                    code, lease, reason="submission_instance_state_unavailable")
+            except Exception:
+                pass
+            self._emit("submission_instance_unavailable", {
+                "challenge_code": code,
+                "error_category": "board_state_unavailable"})
+            return None, False
+        self._emit("submission_instance_ready", {
+            "challenge_code": code, "lease_id": lease.lease_id})
+        return lease, True
+
+    def _submission_challenge_is_terminal(self, challenge_code: str) -> bool:
+        """Fail closed when terminal state cannot be confirmed locally."""
+        try:
+            challenge = self.board.get_challenge(str(challenge_code))
+        except Exception:
+            return True
+        return (challenge is None
+                or challenge.status in TERMINAL_CHALLENGE_STATUSES)
+
+    def _release_submission_lease_locally(self, challenge_code: str, lease,
+                                          *, reason: str) -> bool:
+        """Release a temporary lease without contacting a terminal platform."""
+        try:
+            return self.board.release_lease(lease.lease_id, reason=reason)
+        except Exception:
+            self._emit("submission_instance_unavailable", {
+                "challenge_code": str(challenge_code),
+                "error_category": "lease_release_failed"})
+            return False
+
+    def _end_temporary_submission_instance(self, challenge_code: str,
+                                           lease, *, reason: str) -> bool:
+        code = str(challenge_code)
+        closed = False
+        close = getattr(self.platform, "close", None)
+        if callable(close):
+            try:
+                close(code)
+                closed = True
+            except PlatformError as exc:
+                if (exc.category == ERROR_INVALID_STATE
+                        and NOT_RUNNING_RE.search(str(exc))):
+                    closed = True
+                else:
+                    category = _safe_submission_event_category(
+                        getattr(exc, "category", ""), "close_failed")
+                    self._emit("submission_instance_close_failed", {
+                        "challenge_code": code, "error_category": category})
+            except Exception as exc:
+                category = _safe_submission_event_category(
+                    getattr(exc, "category", ""), "close_failed")
+                self._emit("submission_instance_close_failed", {
+                    "challenge_code": code, "error_category": category})
+        else:
+            self._emit("submission_instance_close_failed", {
+                "challenge_code": code,
+                "error_category": "close_unavailable"})
+        if not closed:
+            self._pending_submission_closes[lease.lease_id] = code
+            renewed = self.board.renew_lease(
+                lease.lease_id, ttl_seconds=TEMP_SUBMISSION_LEASE_TTL_SECONDS,
+                now=self._now())
+            if not renewed:
+                raise BoardError("temporary submission lease could not be retained")
+            return False
+        released = self.board.release_lease(lease.lease_id, reason=reason)
+        if not released:
+            self._pending_submission_closes[lease.lease_id] = code
+            renewed = self.board.renew_lease(
+                lease.lease_id, ttl_seconds=TEMP_SUBMISSION_LEASE_TTL_SECONDS,
+                now=self._now())
+            if not renewed:
+                raise BoardError("temporary submission lease could not be retained")
+            return False
+        self._pending_submission_closes.pop(lease.lease_id, None)
+        if closed:
+            challenge = self.board.get_challenge(code)
+            if challenge is not None:
+                self.board.upsert_challenges([replace(
+                    challenge, container_status="stopped", container_addr=None)])
+        return True
+
+    def _handle_verification_result(self, code: str, worker_id: str,
+                                    result: VerificationResult) -> None:
+        if result.accepted:
+            if result.status != VERIFY_DUPLICATE:
+                self.metrics["submits"] += 1
+            self._worker_failures[code] = 0
+            self._restart_blocked.pop(code, None)
+            self._record_median_result(code)
+            if result.accepted and code in self._replay_codes:
+                question_id = str(result.question_id or "flag")
+                accepted = self._replay_accepted.setdefault(code, set())
+                accepted.add(question_id)
+                current = self.board.get_challenge(code)
+                if (current is not None
+                        and len(accepted) >= max(1, int(current.flag_count or 1))):
+                    self._replay_done.add(code)
+            if result.solved:
+                self.metrics["solved"] += 1
+                self._local_codes.discard(code)
+                self._submission_recovery.discard(code)
+                self._archive_solved_case(code)
+                self._stop_workers(code, reason="solved_by_receipt")
+                self._emit("router_decision", RouterDecision(
+                    action=ACTION_CLOSE, challenge_code=code,
+                    worker_id=worker_id, reason="platform_receipt").to_dict())
+            return
+        if result.status == VERIFY_TASK_FINISHED:
+            self._halt("task_finished", result.reason)
+        elif result.status == VERIFY_AUTH_ERROR:
+            self._halt("platform_auth_failed", result.reason)
+        elif result.status == VERIFY_PROTOCOL_ERROR:
+            self._emit("submission_terminal_error", {
+                "challenge_code": code, "question_id": result.question_id,
+                "error_category": result.error_category})
+        elif result.status == VERIFY_UNCONFIRMED:
+            self._worker_failures[code] = 0
+            self._emit("flag_candidate_recorded", {
+                "challenge_code": code, "question_id": result.question_id,
+                "request_fingerprint": result.request_fingerprint,
+                "transport": "not_configured"})
+        elif result.status in {VERIFY_RETRYABLE, VERIFY_UNKNOWN}:
+            self._worker_failures[code] = 0
+        elif result.status == VERIFY_RETRY_EXHAUSTED:
+            self._emit("flag_submission_exhausted", {
+                "challenge_code": code, "question_id": result.question_id,
+                "request_fingerprint": result.request_fingerprint,
+                "error_category": result.error_category})
+        elif result.status in {VERIFY_WRONG, VERIFY_INVALID}:
+            self._penalize_rejected_flag(code, worker_id, result)
+            self._emit("flag_invalid", {
+                "challenge_code": code, "question_id": result.question_id,
+                "status": result.status,
+                "request_fingerprint": result.request_fingerprint})
+        elif result.status == VERIFY_PLATFORM_ERROR:
+            self._emit("submission_error", {
+                "challenge_code": code, "question_id": result.question_id,
+                "error_category": result.error_category})
 
     def _penalize_rejected_flag(self, challenge_code: str, worker_id: str,
                                 result: VerificationResult) -> None:
@@ -1819,99 +2106,16 @@ class RouterSupervisor:
         self._restart_blocked[challenge_code] = True
         self.metrics["restart_limits"] += 1
         self._pending.pop(challenge_code, None)
-        self._release_submission_lease(challenge_code)
         self._stop_workers(challenge_code, reason="flag_attempts_exhausted",
                            release_lease=True)
         self._emit("worker_restart_limit", {
             "challenge_code": challenge_code, "worker_id": worker_id,
             "failures": failures, "reason": "rejected_flag_values"})
 
-    def _prepare_submission(self, challenge_code: str) -> bool:
-        """Borrow a platform slot only when a local flag is ready to submit."""
-        code = str(challenge_code or "")
-        challenge = self.board.get_challenge(code)
-        if challenge is None:
-            return True
-        if self._container_ready(challenge):
-            return True
-        if self._local_first_reason(challenge) == "qa_only_no_instance":
-            # The QA endpoint has no instance and consumes no platform slot.
-            return True
-        if self._now() < self._capacity_until:
-            # The platform is paused or out of capacity. Starting an
-            # instance now only fails and releases the submission lease
-            # every tick; keep the flag pending and retry after the backoff.
-            self._emit("submission_deferred", {
-                "challenge_code": code, "reason": "platform_backoff"})
-            return False
-        if code not in self._local_codes and code not in self._submission_recovery:
-            # A pending candidate must not be sent to an expired or stopped
-            # instance. The recovery path will provision it again. A scout
-            # flag is added to _submission_recovery because it never had an
-            # instance; it still needs a temporary one for submission.
-            self._emit("submission_deferred", {
-                "challenge_code": code, "reason": "container_not_ready"})
-            return False
-        worker_id = ""
-        handle = self._local_handle_for(code)
-        if handle is not None:
-            worker_id = str(getattr(handle, "worker_id", ""))
-        if not worker_id:
-            intents = self.board.active_intents(code)
-            worker_id = intents[0].worker_id if intents else "router-submit"
-        lease_id = self._submission_leases.get(code)
-        started_submission = False
-        if not lease_id:
-            if len(self.board.active_leases()) >= self.active_slots:
-                # A local/offline flag may reclaim a lagging interactive
-                # solver. A flag found while reading a web challenge is less
-                # certain, so wait for a free slot instead of evicting work.
-                victim = (self._preemptible_solver()
-                          if self._local_first_reason(challenge) else None)
-                if (victim is None
-                        or not self._preempt_solver_for_submission(victim, code)):
-                    self._emit("submission_deferred", {
-                        "challenge_code": code, "reason": "no_active_slot"})
-                    return False
-            try:
-                lease = self.board.acquire_lease(
-                    code, worker_id,
-                    ttl_seconds=lease_seconds(self.scheduler, challenge))
-            except (LeaseLimitError, LeaseConflictError, BoardError) as exc:
-                self._emit("submission_deferred", {
-                    "challenge_code": code, "reason": str(exc)[:200]})
-                return False
-            self._submission_leases[code] = lease.lease_id
-            self._leases_started[lease.lease_id] = self._now()
-            started_submission = True
-            self._emit("submission_slot_acquired", {
-                "challenge_code": code, "worker_id": worker_id,
-                "lease_id": lease.lease_id})
-        try:
-            ready = self._ensure_container(challenge)
-        except PlatformError as exc:
-            self._release_submission_lease(code)
-            self._handle_platform_error("start", exc, code=code)
-            return False
-        if started_submission:
-            self.metrics["submission_starts"] += 1
-        return ready
-
-    def _release_submission_lease(self, challenge_code: str) -> None:
-        lease_id = self._submission_leases.pop(str(challenge_code), "")
-        if not lease_id:
-            return
-        try:
-            self.board.release_lease(lease_id, reason="submission_slot_released")
-        except BoardError:
-            pass
-        self._leases_started.pop(lease_id, None)
-
     def _record_median_result(self, challenge_code: str) -> None:
         """Score one platform-observed solve against the stored median target.
 
-        Workers submit through the platform themselves, so the router never
-        holds a submission receipt. The solve time comes from the platform
+        The Router owns the platform receipt. The solve time comes from the platform
         listing row behind ``challenge_metadata`` when the platform exposes
         one. Without a positive value the challenge is skipped and the median
         counters stay unchanged.
@@ -2728,6 +2932,8 @@ class RouterSupervisor:
     # close / park
     # ------------------------------------------------------------------
     def close_finished(self) -> int:
+        if self._halted_reason or self._task_finished:
+            return 0
         closed = 0
         for challenge in self.board.list_challenges():
             if challenge.status not in {
@@ -2754,6 +2960,8 @@ class RouterSupervisor:
                     receipt = {"closed": True, "already_stopped": True}
                 else:
                     self._handle_platform_error("close", exc, code=challenge.code)
+                    if self._halted_reason or self._task_finished:
+                        return closed
                     continue
             self.board.upsert_challenges([replace(
                 challenge, container_status="stopped", container_addr=None)])
@@ -2805,7 +3013,6 @@ class RouterSupervisor:
         self._parked_reason[challenge_code] = str(reason)
         self._local_codes.discard(challenge_code)
         self._submission_recovery.discard(challenge_code)
-        self._release_submission_lease(challenge_code)
         self._pending.pop(challenge_code, None)
         self._start_failures.pop(challenge_code, None)
         self._start_retry_at.pop(challenge_code, None)
@@ -2963,13 +3170,46 @@ class RouterSupervisor:
 
     def _recover(self) -> None:
         """Adopt board leases after a restart without repeating platform calls."""
+        if self._halted_reason or self._task_finished:
+            return
+        leases = list(self.board.active_leases())
+        leases_by_id = {lease.lease_id: lease for lease in leases}
+        pending_submission_close_ids = set(self._pending_submission_closes)
+        for lease_id, code in list(self._pending_submission_closes.items()):
+            lease = leases_by_id.get(lease_id)
+            if lease is None:
+                continue
+            try:
+                self._end_temporary_submission_instance(
+                    code, lease, reason="recovery_submission_lease")
+            except Exception:
+                pass
         if self._now() < self._capacity_until:
             return
         recovered = 0
-        for lease in self.board.active_leases():
+        for lease in leases:
+            if self._halted_reason or self._task_finished:
+                return
             code = lease.challenge_code
-            if lease.lease_id in set(self._submission_leases.values()):
-                # Verification borrows a slot without assigning solver work.
+            if lease.worker_id.startswith("submission:"):
+                if lease.lease_id in pending_submission_close_ids:
+                    continue
+                owner = self.board.submission_instance_owner(lease.lease_id)
+                if owner is None:
+                    self._emit("submission_lease_owner_unknown", {
+                        "challenge_code": code,
+                        "lease_id": lease.lease_id})
+                    continue
+                alive = process_is_alive(
+                    int(owner.get("pid") or 0),
+                    str(owner.get("process_token") or ""))
+                if alive is not False:
+                    continue
+                closed = self._end_temporary_submission_instance(
+                    code, lease, reason="recovery_submission_lease")
+                if closed:
+                    self._emit("submission_lease_recovered", {
+                        "challenge_code": code, "lease_id": lease.lease_id})
                 continue
             if any(str(getattr(handle, "challenge_code", "")) == code
                    for handle in self._handles.values()):
@@ -2980,6 +3220,11 @@ class RouterSupervisor:
                     or challenge.status == CHALLENGE_PARKED):
                 self.board.release_lease(lease.lease_id, reason="recovery_terminal")
                 continue
+            provisioning = self._provisioning.get(code)
+            if (provisioning is not None and provisioning.done()
+                    and self._container_ready(challenge)):
+                self._provisioning.pop(code, None)
+                self._provision_started.pop(code, None)
             if self._start_retry_at.get(code, 0.0) > self._now():
                 continue
             if not self._container_ready(challenge):
@@ -2993,6 +3238,8 @@ class RouterSupervisor:
                         lease.lease_id,
                         reason=f"recovery_start_failed:{exc.category}")
                     self._handle_platform_error("start", exc, code=code)
+                    if self._halted_reason or self._task_finished:
+                        return
                     self._emit("recovery_released", {
                         "challenge_code": code,
                         "reason": f"start_failed:{exc.category}"})
@@ -3263,6 +3510,12 @@ class RouterSupervisor:
     def _now(self) -> float:
         return float(self._clock())
 
+    def _renew_router_process_lease(self) -> None:
+        self.board.renew_router_process_lease(
+            self._router_process_owner, self._router_process_pid,
+            self._router_process_token, now=self._now(),
+            lease_seconds=ROUTER_PROCESS_LEASE_TTL_SECONDS)
+
     def _lease_for(self, challenge_code: str):
         for lease in self.board.active_leases():
             if lease.challenge_code == challenge_code:
@@ -3315,7 +3568,8 @@ class RouterSupervisor:
         return None
 
     def _emit(self, kind: str, payload: Mapping[str, Any] | None = None) -> int:
-        data = dict(payload or {})
+        data = redact_event_payload(
+            payload or {}, secrets=getattr(self, "_redaction_secrets", ()))
         seq = self.board.emit_event(kind, data)
         if self._event_sink is not None:
             try:
@@ -3380,6 +3634,9 @@ class RouterSupervisor:
                 self._park(code, "start_forbidden")
             return
         if exc.category == ERROR_TASK_FINISHED:
+            # A terminal signal from start/close invalidates this tick's
+            # listing as evidence that the platform has reopened the task.
+            self._sync_ok = False
             self._halt("task_finished", str(exc))
         elif exc.category == ERROR_AUTH:
             self._halt("auth", str(exc))
@@ -3406,14 +3663,14 @@ class RouterSupervisor:
         """A new platform listing can reopen work after the task-end signal."""
         if not self._task_finished or not self._sync_ok:
             return
-        if not any(challenge.status not in TERMINAL_CHALLENGE_STATUSES
-                   for challenge in self.board.list_challenges()):
+        if not self._has_actionable_challenge():
             return
         self._task_finished = False
         self._emit("task_resumed", {
             "reason": "platform_listing_has_open_challenges",
             "open": sum(1 for challenge in self.board.list_challenges()
-                        if challenge.status not in TERMINAL_CHALLENGE_STATUSES)})
+                        if challenge.status not in TERMINAL_CHALLENGE_STATUSES
+                        and challenge.status != CHALLENGE_PARKED)})
 
     def _board_complete(self) -> bool:
         challenges = self.board.list_challenges()
@@ -3487,12 +3744,21 @@ class RouterSupervisor:
                 "router_kept_alive": True})
             return
         self._halted_reason = reason
+        self._stop_all_workers(reason)
         self._emit("task_finished" if reason == "task_finished" else "router_halted",
                    {"reason": reason, "detail": detail[:300]})
 
     def _stop_all_workers(self, reason: str) -> None:
         for worker_id in list(self._handles):
             self._stop_handle(worker_id, reason, release_lease=True)
+        # A halt may precede _recover after restart, leaving durable worker
+        # leases without local handles. Submission leases use their own
+        # owner/PID and close-retry recovery path, so keep them untouched here.
+        for lease in list(self.board.active_leases()):
+            if lease.worker_id.startswith("submission:"):
+                continue
+            self.board.release_lease(lease.lease_id, reason=reason)
+            self._leases_started.pop(lease.lease_id, None)
 
 
 def _usage_counters(report: WorkerReport,

@@ -7,7 +7,12 @@ machine, lease/handle ownership, and decision ordering stay in
 from __future__ import annotations
 
 import hashlib
+import ctypes
+import errno
+import os
 import re
+import sys
+from pathlib import Path
 from dataclasses import replace
 from typing import Any, Callable, Iterable, Mapping, MutableSequence
 
@@ -48,6 +53,102 @@ def capacity_limit(message: str) -> int | None:
             if 1 <= value <= 16:
                 return value
     return None
+
+
+def process_start_token(pid: int) -> str | None:
+    """Return a PID-reuse-safe process birth token on Windows and Linux."""
+    process_id = int(pid)
+    if process_id <= 0:
+        return None
+    if os.name == "nt":
+        return _windows_process_start_token(process_id)
+    if sys.platform.startswith("linux"):
+        try:
+            stat = Path(f"/proc/{process_id}/stat").read_text(encoding="ascii")
+            end = stat.rfind(")")
+            fields = stat[end + 2:].split()
+            start_ticks = fields[19]
+            boot_id = Path("/proc/sys/kernel/random/boot_id").read_text(
+                encoding="ascii").strip()
+            return f"linux:{boot_id}:{start_ticks}"
+        except (OSError, IndexError, UnicodeError):
+            return None
+    return None
+
+
+def process_is_alive(pid: int, expected_token: str) -> bool | None:
+    """Return None when liveness cannot be proven; callers must fail closed."""
+    current = process_start_token(pid)
+    if current is not None:
+        return current == str(expected_token)
+    if os.name == "nt":
+        return _windows_process_exists(int(pid))
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return None
+    except OSError as exc:
+        return False if exc.errno == errno.ESRCH else None
+    return None
+
+
+def _windows_process_start_token(pid: int) -> str | None:
+    try:
+        import ctypes.wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [ctypes.wintypes.DWORD,
+                                       ctypes.wintypes.BOOL,
+                                       ctypes.wintypes.DWORD]
+        kernel.GetProcessTimes.restype = ctypes.wintypes.BOOL
+        kernel.GetProcessTimes.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.POINTER(ctypes.wintypes.FILETIME),
+            ctypes.POINTER(ctypes.wintypes.FILETIME),
+            ctypes.POINTER(ctypes.wintypes.FILETIME),
+            ctypes.POINTER(ctypes.wintypes.FILETIME),
+        ]
+        kernel.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        creation = ctypes.wintypes.FILETIME()
+        exit_time = ctypes.wintypes.FILETIME()
+        kernel_time = ctypes.wintypes.FILETIME()
+        user_time = ctypes.wintypes.FILETIME()
+        try:
+            ok = kernel.GetProcessTimes(
+                handle, ctypes.byref(creation), ctypes.byref(exit_time),
+                ctypes.byref(kernel_time), ctypes.byref(user_time))
+            if not ok:
+                return None
+            ticks = (int(creation.dwHighDateTime) << 32) | int(
+                creation.dwLowDateTime)
+            return f"windows:{ticks}"
+        finally:
+            kernel.CloseHandle(handle)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _windows_process_exists(pid: int) -> bool | None:
+    try:
+        import ctypes.wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [ctypes.wintypes.DWORD,
+                                       ctypes.wintypes.BOOL,
+                                       ctypes.wintypes.DWORD]
+        kernel.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, int(pid))
+        if handle:
+            kernel.CloseHandle(handle)
+            return True
+        return False if ctypes.get_last_error() == 87 else None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
 
 
 def container_maybe_running(challenge) -> bool:
@@ -179,5 +280,6 @@ __all__ = [
     "NOT_RUNNING_RE", "add_artifacts", "capacity_limit", "challenge_metadata",
     "close_recorded", "container_maybe_running", "handoff_intent_fields",
     "handoff_recorded", "lease_seconds", "queue_report_flags",
-    "read_json_file", "safe_float", "safe_int", "store_report_facts",
+    "process_is_alive", "process_start_token", "read_json_file", "safe_float",
+    "safe_int", "store_report_facts",
 ]

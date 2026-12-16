@@ -16,6 +16,9 @@ from adapters.ctf.ctf_router.scheduler import Scheduler
 from adapters.ctf.ctf_router.supervisor import (
     MAX_WORKER_RESTARTS, RouterSupervisor,
 )
+from adapters.ctf.ctf_router.submission import (
+    SubmissionRequest, SubmissionResult, SubmissionStatus,
+)
 from adapters.ctf.ctf_router.verifier import FlagVerifier
 from adapters.ctf.ctf_router.worker import FakeWorker
 
@@ -67,7 +70,7 @@ class FakePlatform:
         return {"closed": True}
 
     def submit(self, challenge_code: str, flag: str, question_id: str = ""):
-        """The worker's own platform call, simulated by the test."""
+        """Apply one in-memory platform submission for the Router adapter."""
         self.submit_calls.append((challenge_code, flag))
         current = self.challenges[challenge_code]
         correct = min(current.flag_count, current.correct_flags + 1)
@@ -79,6 +82,15 @@ class FakePlatform:
             self.solve_times[challenge_code] = float(self.solve_time_s)
             receipt["solve_time_s"] = self.solve_time_s
         return receipt
+
+    def submit_normalized(self, request: SubmissionRequest) -> SubmissionResult:
+        receipt = self.submit(request.challenge_code, request.flag,
+                              request.question_id)
+        return SubmissionResult(
+            SubmissionStatus.ACCEPTED,
+            receipt={"status": "accepted", "accepted": True,
+                     "correct_flags": receipt["correct_flag_count"],
+                     "flag_count": receipt["total_flag_count"]})
 
 
 class MedianPlatform(FakePlatform):
@@ -195,14 +207,10 @@ def test_platform_solve_time_is_compared_with_the_median_target(
     supervisor = make_supervisor(board, platform, worker, tmp_path)
 
     supervisor.tick()   # set the target and start the worker
-    supervisor.tick()   # ingest the flag candidate; the router does not submit
+    supervisor.tick()   # worker reports candidate; Router submits it
+    assert platform.submit_calls == [("C1", "flag{median1}")]
 
-    assert platform.submit_calls == []
-
-    # The worker submits the flag through the platform endpoint itself.
-    platform.submit("C1", "flag{median1}")
-
-    supervisor.tick()   # sync sees the solve and records the median result
+    supervisor.tick()   # sync records the platform median result
 
     assert board.get_challenge("C1").status == "solved"
     events = board.events(kind="median_result")
@@ -229,9 +237,8 @@ def test_missing_median_data_skips_targets_and_counters(
 
     supervisor.tick()
     supervisor.tick()
-    assert platform.submit_calls == []
+    assert platform.submit_calls == [("C1", "flag{nomedian}")]
 
-    platform.submit("C1", "flag{nomedian}")  # worker's own submission
     supervisor.tick()
 
     assert supervisor._target_seconds == {}
@@ -251,9 +258,8 @@ def test_platform_solve_without_solve_time_is_not_counted(board, tmp_path):
 
     supervisor.tick()
     supervisor.tick()
-    assert platform.submit_calls == []
+    assert platform.submit_calls == [("C1", "flag{nosolvetime}")]
 
-    platform.submit("C1", "flag{nosolvetime}")  # worker's own submission
     supervisor.tick()
 
     assert supervisor._target_seconds == {"C1": 80}

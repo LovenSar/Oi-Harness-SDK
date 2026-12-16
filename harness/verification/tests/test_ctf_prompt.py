@@ -42,9 +42,11 @@ class PromptSegmentTests(unittest.TestCase):
         # endpoint and credential contract belong to the runtime.
         self.assertNotIn("configure_platform", joined)
 
-    def test_authorized_worker_prompt_includes_platform_submission_contract(self):
+    def test_router_managed_worker_prompt_never_exposes_submission_credentials(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
-                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+                os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1",
+                             "CTF_PLATFORM_AUTHORIZED": "1",
+                             "CTF_PLATFORM_DOC": "private-doc"}, clear=False):
             prompt = ctf_prompt.build_system_prompt(
                 {"challenge": {"name": "C1", "category": "web"}}, {}, {},
                 work_dir=temporary, deps=_deps(worker=True))
@@ -52,14 +54,15 @@ class PromptSegmentTests(unittest.TestCase):
         self.assertNotIn("fleet_status", prompt)
         self.assertNotIn("get_instance", prompt)
         self.assertIn("mcp is disabled in router worker mode.", prompt)
-        self.assertIn("$CTF_PLATFORM_DOC", prompt)
-        self.assertIn("CTF_PLATFORM_BASE_ENV", prompt)
-        self.assertIn("CTF_PLATFORM_TOKEN_ENV", prompt)
-        self.assertIn("Use bash and curl", prompt)
-        self.assertIn("does not submit an answer", prompt)
-        self.assertIn("Do not start or close containers", prompt)
-        self.assertIn("platform confirms every answer is accepted", prompt)
-        self.assertNotIn("the Router submits it", prompt)
+        self.assertIn("Router-managed flag submission", prompt)
+        self.assertIn("record_answer as a candidate", prompt)
+        self.assertIn("The Router alone submits candidates", prompt)
+        self.assertIn("Do not read platform credentials", prompt)
+        self.assertNotIn("private-doc", prompt)
+        self.assertNotIn("CTF_PLATFORM_BASE_ENV", prompt)
+        self.assertNotIn("CTF_PLATFORM_TOKEN_ENV", prompt)
+        self.assertNotIn("Use bash and curl", prompt)
+        self.assertIn("must never be reported as solved", prompt)
         self.assertNotIn("verifies and submits", prompt)
 
     def test_unauthorized_worker_prompt_keeps_local_answer_semantics(self):
@@ -101,8 +104,7 @@ class PromptSegmentTests(unittest.TestCase):
                 {"challenge": {"name": "C1", "category": "web"}}, {}, {},
                 work_dir=temporary, deps=_deps(worker=False))
         self.assertIn("fleet_status", prompt)
-        # submit_flag is not advertised: the model submits through the
-        # platform endpoint itself, so the harness names no submission tool.
+        # submit_flag is not advertised; the Router owns platform submission.
         self.assertNotIn("submit_flag", prompt)
         self.assertIn("record_answer", prompt)
 

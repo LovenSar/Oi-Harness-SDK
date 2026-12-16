@@ -32,6 +32,6 @@ def available_platform_tools(environ: Mapping[str, str], *, worker: bool) -> fro
     if (environ.get("CTF_MAILBOX_DB", "").strip()
             and environ.get("CTF_MAILBOX_ID", "").strip()):
         names.add("send_message")
-    if environ.get("CTF_ROUTER_STATUS", "").strip():
+    if not worker and environ.get("CTF_ROUTER_STATUS", "").strip():
         names.add("fleet_status")
     return frozenset(names)

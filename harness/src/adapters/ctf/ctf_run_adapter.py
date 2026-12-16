@@ -85,9 +85,13 @@ def _worker_mode(checker: Any) -> bool:
     return bool(checker()) if callable(checker) else False
 
 
-def _authorized_platform_worker(checker: Any) -> bool:
+def _router_managed_worker(checker: Any) -> bool:
     return (_worker_mode(checker)
-            and os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1")
+            and os.environ.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1")
+
+
+def _submission_managed_worker(checker: Any) -> bool:
+    return _router_managed_worker(checker)
 
 
 def _world_state_briefing(workspace: str) -> str:
@@ -146,7 +150,7 @@ def _message_texts(message: Any) -> list[str]:
 
 def pending_flag_reminder(messages: list[dict], questions: Any,
                           solved: list[str], submitted: set[str], *,
-                          platform_authorized_worker: bool = False) -> str | None:
+                          router_managed_worker: bool = False) -> str | None:
     """Return a mode-specific nudge for the newest unhandled flag candidate."""
     question_ids = [str(item.get("id")) for item in questions or []
                     if isinstance(item, dict) and item.get("id")]
@@ -169,10 +173,10 @@ def pending_flag_reminder(messages: list[dict], questions: Any,
     question_id = unanswered[0] if unanswered else "flag"
     observed = (f"Observed flag candidate: {candidate}. If it answers "
                f"question_id={question_id!r}, ")
-    if platform_authorized_worker:
-        return (observed + "read $CTF_PLATFORM_DOC and use bash/curl according to its "
-                "instructions to check platform acceptance. record_answer records "
-                "a local candidate only; the platform has not accepted it.")
+    if router_managed_worker:
+        return (observed + "record it with record_answer as a candidate; the Router "
+                "submits candidates. Do not use bash/curl to submit, and do not "
+                "treat local verification as platform acceptance.")
     return (observed + "record it with record_answer for local verification; "
             "continue until the local verifier confirms it.")
 
@@ -205,9 +209,16 @@ class CTFRunAdapter(TaskAdapter):
         self.deadline = ctx.deadline
         self.lease = ctx.lease
         self.limits = ctx.limits
-        self.tool_specs = ctx.tool_specs
-        self.read_only_tools = ctx.read_only_tools
+        managed_worker = _router_managed_worker(ctx.services.worker_mode)
+        self.tool_specs = dict(ctx.tool_specs)
         self.registry = dict(ctx.registry)
+        if managed_worker:
+            self.tool_specs.pop("fleet_status", None)
+            self.registry.pop("fleet_status", None)
+            self.read_only_tools = tuple(
+                name for name in ctx.read_only_tools if name != "fleet_status")
+        else:
+            self.read_only_tools = ctx.read_only_tools
         self.run_timeout_seconds = run_timeout_seconds
         self.deadline_epoch = deadline_epoch
         self._on_close = on_close
@@ -326,14 +337,13 @@ class CTFRunAdapter(TaskAdapter):
                 self.state.note_observation("restored CTF history compacted")
         self.journaled_message_count = len(self.messages)
         self._restore_invocations()
-        if (not _authorized_platform_worker(services.worker_mode)
+        if (not _submission_managed_worker(services.worker_mode)
                 and ctf_task_fully_solved(self.task, self.solved)):
             self.stop_reason = "done"
         reminder = pending_flag_reminder(
             self.messages, self.task.get("questions", []),
             self.solved, self._submitted_values,
-            platform_authorized_worker=_authorized_platform_worker(
-                services.worker_mode))
+            router_managed_worker=_router_managed_worker(services.worker_mode))
         if reminder:
             self.messages.append({"role": "user", "content": reminder})
         self._build_model_and_executor()
@@ -425,7 +435,7 @@ class CTFRunAdapter(TaskAdapter):
         services = self.services
         applied = self.journal.applied_tool_invocations()
         services.restore_submissions(self.task, applied)
-        platform_worker = _authorized_platform_worker(services.worker_mode)
+        platform_worker = _submission_managed_worker(services.worker_mode)
         for invocation in applied:
             result = invocation.get("result") or {}
             output = str(result.get("output") or "")
@@ -521,7 +531,9 @@ class CTFRunAdapter(TaskAdapter):
             self.task, question_id, answer, verifier=verifier)
         if shape_error:
             return shape_error
-        accepted = decision is not None and decision.status == "accepted"
+        router_managed = _router_managed_worker(services.worker_mode)
+        accepted = (not router_managed and decision is not None
+                    and decision.status == "accepted")
         pending = self.__dict__.setdefault("_recorded", {})
         pending.setdefault(question_id, []).append((answer, accepted))
         publish = services.publish_candidate
@@ -532,7 +544,7 @@ class CTFRunAdapter(TaskAdapter):
         return record_answer_text(
             question_id, decision,
             worker_mode=_worker_mode(services.worker_mode),
-            platform_authorized=_authorized_platform_worker(services.worker_mode))
+            router_managed=router_managed)
 
     def _classify(self, call: ToolCall, raw: str) -> ToolResult:
         binding = (self.registry.get(call.name)
@@ -648,7 +660,7 @@ class CTFRunAdapter(TaskAdapter):
                 self._budget_reseeded = True
         services = self.services
         turn = self._turn_index
-        if (not _authorized_platform_worker(services.worker_mode)
+        if (not _submission_managed_worker(services.worker_mode)
                 and ctf_task_fully_solved(self.task, self.solved)):
             return self._stop_turn("done")
         if self.deadline is not None and time.monotonic() >= self.deadline:
@@ -1052,7 +1064,7 @@ class CTFRunAdapter(TaskAdapter):
         worker_mode = self.services.worker_mode
         if not callable(worker_mode) or not worker_mode():
             return False
-        if os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1":
+        if _submission_managed_worker(worker_mode):
             return False
         questions = [str(item.get("id")) for item in self.task.get("questions", [])
                      if isinstance(item, dict) and item.get("id")]
@@ -1108,8 +1120,13 @@ class CTFRunAdapter(TaskAdapter):
             self._advance()
             return TurnDecision(False, "running", reason="empty")
         if response_text.strip() == "DONE" and not result.tool_calls:
-            if (_authorized_platform_worker(services.worker_mode)
-                    or ctf_task_fully_solved(self.task, self.solved)):
+            if _router_managed_worker(services.worker_mode):
+                self.messages.append({"role": "user", "content":
+                    "The Router has not reported platform acceptance. Do not claim solved; "
+                    "record evidence-supported candidates with record_answer and continue."})
+                self._advance()
+                return TurnDecision(False, "running", reason="done_pending")
+            if ctf_task_fully_solved(self.task, self.solved):
                 return self._stop_decision("done")
             self.messages.append({"role": "user", "content":
                 "Completion requires verifier-confirmed answers to every question."})
@@ -1365,7 +1382,7 @@ class CTFRunAdapter(TaskAdapter):
     # ── 结果处理（对应原 process_results）──────────────────────────────
     def _process_results(self, calls, results, model_text: str) -> None:
         services = self.services
-        platform_worker = _authorized_platform_worker(services.worker_mode)
+        platform_worker = _submission_managed_worker(services.worker_mode)
         self._claims_added_this_turn = False
         claims_before_turn = list(self.bb.get("claims", []))
         self._harvest_claims(model_text)
@@ -1532,7 +1549,7 @@ class CTFRunAdapter(TaskAdapter):
     # ── 收尾 ───────────────────────────────────────────────────────────
     def ctf_result(self) -> dict:
         services = self.services
-        platform_worker = _authorized_platform_worker(services.worker_mode)
+        platform_worker = _submission_managed_worker(services.worker_mode)
         resolved_solved = [] if platform_worker else self.solved
         questions = self.task.get("questions", [])
         fully = (not platform_worker

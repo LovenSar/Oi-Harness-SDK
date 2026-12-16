@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from oi_core.orchestration import MailboxStore
 
-from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.board import RouterBoard, redact_event_payload
 from adapters.ctf.ctf_router.capacity import (
     CapacityDecision, resolve_worker_capacity,
 )
@@ -29,6 +29,9 @@ from adapters.ctf.ctf_router.import_session import import_sessions
 from adapters.ctf.ctf_router.platform import PlatformClient, PlatformError
 from adapters.ctf.ctf_router.reviewer import Reviewer, ReviewerConfig
 from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.submission import (
+    ExternalCommandSubmissionAdapter, validate_submission_command_argv,
+)
 from adapters.ctf.ctf_router.supervisor import RouterSupervisor
 from adapters.ctf.ctf_router.verifier import FlagVerifier
 from adapters.ctf.ctf_router.worker import CommandWorker
@@ -137,6 +140,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--command", default=os.environ.get("CTF_ROUTER_WORKER_COMMAND", ""),
         help=("worker command with {work_dir}, {challenge_code}, {worker_id}, "
               "{intent_id}, and {task_json} placeholders; required in real mode"))
+    parser.add_argument(
+        "--submission-command",
+        default=os.environ.get("CTF_ROUTER_SUBMISSION_COMMAND", ""),
+        help=("optional JSON argv for a Router-side submission adapter; the "
+              "command receives the protocol JSON on stdin and never uses a shell"))
     return parser
 
 
@@ -152,11 +160,20 @@ def main(argv: list[str] | None = None) -> int:
         })
         return 2
     token = str(os.environ.get(token_env, "") or "").strip()
+    try:
+        submission_argv = _parse_submission_command(args.submission_command)
+    except ValueError as exc:
+        _print({"error": redact_event_payload(
+            str(exc), secrets=(token,) if token else ())})
+        return 2
+    setattr(args, "_submission_argv", submission_argv)
     board = None
     try:
         if args.list_remote and not args.dry_run:
             return _run_list_remote(args, token, style, token_env)
-        board = RouterBoard(args.db, lease_limit=args.active_slots)
+        board = RouterBoard(
+            args.db, lease_limit=args.active_slots,
+            redaction_secrets=(token,) if token else ())
         dry_run = bool(args.dry_run or not args.platform_base or not token)
         if dry_run:
             _print(_dry_run_summary(board, args, token_present=bool(token),
@@ -174,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         _print({"stopped": "interrupted"})
         return 130
     except (ValueError, OSError, RouterError, PlatformError) as exc:
-        _print({"error": str(exc)[:300]})
+        _print({"error": redact_event_payload(
+            str(exc)[:300], secrets=(token,) if token else ())})
         return 2
     finally:
         if board is not None:
@@ -291,16 +309,27 @@ def _run_list_remote(args, token: str, style: str, token_env: str) -> int:
 
 
 def _run_router(board: RouterBoard, args, token: str) -> dict:
+    if not hasattr(args, "_submission_argv"):
+        setattr(args, "_submission_argv",
+                _parse_submission_command(getattr(args, "submission_command", "")))
     seeded = import_sessions(board, args.seed_session) if args.seed_session else []
     capacity = _capacity_decision(args)
     effective_workers = capacity.effective
     scheduler = Scheduler(board, lease_limit=args.active_slots,
                           worker_slots=effective_workers,
                           budget_scale=args.budget_scale)
-    platform = _build_platform(args, token)
-    verifier = FlagVerifier(board, platform)
     style = _resolve_api_style(args)
     token_env = _resolve_token_env(args, style)
+    platform = _build_platform(args, token)
+    submission_adapter = None
+    if not callable(getattr(platform, "submit_normalized", None)):
+        submission_argv = getattr(args, "_submission_argv", ())
+        if submission_argv:
+            submission_adapter = ExternalCommandSubmissionAdapter(
+                submission_argv, env=_submission_command_environment(
+                    args, token, style=style, token_env=token_env))
+    verifier = FlagVerifier(
+        board, platform, submission_adapter=submission_adapter)
     executor = CommandWorker(
         args.command, work_root=args.work_root,
         platform_env=_worker_platform_environment(
@@ -335,7 +364,8 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
             commander=commander, commander_interval=args.commander_interval,
             reviewer=reviewer, reviewer_interval=args.reviewer_interval,
             worker_capacity=capacity,
-            mailbox=mailbox)
+            mailbox=mailbox,
+            redaction_secrets=(token,) if token else ())
 
         def _request_stop(_signum, _frame):
             supervisor.stop()
@@ -363,46 +393,74 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
     result["active_slots"] = args.active_slots
     result["status_path"] = str(status_path)
     result["seeded_sessions"] = seeded
+    result["submission_transport"] = _submission_transport(args, style)
+    result["submission_command_configured"] = bool(
+        getattr(args, "_submission_argv", ()))
     return result
 
 
 def _worker_platform_environment(args, token: str, *, style: str,
                                  token_env: str) -> dict[str, str]:
-    """Authorize only this run's platform settings for its Workers."""
+    """Give Workers the managed marker and credential names for exact purging."""
+    base_env = ("CTFY_PLATFORM_URL" if style == API_STYLE_CTFY
+                else "BENCHMARK_BASE_URL")
+    return {
+        "CTF_ROUTER_MANAGED_SUBMISSION": "1",
+        "CTF_PLATFORM_TOKEN_ENV": str(token_env),
+        "CTF_PLATFORM_BASE_ENV": base_env,
+    }
+
+
+def _submission_command_environment(args, token: str, *, style: str,
+                                   token_env: str) -> dict[str, str]:
+    allowed = {
+        "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+        "HOME", "USERPROFILE", "LANG", "LC_ALL", "PYTHONIOENCODING", "PYTHONUTF8",
+    }
+    environment = {key: value for key, value in os.environ.items()
+                   if key in allowed}
     base_env = ("CTFY_PLATFORM_URL" if style == API_STYLE_CTFY
                 else "BENCHMARK_BASE_URL")
     base_url = str(getattr(args, "platform_base", "") or "").strip()
-    token_value = str(token or "").strip()
-    if not base_url or not token_value:
-        return {}
-    environment = {
-        "CTF_PLATFORM_AUTHORIZED": "1",
+    if base_url:
+        environment[base_env] = base_url
+    if token:
+        environment[str(token_env)] = str(token)
+    environment.update({
         "CTF_PLATFORM_API_STYLE": style,
         "CTF_PLATFORM_BASE_ENV": base_env,
-        "CTF_PLATFORM_TOKEN_ENV": token_env,
-        base_env: base_url,
-        token_env: token_value,
-    }
-    competition_id = str(
-        getattr(args, "competition_id", "") or "").strip()
-    if style == API_STYLE_CTFY and competition_id:
+        "CTF_PLATFORM_TOKEN_ENV": str(token_env),
+    })
+    competition_id = str(getattr(args, "competition_id", "") or "").strip()
+    if competition_id:
         environment["CTF_PLATFORM_COMPETITION_ID"] = competition_id
     document = str(os.environ.get("CTF_PLATFORM_DOC", "") or "").strip()
-    if not document:
-        raise ValueError(
-            "CTF_PLATFORM_DOC is required when platform credentials are configured")
-    try:
-        document_path = Path(document).expanduser().resolve()
-        if not document_path.is_file():
-            raise ValueError(
-                "CTF_PLATFORM_DOC must name an existing readable regular file")
-        with document_path.open("rb") as stream:
-            stream.read(1)
-    except (OSError, RuntimeError, ValueError):
-        raise ValueError(
-            "CTF_PLATFORM_DOC must name an existing readable regular file") from None
-    environment["CTF_PLATFORM_DOC"] = str(document_path)
+    if document:
+        environment["CTF_PLATFORM_DOC"] = document
     return environment
+
+
+def _parse_submission_command(value: str) -> tuple[str, ...]:
+    raw = str(value or "").strip()
+    if not raw:
+        return ()
+    try:
+        parts = json.loads(raw)
+    except (TypeError, ValueError):
+        raise ValueError("submission command must be a JSON argv array") from None
+    if (not isinstance(parts, list) or not parts
+            or any(not isinstance(part, str) or not part for part in parts)):
+        raise ValueError("submission command must be a non-empty JSON argv array")
+    validate_submission_command_argv(parts)
+    return tuple(parts)
+
+
+def _submission_transport(args, style: str) -> str:
+    if style == API_STYLE_CTFY:
+        return "ctfy_native"
+    if getattr(args, "_submission_argv", ()):
+        return "external_command"
+    return "not_configured"
 
 
 def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
@@ -424,6 +482,9 @@ def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
         "platform_base": args.platform_base,
         "token_env": token_env,
         "token_present": token_present,
+        "submission_transport": _submission_transport(args, api_style),
+        "submission_command_configured": bool(
+            getattr(args, "_submission_argv", ())),
         "challenges": len(challenges),
         "by_status": dict(sorted(by_status.items())),
         "next_candidates": next_candidates,

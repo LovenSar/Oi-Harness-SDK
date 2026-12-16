@@ -30,8 +30,29 @@ class SubmitPreflightClassificationTests(unittest.TestCase):
         call = ToolCall("submit-1", "submit_flag", {"question_id": "flag"})
 
         result = adapter._classify(
-            call, "Error: [not started] this tool does not submit to the platform.")
+            call, "Error: [not started] Worker submission is disabled.")
 
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.side_effect_unknown)
+
+    def test_router_managed_submit_flag_is_refused_without_platform_call(self):
+        with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}):
+            with patch.object(agent, "read_task", return_value={}), \
+                    patch.object(agent, "answer_shape_error", return_value=""):
+                output = agent.submit_flag("FLAG{candidate}", "flag")
+
+        self.assertTrue(output.startswith("Error: [not started]"))
+        self.assertIn("Router-managed Worker cannot submit", output)
+        self.assertIn("record_answer", output)
+        adapter = CTFRunAdapter.__new__(CTFRunAdapter)
+        adapter.services = SimpleNamespace(redact=lambda value: value,
+                                           spill_output=None)
+        adapter.tool_specs = agent.TOOL_SPECS
+        adapter.active_turn = {"number": 1}
+        adapter.turn_artifacts = {}
+        result = adapter._classify(
+            ToolCall("submit-router-managed", "submit_flag",
+                     {"question_id": "flag"}), output)
         self.assertEqual(result.status, "failed")
         self.assertFalse(result.side_effect_unknown)
 
@@ -200,16 +221,15 @@ class PendingFlagReminderTests(unittest.TestCase):
         self.assertIn("record_answer", reminder)
         self.assertNotIn("submit_flag", reminder)
 
-    def test_authorized_worker_reminder_uses_platform_docs_but_marks_local_candidate(self):
+    def test_router_managed_worker_reminder_routes_candidate_to_router(self):
         messages = [{"role": "user", "content": "Result: FLAG{candidate}"}]
         reminder = pending_flag_reminder(
             messages, [{"id": "flag"}], [], set(),
-            platform_authorized_worker=True)
-        self.assertIn("$CTF_PLATFORM_DOC", reminder)
-        self.assertIn("bash/curl", reminder)
+            router_managed_worker=True)
+        self.assertIn("Router submits candidates", reminder)
+        self.assertIn("Do not use bash/curl", reminder)
         self.assertIn("record_answer", reminder)
-        self.assertIn("local candidate only", reminder)
-        self.assertIn("platform has not accepted it", reminder)
+        self.assertIn("platform acceptance", reminder)
         self.assertNotIn("submit_flag", reminder)
 
     def test_solved_question_or_submitted_value_does_not_remind(self):
@@ -856,7 +876,7 @@ class LocalRecordAnswerTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as temporary:
-            with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": ""}):
+            with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": ""}):
                 adapter, captured = self._adapter(
                     Path(temporary), worker=True, expected=False)
                 output = self._run_record(adapter, "requires")
@@ -866,17 +886,16 @@ class LocalRecordAnswerTests(unittest.TestCase):
                 self.assertEqual(adapter.solved, [])
                 self.assertTrue(adapter._worker_answers_complete())
 
-    def test_authorized_worker_local_acceptance_stays_local_evidence(self):
+    def test_router_managed_worker_local_acceptance_stays_candidate_only(self):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
-                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+                os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}, clear=False):
             adapter, captured = self._adapter(
                 Path(temporary), worker=True, expected=True)
             output = self._run_record(adapter, "FLAG{local_2026}")
-            self.assertIn("local evidence only", output)
-            self.assertIn("platform has not accepted it", output)
-            self.assertNotIn("no platform submission is required", output)
+            self.assertIn("Router owns platform submission", output)
+            self.assertIn("does not mean the platform accepted it", output)
             self.assertEqual(captured["published"], ("flag", "FLAG{local_2026}"))
             self.assertEqual(adapter.answers, {"flag": "FLAG{local_2026}"})
             self.assertEqual(adapter.solved, [])
@@ -887,7 +906,7 @@ class LocalRecordAnswerTests(unittest.TestCase):
         from pathlib import Path
         from oi_core.contracts import ToolResult
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
-                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+                os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}, clear=False):
             adapter, _captured = self._adapter(
                 Path(temporary), worker=True, expected=True)
             adapter._recorded = {}
@@ -900,20 +919,20 @@ class LocalRecordAnswerTests(unittest.TestCase):
         self.assertEqual(adapter.answers, {"flag": "FLAG{local_2026}"})
         self.assertEqual(adapter.solved, [])
 
-    def test_platform_worker_candidate_does_not_complete_the_worker(self):
+    def test_router_managed_candidate_does_not_complete_the_worker(self):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
-                os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}):
+                os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}):
             adapter, captured = self._adapter(
                 Path(temporary), worker=True, expected=False)
             output = self._run_record(adapter, "requires")
 
-        self.assertIn("platform has not accepted it", output)
+        self.assertIn("does not mean the platform accepted it", output)
         self.assertEqual(captured["published"], ("flag", "requires"))
         self.assertEqual(adapter.answers, {"flag": "requires"})
         self.assertEqual(adapter.solved, [])
-        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}):
+        with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}):
             self.assertFalse(adapter._worker_answers_complete())
 
 
@@ -932,25 +951,25 @@ class InvocationRestoreTests(unittest.TestCase):
             applied_tool_invocations=lambda: invocations)
         return adapter
 
-    def test_authorized_worker_restores_candidates_without_local_solve(self):
+    def test_router_managed_worker_restores_candidates_without_local_solve(self):
         invocations = [{
             "name": "record_answer",
             "arguments": {"question_id": "flag", "answer": "FLAG{candidate}"},
             "result": {"output": "Recorded candidate for 'flag'; local evidence only."},
         }]
-        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+        with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}, clear=False):
             adapter = self._adapter(invocations, worker_mode=lambda: True)
             adapter._restore_invocations()
         self.assertEqual(adapter.answers, {"flag": "FLAG{candidate}"})
         self.assertEqual(adapter.solved, [])
 
-    def test_authorized_worker_legacy_local_acceptance_is_not_solved(self):
+    def test_router_managed_worker_legacy_local_acceptance_is_not_solved(self):
         invocations = [{
             "name": "record_answer",
             "arguments": {"question_id": "flag", "answer": "FLAG{candidate}"},
             "result": {"output": "✅ CORRECT (local verifier) — accepted answer"},
         }]
-        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+        with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}, clear=False):
             adapter = self._adapter(invocations, worker_mode=lambda: True)
             adapter._restore_invocations()
         self.assertEqual(adapter.answers, {"flag": "FLAG{candidate}"})
@@ -1004,13 +1023,14 @@ class TurnCompletionMappingTests(unittest.TestCase):
         self.assertNotIn("platform-confirmed", adapter.messages[-1]["content"])
 
 
-    def test_authorized_worker_done_stops_without_local_verifier_state(self):
+    def test_router_managed_worker_done_keeps_running_without_router_receipt(self):
         adapter = self._adapter([], worker_mode=lambda: True)
-        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+        with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}, clear=False):
             decision = adapter._map_turn_status(self._result(), "DONE")
-        self.assertEqual(decision, ("stop", "done"))
+        self.assertFalse(decision.stop)
+        self.assertEqual(decision.reason, "done_pending")
 
-    def test_authorized_worker_runtime_ignores_stale_local_solved_state(self):
+    def test_router_managed_worker_runtime_ignores_stale_local_solved_state(self):
         from types import SimpleNamespace
         adapter = self._adapter(["flag"], worker_mode=lambda: True)
         adapter._turn_index = 0
@@ -1021,7 +1041,7 @@ class TurnCompletionMappingTests(unittest.TestCase):
         adapter.model_calls = 1
         adapter.request_budget = SimpleNamespace(exhausted=False)
         adapter._stop_turn = lambda reason: ("stop", reason)
-        with patch.dict(os.environ, {"CTF_PLATFORM_AUTHORIZED": "1"}, clear=False):
+        with patch.dict(os.environ, {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}, clear=False):
             decision = adapter.build_runtime()
         self.assertEqual(decision, ("stop", "max_turns"))
 

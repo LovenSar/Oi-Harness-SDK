@@ -21,6 +21,9 @@ from adapters.ctf.ctf_router.platform import (
     ERROR_AUTH, ERROR_DUPLICATE, ERROR_INVALID_STATE, ERROR_RATE_LIMIT,
     PlatformError,
 )
+from adapters.ctf.ctf_router.submission import (
+    ReconciliationStatus, SubmissionRequest, SubmissionStatus,
+)
 
 TOKEN = "ctfy-secret-token-value"
 
@@ -385,6 +388,218 @@ def test_submit_maps_a_duplicate_rejection_to_the_duplicate_category():
     assert raised.value.category == ERROR_DUPLICATE
     assert raised.value.code == "duplicate"
     assert raised.value.status_code == 409
+
+
+def test_submit_normalized_maps_duplicate_exception_and_receipt_to_accepted():
+    calls = []
+
+    def handler(method, url, body):
+        method, path, query = split(method, url)
+        if path == "/api/v1/competitions/comp-1/challenges":
+            return {"items": [challenge_row()], "total": 1,
+                    "limit": 100, "offset": 0}
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([{"id": "inst-1", "status": "ready"}])
+        if method == "POST" and path == "/api/v1/submissions":
+            calls.append(dict(body))
+            if len(calls) == 1:
+                return HTTPFailure(409, {"code": "duplicate",
+                                         "message": "already submitted"})
+            return {"correct": False, "duplicate": True,
+                    "question_id": "q1"}
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, _ = make_client(handler, retry_attempts=5)
+    client.list_challenges()
+    request = SubmissionRequest("c1", "q1", "flag{one}", "f" * 64)
+
+    exception_result = client.submit_normalized(request)
+    receipt_result = client.submit_normalized(request)
+
+    assert exception_result.status == SubmissionStatus.DUPLICATE
+    assert exception_result.receipt["accepted"] is True
+    assert receipt_result.status == SubmissionStatus.DUPLICATE
+    assert receipt_result.receipt["duplicate"] is True
+    assert len(calls) == 2
+
+
+def test_submit_normalized_does_not_retry_an_explicit_503_response():
+    submissions = []
+
+    def handler(method, url, body):
+        method, path, query = split(method, url)
+        if path == "/api/v1/competitions/comp-1/challenges":
+            return {"items": [challenge_row()], "total": 1,
+                    "limit": 100, "offset": 0}
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([{"id": "inst-1", "status": "ready"}])
+        if method == "POST" and path == "/api/v1/submissions":
+            submissions.append(dict(body))
+            return HTTPFailure(503, {"code": "platform_busy",
+                                     "message": "service unavailable"})
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, sleeps = make_client(handler, retry_attempts=5)
+    client.list_challenges()
+
+    result = client.submit_normalized(
+        SubmissionRequest("c1", "q1", "flag{one}", "f" * 64))
+
+    assert result.status == SubmissionStatus.RETRYABLE
+    assert result.error_category == "platform_busy"
+    assert len(submissions) == 1
+    assert sleeps == []
+
+
+def test_reconcile_attributes_multiflag_acceptance_by_question_id():
+    listing = {"row": challenge_row(
+        questions=[question("q1"), question("q2")],
+        my_solved_question_ids=["q2"],
+        my_team_solved_question_ids=["q1"])}
+
+    def handler(method, url, body):
+        method, path, _ = split(method, url)
+        if path == "/api/v1/competitions/comp-1/challenges":
+            return {"items": [listing["row"]], "total": 1,
+                    "limit": 100, "offset": 0}
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([])
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, _ = make_client(handler)
+    result = client.reconcile(
+        SubmissionRequest("c1", "q1", "flag{one}", "f" * 64,
+                          baseline_question_state="absent"), 0)
+    listing["row"] = challenge_row(
+        questions=[question("q1"), question("q2")],
+        my_solved_question_ids=["q1", "q2"],
+        my_team_solved_question_ids=[])
+
+    already_present = client.reconcile(
+        SubmissionRequest("c1", "q1", "flag{one}", "f" * 64,
+                          baseline_question_state="present"), 0)
+
+    assert result.status == ReconciliationStatus.ACCEPTED
+    assert result.receipt["accepted"] is True
+    assert already_present.status == ReconciliationStatus.UNKNOWN
+    assert already_present.error_category == "question_unattributed"
+    assert already_present.question_state.value == "present"
+    assert already_present.receipt["accepted"] is False
+    for baseline_state in ("unknown", None, "malformed"):
+        unconfirmed = client.reconcile(SubmissionRequest(
+            "c1", "q1", "flag{one}", "f" * 64,
+            baseline_question_state=baseline_state), 0)
+        assert unconfirmed.status == ReconciliationStatus.UNKNOWN
+        assert unconfirmed.error_category == "question_unattributed"
+        assert unconfirmed.receipt["accepted"] is False
+
+
+def test_reconcile_single_flag_can_confirm_by_fresh_count_growth():
+    listing = {"row": challenge_row(questions=[], my_fully_solved=False)}
+
+    def handler(method, url, body):
+        method, path, _ = split(method, url)
+        if path == "/api/v1/competitions/comp-1/challenges":
+            return {"items": [listing["row"]], "total": 1,
+                    "limit": 100, "offset": 0}
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([])
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, _ = make_client(handler)
+    request = SubmissionRequest(
+        "c1", "flag", "flag{one}", "f" * 64,
+        baseline_question_state="absent", baseline_correct_flags=0)
+    not_accepted = client.reconcile(request, 0)
+    listing["row"] = challenge_row(questions=[], my_fully_solved=True)
+    accepted = client.reconcile(request, 0)
+
+    assert not_accepted.status == ReconciliationStatus.UNKNOWN
+    assert not_accepted.question_state.value == "absent"
+    assert accepted.status == ReconciliationStatus.ACCEPTED
+    assert accepted.receipt["correct_flags"] == 1
+
+
+def test_empty_instance_refresh_clears_cached_instance_id():
+    def handler(method, url, body):
+        method, path, _ = split(method, url)
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([])
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, _ = make_client(handler)
+    client._instances["c1"] = "stale-instance"
+    client._instance_rows["c1"] = {"id": "stale-instance", "status": "ready"}
+
+    refreshed = client._instance_row("c1", refresh=True)
+
+    assert refreshed == {}
+    assert "c1" not in client._instances
+
+
+@pytest.mark.parametrize("output,expected", [
+    ({}, SubmissionStatus.UNKNOWN),
+    ({"status": "correct"}, SubmissionStatus.UNKNOWN),
+    ({"correct": None}, SubmissionStatus.UNKNOWN),
+    ([{"correct": True}], SubmissionStatus.UNKNOWN),
+    ("decode_error", SubmissionStatus.UNKNOWN),
+    ({"correct": False}, SubmissionStatus.WRONG),
+])
+def test_submission_receipt_requires_explicit_boolean_and_posts_once(
+        output, expected):
+    submissions = []
+
+    def handler(method, url, body):
+        method, path, _ = split(method, url)
+        if path == "/api/v1/competitions/comp-1/challenges":
+            return {"items": [challenge_row()], "total": 1,
+                    "limit": 100, "offset": 0}
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([{"id": "inst-1", "status": "ready"}])
+        if method == "POST" and path == "/api/v1/submissions":
+            submissions.append(dict(body))
+            if output == "decode_error":
+                raise ValueError("invalid JSON")
+            return output
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, sleeps = make_client(handler, retry_attempts=5)
+    client.list_challenges()
+
+    result = client.submit_normalized(
+        SubmissionRequest("c1", "q1", "flag{one}", "f" * 64))
+
+    assert result.status == expected
+    if expected == SubmissionStatus.UNKNOWN:
+        assert result.error_category == "invalid_adapter_output"
+    assert len(submissions) == 1
+    assert sleeps == []
+
+
+def test_submission_race_without_instance_is_retryable_without_post():
+    submissions = []
+
+    def handler(method, url, body):
+        method, path, _ = split(method, url)
+        if path == "/api/v1/competitions/comp-1/challenges":
+            return {"items": [challenge_row()], "total": 1,
+                    "limit": 100, "offset": 0}
+        if method == "GET" and path == "/api/v1/instances":
+            return instance_page([])
+        if method == "POST" and path == "/api/v1/submissions":
+            submissions.append(dict(body))
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client, _, sleeps = make_client(handler)
+    client.list_challenges()
+
+    result = client.submit_normalized(
+        SubmissionRequest("c1", "q1", "flag{one}", "f" * 64))
+
+    assert result.status == SubmissionStatus.RETRYABLE
+    assert result.error_category == "submission_instance_unavailable"
+    assert submissions == []
+    assert sleeps == []
 
 
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 import types
@@ -89,24 +90,28 @@ def test_real_champion_adapter_imports_from_current_layout(monkeypatch):
     assert callable(module.run_agent)
 
 
-def test_explicit_platform_config_survives_import_and_old_values_are_purged(
+def test_worker_environment_drops_platform_credentials_and_documents(
         tmp_path, monkeypatch):
     for key in (*worker.PLATFORM_ENV_KEYS, *worker.PLATFORM_CONFIG_ENV_KEYS,
                 "CUSTOM_PLATFORM_TOKEN", "OLD_PLATFORM_URL"):
         monkeypatch.delenv(key, raising=False)
     document = tmp_path / "current-platform.md"
     document.write_text("platform API documentation\n", encoding="utf-8")
-    authorized = {
+    platform_values = {
         "CTF_PLATFORM_AUTHORIZED": "1",
         "CTF_PLATFORM_API_STYLE": "legacy",
-        "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
-        "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+        "CTF_PLATFORM_BASE_ENV": "CUSTOM_BASE_SLOT",
+        "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_TOKEN_SLOT",
         "CTF_PLATFORM_DOC": str(document),
+        "CUSTOM_BASE_SLOT": "https://current.example",
+        "CUSTOM_TOKEN_SLOT": "DUMMY_CUSTOM_PLATFORM_TOKEN",
         "BENCHMARK_BASE_URL": "https://current.example",
         "BENCHMARK_TOKEN": "DUMMY_CURRENT_PLATFORM_TOKEN",
     }
-    for key, value in authorized.items():
+    for key, value in platform_values.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setenv("CTF_ROUTER_MANAGED_SUBMISSION", "1")
+    monkeypatch.setenv("CTF_ROUTER_PRIVATE_MARKER", "private-value")
     monkeypatch.setenv("CTFY_TOKEN", "DUMMY_OLD_CTFY_TOKEN")
     monkeypatch.setenv("CORTEX_AGENT_URL", "https://old.example")
     captured = {}
@@ -117,27 +122,84 @@ def test_explicit_platform_config_survives_import_and_old_values_are_purged(
         os.environ["CTFY_TOKEN"] = "DUMMY_DOTENV_CTFY_TOKEN"
         os.environ["CORTEX_AGENT_URL"] = "https://dotenv.example"
         os.environ["OLD_PLATFORM_URL"] = "https://dotenv-old.example"
+        os.environ["CUSTOM_TOKEN_SLOT"] = "DUMMY_DOTENV_CUSTOM_TOKEN"
+        os.environ["CUSTOM_BASE_SLOT"] = "https://dotenv.example"
         return module
 
     monkeypatch.setattr(worker.importlib, "import_module", import_module)
     platform_env = worker.authorized_platform_environment()
+    assert platform_env == {
+        "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_TOKEN_SLOT",
+        "CTF_PLATFORM_BASE_ENV": "CUSTOM_BASE_SLOT",
+    }
     worker.prepare_environment(
         tmp_path, authorized_platform_env=platform_env)
     imported = worker.import_champion_agent(platform_env)
 
     assert imported is module
     before = captured["before_dotenv"]
-    assert before["BENCHMARK_TOKEN"] == "DUMMY_CURRENT_PLATFORM_TOKEN"
-    assert before["BENCHMARK_BASE_URL"] == "https://current.example"
-    assert before["CTF_PLATFORM_DOC"] == str(document.resolve())
+    assert "BENCHMARK_TOKEN" not in before
+    assert "BENCHMARK_BASE_URL" not in before
+    assert "CUSTOM_TOKEN_SLOT" not in before
+    assert "CUSTOM_BASE_SLOT" not in before
+    assert "CTF_PLATFORM_DOC" not in before
+    assert before["CTF_ROUTER_MANAGED_SUBMISSION"] == "1"
+    assert "CTF_ROUTER_PRIVATE_MARKER" not in before
     assert "CTFY_TOKEN" not in before
     assert "CORTEX_AGENT_URL" not in before
-    assert os.environ["BENCHMARK_TOKEN"] == "DUMMY_CURRENT_PLATFORM_TOKEN"
-    assert os.environ["CTF_PLATFORM_TOKEN_ENV"] == "BENCHMARK_TOKEN"
-    assert os.environ["CTF_PLATFORM_DOC"] == str(document.resolve())
+    assert "BENCHMARK_TOKEN" not in os.environ
+    assert "CTF_PLATFORM_TOKEN_ENV" not in os.environ
+    assert "CTF_PLATFORM_DOC" not in os.environ
     assert "CTFY_TOKEN" not in os.environ
     assert "CORTEX_AGENT_URL" not in os.environ
     assert "OLD_PLATFORM_URL" not in os.environ
+    assert "CUSTOM_TOKEN_SLOT" not in os.environ
+    assert "CUSTOM_BASE_SLOT" not in os.environ
+    assert "CTF_ROUTER_PRIVATE_MARKER" not in os.environ
+
+
+def test_工作进程清理边界在真实子进程中生效():
+    tool_dir = ROOT / "harness" / "tools"
+    source_dir = ROOT / "harness" / "src"
+    environment = {
+        "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        "APPDATA": os.environ.get("APPDATA", ""),
+        "USERPROFILE": os.environ.get("USERPROFILE", ""),
+        "PYTHONPATH": os.pathsep.join((str(tool_dir), str(source_dir))),
+        "PYTHONIOENCODING": "utf-8",
+        "CTF_ROUTER_MANAGED_SUBMISSION": "1",
+        "CTF_ROUTER_SUBMISSION_COMMAND": "DUMMY_COMMAND",
+        "CTF_ROUTER_STATUS": "DUMMY_STATUS_PATH",
+        "CTF_ROUTER_DB": "DUMMY_DATABASE_PATH",
+        "CTF_ROUTER_WORKER_COMMAND": "DUMMY_WORKER_COMMAND",
+        "CTF_ROUTER_PRIVATE_MARKER": "DUMMY_PRIVATE_MARKER",
+        "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_TOKEN_SLOT",
+        "CTF_PLATFORM_BASE_ENV": "CUSTOM_BASE_SLOT",
+        "CUSTOM_TOKEN_SLOT": "DUMMY_CUSTOM_PLATFORM_TOKEN",
+        "CUSTOM_BASE_SLOT": "https://custom.example",
+    }
+    script = (
+        "import json, os\n"
+        "import ctf_worker_main as worker\n"
+        "authorized = worker.authorized_platform_environment()\n"
+        "worker.purge_platform_environment(authorized)\n"
+        "print(json.dumps({"
+        "'router_keys': sorted(key for key in os.environ "
+        "if key.startswith('CTF_ROUTER_')) ,"
+        "'custom_token_present': 'CUSTOM_TOKEN_SLOT' in os.environ,"
+        "'custom_base_present': 'CUSTOM_BASE_SLOT' in os.environ}))")
+
+    completed = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, env=environment,
+        check=True, capture_output=True, text=True, timeout=20)
+    observed = json.loads(completed.stdout.strip())
+
+    assert observed["router_keys"] == ["CTF_ROUTER_MANAGED_SUBMISSION"]
+    assert observed["custom_token_present"] is False
+    assert observed["custom_base_present"] is False
+    assert "DUMMY_CUSTOM_PLATFORM_TOKEN" not in completed.stdout
+    assert "https://custom.example" not in completed.stdout
 
 
 def test_success_writes_result_flags_evidence_and_purges_platform_credentials(
@@ -214,9 +276,9 @@ def test_success_writes_result_flags_evidence_and_purges_platform_credentials(
          {"question_id": "q2", "value": "FLAG{two}"},
      ], "error"),
 ])
-def test_authorized_platform_status_never_reports_solved(
+def test_router_managed_status_never_reports_solved(
         monkeypatch, run, answers, flags, expected):
-    monkeypatch.setenv("CTF_PLATFORM_AUTHORIZED", "1")
+    monkeypatch.setenv("CTF_ROUTER_MANAGED_SUBMISSION", "1")
 
     status = worker._status_for(run, answers, ["q1", "q2"], flags)
 
@@ -234,6 +296,7 @@ def test_dummy_platform_token_is_absent_from_worker_artifacts(
     document = tmp_path / "current-platform.md"
     document.write_text("platform API documentation\n", encoding="utf-8")
     for key, value in {
+            "CTF_ROUTER_MANAGED_SUBMISSION": "1",
             "CTF_PLATFORM_AUTHORIZED": "1",
             "CTF_PLATFORM_API_STYLE": "legacy",
             "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
@@ -253,10 +316,14 @@ def test_dummy_platform_token_is_absent_from_worker_artifacts(
         f"FLAG{{real_flag_123}} response contained {token}")
 
     assert worker.main(["--work-dir", str(work_dir), "--timeout", "10"]) == 0
+    assert fake.environ["CTF_ROUTER_MANAGED_SUBMISSION"] == "1"
+    assert "BENCHMARK_TOKEN" not in fake.environ
+    assert "CTF_PLATFORM_DOC" not in fake.environ
 
     result = json.loads((work_dir / "result.json").read_text(encoding="utf-8"))
     flags = json.loads((work_dir / "flags.json").read_text(encoding="utf-8"))
     assert result["flags"][0]["value"] == "FLAG{real_flag_123}"
+    assert result["status"] == "progress"
     assert flags == {"flags": result["flags"]}
     files = [path for path in work_dir.rglob("*") if path.is_file()]
     for path in files:

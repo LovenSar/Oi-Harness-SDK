@@ -71,9 +71,10 @@ class AgentLoopTests(unittest.TestCase):
                 "BENCHMARK_TOKEN": "DUMMY_BENCHMARK_TOKEN"}, clear=True):
             self.assertTrue(agent.platform_configured())
 
-    def test_worker_bash_inherits_only_authorized_platform_configuration(self):
+    def test_worker_bash_never_inherits_platform_configuration(self):
         values = {
             "CTFY_WORKER_MODE": "1",
+            "CTF_ROUTER_MANAGED_SUBMISSION": "1",
             "CTF_PLATFORM_AUTHORIZED": "1",
             "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
             "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
@@ -87,17 +88,15 @@ class AgentLoopTests(unittest.TestCase):
         script = (
             "import json, os; print(json.dumps([os.getenv('BENCHMARK_BASE_URL'), "
             "bool(os.getenv('BENCHMARK_TOKEN')), os.getenv('CTF_PLATFORM_DOC'), "
-            "os.getenv('CTFY_TOKEN'), os.getenv('CORTEX_AGENT_TOKEN')]))")
+            "os.getenv('CTFY_TOKEN'), os.getenv('CORTEX_AGENT_TOKEN'), "
+            "os.getenv('CTF_PLATFORM_AUTHORIZED')]))")
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
                 os.environ, values):
             output = agent.run_bash(
                 "python -c " + shlex.quote(script), work_dir=temporary,
                 tool_history=[])
         observed = json.loads(output)
-        self.assertEqual(observed[:2], ["https://current.example", True])
-        self.assertTrue(observed[2].replace("\\", "/").endswith(
-            "/docs/current-platform.md"))
-        self.assertEqual(observed[3:], [None, None])
+        self.assertEqual(observed, [None, False, None, None, None, None])
 
         non_worker_script = (
             "import json, os; print(json.dumps([bool(os.getenv('CTFY_TOKEN')), "
@@ -501,6 +500,13 @@ class AgentLoopTests(unittest.TestCase):
             self.assertEqual(os.environ["LLM_API_KEY"], "file-key")
             self.assertEqual(os.environ["LLM_BASE_URL"], "https://file.invalid/v1")
 
+    def test_router_managed_worker_skips_repository_env_file(self):
+        with patch.dict(os.environ,
+                        {"CTF_ROUTER_MANAGED_SUBMISSION": "1"}), \
+                patch.object(agent, "_load_env_file",
+                             side_effect=AssertionError("env file read")):
+            agent._load_local_env()
+
     def test_shared_env_parser_skips_invalid_keys_and_strips_quotes(self):
         from oi_core.storage.atomic import parse_env_file
         env_file = self.root / ".env"
@@ -572,15 +578,14 @@ class AgentLoopTests(unittest.TestCase):
             '<｜｜DSML｜｜ parameter name="command" string="true">id')
         self.assertEqual(call, {"tool": "bash", "command": "id"})
 
-    def test_submit_flag_refuses_and_points_at_the_platform_doc(self):
+    def test_submit_flag_refuses_and_points_at_the_candidate_path(self):
         """The harness refuses platform submission before any side effect."""
         result = agent.submit_flag("FLAG{uct_wins_2026}", "flag")
         self.assertTrue(result.startswith("Error: [not started]"))
-        self.assertIn("does not submit to the platform", result)
-        self.assertIn("$CTF_PLATFORM_DOC", result)
-        self.assertIn("bash/curl", result)
-        self.assertIn("CTF_PLATFORM_BASE_ENV", result)
-        self.assertIn("CTF_PLATFORM_TOKEN_ENV", result)
+        self.assertIn("Worker submission is disabled", result)
+        self.assertIn("record_answer", result)
+        self.assertNotIn("$CTF_PLATFORM_DOC", result)
+        self.assertNotIn("bash/curl", result)
         self.assertNotIn("unique_code", result)
         self.assertNotIn("POST", result)
 
@@ -613,10 +618,10 @@ class AgentLoopTests(unittest.TestCase):
         self.assertIn("placeholder", result)
 
     def test_submit_flag_never_reads_a_platform_receipt(self):
-        """No platform client is consulted: the model owns the submission."""
+        """The Worker submission tool is disabled; Router owns platform calls."""
         with patch.object(agent, "ctfy_api") as api:
             result = agent.submit_flag("FLAG{uct_wins_2026}", "flag")
-        self.assertIn("does not submit to the platform", result)
+        self.assertIn("Worker submission is disabled", result)
         api.assert_not_called()
 
     def test_submit_flag_rejects_an_empty_answer(self):
@@ -837,17 +842,13 @@ class AgentLoopTests(unittest.TestCase):
                                capture_output=True, timeout=5, check=False)
 
     def test_submission_attempt_counters_are_not_driven_by_the_harness(self):
-        """The harness posts nothing, so it keeps no rejection counters.
-
-        The attempt budget belongs to the platform; the model reads it from
-        the platform response.
-        """
+        """Worker refusal does not increment platform wrong-answer counters."""
         with patch.object(agent, "ctfy_api",
                           return_value={"correct": False, "attempts_remaining": 0}):
             first = agent.submit_flag("wrong", "flag")
             second = agent.submit_flag("again", "flag")
-        self.assertIn("does not submit to the platform", first)
-        self.assertIn("does not submit to the platform", second)
+        self.assertIn("Worker submission is disabled", first)
+        self.assertIn("Worker submission is disabled", second)
         self.assertEqual(agent._attempt_counts, {})
 
     def test_kb_search_unavailable_reports_it(self):
@@ -937,7 +938,7 @@ class AgentLoopTests(unittest.TestCase):
                               "mode": "single_select", "choices": ["idor", "xss"]}]
         (self.root / "task.json").write_text(json.dumps(task))
         result = agent.submit_flag("a01", "technique")
-        self.assertIn("does not submit to the platform", result)
+        self.assertIn("Worker submission is disabled", result)
 
     def test_llm_does_not_retry_authentication_failures(self):
         for error in ("HTTP Error 401: Unauthorized", "HTTP Error 403: Forbidden",
@@ -1059,7 +1060,7 @@ class AgentLoopTests(unittest.TestCase):
             result = agent.run_agent(task)
 
         self.assertEqual(len(output_limits), 2)
-        self.assertEqual(output_limits[0], 1400)
+        self.assertEqual(output_limits[0], 4096)
         self.assertGreater(output_limits[1], 0)
         self.assertLess(output_limits[1], 50_000)
         self.assertEqual(result["max_model_tokens"], 50_000)

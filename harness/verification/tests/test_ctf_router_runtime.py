@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -13,12 +14,14 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
 from adapters.ctf.ctf_router.board import RouterBoard
 from adapters.ctf.ctf_router.contracts import (
-    Challenge, Fact, FlagCandidate, Intent, LeaseConflictError, WorkerReport,
+    BoardError, Challenge, Fact, FlagCandidate, Intent, LeaseConflictError,
+    WorkerReport,
 )
 from adapters.ctf.ctf_router.platform import (
     ERROR_AUTH, ERROR_CAPACITY, ERROR_DUPLICATE, ERROR_INVALID_STATE,
@@ -26,6 +29,11 @@ from adapters.ctf.ctf_router.platform import (
     ERROR_UNKNOWN, PlatformClient, PlatformError, classify_error,
 )
 from adapters.ctf.ctf_router.scheduler import Scheduler
+from adapters.ctf.ctf_router.submission import (
+    CallbackSubmissionAdapter, QuestionBaselineState, ReconciliationResult,
+    ReconciliationStatus, SubmissionBaseline, SubmissionCoordinator,
+    SubmissionRequest, SubmissionResult, SubmissionStatus,
+)
 from adapters.ctf.ctf_router.supervisor import (
     SCOUT_RETRY_SECONDS, RouterSupervisor,
 )
@@ -119,6 +127,31 @@ class FakePlatform:
                 "total_flag_count": current.flag_count}
 
 
+class NativeFakePlatform(FakePlatform):
+    """Fake platform with the same normalized adapter contract as the Router."""
+
+    def submit_normalized(self, request: SubmissionRequest) -> SubmissionResult:
+        try:
+            response = self.submit(request.challenge_code, request.flag,
+                                   request.question_id)
+        except PlatformError as exc:
+            status = (SubmissionStatus.DUPLICATE
+                      if exc.category == ERROR_DUPLICATE else
+                      SubmissionStatus.AUTH_ERROR if exc.category == ERROR_AUTH else
+                      SubmissionStatus.TASK_FINISHED
+                      if exc.category == ERROR_TASK_FINISHED else
+                      SubmissionStatus.RETRYABLE if exc.retryable else
+                      SubmissionStatus.UNKNOWN)
+            return SubmissionResult(status, exc.category)
+        accepted = bool(response.get("correct"))
+        return SubmissionResult(
+            SubmissionStatus.ACCEPTED if accepted else SubmissionStatus.WRONG,
+            receipt={"status": "accepted" if accepted else "wrong",
+                     "accepted": accepted,
+                     "correct_flags": response.get("correct_flag_count", 0),
+                     "flag_count": response.get("total_flag_count", 0)})
+
+
 def _idle(_task, _index):
     return None
 
@@ -127,7 +160,11 @@ def make_supervisor(board, platform, worker, clock, *,
                     active_slots: int = 3, workers: int = 5,
                     work_root=None, **kwargs) -> RouterSupervisor:
     scheduler = Scheduler(board, lease_limit=active_slots, worker_slots=workers)
-    verifier = FlagVerifier(board, platform)
+    native = (platform if callable(getattr(platform, "submit_normalized", None))
+              else None)
+    coordinator = SubmissionCoordinator(
+        board, native, platform=platform, clock=clock)
+    verifier = FlagVerifier(board, platform, coordinator=coordinator)
     return RouterSupervisor(
         board, scheduler, platform, verifier, worker, clock=clock,
         sleep=lambda _seconds: None, active_slots=active_slots,
@@ -149,6 +186,165 @@ def seed(board, codes, *, difficulty="easy", points=100, flag_count=1,
                   flag_count=flag_count, container_addr=container_addr,
                   description=description)
         for code in codes])
+
+
+class _AdviceSentinel:
+    def __init__(self):
+        self.calls = 0
+
+    def advise(self, _brief):
+        self.calls += 1
+        return SimpleNamespace(
+            model="test", thought="", reasoning="", content="",
+            decisions=[], duration_seconds=0.0, usage={})
+
+
+def _install_due_model_sentinels(supervisor, monkeypatch):
+    commander = _AdviceSentinel()
+    reviewer = _AdviceSentinel()
+    supervisor.commander = commander
+    supervisor.commander_interval = 0
+    supervisor.reviewer = reviewer
+    supervisor.reviewer_interval = 0
+    supervisor._reviewer_job = replace(
+        supervisor._reviewer_job, interval_seconds=0, next_run_at=0)
+    flush_calls = []
+    monkeypatch.setattr(
+        supervisor, "_flush_worker_work", lambda: flush_calls.append(True))
+    return commander, reviewer, flush_calls
+
+
+def test_event_writes_and_sink_recursively_redact_untrusted_text(
+        board, monkeypatch):
+    env_secret = "DUMMY_EVENT_ENV_CREDENTIAL_123"
+    bearer_secret = "DUMMY_BEARER_TOKEN_VALUE"
+    assignment_secret = "DUMMY_ASSIGNMENT_KEY_VALUE"
+    query_secret = "DUMMY_QUERY_TOKEN_VALUE"
+    url_auth_secret = "DUMMY_URL_AUTH_PASSWORD"
+    header_secret = "DUMMY_HEADER_SECRET"
+    jwt_secret = "DUMMY_JWT_SIGNATURE_VALUE"
+    private_secret = "DUMMY_PRIVATE_KEY_BODY"
+    flag_secret = "DUMMY_FLAG_SECRET"
+    monkeypatch.setenv("DUMMY_ROUTER_API_KEY", env_secret)
+    long_text = "ordinary-payload-" * 200
+    payload = {
+        "worker_summary": f"Worker summary includes {env_secret} and flag{{{flag_secret}}}",
+        "commander": {
+            "reasoning": f"reasoning Bearer {bearer_secret}",
+            "thought": f"thought api_key={assignment_secret}",
+            "content": f"content eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.{jwt_secret}",
+        },
+        "operator_message": f"operator note OPENAI_API_KEY={assignment_secret}",
+        "email_body": f"email Authorization: Bearer {bearer_secret}",
+        "platform_error": {
+            "reason": f"upstream error at https://example.test/path?token={query_secret}"
+        },
+        "sensitive_header": f"Authorization: {header_secret}\nX-Trace: visible",
+        "url_auth": f"https://test-user:{url_auth_secret}@example.test/path",
+        "model_key": "sk-DUMMY_MODEL_KEY_SHAPE_123456789",
+        "control_text": "before\u0001after",
+        "private_key_text": (
+            "-----BEGIN PRIVATE KEY-----\n"
+            f"{private_secret}\n"
+            "-----END PRIVATE KEY-----"),
+        "receipt": {"status": "correct", "accepted": True,
+                    "correct_flags": 2, "flag_count": 3},
+        "normal_payload": long_text,
+        "tuple_payload": (1, True, None, f"Bearer {bearer_secret}"),
+    }
+    raw_markers = [
+        env_secret, bearer_secret, assignment_secret, query_secret,
+        url_auth_secret, header_secret, jwt_secret, private_secret,
+        flag_secret, "sk-DUMMY_MODEL_KEY_SHAPE_123456789",
+    ]
+
+    board.emit_event("direct_redaction", payload)
+    direct = board.events(kind="direct_redaction")[-1]["payload"]
+    sink_calls = []
+    supervisor = object.__new__(RouterSupervisor)
+    supervisor.board = board
+    supervisor._event_sink = lambda kind, data: sink_calls.append((kind, data))
+    supervisor._emit("sink_redaction", payload)
+    sink_event = board.events(kind="sink_redaction")[-1]["payload"]
+    sink_payload = sink_calls[-1][1]
+
+    for sanitized in (direct, sink_event, sink_payload):
+        rendered = json.dumps(sanitized, ensure_ascii=False)
+        assert all(marker not in rendered for marker in raw_markers)
+        assert sanitized["receipt"] == {
+            "status": "correct", "accepted": True,
+            "correct_flags": 2, "flag_count": 3}
+        assert sanitized["normal_payload"] == long_text
+        assert sanitized["tuple_payload"][:3] == [1, True, None]
+        assert "\u0001" not in sanitized["control_text"]
+    assert sink_calls[-1][0] == "sink_redaction"
+
+
+def test_event_redaction_covers_encoded_explicit_and_registered_secrets(
+        tmp_path, monkeypatch):
+    registered_secret = "🔑DUMMY_REGISTERED_EVENT_SECRET"
+    explicit_secret = "DUMMY_CUSTOM_EVENT_CREDENTIAL"
+    monkeypatch.setenv("DUMMY_ROUTER_API_KEY", registered_secret)
+    registered_standard = base64.b64encode(
+        registered_secret.encode()).decode()
+    registered_urlsafe = base64.urlsafe_b64encode(
+        registered_secret.encode()).decode().rstrip("=")
+    explicit_unpadded = base64.b64encode(
+        explicit_secret.encode()).decode().rstrip("=")
+    basic_payload = base64.b64encode(
+        b"dummy-basic-user:dummy-basic-pass").decode()
+    url_userinfo = base64.b64encode("\u083f:x".encode()).decode()
+    escaped_url_userinfo = quote(url_userinfo, safe="")
+    assert "/" in url_userinfo and "%2F" in escaped_url_userinfo
+    assert registered_standard != registered_urlsafe
+
+    board = RouterBoard(
+        tmp_path / "encoded-events.sqlite3",
+        redaction_secrets=(explicit_secret,))
+    sink_calls = []
+    supervisor = object.__new__(RouterSupervisor)
+    supervisor.board = board
+    supervisor._event_sink = lambda kind, data: sink_calls.append((kind, data))
+    supervisor._redaction_secrets = (explicit_secret,)
+    payload = {
+        "nested": [{
+            "registered": registered_secret,
+            "encodings": [registered_standard, registered_urlsafe,
+                          explicit_secret, explicit_unpadded],
+            "auth": (
+                f"Authorization: Basic {basic_payload}",
+                f"Basic {basic_payload.rstrip('=')}",
+                f"https://{escaped_url_userinfo}@example.test/path",
+                True, 7, 2.5, None),
+        }],
+        "receipt": {"status": "correct", "accepted": True,
+                    "correct_flags": 2, "flag_count": 3},
+        "ordinary": "visible ordinary text",
+    }
+    raw_markers = (
+        registered_secret, registered_standard, registered_urlsafe,
+        explicit_secret, explicit_unpadded, basic_payload,
+        basic_payload.rstrip("="), url_userinfo, escaped_url_userinfo,
+    )
+
+    board.emit_event("encoded_direct", payload)
+    direct = board.events(kind="encoded_direct")[-1]["payload"]
+    supervisor._emit("encoded_sink", payload)
+    stored = board.events(kind="encoded_sink")[-1]["payload"]
+    sink_payload = sink_calls[-1][1]
+
+    for sanitized in (direct, stored, sink_payload):
+        rendered = json.dumps(sanitized, ensure_ascii=False)
+        assert all(marker not in rendered for marker in raw_markers)
+        assert sanitized["receipt"] == {
+            "status": "correct", "accepted": True,
+            "correct_flags": 2, "flag_count": 3}
+        assert sanitized["ordinary"] == "visible ordinary text"
+        auth = sanitized["nested"][0]["auth"]
+        assert auth[2].startswith("https://[REDACTED]@example.test/")
+        assert auth[3:7] == [True, 7, 2.5, None]
+    assert sink_calls[-1][0] == "encoded_sink"
+    board.close()
 
 
 # ---------------------------------------------------------------------------
@@ -496,19 +692,39 @@ def test_capacity_error_clamps_slots_to_the_platform_limit(board):
     assert len([task for task in worker.starts if task.mode == "solve"]) == 2
 
 
-def test_submission_waits_during_platform_backoff(board):
+def test_router_submission_retries_after_backoff_without_a_platform_slot(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
-    worker = FakeWorker(_idle)
     clock = FakeClock()
-    supervisor = make_supervisor(board, platform, worker, clock)
-    supervisor._capacity_until = clock.now + 60
+    calls = []
 
-    assert supervisor._prepare_submission("C1") is False
-    assert platform.start_calls == []
-    assert any(event["kind"] == "submission_deferred"
-               and event["payload"]["reason"] == "platform_backoff"
-               for event in board.events())
+    def submit(_request):
+        calls.append("submit")
+        return (SubmissionResult(SubmissionStatus.RETRYABLE, "platform_busy")
+                if len(calls) == 1 else
+                SubmissionResult(SubmissionStatus.ACCEPTED,
+                                 receipt={"status": "accepted",
+                                          "accepted": True,
+                                          "correct_flags": 1,
+                                          "flag_count": 1}))
+
+    adapter = CallbackSubmissionAdapter(submit)
+    coordinator = SubmissionCoordinator(
+        board, adapter, clock=clock, retry_base_seconds=5,
+        max_backoff_seconds=10)
+    first = coordinator.submit_candidate("C1", "q1", "flag{candidate}")
+    assert first.status == "retryable"
+    assert calls == ["submit"]
+
+    waiting = coordinator.recover()[0]
+    assert waiting.status == "retryable"
+    assert waiting.error_category == "platform_busy"
+    assert calls == ["submit"]
+
+    clock.advance(5)
+    result = coordinator.recover()[0]
+    assert result.accepted
+    assert calls == ["submit", "submit"]
+    assert board.active_leases() == []
 
 
 def test_competition_pause_waits_without_parking_challenges(board):
@@ -646,6 +862,154 @@ def test_only_an_explicit_task_finished_stops_the_router(board):
     assert worker.starts == []
 
 
+@pytest.mark.parametrize("keep_alive", [False, True])
+def test_fill_slots_start_task_finished_skips_local_candidates(
+        board, keep_alive):
+    board.upsert_challenges([
+        Challenge(code="C1", difficulty="easy", points=100, flag_count=1),
+        Challenge(code="C2", difficulty="easy", points=1, flag_count=1),
+    ])
+    platform = FakePlatform(board.list_challenges())
+    platform.metadata["C2"] = {"is_qa_only": True}
+    platform.start_errors["C1"] = PlatformError(
+        "task task_1 already finished", category=ERROR_TASK_FINISHED,
+        status_code=409)
+    worker = FakeWorker(_idle)
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), active_slots=1, workers=2,
+        keep_alive=keep_alive)
+    assert supervisor._local_candidate_codes() == {"C2"}
+
+    assert supervisor.fill_slots() == 0
+
+    assert platform.start_calls == ["C1"]
+    assert worker.starts == []
+    assert supervisor._handles == {}
+    assert not any(handle.alive for handle in supervisor._handles.values())
+    assert supervisor._scouts == {}
+    assert board.active_leases() == []
+    assert supervisor._task_finished is keep_alive
+    assert supervisor._halted_reason == (
+        "" if keep_alive else "task_finished")
+
+
+@pytest.mark.parametrize("keep_alive", [False, True])
+def test_recover_start_task_finished_stops_remaining_leases(
+        board, keep_alive):
+    seed(board, ["C1", "C2"])
+    board.acquire_lease("C1", "worker-1", ttl_seconds=600)
+    board.acquire_lease("C2", "worker-2", ttl_seconds=600)
+    platform = FakePlatform(board.list_challenges())
+    platform.start_errors["C1"] = PlatformError(
+        "task task_1 already finished", category=ERROR_TASK_FINISHED,
+        status_code=409)
+    worker = FakeWorker(_idle)
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), active_slots=2, workers=2,
+        keep_alive=keep_alive)
+
+    supervisor._recover()
+
+    assert platform.start_calls == ["C1"]
+    assert worker.starts == []
+    assert supervisor._handles == {}
+    assert board.active_leases() == []
+    assert supervisor._task_finished is keep_alive
+    assert supervisor._halted_reason == (
+        "" if keep_alive else "task_finished")
+
+
+@pytest.mark.parametrize("keep_alive", [False, True])
+def test_reap_orphans_close_task_finished_stops_remaining_closes(
+        board, keep_alive, monkeypatch):
+    seed(board, ["C1", "C2"], container_addr="nc 127.0.0.1 10001")
+    for code in ("C1", "C2"):
+        current = board.get_challenge(code)
+        board.upsert_challenges([replace(
+            current, container_status="available")])
+    platform = FakePlatform(board.list_challenges())
+    close_calls = []
+
+    def fail_close(code):
+        close_calls.append(code)
+        raise PlatformError(
+            "task task_1 already finished", category=ERROR_TASK_FINISHED,
+            status_code=409)
+
+    monkeypatch.setattr(platform, "close", fail_close)
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), keep_alive=keep_alive)
+
+    assert supervisor._reap_orphans(platform.list_challenges()) == 0
+
+    assert close_calls == ["C1"]
+    assert supervisor._task_finished is keep_alive
+    assert supervisor._halted_reason == (
+        "" if keep_alive else "task_finished")
+
+
+def test_orphan_close_task_finished_waits_for_a_later_successful_sync(
+        board, monkeypatch):
+    seed(board, ["C1", "C2"], container_addr="nc 127.0.0.1 10001")
+    for code in ("C1", "C2"):
+        current = board.get_challenge(code)
+        board.upsert_challenges([replace(
+            current, container_status="available")])
+    platform = FakePlatform(board.list_challenges())
+    close_calls = []
+
+    def finish_task_on_close(code):
+        close_calls.append(code)
+        raise PlatformError(
+            "task task_1 already finished", category=ERROR_TASK_FINISHED,
+            status_code=409)
+
+    monkeypatch.setattr(platform, "close", finish_task_on_close)
+    worker = FakeWorker(_idle)
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), keep_alive=True)
+
+    summary = supervisor.tick()
+
+    assert summary["halted"] == "task_finished"
+    assert supervisor._task_finished is True
+    assert supervisor._sync_ok is False
+    assert close_calls == ["C1"]
+    assert platform.start_calls == []
+    assert worker.starts == []
+
+
+@pytest.mark.parametrize("keep_alive", [False, True])
+def test_close_finished_task_finished_stops_remaining_closes(
+        board, keep_alive, monkeypatch, tmp_path):
+    seed(board, ["C1", "C2"], container_addr="nc 127.0.0.1 10001")
+    for code in ("C1", "C2"):
+        current = board.get_challenge(code)
+        board.upsert_challenges([replace(
+            current, container_status="available")])
+        board.set_challenge_status(code, "solved")
+    platform = FakePlatform(board.list_challenges())
+    close_calls = []
+
+    def fail_close(code):
+        close_calls.append(code)
+        raise PlatformError(
+            "task task_1 already finished", category=ERROR_TASK_FINISHED,
+            status_code=409)
+
+    monkeypatch.setattr(platform, "close", fail_close)
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(),
+        work_root=tmp_path, keep_alive=keep_alive)
+
+    assert supervisor.close_finished() == 0
+
+    assert close_calls == ["C1"]
+    assert supervisor._task_finished is keep_alive
+    assert supervisor._halted_reason == (
+        "" if keep_alive else "task_finished")
+
+
 def test_handoff_clears_the_previous_workers_context_usage(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())
@@ -729,6 +1093,265 @@ def test_keep_alive_router_resumes_after_task_finished(board):
     assert len(board.active_leases()) == 1
 
 
+@pytest.mark.parametrize("trigger", ["sync", "verify"])
+def test_tick_stops_at_task_finished_and_releases_active_work(
+        board, tmp_path, monkeypatch, trigger):
+    seed(board, ["C1", "C2"])
+    platform = NativeFakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    status_path = tmp_path / f"{trigger}-task-finished-status.json"
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), active_slots=2, workers=2,
+        status_path=status_path, work_root=tmp_path / "work")
+    supervisor.tick()
+    assert len(board.active_leases()) == 2
+    active_handles = list(supervisor._handles.values())
+    commander, reviewer, flush_calls = _install_due_model_sentinels(
+        supervisor, monkeypatch)
+
+    remaining = FlagCandidate("flag{remaining}", "q2", "notes.md")
+    if trigger == "sync":
+        platform.list_error = PlatformError(
+            "task task_1 already finished", category=ERROR_TASK_FINISHED,
+            status_code=409)
+        supervisor._pending["C1"] = [remaining]
+    else:
+        platform.submit_script.append(PlatformError(
+            "task finished", category=ERROR_TASK_FINISHED, status_code=409))
+        supervisor._pending["C1"] = [
+            FlagCandidate("flag{first}", "q1", "notes.md"), remaining]
+    supervisor._artifacts["C1"] = {"notes.md"}
+
+    summary = supervisor.tick()
+
+    assert summary["halted"] == "task_finished"
+    assert commander.calls == reviewer.calls == 0
+    assert flush_calls == []
+    assert all(handle.stopped for handle in active_handles)
+    assert board.active_leases() == []
+    assert supervisor._pending["C1"] == [remaining]
+    assert platform.submit_calls == (
+        [] if trigger == "sync" else [("C1", "flag{first}")])
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["phase"] == "tick_done"
+    assert board.events(kind="task_finished")
+
+    starts_before = list(platform.start_calls)
+    platform.list_error = None
+    again = supervisor.tick()
+    assert again["halted"] == "task_finished"
+    assert platform.start_calls == starts_before
+    assert commander.calls == reviewer.calls == 0
+    assert flush_calls == []
+
+
+def test_first_tick_task_finished_releases_persisted_worker_lease_without_recover(
+        board, tmp_path, monkeypatch):
+    seed(board, ["C1", "C2"])
+    worker_lease = board.acquire_lease(
+        "C1", "worker-persisted", ttl_seconds=600)
+    submission_lease = board.acquire_lease(
+        "C2", "submission:temporary", ttl_seconds=600)
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.list_error = PlatformError(
+        "task task_1 already finished", category=ERROR_TASK_FINISHED,
+        status_code=409)
+    worker = FakeWorker(_idle)
+    status_path = tmp_path / "persisted-lease-task-finished-status.json"
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), keep_alive=False,
+        status_path=status_path)
+    commander, reviewer, flush_calls = _install_due_model_sentinels(
+        supervisor, monkeypatch)
+
+    assert supervisor._handles == {}
+    summary = supervisor.tick()
+
+    active_ids = {lease.lease_id for lease in board.active_leases()}
+    assert summary["halted"] == "task_finished"
+    assert supervisor._halted_reason == "task_finished"
+    assert status_path.exists()
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["phase"] == "tick_done"
+    assert worker_lease.lease_id not in active_ids
+    assert active_ids == {submission_lease.lease_id}
+    assert worker.starts == []
+    assert platform.start_calls == []
+    assert platform.close_calls == []
+    assert platform.submit_calls == []
+    assert commander.calls == reviewer.calls == 0
+    assert flush_calls == []
+
+
+def test_shutdown_releases_persisted_worker_lease_without_handle(
+        board, monkeypatch):
+    seed(board, ["C1", "C2"])
+    clock = FakeClock(time.time())
+    worker_lease = board.acquire_lease(
+        "C1", "worker-persisted", ttl_seconds=600, now=clock())
+    submission_lease = board.acquire_lease(
+        "C2", "submission:temporary", ttl_seconds=600, now=clock())
+    platform = FakePlatform(board.list_challenges())
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), clock)
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.teardown_vpn_tunnels",
+        lambda *_args, **_kwargs: None)
+    original_close = platform.close
+    submission_close_failed = False
+
+    def close_once_for_submission(code):
+        nonlocal submission_close_failed
+        if code == "C2" and not submission_close_failed:
+            submission_close_failed = True
+            platform.close_calls.append(code)
+            raise PlatformError(
+                "temporary close failed", category=ERROR_NETWORK,
+                retryable=True)
+        return original_close(code)
+
+    platform.close = close_once_for_submission
+
+    assert supervisor._handles == {}
+    assert not supervisor._end_temporary_submission_instance(
+        "C2", submission_lease, reason="test_temporary_close")
+    assert supervisor._pending_submission_closes == {
+        submission_lease.lease_id: "C2"}
+    supervisor.shutdown(close_containers=True)
+
+    active_ids = {lease.lease_id for lease in board.active_leases()}
+    assert worker_lease.lease_id not in active_ids
+    assert submission_lease.lease_id not in active_ids
+    assert active_ids == set()
+    assert platform.close_calls.count("C2") == 2
+    assert platform.close_calls.count("C1") == 1
+    assert supervisor._pending_submission_closes == {}
+    assert board.get_challenge("C2").container_status == "stopped"
+
+
+def test_shutdown_keeps_submission_lease_pending_when_close_retry_fails(
+        board, monkeypatch):
+    seed(board, ["C1"])
+    clock = FakeClock(time.time())
+    lease = board.acquire_lease(
+        "C1", "submission:temporary", ttl_seconds=1, now=clock())
+    platform = FakePlatform(board.list_challenges())
+
+    def close_always_fails(code):
+        platform.close_calls.append(code)
+        raise PlatformError(
+            "temporary close failed", category=ERROR_NETWORK,
+            retryable=True)
+
+    platform.close = close_always_fails
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), clock)
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.teardown_vpn_tunnels",
+        lambda *_args, **_kwargs: None)
+
+    assert not supervisor._end_temporary_submission_instance(
+        "C1", lease, reason="test_temporary_close")
+    renewed = next(item for item in board.active_leases()
+                   if item.lease_id == lease.lease_id)
+    assert renewed.expires_at > lease.expires_at
+    assert supervisor._pending_submission_closes == {lease.lease_id: "C1"}
+
+    clock.advance(5)
+    supervisor.shutdown(close_containers=True)
+
+    retained = next(item for item in board.active_leases()
+                    if item.lease_id == lease.lease_id)
+    assert retained.expires_at > renewed.expires_at
+    assert supervisor._pending_submission_closes == {lease.lease_id: "C1"}
+    assert platform.close_calls == ["C1", "C1"]
+
+
+@pytest.mark.parametrize("owner_state", ["current", "alive", "unknown", "dead", "missing"])
+def test_shutdown_respects_submission_lease_owner(board, monkeypatch, owner_state):
+    seed(board, ["C1"])
+    platform = FakePlatform(board.list_challenges())
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(time.time()))
+    owner = {}
+    if owner_state == "current":
+        owner = dict(
+            process_owner_id=supervisor._router_process_owner,
+            process_pid=supervisor._router_process_pid,
+            process_token=supervisor._router_process_token)
+    elif owner_state != "missing":
+        owner = dict(process_owner_id="other-router", process_pid=12345,
+                     process_token="other-process-birth")
+    lease = board.acquire_lease(
+        "C1", "submission:temporary", ttl_seconds=600, **owner)
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.process_is_alive",
+        lambda _pid, _token: {"alive": True, "unknown": None}.get(owner_state, False))
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.teardown_vpn_tunnels",
+        lambda *_args, **_kwargs: None)
+
+    supervisor.shutdown(close_containers=True)
+
+    should_close = owner_state in {"current", "dead"}
+    assert platform.close_calls == (["C1"] if should_close else [])
+    assert [item.lease_id for item in board.active_leases()] == (
+        [] if should_close else [lease.lease_id])
+
+
+@pytest.mark.parametrize("open_challenge", [True, False])
+def test_keep_alive_task_finished_only_resumes_after_successful_open_sync(
+        board, tmp_path, monkeypatch, open_challenge):
+    seed(board, ["C1", "C2"])
+    platform = NativeFakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    status_path = tmp_path / "keep-alive-status.json"
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), active_slots=2, workers=2,
+        keep_alive=True, status_path=status_path,
+        work_root=tmp_path / "keep-alive-work")
+    supervisor.tick()
+    active_handles = list(supervisor._handles.values())
+    commander, reviewer, flush_calls = _install_due_model_sentinels(
+        supervisor, monkeypatch)
+    platform.list_error = PlatformError(
+        "task task_1 already finished", category=ERROR_TASK_FINISHED,
+        status_code=409)
+
+    stopped = supervisor.tick()
+
+    assert stopped["halted"] == "task_finished"
+    assert supervisor._task_finished is True
+    assert all(handle.stopped for handle in active_handles)
+    assert board.active_leases() == []
+    assert commander.calls == reviewer.calls == 0
+    assert flush_calls == []
+
+    platform.list_error = None
+    starts_before = len(worker.starts)
+    if not open_challenge:
+        board.set_challenge_status("C1", "solved", reason="test_complete")
+        board.set_challenge_status("C2", "closed", reason="test_complete")
+
+    resumed = supervisor.tick()
+
+    assert json.loads(status_path.read_text(encoding="utf-8"))["phase"] == "tick_done"
+    if open_challenge:
+        assert resumed["halted"] == ""
+        assert supervisor._task_finished is False
+        assert len(worker.starts) > starts_before
+        assert any(event["kind"] == "task_resumed"
+                   for event in board.events())
+        assert reviewer.calls == 1
+        assert flush_calls == [True]
+    else:
+        assert resumed["halted"] == "task_finished"
+        assert supervisor._task_finished is True
+        assert len(worker.starts) == starts_before
+        assert commander.calls == reviewer.calls == 0
+        assert flush_calls == []
+
+
 # ---------------------------------------------------------------------------
 # flag evidence gate
 # ---------------------------------------------------------------------------
@@ -803,9 +1426,9 @@ def test_worker_timeout_override_is_carried_in_the_task(board):
     assert task.to_dict()["timeout_seconds"] == 1800
 
 
-def test_flag_candidate_is_recorded_and_the_platform_listing_solves_the_challenge(board):
+def test_flag_candidate_is_submitted_by_router_and_solves_the_challenge(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
     worker = FakeWorker([{
         "status": "progress",
         "facts": [{"fact_id": "f1", "kind": "confirmed",
@@ -819,25 +1442,20 @@ def test_flag_candidate_is_recorded_and_the_platform_listing_solves_the_challeng
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # record the candidate; the router never submits
-
-    assert platform.submit_calls == []
+    supervisor.tick()   # Router submits the candidate through its adapter
+    assert platform.submit_calls == [("C1", "flag{abc12345}")]
     challenge = board.get_challenge("C1")
-    assert challenge.correct_flags == 0
-    assert challenge.status != "solved"
-    assert board.flag_attempt_status("C1", "q1", "flag{abc12345}") == "recorded"
-
-    # The worker submits through the platform endpoint itself.
-    platform.submit("C1", "flag{abc12345}")
-    supervisor.tick()   # sync the listing, solve, and close the container
+    assert challenge.correct_flags == 1
+    assert challenge.status == "solved"
+    supervisor.tick()   # close the completed instance
 
     assert platform.submit_calls == [("C1", "flag{abc12345}")]
     challenge = board.get_challenge("C1")
     assert challenge.correct_flags == 1
     assert challenge.status == "solved"
     assert "C1" in platform.close_calls
-    assert not [fact for fact in board.facts("C1")
-                if fact.kind == "flag_correct"]
+    assert [fact for fact in board.facts("C1")
+            if fact.kind == "flag_correct"]
     assert supervisor.metrics["solved"] == 1
     assert supervisor.metrics["input_tokens"] == 1234
 
@@ -854,7 +1472,7 @@ def test_a_recorded_candidate_never_marks_the_challenge_correct(board):
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # record the candidate; the platform count stays zero
+    supervisor.tick()   # record the candidate without a configured adapter
 
     challenge = board.get_challenge("C1")
     assert challenge.correct_flags == 0
@@ -866,12 +1484,13 @@ def test_a_recorded_candidate_never_marks_the_challenge_correct(board):
     assert recorded
     assert board.flag_attempt_status("C1", "q1", "flag{maybe-wrong}") == "recorded"
 
-    # A repeated candidate stays a no-op instead of reaching the ledger again.
+    # A repeated local candidate remains unconfirmed and does not create a
+    # platform result or wrong-answer attempt.
     verifier = FlagVerifier(board, platform)
     for _ in range(2):
         result = verifier.submit(
             "C1", candidate, worker_artifacts=["notes.md"], worker_id="worker-1")
-        assert result.status == "invalid"
+        assert result.status == "unconfirmed"
         assert "already" in result.reason
     assert board.get_challenge("C1").correct_flags == 0
     assert not [fact for fact in board.facts("C1")
@@ -879,9 +1498,9 @@ def test_a_recorded_candidate_never_marks_the_challenge_correct(board):
     assert platform.submit_calls == []
 
 
-def test_platform_listing_reconciles_a_higher_correct_count(board):
+def test_router_acceptance_persists_fact_and_solves_challenge(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
     worker = FakeWorker([{
         "status": "progress", "artifacts": ["notes.md"],
         "flags": [{"value": "flag{was-accepted}", "question_id": "q1",
@@ -890,27 +1509,21 @@ def test_platform_listing_reconciles_a_higher_correct_count(board):
     supervisor = make_supervisor(board, platform, worker, FakeClock())
 
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # record the candidate; the local count stays zero
-    assert board.get_challenge("C1").correct_flags == 0
-
-    # The worker's own submission was accepted before this listing arrives.
-    platform.submit("C1", "flag{was-accepted}")
-    supervisor.tick()   # the listing now reports one correct flag
+    supervisor.tick()   # Router submits the candidate through the adapter
 
     challenge = board.get_challenge("C1")
     assert challenge.correct_flags == 1
     assert challenge.status == "solved"
-    assert not [fact for fact in board.facts("C1")
-                if fact.kind == "flag_correct"]
-    synced = board.events(kind="challenges_synced")
-    assert synced[-1]["payload"]["solved"] == 1
+    assert platform.submit_calls == [("C1", "flag{was-accepted}")]
+    assert len([fact for fact in board.facts("C1")
+                if fact.kind == "flag_correct"]) == 1
+    assert board.events(kind="flag_verified")
     assert supervisor.metrics["solved"] == 1
-    assert "C1" in platform.close_calls
 
 
 def test_flag_without_evidence_never_reaches_the_platform(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
     worker = FakeWorker([{
         "status": "progress", "artifacts": ["notes.md"],
         "flags": [{"value": "flag{nosource}", "question_id": "q1",
@@ -925,7 +1538,9 @@ def test_flag_without_evidence_never_reaches_the_platform(board):
     assert board.get_challenge("C1").correct_flags == 0
     assert board.get_challenge("C1").status != "solved"
     invalid = [event for event in board.events(kind="flag_invalid")]
-    assert invalid and "evidence_ref" in invalid[-1]["payload"]["reason"]
+    assert invalid
+    assert invalid[-1]["payload"]["status"] == "invalid"
+    assert "reason" not in invalid[-1]["payload"]
 
 
 def test_exited_worker_is_polled_before_its_lease_is_reaped(board):
@@ -1505,12 +2120,12 @@ def test_restart_recovers_leases_without_repeating_start(board, tmp_path):
         second.close()
 
 
-def test_restart_does_not_repeat_submit_or_close(board, tmp_path):
+def test_restart_does_not_repeat_router_submit_or_close(board, tmp_path):
     db_path = tmp_path / "restart-solved.sqlite3"
     first = RouterBoard(db_path)
     try:
         seed(first, ["C1"])
-        platform = FakePlatform(first.list_challenges())
+        platform = NativeFakePlatform(first.list_challenges())
         worker = FakeWorker([{
             "status": "progress", "artifacts": ["notes.md"],
             "flags": [{"value": "flag{onceonly}", "question_id": "q1",
@@ -1518,20 +2133,16 @@ def test_restart_does_not_repeat_submit_or_close(board, tmp_path):
         }])
         supervisor = make_supervisor(first, platform, worker, FakeClock())
         supervisor.tick()   # start worker-1
-        supervisor.tick()   # record the candidate; the router never submits
-        assert platform.submit_calls == []
-
-        # The worker submits through the platform endpoint itself.
-        platform.submit("C1", "flag{onceonly}")
-        supervisor.tick()   # sync the listing, solve, and close
+        supervisor.tick()   # Router submits and closes from its receipt
         assert platform.close_calls == ["C1"]
         assert first.get_challenge("C1").status == "solved"
+        assert platform.submit_calls == [("C1", "flag{onceonly}")]
     finally:
         first.close()
 
     second = RouterBoard(db_path)
     try:
-        platform = FakePlatform(second.list_challenges())
+        platform = NativeFakePlatform(second.list_challenges())
         worker = FakeWorker(_idle)
         supervisor = make_supervisor(second, platform, worker, FakeClock())
         supervisor.tick()
@@ -1551,7 +2162,7 @@ def test_state_changes_are_audited_and_the_token_never_appears(
     kb_root = tmp_path / "kb"
     monkeypatch.setenv("CTFY_KB_DIR", str(kb_root))
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
     current_token = "DUMMY_CURRENT_PLATFORM_TOKEN"
     platform.token = current_token
     worker = FakeWorker([{
@@ -1565,9 +2176,8 @@ def test_state_changes_are_audited_and_the_token_never_appears(
         board, platform, worker, FakeClock(), work_root=worker_root,
         status_path=status_path)
     supervisor.tick()   # start worker-1
-    supervisor.tick()   # record the flag candidate
-    platform.submit("C1", "flag{audited}")   # simulate Worker bash/curl submission
-    supervisor.tick()   # sync the listing, solve, archive, close
+    supervisor.tick()   # Router submits through the normalized adapter
+    supervisor.tick()   # sync the accepted state and close the completed task
 
     events = board.events()
     assert [event["seq"] for event in events] == sorted(
@@ -1576,7 +2186,9 @@ def test_state_changes_are_audited_and_the_token_never_appears(
     kinds = {event["kind"] for event in events}
     for expected in ("challenges_synced", "challenge_assigned", "lease_acquired",
                      "platform_started", "worker_started", "worker_report",
-                     "flag_candidate_recorded", "worker_stopped",
+                     "flag_submission_candidate",
+                     "flag_submission_attempt_started", "flag_submission_state",
+                     "flag_verified", "worker_stopped",
                      "platform_close", "router_decision"):
         assert expected in kinds
     assigned = next(event for event in events
@@ -2008,22 +2620,22 @@ def test_fresh_worker_archives_checkpointed_real_runtime_wal(tmp_path):
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
-def test_command_worker_authorizes_platform_env_and_isolates_five_sessions(
+def test_command_worker_only_passes_router_mode_and_isolates_five_sessions(
         tmp_path, monkeypatch):
     parent_session = "shared-parent-session"
     monkeypatch.setenv("LLM_SESSION_ID", parent_session)
     monkeypatch.setenv("BENCHMARK_TOKEN", "stale-parent-token")
     monkeypatch.setenv("CTFY_TOKEN", "stale-other-platform-token")
     monkeypatch.setenv("CORTEX_AGENT_URL", "https://stale.example")
-    current_token = "DUMMY_CURRENT_PLATFORM_TOKEN"
     platform_env = {
+        "CTF_ROUTER_MANAGED_SUBMISSION": "1",
         "CTF_PLATFORM_AUTHORIZED": "1",
         "CTF_PLATFORM_API_STYLE": "legacy",
         "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
         "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
         "CTF_PLATFORM_DOC": "/docs/current-platform.md",
         "BENCHMARK_BASE_URL": "https://current.example",
-        "BENCHMARK_TOKEN": current_token,
+        "BENCHMARK_TOKEN": "DUMMY_CURRENT_PLATFORM_TOKEN",
     }
     environments = []
 
@@ -2057,16 +2669,18 @@ def test_command_worker_authorizes_platform_env_and_isolates_five_sessions(
     assert parent_session not in sessions
     assert all("ctf-worker-" in session for session in sessions)
     for environment in environments:
-        assert environment["BENCHMARK_BASE_URL"] == "https://current.example"
-        assert environment["BENCHMARK_TOKEN"] == current_token
-        assert environment["CTF_PLATFORM_DOC"] == "/docs/current-platform.md"
+        assert environment["CTF_ROUTER_MANAGED_SUBMISSION"] == "1"
+        assert "BENCHMARK_BASE_URL" not in environment
+        assert "BENCHMARK_TOKEN" not in environment
+        assert "CTF_PLATFORM_AUTHORIZED" not in environment
+        assert "CTF_PLATFORM_DOC" not in environment
         assert "CTFY_TOKEN" not in environment
         assert "CORTEX_AGENT_URL" not in environment
     assert sessions[0] == executor._environment(executor.starts[0])["LLM_SESSION_ID"]
     for task in executor.starts:
         task_text = (Path(task.work_dir) / "task.json").read_text(
             encoding="utf-8")
-        assert current_token not in task_text
+        assert "DUMMY_CURRENT_PLATFORM_TOKEN" not in task_text
 
 
 def test_command_worker_passes_generation_through_task_and_environment(
@@ -2118,27 +2732,45 @@ def test_command_worker_passes_generation_through_task_and_environment(
     assert len(sessions) == 3
 
 
-def test_worker_log_redacts_the_current_platform_token(tmp_path):
-    root = Path(__file__).resolve().parents[3]
-    token = "DUMMY_LOG_PLATFORM_TOKEN"
+def test_worker子进程仅保留托管标记且不接收私有配置与凭据(
+        tmp_path, monkeypatch):
+    token = "DUMMY_CUSTOM_PLATFORM_TOKEN"
+    base = "https://custom.example"
+    for key, value in {
+            "CTF_ROUTER_SUBMISSION_COMMAND": "DUMMY_COMMAND",
+            "CTF_ROUTER_STATUS": "DUMMY_STATUS_PATH",
+            "CTF_ROUTER_DB": "DUMMY_DATABASE_PATH",
+            "CTF_ROUTER_WORKER_COMMAND": "DUMMY_WORKER_COMMAND",
+            "CTF_ROUTER_PRIVATE_MARKER": "DUMMY_PRIVATE_MARKER",
+            "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_TOKEN_SLOT",
+            "CTF_PLATFORM_BASE_ENV": "CUSTOM_BASE_SLOT",
+            "CUSTOM_TOKEN_SLOT": token,
+            "CUSTOM_BASE_SLOT": base,
+    }.items():
+        monkeypatch.setenv(key, value)
     code = (
-        "import sys; "
-        f"sys.path.insert(0, {str(root / 'harness' / 'src')!r}); "
-        "from oi_core.storage import atomic; "
-        "atomic.parse_env_file = lambda _path: {}; "
-        "from adapters.ctf import champion_agent; "
-        "champion_agent.log('platform response contained ' + "
-        "__import__('os').environ['BENCHMARK_TOKEN'])")
+        "import json, os\n"
+        "print(json.dumps({"
+        "'router_keys': sorted(key for key in os.environ "
+        "if key.startswith('CTF_ROUTER_')) ,"
+        "'router_values': {key: value for key, value in os.environ.items() "
+        "if key.startswith('CTF_ROUTER_')},"
+        "'platform_values': {key: value for key, value in os.environ.items() "
+        "if key.startswith('CTF_PLATFORM_')},"
+        "'custom_token_present': 'CUSTOM_TOKEN_SLOT' in os.environ,"
+        "'custom_token_value': os.environ.get('CUSTOM_TOKEN_SLOT'),"
+        "'custom_base_present': 'CUSTOM_BASE_SLOT' in os.environ,"
+        "'custom_base_value': os.environ.get('CUSTOM_BASE_SLOT')}))")
     executor = CommandWorker(
         [sys.executable, "-c", code], work_root=tmp_path,
+        extra_env={
+            "APPDATA": os.environ.get("APPDATA", ""),
+            "USERPROFILE": os.environ.get("USERPROFILE", ""),
+        },
         platform_env={
-            "CTF_PLATFORM_AUTHORIZED": "1",
-            "CTF_PLATFORM_API_STYLE": "legacy",
-            "CTF_PLATFORM_BASE_ENV": "BENCHMARK_BASE_URL",
-            "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
-            "CTF_PLATFORM_DOC": "/docs/current.md",
-            "BENCHMARK_BASE_URL": "https://current.example",
-            "BENCHMARK_TOKEN": token,
+            "CTF_ROUTER_MANAGED_SUBMISSION": "1",
+            "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_TOKEN_SLOT",
+            "CTF_PLATFORM_BASE_ENV": "CUSTOM_BASE_SLOT",
         })
     task = WorkerTask(
         worker_id="worker-log", challenge_code="C-log", intent_id="i-log",
@@ -2154,9 +2786,22 @@ def test_worker_log_redacts_the_current_platform_token(tmp_path):
     assert report is not None
     log = (Path(task.work_dir) / "worker.log").read_text(encoding="utf-8")
     task_text = (Path(task.work_dir) / "task.json").read_text(encoding="utf-8")
-    assert "[REDACTED]" in log
+    observed = json.loads(log.strip())
+    assert observed["router_keys"] == ["CTF_ROUTER_MANAGED_SUBMISSION"]
+    assert observed["router_values"] == {
+        "CTF_ROUTER_MANAGED_SUBMISSION": "1"}
+    assert observed["platform_values"] == {
+        "CTF_PLATFORM_TOKEN_ENV": "CUSTOM_TOKEN_SLOT",
+        "CTF_PLATFORM_BASE_ENV": "CUSTOM_BASE_SLOT",
+    }
+    assert observed["custom_token_present"] is False
+    assert observed["custom_token_value"] is None
+    assert observed["custom_base_present"] is False
+    assert observed["custom_base_value"] is None
     assert token not in log
+    assert base not in log
     assert token not in task_text
+    assert base not in task_text
 
 
 def test_command_worker_does_not_create_a_console_window_on_windows(
@@ -2346,16 +2991,18 @@ def test_qa_only_challenge_runs_without_starting_an_instance(board):
 
 def test_qa_submission_does_not_need_a_platform_slot(board):
     seed(board, ["QA1", "C1", "C2", "C3"])
-    platform = FakePlatform(board.list_challenges())
-    platform.metadata["QA1"] = {"category": "misc", "is_qa_only": True}
-    worker = FakeWorker(_idle)
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
+    platform = NativeFakePlatform(board.list_challenges())
     for code in ("C1", "C2", "C3"):
         board.acquire_lease(code, "worker-1", ttl_seconds=600)
-    supervisor._local_codes.add("QA1")
 
-    assert supervisor._prepare_submission("QA1") is True
+    result = FlagVerifier(board, platform).submit(
+        "QA1", FlagCandidate("flag{qa}", "flag", "notes.md"),
+        worker_artifacts=["notes.md"])
+
+    assert result.accepted
     assert len(board.active_leases()) == 3
+    assert platform.submit_calls == [("QA1", "flag{qa}")]
+    assert platform.start_calls == []
 
 
 def test_remote_pwn_keeps_a_lease_and_starts_a_container(board):
@@ -2374,9 +3021,9 @@ def test_remote_pwn_keeps_a_lease_and_starts_a_container(board):
     assert worker.starts[0].mode == "solve"
 
 
-def test_a_local_flag_candidate_is_recorded_without_a_router_submission(board):
+def test_a_local_flag_candidate_is_submitted_by_router_without_instance(board):
     seed(board, ["REV1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
     platform.metadata["REV1"] = {
         "category": "reverse",
         "description": "offline binary attachment; recover the flag locally",
@@ -2394,55 +3041,40 @@ def test_a_local_flag_candidate_is_recorded_without_a_router_submission(board):
     assert board.active_leases() == []
     assert platform.start_calls == []
 
-    supervisor.tick()   # record the candidate; the router never submits
+    supervisor.tick()   # Router sends the candidate through its adapter
 
-    # 候选记录不再借用提交槽或启动临时实例；local worker 自己提交。
     assert platform.start_calls == []
-    assert platform.submit_calls == []
+    assert platform.submit_calls == [("REV1", "flag{local123}")]
     assert board.flag_attempt_status(
-        "REV1", "flag", "flag{local123}") == "recorded"
-    assert board.get_challenge("REV1").status != "solved"
+        "REV1", "flag", "flag{local123}") == "correct"
+    assert board.get_challenge("REV1").status == "solved"
     assert board.active_leases() == []
 
 
-def test_a_local_flag_preempts_a_quiet_interactive_solver(board, tmp_path):
+def test_local_candidate_does_not_preempt_an_interactive_solver(board, tmp_path):
     seed(board, ["WEB1", "REV1"])
-    platform = FakePlatform(board.list_challenges())
-    platform.metadata["WEB1"] = {
-        "category": "web", "description": "connect to the web service",
-    }
-    platform.metadata["REV1"] = {
-        "category": "reverse",
-        "description": "offline binary attachment; recover the flag locally",
-        "attachments": ["rev1.zip"],
-    }
+    platform = NativeFakePlatform(board.list_challenges())
     worker = FakeWorker(_idle, auto_stop=False)
-    clock = FakeClock()
-    supervisor = make_supervisor(board, platform, worker, clock,
-                                 active_slots=1, workers=5)
     lease = board.acquire_lease("WEB1", "worker-1")
     task = WorkerTask(
         worker_id="worker-1", challenge_code="WEB1", intent_id="intent-web",
         work_dir=tmp_path / "work" / "WEB1", budget_seconds=300)
-    supervisor._handles["worker-1"] = worker.start(task)
+    handle = worker.start(task)
     current = board.get_challenge("WEB1")
     board.upsert_challenges([replace(
         current, container_status="available",
         container_addr="nc 127.0.0.1 10001")])
-    supervisor._leases_started[lease.lease_id] = clock()
-    supervisor._progress_at["WEB1"] = clock() - 120
-    supervisor._last_report["WEB1"] = "no_progress"
-    supervisor._no_progress["WEB1"] = 2
-    supervisor._local_codes.add("REV1")
 
-    assert supervisor._prepare_submission("REV1") is True
+    result = FlagVerifier(board, platform).submit(
+        "REV1", FlagCandidate("flag{offline}", "flag", "notes.md"),
+        worker_artifacts=["notes.md"])
 
-    assert "worker-1" not in supervisor._handles
-    assert worker.handles[0].stopped is True
-    assert platform.close_calls == ["WEB1"]
-    assert platform.start_calls == ["REV1"]
-    assert board.get_challenge("WEB1").status == "open"
-    assert {item.challenge_code for item in board.active_leases()} == {"REV1"}
+    assert result.accepted
+    assert handle.stopped is False
+    assert platform.close_calls == []
+    assert platform.start_calls == []
+    assert board.get_challenge("WEB1").status == "leased"
+    assert {item.challenge_code for item in board.active_leases()} == {"WEB1"}
 
 
 def test_local_worker_can_promote_to_a_live_slot_from_its_evidence(board):
@@ -2513,7 +3145,8 @@ def test_board_replays_verified_receipts_after_a_lagging_listing(board):
 
 def test_verifier_skips_repeated_and_excess_rejected_flags(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.submit_script = [False, False, False]
     verifier = FlagVerifier(board, platform)
 
     def attempt(value):
@@ -2521,21 +3154,24 @@ def test_verifier_skips_repeated_and_excess_rejected_flags(board):
             "C1", FlagCandidate(value, "flag", "notes.md"),
             worker_artifacts=["notes.md"])
 
-    assert attempt("flag{one}").status == "unconfirmed"
-    assert attempt("flag{one}").status == "invalid"
-    assert attempt("flag two").status == "invalid"
-    assert attempt("flag three").status == "invalid"
-    assert attempt("flag four").status == "invalid"
+    assert attempt("flag{one}").status == "wrong"
+    repeated = attempt("flag{one}")
+    assert repeated.status == "wrong"
+    assert repeated.reason.endswith("already attempted (wrong)")
+    assert len(platform.submit_calls) == 1
+    assert attempt("flag{two}").status == "wrong"
+    assert attempt("flag{three}").status == "wrong"
     exhausted = attempt("flag{four}")
     assert exhausted.status == "invalid"
     assert exhausted.reason == "flag attempt budget exhausted"
-    assert platform.submit_calls == []
+    assert len(platform.submit_calls) == 3
     assert board.rejected_flag_count("C1", "flag") == 3
 
 
 def test_rejected_flag_claims_stop_the_worker_restart_loop(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.submit_script = [False]
     worker = FakeWorker([{
         "status": "solved",
         "flags": [{"value": "flag{wrong}", "question_id": "flag",
@@ -2547,9 +3183,9 @@ def test_rejected_flag_claims_stop_the_worker_restart_loop(board):
     for _ in range(6):
         supervisor.tick()
 
-    assert platform.submit_calls == []
+    assert platform.submit_calls == [("C1", "flag{wrong}")]
     skipped = board.events(kind="flag_attempt_skipped")
-    assert any(event["payload"]["reason"] == "already_recorded"
+    assert any(event["payload"]["reason"] == "already_wrong"
                for event in skipped)
     assert board.events(kind="worker_restart_limit")
     solve_starts = [task for task in worker.starts if task.mode == "solve"]
@@ -2683,24 +3319,25 @@ def test_parked_retry_respects_the_cooldown(board):
     assert board.get_challenge("C1").status == "parked"
 
 
-def test_non_local_claim_defers_submission_without_a_container(board):
+def test_flag_submission_does_not_acquire_a_lease_for_non_local_challenge(board):
     seed(board, ["S1"])
-    platform = FakePlatform(board.list_challenges())
-    worker = FakeWorker(_idle)
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
+    platform = NativeFakePlatform(board.list_challenges())
 
-    assert supervisor._prepare_submission("S1") is False
+    result = FlagVerifier(board, platform).submit(
+        "S1", FlagCandidate("flag{local-only}", "flag", "notes.md"),
+        worker_artifacts=["notes.md"])
+
+    assert result.accepted
     assert board.active_leases() == []
-    assert any(event["kind"] == "submission_deferred"
-               and event["payload"]["reason"] == "container_not_ready"
-               for event in board.events())
+    assert platform.start_calls == []
+    assert platform.submit_calls == [("S1", "flag{local-only}")]
 
 
-def test_scout_flag_can_start_a_temporary_submission_instance(board):
+def test_scout_flag_is_submitted_by_router_without_temporary_instance(board):
     seed(board, ["C1"])
-    platform = FakePlatform(board.list_challenges())
+    platform = NativeFakePlatform(board.list_challenges())
     worker = FakeWorker([{
-        "status": "solved",
+        "status": "progress",
         "flags": [{"value": "flag{scout}", "question_id": "flag",
                    "evidence_ref": "notes.md"}],
         "artifacts": ["notes.md"],
@@ -2713,8 +3350,398 @@ def test_scout_flag_can_start_a_temporary_submission_instance(board):
     supervisor.poll_workers()
 
     assert "C1" in supervisor._submission_recovery
-    assert supervisor._prepare_submission("C1") is True
+    results = supervisor.verify()
+
+    assert any(result.accepted for result in results)
+    assert platform.start_calls == []
+    assert platform.submit_calls == [("C1", "flag{scout}")]
+    assert board.active_leases() == []
+
+
+def test_终态同步发生在提交认领后时不启动临时实例或提交(
+        board, tmp_path):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.submission_instance_ready = lambda _code: False
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(),
+        work_root=tmp_path / "terminal-race-work")
+    supervisor._pending["C1"] = [FlagCandidate(
+        "flag{terminal-race}", "flag", "notes.md")]
+    supervisor._artifacts["C1"] = {"notes.md"}
+    prepare = supervisor._prepare_submission_instance
+
+    def sync_terminal_after_claim(request):
+        board.set_challenge_status(
+            request.challenge_code, "solved", reason="platform_sync")
+        return prepare(request)
+
+    supervisor._prepare_submission_instance = sync_terminal_after_claim
+    results = supervisor.verify()
+    row = board.flag_submission_for_fingerprint(
+        results[0].request_fingerprint)
+
+    assert len(results) == 1
+    assert results[0].status == "unattributed"
+    assert row["status"] == "unattributed"
+    assert row["error_category"] == "terminal_challenge"
+    assert row["attempt_count"] == 0
+    assert board.get_challenge("C1").correct_flags == 0
+    assert platform.start_calls == []
+    assert platform.submit_calls == []
+    assert platform.close_calls == []
+    assert board.active_leases() == []
+    assert supervisor._halted_reason == ""
+    assert supervisor._task_finished is False
+
+
+def test_terminal_submission_does_not_stop_another_challenge_in_same_verify(
+        board, tmp_path):
+    seed(board, ["C1", "C2"])
+    platform = NativeFakePlatform(board.list_challenges())
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(),
+        work_root=tmp_path / "terminal-and-normal-work")
+    supervisor._pending["C1"] = [FlagCandidate(
+        "flag{terminal-race}", "flag", "notes.md")]
+    supervisor._pending["C2"] = [FlagCandidate(
+        "flag{normal}", "flag", "notes.md")]
+    supervisor._artifacts["C1"] = {"notes.md"}
+    supervisor._artifacts["C2"] = {"notes.md"}
+    prepare = supervisor._prepare_submission_instance
+
+    def solve_first_after_claim(request):
+        if request.challenge_code == "C1":
+            board.set_challenge_status(
+                "C1", "solved", reason="concurrent_platform_sync")
+        return prepare(request)
+
+    supervisor._prepare_submission_instance = solve_first_after_claim
+    results = supervisor.verify()
+
+    assert [result.status for result in results] == ["unattributed", "correct"]
+    assert platform.start_calls == []
+    assert platform.submit_calls == [("C2", "flag{normal}")]
+    assert supervisor._halted_reason == ""
+    assert supervisor._task_finished is False
+
+
+def test_认领临时租约后发现终态时先释放且不调用平台(
+        board, monkeypatch):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), active_slots=1)
+    acquire = board.acquire_lease
+
+    def acquire_then_sync_solved(*args, **kwargs):
+        lease = acquire(*args, **kwargs)
+        board.set_challenge_status(
+            "C1", "solved", reason="concurrent_platform_sync")
+        return lease
+
+    monkeypatch.setattr(board, "acquire_lease", acquire_then_sync_solved)
+    lease, ready = supervisor._begin_temporary_submission_instance("C1")
+
+    assert lease is None and ready is False
+    assert board.get_challenge("C1").status == "solved"
+    assert board.active_leases() == []
+    assert platform.start_calls == []
+    assert platform.submit_calls == []
+
+
+def test_恢复时不回收其他存活Owner的终态题租约(board, monkeypatch):
+    seed(board, ["C1"])
+    lease = board.acquire_lease(
+        "C1", "submission:live-router:lease", ttl_seconds=600,
+        process_owner_id="live-router", process_pid=12345,
+        process_token="live-process-token")
+    with board._write() as db:
+        db.execute("UPDATE challenges SET status='closed' WHERE code='C1'")
+    platform = FakePlatform(board.list_challenges())
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock())
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.process_is_alive",
+        lambda _pid, _token: True)
+
+    supervisor._recover()
+
+    assert [active.lease_id for active in board.active_leases()] == [lease.lease_id]
+    assert platform.close_calls == []
+    assert supervisor._pending_submission_closes == {}
+
+
+def test_terminal_challenge_after_submission_start_still_closes_instance(
+        board):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.submission_instance_ready = lambda _code: True
+    clock = FakeClock()
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), clock, active_slots=1)
+
+    def start_then_solve(code):
+        platform.start_calls.append(code)
+        board.set_challenge_status(code, "solved", reason="start_race")
+        return {"unique_code": code}
+
+    platform.start = start_then_solve
+    lease, ready = supervisor._begin_temporary_submission_instance("C1")
+
+    assert lease is None and ready is False
     assert platform.start_calls == ["C1"]
+    assert platform.close_calls == ["C1"]
+    assert board.active_leases() == []
+    assert supervisor._pending_submission_closes == {}
+
+
+def test_terminal_close_failure_keeps_lease_and_retries_during_capacity_backoff(
+        board):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.submission_instance_ready = lambda _code: True
+    original_close = platform.close
+
+    def fail_first_close(code):
+        if not platform.close_calls:
+            platform.close_calls.append(code)
+            raise RuntimeError("DUMMY_CLOSE_DETAIL: instance not running")
+        return original_close(code)
+
+    def start_then_solve(code):
+        platform.start_calls.append(code)
+        board.set_challenge_status(code, "solved", reason="start_race")
+        return {"unique_code": code}
+
+    platform.start = start_then_solve
+    platform.close = fail_first_close
+    clock = FakeClock()
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), clock, active_slots=1)
+
+    lease, ready = supervisor._begin_temporary_submission_instance("C1")
+    active = board.active_leases()
+
+    assert lease is None and ready is False
+    assert len(active) == 1
+    retained = active[0]
+    assert retained.lease_id in supervisor._pending_submission_closes
+    assert retained.expires_at > clock()
+    failure = board.events(kind="submission_instance_close_failed")[-1]
+    assert failure["payload"]["error_category"] == "close_failed"
+    assert "DUMMY_CLOSE_DETAIL" not in json.dumps(failure)
+
+    supervisor._capacity_until = clock() + 100
+    supervisor._recover()
+
+    assert board.active_leases() == []
+    assert platform.close_calls == ["C1", "C1"]
+    assert supervisor._pending_submission_closes == {}
+
+
+def test_ctfy_submission_queues_when_full_then_uses_and_releases_temp_lease(
+        board, tmp_path):
+    class InstancePlatform(NativeFakePlatform):
+        def __init__(self, challenges):
+            super().__init__(challenges)
+            self.ready = set()
+            self.board = None
+            self.start_saw_claim = []
+
+        def submission_instance_ready(self, code):
+            return code in self.ready
+
+        def start(self, code):
+            self.start_saw_claim.append(any(
+                event["kind"] == "flag_submission_attempt_started"
+                for event in self.board.events()))
+            self.ready.add(code)
+            return super().start(code)
+
+        def close(self, code):
+            self.ready.discard(code)
+            return super().close(code)
+
+    seed(board, ["C1", "C2"])
+    board.lease_limit = 1
+    solver_lease = board.acquire_lease("C1", "solver-1", ttl_seconds=600)
+    platform = InstancePlatform(board.list_challenges())
+    platform.board = board
+    clock = FakeClock()
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), clock,
+        active_slots=1, workers=1, work_root=tmp_path / "work")
+    candidate = FlagCandidate(
+        "flag{temporary}", "flag", "notes.md", source_call_id="scout-1")
+    supervisor._pending["C2"] = [candidate]
+    supervisor._artifacts["C2"] = {"notes.md"}
+
+    waiting = supervisor.verify()
+    pending = board.pending_flag_submissions({"C2"})
+
+    assert waiting[0].status == "retryable"
+    assert pending[0]["status"] == "retryable" and pending[0]["attempt_count"] == 0
+    assert platform.start_calls == [] and platform.submit_calls == []
+    assert "C2" not in supervisor._pending
+
+    board.release_lease(solver_lease.lease_id)
+    clock.advance(5)
+    completed = supervisor.verify()
+
+    assert any(result.accepted for result in completed)
+    assert platform.start_calls == ["C2"]
+    assert platform.submit_calls == [("C2", "flag{temporary}")]
+    assert platform.close_calls == ["C2"]
+    assert platform.start_saw_claim == [True]
+    assert board.active_leases() == []
+    assert board.flag_submission(pending[0]["submission_id"])["attempt_count"] == 1
+
+
+def test_recovery_closes_dead_owner_submission_lease_without_worker_restore(
+        board, monkeypatch):
+    seed(board, ["C1"])
+    platform = FakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle)
+    lease = board.acquire_lease(
+        "C1", "submission:stale:lease", ttl_seconds=600,
+        process_owner_id="stale-router", process_pid=999999,
+        process_token="stale-process-token")
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.process_is_alive",
+        lambda _pid, _token: False)
+    supervisor = make_supervisor(board, platform, worker, FakeClock())
+
+    supervisor._recover()
+
+    assert worker.starts == []
+    assert platform.close_calls == ["C1"]
+    assert board.active_leases() == []
+    assert any(event["kind"] == "submission_lease_recovered"
+               for event in board.events())
+
+
+def test_close_failure_retains_submission_lease_and_retries(board, tmp_path):
+    class CloseFailsOnce(NativeFakePlatform):
+        def __init__(self, challenges):
+            super().__init__(challenges)
+            self.ready = set()
+            self.fail_close = True
+
+        def submission_instance_ready(self, code):
+            return code in self.ready
+
+        def start(self, code):
+            self.ready.add(code)
+            return super().start(code)
+
+        def close(self, code):
+            if self.fail_close:
+                self.close_calls.append(code)
+                self.fail_close = False
+                raise PlatformError("temporary close failed", category=ERROR_NETWORK,
+                                    retryable=True)
+            self.ready.discard(code)
+            return super().close(code)
+
+    seed(board, ["C1"])
+    platform = CloseFailsOnce(board.list_challenges())
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), active_slots=1,
+        workers=1, work_root=tmp_path / "close-retry-work")
+    supervisor._pending["C1"] = [FlagCandidate(
+        "flag{close-retry}", "flag", "notes.md")]
+    supervisor._artifacts["C1"] = {"notes.md"}
+
+    results = supervisor.verify()
+
+    assert any(result.accepted for result in results)
+    assert len(board.active_leases()) == 1
+    assert len(supervisor._pending_submission_closes) == 1
+    supervisor._recover()
+
+    assert board.active_leases() == []
+    assert platform.close_calls == ["C1", "C1"]
+    assert supervisor._pending_submission_closes == {}
+
+
+def test_network_error_with_not_running_text_keeps_temporary_lease(
+        board, tmp_path):
+    class NetworkNotRunningOnce(NativeFakePlatform):
+        def close(self, code):
+            if not self.close_calls:
+                self.close_calls.append(code)
+                raise PlatformError(
+                    "upstream service not running", category=ERROR_NETWORK,
+                    status_code=503, retryable=True)
+            return super().close(code)
+
+    seed(board, ["C1"])
+    current = board.get_challenge("C1")
+    board.upsert_challenges([replace(
+        current, container_status="available", container_addr="127.0.0.1:10001")])
+    platform = NetworkNotRunningOnce(board.list_challenges())
+    clock = FakeClock()
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), clock, active_slots=1,
+        workers=1, work_root=tmp_path / "network-close-work")
+    lease = board.acquire_lease(
+        "C1", "submission:temporary", ttl_seconds=30, now=clock())
+
+    closed = supervisor._end_temporary_submission_instance(
+        "C1", lease, reason="test_temporary_close")
+
+    assert closed is False
+    assert [item.lease_id for item in board.active_leases()] == [lease.lease_id]
+    assert supervisor._pending_submission_closes == {lease.lease_id: "C1"}
+    assert board.get_challenge("C1").container_status == "available"
+    assert any(event["kind"] == "submission_instance_close_failed"
+               for event in board.events())
+
+    supervisor._recover()
+
+    assert board.active_leases() == []
+    assert supervisor._pending_submission_closes == {}
+    assert platform.close_calls == ["C1", "C1"]
+    assert board.get_challenge("C1").container_status == "stopped"
+
+
+def test_task_finished_stops_remaining_and_future_verification(board):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    platform.submit_script.append(PlatformError(
+        "task finished", category=ERROR_TASK_FINISHED, status_code=409))
+    supervisor = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock())
+    remaining = FlagCandidate("flag{second}", "flag", "notes.md")
+    supervisor._pending["C1"] = [
+        FlagCandidate("flag{first}", "flag", "notes.md"), remaining]
+    supervisor._artifacts["C1"] = {"notes.md"}
+
+    results = supervisor.verify()
+    again = supervisor.verify()
+
+    assert len(results) == 1 and results[0].status == "task_finished"
+    assert supervisor._pending["C1"] == [remaining]
+    assert again == []
+    assert len(platform.submit_calls) == 1
+    assert supervisor._halted_reason == "task_finished"
+
+
+def test_router_process_lease_fails_closed_for_live_or_unknown_owner(
+        board, monkeypatch):
+    seed(board, ["C1"])
+    board.claim_router_process_lease(
+        "prior-router", 12345, "prior-process-token", now=time.time(),
+        lease_seconds=30)
+    monkeypatch.setattr(
+        "adapters.ctf.ctf_router.supervisor.process_is_alive",
+        lambda _pid, _token: None)
+
+    with pytest.raises(BoardError):
+        make_supervisor(
+            board, FakePlatform(board.list_challenges()), FakeWorker(_idle),
+            FakeClock())
 
 
 def test_a_ready_instance_without_an_address_can_still_record_a_candidate(board):
@@ -2797,19 +3824,39 @@ def test_recovery_gives_the_lease_worker_its_own_intent(board):
     assert intents[0].status == "superseded"
 
 
-def test_recovery_does_not_start_a_solver_for_a_submission_lease(board):
+def test_supervisor_tick_recovers_unknown_submission_without_a_lease(board):
     seed(board, ["C1"])
-    board.upsert_challenges([replace(
-        board.get_challenge("C1"), container_status="available")])
-    lease = board.acquire_lease("C1", "router-submit", ttl_seconds=600)
     platform = FakePlatform(board.list_challenges())
     worker = FakeWorker(_idle)
-    supervisor = make_supervisor(board, platform, worker, FakeClock())
-    supervisor._submission_leases["C1"] = lease.lease_id
+    clock = FakeClock()
+    adapter = CallbackSubmissionAdapter(
+        lambda _request: SubmissionResult(
+            SubmissionStatus.UNKNOWN, "timeout"),
+        lambda _request, _baseline: ReconciliationResult(
+            ReconciliationStatus.ACCEPTED,
+            receipt={"status": "accepted", "accepted": True,
+                     "correct_flags": 1, "flag_count": 1},
+            question_state=QuestionBaselineState.PRESENT))
+    adapter.submission_baseline = lambda _request: SubmissionBaseline(
+        QuestionBaselineState.ABSENT, 0)
+    coordinator = SubmissionCoordinator(
+        board, adapter, clock=clock, unknown_reconcile_seconds=0)
+    verifier = FlagVerifier(board, platform, coordinator=coordinator)
+    first = verifier.submit(
+        "C1", FlagCandidate("flag{recover}", "flag", "notes.md"),
+        worker_artifacts=["notes.md"])
+    assert first.status == "unknown"
+    supervisor = RouterSupervisor(
+        board, Scheduler(board, lease_limit=3, worker_slots=5), platform,
+        verifier, worker, clock=clock, sleep=lambda _seconds: None,
+        active_slots=3, max_workers=5)
 
-    supervisor._recover()
+    results = supervisor.verify()
 
+    assert any(result.accepted for result in results)
     assert worker.starts == []
+    assert board.active_leases() == []
+    assert board.get_challenge("C1").status == "solved"
 
 
 def test_a_live_solver_blocks_a_second_assignment_to_its_challenge(board):

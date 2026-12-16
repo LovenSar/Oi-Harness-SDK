@@ -3,7 +3,8 @@
 Workers are the only place where challenge-specific work happens. Each worker
 gets its own ``work/<challenge_code>/`` directory, a ``task.json`` without any
 platform credential, and its own process group. Its subprocess environment
-may receive only the current run's explicitly authorized platform settings.
+never receives platform credentials or platform documentation. Router-managed
+workers receive only a non-secret submission ownership marker.
 The router reads structured reports; standard output is not a control channel.
 
 This module defines the protocols the router depends on, a deterministic fake
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -63,9 +65,30 @@ PLATFORM_SECRET_MARKERS = (
 )
 
 
-def _is_platform_environment_variable(key: str) -> bool:
+_ENVIRONMENT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_PLATFORM_ENV_NAME_SETTINGS = (
+    "CTF_PLATFORM_TOKEN_ENV", "CTF_PLATFORM_BASE_ENV")
+
+
+def _configured_platform_environment_names(*sources: Mapping[str, str]
+                                           ) -> set[str]:
+    names = set()
+    for source in sources:
+        for setting in _PLATFORM_ENV_NAME_SETTINGS:
+            value = str(source.get(setting) or "").strip()
+            if _ENVIRONMENT_NAME_RE.fullmatch(value):
+                names.add(value.upper())
+    return names
+
+
+def _is_platform_environment_variable(key: str,
+                                      configured_names: set[str] | None = None
+                                      ) -> bool:
     upper = str(key).upper()
-    return any(marker in upper for marker in PLATFORM_SECRET_MARKERS)
+    return (upper.startswith("CTF_ROUTER_")
+            or upper == "CTF_ROUTER_MANAGED_SUBMISSION"
+            or upper in (configured_names or set())
+            or any(marker in upper for marker in PLATFORM_SECRET_MARKERS))
 
 
 @dataclass(frozen=True)
@@ -462,7 +485,7 @@ class CommandWorker:
 
     ``command`` accepts ``{work_dir}``, ``{challenge_code}``, ``{worker_id}``,
     ``{intent_id}``, and ``{task_json}`` placeholders. Platform settings are
-    filtered from the inherited environment unless explicitly authorized.
+    filtered from both inherited and explicitly provided environments.
     """
 
     def __init__(self, command: str | Sequence[str], *, work_root: str | Path = "work",
@@ -482,9 +505,16 @@ class CommandWorker:
         self.kill_grace_seconds = float(kill_grace_seconds)
         self._clock = clock
         self._extra_env = dict(extra_env or {})
-        self._platform_env = {
-            str(key): str(value) for key, value in (platform_env or {}).items()
-        }
+        supplied_platform_env = dict(platform_env or {})
+        self._platform_env = {}
+        if supplied_platform_env.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1":
+            self._platform_env["CTF_ROUTER_MANAGED_SUBMISSION"] = "1"
+            for setting in _PLATFORM_ENV_NAME_SETTINGS:
+                value = (supplied_platform_env.get(setting)
+                         or self._extra_env.get(setting)
+                         or os.environ.get(setting) or "")
+                if _ENVIRONMENT_NAME_RE.fullmatch(str(value).strip()):
+                    self._platform_env[setting] = str(value).strip()
         self._popen = popen_factory
         self.starts: list[WorkerTask] = []
 
@@ -542,12 +572,14 @@ class CommandWorker:
 
     def _environment(self, task: WorkerTask) -> dict[str, str]:
         env = {}
+        configured_names = _configured_platform_environment_names(
+            os.environ, self._extra_env, self._platform_env)
         for key, value in os.environ.items():
-            if _is_platform_environment_variable(key):
+            if _is_platform_environment_variable(key, configured_names):
                 continue
             env[key] = value
         for key, value in self._extra_env.items():
-            if _is_platform_environment_variable(key):
+            if _is_platform_environment_variable(key, configured_names):
                 continue
             env[str(key)] = str(value)
         env.update(self._platform_env)

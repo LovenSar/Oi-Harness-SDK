@@ -25,10 +25,14 @@ from adapters.ctf.http_support import request_json as _request_json
 from adapters.ctf.ctf_router.contracts import Challenge
 from adapters.ctf.ctf_router.platform import (
     ERROR_AUTH, ERROR_CAPACITY, ERROR_DUPLICATE, ERROR_INVALID_STATE,
-    ERROR_NETWORK, ERROR_RATE_LIMIT, ERROR_UNKNOWN, PlatformError,
+    ERROR_NETWORK, ERROR_RATE_LIMIT, ERROR_TASK_FINISHED, ERROR_UNKNOWN, PlatformError,
     _http_error, _redact,
 )
 from adapters.ctf.ctf_router.supervisor_support import safe_float as _float, safe_int as _int
+from adapters.ctf.ctf_router.submission import (
+    QuestionBaselineState, ReconciliationResult, ReconciliationStatus,
+    SubmissionBaseline, SubmissionRequest, SubmissionResult, SubmissionStatus,
+)
 
 # The new API gives no point value. These difficulty proxies preserve the
 # scheduler's ordering and the board's existing point scale.
@@ -149,8 +153,12 @@ class CtfyPlatformClient:
     def start(self, challenge_code: str) -> Mapping[str, Any]:
         code = _code(challenge_code)
         cached = self._instance_rows.get(code) or {}
-        if _text(cached.get("status")).lower() == "ready":
+        cached_status = _text(cached.get("status")).lower()
+        cached_id = _text(cached.get("id"))
+        if cached_status == "ready":
             return self._ready_receipt(code, cached)
+        if cached_id and cached_status in {"starting", "pending"}:
+            return self._await_instance(code, cached_id)
         deadline = time.monotonic() + MAX_START_SECONDS
         # Instance creation is the one control-plane call with its own total
         # budget. Retrying the POST would multiply the wait and leave the
@@ -181,6 +189,29 @@ class CtfyPlatformClient:
         row["status"] = _text(value.get("status")) or "starting"
         self._instance_rows[code] = row
         return self._await_instance(code, instance_id, deadline=deadline)
+
+    def submission_instance_ready(self, challenge_code: str) -> bool:
+        """Refresh the instance state before a Router-managed flag submission."""
+        code = _code(challenge_code)
+        row = self._rows.get(code) or {}
+        if bool(row.get("is_qa_only")):
+            return True
+        instance = self._instance_row(code, refresh=True)
+        return (_text(instance.get("status")).lower() == "ready"
+                and bool(_text(instance.get("id"))))
+
+    def submission_baseline(self, request: SubmissionRequest) -> SubmissionBaseline:
+        """Capture the fresh qid state and count before a claimed submission."""
+        challenges = self.list_challenges()
+        challenge = next((item for item in challenges
+                          if item.code == request.challenge_code), None)
+        row = self._rows.get(request.challenge_code) or {}
+        if challenge is None or not row:
+            return SubmissionBaseline()
+        total = max(1, len(row.get("questions"))) if isinstance(
+            row.get("questions"), list) else 1
+        state = _question_state(row, request.question_id, total)
+        return SubmissionBaseline(state, challenge.correct_flags)
 
     def _create_instance(self, code: str, deadline: float) -> Mapping[str, Any]:
         body = {"challenge_id": code,
@@ -289,13 +320,13 @@ class CtfyPlatformClient:
         if not instance_id:
             raise PlatformError(
                 f"no running instance for challenge {code}",
-                category=ERROR_INVALID_STATE)
+                category=ERROR_INVALID_STATE, retryable=True)
         qid = _text(question_id) or self._next_question_id(code)
         body = {"instance_id": instance_id,
                 "question_id": qid or "flag",
                 "answer": str(flag)}
         value = self._call("POST", "/api/v1/submissions", body=body,
-                           timeout=self.timeout)
+                           timeout=self.timeout, attempts=1)
         return self._submission_receipt(code, value, qid)
 
     def _submit_qa(self, code: str, answer: str,
@@ -306,15 +337,129 @@ class CtfyPlatformClient:
                 "competition_id": self.competition_id,
                 "question_id": qid, "answer": str(answer)}
         value = self._call("POST", "/api/v1/qa/submissions", body=body,
-                           timeout=self.timeout)
+                           timeout=self.timeout, attempts=1)
         return self._submission_receipt(code, value, qid)
+
+    def submit_normalized(self, request: SubmissionRequest) -> SubmissionResult:
+        """Translate the native response into the Router submission contract."""
+        try:
+            receipt = self.submit(request.challenge_code, request.flag,
+                                  request.question_id)
+        except PlatformError as exc:
+            if exc.category == ERROR_DUPLICATE:
+                return SubmissionResult(
+                    SubmissionStatus.DUPLICATE, "",
+                    receipt={"status": "duplicate", "duplicate": True,
+                             "accepted": True})
+            if exc.category == ERROR_AUTH:
+                return SubmissionResult(SubmissionStatus.AUTH_ERROR,
+                                        "authentication")
+            if exc.category == ERROR_TASK_FINISHED:
+                return SubmissionResult(SubmissionStatus.TASK_FINISHED,
+                                        "task_finished")
+            if exc.status_code == 429:
+                return SubmissionResult(SubmissionStatus.RETRYABLE,
+                                        "rate_limited", exc.retry_after)
+            if exc.status_code is not None and 500 <= exc.status_code < 600:
+                return SubmissionResult(SubmissionStatus.RETRYABLE,
+                                        "platform_busy", exc.retry_after)
+            if exc.category == ERROR_INVALID_STATE and exc.retryable:
+                return SubmissionResult(
+                    SubmissionStatus.RETRYABLE,
+                    "submission_instance_unavailable")
+            if exc.category == ERROR_NETWORK or exc.status_code is None and exc.retryable:
+                return SubmissionResult(SubmissionStatus.UNKNOWN,
+                                        "network_error")
+            if exc.category in {ERROR_INVALID_STATE, ERROR_CAPACITY}:
+                return SubmissionResult(SubmissionStatus.PROTOCOL_ERROR,
+                                        "protocol_error")
+            if exc.category == ERROR_UNKNOWN:
+                return SubmissionResult(SubmissionStatus.UNKNOWN,
+                                        "invalid_adapter_output")
+            return SubmissionResult(SubmissionStatus.CONFIGURATION_ERROR,
+                                    "configuration_error")
+        if not isinstance(receipt, Mapping) or not isinstance(receipt.get("correct"), bool):
+            return SubmissionResult(SubmissionStatus.UNKNOWN,
+                                    "invalid_adapter_output")
+        correct = receipt["correct"]
+        duplicate = receipt.get("duplicate") is True
+        status = (SubmissionStatus.DUPLICATE if duplicate else
+                  SubmissionStatus.ACCEPTED if correct else SubmissionStatus.WRONG)
+        standard_receipt = {
+            "status": "duplicate" if duplicate else "correct" if correct else "wrong",
+            "accepted": correct,
+            "duplicate": duplicate,
+            "correct_flags": _int(receipt.get("correct_flag_count"), 0),
+            "flag_count": _int(receipt.get("total_flag_count"), 0),
+        }
+        return SubmissionResult(status, receipt=standard_receipt)
+
+    def reconcile(self, request: SubmissionRequest,
+                  baseline_correct_flags: int) -> ReconciliationResult:
+        """Check the fresh challenge listing before deciding a flag outcome."""
+        try:
+            challenges = self.list_challenges()
+        except Exception:
+            return ReconciliationResult(ReconciliationStatus.UNKNOWN,
+                                        "platform_list_failed")
+        challenge = next((item for item in challenges
+                          if item.code == request.challenge_code), None)
+        row = self._rows.get(request.challenge_code)
+        if challenge is None or row is None:
+            return ReconciliationResult(ReconciliationStatus.UNKNOWN,
+                                        "challenge_missing")
+        total = max(1, len(row.get("questions"))) if isinstance(
+            row.get("questions"), list) else 1
+        solved_ids = self._solved_ids(request.challenge_code, row)
+        current = total if (row.get("my_fully_solved") is True
+                            or row.get("my_team_fully_solved") is True) else len(solved_ids)
+        current = min(current, total)
+        question_state = _question_state(row, request.question_id, total)
+        baseline_absent = (request.baseline_question_state ==
+                           QuestionBaselineState.ABSENT.value)
+        if (baseline_absent
+                and question_state == QuestionBaselineState.PRESENT):
+            return ReconciliationResult(ReconciliationStatus.ACCEPTED,
+                                        receipt={
+                                            "status": "accepted",
+                                            "accepted": True,
+                                            "correct_flags": current,
+                                            "flag_count": total},
+                                        question_state=question_state)
+        if (total == 1 and question_state == QuestionBaselineState.UNKNOWN
+                and baseline_absent
+                and current > max(0, _int(baseline_correct_flags, 0))):
+            return ReconciliationResult(ReconciliationStatus.ACCEPTED,
+                                        receipt={
+                                            "status": "accepted",
+                                            "accepted": True,
+                                            "correct_flags": current,
+                                            "flag_count": total},
+                                        question_state=QuestionBaselineState.PRESENT)
+        receipt = {"status": "unknown", "accepted": False,
+                   "correct_flags": current, "flag_count": total}
+        if question_state == QuestionBaselineState.ABSENT:
+            return ReconciliationResult(ReconciliationStatus.UNKNOWN,
+                                        "question_unattributed",
+                                        receipt,
+                                        question_state)
+        return ReconciliationResult(
+            ReconciliationStatus.UNKNOWN,
+            "question_unattributed",
+            receipt=receipt,
+            question_state=question_state)
 
     def _submission_receipt(self, code: str, value: Mapping[str, Any],
                             qid: str) -> Mapping[str, Any]:
         row = self._rows.get(code) or {}
         questions = row.get("questions")
         total = max(1, len(questions)) if isinstance(questions, list) else 1
-        correct = value.get("correct") is True
+        duplicate = (value.get("duplicate") is True
+                     or _text(value.get("status")).lower() == "duplicate"
+                     or _text(value.get("code")).lower() == "duplicate")
+        raw_correct = value.get("correct")
+        correct = (True if duplicate else raw_correct
+                   if isinstance(raw_correct, bool) else None)
         solved_qid = _text(value.get("question_id")) or qid
         if correct and solved_qid:
             self._remember_solved(code, solved_qid)
@@ -335,7 +480,9 @@ class CtfyPlatformClient:
             "solve_rank": _int(value.get("solve_rank"), 0),
             "challenge_fully_solved": fully,
             "attempts_remaining": value.get("attempts_remaining"),
-            "status": "correct" if correct else "wrong",
+            "duplicate": duplicate,
+            "status": ("duplicate" if duplicate else "correct" if correct is True
+                       else "wrong" if correct is False else "unknown"),
         }
 
     # ------------------------------------------------------------------
@@ -538,6 +685,10 @@ class CtfyPlatformClient:
             instance_id = _text(stored.get("id"))
             if instance_id:
                 self._instances[code] = instance_id
+            else:
+                self._instances.pop(code, None)
+        else:
+            self._instances.pop(code, None)
         return stored
 
     def _instance_id(self, code: str) -> str:
@@ -690,6 +841,30 @@ class CtfyPlatformClient:
 # ----------------------------------------------------------------------
 # module helpers
 # ----------------------------------------------------------------------
+def _question_state(row: Mapping[str, Any], question_id: str,
+                    total_questions: int) -> QuestionBaselineState:
+    solved: set[str] = set()
+    authoritative = False
+    for key in ("my_solved_question_ids", "my_team_solved_question_ids"):
+        values = row.get(key)
+        if isinstance(values, list):
+            authoritative = True
+            solved.update(_text(value) for value in values if _text(value))
+    if str(question_id or "") in solved:
+        return QuestionBaselineState.PRESENT
+    if (row.get("my_fully_solved") is True
+            or row.get("my_team_fully_solved") is True):
+        return QuestionBaselineState.PRESENT
+    if authoritative:
+        return QuestionBaselineState.ABSENT
+    if total_questions == 1:
+        for key in ("my_fully_solved", "my_team_fully_solved"):
+            if isinstance(row.get(key), bool):
+                return (QuestionBaselineState.PRESENT if row[key]
+                        else QuestionBaselineState.ABSENT)
+    return QuestionBaselineState.UNKNOWN
+
+
 def _text(value: Any) -> str:
     return str(value or "").strip()
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import shlex
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from adapters.ctf import champion_agent
 from adapters.ctf.ctf_tools import shell as ctf_shell
+from adapters.ctf.ctf_router.worker import CommandWorker, WorkerTask
 
 
 def _boundary(command: str) -> str:
@@ -24,6 +26,10 @@ def _boundary(command: str) -> str:
 def test_blocks_local_parent_directory_escape():
     assert "parent-of-parent" in _boundary("cd ../../ && cat flag")
     assert "outside" in _boundary("cd /tmp && id")
+
+
+def test_router_worker_cannot_use_fleet_status():
+    assert "fleet_status" in _boundary("fleet_status")
 
 
 def test_allows_traversal_payloads_in_urls_and_queries():
@@ -122,6 +128,69 @@ def test_bash_tool_and_batch_honor_deadline():
         elapsed = time.monotonic() - started
         assert "[TIMEOUT" in res
         assert elapsed < 3.0
+
+
+def test_worker_bash_never_inherits_platform_credentials_or_document():
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "CTF_PLATFORM_AUTHORIZED": "1",
+            "CTF_PLATFORM_DOC": "private-doc-path",
+            "CTF_PLATFORM_TOKEN_ENV": "BENCHMARK_TOKEN",
+            "BENCHMARK_TOKEN": "DUMMY_PLATFORM_TOKEN",
+    }, clear=False):
+        probe = ("import os; print(any(name in os.environ for name in "
+                 "('CTF_PLATFORM_AUTHORIZED','CTF_PLATFORM_DOC',"
+                 "'CTF_PLATFORM_TOKEN_ENV','BENCHMARK_TOKEN'))) ")
+        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(probe)}"
+        output = ctf_shell.run_bash(
+            command, timeout=5, work_dir=tmp, is_worker=True)
+
+    assert output.strip() == "False"
+
+
+def test_command_worker_child_filters_exact_parent_and_extra_env_names(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("CTF_PLATFORM_TOKEN_ENV", "PARENT_TOKEN_SLOT")
+    monkeypatch.setenv("CTF_PLATFORM_BASE_ENV", "PARENT_BASE_SLOT")
+    monkeypatch.setenv("PARENT_TOKEN_SLOT", "DUMMY_PARENT_TOKEN")
+    monkeypatch.setenv("PARENT_BASE_SLOT", "https://parent.example")
+    monkeypatch.setenv("CTF_ROUTER_PRIVATE_MARKER", "private-value")
+    script = (
+        "import json, os; print(json.dumps({"
+        "'parent_token': 'PARENT_TOKEN_SLOT' in os.environ,"
+        "'parent_base': 'PARENT_BASE_SLOT' in os.environ,"
+        "'extra_token': 'EXTRA_TOKEN_SLOT' in os.environ,"
+        "'extra_base': 'EXTRA_BASE_SLOT' in os.environ,"
+        "'private_router_env': 'CTF_ROUTER_PRIVATE_MARKER' in os.environ,"
+        "'managed_marker': os.environ.get('CTF_ROUTER_MANAGED_SUBMISSION'),"
+        "'token_setting': os.environ.get('CTF_PLATFORM_TOKEN_ENV'),"
+        "'base_setting': os.environ.get('CTF_PLATFORM_BASE_ENV')}))")
+    worker = CommandWorker(
+        [sys.executable, "-c", script], work_root=tmp_path,
+        extra_env={
+            "CTF_PLATFORM_TOKEN_ENV": "EXTRA_TOKEN_SLOT",
+            "CTF_PLATFORM_BASE_ENV": "EXTRA_BASE_SLOT",
+            "EXTRA_TOKEN_SLOT": "DUMMY_EXTRA_TOKEN",
+            "EXTRA_BASE_SLOT": "https://extra.example",
+            "CTF_ROUTER_EXTRA_PRIVATE": "private-value",
+        },
+        platform_env={"CTF_ROUTER_MANAGED_SUBMISSION": "1"})
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        work_dir=tmp_path / "worker")
+
+    handle = worker.start(task)
+    handle.process.wait(timeout=10)
+    handle.poll()
+    child = json.loads((task.work_dir / "worker.log").read_text(
+        encoding="utf-8").strip())
+
+    assert child == {
+        "parent_token": False, "parent_base": False,
+        "extra_token": False, "extra_base": False,
+        "private_router_env": False, "managed_marker": "1",
+        "token_setting": "EXTRA_TOKEN_SLOT",
+        "base_setting": "EXTRA_BASE_SLOT",
+    }
 
 
 def test_run_bash_wait_timeout_preserves_captured_output():

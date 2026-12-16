@@ -240,6 +240,8 @@ def _load_local_env():
     copy .env, and a challenge-controlled workdir must not be able to inject
     runtime variables.  Existing process variables always win.
     """
+    if os.environ.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1":
+        return
     path = _REPO_ROOT / ".env"
     if path.is_file():
         _load_env_file(path)
@@ -1099,22 +1101,19 @@ def answer_shape_error(task, qid, answer):
 
 
 def submit_flag(flag, question_id="", *, cancel_event=None, deadline=None):
-    """平台提交不由底座建模：不同平台接口与字段各异，无法穷举兼容。
-
-    这里只做与平台无关的最小校验（非空、非占位值），然后把调用权交回模型：
-    按任务书给出的平台接口文档与凭据，自行用 bash(curl) 提交并依据返回码
-    自适应。回执是唯一判据。
-    """
+    """拒绝 Worker 侧提交；答案只能作为候选交给 Router 或本地验证器。"""
     task = read_task()
     error = answer_shape_error(task, question_id or "flag", flag)
     if error:
         return error
+    if os.environ.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1":
+        return (
+            "Error: [not started] this Router-managed Worker cannot submit flags. "
+            "Record the evidence-supported candidate with record_answer; the Router "
+            "owns submission and reports platform acceptance.")
     return (
-        "Error: [not started] this tool does not submit to the platform. Read "
-        "$CTF_PLATFORM_DOC and use bash/curl according to that documentation, "
-        "referencing the URL and token variables named by "
-        "$CTF_PLATFORM_BASE_ENV and $CTF_PLATFORM_TOKEN_ENV. Keep the token "
-        "out of tool output. Use the platform response to determine acceptance."
+        "Error: [not started] Worker submission is disabled. Record the "
+        "evidence-supported answer with record_answer for local verification."
     )
 
 

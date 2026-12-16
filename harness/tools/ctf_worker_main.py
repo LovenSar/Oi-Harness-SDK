@@ -3,9 +3,10 @@
 The router's ``CommandWorker`` starts this module in ``<work_dir>`` and reads
 only ``result.json`` and ``flags.json``. This entry point builds the champion
 task from the router's ``task.json`` (plus ``challenge.json`` and
-``dossier.json`` when present), runs ``champion_agent.run_agent`` with only
-the platform configuration explicitly authorized for this run, and converts
-the run result into the structured report.
+``dossier.json`` when present), runs ``champion_agent.run_agent`` with the
+Router-managed submission marker and non-secret token/base environment names,
+then removes those credentials before import. Router-managed Workers receive
+no platform credentials or platform documentation.
 
 A flag is reported only when a recorded tool output or an on-disk artifact
 contains the value. The excerpt is written to
@@ -22,6 +23,7 @@ import importlib
 import inspect
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -61,6 +63,7 @@ PLATFORM_CONFIG_ENV_KEYS = (
     "CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV",
     "CTF_PLATFORM_COMPETITION_ID", "CTF_PLATFORM_DOC",
 )
+PLATFORM_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 ERROR_STOP_REASONS = frozenset({
     "llm_error", "runtime_error", "runtime_journal_error",
     "runtime_journal_invalid", "runtime_state_invalid", "runtime_unavailable",
@@ -305,34 +308,41 @@ def _set_mailbox_environment(mailbox: Mapping[str, Any] | None) -> None:
 
 def authorized_platform_environment(
         source: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Capture only the CLI-authorized platform variables for this run."""
+    """Retain only credential variable names needed for managed-mode purging."""
     environment = os.environ if source is None else source
-    if environment.get("CTF_PLATFORM_AUTHORIZED") != "1":
+    if environment.get("CTF_ROUTER_MANAGED_SUBMISSION") != "1":
         return {}
-    allowed = set(PLATFORM_CONFIG_ENV_KEYS)
-    for name_key in ("CTF_PLATFORM_BASE_ENV", "CTF_PLATFORM_TOKEN_ENV"):
-        name = str(environment.get(name_key) or "").strip()
-        if name:
-            allowed.add(name)
-    return {key: str(environment[key]) for key in allowed if key in environment}
+    return {
+        setting: value for setting in
+        ("CTF_PLATFORM_TOKEN_ENV", "CTF_PLATFORM_BASE_ENV")
+        if (value := str(environment.get(setting) or "").strip())
+        and PLATFORM_ENV_NAME_RE.fullmatch(value)
+    }
 
 
 def _is_platform_environment_key(key: str) -> bool:
     upper = str(key).upper()
-    return (key in PLATFORM_ENV_KEYS or any(
+    return ((upper.startswith("CTF_ROUTER_")
+             and upper != "CTF_ROUTER_MANAGED_SUBMISSION")
+            or key in PLATFORM_ENV_KEYS or any(
         marker in upper for marker in PLATFORM_ENV_MARKERS))
 
 
 def purge_platform_environment(
         authorized_platform_env: Mapping[str, str] | None = None) -> None:
-    authorized = (authorized_platform_environment()
-                  if authorized_platform_env is None
-                  else dict(authorized_platform_env))
+    names = set()
+    configured = (dict(authorized_platform_env)
+                  if isinstance(authorized_platform_env, Mapping) else {})
+    if os.environ.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1":
+        configured.update(authorized_platform_environment())
+    for setting in ("CTF_PLATFORM_TOKEN_ENV", "CTF_PLATFORM_BASE_ENV"):
+        value = str(configured.get(setting) or "").strip()
+        if PLATFORM_ENV_NAME_RE.fullmatch(value):
+            names.add(value.upper())
     for key in list(os.environ):
-        if _is_platform_environment_key(key):
+        if (_is_platform_environment_key(key)
+                or key.upper() in names):
             os.environ.pop(key, None)
-    os.environ.update({str(key): str(value)
-                       for key, value in authorized.items()})
 
 
 def import_champion_agent(
@@ -524,7 +534,7 @@ def _status_for(run: Mapping[str, Any], answers: Mapping[str, str],
     stop_reason = str(run.get("stop_reason") or "").strip().lower()
     if stop_reason in ERROR_STOP_REASONS:
         return STATUS_ERROR
-    if os.environ.get("CTF_PLATFORM_AUTHORIZED") == "1":
+    if os.environ.get("CTF_ROUTER_MANAGED_SUBMISSION") == "1":
         if (stop_reason == "done" or run.get("fully_solved") is True
                 or answers or flags or run.get("solved")):
             return STATUS_PROGRESS
