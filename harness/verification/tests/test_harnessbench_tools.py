@@ -57,6 +57,29 @@ def test_snapshot_and_version_checks(tmp_path):
     assert path.read_bytes() == b"final"
 
 
+@pytest.mark.parametrize("name", ["edit_text", "write_file"])
+def test_fixture_schema_and_recovery_require_the_current_tool_snapshot(tmp_path, name):
+    _, schemas, _ = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True), python=True)
+    fn = next(s["function"] for s in schemas if s["function"]["name"] == name)
+    version = fn["parameters"]["properties"]["expected_sha256"]["description"]
+    assert ("missing" in version) == (name == "write_file")
+    assert "read_file" in fn["description"] and "run_python" in fn["description"]
+    path = tmp_path / "core.py"
+    path.write_bytes(b"initial")
+    tools = FixtureTools(tmp_path)
+    args = {"old_text": "initial", "new_text": "changed"} if name == "edit_text" else {"content": "changed"}
+    collision = _run(tools, name, expected_sha256="missing", **args)
+    assert collision.status == "failed" and "already exists" in collision.error
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    unread = _run(tools, name, expected_sha256=digest, **args)
+    assert unread.status == "failed" and "read_file" in unread.error and "run_python" in unread.error
+    assert ("find_text" in unread.error) == (name == "edit_text")
+    assert path.read_bytes() == b"initial"
+    assert _run(tools, "read_file").status == "completed"
+    assert _run(tools, name, expected_sha256=digest, **args).status == "completed"
+    assert path.read_bytes() == b"changed"
+
+
 def test_previously_seen_file_disappears(tmp_path):
     tools = FixtureTools(tmp_path)
     path = tmp_path / "core.py"

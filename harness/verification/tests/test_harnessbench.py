@@ -98,6 +98,45 @@ def test_sdk_recycle_tool_name_excludes_arguments(tmp_path, side):
     assert read(path)[0]["tool"] == "mcp__bench__recycle_file"
 
 
+def test_fixture_failure_evidence_uses_exact_tool_status_and_known_reason(tmp_path):
+    from adapters.harnessbench.tools import FixtureTools, run_python
+    from oi_core.contracts import ToolCall
+
+    (tmp_path / "sample").write_bytes(b"abc")
+    tools = FixtureTools(tmp_path)
+    path = tmp_path / "trace"
+    trace = Evidence(path, "oi", START)
+    def attempt(name, **args):
+        call = ToolCall("call", name, {"path": "sample", **args})
+        return tools.execute(call)
+
+    def reject(command):
+        return run_python(ToolCall("call", "run_python", {"command": command}),
+                          lambda _: pytest.fail("unexpected interpreter dispatch"))
+
+    cases = [
+        (attempt("edit_text", old_text="a", new_text="x"), "read_required"),
+        (attempt("write_file", content="x"), "read_required"),
+        (attempt("write_file", content="x", expected_sha256="missing"), "already_exists"),
+        (attempt("write_file", content="x", expected_sha256=START), "version_mismatch"),
+        (reject("echo " + PRIVATE), "python_form"),
+        (reject("python 'unfinished"), "python_quoting"),
+    ]
+    assert attempt("read_file", max_chars=1).status == "completed"
+    cases.append((attempt("write_file", content="x"), "partial_read"))
+    sample = cases[0][0]
+    for override in (dict(name="read_file"), dict(status="completed"), dict(status="rejected"),
+                     dict(error=sample.error + PRIVATE), dict(error={}), dict(side_effect_unknown=True)):
+        cases.append((replace(sample, **override), None))
+    for seq, (result, _) in enumerate(cases, 1):
+        trace.on_event(event("tool_completed", seq, **result.to_payload()))
+    trace.on_event(event("tool_started", len(cases) + 1, **sample.to_payload()))
+    trace.finish()
+    rows = read(path)
+    assert [row.get("failure_reason") for row in rows] == [r for _, r in cases] + [None]
+    assert all("error" not in row for row in rows) and sample.error not in path.read_text()
+
+
 def test_model_evidence_keeps_only_bounded_transport_and_cache_counters(tmp_path):
     path = tmp_path / "trace"
     trace = Evidence(path, "oi", START)

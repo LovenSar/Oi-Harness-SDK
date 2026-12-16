@@ -60,6 +60,30 @@ _SOURCE_START = re.compile(
     r"|for[ \t]+[^\W\d]\w*[ \t]+in[ \t]+[^\s:][^\r\n]*:[ \t]*\r?\n"
     r"|[^\W\d]\w*[ \t]*=(?!=)|(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*\()"
 )
+_EDIT_READ = "Use read_file or find_text on the current version first. A run_python read does not count."
+_WRITE_READ = "Before replacing an existing file, read it in full with read_file. A run_python read does not count."
+_EXISTS = "File already exists. Use read_file before editing. 'missing' is only for creating a new file."
+_STALE = "Version mismatch. Read the current file"
+_PARTIAL = "Partial read. Use edit_text or read the entire small file"
+_QUOTING = ("Unbalanced quoting or incomplete heredoc. Nothing executed. "
+            "Send raw Python source or fix the delimiters.")
+
+
+def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
+    """Project exact, known precondition failures without storing free-form errors."""
+    if type(error) is not str:
+        return None
+    if tool == "run_python" and status == "rejected":
+        return {PYTHON_GUIDANCE: "python_form", _QUOTING: "python_quoting"}.get(error)
+    if tool not in ("edit_text", "write_file") or status != "failed":
+        return None
+    if error == (_EDIT_READ if tool == "edit_text" else _WRITE_READ):
+        return "read_required"
+    if tool == "write_file" and error == _PARTIAL:
+        return "partial_read"
+    return {_EXISTS: "already_exists", _STALE: "version_mismatch"}.get(error)
+
+
 BATCH_GUIDANCE = (
     "For facts or values scattered across files, start with find_in_files(paths,text) "
     "using a distinctive literal from the request. Check the finished result against the "
@@ -115,6 +139,13 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
             props["command"]["description"] = "Python invocation in the isolated interpreter."
         elif fn["name"] == "find_text":
             props["start_line"] = {"type": "integer", "minimum": 1}
+        elif fn["name"] == "edit_text":
+            fn["description"] = "Replace one unique literal in an existing file. " + _EDIT_READ
+            props["expected_sha256"]["description"] = "Optional SHA-256 from the latest file tool read."
+        elif fn["name"] == "write_file":
+            fn["description"] = "Create or replace a UTF-8 file. " + _WRITE_READ
+            props["expected_sha256"]["description"] = (
+                "Optional SHA-256 from the latest file tool read. Use 'missing' only for new files.")
     return specs, schemas, guidance
 
 
@@ -256,15 +287,15 @@ class FixtureTools:
     def _change(self, call: ToolCall, path: Path, text: str, version: str) -> bytes:
         args = call.arguments
         if args.get("expected_sha256", version) != version:
-            raise ValueError("Version mismatch. Read the current file")
+            raise ValueError(_EXISTS if args.get("expected_sha256") == "missing" else _STALE)
         if version == "missing" and path in self._seen:
             raise ValueError("The previously observed file is missing. Check the task directory")
         if version != "missing":
             seen, complete = self._seen.get(path, ("", False))
             if seen != version:
-                raise ValueError("Read the current file with read_file or find_text before editing")
+                raise ValueError(_EDIT_READ if call.name == "edit_text" else _WRITE_READ)
             if call.name == "write_file" and not complete:
-                raise ValueError("Partial read. Use edit_text or read the entire small file")
+                raise ValueError(_PARTIAL)
         if call.name == "edit_text":
             content = _replace(text, args["old_text"], args["new_text"])
         else:
@@ -422,9 +453,7 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
     elif command.split(maxsplit=1)[:1] not in (["python"], ["python3"], ["py"]):
         return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
     elif not _valid_python_quoting(command):
-        return ToolResult(call.id, call.name, "", "rejected",
-                          "Unbalanced quoting or incomplete heredoc. Nothing executed. "
-                          "Send raw Python source or fix the delimiters.")
+        return ToolResult(call.id, call.name, "", "rejected", _QUOTING)
     elif re.match(r"py(?:\s+-)?\s*<<", source):
         # The fixture host recognizes the py alias for argv, but not for heredocs.
         command = "python" + source[2:]

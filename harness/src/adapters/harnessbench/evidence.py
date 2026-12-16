@@ -167,6 +167,11 @@ class Evidence:
                 extra["cache_read_tokens"] = hits
         if event.kind.startswith("tool_"):
             extra.update(tool=_enum(data.get("name"), _NAMES), call=_tag(data.get("call_id")))
+            if event.kind == "tool_completed" and data.get("side_effect_unknown") is False:
+                from .tools import fixture_failure_reason
+
+                extra["failure_reason"] = fixture_failure_reason(
+                    extra["tool"], _enum(data.get("status")), data.get("error"))
         for name in ("compacted", "micro_compacted", "side_effect_unknown", "usage_complete", "retry_planned"):
             if type(data.get(name)) is bool:
                 extra[name] = data[name]
