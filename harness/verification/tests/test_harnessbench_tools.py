@@ -1,0 +1,163 @@
+"""Regression checks for the private programming benchmark fixtures."""
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+from hypothesis import given, settings, strategies as st
+
+from adapters.harnessbench.tools import FILE_SPECS, PYTHON_SPEC, FixtureTools, _replace, run_python
+from adapters.model.openai_chat import tool_schemas
+from oi_core.contracts import ToolCall
+from oi_core.tools import ToolEffect
+
+
+def _run(tools, name, path="core.py", **args):
+    return tools.execute(ToolCall("case", name, {"path": path, **args}))
+
+
+def test_preview_cannot_destroy_long_file(tmp_path):
+    path = tmp_path / "core.py"
+    before = b"# filler\r\n" * 6000 + b"def calc():\r\n    return 1\r\n# keep\r\n"
+    path.write_bytes(before)
+    tools = FixtureTools(tmp_path)
+    result = _run(tools, "read_file")
+    assert "preview only" in result.output and len(result.output) <= 8000
+    assert hashlib.sha256(before).hexdigest() in result.output
+    assert _run(tools, "write_file", content="tiny").status == "failed"
+    found = _run(tools, "find_text", text="calc")
+    assert "6001: def calc()" in found.output
+    assert _run(tools, "write_file", content="tiny").status == "failed"
+    change = _run(tools, "edit_text", old_text="def calc():\n    return 1",
+                  new_text="def calc():\n    return 2")
+    assert change.status == "completed"
+    assert path.read_bytes() == before.replace(b"return 1", b"return 2")
+    assert _run(tools, "write_file", content="tiny").status == "failed"
+
+
+def test_snapshot_and_version_checks(tmp_path):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"abc")
+    tools = FixtureTools(tmp_path)
+    assert _run(tools, "write_file", content="a").status == "failed"
+    _run(tools, "read_file", max_chars=2)
+    assert _run(tools, "write_file", content="tiny").status == "failed"
+    _run(tools, "read_file")
+    path.write_bytes(b"abcd")
+    assert _run(tools, "edit_text", old_text="b", new_text="").status == "failed"
+    _run(tools, "read_file")
+    assert _run(tools, "write_file", content="new", expected_sha256="missing").status == "failed"
+    assert path.read_bytes() == b"abcd"
+    assert _run(tools, "edit_text", old_text="b", new_text="").status == "completed"
+    assert path.read_bytes() == b"acd"
+    assert _run(tools, "write_file", content="final").status == "completed"
+    assert path.read_bytes() == b"final"
+
+
+def test_previously_seen_file_disappears(tmp_path):
+    tools = FixtureTools(tmp_path)
+    path = tmp_path / "core.py"
+    path.write_bytes(b"original")
+    assert _run(tools, "read_file").status == "completed"
+    assert path.resolve() == path and path.lstat().st_nlink == 1
+    moved = tmp_path / "preserved.py"
+    assert not moved.exists()
+    path.rename(moved)
+    assert _run(tools, "write_file", content="stale").status == "failed"
+    assert not path.exists() and moved.read_bytes() == b"original"
+
+
+def test_invalid_version_does_not_leave_directories(tmp_path):
+    tools = FixtureTools(tmp_path)
+    result = _run(tools, "write_file", "new/nested/x", content="x", expected_sha256="a" * 64)
+    assert result.status == "failed" and not (tmp_path / "new").exists()
+
+
+def test_full_read_and_replacement_use_character_count(tmp_path):
+    tools = FixtureTools(tmp_path)
+    path = tmp_path / "core.py"
+    path.write_text("文" * 3000 + "0", encoding="utf8")
+    assert "preview only" not in _run(tools, "read_file").output
+    assert _run(tools, "edit_text", old_text="0", new_text="1").status == "completed"
+    assert _run(tools, "write_file", content="新").status == "completed"
+    assert path.read_bytes() == "新".encode()
+
+
+def test_find_pagination_and_long_line(tmp_path):
+    (tmp_path / "core.py").write_text(("z" * 500 + "xyz\n") * 200, encoding="utf8")
+    tools = FixtureTools(tmp_path)
+    first = _run(tools, "find_text", text="xyz").output
+    assert len(first) <= 8000 and "1: …" in first and "xyz" in first
+    cursor = first.split("start_line=")[1].split("]")[0]
+    second = _run(tools, "find_text", text="xyz", start_line=cursor).output
+    assert second.splitlines()[1].startswith(cursor + ": ")
+    assert _run(tools, "find_text", text="xyz", start_line=-2).status == "failed"
+    assert _run(tools, "find_text", text="").status == "failed"
+
+
+@pytest.mark.parametrize("raw", ["../x", "/outside", "C:x", "a:stream", ".git/config", "a/../b",
+                                 r"\\share\file", "nul.txt", "a./file", "x//y"])
+def test_unsafe_paths_rejected(tmp_path, raw):
+    assert _run(FixtureTools(tmp_path), "write_file", raw, content="no").status == "failed"
+    assert not list(tmp_path.iterdir())
+
+
+def test_link_disabled_writes_and_new_files(tmp_path):
+    tools = FixtureTools(tmp_path)
+    new = _run(tools, "write_file", "./lib/x.py", content="hi", expected_sha256="missing")
+    assert new.status == "completed"
+    path = tmp_path / "lib/x.py"
+    assert path.read_bytes() == b"hi"
+    ro = FixtureTools(tmp_path, allow_write=False)
+    assert _run(ro, "read_file", "lib/x.py").status == "completed"
+    assert _run(ro, "edit_text", "lib/x.py", old_text="h", new_text="q").status == "rejected"
+    assert _run(ro, "write_file", "lib/x.py", content="no").status == "rejected"
+    (tmp_path / "core.py").hardlink_to(path)
+    assert _run(tools, "read_file").status == "failed"
+    assert _run(tools, "write_file", "lib/x.py", content="no").status == "failed"
+    assert path.read_bytes() == b"hi"
+
+
+def test_tool_schemas_and_effects():
+    schemas = {t["function"]["name"]: t["function"] for t in tool_schemas(FILE_SPECS)}
+    assert schemas["edit_text"]["parameters"]["required"] == ["path", "old_text", "new_text"]
+    assert FILE_SPECS["find_text"].effect is ToolEffect.READ
+    assert FILE_SPECS["edit_text"].effect is ToolEffect.WRITE
+    assert not FILE_SPECS["edit_text"].parallel_safe
+
+
+@pytest.mark.parametrize("old,new", [("", "x"), ("aa", "x"), ("b", "x"), ("a", "a")])
+def test_ambiguous_overlapping_missing_or_unchanged_targets(old, new):
+    with pytest.raises(ValueError):
+        _replace("aaa", old, new)
+
+
+@given(st.text(alphabet="abc中😀\n "), st.text(alphabet="abc中😀\n "), st.text(alphabet="abc中😀\n "))
+@settings(max_examples=100, database=None)
+def test_exact_change_preserves_both_sides(left, right, new):
+    assert _replace(left + "TARGET" + right, "TARGET", new) == left + new + right
+
+
+def test_python_uses_only_injected_interpreter():
+    commands = []
+
+    def sandbox(command):
+        commands.append(command)
+        return (1, "trace" * 2000) if len(commands) == 1 else (0, "")
+
+    def run(command):
+        return run_python(ToolCall("python", PYTHON_SPEC.name, {"command": command}), sandbox)
+
+    assert run("ls -la").status == "rejected" and not commands
+    failed = run("python check.py")
+    assert failed.exit_code == 1 and len(failed.output) <= 8000 and "truncated" in failed.output
+    assert run("python3 -c 'pass'").status == "completed"
+    assert commands == ["python check.py", "python3 -c 'pass'"]
+
+
+def test_python_interpreter_interrupt_is_not_success():
+    def broken(_):
+        raise OSError("must not be exposed")
+
+    r = run_python(ToolCall("python", "run_python", {"command": "python x.py"}), broken)
+    assert r.status == "failed" and r.error == "OSError" and r.side_effect_unknown

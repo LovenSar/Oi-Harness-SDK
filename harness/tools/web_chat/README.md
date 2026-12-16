@@ -23,6 +23,19 @@
   TTFT 为首个输出 token 的等待时间，顶部显示中位数，曲线按轮次展示。
   缺失项显示「—」，部分缺失时仅统计有效记录。缓存读取单列，不与输入重复相加。
 
+## 通用编程评测
+
+仅在隔离的 HarnessBench 题目副本中启用
+[文件工具](../../src/adapters/harnessbench/tools.py)。每题创建一个独享的
+<code>FixtureTools(work)</code>，同时将 <code>FILE_SPECS</code> 注册到运行时和模型工具表，
+并在系统提示中加入 <code>GUIDANCE</code>。普通对话保留原有工具和审批设置。
+
+先用 <code>read_file</code> 读取小文件。预览不完整时，用 <code>find_text</code>
+按行查找，再用 <code>edit_text</code> 替换唯一匹配的原文。文件版本改变后须重新读取。
+工具只处理16MiB以内的 UTF-8 题目文件。执行器必须串行化同一副本的修改。
+仅当运行器提供独立的 Python 沙箱时才注册 <code>PYTHON_SPEC</code>，通过
+<code>run_python(call, sandbox)</code> 调用该解释器。不可把这个回调绑定到宿主机 Shell。
+
 ## 本机 Router Worker 池只读观察
 
 默认选中的「Worker」页签在桌面右侧栏显示、在手机沿用现有抽屉，通过

@@ -1,0 +1,241 @@
+"""Versioned, bounded file tools for an isolated HarnessBench fixture.
+
+Each workspace belongs to one runner. The runner serializes mutations, owns
+its sandbox and provides a separate Python interpreter. No shell fallback.
+"""
+from __future__ import annotations
+
+import hashlib
+import ntpath
+import os
+import stat
+from pathlib import Path, PureWindowsPath
+from threading import RLock
+from typing import Callable
+
+from oi_core.contracts import ToolCall, ToolResult
+from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
+
+_PAGE = 7200
+_MAX_BYTES = 16 * 1024 * 1024
+_READ = dict(read_only=True, parallel_safe=True, effect=ToolEffect.READ,
+             retry_safe=True, capabilities=("filesystem.read",), micro_compactable=True)
+_WRITE = dict(effect=ToolEffect.WRITE, capabilities=("filesystem.write",))
+FILE_SPECS = {
+    "read_file": TOOL_SPECS["read_file"],
+    "find_text": ToolSpec("find_text", ("path", "text"), ("start_line",), **_READ),
+    "edit_text": ToolSpec("edit_text", ("path", "old_text", "new_text"),
+                          ("expected_sha256",), **_WRITE),
+    "write_file": ToolSpec("write_file", ("path", "content"), ("expected_sha256",), **_WRITE),
+}
+PYTHON_SPEC = ToolSpec("run_python", ("command",), effect=ToolEffect.WRITE,
+                       capabilities=("shell.exec",))
+GUIDANCE = (
+    "Use list_dir for names. Read before changing existing files. "
+    "find_text(path,text,start_line?) finds literal text in one UTF-8 file, with line numbers. "
+    "edit_text(path,old_text,new_text) replaces a unique literal, without line numbers. "
+    "For long files use find_text and edit_text, never reconstruct from a preview. "
+    "write_file creates files or replaces small files you have read in full."
+)
+PYTHON_GUIDANCE = (
+    "Use run_python(command) for checks, e.g. python file.py or python -c \"...\". "
+    "Only Python is supported. For file discovery use list_dir or Python pathlib."
+)
+
+
+def _reserved(part: str) -> bool:
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(part)
+    return PureWindowsPath(part).is_reserved()
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _check_entry(path: Path, *, directory: bool) -> None:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("Links and reparse points are unsupported")
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Expected a directory")
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Expected a regular file without hard links")
+
+
+def _positive(value: object) -> int:
+    if type(value) not in (str, int) or not str(value).isascii() or not str(value).isdigit():
+        raise ValueError("Expected a positive integer")
+    if len(str(value)) > 10 or int(value) < 1:
+        raise ValueError("Expected a positive integer")
+    return int(value)
+
+
+def _find(text: str, needle: str, start: int) -> str:
+    if not needle or "\n" in needle or "\r" in needle or len(needle) > 300:
+        raise ValueError("Use a nonempty single-line literal up to 300 characters")
+    # Avoid allocating millions of strings for a large log file.
+    pos, number, remaining = 0, 0, _PAGE
+    results = []
+    while pos < len(text):
+        number += 1
+        end = text.find("\n", pos)
+        if end < 0:
+            end = len(text)
+        offset = text.find(needle, pos, end) if number >= start else -1
+        if offset >= 0:
+            left = max(pos, offset - 120)
+            right = min(end, offset + len(needle) + 200)
+            snippet = ("…" if left > pos else "") + text[left:right].rstrip("\r")
+            line = f"{number}: {snippet}" + ("…" if right < end else "")
+            if len(line) + 1 > remaining:
+                results.append(f"[more matches, continue with start_line={number}]")
+                break
+            results.append(line)
+            remaining -= len(line) + 1
+        pos = end + 1
+    return "\n".join(results) or "No matching line"
+
+
+def _replace(text: str, old: str, new: str) -> str:
+    if not old or old == new:
+        raise ValueError("Provide a nonempty old_text and a different new_text")
+    # Accept LF input for a CRLF file without changing unrelated lines.
+    if "\r\n" in text and "\n" not in text.replace("\r\n", ""):
+        old, new = (s.replace("\r\n", "\n").replace("\n", "\r\n") for s in (old, new))
+    first = text.find(old)
+    if first < 0:
+        raise ValueError("Literal missing. Use find_text and check whitespace")
+    if text.find(old, first + 1) >= 0:
+        raise ValueError("Ambiguous literal. Include adjacent text to identify one match")
+    if old == new:
+        raise ValueError("Replacement would not change the file")
+    return text[:first] + new + text[first + len(old):]
+
+
+class FixtureTools:
+    """One instance per private task directory, never shared across tasks."""
+
+    def __init__(self, root: Path, *, allow_write: bool = True) -> None:
+        root = Path(root).absolute()
+        for folder in (*reversed(root.parents), root):
+            _check_entry(folder, directory=True)
+        self.root = root.resolve(strict=True)
+        self.allow_write = allow_write
+        self._seen: dict[Path, tuple[str, bool]] = {}
+        self._lock = RLock()
+
+    def _path(self, raw: str, create: bool) -> Path:
+        parts = raw.replace("\\", "/").split("/")
+        if ":" in raw or "\x00" in raw or not raw or raw.startswith(("/", "\\")) or parts[-1] == ".":
+            raise ValueError("Use a relative task file")
+        if any(p in ("", "..") or (p != "." and p.endswith((" ", ".")))
+               or p.casefold() == ".git" or _reserved(p) for p in parts):
+            raise ValueError("Unsafe task path")
+        path = self.root
+        _check_entry(path, directory=True)
+        for part in parts[:-1]:
+            path /= part
+            try:
+                _check_entry(path, directory=True)
+            except FileNotFoundError:
+                if not create:
+                    raise
+        path /= parts[-1]
+        try:
+            _check_entry(path, directory=False)
+        except FileNotFoundError:
+            if not create:
+                raise
+        return path
+
+    def _view(self, call: ToolCall, path: Path, text: str, version: str) -> str:
+        args = call.arguments
+        if call.name == "read_file":
+            size = min(_PAGE, _positive(args.get("max_chars", _PAGE)))
+            complete = len(text) <= size
+            output = text[:size] + ("" if complete else "\n[preview only, use find_text / edit_text]")
+        else:
+            complete = False
+            output = _find(text, args["text"], _positive(args.get("start_line", 1)))
+        already_read = self._seen.get(path) == (version, True)
+        self._seen[path] = version, complete or already_read
+        return f"[sha256={version}]\n{output}"
+
+    def _change(self, call: ToolCall, path: Path, text: str, version: str) -> bytes:
+        args = call.arguments
+        if args.get("expected_sha256", version) != version:
+            raise ValueError("Version mismatch. Read the current file")
+        if version == "missing" and path in self._seen:
+            raise ValueError("The previously observed file is missing. Check the task directory")
+        if version != "missing":
+            seen, complete = self._seen.get(path, ("", False))
+            if seen != version:
+                raise ValueError("Read the current file with read_file or find_text before editing")
+            if call.name == "write_file" and not complete:
+                raise ValueError("Partial read. Use edit_text or read the entire small file")
+        if call.name == "edit_text":
+            content = _replace(text, args["old_text"], args["new_text"])
+        else:
+            content = args["content"]
+        result = content.encode("utf-8")
+        if len(result) > _MAX_BYTES:
+            raise ValueError("Result exceeds the fixture file size limit")
+        return result
+
+    def execute(self, call: ToolCall) -> ToolResult:
+        spec = FILE_SPECS.get(call.name)
+        if not spec or (not spec.read_only and not self.allow_write):
+            return ToolResult(call.id, call.name, "", "rejected", "Unsupported or disabled task operation")
+        args = call.arguments
+        if any(not isinstance(args.get(k), str) for k in spec.required):
+            return ToolResult(call.id, call.name, "", "failed", "Required fields must be text")
+        writing = False
+        try:
+            with self._lock:
+                path = self._path(args["path"], call.name == "write_file")
+                exists = path.exists()
+                if exists and path.stat().st_size > _MAX_BYTES:
+                    raise ValueError("Only task files up to 16 MiB are supported")
+                data = path.read_bytes() if exists else b""
+                version = _digest(data) if exists else "missing"
+                text = data.decode("utf-8")
+                if spec.read_only:
+                    return ToolResult(call.id, call.name, self._view(call, path, text, version))
+                updated = self._change(call, path, text, version)
+                if not exists:
+                    writing = True
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("r+b" if exists else "xb") as stream:
+                    if exists and (os.fstat(stream.fileno()).st_nlink != 1 or stream.read() != data):
+                        raise ValueError("File changed. Read again")
+                    stream.seek(0)
+                    writing = True
+                    stream.write(updated)
+                    stream.truncate()
+                digest = _digest(updated)
+                self._seen[path] = digest, len(updated.decode("utf-8")) <= _PAGE and (
+                    call.name == "write_file" or self._seen.get(path, ("", False))[1])
+                return ToolResult(call.id, call.name, f"Updated {len(updated)} bytes [sha256={digest}]")
+        except (OSError, ValueError) as exc:
+            error = str(exc) if type(exc) is ValueError else type(exc).__name__
+            return ToolResult(call.id, call.name, "", "failed", error, side_effect_unknown=writing)
+
+
+def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> ToolResult:
+    """Only pass a Python request to the runner's isolated interpreter, never a host shell."""
+    command = call.arguments.get("command")
+    if (call.name != PYTHON_SPEC.name or not isinstance(command, str)
+            or command.split(maxsplit=1)[:1] not in (["python"], ["python3"], ["py"])):
+        return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
+    try:
+        rc, body = sandbox(command)
+    except Exception as exc:
+        return ToolResult(call.id, call.name, "", "failed", type(exc).__name__,
+                          side_effect_unknown=True)
+    preview = body[:_PAGE] + ("\n[output truncated]" if len(body) > _PAGE else "")
+    if rc:
+        return ToolResult(call.id, call.name, preview, "failed",
+                          f"Python exited with {rc}. Inspect the output before retrying.", exit_code=rc)
+    return ToolResult(call.id, call.name, preview or "exit 0", exit_code=0)
