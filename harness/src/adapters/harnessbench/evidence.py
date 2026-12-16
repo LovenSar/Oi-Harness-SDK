@@ -504,6 +504,16 @@ class _MessageTally:
 
 
 @dataclass(frozen=True)
+class ToolOutcomes:
+    """Observed result records, independent of execution and call-ID pairing."""
+    completed: int = 0
+    failed: int = 0
+    rejected: int = 0
+    cancelled: int = 0
+    other: int = 0
+
+
+@dataclass(frozen=True)
 class ToolAudit:
     requests: int
     results: int
@@ -520,6 +530,7 @@ class ToolAudit:
     hook_confirmed_results: int | None = None
     hook_outcome_conflicts: int | None = None
     messages: MessageCounts | None = None
+    outcomes: ToolOutcomes | None = None
 
     @property
     def paired(self) -> bool:
@@ -536,7 +547,7 @@ class _ToolLedger:
         self.post = Counter()
         self.failure_hooks = Counter()
         self.sdk_outcomes: dict[str | int, bool] = {}
-        self.failures = 0
+        self.outcomes = Counter()
 
     def observe(self, record: dict) -> None:
         kind = record.get("kind")
@@ -548,7 +559,8 @@ class _ToolLedger:
         elif kind == "tool_completed":
             self.results[key] += 1
             status = record.get("status")
-            self.failures += int(status in ("failed", "rejected"))
+            category = status if status in ("completed", "failed", "rejected", "cancelled") else "other"
+            self.outcomes[category] += 1
             if record.get("client") in _SDK_CLIENTS and status in ("completed", "failed"):
                 self.sdk_outcomes[key] = status == "failed"
         elif kind == "hook":
@@ -576,8 +588,9 @@ class _ToolLedger:
     def summary(self, sdk: bool) -> ToolAudit:
         matched_pre = self.pre & self.requests
         confirmed, conflicts = self._hook_outcomes() if sdk else (None, None)
+        outcomes = ToolOutcomes(**self.outcomes)
         return ToolAudit(
-            self.requests.total(), self.results.total(), self.failures,
+            self.requests.total(), self.results.total(), outcomes.failed + outcomes.rejected,
             (self.requests - self.results).total(), (self.results - self.requests).total(),
             self.requests.total() - len(self.requests),
             self.pre.total() if sdk else None, self.post.total() if sdk else None,
@@ -586,6 +599,7 @@ class _ToolLedger:
             ((self.pre - self.requests).total() + (self.post - matched_pre).total()) if sdk else None,
             post_failure_hooks=self.failure_hooks.total() if sdk else None,
             hook_confirmed_results=confirmed, hook_outcome_conflicts=conflicts,
+            outcomes=outcomes,
         )
 
 

@@ -16,7 +16,7 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _round_audit(tmp_path, client, sizes, *, defect="", turns=7, tools=None):
+def _round_audit(tmp_path, client, sizes, *, defect="", turns=7, tools=None, statuses=None):
     path = tmp_path / "counts"
     start = digest("manifest")
     trace = Evidence(path, client, start)
@@ -58,11 +58,12 @@ def _round_audit(tmp_path, client, sizes, *, defect="", turns=7, tools=None):
         if defect != "missing":
             for j in reversed(range(n)):
                 key = f"{index}:{j}"
+                status = statuses[j] if statuses else "completed"
                 if client == "oi":
                     oi("tool_completed", name=tools[index][j] if tools else "read_file",
-                       call_id=key, status="completed")
+                       call_id=key, status=status)
                 else:
-                    trace.on_sdk_record(dict(type="tool_result", tool_use_id=key, is_error=False))
+                    trace.on_sdk_record(dict(type="tool_result", tool_use_id=key, is_error=status == "failed"))
     if client == "oi":
         oi("run_summary", turns=turns, model_calls=len(sizes),
            tool_calls=sum(sizes) + int(defect == "summary"), status="completed")
@@ -72,6 +73,45 @@ def _round_audit(tmp_path, client, sizes, *, defect="", turns=7, tools=None):
                                  outcome="completed", subtype="success", stop_reason="end_turn",
                                  is_error=False, num_turns=turns))
     return audit_trace(path, start, trace.finish(), expected_client=client)
+
+
+def test_paired_tool_results_distinguish_cancellation_from_success(tmp_path):
+    statuses = ["completed", "failed", "cancelled", "cancelled", "cancelled", "rejected",
+                "timeout", "unknown-internal-state"]
+    audit = _round_audit(tmp_path, "oi", [len(statuses), 0], statuses=statuses)
+    assert audit.paired and audit.requests == audit.results == 8
+    assert audit.failures == 2 and audit.messages.with_tools == 1
+    counts = audit.outcomes
+    assert (counts.completed, counts.failed, counts.rejected, counts.cancelled, counts.other) == (1, 1, 1, 3, 2)
+    assert "unknown-internal-state" not in (tmp_path / "counts").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("client", ["cc", "cherry"])
+def test_sdk_result_counts_preserve_the_recorded_error_without_guessing_hooks(tmp_path, client):
+    audit = _round_audit(tmp_path, client, [3, 0], statuses=["failed", "completed", "failed"])
+    counts = audit.outcomes
+    assert audit.hook_confirmed_results == 0 and audit.paired
+    assert counts.failed == audit.failures == 2 and counts.completed == 1
+    assert counts.cancelled == counts.rejected == counts.other == 0
+
+
+@given(st.lists(st.sampled_from(["completed", "failed", "rejected", "cancelled", "timeout", None]),
+                max_size=48))
+@settings(max_examples=60, database=None)
+def test_unmatched_and_duplicate_results_are_counted_but_never_certified(statuses):
+    from adapters.harnessbench.evidence import _ToolLedger
+
+    ledger = _ToolLedger()
+    for i, value in enumerate(statuses, 1):
+        ledger.observe(dict(kind="tool_completed", seq=i, call="same", status=value))
+    audit = ledger.summary(False)
+    counts = audit.outcomes
+    assert audit.paired == (not statuses)
+    assert audit.results == audit.unexpected_results == len(statuses)
+    assert counts.completed + counts.failed + counts.rejected + counts.cancelled + counts.other == len(statuses)
+    assert counts.other == statuses.count("timeout") + statuses.count(None)
+    assert counts.cancelled == statuses.count("cancelled")
+    assert audit.failures == statuses.count("failed") + statuses.count("rejected")
 
 
 @pytest.mark.parametrize("client", ["oi", "cc", "cherry"])

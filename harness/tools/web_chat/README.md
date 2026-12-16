@@ -187,6 +187,12 @@ SDK 的 `ToolAudit.post_failure_hooks` 统计收到的
 这三个字段在 OI 路径上均为空。工具失败次数仍以结果消息为准。
 `paired` 只说明请求和返回一一对应，解读执行状态时应另查钩子覆盖率和冲突数。
 
+`audit_trace(...).outcomes` 按归档的工具结果记录统计 `completed`、`failed`、`rejected`、
+`cancelled` 和 `other`。五项之和等于 `results`，原有 `failures` 仍等于失败数加拒绝数。
+归档的 `status` 缺失或未知时计入 `other`。SDK 的 `tool_result` 若省略 `is_error`，
+仍按现有规则归档为 `completed`。取消单列，不能从结果总数减去失败数来推算成功数。
+无法配对时仍可查看记录数，但不能将其当作有效调用数。确认某项操作未启动须另核对执行账本。
+
 ### 外部运行时接入
 
 [通用会话接口](../../src/adapters/runtime/thread.mjs) 把一次提交的接收回执与最终结果分开。
