@@ -554,10 +554,23 @@ class ToolResult:
     side_effect_unknown: bool = False
     artifact_uri: str = ""
     exit_code: int | None = None
+    model_hint: str = ""
 
     def __post_init__(self) -> None:
         if self.exit_code is not None and type(self.exit_code) is not int:
             raise ProtocolError("exit_code must be an integer or None")
+        if not isinstance(self.model_hint, str) or len(self.model_hint) > 500:
+            raise ProtocolError("model_hint must be text of at most 500 characters")
+
+    @property
+    def model_content(self) -> str:
+        """Keep raw output intact. Only tool-supplied public guidance may augment it."""
+        if (not self.model_hint or self.side_effect_unknown is not False
+                or self.status not in ("failed", "rejected")):
+            return self.output or self.error or ""
+        if not self.output or self.output == self.model_hint:
+            return self.model_hint
+        return self.model_hint + "\n" + self.output
 
     def to_payload(self) -> dict[str, Any]:
         """The durable payload of one tool result.
@@ -574,6 +587,7 @@ class ToolResult:
             "side_effect_unknown": self.side_effect_unknown,
             "artifact_uri": self.artifact_uri,
             "exit_code": self.exit_code,
+            **({"model_hint": self.model_hint} if self.model_hint else {}),
         }
 
 

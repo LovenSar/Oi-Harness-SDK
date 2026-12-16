@@ -1276,7 +1276,7 @@ class OpenAIChatAdapter:
         messages = []
         for result in results:
             item: dict[str, Any] = {"role": "tool", "tool_call_id": result.call_id,
-                                    "content": result.output or result.error or ""}
+                                    "content": result.model_content}
             if result.status != "completed" or result.side_effect_unknown:
                 item["is_error"] = True
             messages.append(item)

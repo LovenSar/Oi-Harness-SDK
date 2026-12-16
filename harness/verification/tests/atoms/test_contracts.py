@@ -54,6 +54,35 @@ def test_tool_result_rejects_non_int_exit_code():
         ToolResult(call_id="c1", name="probe", output="ok", exit_code="0")
 
 
+def test_model_hint_is_optional_bounded_and_roundtrips_without_changing_output():
+    legacy = ToolResult("c1", "check", "diff", "failed", "internal diagnostic")
+    assert "model_hint" not in legacy.to_payload()
+    assert ToolResult(**legacy.to_payload()) == legacy
+    assert legacy.model_content == "diff"
+    result = ToolResult(**legacy.to_payload(), model_hint="Check one input")
+    assert ToolResult(**result.to_payload()) == result
+    assert result.model_content == "Check one input\ndiff"
+    assert result.output == "diff" and result.error == legacy.error
+    for invalid in (True, 0, None, "a" * 501):
+        with pytest.raises(ProtocolError):
+            ToolResult(**legacy.to_payload(), model_hint=invalid)
+    assert ToolResult(**legacy.to_payload(), model_hint="文" * 500).model_content.endswith("\ndiff")
+
+
+def test_model_hint_is_only_for_confirmed_failures_and_does_not_repeat():
+    for status, unknown in [("completed", False), ("not_started", False),
+                            ("cancelled", False), ("failed", True), ("rejected", True),
+                            ("failed", 0), ("rejected", None)]:
+        result = ToolResult("c1", "check", "out", status, side_effect_unknown=unknown,
+                            model_hint="check the input")
+        assert result.model_content == "out"
+    for status in ("failed", "rejected"):
+        assert ToolResult("c1", "check", "", status, "internal", model_hint="hint").model_content == "hint"
+        assert ToolResult("c1", "check", "", status, "hint", model_hint="hint").model_content == "hint"
+        assert ToolResult("c1", "check", "hint", status, model_hint="hint").model_content == "hint"
+        assert ToolResult("c1", "check", "out", status, model_hint="hint").model_content == "hint\nout"
+
+
 def test_run_result_rejects_negative_attempts():
     with pytest.raises(ProtocolError):
         RunResult(RunStatus.COMPLETED, [], 0, (), (), request_attempts=-1)

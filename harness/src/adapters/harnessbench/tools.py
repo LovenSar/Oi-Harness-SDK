@@ -478,6 +478,7 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         else:
             hint = ("Inspect the final exception. After editing, isolate the failing input "
                     "in a small focused check before running the full test again.")
-        return ToolResult(call.id, call.name, preview, "failed", f"Python exited with {rc}. {hint}",
-                          exit_code=rc)
+        guidance = f"Python exited with {rc}. {hint}"
+        return ToolResult(call.id, call.name, preview, "failed", guidance,
+                          exit_code=rc, model_hint=guidance)
     return ToolResult(call.id, call.name, preview or "exit 0", exit_code=0)

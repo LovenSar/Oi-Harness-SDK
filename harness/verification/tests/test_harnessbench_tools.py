@@ -274,6 +274,32 @@ def test_python_uses_only_injected_interpreter():
     assert commands == ["python check.py", "python3 -c 'pass'"]
 
 
+@pytest.mark.parametrize("body", ["", "AssertionError", "x" * 9000 + "PermissionError:",
+                                   "Python sandbox limit: timeout"],
+                         ids=["empty", "assertion", "truncated", "limit"])
+def test_failed_python_check_delivers_one_safe_hint_in_both_model_formats(body):
+    from adapters.model.anthropic_messages import AnthropicMessagesAdapter
+    from adapters.model.openai_chat import OpenAIChatAdapter
+    from oi_core.contracts import ToolResult
+
+    call = ToolCall("check", "run_python", {"command": "python check.py"})
+    failed = run_python(call, lambda _: (1, body))
+    before = failed.to_payload()
+    replayed = ToolResult(**before)
+    for cls in (OpenAIChatAdapter, AnthropicMessagesAdapter):
+        adapter = cls(base_url="http://unused/v1", model="m")
+        history = adapter.format_tool_results([replayed])
+        message, = history
+        assert message["content"].count(failed.error) == 1
+        assert message["content"].endswith(failed.output)
+        assert len(message["content"]) <= PYTHON_SPEC.max_output_chars
+        if cls is AnthropicMessagesAdapter:
+            block, = adapter._payload(history, None, None)["messages"][0]["content"]
+            assert block["content"] == message["content"] and block["is_error"] is True
+    assert replayed.to_payload() == before and replayed.exit_code == 1
+    assert failed.output == body or "truncated" in failed.output
+
+
 def test_python_interpreter_interrupt_is_not_success():
     def broken(_):
         raise OSError("must not be exposed")
