@@ -220,3 +220,65 @@ def stable_completion(rounds: list[Pair | Trio], side: str, *, expected: tuple[s
         if pair.oi.receipt_verified is not first.receipt_verified:
             return None
     return all(getattr(p, side).clean for p in rounds)
+
+
+def _stage_evidence(item: Trial, first: Trial, inputs: set[str]) -> bool:
+    """Match session and SDK delivery identities already checked against the owner's archive."""
+    start, run = item.start, item.run
+    edits = run.get("other_project_edits")
+    if (start.get("pristine") is not True or run.get("same_session") is not True
+            or run.get("archive_verified") is not True
+            or not _digest(run.get("session_digest"))
+            or run["session_digest"] != first.run.get("session_digest")
+            or type(edits) is not int or edits < 0 or not _digest(run.get("end_product"))
+            or item.grade is None or not _digest(item.grade.get("final_product"))):
+        return False
+    if start["side"] == "oi":
+        return True
+    uid = start.get("input_id")
+    if (not _digest(uid) or uid in inputs or not isinstance(run.get("outcome"), str)
+            or not run["outcome"].strip()):
+        return False
+    if start["side"] == "cherry" and not isinstance(run.get("facts"), (list, tuple)):
+        return False
+    inputs.add(uid)
+    return True
+
+
+def session_completion(stages: list[Trio], side: str, *, expected: tuple[str, ...]) -> bool | None:
+    """Score a complete ordered session, separately from repeatability of a single task.
+
+    A split session, missing archive or incomparable input invalidates the comparison.
+    Observed wrong answers, cross-project edits and later overwrites fail only their owner.
+    """
+    clients = ("oi", "cc", "cherry")
+    if (side not in clients or not isinstance(expected, tuple) or len(expected) < 2
+            or not all(isinstance(k, str) and k.strip() for k in expected)):
+        raise ValueError("Expected one client and an ordered sequence of tasks")
+    if len(stages) != len(expected):
+        return None
+    history = []
+    inputs = {key: set() for key in clients}
+    passed = True
+    for index, (task, stage) in enumerate(zip(expected, stages), 1):
+        if not isinstance(stage, Trio) or not stage.comparable:
+            return None
+        start = stage.oi.start
+        if (start.get("sequence") != index or start["id"] != task
+                or stage.oi.preceding != tuple(history)):
+            return None
+        for key in ("batch", "initial_workspace", "model", "gw", *_ENGINE, "runtime_sha"):
+            if stage.cherry.start[key] != stages[0].cherry.start[key]:
+                return None
+        for key in clients:
+            member = getattr(stage, key)
+            if not _stage_evidence(member, getattr(stages[0], key), inputs[key]):
+                return None
+        target = getattr(stage, side)
+        if (not target.clean or target.run["other_project_edits"]
+                or target.run["end_product"] != target.grade["final_product"]):
+            passed = False
+        history.append((task, start["prompt_sha"], start["input_sha"]))
+    if len({getattr(stages[0], k).run["session_digest"] for k in clients}) != len(clients):
+        return None
+    return passed

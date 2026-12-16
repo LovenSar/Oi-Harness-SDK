@@ -149,6 +149,16 @@ Cherry 另将 `onError` 交给运行时，在 `await access.close()` 之后再�
 单独分组。分别报告产物通过与正常退出且通过。跨次稳定性用
 <code>stable_completion</code> 核对预先约定的全部批次，缺轮、重复批次或换题都不可判定。
 
+对连续多题的三端会话，用 `session_completion(stages, side, expected=task_ids)` 逐端判断。
+`stages` 是依次组装的 `Trio` 列表，`task_ids` 是预先确定的题序元组。除单题证据外，
+每端还要核对原始副本 `start.pristine`、会话标识摘要 `run.session_digest` 和 `run.same_session`。
+确认宿主正常关闭并按顺序读回 SDK 归档，或按顺序核对 OI 账本的各次运行后，
+才可设置 `run.archive_verified=True`。SDK 每题的 `start.input_id` 应与回执匹配且在会话内唯一。
+同时记录改到其他项目的文件数 `run.other_project_edits` 和当题结束时的产物摘要 `run.end_product`。
+全程结束后重新读取并判题，将同一算法计算的最终目录摘要传入 `grade.final_product`。
+中途更换会话、顺序或构建不符及证据缺失返回 `None`。跨项目改动、覆盖早期产物、
+异常退出或判题未通过记为该端 `False`。只在全部任务都满足条件时返回 `True`。
+
 ## 本机 Router Worker 池只读观察
 
 默认选中的「Worker」页签在桌面右侧栏显示、在手机沿用现有抽屉，通过

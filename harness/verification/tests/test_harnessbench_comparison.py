@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from adapters.harnessbench.comparison import Pair, Trial, Trio, stable_completion
+from adapters.harnessbench.comparison import Pair, Trial, Trio, session_completion, stable_completion
 
 
 def trial(side, batch="run1", **updates):
@@ -148,3 +148,78 @@ def test_repeats_require_distinct_complete_rounds_and_all_clean_exits():
 @settings(max_examples=60, database=None)
 def test_nonzero_exit_cannot_count_as_clean(rc):
     assert trial("cc", rc=rc).clean is False
+
+
+def stages():
+    def stage(n):
+        base = trio()
+        members = []
+        for i, item in enumerate((base.oi, base.cc, base.cherry), 1):
+            start = dict(item.start, sequence=n, id=("one", "two")[n-1], pristine=True,
+                         initial_workspace="9"*64)
+            run = dict(item.run, same_session=True, session_digest=str(i)*64,
+                       archive_verified=True, end_product="a"*64, other_project_edits=0)
+            if i > 1:
+                start["input_id"] = str(n)*64
+                run["outcome"] = "completed"
+            if i == 3:
+                run["facts"] = ["placed"]
+            prior = () if n == 1 else (("one", "b"*64, "a"*64),)
+            members.append(Trial(start, run, {**item.grade, "final_product": "a"*64}, True, prior))
+        return Trio(*members)
+    return stage(1), stage(2)
+
+
+def test_session_needs_the_declared_order_and_actual_prefix():
+    a, b = stages()
+    expected = ("one", "two")
+    assert session_completion([a, b], "oi", expected=expected)
+    for wrong in ([a], [b, a], [a, a], [a, b, b]):
+        assert session_completion(wrong, "oi", expected=expected) is None
+    for change in ({"preceding": (("invented", "b"*64, "a"*64),)},
+                   {"start": {"batch": "mixed"}}, {"start": {"initial_workspace": "7"*64}},
+                   {"start": {"model": "other"}, "run": {"model": ["other"]}}):
+        def corrupt(x):
+            return replace(x, start={**x.start, **change.get("start", {})},
+                           run={**x.run, **change.get("run", {})},
+                           preceding=change.get("preceding", x.preceding))
+        wrong = Trio(*map(corrupt, (b.oi, b.cc, b.cherry)))
+        assert wrong.comparable  # Each stage alone still looks consistent.
+        assert session_completion([a, wrong], "oi", expected=expected) is None
+
+
+@pytest.mark.parametrize("section,key,value", [
+    ("start", "input_id", "1"*64), ("start", "runtime_sha", "a"*64),
+    ("start", "pristine", False), ("run", "session_digest", "9"*64),
+    ("run", "archive_verified", False), ("run", "same_session", 1),
+    ("run", "other_project_edits", False), ("run", "other_project_edits", -1),
+    ("run", "end_product", None), ("grade", "final_product", None),
+    ("run", "outcome", None), ("run", "facts", None),
+])
+def test_session_rejects_split_or_unverifiable_delivery(section, key, value):
+    a, b = stages()
+    bad = replace(b.cherry, **{section: {**getattr(b.cherry, section), key: value}})
+    assert session_completion([a, replace(b, cherry=bad)], "oi", expected=("one", "two")) is None
+
+
+@pytest.mark.parametrize("section,key,value", [
+    ("grade", "final_product", "d"*64), ("run", "other_project_edits", 1),
+    ("grade", "passed", False), ("run", "status", "runtime_error"),
+])
+def test_session_records_observed_failures_independently(section, key, value):
+    a, b = stages()
+    bad = replace(a.oi, **{section: {**getattr(a.oi, section), key: value}})
+    rows = [replace(a, oi=bad), b]
+    assert session_completion(rows, "oi", expected=("one", "two")) is False
+    assert session_completion(rows, "cc", expected=("one", "two")) is True
+
+
+def test_shared_session_and_late_missing_evidence_invalidate_the_full_comparison():
+    a, b = stages()
+    shared = [replace(row, cc=replace(row.cc, run={**row.cc.run,
+                                                   "session_digest": row.cherry.run["session_digest"]}))
+              for row in (a, b)]
+    assert session_completion(shared, "oi", expected=("one", "two")) is None
+    failed = replace(a, oi=replace(a.oi, grade={**a.oi.grade, "passed": False}))
+    missing = replace(b, cherry=replace(b.cherry, run={**b.cherry.run, "archive_verified": False}))
+    assert session_completion([failed, missing], "oi", expected=("one", "two")) is None
