@@ -17,6 +17,21 @@ class ProtocolError(ValueError):
     """A model response cannot safely be represented as runtime messages."""
 
 
+MAX_CALLS_PER_RESPONSE: Final[int] = 12
+
+
+class ToolBatchLimitError(ProtocolError):
+    """An entire reply was rejected before dispatch. Keep only scalar billing facts."""
+
+    def __init__(self, count: int, attempts: int, input_tokens: int | None,
+                 output_tokens: int | None) -> None:
+        super().__init__(f"response exceeds the {MAX_CALLS_PER_RESPONSE}-call safety limit")
+        self.count = count
+        self.request_attempts = attempts
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+
+
 # 运行期限是协作式取消：内核只在轮次边界与请求/工具协作点检查 deadline，
 # 不会抢占进行中的模型调用。这两个声明只把既有语义类型化，不改变实现；
 # ``deadline_hard`` 恒为 False，未来若引入可抢占期限再调整对应取值。
@@ -453,23 +468,24 @@ class ModelResponse:
             raise ProtocolError("model text and finish reason must be strings")
         if not isinstance(self.metrics, Mapping):
             raise ProtocolError("model metrics must be an object")
-        if len(self.tool_calls) > 12:
-            raise ProtocolError("response exceeds the 12-call safety limit")
         if type(self.blocked) is not bool:
             raise ProtocolError("blocked must be a boolean")
         if self.blocked and self.tool_calls:
             raise ProtocolError("blocked response cannot contain executable tool calls")
-        ids = [call.id for call in self.tool_calls]
-        if len(set(ids)) != len(ids):
-            raise ProtocolError("duplicate tool call id in one model response")
-        if any(not isinstance(item, Mapping) for item in self.history_items):
-            raise ProtocolError("provider continuation items must be objects")
         if type(self.request_attempts) is not int or self.request_attempts < 0:
             raise ProtocolError("request_attempts must be a non-negative integer")
         for name in ("input_tokens", "output_tokens"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 0):
                 raise ProtocolError(f"{name} must be a non-negative integer")
+        if len(self.tool_calls) > MAX_CALLS_PER_RESPONSE:
+            raise ToolBatchLimitError(len(self.tool_calls), self.request_attempts,
+                                      self.input_tokens, self.output_tokens)
+        ids = [call.id for call in self.tool_calls]
+        if len(set(ids)) != len(ids):
+            raise ProtocolError("duplicate tool call id in one model response")
+        if any(not isinstance(item, Mapping) for item in self.history_items):
+            raise ProtocolError("provider continuation items must be objects")
 
 
 @dataclass(frozen=True)

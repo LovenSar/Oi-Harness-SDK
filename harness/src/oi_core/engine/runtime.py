@@ -465,6 +465,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         auto_compact_max_consecutive_failures: int = 3,
         reasoning_effort: str | None = None,
         diagnostics: bool = True,
+        repair_oversized_batches: bool = False,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -478,6 +479,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             raise TypeError("task_id must be a string")
         if type(diagnostics) is not bool:
             raise TypeError("diagnostics must be a boolean")
+        if type(repair_oversized_batches) is not bool:
+            raise TypeError("repair_oversized_batches must be a boolean")
+        self.repair_oversized_batches = repair_oversized_batches
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
             raise ValueError("reasoning_effort must be a non-empty string or None")

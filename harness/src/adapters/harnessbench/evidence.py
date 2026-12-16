@@ -30,13 +30,13 @@ _STATUSES = {
 _HOOKS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "Stop")
 _RUNTIME = {
     "run_started", "model_started", "model_completed", "tool_started", "tool_completed",
-    "checkpoint_saved", "run_summary", "run_finished",
+    "checkpoint_saved", "run_summary", "run_finished", "model_batch_rejected",
 }
 _NUMERIC = (
     "turn", "turns", "ttft_seconds", "duration_seconds", "request_attempts", "input_tokens",
     "output_tokens", "cache_read_tokens", "tool_calls", "model_calls", "model_seconds",
     "tool_seconds", "compactions", "context_window_tokens", "estimated_request_tokens",
-    "output_chars", "cache_read_input_tokens", "cache_creation_input_tokens",
+    "output_chars", "cache_read_input_tokens", "cache_creation_input_tokens", "batch_size", "batch_limit",
 )
 
 
@@ -118,7 +118,7 @@ class Evidence:
         extra = _metrics(data)
         if event.kind.startswith("tool_"):
             extra.update(tool=_enum(data.get("name"), _NAMES), call=_tag(data.get("call_id")))
-        for name in ("compacted", "micro_compacted", "side_effect_unknown", "usage_complete"):
+        for name in ("compacted", "micro_compacted", "side_effect_unknown", "usage_complete", "retry_planned"):
             if type(data.get(name)) is bool:
                 extra[name] = data[name]
         if "status" in data:

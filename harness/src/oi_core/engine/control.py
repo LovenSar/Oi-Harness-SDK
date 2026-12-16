@@ -80,6 +80,7 @@ class ControlState:
     # reached the loop's guard: an exact argument repeat or the distinct-argument
     # cap. Facts only; the loop fills it and the table maps it to a terminal status.
     repeated_failing_call: bool = False
+    oversized_batch_repair: bool = False
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,11 @@ def _targeted_recovery_used(state: ControlState) -> bool:
 
 def _retry_not_permitted(state: ControlState) -> bool:
     return not state.retry_permitted
+
+
+def _can_repair_batch(state: ControlState) -> bool:
+    return (state.oversized_batch_repair and not state.targeted_recovery_used
+            and not _turn_limit_reached(state))
 
 
 def _fallback_due(state: ControlState) -> bool:
@@ -228,6 +234,7 @@ _EVENT_RULES: dict[ControlEvent, tuple[_Rule, ...]] = {
         _Rule(_always, NextAction.CONTINUE),
     ),
     ControlEvent.MODEL_PROTOCOL_ERROR: (
+        _Rule(_can_repair_batch, NextAction.RETRY),
         _Rule(_always, NextAction.STOP, RunStatus.PROTOCOL_ERROR),
     ),
     ControlEvent.MODEL_CONTEXT_LIMIT: (

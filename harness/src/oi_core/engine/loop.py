@@ -20,12 +20,14 @@ from ..context import (
 from ..context._core import payload_utf8_bytes
 from ..transport.json_codec import dumps
 from ..contracts import (
+    MAX_CALLS_PER_RESPONSE,
     ModelRequestContext,
     ModelResponse,
     ProtocolError,
     RunResult,
     RunStatus,
     LifecycleState,
+    ToolBatchLimitError,
     ToolCall,
     ToolHookDecision,
     ToolResult,
@@ -43,7 +45,7 @@ from .hooks import (
 )
 from ..observability.probes import message_shape, safe_metrics
 from ..observability.diagnostics import timed_phase
-from .adapters import _estimate_request_tokens
+from .adapters import _context_output_limit, _estimate_request_tokens
 from .control import ControlEvent, ControlState, ControlDecision, NextAction, decide_next
 from .intent import ResponseIntent, classify_response
 
@@ -153,6 +155,7 @@ class _RunTotals:
     output_escalated: bool = False
     continuation_count: int = 0
     pending_output_limit: int | None = None
+    rejected_batch_size: int = 0
     # 失败/截断类 continue 的终态兜底：若下一轮没开始（轮次用尽），
     # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
     pending_terminal: tuple[RunStatus, str, str] | None = None
@@ -476,6 +479,7 @@ class RunLoopMixin:
                 "model_budget_exhausted": state.model_budget_exhausted,
                 "retry_permitted": state.retry_permitted,
                 "repeated_failing_call": state.repeated_failing_call,
+                "oversized_batch_repair": state.oversized_batch_repair,
             })
         return decision
 
@@ -1012,12 +1016,31 @@ class RunLoopMixin:
     def _model_protocol_failure(self, exc: ProtocolError, attempts_before: int,
                                 model_started_at: float, tracks: bool,
                                 totals: _RunTotals) -> str:
-        self._settle_model_tokens(None, None)
+        batch = exc if isinstance(exc, ToolBatchLimitError) else None
+        inputs = batch.input_tokens if batch else None
+        outputs = batch.output_tokens if batch else None
+        self._settle_model_tokens(inputs, outputs)
         elapsed = totals.finish_model_call(model_started_at)
         attempts = (self.request_budget.attempts_used - attempts_before
-                    if tracks else 1)
-        totals.record_usage(attempts, None, None)
-        decision = self._decide_with_diagnostics(ControlEvent.MODEL_PROTOCOL_ERROR)
+                    if tracks else batch.request_attempts if batch else 1)
+        totals.record_usage(attempts, inputs, outputs)
+        decision = self._decide_with_diagnostics(
+            ControlEvent.MODEL_PROTOCOL_ERROR,
+            oversized_batch_repair=batch is not None and self.repair_oversized_batches,
+            turn=totals.turns, max_turns=self.max_turns, needs_followup=batch is not None,
+            targeted_recovery_used=bool(totals.rejected_batch_size))
+        if batch:
+            # 被拒回复没有可核验的缓存明细，不能只用其余轮次的分子。
+            totals.cache_read_complete = False
+            totals.retryable = False
+            self._emit("model_batch_rejected", batch_size=batch.count,
+                       batch_limit=MAX_CALLS_PER_RESPONSE, input_tokens=inputs,
+                       output_tokens=outputs, request_attempts=attempts,
+                       retry_planned=decision.action is NextAction.RETRY)
+            if decision.action is NextAction.RETRY and not self._journal_error:
+                totals.rejected_batch_size = batch.count
+                totals.pending_terminal = (RunStatus.PROTOCOL_ERROR, str(batch), "protocol")
+                return "continue"
         totals.status, totals.error = decision.status or RunStatus.PROTOCOL_ERROR, str(exc)
         totals.error_kind = "protocol"
         totals.retryable = False
@@ -1163,7 +1186,7 @@ class RunLoopMixin:
     def _request_model_turn(self, request_messages: list[dict[str, Any]],
                              request_output_tokens: int | None,
                              token_reservation: int,
-                             totals: _RunTotals) -> tuple[str, ModelResponse | None]:
+                             totals: _RunTotals) -> tuple[str, ModelResponse | None, float, int]:
         """一次模型请求及其失败归因。
 
         返回 (action, response)：reply 表示拿到完整响应，continue 表示本轮
@@ -1225,6 +1248,7 @@ class RunLoopMixin:
         # 模型已成功返回完整响应：此前的重试残留不再代表终态。
         # 错误字段必须一并清除，否则 COMPLETED 会带着上一轮的失败文本。
         totals.pending_terminal = None
+        totals.rejected_batch_size = 0
         totals.error = ""
         totals.error_kind = ""
         totals.retryable = None
@@ -1353,6 +1377,22 @@ class RunLoopMixin:
         compacted = window.compacted
         context_output_limit = window.context_output_limit
         context_event_payload = window.context_event_payload
+        if totals.rejected_batch_size:
+            # 反馈只进入重试请求。拒绝的工具和参数不进入历史，也不会被部分执行。
+            note = (f"The previous reply requested {totals.rejected_batch_size} tool calls. "
+                    f"None were executed. Use at most {MAX_CALLS_PER_RESPONSE} calls per reply, "
+                    "then check the results before continuing.")
+            request_messages = [*request_messages, {"role": "system", "content": note}]
+            if self.context_window_tokens is not None:
+                context_output_limit, estimate = _context_output_limit(
+                    self.model, request_messages, self.context_window_tokens)
+                if context_output_limit < 1:
+                    self._emit("context_window_exceeded", limit=self.context_window_tokens,
+                               estimated_request_tokens=estimate)
+                    return _TurnContext(request_messages, stopped=True,
+                                        status=RunStatus.BUDGET_EXCEEDED,
+                                        error="batch feedback exceeds the model context window",
+                                        error_kind="context_window")
         request_shape = message_shape(request_messages)
         try:
             request_estimate = _estimate_request_tokens(

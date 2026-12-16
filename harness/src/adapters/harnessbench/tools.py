@@ -13,7 +13,7 @@ from pathlib import Path, PureWindowsPath
 from threading import RLock
 from typing import Callable
 
-from oi_core.contracts import ToolCall, ToolResult
+from oi_core.contracts import MAX_CALLS_PER_RESPONSE, ToolCall, ToolResult
 from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec, validate_tool_call
 
 _PAGE = 7200
@@ -45,7 +45,7 @@ PYTHON_GUIDANCE = (
 BATCH_GUIDANCE = (
     "For many small files, prefer read_files(paths) with an array of relative paths. "
     "Make changes in small groups across replies, and verify each group before continuing. "
-    "The runtime accepts at most 12 calls in one reply. Continue across as many replies as needed."
+    f"Use at most {MAX_CALLS_PER_RESPONSE} calls in one reply. Continue across as many replies as needed."
 )
 
 

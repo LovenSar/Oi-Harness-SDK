@@ -34,6 +34,11 @@
 模型参数定义和工具使用提示。将 <code>BATCH_FILE_SPECS</code> 中的调用统一分派给
 同一个 <code>FixtureTools.execute</code>。仅在有独立解释器时传入 <code>python=True</code>。
 <code>read_files</code> 接受1至20个相对路径，分别标记内容版本与截断状态。
+SDK 对单条回复最多接收12个工具调用，不限制一项任务累计发出多少次调用。
+评测运行器可在构建 <code>AgentRuntime</code> 时显式设置
+<code>repair_oversized_batches=True</code>。一次回复超量时整批拒绝并记录用量，
+仅下次请求携带分批提示。连续超量仍以协议错误结束，预算、取消与审批照常生效。
+默认关闭此纠正选项。观察 <code>model_batch_rejected</code> 可核对数量与纠正决策。
 先用 <code>read_file</code> 读取小文件。预览不完整时，用 <code>find_text</code>
 按行查找，再用 <code>edit_text</code> 替换唯一匹配的原文。文件版本改变后须重新读取。
 工具只处理16MiB以内的 UTF-8 题目文件。执行器必须串行化同一副本的修改。
