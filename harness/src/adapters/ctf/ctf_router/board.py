@@ -33,6 +33,7 @@ from adapters.ctf.ctf_router.contracts import (
     PLATFORM_AUTHORITY_KINDS, RouterError, TERMINAL_CHALLENGE_STATUSES,
     budget_seconds_for,
 )
+from oi_core.storage.sqlite_util import checkpoint_wal
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS challenges (
@@ -191,6 +192,7 @@ class RouterBoard:
             mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
             if raw_path != ":memory:" and str(mode).lower() != "wal":
                 raise BoardError(f"SQLite WAL unavailable (journal_mode={mode})")
+            self._db.execute("PRAGMA journal_size_limit=0")
             self._db.execute("PRAGMA synchronous=FULL")
             self._initialize()
         except RouterError:
@@ -208,6 +210,7 @@ class RouterBoard:
             for statement in _SCHEMA:
                 db.execute(statement)
             self._ensure_columns(db)
+        checkpoint_wal(self._db)
 
     def _ensure_columns(self, db: sqlite3.Connection) -> None:
         """Widen a pre-existing board file with columns added after release.
@@ -288,6 +291,9 @@ class RouterBoard:
         with self._lock:
             if self._closed:
                 return
+            db = self._db
+            if db is not None:
+                checkpoint_wal(db)
             self._closed = True
             db, self._db = self._db, None
             if db is not None:

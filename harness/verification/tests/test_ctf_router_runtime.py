@@ -12,6 +12,7 @@ import urllib.error
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,9 +31,11 @@ from adapters.ctf.ctf_router.supervisor import (
 )
 from adapters.ctf.ctf_router.verifier import FlagVerifier
 from adapters.ctf.ctf_router.worker import (
-    CommandWorker, DEFAULT_PARENT_ID, FakeWorker, FakeWorkerHandle, WorkerTask,
-    _prepare_work_dir, _synthesize_receipt,
+    CommandWorker, CommandWorkerHandle, DEFAULT_PARENT_ID, FakeWorker,
+    FakeWorkerHandle, WorkerTask, WorkerTerminationError, _prepare_work_dir,
+    _synthesize_receipt,
 )
+import adapters.ctf.ctf_router.worker as worker_module
 from oi_core.tasks.protocol import (
     SUBTASK_CONTRACT_VERSION, SubtaskGrant, SubtaskLimits, SubtaskReceipt,
     SubtaskUsage,
@@ -1856,6 +1859,153 @@ def test_command_worker_reads_structured_files(tmp_path):
     assert final.context_tokens == 321
     assert "notes.md" in final.artifacts
     assert [fact.fact_id for fact in final.facts] == ["f1"]
+
+
+def test_command_worker_kill_checkpoints_runtime_wal(tmp_path):
+    work = tmp_path / "C1"
+    script = (
+        "import sqlite3, time\n"
+        "db = sqlite3.connect('runtime.sqlite3')\n"
+        "db.execute('PRAGMA journal_mode=WAL')\n"
+        "db.execute('PRAGMA wal_autocheckpoint=0')\n"
+        "db.execute('CREATE TABLE audit(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL)')\n"
+        "db.executemany('INSERT INTO audit(payload) VALUES (?)', "
+        "[(b'x' * 8192,) for _ in range(128)])\n"
+        "db.commit()\n"
+        "time.sleep(60)\n")
+    executor = CommandWorker([sys.executable, "-c", script])
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        work_dir=work, budget_seconds=0, timeout_seconds=0)
+    handle = executor.start(task)
+    database = work / "runtime.sqlite3"
+    wal_path = Path(str(database) + "-wal")
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if wal_path.exists() and wal_path.stat().st_size > 0:
+                break
+            if handle.process.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert wal_path.exists() and wal_path.stat().st_size > 0
+        handle.kill()
+        assert handle.process.poll() is not None
+        assert not wal_path.exists() or wal_path.stat().st_size == 0
+        handle.poll()
+        with closing(sqlite3.connect(database)) as db:
+            assert db.execute("SELECT COUNT(*) FROM audit").fetchone()[0] == 128
+            assert db.execute(
+                "SELECT SUM(length(payload)) FROM audit").fetchone()[0] == 128 * 8192
+            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        if handle.process.poll() is None:
+            handle.kill()
+        handle._close_log()
+
+
+def test_command_worker_termination_failures_preserve_retry_and_final_report(
+        tmp_path, monkeypatch):
+    class StubbornProcess:
+        pid = 123
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(["worker"], timeout)
+            return self.returncode
+
+    clock = FakeClock()
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1", intent_id="intent-1",
+        work_dir=tmp_path, budget_seconds=0, timeout_seconds=1)
+    process = StubbornProcess()
+    log = io.StringIO()
+    handle = CommandWorkerHandle(
+        task, process, log_stream=log, clock=clock,
+        timeout_seconds=1, kill_grace_seconds=0.01)
+    taskkill_calls = []
+    checkpoint_calls = []
+
+    def timeout_taskkill(command, **kwargs):
+        taskkill_calls.append(command)
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    def checkpoint(database):
+        checkpoint_calls.append(database)
+        return True
+
+    monkeypatch.setattr(worker_module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(worker_module.subprocess, "run", timeout_taskkill)
+    monkeypatch.setattr(worker_module, "checkpoint_sqlite", checkpoint)
+
+    with pytest.raises(WorkerTerminationError):
+        handle.stop("stop attempt")
+    assert handle._stopped is False
+    assert handle.alive is True
+    assert handle._reported is False
+    assert log.closed is False
+
+    with pytest.raises(WorkerTerminationError):
+        handle.kill()
+    assert handle.alive is True
+    assert handle._reported is False
+    assert log.closed is False
+
+    clock.advance(2)
+    with pytest.raises(WorkerTerminationError):
+        handle.poll()
+    assert handle.alive is True
+    assert handle._reported is False
+    assert log.closed is False
+
+    process.returncode = 0
+    handle.kill()
+    assert checkpoint_calls == [tmp_path / "runtime.sqlite3"]
+    report = handle.poll()
+    assert report is not None
+    assert handle._reported is True
+    assert log.closed is True
+    assert len(taskkill_calls) == 4
+
+
+def test_fresh_worker_archives_checkpointed_real_runtime_wal(tmp_path):
+    work = tmp_path / "C1"
+    work.mkdir()
+    script = (
+        "import os, sqlite3\n"
+        "db = sqlite3.connect('runtime.sqlite3')\n"
+        "db.execute('PRAGMA journal_mode=WAL')\n"
+        "db.execute('PRAGMA wal_autocheckpoint=0')\n"
+        "db.execute('CREATE TABLE audit(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL)')\n"
+        "db.executemany('INSERT INTO audit(payload) VALUES (?)', "
+        "[(b'y' * 8192,) for _ in range(128)])\n"
+        "db.commit()\n"
+        "os._exit(0)\n")
+    process = subprocess.Popen([sys.executable, "-c", script], cwd=work)
+    assert process.wait(timeout=15) == 0
+    database = work / "runtime.sqlite3"
+    wal_path = Path(str(database) + "-wal")
+    assert wal_path.exists() and wal_path.stat().st_size > 0
+
+    task = WorkerTask(
+        worker_id="worker-2", challenge_code="C1", intent_id="intent-new",
+        work_dir=work, fresh=True)
+    _prepare_work_dir(work, task)
+
+    history = work / "history" / "intent-new"
+    archived = history / "runtime.sqlite3"
+    archived_wal = history / "runtime.sqlite3-wal"
+    assert archived.is_file()
+    assert not archived_wal.exists() or archived_wal.stat().st_size == 0
+    with closing(sqlite3.connect(archived)) as db:
+        assert db.execute("SELECT COUNT(*) FROM audit").fetchone()[0] == 128
+        assert db.execute(
+            "SELECT SUM(length(payload)) FROM audit").fetchone()[0] == 128 * 8192
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
 def test_command_worker_authorizes_platform_env_and_isolates_five_sessions(

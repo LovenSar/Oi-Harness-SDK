@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 from oi_core.tasks.protocol import (
     SUBTASK_CONTRACT_VERSION, SubtaskReceipt, SubtaskUsage,
 )
+from oi_core.storage.sqlite_util import checkpoint_sqlite
 
 from adapters.ctf.ctf_router.contracts import (
     Fact, FlagCandidate, REPORT_ERROR, REPORT_NO_PROGRESS, REPORT_PROGRESS,
@@ -146,6 +147,10 @@ class WorkerExecutor(Protocol):
     """Factory that starts a worker for one task."""
 
     def start(self, task: WorkerTask) -> WorkerHandle: ...
+
+
+class WorkerTerminationError(RuntimeError):
+    """Raised when a worker process is still alive after termination."""
 
 
 # ----------------------------------------------------------------------
@@ -270,22 +275,31 @@ class CommandWorkerHandle:
         self._context_tokens = 0
         self._reported = False
         self._stopped = False
+        self._runtime_checkpoint_attempted = False
         self._seen_flags: set[tuple[str, str, str]] = set()
 
     @property
     def alive(self) -> bool:
-        return (not self._stopped and not self._reported
-                and self.process.poll() is None)
+        if self._reported:
+            return False
+        alive = self.process.poll() is None
+        if not alive:
+            self._checkpoint_runtime()
+        return not self._stopped and alive
 
     @property
     def context_tokens(self) -> int:
         return self._context_tokens
 
     def poll(self) -> WorkerReport | None:
-        if self._reported or self._stopped:
+        if self._reported:
             return None
         timed_out = False
         return_code = self.process.poll()
+        if return_code is not None:
+            self._checkpoint_runtime()
+        if self._stopped:
+            return None
         if return_code is None:
             timeout = self._effective_timeout()
             if timeout and self._clock() - self._started_at >= timeout:
@@ -310,8 +324,8 @@ class CommandWorkerHandle:
         return report
 
     def stop(self, reason: str = "") -> None:
-        self._stopped = True
         self._terminate(force=False)
+        self._stopped = True
         self._close_log()
 
     def kill(self) -> None:
@@ -329,22 +343,45 @@ class CommandWorkerHandle:
 
     def _terminate(self, *, force: bool) -> None:
         if self.process.poll() is not None:
+            self._checkpoint_runtime()
             return
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(self.process.pid),
-                            "/T", "/F"], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=10, check=False)
+            try:
+                subprocess.run(["taskkill", "/PID", str(self.process.pid),
+                                "/T", "/F"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=10,
+                               check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         else:
             try:
                 os.killpg(os.getpgid(self.process.pid),
                           signal.SIGKILL if force else signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
+            except OSError:
                 pass
         if not force:
             try:
                 self.process.wait(timeout=self._kill_grace_seconds)
             except subprocess.TimeoutExpired:
                 self._terminate(force=True)
+                return
+            except (AttributeError, OSError):
+                pass
+        else:
+            try:
+                self.process.wait(timeout=self._kill_grace_seconds)
+            except (AttributeError, OSError, subprocess.TimeoutExpired):
+                pass
+        if self.process.poll() is None:
+            raise WorkerTerminationError(
+                f"worker process {self.process.pid} is still running")
+        self._checkpoint_runtime()
+
+    def _checkpoint_runtime(self) -> None:
+        if self._runtime_checkpoint_attempted:
+            return
+        self._runtime_checkpoint_attempted = True
+        checkpoint_sqlite(self.work_dir / JOURNAL_FILE)
 
     def _close_log(self) -> None:
         if self._log is not None:
@@ -688,6 +725,9 @@ def _archive_worker_state(work_dir: Path, intent_id: str) -> None:
         work_dir / JOURNAL_ROLLBACK_FILE,
         work_dir / JOURNAL_LEASES_DIR,
     ]
+    journal = work_dir / JOURNAL_FILE
+    if journal.exists():
+        checkpoint_sqlite(journal)
     existing = [path for path in sources if path.exists()]
     if not existing:
         return
@@ -812,5 +852,6 @@ __all__ = [
     "JOURNAL_FILE", "JOURNAL_LEASES_DIR", "JOURNAL_ROLLBACK_FILE",
     "JOURNAL_SHM_FILE", "JOURNAL_WAL_FILE", "LOG_FILE",
     "NOTES_FILE", "RESULT_FILE", "RUNTIME_STATE_FILE", "SubprocessWorker",
-    "WorkerExecutor", "WorkerHandle", "WorkerTask", "safe_challenge_dir_name",
+    "WorkerExecutor", "WorkerHandle", "WorkerTask", "WorkerTerminationError",
+    "safe_challenge_dir_name",
 ]

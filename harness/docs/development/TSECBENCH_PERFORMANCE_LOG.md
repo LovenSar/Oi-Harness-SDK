@@ -212,3 +212,27 @@ Router 的监督循环、题板与命令模板仍按旧仓库路径调用 `tools
 - 验证边界：`test_ctf_router_integration.py::test_63_challenge_router_simulation` 在当前提交之前的干净 `014a6fe` 快照上同样失败，失败点为旧测试仍假设多 Flag 的 `E09` 会进入开局租约；该假设与 `95862c2` 有意调整的开局排序不一致。此项属于既有集成测试维护缺口，不计为通过，也不由本次命令回调与世代隔离提交引入。
 - 下一项：启动新的 TSecBench v1 实例，记录首个真实 Worker 接入时间并按 30 分钟目标观察官方得分；未达标则取消实例、保存证据并继续迭代。
 
+## 迭代 4：WAL 落盘膨胀与多子代理满分解目标（修改前记录）
+
+### 真实运行证据与问题定位
+
+- 实例 `67202` 的 30 分钟真实运行最终仍为 `2000 / 23000`，7 个成功 Flag，最后得分事件停在 07:41:18。资源快照中运行目录共 `120,247,878` bytes、`1448` 个文件；31 个 SQLite 主库约 `31.45 MiB`，31 个 `-wal` 合计 `79,084,040` bytes（约 `75.42 MiB`），31 个 `-shm` 约 `0.97 MiB`。抽查所有主库的 `journal_size_limit` 均为 `-1`，`PRAGMA integrity_check` 均为 `ok`。
+- 同批组件级观测显示 Router 约 `57.6 MB`、5 个 Worker 合计约 `290.9 MB`（单 Worker `54.4–62.9 MB`）、watchdog 约 `47.1 MB`，评测主体合计约 `395.6 MB`；Commander 是远程模型调用，不常驻模型内存。
+- 审计链路已落盘：Router 的 `ctf_router.sqlite3` 中有 `1427` 条 `events`，覆盖指挥、合并、邮箱、调度、预算、生命周期和 Flag 拒绝；`mailbox.sqlite3` 有 `162` 条消息；Worker 的 `runtime.sqlite3` 保存 sessions、runs、messages、events、tool_invocations 和 checkpoints，另有 `worker.log`、evidence、notes 与 artifacts。抽查 `work/a-03/runtime.sqlite3` 有 42 个 run、1329 条事件、99 条消息、53 个检查点和 39 次工具调用。
+- WAL 长期不回收的根因是连接未设置 `journal_size_limit`，关闭路径未显式执行 `PRAGMA wal_checkpoint(TRUNCATE)`；Windows 下 Worker 被 `taskkill /T /F` 强制终止，以及 handoff 直接搬运 `runtime.sqlite3` 与 `-wal`，使历史归档也保留数 MiB 的 WAL。该问题不会直接改写得分，但会持续增加磁盘占用，并让归档证据依赖伴随的 WAL/SHM 文件。
+
+### 目标变化
+
+- 参考页面 `67055` 的 TSecBench v1 得分为 `23000 / 23000`、`74 / 74` Flag、`63 / 63` 题，曲线在前 10 分钟较低、约 10 至 20 分钟快速抬升，并在约 1:05 至 1:08 达到满分。新目标是 1 小时内打满 `23000 / 23000`。
+- 不再把评测主体固定为 5 个 Worker。平台官方任务书仍明确同一时间最多启动 3 道远程题目，因此可扩展的是本地/离线子代理池；远程活跃实例继续限制为 3 个，并需要统一协调 Flag 提交与动态轮换活跃插槽。
+- 扩展并发时必须同时修正：Worker 池上限与 CLI 配置、统一 Flag 去重/提交协调、活跃插槽按产出和价值轮换、每 Worker 约 55–65 MB 的内存预算，以及前序已知的预算计量、停滞回调与简报隔离缺口。
+
+### 本轮 WAL 修复与 Binary Rubric
+
+1. 可写 WAL 连接设置 `journal_size_limit=0`，关闭路径安全尝试 `PRAGMA wal_checkpoint(TRUNCATE)`；缺失、只读、忙碌或损坏目标返回失败且不创建或误改数据库。
+2. `SQLiteRuntimeStore`、`MailboxStore`、`RouterBoard` 在持锁关闭前尝试检查点，Worker 在确认退出/强杀并等待进程结束后尝试检查点，fresh 归档搬运前尝试检查点。
+3. 四个定向测试文件通过：`206 passed in 7.85s`；架构守卫定向测试 `27 passed, 13 subtests passed`。
+4. 隔离副本实测 6 个代表性数据库（Router、Mailbox、3 个活跃 Worker、1 个归档 Worker）：检查点后每个 `-wal` 均降为 0，`PRAGMA integrity_check` 全部为 `ok`，主库记录数保持一致；源 `_temp/tsec_run_67202` 未改动。
+5. 原有假文本 WAL 归档测试保留通过，文本 `runtime.sqlite3` 与 `runtime.sqlite3-wal` 均原样归档。
+6. 首轮只读复核指出两处 HIGH 阻断：Worker 终止失败被吞掉后误报完成，以及并发读事务下关闭路径可能等待到 5 秒 busy timeout。修复后，终止失败会保留可重试状态并抛出 `WorkerTerminationError`，关闭检查点默认使用 0 秒等待并恢复原 `busy_timeout`；第二轮只读复核确认两处阻断关闭，未发现新的阻断项，`git diff --check` 通过。本轮仅提交 WAL 生命周期修复与对应性能记录，不提交备份、日志或凭据，不 push。
+

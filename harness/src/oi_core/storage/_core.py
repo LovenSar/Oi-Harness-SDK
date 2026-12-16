@@ -27,7 +27,7 @@ from .checkpoints import (
 from .message_ledger import MessageLedgerMixin
 from .recovery import RecoveryMixin
 from .reset import SessionResetMixin
-from .sqlite_util import open_sqlite
+from .sqlite_util import checkpoint_wal, open_sqlite
 from ..reconciliation_storage import ReconciliationStorageMixin
 from ..storage_common import RuntimeStoreError, encode_json as _json
 from ..storage_inputs import SessionInputStorageMixin
@@ -400,10 +400,13 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             finally:
                 if db is not None:
                     try:
-                        db.close()
-                    except sqlite3.DatabaseError:
-                        pass
-                    self._db = None
+                        checkpoint_wal(db)
+                    finally:
+                        try:
+                            db.close()
+                        except sqlite3.DatabaseError:
+                            pass
+                        self._db = None
 
     def __enter__(self) -> "SQLiteRuntimeStore":
         return self

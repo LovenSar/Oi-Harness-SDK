@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -73,14 +76,56 @@ def test_store_persists_across_instances(tmp_path):
     first = MailboxStore(path)
     record = first.post("worker-1", sender="router", kind="directive",
                         payload={"action": "park"})
+    wal_path = Path(str(path) + "-wal")
+    assert wal_path.stat().st_size > 0
     first.close()
+    assert not wal_path.exists() or wal_path.stat().st_size == 0
     second = MailboxStore(path)
     try:
         page = second.poll("worker-1")
         assert page["messages"][0]["seq"] == record["seq"]
         assert page["messages"][0]["payload"] == {"action": "park"}
+        assert second._db.execute(
+            "PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         second.close()
+
+
+def test_close_is_fast_with_a_reader_and_recovers_committed_wal_data(tmp_path):
+    path = tmp_path / "close-with-reader.db"
+    writer = MailboxStore(path)
+    writer._db.execute("PRAGMA wal_autocheckpoint=0")
+    writer.post("worker-1", sender="router", kind="directive",
+                payload={"seq": 1})
+    reader = sqlite3.connect(path, timeout=0.1)
+    writer_closed = False
+    try:
+        reader.execute("BEGIN")
+        reader.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        writer.post("worker-1", sender="router", kind="directive",
+                    payload={"seq": 2})
+
+        started = time.monotonic()
+        writer.close()
+        writer_closed = True
+        assert time.monotonic() - started < 1.0
+        with pytest.raises(sqlite3.ProgrammingError):
+            writer._db.execute("SELECT 1")
+    finally:
+        reader.close()
+        if not writer_closed:
+            writer.close()
+
+    recovered = MailboxStore(path)
+    try:
+        messages = recovered.poll("worker-1")["messages"]
+        assert [message["payload"] for message in messages] == [
+            {"seq": 1}, {"seq": 2}]
+        assert recovered._db.execute(
+            "PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        recovered.close()
 
 
 def test_two_readers_see_the_same_stream(tmp_path):

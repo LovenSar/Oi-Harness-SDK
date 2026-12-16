@@ -5,6 +5,7 @@ import tempfile
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,7 +15,9 @@ from oi_core.contracts import (ModelResponse, ProtocolError, RunRequest,
 from oi_core.policy import CapabilityPolicy, PolicyRequest
 from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 from oi_core.storage_common import RequestIdConflict
-from oi_core.storage.sqlite_util import open_sqlite
+from oi_core.storage.sqlite_util import (
+    checkpoint_sqlite, checkpoint_wal, open_sqlite,
+)
 from oi_core.tools import ToolEffect, ToolSpec
 
 
@@ -90,6 +93,8 @@ class RuntimeStorageTests(unittest.TestCase):
                     str(rw.execute("PRAGMA journal_mode").fetchone()[0]).lower(),
                     "wal",
                 )
+                self.assertEqual(
+                    rw.execute("PRAGMA journal_size_limit").fetchone()[0], 0)
                 self.assertEqual(rw.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 rw.execute("CREATE TABLE items(val TEXT)")
                 rw.execute("INSERT INTO items VALUES ('ok')")
@@ -106,6 +111,151 @@ class RuntimeStorageTests(unittest.TestCase):
                     ro.execute("INSERT INTO items VALUES ('blocked')")
             finally:
                 ro.close()
+
+    def test_checkpoint_helpers_fail_safely_for_unavailable_databases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            missing = root / "missing.sqlite3"
+            self.assertFalse(checkpoint_sqlite(missing))
+            self.assertFalse(missing.exists())
+
+            corrupt = root / "corrupt.sqlite3"
+            corrupt.write_bytes(b"not a sqlite database")
+            before = corrupt.read_bytes()
+            self.assertFalse(checkpoint_sqlite(corrupt))
+            self.assertEqual(corrupt.read_bytes(), before)
+
+            database = root / "readonly.sqlite3"
+            writer = open_sqlite(database, wal=True)
+            try:
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute("CREATE TABLE items(val TEXT)")
+                writer.execute("INSERT INTO items VALUES ('pending')")
+                writer.commit()
+                self.assertGreater(Path(str(database) + "-wal").stat().st_size, 0)
+                reader = open_sqlite(database, read_only=True)
+                try:
+                    self.assertFalse(checkpoint_wal(reader))
+                finally:
+                    reader.close()
+            finally:
+                writer.close()
+
+    def test_checkpoint_wal_restores_busy_timeout_after_success_and_busy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "busy-timeout.sqlite3"
+            writer = open_sqlite(database, busy_timeout_ms=3210, wal=True)
+            reader = None
+            try:
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute("CREATE TABLE items(val TEXT)")
+                writer.commit()
+                self.assertTrue(checkpoint_wal(writer))
+                self.assertEqual(
+                    writer.execute("PRAGMA busy_timeout").fetchone()[0], 3210)
+
+                reader = sqlite3.connect(database, timeout=0.1)
+                reader.execute("BEGIN")
+                reader.execute("SELECT * FROM items").fetchone()
+                writer.execute("INSERT INTO items VALUES ('pending')")
+                writer.commit()
+                self.assertFalse(checkpoint_wal(writer))
+                self.assertEqual(
+                    writer.execute("PRAGMA busy_timeout").fetchone()[0], 3210)
+
+                reader.close()
+                reader = None
+                self.assertTrue(checkpoint_wal(writer))
+                self.assertEqual(
+                    writer.execute("PRAGMA busy_timeout").fetchone()[0], 3210)
+            finally:
+                if reader is not None:
+                    reader.close()
+                writer.close()
+
+    def test_checkpoint_sqlite_forwards_timeout_to_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "timeout.sqlite3"
+            connection = sqlite3.connect(database)
+            connection.execute("CREATE TABLE items(value TEXT)")
+            connection.commit()
+            connection.close()
+
+            with patch("oi_core.storage.sqlite_util.checkpoint_wal",
+                       return_value=False) as checkpoint:
+                self.assertFalse(checkpoint_sqlite(database, timeout=0.25))
+
+            self.assertEqual(checkpoint.call_args.kwargs["timeout"], 0.25)
+
+    def test_checkpoint_sqlite_rejects_a_direct_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = root / "target.sqlite3"
+            connection = sqlite3.connect(database)
+            connection.execute("CREATE TABLE items(value TEXT)")
+            connection.commit()
+            connection.close()
+            link = root / "linked.sqlite3"
+            try:
+                link.symlink_to(database)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"file symlinks are unavailable: {exc}")
+
+            with patch.object(Path, "resolve",
+                              side_effect=AssertionError("symlink was resolved")):
+                self.assertFalse(checkpoint_sqlite(link))
+
+    def test_close_is_fast_with_a_reader_and_recovers_committed_wal_data(self):
+        store = self.store
+        connection = store._db
+        store._db.execute("PRAGMA wal_autocheckpoint=0")
+        store.create_session("before", {})
+        reader = sqlite3.connect(self.path, timeout=0.1)
+        try:
+            reader.execute("BEGIN")
+            reader.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            store.create_session("committed-in-wal", {})
+
+            started = time.monotonic()
+            store.close()
+            self.assertLess(time.monotonic() - started, 1.0)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+        finally:
+            reader.close()
+
+        self.store = SQLiteRuntimeStore(self.path)
+        self.assertIsNotNone(self.store.get_session("committed-in-wal"))
+        self.assertEqual(
+            self.store._db.execute("PRAGMA integrity_check").fetchone()[0],
+            "ok")
+
+    def test_checkpoint_sqlite_returns_false_while_a_reader_holds_the_wal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "busy.sqlite3"
+            writer = sqlite3.connect(database, timeout=0.1)
+            reader = None
+            try:
+                writer.execute("PRAGMA journal_mode=WAL")
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute("CREATE TABLE items(val TEXT)")
+                writer.commit()
+                reader = sqlite3.connect(database, timeout=0.1)
+                reader.execute("BEGIN")
+                reader.execute("SELECT * FROM items").fetchone()
+                writer.execute("INSERT INTO items VALUES ('pending')")
+                writer.commit()
+                self.assertGreater(
+                    Path(str(database) + "-wal").stat().st_size, 0)
+                self.assertFalse(checkpoint_sqlite(database, timeout=0.01))
+                reader.close()
+                reader = None
+                self.assertTrue(checkpoint_sqlite(database))
+            finally:
+                if reader is not None:
+                    reader.close()
+                writer.close()
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -142,9 +292,15 @@ class RuntimeStorageTests(unittest.TestCase):
         self.store.create_session("s1", {"domain": "chat"}, [{"role": "system", "content": "p"}])
         self.store.append_messages("s1", [{"role": "user", "content": "first"},
                                            {"role": "user", "content": "second"}])
+        wal_path = Path(str(self.path) + "-wal")
+        self.assertGreater(wal_path.stat().st_size, 0)
         self.store.close()
+        self.assertTrue(
+            not wal_path.exists() or wal_path.stat().st_size == 0)
         self.store = SQLiteRuntimeStore(self.path)
         self.assertEqual(self.store._db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        self.assertEqual(
+            self.store._db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual([item["content"] for item in self.store.load_messages("s1")],
                          ["p", "first", "second"])
 

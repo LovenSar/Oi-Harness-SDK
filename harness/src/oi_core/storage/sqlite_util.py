@@ -46,6 +46,7 @@ def open_sqlite(
         if not read_only:
             if wal:
                 conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA journal_size_limit=0")
             if synchronous:
                 sync_mode = str(synchronous).strip().upper()
                 if sync_mode not in _VALID_SYNCHRONOUS:
@@ -59,4 +60,60 @@ def open_sqlite(
     return conn
 
 
-__all__ = ["open_sqlite"]
+def checkpoint_wal(connection: sqlite3.Connection, *, timeout: float = 0.0) -> bool:
+    """Try to truncate a connection's WAL without disrupting its caller."""
+    original_busy_timeout: int | None = None
+    checkpointed = False
+    restored = True
+    try:
+        row = connection.execute("PRAGMA busy_timeout").fetchone()
+        if row is None:
+            return False
+        original_busy_timeout = int(row[0])
+        timeout_ms = max(0, int(float(timeout) * 1000))
+        connection.execute(f"PRAGMA busy_timeout={timeout_ms}")
+        result = connection.execute(
+            "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        checkpointed = result is not None and int(result[0]) == 0
+    except (sqlite3.Error, OSError, OverflowError, RuntimeError,
+            TypeError, ValueError):
+        checkpointed = False
+    finally:
+        if original_busy_timeout is not None:
+            try:
+                connection.execute(
+                    f"PRAGMA busy_timeout={original_busy_timeout}")
+            except (sqlite3.Error, OSError, OverflowError, RuntimeError,
+                    TypeError, ValueError):
+                restored = False
+    return checkpointed and restored
+
+
+def checkpoint_sqlite(path: str | Path, *, timeout: float = 0.1) -> bool:
+    """Try to checkpoint an existing database without creating or deleting files."""
+    try:
+        candidate = Path(path).expanduser()
+        if candidate.is_symlink():
+            return False
+        database = candidate.resolve(strict=True)
+        if not database.is_file():
+            return False
+        with database.open("rb") as source:
+            if source.read(16) != b"SQLite format 3\x00":
+                return False
+        connection = sqlite3.connect(
+            database.as_uri() + "?mode=rw", uri=True,
+            timeout=max(0.0, float(timeout)))
+    except (sqlite3.Error, OSError, OverflowError, RuntimeError,
+            TypeError, ValueError):
+        return False
+    try:
+        return checkpoint_wal(connection, timeout=timeout)
+    finally:
+        try:
+            connection.close()
+        except (sqlite3.Error, OSError):
+            pass
+
+
+__all__ = ["checkpoint_sqlite", "checkpoint_wal", "open_sqlite"]

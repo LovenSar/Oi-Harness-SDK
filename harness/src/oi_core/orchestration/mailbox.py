@@ -26,7 +26,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from ..storage.sqlite_util import open_sqlite
+from ..storage.sqlite_util import checkpoint_wal, open_sqlite
 from ..storage_common import bounded_after as _bounded_after, bounded_limit
 
 DEFAULT_LIMIT = 100
@@ -276,9 +276,12 @@ class MailboxStore:
     def close(self) -> None:
         with self._lock:
             try:
-                self._db.close()
-            except sqlite3.Error:
-                pass
+                checkpoint_wal(self._db)
+            finally:
+                try:
+                    self._db.close()
+                except sqlite3.Error:
+                    pass
 
 
 def send_message(path: str | Path, *, sender: Any, recipient: Any, text: Any,

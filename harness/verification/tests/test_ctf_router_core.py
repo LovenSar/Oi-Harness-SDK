@@ -167,10 +167,15 @@ def test_board_state_survives_restart(tmp_path):
     first.set_budget("C1", max_seconds=300)
     first.record_usage("C1", seconds=25, usage_id="u1")
     event_count = len(first.events())
+    wal_path = path.with_name(path.name + "-wal")
+    assert wal_path.stat().st_size > 0
     first.close()
+    assert not wal_path.exists() or wal_path.stat().st_size == 0
 
     second = RouterBoard(path)
     try:
+        assert second._db.execute("PRAGMA journal_size_limit").fetchone()[0] == 0
+        assert second._db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert second.get_challenge("C1").status == "leased"
         assert [item.lease_id for item in second.active_leases()] == [
             lease.lease_id]
