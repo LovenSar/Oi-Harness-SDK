@@ -11,6 +11,7 @@ function usage(data) {
 
 export function observeSdk(write) {
   const first = new Set()
+  const streams = new Map()
   let runtimeErrors = 0
 
   function stream(event, parent) {
@@ -18,21 +19,45 @@ export function observeSdk(write) {
     const row = { type }
     switch (type) {
       case 'message_start':
+        streams.set(parent, { start: performance.now(),
+          counts: {text_chunks:0, text_chars:0, tool_chunks:0, tool_chars:0} })
         first.delete(parent)
         row.message = { id: message?.id, usage: usage(message?.usage) }
         break
-      case 'content_block_delta':
+      case 'content_block_delta': {
+        // Fold every fragment locally, preserving the one-delta bridge protocol.
+        const state = streams.get(parent)
+        if (state?.counts) {
+          const key = delta?.type === 'text_delta' ? 'text'
+            : delta?.type === 'input_json_delta' ? 'tool' : null
+          const value = key === 'text' ? delta?.text : delta?.partial_json
+          if (typeof delta !== 'object' || Array.isArray(delta) ||
+              typeof delta?.type !== 'string' || (key && typeof value !== 'string')) state.counts = null
+          else if (key && value.length) {
+            state.counts[key + '_chunks']++
+            // Count Unicode code points, matching Python len(), not UTF-16 units.
+            for (const _ of value) state.counts[key + '_chars']++
+          }
+        }
         if (first.has(parent)) return
         first.add(parent)
         row.delta = { type: delta?.type }
         break
+      }
       case 'message_delta':
         row.delta = { stop_reason: delta?.stop_reason }
         row.usage = usage(event.usage)
         break
-      case 'message_stop':
+      case 'message_stop': {
+        const state = streams.get(parent)
+        if (state) {
+          row.sdk_observer_ms = Math.round(performance.now() - state.start)
+          if (state.counts) row.delta_counts = state.counts
+          streams.delete(parent)
+        }
         first.delete(parent)
         break
+      }
       default:
         return
     }
@@ -62,6 +87,7 @@ export function observeSdk(write) {
       throw new Error('unexpected result identity')
     }
     first.clear()
+    streams.clear()
     const { session_id, subtype, stop_reason, is_error, num_turns, duration_ms, duration_api_ms,
             api_error_status, terminal_reason } = result
     write({ type: 'result', inputId, outcome, facts, session_id, subtype, stop_reason, is_error,

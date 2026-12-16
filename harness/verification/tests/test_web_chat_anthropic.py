@@ -11,6 +11,7 @@ from hypothesis import given, settings, strategies as st
 from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
 from adapters.model.openai_chat import OpenAIChatAdapter
 from oi_core.contracts import ModelResponse, ToolResult
+from oi_core.errors import ModelRequestError
 
 
 def make_adapter(**kwargs) -> AnthropicMessagesAdapter:
@@ -205,6 +206,26 @@ class UsageAndLatencyTests(unittest.TestCase):
                 m = self.timed_stream(parts)
                 self.assertIs(m["stream_complete"], False)
                 self.assertFalse({"stream_start_ms", "stream_ms", "first_delta_ms"} & m.keys())
+                self.assertNotIn("delta_counts", m)
+
+    def test_delivery_counts_only_nonempty_visible_and_tool_deltas(self):
+        def part(kind, **data):
+            return {"type": "content_block_delta", "delta": {"type": kind, **data}}
+
+        parts = [{"type": "message_start", "message": {}},
+                 part("text_delta", text=""), part("text_delta", text="字🌍"),
+                 part("thinking_delta", thinking="not counted"),
+                 part("input_json_delta", partial_json='{"n":'), part("input_json_delta", partial_json="2}"),
+                 {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, {"type": "message_stop"}]
+        m = self.timed_stream(parts)
+        self.assertEqual(m["delta_counts"], dict(text_chunks=1, text_chars=2, tool_chunks=2, tool_chars=7))
+        parts[1] = part("text_delta")
+        self.assertNotIn("delta_counts", self.timed_stream(parts))
+        for malformed in ("not a mapping", ["bad"], 123):
+            parts[3] = {"type": "content_block_delta", "delta": malformed}
+            with self.assertRaisesRegex(ModelRequestError, "invalid content_block_delta") as error:
+                self.timed_stream(parts)
+            self.assertFalse(error.exception.retryable)
 
     @settings(max_examples=40, deadline=None)
     @given(*[st.integers(0, 10**7) for _ in range(3)])

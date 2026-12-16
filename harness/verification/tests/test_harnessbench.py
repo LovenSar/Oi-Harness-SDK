@@ -331,8 +331,57 @@ def test_sdk_message_usage_is_cumulative_and_content_is_not_logged(tmp_path):
     assert metrics["input_tokens"] == 100 and metrics["output_tokens"] == 11
     assert metrics["cache_read_input_tokens"] == 16
     assert metrics["stop"] == "tool_use" and metrics["first_kind"] == "input_json_delta"
+    assert metrics["delta_counts"] == dict(text_chunks=1, text_chars=len(PRIVATE),
+                                           tool_chunks=1, tool_chars=len(PRIVATE))
+    assert "sdk_observer_ms" not in metrics
     assert 0 <= metrics["first_delta_ms"] <= metrics["stream_ms"]
     assert "ttft_seconds" not in metrics
+
+
+def test_oi_and_reduced_sdk_preserve_only_checked_delivery_counts(tmp_path):
+    clean = dict(text_chunks=2, text_chars=6, tool_chunks=0, tool_chars=0)
+    for client in ("oi", "cc", "cherry"):
+        path = tmp_path / client
+        trace = Evidence(path, client, START)
+        for i, counts in enumerate([dict(clean, extra=PRIVATE), None, dict(clean, text_chars=True),
+                                    dict(clean, text_chars=1), dict(clean, tool_chars=1),
+                                    dict(clean, text_chars=2**53), dict(clean, text_chunks=0),
+                                    dict(clean, tool_chunks=1.0), clean], 1):
+            valid = i < 9
+            if client == "oi":
+                metrics = dict(stream=True, stream_complete=valid, elapsed_seconds=1,
+                               stream_start_ms=2, first_delta_ms=1, stream_ms=100,
+                               delta_counts=counts, sdk_observer_ms=321)
+                trace.on_event(event("model_completed", i, metrics=metrics))
+            else:
+                def emit(kind, **data):
+                    trace.on_sdk_record(dict(type="stream_event", event=dict(type=kind, **data)))
+                emit("message_start", message={"id": PRIVATE})
+                emit("content_block_delta", delta={"type": "text_delta"})
+                if valid:
+                    emit("message_delta", delta={"stop_reason": "end_turn"})
+                emit("message_stop", delta_counts=counts, sdk_observer_ms=321 if i != 2 else True)
+        trace.finish()
+        rows = [r for r in read(path) if r["kind"] in ("model_completed", "sdk_stream")]
+        assert len(rows) == 9 and rows[0]["delta_counts"] == clean
+        assert all("delta_counts" not in r for r in rows[1:])
+        if client != "oi":
+            assert rows[0]["sdk_observer_ms"] == 321
+        else:
+            assert "sdk_observer_ms" not in rows[0]
+        assert "sdk_observer_ms" not in rows[1] and "sdk_observer_ms" not in rows[-1]
+
+
+@settings(max_examples=25, database=None)
+@given(st.lists(st.text(max_size=15), max_size=10))
+def test_delta_sizes_match_joined_codepoints(parts):
+    from adapters.model.anthropic_messages import MessageDeltaCounts
+
+    counter = MessageDeltaCounts()
+    for part in parts:
+        counter.add({"type": "text_delta", "text": part})
+    assert counter.snapshot() == dict(text_chunks=sum(bool(x) for x in parts),
+                                      text_chars=len("".join(parts)), tool_chunks=0, tool_chars=0)
 
 
 def test_sdk_overlapping_streams_and_incomplete_boundaries(tmp_path):

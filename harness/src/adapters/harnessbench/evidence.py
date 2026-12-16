@@ -14,9 +14,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from oi_core.contracts import RuntimeEvent
+
+if TYPE_CHECKING:
+    from adapters.model.anthropic_messages import MessageDeltaCounts
 
 _NAMES = {
     "Read", "Write", "Edit", "Glob", "Grep", "mcp__bench__run_python",
@@ -69,6 +72,21 @@ def _metrics(source: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k in _NUMERIC if (v := _number(source.get(k))) is not None}
 
 
+def _delivery(counts: Any, first_delta_ms: int | None) -> dict[str, Any]:
+    """Never turn absent summaries from older SDK bridges into zero counts."""
+    if not isinstance(counts, Mapping):
+        return {}
+    checked = {}
+    for kind in ("text", "tool"):
+        chunks, chars = counts.get(kind + "_chunks"), counts.get(kind + "_chars")
+        if (type(chunks) is not int or type(chars) is not int or not 0 <= chunks <= chars < 2**53
+                or bool(chars) != bool(chunks) or (chunks and first_delta_ms is None)):
+            return {}
+        checked[kind + "_chunks"] = chunks
+        checked[kind + "_chars"] = chars
+    return {"delta_counts": checked}
+
+
 def _stream_metrics(metrics: Mapping[str, Any]) -> dict[str, Any]:
     """Publish only complete intervals. Rounded millisecond components can differ by one."""
     if metrics.get("stream") is not True:
@@ -89,6 +107,7 @@ def _stream_metrics(metrics: Mapping[str, Any]) -> dict[str, Any]:
         if type(first) is not int or first > duration:
             return {}
         fields["first_delta_ms"] = first
+    fields.update(_delivery(metrics.get("delta_counts"), fields.get("first_delta_ms")))
     return fields
 
 
@@ -115,6 +134,7 @@ class _MessageStream:
     stop: str | None = None
     first_kind: str | None = None
     first_delta_ms: int | None = None
+    deltas: MessageDeltaCounts | None = None
 
     def update_usage(self, values: Any, *, initial: bool = False) -> None:
         if not isinstance(values, Mapping):
@@ -220,21 +240,33 @@ class Evidence:
 
         return {name: [HookMatcher(hooks=[self.hook])] for name in _HOOKS}
 
-    def _close_stream(self, parent: str | None, boundary: str, now: float) -> None:
+    def _close_stream(self, parent: str | None, boundary: str, now: float,
+                      end: Mapping[str, Any] | None = None) -> None:
         stream = self._streams.pop(parent, None)
         if stream is not None:
+            complete = boundary == "stop" and stream.stop is not None
+            delivery = {}
+            if complete and end is not None:
+                if stream.deltas is not None:
+                    delivery = _delivery(stream.deltas.snapshot(), stream.first_delta_ms)
+                else:
+                    delivery = _delivery(end.get("delta_counts"), stream.first_delta_ms)
+                    observed = end.get("sdk_observer_ms")
+                    if type(observed) is int and 0 <= observed < 2**53:
+                        delivery["sdk_observer_ms"] = observed
             self._emit("sdk_stream", message=stream.message, parent=parent, boundary=boundary,
-                       complete=boundary == "stop" and stream.stop is not None,
+                       complete=complete,
                        stop=stream.stop, stream_ms=round((now - stream.started) * 1000),
                        first_kind=stream.first_kind, first_delta_ms=stream.first_delta_ms,
-                       **stream.usage)
+                       **stream.usage, **delivery)
 
     def _flush_streams(self, boundary: str) -> None:
         now = time.monotonic()
         for parent in tuple(self._streams):
             self._close_stream(parent, boundary, now)
 
-    def _stream_event(self, event: Any, parent_id: Any) -> None:
+    def _stream_event(self, event: Any, parent_id: Any, *,
+                      deltas: MessageDeltaCounts | None = None) -> None:
         if not isinstance(event, Mapping):
             return
         now = time.monotonic()  # Timestamp receipt before the synchronous first-delta write.
@@ -247,7 +279,7 @@ class Evidence:
             self._close_stream(parent, "replaced", now)
             msg = event.get("message")
             if isinstance(msg, Mapping):
-                stream = _MessageStream(now, _tag(msg.get("id")))
+                stream = _MessageStream(now, _tag(msg.get("id")), deltas=deltas)
                 stream.update_usage(msg.get("usage"), initial=True)
                 self._streams[parent] = stream
             return
@@ -255,17 +287,20 @@ class Evidence:
         if stream is None:
             return
         delta = event.get("delta")
-        if kind == "content_block_delta" and stream.first_delta_ms is None:
-            stream.first_delta_ms = round((now - stream.started) * 1000)
-            stream.first_kind = _enum(delta.get("type") if isinstance(delta, Mapping) else None,
-                                      _DELTA_KINDS)
+        if kind == "content_block_delta":
+            if stream.deltas is not None:
+                stream.deltas.add(delta)
+            if stream.first_delta_ms is None:
+                stream.first_delta_ms = round((now - stream.started) * 1000)
+                stream.first_kind = _enum(delta.get("type") if isinstance(delta, Mapping) else None,
+                                          _DELTA_KINDS)
         elif kind == "message_delta":
             stream.update_usage(event.get("usage"))
             stop = delta.get("stop_reason") if isinstance(delta, Mapping) else None
             if isinstance(stop, str) and stop.strip():
                 stream.stop = _enum(stop)
         elif kind == "message_stop":
-            self._close_stream(parent, "stop", now)
+            self._close_stream(parent, "stop", now, event)
 
     def on_sdk_record(self, record: Mapping[str, Any]) -> None:
         """Ingest a flattened live SDK event or a reconciled result from a runtime host."""
@@ -327,7 +362,11 @@ class Evidence:
         if self._client != "cc":
             return
         if isinstance(message, StreamEvent):
-            self._stream_event(message.event, message.parent_tool_use_id)
+            counts = None
+            if isinstance(message.event, Mapping) and message.event.get("type") == "message_start":
+                from adapters.model.anthropic_messages import MessageDeltaCounts
+                counts = MessageDeltaCounts()
+            self._stream_event(message.event, message.parent_tool_use_id, deltas=counts)
         elif isinstance(message, SystemMessage) and message.subtype in ("init", "compact_boundary"):
             self.on_sdk_record(dict(type="system", subtype=message.subtype, session_id=message.data.get("session_id")))
         elif isinstance(message, RateLimitEvent):

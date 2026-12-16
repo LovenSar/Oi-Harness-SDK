@@ -34,6 +34,37 @@ test('project SDK metadata, exclude bodies and wait for owner reconciliation', a
   assert.equal(JSON.stringify(rows).includes(secret), false)
 })
 
+test('count SDK delivery per parent without retaining chunks or increasing bridge traffic', () => {
+  const rows = [], observer = observeSdk(row => rows.push(row.event))
+  const send = (type, id, delta) => observer.onMessage({
+    type: 'stream_event', event: { type, delta }, parent_tool_use_id: id
+  })
+  for (const id of [null, 'child']) send('message_start', id)
+  const text = s => send('content_block_delta', null, {type:'text_delta', text:s})
+  text('字🌍')
+  for (const data of ['abc', '', 'd']) {
+    send('content_block_delta', 'child', {type:'input_json_delta', partial_json:data})
+  }
+  text('')
+  text('x')
+  send('content_block_delta', null, {type:'thinking_delta', thinking:'internal'})
+  for (const id of ['child', null]) send('message_stop', id)
+  assert.equal(rows.length, 6)
+  assert.deepEqual(rows[4].delta_counts, {text_chunks:0,text_chars:0,tool_chunks:2,tool_chars:4})
+  assert.deepEqual(rows[5].delta_counts, {text_chunks:2,text_chars:3,tool_chunks:0,tool_chars:0})
+  assert.ok(Number.isSafeInteger(rows[5].sdk_observer_ms) && rows[5].sdk_observer_ms >= 0)
+  assert.doesNotMatch(JSON.stringify(rows), /abc|字|internal/)
+  for (const delta of [{type:'text_delta'}, 'bad', 123, [], null, {}]) {
+    send('message_start', null)
+    text('good')
+    send('content_block_delta', null, delta)
+    send('message_stop', null)
+    assert.equal('delta_counts' in rows.at(-1), false)
+  }
+  send('message_stop', null)
+  assert.equal('sdk_observer_ms' in rows.at(-1), false)
+})
+
 test('interleaved parents retain independent first deltas and error counts survive shutdown', () => {
   const rows = [], observer = observeSdk(row=>rows.push(row))
   for (const id of [null,'child',null,'child']) observer.onMessage({

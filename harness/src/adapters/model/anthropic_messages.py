@@ -116,6 +116,34 @@ def _has_output(chunk: Mapping[str, Any]) -> bool:
     return key is not None and isinstance(block.get(key), str) and bool(block[key])
 
 
+class MessageDeltaCounts:
+    """Count non-empty text and tool JSON fragments, never their contents."""
+
+    def __init__(self) -> None:
+        self._sizes = dict(text_chunks=0, text_chars=0, tool_chunks=0, tool_chars=0)
+        self._valid = True
+
+    def add(self, delta: Any) -> None:
+        if not isinstance(delta, Mapping) or not isinstance(delta.get("type"), str):
+            self._valid = False
+            return
+        kind = delta.get("type")
+        if kind == "text_delta":
+            key, value = "text", delta.get("text")
+        elif kind == "input_json_delta":
+            key, value = "tool", delta.get("partial_json")
+        else:
+            return
+        if not isinstance(value, str):
+            self._valid = False
+        elif value:
+            self._sizes[key + "_chunks"] += 1
+            self._sizes[key + "_chars"] += len(value)
+
+    def snapshot(self) -> dict[str, int] | None:
+        return self._sizes.copy() if self._valid else None
+
+
 class _MessagesClock:
     """Measure one observable Messages envelope without retaining any content."""
 
@@ -125,6 +153,7 @@ class _MessagesClock:
         self.stop: float | None = None
         self.has_reason = False
         self.valid = True
+        self.deltas = MessageDeltaCounts()
 
     def observe(self, chunk: Mapping[str, Any]) -> None:
         kind = chunk.get("type")
@@ -139,8 +168,10 @@ class _MessagesClock:
                       "message_delta", "message_stop"):
             if self.start is None or self.stop is not None:
                 self.valid = False
-            elif kind == "content_block_delta" and self.first_delta is None:
-                self.first_delta = time.monotonic()
+            elif kind == "content_block_delta":
+                if self.first_delta is None:
+                    self.first_delta = time.monotonic()
+                self.deltas.add(chunk.get("delta"))
             elif kind == "message_delta":
                 delta = chunk.get("delta")
                 if delta is not None and not isinstance(delta, Mapping):
@@ -159,6 +190,9 @@ class _MessagesClock:
                       stream_ms=round((self.stop - self.start) * 1000))
         if self.first_delta is not None:
             result["first_delta_ms"] = round((self.first_delta - self.start) * 1000)
+        counts = self.deltas.snapshot()
+        if counts is not None:
+            result["delta_counts"] = counts
         return result
 
 
@@ -444,7 +478,12 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     }
                 elif kind == "content_block_delta":
                     index = int(chunk.get("index") or 0)
-                    delta = chunk.get("delta") or {}
+                    delta = chunk.get("delta")
+                    if not isinstance(delta, Mapping):
+                        raise _stream_error_from_payload(
+                            "invalid content_block_delta", emitted_partial=emitted_partial,
+                            request_attempts=self._current_attempts(),
+                        )
                     target = blocks.setdefault(index, {"type": "text", "text": "",
                                                        "thinking": "", "id": "",
                                                        "name": "", "json": ""})

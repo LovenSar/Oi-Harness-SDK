@@ -132,6 +132,15 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
   所以不能用它替代 TTFT。没有增量时省略该项。缺少开始、停止原因或结束，或消息边界重复，
   则 `stream_complete=False` 并省略分段时长。非流式响应没有这些字段。
   仅比较完整的流。计时含客户端处理和传输，不能直接推算服务端生成速度。
+- 对完整的 Messages 流，`delta_counts` 分别记录非空正文增量的 `text_chunks`、`text_chars`
+  和工具参数增量的 `tool_chunks`、`tool_chars`。字符数按 Unicode 码点计。
+  只统计 `text_delta` 与 `input_json_delta`，排除初始块、思考、签名及空增量。
+  这些数值描述客户端收到的分片，不能换算成模型 Token。旧记录缺项时保持未知。
+  按 [Claude Code Book 第13章](https://github.com/lintsinghua/claude-code-book/blob/main/第四部分-工程实践篇/13-流式架构与性能优化.md)
+  讨论的流事件边界，Node 观察器在本地计数，仍只转发首个增量的类型。
+  `sdk_observer_ms` 记录 Node 收到开始事件至收到结束事件的间隔。
+  `stream_ms` 记录 Python 收到两者的间隔。两者相减可检查转发前后间隔变化，
+  不代表单向网络延迟。旧版桥接器和 Python SDK 直连不提供 Node 的计时。
 - Claude Code 使用 [Agent SDK 的钩子](https://code.claude.com/docs/en/agent-sdk/hooks)
   和类型化消息。将 <code>sdk_hooks()</code> 交给客户端，逐条调用 <code>on_message</code>。
   钩子只观察，不改变授权。工具计数以消息为准，钩子留作交叉核对。首个内容增量的到达耗时
