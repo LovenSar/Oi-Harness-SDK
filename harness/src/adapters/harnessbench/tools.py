@@ -51,11 +51,11 @@ GUIDANCE = (
 )
 PYTHON_GUIDANCE = (
     "Use run_python(command) for checks, e.g. python file.py, python -c \"...\", "
-    "or Python source starting with import, from, print(), a variable assignment or def. "
+    "or Python source starting with import, from, print(), open(), a variable assignment or def. "
     "Only Python is supported. For file discovery use list_dir or Python pathlib."
 )
 _SOURCE_START = re.compile(
-    r"(?:import\s+\w|from\s+[\w.]+\s+import\b|print\s*\("
+    r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
     r"|[^\W\d]\w*[ \t]*=(?!=)|(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*\()"
 )
 BATCH_GUIDANCE = (

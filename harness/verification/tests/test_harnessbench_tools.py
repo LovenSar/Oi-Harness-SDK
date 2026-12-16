@@ -270,6 +270,8 @@ def test_python_interpreter_interrupt_is_not_success():
     "def add(a, b):\n    return a + b\nprint(add(1, 2))",
     "async def check():\n    return 1",
     "\r\n \r\nvalue = 42\nprint(value)",
+    """open("a b.txt", "w").write("don't split this; &&")""",
+    "open ('input.csv', encoding='utf-8').read()",
 ])
 def test_source_remains_one_interpreter_argument(source):
     commands = []
@@ -297,7 +299,8 @@ def test_source_assignments_roundtrip_without_shell_splitting(text):
 
 
 @pytest.mark.parametrize("source", ["ls -la", "echo hi", "pythonish", "printable", "import x\x00",
-                                    "x == 1", "1name = 3", "definitely", "def f", "echo x=5"])
+                                    "x == 1", "1name = 3", "definitely", "def f", "echo x=5",
+                                    "open file.txt", "opener(file)", "open('x')\x00"])
 def test_unknown_interpreter_forms_are_rejected(source):
     r = run_python(ToolCall("r", "run_python", {"command": source}),
                    lambda _: pytest.fail("unexpected interpreter call"))
