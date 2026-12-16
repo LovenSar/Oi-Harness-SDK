@@ -543,6 +543,20 @@ def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
     assert "Shell command" not in str(schemas)
 
 
+@pytest.mark.parametrize("continuous", [False, True])
+@pytest.mark.parametrize("recycle", [False, True])
+def test_independent_reads_hint_only_when_python_is_available(continuous, recycle):
+    directory = ToolSpec("list_dir", ("path",), read_only=True)
+    options = dict(recycle=recycle, continuous=continuous)
+    _, _, plain = fixture_catalog(directory, **options)
+    _, _, guide = fixture_catalog(directory, python=True, **options)
+    assert "gather independent inputs" not in plain
+    assert guide.count("gather independent inputs") == 1
+    assert "Python lookup does not register an edit target" in guide
+    assert "Wait for the results before editing" in guide
+    assert "Verify the saved change separately" in guide
+
+
 def test_search_scans_beyond_batch_previews_without_authorizing_full_replacement(tmp_path):
     tools = FixtureTools(tmp_path)
     names = ["notes.md", "version.md", "other.md"]

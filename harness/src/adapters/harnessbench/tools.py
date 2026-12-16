@@ -93,6 +93,13 @@ BATCH_GUIDANCE = (
     "Make changes in small groups across replies, and verify each group before continuing. "
     f"Use at most {MAX_CALLS_PER_RESPONSE} calls in one reply. Continue across as many replies as needed."
 )
+INDEPENDENT_READ_GUIDANCE = (
+    "When a change needs evidence from other files, gather independent inputs in the same reply. "
+    "Read known edit targets with read_file or read_files and, alongside that read, use one "
+    "read-only run_python call to discover and search the source files. Return only relevant "
+    "lines with their paths. A Python lookup does not register an edit target. Wait for the "
+    "results before editing. Verify the saved change separately."
+)
 CONTINUOUS_PYTHON_GUIDANCE = (
     "For a continuing conversation, reuse methods, never prior answers. "
     "Base every change on the current project's own files. "
@@ -118,6 +125,8 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
     if recycle:
         specs[RECYCLE_SPEC.name] = RECYCLE_SPEC
         guidance += " " + RECYCLE_GUIDANCE
+    if python:
+        guidance += " " + INDEPENDENT_READ_GUIDANCE
     schemas = tool_schemas(specs)
     for entry in schemas:
         fn = entry["function"]
