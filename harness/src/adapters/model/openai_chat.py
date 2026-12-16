@@ -128,6 +128,16 @@ def _clean_text(value: Any) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+def _cache_metrics(usage: Mapping[str, Any]) -> dict[str, int]:
+    """Cached tokens are a subset of prompt tokens. Missing is distinct from zero."""
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, Mapping) else None
+    total = usage.get("prompt_tokens")
+    if type(total) is int and type(cached) is int and 0 <= cached <= total:
+        return {"cache_read_tokens": cached}
+    return {}
+
+
 def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Build OpenAI function schemas from kernel ToolSpec objects."""
     schemas: list[dict[str, Any]] = []
@@ -1104,6 +1114,7 @@ class OpenAIChatAdapter:
             finish_reason=finish_reason or "stop",
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
+            extra_metrics=_cache_metrics(usage),
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
@@ -1129,6 +1140,7 @@ class OpenAIChatAdapter:
             finish_reason=str(choice.get("finish_reason") or "stop"),
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
+            extra_metrics=_cache_metrics(usage),
             elapsed=elapsed, ttft=None, streaming=False,
             request_attempts=self._current_attempts())
 

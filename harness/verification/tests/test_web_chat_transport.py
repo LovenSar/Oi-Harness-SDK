@@ -314,6 +314,34 @@ def test_web_chat_modules_have_zero_raw_urlopen():
             assert not (isinstance(node, ast.Attribute) and node.attr == "_sock"), rel
 
 
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(("details", "expected"), [
+    ({"cached_tokens": 0}, 0),
+    ({"cached_tokens": 7}, 7),
+    ({"cached_tokens": 11}, 11),
+    ({"cached_tokens": 12}, None),
+    ({"cached_tokens": -1}, None),
+    ({"cached_tokens": True}, None),
+    ({"cached_tokens": "7"}, None),
+    ({}, None),
+    (None, None),
+    (["cached_tokens"], None),
+])
+def test_openai_reports_only_known_cache_reads(stream, details, expected):
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m", stream=stream)
+    usage = {"prompt_tokens": 11, "completion_tokens": 4, "prompt_tokens_details": details}
+    if stream:
+        chunks = [{"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]},
+                  {"choices": [], "usage": usage}]
+        with patch.object(adapter, "_stream_chunks", return_value=iter(chunks)):
+            response = adapter.complete([{"role": "user", "content": "hello"}])
+    else:
+        response = adapter._response_from_blocking({"usage": usage}, 0.01)
+    assert response.input_tokens == 11
+    assert response.output_tokens == 4
+    assert response.metrics.get("cache_read_tokens") == expected
+
+
 def test_openai_streaming_and_base_url_normalization(web_chat_server):
     base, _ = web_chat_server
     with patch("urllib.request.getproxies", return_value={}):
