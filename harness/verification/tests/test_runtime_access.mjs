@@ -1,12 +1,50 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openClaude, openCherry } from '../../src/adapters/runtime/claude.mjs'
+import { observeSdk } from '../../src/adapters/harnessbench/sdk_observer.mjs'
 
 const done = (id, extra = {}) => ({
   type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn',
   user_message_uuid: id, session_id: 'session', ...extra
 })
 const ok = value => ({ status: 'confirmed', value })
+
+test('project SDK metadata, exclude bodies and wait for owner reconciliation', async () => {
+  const rows = [], observer = observeSdk(row => rows.push(row))
+  const { onMessage, hooks, onResult } = observer
+  const secret = 'test-message-body'
+  const send = (type, fields) => onMessage({type:'stream_event',event:{ type,...fields }})
+  send('message_start',{message:{id:'s',usage:{input_tokens:4, other:secret}}})
+  for (let i=0;i<2;i++) send('content_block_delta',{delta:{type:'text_delta',text:secret}})
+  send('message_delta',{delta:{stop_reason:'end_turn'},usage:{output_tokens:8}})
+  send('message_stop')
+  const data = {tool_name:'Read',tool_input:secret}
+  assert.deepEqual(await hooks.PreToolUse[0].hooks[0](data,'tool'), {})
+  onMessage({type:'assistant',message:{content:[{type:'tool_use',id:'tool',name:'Read',input:secret}]}})
+  onMessage({type:'user',message:{content:[{type:'tool_result',tool_use_id:'tool',content:secret}]}})
+  const result = done('i',{result:secret, permission_denials:[secret],usage:{output_tokens:8}})
+  onMessage(result)
+  assert.equal(rows.some(r=>r.type==='result'),false)
+  assert.throws(()=>onResult({inputId:'wrong',result}), /identity/)
+  onResult({inputId:'i',result,outcome:'completed',facts:['placed']})
+  assert.deepEqual(rows.map(r=>r.type),['stream_event','stream_event','stream_event','stream_event',
+                                       'hook','tool_use','tool_result','result'])
+  assert.equal(rows.at(-1).denials,1)
+  assert.equal(rows.at(-1).usage.output_tokens,8)
+  assert.equal(JSON.stringify(rows).includes(secret), false)
+})
+
+test('interleaved parents retain independent first deltas and error counts survive shutdown', () => {
+  const rows = [], observer = observeSdk(row=>rows.push(row))
+  for (const id of [null,'child',null,'child']) observer.onMessage({
+    type:'stream_event',parent_tool_use_id:id,event:{type:'content_block_delta',delta:{type:'text_delta'}}
+  })
+  assert.equal(rows.length,2)
+  assert.equal(observer.runtimeErrors,0)
+  observer.onError(new Error('test failure'))
+  assert.equal(observer.runtimeErrors,1)
+  assert.equal(rows.length,2)
+})
 
 function fixture(overrides = {}) {
   const log = []

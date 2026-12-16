@@ -115,6 +115,12 @@ OI 内核无需安装外部引擎。这里仅接入 Cherry 的 Claude 运行时�
 分别记录退出码、运行时错误、归档重读结果与产物判分。后补的归档不能更改原始关停结论。
 
 宿主将工具块、流事件、系统事件、钩子和已核对的结果传给 `Evidence.on_sdk_record`。
+每个会话创建一个 [`observeSdk(write)`](../../src/adapters/harnessbench/sdk_observer.mjs)，
+将 `hooks` 交给 SDK，将 `onMessage` 交给接入层。仅在 `submit` 返回后调用
+`onResult(reply)`。原始消息流中的结果不能替代运行时确认。同步的 `write` 将元数据传给
+Python 证据记录器，标识符在后者散列，传输中的记录不得直接写盘。
+Cherry 另将 `onError` 交给运行时，在 `await access.close()` 之后再读取
+`runtimeErrors`，防止遗漏归档阶段的错误。
 结果以输入标识的 SHA-256 绑定启动清单。Cherry 还记录投递状态，单有 `accepted` 不能判定完成。
 调用 `audit_trace(..., expected_client=side, expected_input=input_digest)` 时传入预期客户端
 和输入摘要。OI 的运行账本以运行标识校验，省略 `expected_input`。
