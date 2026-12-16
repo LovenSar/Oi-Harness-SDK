@@ -121,6 +121,99 @@ def test_link_disabled_writes_and_new_files(tmp_path):
     assert path.read_bytes() == b"hi"
 
 
+def test_recycle_is_opt_in_and_preserves_the_approved_copy(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    path = root / "core.py"
+    path.write_bytes(b"original")
+    grants = {"core.py": hashlib.sha256(path.read_bytes()).hexdigest()}
+    saved = tmp_path / "recovered.py"
+
+    def fake_bin(item):
+        assert item == path and not saved.exists()
+        item.rename(saved)
+        return True
+
+    directory = ToolSpec("list_dir", ("path",), read_only=True)
+    plain, _, _ = fixture_catalog(directory)
+    assert "recycle_file" not in plain
+    assert _run(FixtureTools(root), "recycle_file").status == "rejected"
+    ro = FixtureTools(root, allow_write=False, recycler=fake_bin, recyclable=grants)
+    assert _run(ro, "recycle_file").status == "rejected"
+    tools = FixtureTools(root, recycler=fake_bin, recyclable=grants)
+    specs, schemas, instructions = fixture_catalog(directory, recycle=True)
+    spec = specs["recycle_file"]
+    assert spec.effect is ToolEffect.WRITE and not spec.retry_safe and not spec.parallel_safe
+    fn = next(x["function"] for x in schemas if x["function"]["name"] == spec.name)
+    assert fn["parameters"]["required"] == ["path"] and spec.name in instructions
+    assert _run(tools, "read_file").status == "completed"
+    assert _run(tools, "recycle_file", "./core.py").status == "completed"
+    assert not path.exists() and saved.read_bytes() == b"original"
+    assert _run(tools, "write_file", content="original").status == "completed"
+    assert _run(tools, "recycle_file").status == "rejected"
+
+
+def test_recycle_requires_the_original_unchanged_single_link_file(tmp_path):
+    path = tmp_path / "core.py"
+    other = tmp_path / "other.py"
+    for item in (path, other):
+        item.write_bytes(b"original")
+    version = hashlib.sha256(path.read_bytes()).hexdigest()
+    calls = []
+    grants = {"core.py": version}
+    tools = FixtureTools(tmp_path, recycler=calls.append, recyclable=grants)
+    grants["other.py"] = version
+    for raw in ("other.py", "../core.py", "C:core.py", ".", "", None, []):
+        assert _run(tools, "recycle_file", raw).status != "completed"
+    assert _run(tools, "recycle_file", expected_sha256=version).status != "completed"
+    path.write_bytes(b"changed")
+    assert _run(tools, "read_file").status == "completed"
+    assert _run(tools, "recycle_file").status != "completed"
+    path.write_bytes(b"original")
+    (tmp_path / "alias.py").hardlink_to(path)
+    assert _run(tools, "recycle_file").status != "completed"
+    assert calls == [] and path.read_bytes() == other.read_bytes()
+
+
+def test_recycle_grant_cannot_follow_a_replacement_with_identical_bytes(tmp_path):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"original")
+    calls = []
+    tools = FixtureTools(tmp_path, recycler=calls.append,
+                         recyclable={"core.py": hashlib.sha256(b"original").hexdigest()})
+    preserved = tmp_path / "preserved.py"
+    assert path.resolve() == path and path.lstat().st_nlink == 1 and not preserved.exists()
+    path.rename(preserved)
+    path.write_bytes(b"original")
+    assert _run(tools, "recycle_file").status == "rejected" and not calls
+
+
+@pytest.mark.parametrize("move, reply", [(False, True), (False, "raise"), (True, "raise"),
+                                         (True, False), (True, None), (True, 1)])
+def test_recycle_never_retries_uncertain_dispatch(tmp_path, move, reply):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"abc")
+    saved = tmp_path / "recovered.py"
+    calls = []
+
+    def incomplete(item):
+        calls.append(item)
+        if move:
+            assert item == path and not saved.exists()
+            item.rename(saved)
+        if reply == "raise":
+            raise RuntimeError("private host details")
+        return reply
+
+    tools = FixtureTools(tmp_path, recycler=incomplete,
+                         recyclable={"core.py": hashlib.sha256(b"abc").hexdigest()})
+    result = _run(tools, "recycle_file")
+    assert result.status == "failed" and result.side_effect_unknown
+    assert "private" not in result.error
+    assert _run(tools, "recycle_file").status == "rejected"
+    assert calls == [path] and (saved if move else path).read_bytes() == b"abc"
+
+
 def test_tool_schemas_and_effects():
     schemas = {t["function"]["name"]: t["function"] for t in tool_schemas(FILE_SPECS)}
     assert schemas["edit_text"]["parameters"]["required"] == ["path", "old_text", "new_text"]

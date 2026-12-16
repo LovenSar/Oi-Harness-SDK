@@ -75,16 +75,27 @@ def test_host_result_cannot_inherit_session_from_init(tmp_path, side):
     assert audit_trace(path, START, receipt, expected_client=side) is None
 
 
-def test_batch_search_name_is_visible_but_paths_and_pattern_are_private(tmp_path):
+@pytest.mark.parametrize("name", ["find_in_files", "recycle_file"])
+def test_fixture_tool_name_is_visible_but_arguments_are_private(tmp_path, name):
     path = tmp_path / "trace"
     trace = Evidence(path, "oi", START)
     for i, kind in enumerate(("tool_started", "tool_completed"), 1):
-        trace.on_event(event(kind, i, name="find_in_files", call_id=PRIVATE,
+        trace.on_event(event(kind, i, name=name, call_id=PRIVATE,
                              arguments={"paths":[PRIVATE], "text":PRIVATE}, output=PRIVATE))
     trace.on_event(event("run_finished", 3, status="completed"))
     receipt = trace.finish()
-    assert read(path)[0]["tool"] == "find_in_files"
+    assert read(path)[0]["tool"] == name
     assert audit_trace(path, START, receipt).paired
+
+
+@pytest.mark.parametrize("side", ["cc", "cherry"])
+def test_sdk_recycle_tool_name_excludes_arguments(tmp_path, side):
+    path = tmp_path / "trace"
+    trace = Evidence(path, side, START)
+    trace.on_sdk_record(dict(type="tool_use", name="mcp__bench__recycle_file", id=PRIVATE,
+                             input={"path": PRIVATE}))
+    trace.finish()
+    assert read(path)[0]["tool"] == "mcp__bench__recycle_file"
 
 
 def test_model_evidence_keeps_only_bounded_transport_and_cache_counters(tmp_path):

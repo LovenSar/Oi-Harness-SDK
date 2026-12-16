@@ -13,7 +13,7 @@ import shlex
 import stat
 from pathlib import Path, PureWindowsPath
 from threading import RLock
-from typing import Callable
+from typing import Callable, Mapping
 
 from oi_core.contracts import MAX_CALLS_PER_RESPONSE, ToolCall, ToolResult
 from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec, validate_tool_call
@@ -37,6 +37,11 @@ BATCH_FILE_SPECS = {
 }
 PYTHON_SPEC = ToolSpec("run_python", ("command",), effect=ToolEffect.WRITE,
                        capabilities=("shell.exec",))
+RECYCLE_SPEC = ToolSpec("recycle_file", ("path",), **_WRITE)
+RECYCLE_GUIDANCE = (
+    "Use recycle_file(path) only for an original task copy explicitly requested for removal. "
+    "Read it first and leave it unchanged until recycling. Only preapproved copies are eligible."
+)
 GUIDANCE = (
     "Use list_dir for names. Read before changing existing files. "
     "find_text(path,text,start_line?) finds literal text in one UTF-8 file, with line numbers. "
@@ -60,7 +65,8 @@ BATCH_GUIDANCE = (
 )
 
 
-def fixture_catalog(list_dir: ToolSpec, *, python: bool = False) -> tuple[dict, list, str]:
+def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
+                    recycle: bool = False) -> tuple[dict, list, str]:
     """Build matching runtime and model schemas for the isolated programming runner."""
     from adapters.model.openai_chat import tool_schemas
 
@@ -69,6 +75,9 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False) -> tuple[dict, 
     if python:
         specs[PYTHON_SPEC.name] = PYTHON_SPEC
         guidance += " " + PYTHON_GUIDANCE
+    if recycle:
+        specs[RECYCLE_SPEC.name] = RECYCLE_SPEC
+        guidance += " " + RECYCLE_GUIDANCE
     schemas = tool_schemas(specs)
     for entry in schemas:
         fn = entry["function"]
@@ -84,6 +93,8 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False) -> tuple[dict, 
                                  "Return lines with file names and numbers. Continue with find_text.")
             props["text"] = {"type": "string", "minLength": 1, "maxLength": 300,
                              "description": "Single-line literal, not a regular expression."}
+        elif fn["name"] == RECYCLE_SPEC.name:
+            fn["description"] = RECYCLE_GUIDANCE
         elif fn["name"] == "run_python":
             fn["description"] = PYTHON_GUIDANCE
             props["command"]["description"] = "Python invocation in the isolated interpreter."
@@ -171,7 +182,9 @@ def _replace(text: str, old: str, new: str) -> str:
 class FixtureTools:
     """One instance per private task directory, never shared across tasks."""
 
-    def __init__(self, root: Path, *, allow_write: bool = True) -> None:
+    def __init__(self, root: Path, *, allow_write: bool = True,
+                 recycler: Callable[[Path], bool] | None = None,
+                 recyclable: Mapping[str, str] | None = None) -> None:
         root = Path(root).absolute()
         for folder in (*reversed(root.parents), root):
             _check_entry(folder, directory=True)
@@ -179,6 +192,14 @@ class FixtureTools:
         self.allow_write = allow_write
         self._seen: dict[Path, tuple[str, bool]] = {}
         self._lock = RLock()
+        self._recycler = recycler
+        self._grants: dict[Path, tuple[os.stat_result, str]] = {}
+        if allow_write and callable(recycler) and recyclable:
+            for raw, version in recyclable.items():
+                path = self._path(raw, False)
+                if not re.fullmatch("[0-9a-f]{64}", version):
+                    raise ValueError("Expected the initial fixture SHA-256")
+                self._grants[path] = (path.lstat(), version)
 
     def _path(self, raw: str, create: bool) -> Path:
         parts = raw.replace("\\", "/").split("/")
@@ -276,10 +297,47 @@ class FixtureTools:
                           f"{failures} files could not be read" if failures else "")
 
     def execute(self, call: ToolCall) -> ToolResult:
+        if call.name == RECYCLE_SPEC.name:
+            with self._lock:
+                return self._recycle(call)
         if call.name in ("read_files", "find_in_files"):
             with self._lock:
                 return self._batch(call)
         return self._file(call, _PAGE)
+
+    def _recycle(self, call: ToolCall) -> ToolResult:
+        """The exclusive workspace owner supplies one-shot grants and a recycle-only backend."""
+        raw = call.arguments.get("path")
+        refused = ToolResult(call.id, call.name, "", "rejected", "No matching original task copy")
+        if (not self.allow_write or not self._grants or self._recycler is None
+                or set(call.arguments) != {"path"} or not isinstance(raw, str)):
+            return refused
+        try:
+            path = self._path(raw, False)
+            grant = self._grants.get(path)
+            if grant is None:
+                return refused
+            original, version = grant
+            current = path.lstat()
+            if (not os.path.samestat(original, current) or current.st_size > _MAX_BYTES
+                    or _digest(path.read_bytes()) != version):
+                return refused
+        except (OSError, ValueError):
+            return refused
+        # Once delegated, no exception or retry can renew permission for this path.
+        self._grants.pop(path)
+        try:
+            confirmed = self._recycler(path)
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                if confirmed is True:
+                    self._seen.pop(path, None)
+                    return ToolResult(call.id, call.name, "Moved the original task copy to the recycle bin")
+        except Exception:
+            pass
+        return ToolResult(call.id, call.name, "", "failed", "Recycling could not be confirmed",
+                          side_effect_unknown=True)
 
     def _file(self, call: ToolCall, limit: int) -> ToolResult:
         spec = FILE_SPECS.get(call.name)
