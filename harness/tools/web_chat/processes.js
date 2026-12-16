@@ -278,7 +278,14 @@
     $('timeline').hidden = !$('conversation').hidden;
     $('to-chat').setAttribute('aria-current', chat ? 'page' : 'false');
     $('local').setAttribute('aria-current', chat ? 'false' : 'page');
-    if (chat && !frame.hasAttribute('src')) frame.src = '/?view=chat';
+    if (chat && !frame.hasAttribute('src')) {
+      // The console HTML may predate the dashboard when a server stays up during an update.
+      frame.addEventListener('load', () => {
+        const doc = frame.contentDocument;
+        if (doc?.getElementById('compose')) doc.body.classList.add('embedded-chat');
+      });
+      frame.src = '/?view=chat';
+    }
     const request = controller = new AbortController();
     const timeout = setTimeout(() => request.abort(), 15000);
     $('refresh').classList.add('busy');

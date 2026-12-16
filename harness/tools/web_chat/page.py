@@ -1627,9 +1627,7 @@ async function init() {
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
 }
-if (window.parent !== window && new URLSearchParams(location.search).get('view') === 'chat') {
-  document.body.classList.add('embedded-chat');
-} else {
+if (window.parent === window || new URLSearchParams(location.search).get('view') !== 'chat') {
   // __WEB_CHAT_WORKER_SLOTS_MODULE__
 }
 // __WEB_CHAT_TRAJECTORY_MODULE__
