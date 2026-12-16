@@ -191,6 +191,12 @@ class Trio:
         return not self.exclusion
 
 
+def _same_task(a: Trial, b: Trial) -> bool:
+    """After pairing all clients, compare the task and judge independently of its position."""
+    return (all(_same(a.start[k], b.start[k]) for k in _INPUTS if k not in ("batch", "prompt_sha"))
+            and all(a.grade[k] == b.grade[k] for k in ("judge_sha", "control_sha")))
+
+
 def stable_completion(rounds: list[Pair | Trio], side: str, *, expected: tuple[str, ...]) -> bool | None:
     """All predeclared repeats must be comparable, distinct and clean."""
     if (side not in ("oi", "cc", "cherry") or not isinstance(expected, tuple) or len(expected) < 2
@@ -206,9 +212,7 @@ def stable_completion(rounds: list[Pair | Trio], side: str, *, expected: tuple[s
         return None
     first = rounds[0].oi
     for pair in rounds[1:]:
-        if any(not _same(pair.oi.start[k], first.start[k]) for k in _INPUTS if k != "batch"):
-            return None
-        if any(pair.oi.grade[k] != first.grade[k] for k in ("judge_sha", "control_sha")):
+        if not _same_task(pair.oi, first) or not _same(pair.oi.start["prompt_sha"], first.start["prompt_sha"]):
             return None
         if isinstance(pair, Trio):
             if any(pair.cherry.start[k] != rounds[0].cherry.start[k] for k in (*_ENGINE, "runtime_sha")):
@@ -245,6 +249,11 @@ def _stage_evidence(item: Trial, first: Trial, inputs: set[str]) -> bool:
     return True
 
 
+def _passed_stage(target: Trial) -> bool:
+    return (target.clean is True and target.run["other_project_edits"] == 0
+            and target.run["end_product"] == target.grade["final_product"])
+
+
 def session_completion(stages: list[Trio], side: str, *, expected: tuple[str, ...]) -> bool | None:
     """Score a complete ordered session, separately from repeatability of a single task.
 
@@ -274,14 +283,35 @@ def session_completion(stages: list[Trio], side: str, *, expected: tuple[str, ..
             member = getattr(stage, key)
             if not _stage_evidence(member, getattr(stages[0], key), inputs[key]):
                 return None
-        target = getattr(stage, side)
-        if (not target.clean or target.run["other_project_edits"]
-                or target.run["end_product"] != target.grade["final_product"]):
+        if not _passed_stage(getattr(stage, side)):
             passed = False
         history.append((task, start["prompt_sha"], start["input_sha"]))
     if len({getattr(stages[0], k).run["session_digest"] for k in clients}) != len(clients):
         return None
     return passed
+
+
+def _independent_runs(sessions: list[list[Trio]]) -> bool:
+    """Check owner and profile identities across already validated sessions."""
+    profiles: dict[str, str] = {}
+    owners: set[str] = set()
+    runs: set[str] = set()
+    for stages in sessions:
+        for client in ("cc", "cherry"):
+            owner = getattr(stages[0], client).run["session_digest"]
+            if owner in owners:
+                return False
+            owners.add(owner)
+        for stage in stages:
+            run_id = stage.oi.run.get("run_digest")
+            if not _digest(run_id) or run_id in runs:
+                return False
+            runs.add(run_id)
+            for client in ("oi", "cc", "cherry"):
+                profile = getattr(stage, client).run.get("profile_sha")
+                if not _digest(profile) or profile != profiles.setdefault(client, profile):
+                    return False
+    return True
 
 
 def stable_session_completion(sessions: list[list[Trio]], side: str, *,
@@ -298,32 +328,57 @@ def stable_session_completion(sessions: list[list[Trio]], side: str, *,
         raise ValueError("Expected distinct session batches")
     if len(sessions) != len(batches):
         return None
-    passed = True
-    profiles: dict[str, str] = {}
-    owners: set[str] = set()
-    runs: set[str] = set()
-    for stages in sessions:
-        complete = session_completion(stages, side, expected=expected)
-        if complete is None:
-            return None
-        passed = passed and complete
-        for client in ("cc", "cherry"):
-            owner = getattr(stages[0], client).run["session_digest"]
-            if owner in owners:
-                return None
-            owners.add(owner)
-        for stage in stages:
-            run_id = stage.oi.run.get("run_digest")
-            if not _digest(run_id) or run_id in runs:
-                return None
-            runs.add(run_id)
-            for client in ("oi", "cc", "cherry"):
-                profile = getattr(stage, client).run.get("profile_sha")
-                if not _digest(profile) or profile != profiles.setdefault(client, profile):
-                    return None
+    outcomes = [session_completion(stages, side, expected=expected) for stages in sessions]
+    if None in outcomes or not _independent_runs(sessions):
+        return None
+    passed = all(outcomes)
     for repeats in zip(*sessions, strict=True):
         result = stable_completion(list(repeats), side, expected=batches)
         if result is None:
             return None
         passed = passed and result
     return passed
+
+
+def session_order_results(sessions: list[list[Trio]], side: str, *,
+                          orders: Mapping[str, tuple[str, ...]],
+                          prompts: Mapping[tuple[str, int], str]) -> dict[str, tuple[bool, ...]] | None:
+    """Match tasks across distinct planned orders without treating their histories as identical.
+
+    The host derives prompts[(task, one-based position)] from the same frozen source
+    and wrapper before dispatch. Return each task's outcomes in declared batch order.
+    """
+    if (side not in ("oi", "cc", "cherry") or not isinstance(orders, Mapping) or len(orders) < 2
+            or any(not isinstance(b, str) or not b.strip() or not isinstance(ids, tuple)
+                   or len(ids) < 2 or not all(isinstance(k, str) and k.strip() for k in ids)
+                   or len(set(ids)) != len(ids) for b, ids in orders.items())
+            or len(set(orders.values())) < 2 or len({frozenset(ids) for ids in orders.values()}) != 1):
+        raise ValueError("Expected one client and different permutations of the same distinct tasks")
+    if len(sessions) != len(orders) or not isinstance(prompts, Mapping):
+        return None
+    by_batch: dict[str, dict[str, bool]] = {}
+    first: dict[str, Trial] = {}
+    baseline = None
+    for stages in sessions:
+        if not stages or not isinstance(stages[0], Trio):
+            return None
+        batch = stages[0].oi.start.get("batch")
+        if not isinstance(batch, str) or batch not in orders or batch in by_batch:
+            return None
+        if session_completion(stages, side, expected=orders[batch]) is None:
+            return None
+        # session_completion already checks these fields within each session.
+        config = tuple(stages[0].cherry.start[k] for k in ("initial_workspace", *_ENGINE, "runtime_sha"))
+        if baseline is not None and baseline != config:
+            return None
+        baseline = config
+        by_batch[batch] = {}
+        for i, stage in enumerate(stages, 1):
+            task = stage.oi.start["id"]
+            if (prompts.get((task, i)) != stage.oi.start["prompt_sha"]
+                    or not _same_task(stage.oi, first.setdefault(task, stage.oi))):
+                return None
+            by_batch[batch][task] = _passed_stage(getattr(stage, side))
+    if not _independent_runs(sessions):
+        return None
+    return {task: tuple(by_batch[b][task] for b in orders) for task in next(iter(orders.values()))}

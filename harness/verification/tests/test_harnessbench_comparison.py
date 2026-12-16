@@ -8,7 +8,8 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from adapters.harnessbench.comparison import (
-    Pair, Trial, Trio, session_completion, stable_completion, stable_session_completion,
+    Pair, Trial, Trio, session_completion, session_order_results, stable_completion,
+    stable_session_completion,
 )
 from adapters.harnessbench.evidence import Evidence
 from adapters.harnessbench.recording import sdk_session_api_deltas_ms
@@ -361,3 +362,83 @@ def test_late_overwrite_fails_only_owner_and_missing_later_evidence_wins():
     second[1] = Trio(*changed)
     assert session_completion(second, "oi", expected=("one", "two")) is True
     assert _score([first, second]) is None
+
+
+def _by_order(orders):
+    prompts, sessions = {}, []
+    for number, (batch, ids) in enumerate(orders.items(), 1):
+        initial = _session(number)
+        stages, history = [], []
+        for i, task in enumerate(ids, 1):
+            prompt = hashlib.sha256(f"{i}/{len(ids)} {task}".encode()).hexdigest()
+            prompts[task, i] = prompt
+            inputs = hashlib.sha256(task.encode()).hexdigest()
+            members = []
+            for side in ("oi", "cc", "cherry"):
+                t = getattr(initial[0], side)
+                start = dict(t.start, id=task, batch=batch, sequence=i, prompt_sha=prompt,
+                             input_sha=inputs, input_id=f"{i:064x}")
+                run = dict(t.run, run_digest=f"{number*100+i:064x}")
+                members.append(replace(t, start=start, run=run, preceding=tuple(history)))
+            stages.append(Trio(*members))
+            history.append((task, prompt, inputs))
+        sessions.append(stages)
+    return sessions, prompts
+
+
+@given(st.permutations(("a", "b", "c", "d")), st.sampled_from(("oi", "cc", "cherry")),
+       st.lists(st.booleans(), min_size=8, max_size=8))
+def test_reordered_outcomes_are_matched_by_task_not_position(first, side, passes):
+    orders = {"b1": tuple(first), "b2": tuple(reversed(first))}
+    sessions, prompts = _by_order(orders)
+    for n, stages in enumerate(sessions):
+        for i, stage in enumerate(stages):
+            t = getattr(stage, side)
+            item = replace(t, grade=dict(t.grade, passed=passes[4*n+i]))
+            stages[i] = replace(stage, **{side: item})
+    assert session_order_results(sessions[::-1], side, orders=orders, prompts=prompts) == {
+        task: (passes[i], passes[7-i]) for i, task in enumerate(first)}
+    assert stable_session_completion(sessions, side, expected=tuple(first), batches=tuple(orders)) is None
+
+
+def test_order_change_keeps_isolation_failures_with_their_owner():
+    orders = {"b1": ("one", "two"), "b2": ("two", "one")}
+    sessions, prompts = _by_order(orders)
+    row = sessions[1][0]
+    sessions[1][0] = replace(row, cc=replace(row.cc, run=dict(row.cc.run, other_project_edits=1)),
+                             oi=replace(row.oi, grade=dict(row.oi.grade, final_product="0"*64)))
+    for side in ("oi", "cc", "cherry"):
+        assert session_order_results(sessions, side, orders=orders, prompts=prompts) == {
+            "one": (True, True), "two": (True, side == "cherry")}
+    # A known failure must never hide missing evidence later in the session.
+    prompts.pop(("one", 2))
+    assert session_order_results(sessions, "oi", orders=orders, prompts=prompts) is None
+
+
+@pytest.mark.parametrize("key,value", [
+    ("input_sha", "3"*64), ("reseed", 1), ("prompt_sha", "7"*64), ("call_limit", 5),
+    ("judge_sha", "0"*64), ("control_sha", "1"*64),
+])
+def test_order_change_rejects_drift_shared_by_all_clients(key, value):
+    orders = {"b1": ("one", "two"), "b2": ("two", "one")}
+    sessions, prompts = _by_order(orders)
+    row = sessions[1][-1]
+    field = "start" if key in row.oi.start else "grade"
+    sessions[1][-1] = Trio(*(replace(t, **{field: {**getattr(t, field), key: value}})
+                             for t in (row.oi, row.cc, row.cherry)))
+    assert session_completion(sessions[1], "oi", expected=orders["b2"]) is True
+    assert session_order_results(sessions, "oi", orders=orders, prompts=prompts) is None
+
+
+def test_reordered_plan_rejects_duplicates_and_reused_evidence():
+    orders = {"b1": ("one", "two"), "b2": ("two", "one")}
+    sessions, prompts = _by_order(orders)
+    for second in [("one", "two"), ("one", "one"), ("two", "three"), ("one",)]:
+        with pytest.raises(ValueError):
+            session_order_results(sessions, "oi", orders=dict(orders, b2=second), prompts=prompts)
+    for group in [sessions[:1], sessions[:1]*2, [sessions[0], sessions[1][:-1]]]:
+        assert session_order_results(group, "oi", orders=orders, prompts=prompts) is None
+    row = sessions[1][0]
+    run = dict(row.oi.run, run_digest=sessions[0][1].oi.run["run_digest"])
+    sessions[1][0] = replace(row, oi=replace(row.oi, run=run))
+    assert session_order_results(sessions, "cc", orders=orders, prompts=prompts) is None
