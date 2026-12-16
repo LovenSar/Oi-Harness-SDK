@@ -170,6 +170,54 @@ class _VariantCapAndUnknownTools:
 
 
 class RepeatedFailingCallTests(unittest.TestCase):
+    def _check_after_edit(self, outputs, *, edit="write", status="failed", code=1, error="check failed"):
+        class Executor:
+            def execute(self, call):
+                if call.name == "check":
+                    return ToolResult(call.id, call.name, next(messages), status,
+                                      error, exit_code=code)
+                if edit == "uncertain":
+                    return ToolResult(call.id, call.name, "", "failed", "unknown", side_effect_unknown=True)
+                if edit == "failed":
+                    return ToolResult(call.id, call.name, "", "failed", "unchanged")
+                return ToolResult(call.id, call.name, "done")
+
+        messages = iter(outputs)
+        script = [[_call("first", "check")]]
+        for i in range(1, len(outputs)):
+            script += [[_call(f"e{i}", "edit")], [_call(f"v{i}", "check")]]
+        change = ToolSpec("edit", effect=ToolEffect.READ if edit == "read" else ToolEffect.WRITE,
+                          capabilities=("shell.exec" if edit == "shell" else "filesystem.write",))
+        specs = {"edit": change, "check": ToolSpec("check", effect=ToolEffect.WRITE)}
+        model = _ScriptedCallModel(script)
+        runtime = AgentRuntime(model, Executor(), [], policy=AllowAllPolicy(), tool_specs=specs,
+                               max_turns=len(script))
+        result = runtime.run()
+        return result.status, model.calls
+
+    def test_new_diagnostic_after_file_change_is_progress(self):
+        self.assertEqual(self._check_after_edit(["line 3", "line 8", "line 12"]),
+                         (RunStatus.MAX_TURNS, 5))
+
+    def test_unchanged_or_recurrent_diagnostic_still_stops(self):
+        self.assertEqual(self._check_after_edit(["A", "A"]), (RunStatus.RUNTIME_ERROR, 3))
+        self.assertEqual(self._check_after_edit(["A", "A"], error=""), (RunStatus.RUNTIME_ERROR, 3))
+        self.assertEqual(self._check_after_edit(["A", "B", "A"]), (RunStatus.RUNTIME_ERROR, 5))
+
+    def test_only_confirmed_file_writes_can_explain_changed_check_output(self):
+        for edit in ("read", "shell", "failed"):
+            with self.subTest(edit=edit):
+                self.assertEqual(self._check_after_edit(["A", "B"], edit=edit),
+                                 (RunStatus.RUNTIME_ERROR, 3))
+        self.assertEqual(self._check_after_edit(["A", "B"], edit="uncertain"),
+                         (RunStatus.NEEDS_RECONCILIATION, 2))
+
+    def test_file_change_does_not_clear_rejections_or_missing_exit_evidence(self):
+        for status, code in (("rejected", 1), ("failed", None), ("failed", 0)):
+            with self.subTest(status=status, code=code):
+                self.assertEqual(self._check_after_edit(["A", "B"], status=status, code=code),
+                                 (RunStatus.RUNTIME_ERROR, 3))
+
     def test_repeating_a_failed_call_stops_the_run(self):
         model = _AlwaysSameCallModel()
         tools = _RejectingTools()

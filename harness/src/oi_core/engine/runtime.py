@@ -60,7 +60,7 @@ from .adapters import (
 )
 from .context_prep import ContextPrepMixin
 from .hooks import CheckpointHookContext
-from .loop import RunLoopMixin
+from .loop import RunLoopMixin, _CallFailures
 from .tools import ToolExecutionMixin
 
 
@@ -638,7 +638,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._turns_seen = 0
         # Deterministic failures keyed by normalized failure-name bucket and args.
         # Unknown-tool names share a bucket; other tools keep their registered name.
-        self._failing_calls: dict[tuple[tuple[str, str], str], str] = {}
+        self._file_revision = 0
+        self._failing_calls: dict[tuple[tuple[str, str], str], _CallFailures] = {}
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""

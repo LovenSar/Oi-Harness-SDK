@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from ..context import (
 )
 from ..context._core import payload_utf8_bytes
 from ..transport.json_codec import dumps
+from ..tools import ToolEffect
 from ..contracts import (
     MAX_CALLS_PER_RESPONSE,
     ModelRequestContext,
@@ -123,6 +125,24 @@ def _deadline_remaining_seconds(deadline: Any) -> float | None:
     if not math.isfinite(remaining):
         return None
     return round(max(0.0, remaining), 3)
+
+
+@dataclass
+class _CallFailures:
+    """Retain diagnostic digests, never the command output itself."""
+    revision: int
+    seen: set[bytes] = field(default_factory=set)
+
+    def observe(self, revision: int, result: ToolResult) -> bool:
+        if (result.status != "failed" or type(result.exit_code) is not int or not result.exit_code
+                or not isinstance(result.output, str) or not result.output.strip() or revision <= self.revision):
+            return False
+        digest = sha256(result.output.encode("utf-8", "replace")).digest()
+        if digest in self.seen:
+            return False
+        self.seen.add(digest)
+        self.revision = revision
+        return True
 
 
 @dataclass
@@ -1806,26 +1826,33 @@ class RunLoopMixin:
                                results: list[ToolResult]) -> str | None:
         """Bound deterministic refusals and exact execution-failure repeats.
 
-        An exact failure-name bucket/argument repeat stops on its second
-        failure. Unknown-tool and policy rejections share their normal buckets;
+        A completed file write can change the result of a check. Only a
+        nonzero exit with a previously unseen diagnostic after such a write
+        is new evidence. Rejections never qualify for this exception.
+        Unknown-tool and policy rejections share their normal buckets;
         a refusal bucket admits at most
         MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL distinct argument sets in this
         run. Execution failures are different: a failing command or missing
         file may succeed with different arguments, so those results are cached
-        only for an exact repeat and never count toward the variant cap.
+        for repeats and never count toward the variant cap.
         Infrastructure failures (``not_started``) and unknown effects are not
         cached; unknown effects still take reconciliation priority.
         """
         arguments_by_id = {call.id: call.arguments for call in calls}
         for result in results:
+            if result.status == "completed" and not result.side_effect_unknown and not result.error:
+                spec = self.tool_specs.get(result.name)
+                if (spec and spec.effect == ToolEffect.WRITE and "filesystem.write" in spec.capabilities
+                        and not spec.read_only and result.exit_code in (None, 0)):
+                    self._file_revision += 1
+                continue
             if result.status not in {"rejected", "failed"}:
                 continue
             if result.side_effect_unknown:
                 continue
-            if not result.error:
-                continue
+            error = result.error or result.status
             if (result.status == "rejected"
-                    and result.error.startswith("Error: unknown tool ")):
+                    and error.startswith("Error: unknown tool ")):
                 failure_name = _UNKNOWN_TOOL_FAILURE_BUCKET
             else:
                 failure_name = ("tool", result.name)
@@ -1833,9 +1860,13 @@ class RunLoopMixin:
                    _call_arguments_key(arguments_by_id.get(result.call_id)))
             previous = self._failing_calls.get(key)
             if previous is not None:
+                if previous.seen and previous.observe(self._file_revision, result):
+                    continue
                 return (f"the model repeated a tool call that already failed: "
-                        f"{result.name}: {result.error}")[:1000]
-            self._failing_calls[key] = result.error
+                        f"{result.name}: {error}")[:1000]
+            record = _CallFailures(-1)
+            record.observe(self._file_revision, result)
+            self._failing_calls[key] = record
             if result.status != "rejected":
                 continue
             distinct_failures = sum(
@@ -1844,7 +1875,7 @@ class RunLoopMixin:
             if distinct_failures >= MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL:
                 return (f"the model produced {distinct_failures} distinct rejected "
                         f"argument sets for tool {result.name}; stopping: "
-                        f"{result.error}")[:1000]
+                        f"{error}")[:1000]
         return None
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({
