@@ -60,7 +60,8 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
 仅当运行器提供独立的 Python 沙箱时才注册 <code>PYTHON_SPEC</code>，通过
 <code>run_python(call, sandbox)</code> 调用该解释器。不可把这个回调绑定到宿主机 Shell。
 回调按 POSIX 参数规则解析。工具接受 Python 命令，也能将以 <code>import</code>、
-<code>from … import</code> 或 <code>print()</code> 开头的源码作为一个参数交给隔离解释器。
+<code>from … import</code>、<code>print()</code>、单个变量赋值或函数定义开头的源码
+作为一个参数交给隔离解释器。其余源码请显式使用 <code>python -c</code> 或脚本文件。
 失败时保留输出首尾，便于查看末尾异常。资源耗尽时可改用小样例验证正确性，
 性能结论仍须来自完整基准的独立判题。
 

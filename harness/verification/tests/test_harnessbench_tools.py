@@ -265,6 +265,11 @@ def test_python_interpreter_interrupt_is_not_success():
     "from pathlib import(Path)\nprint(Path('a'))",
     "from math import*\nprint(floor(2.5))",
     """print("don't split ; && $()")""",
+    "value = 'abc'\nprint(value * 2)",
+    "数据_1={'a': \"don't split; &&\"}\nprint(数据_1)",
+    "def add(a, b):\n    return a + b\nprint(add(1, 2))",
+    "async def check():\n    return 1",
+    "\r\n \r\nvalue = 42\nprint(value)",
 ])
 def test_source_remains_one_interpreter_argument(source):
     commands = []
@@ -277,7 +282,22 @@ def test_source_remains_one_interpreter_argument(source):
     assert r.status == "completed" and commands == [["python", "-c", source]]
 
 
-@pytest.mark.parametrize("source", ["ls -la", "echo hi", "pythonish", "printable", "import x\x00"])
+@given(st.text(alphabet="a' \n\\\"$;界", max_size=128))
+@settings(max_examples=50, database=None)
+def test_source_assignments_roundtrip_without_shell_splitting(text):
+    code = f"value = {text!r}\nprint(value)"
+    commands = []
+
+    def capture(cmd):
+        commands.append(shlex.split(cmd))
+        return 0, ""
+
+    result = run_python(ToolCall("r", "run_python", {"command": code}), capture)
+    assert result.status == "completed" and commands == [["python", "-c", code]]
+
+
+@pytest.mark.parametrize("source", ["ls -la", "echo hi", "pythonish", "printable", "import x\x00",
+                                    "x == 1", "1name = 3", "definitely", "def f", "echo x=5"])
 def test_unknown_interpreter_forms_are_rejected(source):
     r = run_python(ToolCall("r", "run_python", {"command": source}),
                    lambda _: pytest.fail("unexpected interpreter call"))

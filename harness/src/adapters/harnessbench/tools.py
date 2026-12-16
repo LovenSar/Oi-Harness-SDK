@@ -51,10 +51,13 @@ GUIDANCE = (
 )
 PYTHON_GUIDANCE = (
     "Use run_python(command) for checks, e.g. python file.py, python -c \"...\", "
-    "or Python source starting with import, from or print(). "
+    "or Python source starting with import, from, print(), a variable assignment or def. "
     "Only Python is supported. For file discovery use list_dir or Python pathlib."
 )
-_SOURCE_START = re.compile(r"(?:import\s+\w|from\s+[\w.]+\s+import\b|print\s*\()")
+_SOURCE_START = re.compile(
+    r"(?:import\s+\w|from\s+[\w.]+\s+import\b|print\s*\("
+    r"|[^\W\d]\w*[ \t]*=(?!=)|(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*\()"
+)
 BATCH_GUIDANCE = (
     "For facts or values scattered across files, start with find_in_files(paths,text) "
     "using a distinctive literal from the request. Check the finished result against the "
@@ -383,10 +386,13 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
     command = call.arguments.get("command")
     if call.name != PYTHON_SPEC.name or not isinstance(command, str) or "\x00" in command:
         return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
-    if _SOURCE_START.match(command.lstrip()):
+    source = command.lstrip()
+    if _SOURCE_START.match(source):
         # The fixture interpreter parses a POSIX-style argv. Pass the whole
-        # source as one argument without executing or compiling it on the host.
-        command = "python -c " + shlex.quote(command.lstrip())
+        # source as one argument. Keep blank lines for diagnostic line numbers,
+        # while still accepting whitespace before the first statement.
+        prefix = command[:len(command) - len(source)].rstrip(" \t")
+        command = "python -c " + shlex.quote(prefix + source)
     elif command.split(maxsplit=1)[:1] not in (["python"], ["python3"], ["py"]):
         return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
     try:
