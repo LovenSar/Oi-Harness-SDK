@@ -236,3 +236,37 @@ Router 的监督循环、题板与命令模板仍按旧仓库路径调用 `tools
 5. 原有假文本 WAL 归档测试保留通过，文本 `runtime.sqlite3` 与 `runtime.sqlite3-wal` 均原样归档。
 6. 首轮只读复核指出两处 HIGH 阻断：Worker 终止失败被吞掉后误报完成，以及并发读事务下关闭路径可能等待到 5 秒 busy timeout。修复后，终止失败会保留可重试状态并抛出 `WorkerTerminationError`，关闭检查点默认使用 0 秒等待并恢复原 `busy_timeout`；第二轮只读复核确认两处阻断关闭，未发现新的阻断项，`git diff --check` 通过。本轮仅提交 WAL 生命周期修复与对应性能记录，不提交备份、日志或凭据，不 push。
 
+## 迭代 5：Worker 池与远程三槽解耦（修改前/实施记录）
+
+### 修改前记录
+
+- 页面 `67055` 的历史基线为 TSecBench v1 满分 `23000 / 23000`、`74 / 74` Flag、`63 / 63` 题。该轮 `started_at=2026-12-16T00:07:33+08:00`；60 分钟截止 `01:07:33` 时已记录 62 条得分事件、累计 `22500`；最后 500 分在 `01:08:15` 取得，比截止时间晚约 42 秒。
+- 迭代 4 的组件采样记录 Worker 单体常驻内存约 `54.4–62.9 MB`。改造前 `MAX_WORKER_SLOTS=5`、`MIN_RESERVE_WORKERS=2`，活跃租约上限从 Worker 数推导；Scheduler 与 Supervisor 也要求 Worker 池给租约至少留下两个槽位，导致本地/离线并发不能按机器资源扩展。
+- 平台任务仍要求远程同时最多 3 道活跃题目。本轮保留远程上限 3，给每个本地 Worker 采用默认 256MB 保守预留，并把本地 Worker 池上限设为 64。
+
+### 实施记录
+
+1. `MAX_ACTIVE_LEASES` 固定为 3；`MAX_WORKER_SLOTS` 设为 64，`DEFAULT_WORKER_SLOTS=5` 保留给直接构造。移除 `MIN_RESERVE_WORKERS` 与租约数之间的关系。RouterBoard、Scheduler、Supervisor 各自校验远程租约 1–3、本地 Worker 1–64。
+2. 新增 `capacity.py`：自动数量取逻辑 CPU、可用内存除以每 Worker 预留、64 三者的最小值且至少为 1；支持显式 1–64，`0/None` 自动。内存预留默认 256MB，`CTF_ROUTER_WORKER_MEMORY_MB` 只接受 64–65,536MB；探测缺失或失败时自动模式安全退到 1 个 Worker。决策包含请求值、有效值、CPU、内存预算、限制因素和探测来源，不包含环境变量原值。
+3. CLI 默认 `--workers 0`，同一容量决策传给 Scheduler、Supervisor 和结果/dry-run。本地 launcher 默认传 0 并原样传递合法的 1–64；平台启动链路不再固定传 5。Commander 提示按 brief 的 `max_workers/active_slots` 调度，不增加模型调用；状态快照、brief 和启动事件保留实际容量字段。
+4. Web 投影按安全快照中的 Worker 实际编号与 `max_workers` 动态输出，过滤非 `worker-1..worker-64` 编号、重复项与非 allowlist 字段；旧 5 槽及 worker_smoke 夹具继续兼容。租约上限读取安全的 `active_slots` 或 `lease_limit`。页面用 `createElement` 和 `textContent` 动态创建卡片，展示活跃租约上限与 Worker 总数。
+5. 容量探测依赖标准库 `os.cpu_count`（若可用则优先进程可用 CPU 数），可选 psutil `virtual_memory().available`，并提供 Windows `GlobalMemoryStatusEx` 和 Linux `/proc/meminfo` 回退；相关规范见 [Python os 文档](https://docs.python.org/3/library/os.html#os.cpu_count)、[psutil 内存文档](https://psutil.readthedocs.io/en/stable/#psutil.virtual_memory)、[Microsoft GlobalMemoryStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex) 与 [Linux proc 文档](https://www.kernel.org/doc/html/latest/filesystems/proc.html)。
+
+### 本轮 Binary Rubric 与验证结果
+
+| # | 验收项 | 结果 |
+|---|---|---:|
+| 1 | 容量纯计算同时受 CPU、可用内存、64 上限约束；显式覆盖、环境值校验与探测失败回退有测试。 | 1 |
+| 2 | RouterBoard、Scheduler、Supervisor 的 Worker 范围与 1–3 远程租约范围相互独立；6、12、64 Worker 与单 Worker 调试可用，租约大于 3 拒绝。 | 1 |
+| 3 | CLI 自动解析结果被 Scheduler、Supervisor、正式结果和 dry-run 共用；本地启动传递 0、12、64 时不截断到 5。 | 1 |
+| 4 | 状态快照与 Commander brief 显示实际 Worker 数和远程活跃槽，Commander 文案不再假定 5 个 Worker。 | 1 |
+| 5 | Web 投影安全输出 8、12 个 Worker，限制编号与字段；页面响应长度动态、租约上限动态且卡片文本经 `textContent` 写入。 | 1 |
+| 6 | 指定 7 个定向测试文件及 Commander 测试最终全部通过。 | 1 |
+| 7 | 一小时真实 TSecBench 得分验收。 | 0（本轮未启动真实平台实例，仍待实测） |
+| 8 | 63 题 Router 集成模拟在五 Worker 夹具下到达预期完成条件。 | 0（既有失败，本轮复跑仍未通过） |
+
+- 最终命令设置 `PYTHONPATH=C:\work\Oi-CTF-Harness\harness\src`，运行 `test_ctf_router_slots.py`、`test_ctf_router_runtime.py`、`test_web_chat_worker_slots.py`、`test_local_chat_router.py`、`test_local_chat_platform.py`、`test_ctf_router_entrypoint.py`、`test_ctf_router_commander.py`：`254 passed in 9.18s`。首轮曾有 1 条页面测试仍检查旧 JS 变量名，修正断言后复跑通过；测试进程另输出一条 requests 依赖版本警告。
+- 受 `MAX_WORKER_SLOTS` 扩大影响的 63 题集成夹具已改为显式使用兼容默认值 5，保持原模拟负载。单独运行 `test_63_challenge_router_simulation` 仍失败：达到 300 次循环上限后未触发期望完成条件，未完成列表仍包含 E09 与 H01–H08，活动租约为 H01–H03。该用例在本日志既有记录中已于干净 `014a6fe` 快照失败，原因是开局排序调整后测试仍假设 E09 会进入开局租约；本轮复跑保留为 0，未将其计作本改造通过项。
+- 当前环境只读自动探测结果：16 个逻辑 CPU、可用内存 10,000MB、每 Worker 预留 256MB，内存上限 39 个；最终容量为 16，限制因素为 CPU。该机器数值只记录在验收数据中，没有写死在公式或代码。
+- 当前记录只证明容量逻辑、入口传递与页面投影的定向测试；真实机器的满分时间目标，以及 Linux `/proc` 与 Windows API 后备探测分支未在本轮实测。
+

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from adapters.ctf.ctf_router.board import RouterBoard
 from adapters.ctf.ctf_router.contracts import (
-    Challenge, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS,
+    Challenge, DEFAULT_WORKER_SLOTS, MAX_ACTIVE_LEASES,
 )
 from adapters.ctf.ctf_router.scheduler import Scheduler
 from adapters.ctf.ctf_router.supervisor import RouterSupervisor
@@ -227,12 +227,12 @@ class RouterSimulation:
 
     def _build_supervisor(self) -> RouterSupervisor:
         scheduler = Scheduler(self.board, lease_limit=MAX_ACTIVE_LEASES,
-                              worker_slots=MAX_WORKER_SLOTS)
+                              worker_slots=DEFAULT_WORKER_SLOTS)
         verifier = FlagVerifier(self.board, self.platform)
         return RouterSupervisor(
             self.board, scheduler, self.platform, verifier, self.worker,
             clock=self.clock, sleep=lambda _seconds: None,
-            active_slots=MAX_ACTIVE_LEASES, max_workers=MAX_WORKER_SLOTS,
+            active_slots=MAX_ACTIVE_LEASES, max_workers=DEFAULT_WORKER_SLOTS,
             work_root=self.work_root)
 
     def tick(self):

@@ -1,4 +1,4 @@
-"""Safe, fixed-shape projection of the local CTF Router status snapshot."""
+"""Safe, bounded projection of the local CTF Router status snapshot."""
 from __future__ import annotations
 
 import math
@@ -11,7 +11,8 @@ from adapters.ctf.ctf_router.contracts import (
     MAX_WORKER_SLOTS,
 )
 
-_WORKER_IDS = tuple(f"worker-{index}" for index in range(1, MAX_WORKER_SLOTS + 1))
+_LEGACY_WORKER_COUNT = 5
+_WORKER_ID = re.compile(r"worker-(?:[1-9]|[1-5][0-9]|6[0-4])\Z")
 _WORKER_STATES = frozenset({
     "idle", "starting", "running", "scouting", "leased", "waiting",
     "paused", "completed", "failed", "stopped", "error", "unknown",
@@ -76,6 +77,31 @@ def _slot(worker_id: str, state: str) -> dict[str, Any]:
     }
 
 
+def _worker_ids_and_map(raw_workers: Any, declared_count: Any = None
+                        ) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    highest = 0
+    if isinstance(raw_workers, list):
+        for item in raw_workers:
+            if not isinstance(item, dict):
+                continue
+            worker_id = item.get("worker_id")
+            if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
+                continue
+            if worker_id in by_id:
+                continue
+            by_id[worker_id] = item
+            highest = max(highest, int(worker_id.removeprefix("worker-")))
+
+    declared = _safe_integer(declared_count, minimum=1,
+                             maximum=MAX_WORKER_SLOTS)
+    # A legacy snapshot without max_workers represented a five-slot pool.
+    # Higher observed Worker ids still reveal a larger pool and are retained.
+    count = max(declared or _LEGACY_WORKER_COUNT, highest)
+    count = min(MAX_WORKER_SLOTS, max(1, count))
+    return [f"worker-{index}" for index in range(1, count + 1)], by_id
+
+
 def _empty_view(status: str, reason: str, slot_state: str) -> dict[str, Any]:
     return {
         "status": status,
@@ -83,9 +109,11 @@ def _empty_view(status: str, reason: str, slot_state: str) -> dict[str, Any]:
         "source": _SOURCE,
         "age_seconds": None,
         "active_leases": None,
-        "lease_limit": MAX_ACTIVE_LEASES,
+        "lease_limit": None,
         "tick": None,
-        "workers": [_slot(worker_id, slot_state) for worker_id in _WORKER_IDS],
+        "max_workers": _LEGACY_WORKER_COUNT,
+        "workers": [_slot(f"worker-{index}", slot_state)
+                    for index in range(1, _LEGACY_WORKER_COUNT + 1)],
     }
 
 
@@ -100,17 +128,13 @@ def _project_worker_smoke(snapshot: dict[str, Any]) -> dict[str, Any]:
 
     raw_workers = snapshot.get("workers")
     has_worker_list = isinstance(raw_workers, list)
-    by_id: dict[str, dict[str, Any]] = {}
-    if has_worker_list:
-        for item in raw_workers:
-            if not isinstance(item, dict):
-                continue
-            worker_id = item.get("worker_id")
-            if worker_id in _WORKER_IDS and worker_id not in by_id:
-                by_id[worker_id] = item
+    worker_ids, by_id = _worker_ids_and_map(
+        raw_workers, _LEGACY_WORKER_COUNT)
+    worker_ids = [worker_id for worker_id in worker_ids
+                  if int(worker_id.removeprefix("worker-")) <= _LEGACY_WORKER_COUNT]
 
     workers: list[dict[str, Any]] = []
-    for worker_id in _WORKER_IDS:
+    for worker_id in worker_ids:
         raw = by_id.get(worker_id)
         if raw is None:
             workers.append(_slot(worker_id, "not_started"))
@@ -150,6 +174,7 @@ def _project_worker_smoke(snapshot: dict[str, Any]) -> dict[str, Any]:
         "active_leases": None,
         "lease_limit": None,
         "tick": None,
+        "max_workers": _LEGACY_WORKER_COUNT,
         "workers": workers,
     }
 
@@ -171,7 +196,7 @@ def _router_status(snapshot: dict[str, Any]) -> tuple[str, str | None]:
 
 
 def project_worker_slots(snapshot: Any) -> dict[str, Any]:
-    """Return only approved scalar telemetry and exactly five fixed slots."""
+    """Return approved scalar telemetry and up to 64 bounded Worker slots."""
     if not isinstance(snapshot, dict):
         return _empty_view("unavailable", "invalid_snapshot", "unavailable")
     if snapshot.get("source") == "worker_smoke":
@@ -187,17 +212,11 @@ def project_worker_slots(snapshot: Any) -> dict[str, Any]:
     else:
         missing_state = "missing"
 
-    by_id: dict[str, dict[str, Any]] = {}
-    if has_worker_list:
-        for item in workers_value:
-            if not isinstance(item, dict):
-                continue
-            worker_id = item.get("worker_id")
-            if worker_id in _WORKER_IDS and worker_id not in by_id:
-                by_id[worker_id] = item
+    worker_ids, by_id = _worker_ids_and_map(
+        workers_value, snapshot.get("max_workers"))
 
     workers: list[dict[str, Any]] = []
-    for worker_id in _WORKER_IDS:
+    for worker_id in worker_ids:
         raw = by_id.get(worker_id)
         if raw is None:
             workers.append(_slot(worker_id, missing_state))
@@ -235,6 +254,11 @@ def project_worker_slots(snapshot: Any) -> dict[str, Any]:
     age_seconds = _safe_seconds(snapshot.get("age_seconds"))
     tick = _safe_integer(snapshot.get("tick"))
     active_leases = _safe_integer(snapshot.get("active_leases"), maximum=MAX_ACTIVE_LEASES)
+    lease_limit = _safe_integer(
+        snapshot.get("active_slots"), minimum=1, maximum=MAX_ACTIVE_LEASES)
+    if lease_limit is None:
+        lease_limit = _safe_integer(
+            snapshot.get("lease_limit"), minimum=1, maximum=MAX_ACTIVE_LEASES)
 
     return {
         "status": status,
@@ -242,8 +266,9 @@ def project_worker_slots(snapshot: Any) -> dict[str, Any]:
         "source": _SOURCE,
         "age_seconds": age_seconds,
         "active_leases": active_leases,
-        "lease_limit": MAX_ACTIVE_LEASES,
+        "lease_limit": lease_limit,
         "tick": tick,
+        "max_workers": len(worker_ids),
         "workers": workers,
     }
 

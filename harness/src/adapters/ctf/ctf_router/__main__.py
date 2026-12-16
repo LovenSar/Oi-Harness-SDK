@@ -17,8 +17,13 @@ from urllib.parse import urlsplit
 from oi_core.orchestration import MailboxStore
 
 from adapters.ctf.ctf_router.board import RouterBoard
+from adapters.ctf.ctf_router.capacity import (
+    CapacityDecision, resolve_worker_capacity,
+)
 from adapters.ctf.ctf_router.commander import Commander, CommanderConfig
-from adapters.ctf.ctf_router.contracts import RouterError
+from adapters.ctf.ctf_router.contracts import (
+    DEFAULT_WORKER_SLOTS, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS, RouterError,
+)
 from adapters.ctf.ctf_router.ctfy import CtfyPlatformClient
 from adapters.ctf.ctf_router.import_session import import_sessions
 from adapters.ctf.ctf_router.platform import PlatformClient, PlatformError
@@ -36,8 +41,8 @@ API_STYLE_LEGACY = "legacy"
 API_STYLE_CTFY = "ctfy"
 API_STYLES = (API_STYLE_AUTO, API_STYLE_LEGACY, API_STYLE_CTFY)
 CTFY_HOST = "ctfy.io"
-DEFAULT_WORKERS = 5
-DEFAULT_ACTIVE_SLOTS = 3
+DEFAULT_WORKERS = DEFAULT_WORKER_SLOTS
+DEFAULT_ACTIVE_SLOTS = MAX_ACTIVE_LEASES
 DEFAULT_TICK_SECONDS = 2.0
 
 
@@ -84,8 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
         help=("single-agent session directory to import before the first tick; "
               "may be repeated; only structured facts/dossiers are imported"))
     parser.add_argument(
-        "--workers", type=int, default=DEFAULT_WORKERS,
-        help=f"worker count, at most 5; 0 uses the default (default: {DEFAULT_WORKERS})")
+        "--workers", type=_worker_count_arg, default=0,
+        help=("local Worker count: 0 automatically sizes from logical CPUs and "
+              f"available memory; explicit range is 1..{MAX_WORKER_SLOTS} "
+              "(default: auto; safety cap: 64)"))
     parser.add_argument(
         "--active-slots", type=int, default=DEFAULT_ACTIVE_SLOTS,
         help="platform active-instance slots (default: %(default)s)")
@@ -219,11 +226,28 @@ def _only_codes(value: str) -> set[str]:
     return {item.strip() for item in str(value or "").split(",") if item.strip()}
 
 
+def _worker_count_arg(value: str) -> int:
+    try:
+        workers = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("workers must be 0 or an integer in 1..64") from None
+    if not 0 <= workers <= MAX_WORKER_SLOTS:
+        raise argparse.ArgumentTypeError("workers must be 0 or an integer in 1..64")
+    return workers
+
+
+def _capacity_decision(args) -> CapacityDecision:
+    decision = getattr(args, "_worker_capacity_decision", None)
+    if isinstance(decision, CapacityDecision):
+        return decision
+    requested = getattr(args, "workers", 0)
+    decision = resolve_worker_capacity(requested)
+    setattr(args, "_worker_capacity_decision", decision)
+    return decision
+
+
 def _effective_workers(args) -> int:
-    workers = int(getattr(args, "workers", 0) or 0)
-    if workers <= 0:
-        return DEFAULT_WORKERS
-    return max(1, min(DEFAULT_WORKERS, workers))
+    return _capacity_decision(args).effective
 
 
 def _build_platform(args, token: str):
@@ -268,8 +292,10 @@ def _run_list_remote(args, token: str, style: str, token_env: str) -> int:
 
 def _run_router(board: RouterBoard, args, token: str) -> dict:
     seeded = import_sessions(board, args.seed_session) if args.seed_session else []
+    capacity = _capacity_decision(args)
+    effective_workers = capacity.effective
     scheduler = Scheduler(board, lease_limit=args.active_slots,
-                          worker_slots=_effective_workers(args),
+                          worker_slots=effective_workers,
                           budget_scale=args.budget_scale)
     platform = _build_platform(args, token)
     verifier = FlagVerifier(board, platform)
@@ -302,12 +328,13 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
     try:
         supervisor = RouterSupervisor(
             board, scheduler, platform, verifier, executor,
-            tick_seconds=args.tick, max_workers=args.workers,
+            tick_seconds=args.tick, max_workers=effective_workers,
             active_slots=args.active_slots, work_root=args.work_root,
             worker_timeout_seconds=args.worker_timeout,
             status_path=status_path, keep_alive=True,
             commander=commander, commander_interval=args.commander_interval,
             reviewer=reviewer, reviewer_interval=args.reviewer_interval,
+            worker_capacity=capacity,
             mailbox=mailbox)
 
         def _request_stop(_signum, _frame):
@@ -330,8 +357,9 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
     result["db"] = str(board.path)
     result["platform"] = platform.base_url
     result["api_style"] = _resolve_api_style(args)
-    result["worker_slots"] = _effective_workers(args)
-    result["worker_auto_sizing"] = int(getattr(args, "workers", 0) or 0) <= 0
+    result["worker_slots"] = effective_workers
+    result["worker_auto_sizing"] = capacity.source == "auto"
+    result["capacity_decision"] = capacity.to_dict()
     result["active_slots"] = args.active_slots
     result["status_path"] = str(status_path)
     result["seeded_sessions"] = seeded
@@ -379,10 +407,12 @@ def _worker_platform_environment(args, token: str, *, style: str,
 
 def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
                      token_env: str, api_style: str) -> dict:
+    capacity = _capacity_decision(args)
+    effective_workers = capacity.effective
     challenges = board.list_challenges()
     by_status = Counter(challenge.status for challenge in challenges)
     scheduler = Scheduler(board, lease_limit=args.active_slots,
-                          worker_slots=_effective_workers(args),
+                          worker_slots=effective_workers,
                           budget_scale=args.budget_scale)
     next_candidates = [challenge.code for challenge in
                        scheduler.next_candidates(limit=args.active_slots)]
@@ -397,8 +427,9 @@ def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
         "challenges": len(challenges),
         "by_status": dict(sorted(by_status.items())),
         "next_candidates": next_candidates,
-        "worker_slots": _effective_workers(args),
-        "worker_auto_sizing": int(getattr(args, "workers", 0) or 0) <= 0,
+        "worker_slots": effective_workers,
+        "worker_auto_sizing": capacity.source == "auto",
+        "capacity_decision": capacity.to_dict(),
         "active_slots": args.active_slots,
         "tick_seconds": args.tick,
         "worker_timeout_seconds": args.worker_timeout,

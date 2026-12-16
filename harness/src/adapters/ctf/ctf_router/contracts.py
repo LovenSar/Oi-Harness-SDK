@@ -8,13 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-# Router-wide limits. At least ``MIN_RESERVE_WORKERS`` of the worker slots
-# stay out of the active-lease pool for handoff and replacement work.
-MIN_RESERVE_WORKERS = 2
-MAX_WORKER_SLOTS = 5
-# Default active-lease limit and backward-compatible alias. Callers that need
-# a smaller pool configure ``lease_limit``/``active_slots`` explicitly.
-MAX_ACTIVE_LEASES = MAX_WORKER_SLOTS - MIN_RESERVE_WORKERS
+# Local Worker capacity and remote platform leases are independent limits.
+MAX_WORKER_SLOTS = 64
+DEFAULT_WORKER_SLOTS = 5
+MAX_ACTIVE_LEASES = 3
 DEFAULT_TOOL_CALL_BUDGET = 60
 DEFAULT_INPUT_TOKEN_BUDGET = 200_000
 DEFAULT_LEASE_TTL_SECONDS = 900

@@ -4,8 +4,8 @@ The supervisor is the only component allowed to call platform lifecycle
 endpoints. Ordering rules:
 
 - acquire a lease before ``platform.start``; a failed start releases it;
-- at most ``active_slots`` challenges hold leases; at least
-  ``MIN_RESERVE_WORKERS`` of the ``max_workers`` slots stay in reserve;
+- at most ``active_slots`` challenges hold remote leases; local Worker
+  capacity is independent of this platform limit;
 - one challenge has at most one active worker;
 - solved, closed, or parked challenges are closed on the platform and refill
   in the same tick;
@@ -37,6 +37,9 @@ from adapters.ctf.router_vpn import (
     resolve_vpn_address, resolve_vpn_host, rewrite_wireguard_endpoint,
     teardown_vpn_tunnels, vpn_dns_server, vpn_pending,
 )
+from adapters.ctf.ctf_router.capacity import (
+    CapacityDecision, resolve_worker_capacity,
+)
 from oi_core.scheduling.gate import is_due
 from oi_core.scheduling.jobs import CronJob
 from oi_core.tasks.protocol import (
@@ -50,8 +53,8 @@ from adapters.ctf.ctf_router.contracts import (
     ACTION_PARK, ACTION_VERIFY, BoardError, CHALLENGE_CLOSED, CHALLENGE_LEASED,
     CHALLENGE_OPEN, CHALLENGE_PARKED, CHALLENGE_SOLVED, DEFAULT_INPUT_TOKEN_BUDGET,
     DuplicateIntentError, Intent, INTENT_ACTIVE, INTENT_SUPERSEDED,
-    LeaseConflictError, LeaseLimitError, MAX_ACTIVE_LEASES, MAX_WORKER_SLOTS,
-    MIN_RESERVE_WORKERS, PLATFORM_AUTHORITY_KINDS, REPORT_ERROR,
+    LeaseConflictError, LeaseLimitError, MAX_ACTIVE_LEASES,
+    DEFAULT_WORKER_SLOTS, MAX_WORKER_SLOTS, PLATFORM_AUTHORITY_KINDS, REPORT_ERROR,
     REPORT_NO_PROGRESS, REPORT_PROGRESS,
     REPORT_SOLVED, REPORT_STUCK, RouterDecision, TERMINAL_CHALLENGE_STATUSES,
     WorkerReport,
@@ -168,7 +171,7 @@ class RouterSupervisor:
     def __init__(self, board: RouterBoard, scheduler: Scheduler, platform: Any,
                  verifier: FlagVerifier, worker_factory: Any, *,
                  tick_seconds: float = DEFAULT_TICK_SECONDS,
-                 max_workers: int = MAX_WORKER_SLOTS,
+                 max_workers: int = DEFAULT_WORKER_SLOTS,
                  active_slots: int = MAX_ACTIVE_LEASES,
                  clock=time.time, sleep=time.sleep, work_root: str | Path = "work",
                  capacity_backoff_seconds: float = DEFAULT_CAPACITY_BACKOFF_SECONDS,
@@ -181,26 +184,29 @@ class RouterSupervisor:
                  reviewer: Reviewer | None = None,
                  reviewer_interval: float = 600.0,
                  mailbox: Any = None,
-                 event_sink=None):
+                 event_sink=None,
+                 worker_capacity: CapacityDecision | None = None):
         max_workers = int(max_workers)
         active_slots = int(active_slots)
+        auto_workers = max_workers <= 0
         if max_workers <= 0:
-            max_workers = MAX_WORKER_SLOTS
+            worker_capacity = resolve_worker_capacity(0)
+            max_workers = worker_capacity.effective
+        elif worker_capacity is not None and worker_capacity.effective != max_workers:
+            raise ValueError("worker_capacity effective count must match max_workers")
         if not 1 <= max_workers <= MAX_WORKER_SLOTS:
             raise ValueError(
                 f"max_workers must be between 1 and {MAX_WORKER_SLOTS}")
-        dynamic_workers = False
-        # A single-worker run is a legacy debug mode with no reserve pool.
-        reserve = MIN_RESERVE_WORKERS if max_workers > 1 else 0
-        max_active_slots = max_workers - reserve
-        if not 1 <= active_slots <= max_active_slots:
+        if not 1 <= active_slots <= MAX_ACTIVE_LEASES:
             raise ValueError(
-                f"active_slots must be from 1 to {max_active_slots} "
-                f"for {max_workers} workers "
-                f"(at least {MIN_RESERVE_WORKERS} stay in reserve)")
+                f"active_slots must be between 1 and {MAX_ACTIVE_LEASES}")
+        dynamic_workers = bool(
+            worker_capacity is not None and worker_capacity.source == "auto")
         if float(tick_seconds) <= 0:
             raise ValueError("tick_seconds must be positive")
         self.board, self.scheduler = board, scheduler
+        if auto_workers and hasattr(self.scheduler, "worker_slots"):
+            self.scheduler.worker_slots = max_workers
         try:
             board.reconcile_verified_flags()
         except Exception:
@@ -211,6 +217,7 @@ class RouterSupervisor:
         self.tick_seconds, self.max_workers = float(tick_seconds), max_workers
         self.active_slots = active_slots
         self.dynamic_workers = dynamic_workers
+        self.worker_capacity = worker_capacity
         self.work_root = Path(work_root)
         self._clock, self._sleep = clock, sleep
         self._event_sink = event_sink

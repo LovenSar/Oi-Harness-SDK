@@ -8,7 +8,7 @@ from adapters.ctf.ctf_router.contracts import (
     ACTION_ASSIGN, ACTION_CONTINUE, BoardError, Budget, Challenge,
     CHALLENGE_PARKED, difficulty_rank, expected_seconds_for, EXTENSION_RATIO,
     GLOBAL_RESERVE_RATIO, MAX_ACTIVE_LEASES, MAX_BUDGET_EXTENSIONS,
-    MAX_WORKER_SLOTS, MIN_RESERVE_WORKERS, RouterDecision,
+    DEFAULT_WORKER_SLOTS, MAX_WORKER_SLOTS, RouterDecision,
     TERMINAL_CHALLENGE_STATUSES,
 )
 
@@ -28,7 +28,7 @@ class Scheduler:
     """Order challenges and grant leases under the configured slot limits."""
 
     def __init__(self, board: RouterBoard, *, lease_limit: int = MAX_ACTIVE_LEASES,
-                 worker_slots: int = MAX_WORKER_SLOTS,
+                 worker_slots: int = DEFAULT_WORKER_SLOTS,
                  global_seconds: float | None = None,
                  global_tool_calls: int | None = None,
                  global_input_tokens: int | None = None,
@@ -41,15 +41,9 @@ class Scheduler:
         if not 1 <= worker_slots <= MAX_WORKER_SLOTS:
             raise ValueError(
                 f"worker_slots must be between 1 and {MAX_WORKER_SLOTS}")
-        # Extra workers scout queued challenges; they do not consume the
-        # platform's active-instance slots.
-        reserve = MIN_RESERVE_WORKERS if worker_slots > 1 else 0
-        max_lease_limit = worker_slots - reserve
-        if not 1 <= lease_limit <= max_lease_limit:
+        if not 1 <= lease_limit <= MAX_ACTIVE_LEASES:
             raise ValueError(
-                f"lease_limit must be from 1 to {max_lease_limit} "
-                f"for {worker_slots} worker slots "
-                f"(at least {MIN_RESERVE_WORKERS} stay in reserve)")
+                f"lease_limit must be between 1 and {MAX_ACTIVE_LEASES}")
         self.board = board
         self.lease_limit = lease_limit
         self.worker_slots = worker_slots

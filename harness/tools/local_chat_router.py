@@ -891,9 +891,19 @@ def _watchdog_paths(status: Path) -> tuple[Path, Path, Path, Path]:
 
 
 def launch(seed_sessions: list[str] | None = None, *,
-           workers: int = 5, active_slots: int = 3,
+           workers: int = 0, active_slots: int = 3,
            work_root: str | Path | None = None) -> dict[str, Any]:
     """Start one watched Router subprocess if it is not already running."""
+    if isinstance(workers, bool):
+        raise ValueError("workers must be zero or between 1 and 64")
+    try:
+        worker_count = int(workers)
+    except (TypeError, ValueError):
+        raise ValueError("workers must be zero or between 1 and 64") from None
+    if isinstance(workers, float) and not workers.is_integer():
+        raise ValueError("workers must be zero or between 1 and 64")
+    if not 0 <= worker_count <= 64:
+        raise ValueError("workers must be zero or between 1 and 64")
     current = read_status()
     status = status_path()
     db = db_path()
@@ -933,7 +943,7 @@ def launch(seed_sessions: list[str] | None = None, *,
         "--api-style", config["style"],
         "--platform-base", config["base"],
         "--token-env", config["token_env"],
-        "--workers", str(max(1, min(5, int(workers)))),
+        "--workers", str(worker_count),
         "--active-slots", str(max(1, min(3, int(active_slots)))),
         "--budget-scale", str(budget_scale),
         "--work-root", str(root),

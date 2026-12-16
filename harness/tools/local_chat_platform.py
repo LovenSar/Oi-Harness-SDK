@@ -283,7 +283,7 @@ def platform_health(max_age: float = 30.0) -> dict[str, Any]:
 def start_router() -> dict[str, Any]:
     """Start the router with the platform settings of this process."""
     import local_chat_router
-    return local_chat_router.launch(workers=5, active_slots=3)
+    return local_chat_router.launch(workers=0, active_slots=3)
 
 
 def stop_router() -> None:

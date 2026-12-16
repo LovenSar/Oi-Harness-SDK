@@ -293,7 +293,7 @@ def test_platform_health_needs_a_platform_address(monkeypatch):
 def test_start_router_uses_the_router_launcher(monkeypatch):
     called = {}
 
-    def fake_launch(seed_sessions=None, *, workers=5, active_slots=3,
+    def fake_launch(seed_sessions=None, *, workers=0, active_slots=3,
                     work_root=None):
         called["workers"] = workers
         called["active_slots"] = active_slots
@@ -303,7 +303,7 @@ def test_start_router_uses_the_router_launcher(monkeypatch):
                         types.SimpleNamespace(launch=fake_launch))
     result = platform.start_router()
     assert result["ok"] is True
-    assert called == {"workers": 5, "active_slots": 3}
+    assert called == {"workers": 0, "active_slots": 3}
 
 
 def test_the_console_endpoint_saves_the_settings_and_starts_the_router(

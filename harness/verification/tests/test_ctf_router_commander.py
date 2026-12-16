@@ -118,9 +118,10 @@ def test_ctf_commander_role_fixes_the_resource_policy():
     prompt = Commander(CommanderConfig(
         base_url="https://gateway.example/v1", api_key="test",
         model="test-model")).system_prompt()
-    for needle in ("3 个实例槽位", "5 个 worker", "本地离线", "抢占",
+    for needle in ("active_slots", "max_workers", "本地离线", "抢占",
                    "知识库", "park"):
         assert needle in prompt
+    assert "5 个 worker" not in prompt
 
 
 def test_commander_config_requires_a_key_and_clamps_limits(monkeypatch):
@@ -309,6 +310,8 @@ def test_worker_updates_reach_the_commander_brief(board, tmp_path):
 
         assert supervisor._worker_updates[0]["text"] == "found a debug endpoint"
         assert commander.briefs[0]["worker_messages"][0]["worker_id"] == "worker-1"
+        assert commander.briefs[0]["max_workers"] == 3
+        assert commander.briefs[0]["active_slots"] == 1
         event = board.events(kind="router_worker_message")[-1]["payload"]
         assert event["challenge_code"] == "C1"
         assert mailbox.poll("router", unconsumed=True)["messages"] == []

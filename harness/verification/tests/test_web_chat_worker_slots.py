@@ -138,6 +138,7 @@ class WorkerSlotProjectionTests(unittest.TestCase):
             "age_seconds": 0.4,
             "tick": 12,
             "active_leases": 2,
+            "active_slots": 2,
             "token": "synthetic-secret",
             "address": "https://synthetic.invalid",
             "command": "synthetic command text",
@@ -171,7 +172,8 @@ class WorkerSlotProjectionTests(unittest.TestCase):
         ])
         self.assertEqual(view["status"], "running")
         self.assertEqual(view["active_leases"], 2)
-        self.assertEqual(view["lease_limit"], 3)
+        self.assertEqual(view["lease_limit"], 2)
+        self.assertEqual(view["max_workers"], 5)
         self.assertEqual(view["workers"][1]["summary"], {
             "attempts": 3, "tool_calls": 7,
         })
@@ -180,7 +182,7 @@ class WorkerSlotProjectionTests(unittest.TestCase):
         self.assertIsNone(view["workers"][3]["challenge_code"])
         self.assertEqual(set(view), {
             "status", "reason", "source", "age_seconds", "active_leases",
-            "lease_limit", "tick", "workers",
+            "lease_limit", "tick", "max_workers", "workers",
         })
         allowed_slot_fields = {
             "worker_id", "state", "role", "challenge_code", "intent_id",
@@ -192,6 +194,43 @@ class WorkerSlotProjectionTests(unittest.TestCase):
         for excluded in ("synthetic-secret", "synthetic.invalid", "command text",
                          "private.txt", "synthetic chat"):
             self.assertNotIn(excluded, serialized)
+
+    def test_worker_projection_scales_to_eight_and_twelve_safely(self) -> None:
+        for count in (8, 12):
+            with self.subTest(count=count):
+                raw_workers = [
+                    {"worker_id": f"worker-{index}", "state": "running",
+                     "summary": {"attempts": index, "secret": "must-not-pass"}}
+                    for index in range(1, count + 1)
+                ]
+                raw_workers.extend([
+                    {"worker_id": "worker-8", "state": "failed"},
+                    {"worker_id": "worker-01", "state": "running"},
+                    {"worker_id": "worker-65", "state": "running"},
+                    {"worker_id": "worker-999", "state": "running"},
+                    {"worker_id": "worker-1\n", "state": "running"},
+                ])
+                view = project_worker_slots({
+                    "running": True, "max_workers": count,
+                    "active_slots": 1, "lease_limit": 3,
+                    "active_leases": 1, "workers": raw_workers,
+                    "environment": "private",
+                })
+                self.assertEqual(view["max_workers"], count)
+                self.assertEqual(len(view["workers"]), count)
+                self.assertEqual(view["lease_limit"], 1)
+                self.assertEqual(view["active_leases"], 1)
+                self.assertEqual(view["workers"][0]["state"], "running")
+                serialized = json.dumps(view)
+                self.assertNotIn("must-not-pass", serialized)
+                self.assertNotIn("environment", serialized)
+
+    def test_lease_limit_falls_back_to_safe_snapshot_lease_limit(self) -> None:
+        view = project_worker_slots({
+            "running": True, "max_workers": 8,
+            "active_slots": 4, "lease_limit": 2, "workers": [],
+        })
+        self.assertEqual(view["lease_limit"], 2)
 
     def test_stale_missing_and_invalid_values_are_explicit(self) -> None:
         view = project_worker_slots({
@@ -275,16 +314,19 @@ class _FakeManager:
 
 
 class WorkerSlotHTTPTests(unittest.TestCase):
-    def test_page_mounts_five_slots_with_worker_selected(self) -> None:
+    def test_page_mounts_dynamic_safe_worker_panel(self) -> None:
         self.assertIn('data-pane="worker-slots" class="active"', PAGE)
-        self.assertEqual(PAGE.count('data-worker-id="worker-'), 5)
+        self.assertIn('id="worker-slots-list"', PAGE)
+        self.assertNotIn('data-worker-id="worker-', PAGE)
         self.assertNotIn("__WEB_CHAT_WORKER_SLOTS_", PAGE)
         for text in (
             "来源：本机合成夹具（离线，只读）", "合成夹具状态：",
             "本机 Router 快照（只读）", "preparing: '准备中'",
             "completed: '已完成'", "failed: '失败'", "cancelled: '已取消'",
             "timed_out: '已超时'", "not_started: '未启动'",
-            "node.textContent = text", "window.setTimeout(poll, 2000)",
+            "document.createElement(tag)", "node.textContent = text",
+            "isWorkerId", "Worker 总数：", "MAX_WORKERS = 64",
+            "window.setTimeout(poll, 2000)",
         ):
             self.assertIn(text, PAGE)
 

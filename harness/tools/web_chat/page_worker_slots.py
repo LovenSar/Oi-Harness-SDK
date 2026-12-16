@@ -7,34 +7,9 @@ WORKER_SLOTS_PANE = """<div class="pane active" id="pane-worker-slots" aria-labe
     <span id="worker-slots-source">等待状态来源</span>
     <span id="worker-slots-freshness" aria-live="polite">等待首次读取</span>
     <span id="worker-slots-leases">活跃租约：— / —</span>
+    <span id="worker-slots-count">Worker 总数：—</span>
   </div>
-  <div class="worker-slots-list">
-    <article class="worker-slot" data-worker-id="worker-1">
-      <div class="worker-slot-head"><b>worker-1</b><span id="ws-1-state">加载中</span></div>
-      <div class="worker-slot-main"><span>角色：<span id="ws-1-role">—</span></span><span>题号：<span id="ws-1-challenge">—</span></span></div>
-      <details><summary>详情</summary><dl><dt>Intent</dt><dd id="ws-1-intent">—</dd><dt>Elapsed / Work</dt><dd><span id="ws-1-elapsed">—</span> / <span id="ws-1-work">—</span> 秒</dd><dt>Context tokens</dt><dd id="ws-1-context">—</dd><dt>Attempts / Tool calls</dt><dd><span id="ws-1-attempts">—</span> / <span id="ws-1-tool-calls">—</span></dd><dt>Alive / PID</dt><dd><span id="ws-1-alive">—</span> / <span id="ws-1-pid">—</span></dd></dl></details>
-    </article>
-    <article class="worker-slot" data-worker-id="worker-2">
-      <div class="worker-slot-head"><b>worker-2</b><span id="ws-2-state">加载中</span></div>
-      <div class="worker-slot-main"><span>角色：<span id="ws-2-role">—</span></span><span>题号：<span id="ws-2-challenge">—</span></span></div>
-      <details><summary>详情</summary><dl><dt>Intent</dt><dd id="ws-2-intent">—</dd><dt>Elapsed / Work</dt><dd><span id="ws-2-elapsed">—</span> / <span id="ws-2-work">—</span> 秒</dd><dt>Context tokens</dt><dd id="ws-2-context">—</dd><dt>Attempts / Tool calls</dt><dd><span id="ws-2-attempts">—</span> / <span id="ws-2-tool-calls">—</span></dd><dt>Alive / PID</dt><dd><span id="ws-2-alive">—</span> / <span id="ws-2-pid">—</span></dd></dl></details>
-    </article>
-    <article class="worker-slot" data-worker-id="worker-3">
-      <div class="worker-slot-head"><b>worker-3</b><span id="ws-3-state">加载中</span></div>
-      <div class="worker-slot-main"><span>角色：<span id="ws-3-role">—</span></span><span>题号：<span id="ws-3-challenge">—</span></span></div>
-      <details><summary>详情</summary><dl><dt>Intent</dt><dd id="ws-3-intent">—</dd><dt>Elapsed / Work</dt><dd><span id="ws-3-elapsed">—</span> / <span id="ws-3-work">—</span> 秒</dd><dt>Context tokens</dt><dd id="ws-3-context">—</dd><dt>Attempts / Tool calls</dt><dd><span id="ws-3-attempts">—</span> / <span id="ws-3-tool-calls">—</span></dd><dt>Alive / PID</dt><dd><span id="ws-3-alive">—</span> / <span id="ws-3-pid">—</span></dd></dl></details>
-    </article>
-    <article class="worker-slot" data-worker-id="worker-4">
-      <div class="worker-slot-head"><b>worker-4</b><span id="ws-4-state">加载中</span></div>
-      <div class="worker-slot-main"><span>角色：<span id="ws-4-role">—</span></span><span>题号：<span id="ws-4-challenge">—</span></span></div>
-      <details><summary>详情</summary><dl><dt>Intent</dt><dd id="ws-4-intent">—</dd><dt>Elapsed / Work</dt><dd><span id="ws-4-elapsed">—</span> / <span id="ws-4-work">—</span> 秒</dd><dt>Context tokens</dt><dd id="ws-4-context">—</dd><dt>Attempts / Tool calls</dt><dd><span id="ws-4-attempts">—</span> / <span id="ws-4-tool-calls">—</span></dd><dt>Alive / PID</dt><dd><span id="ws-4-alive">—</span> / <span id="ws-4-pid">—</span></dd></dl></details>
-    </article>
-    <article class="worker-slot" data-worker-id="worker-5">
-      <div class="worker-slot-head"><b>worker-5</b><span id="ws-5-state">加载中</span></div>
-      <div class="worker-slot-main"><span>角色：<span id="ws-5-role">—</span></span><span>题号：<span id="ws-5-challenge">—</span></span></div>
-      <details><summary>详情</summary><dl><dt>Intent</dt><dd id="ws-5-intent">—</dd><dt>Elapsed / Work</dt><dd><span id="ws-5-elapsed">—</span> / <span id="ws-5-work">—</span> 秒</dd><dt>Context tokens</dt><dd id="ws-5-context">—</dd><dt>Attempts / Tool calls</dt><dd><span id="ws-5-attempts">—</span> / <span id="ws-5-tool-calls">—</span></dd><dt>Alive / PID</dt><dd><span id="ws-5-alive">—</span> / <span id="ws-5-pid">—</span></dd></dl></details>
-    </article>
-  </div>
+  <div class="worker-slots-list" id="worker-slots-list" aria-live="polite"></div>
 </div>"""
 
 WORKER_SLOTS_CSS = """
@@ -52,7 +27,15 @@ WORKER_SLOTS_CSS = """
 
 WORKER_SLOTS_JS = r"""
 (() => {
-  const slotIds = ['worker-1', 'worker-2', 'worker-3', 'worker-4', 'worker-5'];
+  const MAX_WORKERS = 64;
+  const LEGACY_WORKERS = 5;
+  const isWorkerId = (value) => {
+    if (typeof value !== 'string' || !value.startsWith('worker-')) return false;
+    const suffix = value.slice('worker-'.length);
+    const number = Number(suffix);
+    return Number.isInteger(number) && number >= 1 && number <= MAX_WORKERS
+      && String(number) === suffix;
+  };
   const labels = {
     running: '运行中', preparing: '准备中', starting: '启动中', scouting: '侦察中', leased: '已租用',
     idle: '空闲', waiting: '等待中', paused: '已暂停', completed: '已完成',
@@ -73,23 +56,74 @@ WORKER_SLOTS_JS = r"""
     const node = document.getElementById(id);
     if (node) node.textContent = text;
   };
+  const list = document.getElementById('worker-slots-list');
   let hasSnapshot = false;
   let polling = false;
 
-  function renderSlot(slot, index) {
-    const n = index + 1;
-    setText(`ws-${n}-state`, labels[slot.state] || '未知');
-    setText(`ws-${n}-role`, value(slot.role));
-    setText(`ws-${n}-challenge`, value(slot.challenge_code));
-    setText(`ws-${n}-intent`, value(slot.intent_id));
-    setText(`ws-${n}-elapsed`, value(slot.elapsed_seconds));
-    setText(`ws-${n}-work`, value(slot.work_seconds));
-    setText(`ws-${n}-context`, value(slot.context_tokens));
-    setText(`ws-${n}-attempts`, value(slot.summary && slot.summary.attempts));
-    setText(`ws-${n}-tool-calls`, value(slot.summary && slot.summary.tool_calls));
-    setText(`ws-${n}-alive`, slot.alive === null || slot.alive === undefined
-      ? '—' : (slot.alive ? '是' : '否'));
-    setText(`ws-${n}-pid`, value(slot.pid));
+  function makeNode(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function appendPair(parent, label, text) {
+    const row = makeNode('div');
+    row.appendChild(makeNode('dt', '', label));
+    row.appendChild(makeNode('dd', '', text));
+    parent.appendChild(row);
+  }
+
+  function renderSlot(slot) {
+    const id = slot.worker_id;
+    const article = makeNode('article', 'worker-slot');
+    article.dataset.workerId = id;
+    const head = makeNode('div', 'worker-slot-head');
+    head.appendChild(makeNode('b', '', id));
+    head.appendChild(makeNode('span', '', labels[slot.state] || '未知'));
+    article.appendChild(head);
+
+    const main = makeNode('div', 'worker-slot-main');
+    main.appendChild(makeNode('span', '', `角色：${value(slot.role)}`));
+    main.appendChild(makeNode('span', '', `题号：${value(slot.challenge_code)}`));
+    article.appendChild(main);
+
+    const details = makeNode('details');
+    details.appendChild(makeNode('summary', '', '详情'));
+    const rows = makeNode('dl');
+    appendPair(rows, 'Intent', value(slot.intent_id));
+    appendPair(rows, 'Elapsed / Work', `${value(slot.elapsed_seconds)} / ${value(slot.work_seconds)} 秒`);
+    appendPair(rows, 'Context tokens', value(slot.context_tokens));
+    appendPair(rows, 'Attempts / Tool calls', `${value(slot.summary && slot.summary.attempts)} / ${value(slot.summary && slot.summary.tool_calls)}`);
+    appendPair(rows, 'Alive / PID', `${slot.alive === null || slot.alive === undefined ? '—' : (slot.alive ? '是' : '否')} / ${value(slot.pid)}`);
+    details.appendChild(rows);
+    article.appendChild(details);
+    return article;
+  }
+
+  function safeWorkers(data) {
+    if (!Array.isArray(data.workers) || data.workers.length > MAX_WORKERS) return null;
+    const seen = new Set();
+    return data.workers.filter((slot) => {
+      if (!slot || typeof slot !== 'object' || typeof slot.worker_id !== 'string'
+          || !isWorkerId(slot.worker_id) || seen.has(slot.worker_id)) return false;
+      seen.add(slot.worker_id);
+      return true;
+    });
+  }
+
+  function renderWorkers(workers, total) {
+    if (!list) return;
+    list.textContent = '';
+    workers.forEach((slot) => list.appendChild(renderSlot(slot)));
+    setText('worker-slots-count', `Worker 总数：${total}`);
+  }
+
+  function renderUnavailable() {
+    const workers = Array.from({length: LEGACY_WORKERS}, (_, index) => ({
+      worker_id: `worker-${index + 1}`, state: 'no_snapshot'
+    }));
+    renderWorkers(workers, LEGACY_WORKERS);
   }
 
   function freshness(data) {
@@ -111,10 +145,19 @@ WORKER_SLOTS_JS = r"""
       const response = await fetch('/api/router/status', {method: 'GET', cache: 'no-store'});
       if (!response.ok) throw new Error('status request failed');
       const data = await response.json();
-      if (!data || !Array.isArray(data.workers) || data.workers.length !== slotIds.length) {
+      const workers = data && safeWorkers(data);
+      if (!data || !workers) {
         throw new Error('invalid status response');
       }
       hasSnapshot = true;
+      const declaredWorkers = Number.isInteger(data.max_workers)
+        && data.max_workers >= 1 && data.max_workers <= MAX_WORKERS
+        ? data.max_workers : workers.length;
+      const activeLeases = Number.isInteger(data.active_leases)
+        && data.active_leases >= 0 && data.active_leases <= 3 ? data.active_leases : null;
+      const leaseLimit = Number.isInteger(data.lease_limit)
+        && data.lease_limit >= 1 && data.lease_limit <= 3 ? data.lease_limit : null;
+      renderWorkers(workers, Math.max(declaredWorkers, workers.length));
       const synthetic = data.source === 'worker_smoke';
       const router = data.source === 'local_chat_router.read_status';
       setText('worker-slots-source', synthetic
@@ -123,15 +166,12 @@ WORKER_SLOTS_JS = r"""
       setText('worker-slots-freshness', synthetic ? syntheticStatus(data) : freshness(data));
       setText('worker-slots-leases', synthetic
         ? '合成夹具：不适用 Router 租约 / Tick'
-        : `活跃租约：${value(data.active_leases)} / ${value(data.lease_limit)} · Tick ${value(data.tick)}`);
-      data.workers.forEach((slot, index) => renderSlot(slot || {}, index));
+        : `活跃租约：${value(activeLeases)} / ${value(leaseLimit)} · Tick ${value(data.tick)}`);
     } catch (_) {
       setText('worker-slots-freshness', '请求断开');
       setText('worker-slots-leases', '活跃租约：— / —');
       if (!hasSnapshot) {
-        slotIds.forEach((_, index) => {
-          setText(`ws-${index + 1}-state`, '无快照');
-        });
+        renderUnavailable();
       }
     } finally {
       polling = false;
@@ -139,7 +179,7 @@ WORKER_SLOTS_JS = r"""
     }
   }
 
-  slotIds.forEach((_, index) => setText(`ws-${index + 1}-state`, '加载中'));
+  setText('worker-slots-count', 'Worker 总数：—');
   poll();
 })();
 """

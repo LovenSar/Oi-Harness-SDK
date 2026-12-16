@@ -552,7 +552,7 @@ def test_repeated_platform_busy_escalates_the_global_backoff(board):
     assert len([task for task in worker.starts if task.mode == "scout"]) == 5
 
 
-def test_worker_pool_stays_at_five_and_scouts_fill_the_reserve(board):
+def test_explicit_five_worker_pool_scans_with_two_active_slots(board):
     codes = [f"E{index:02d}" for index in range(1, 9)]
     seed(board, codes)
     platform = FakePlatform(board.list_challenges())
@@ -561,7 +561,7 @@ def test_worker_pool_stays_at_five_and_scouts_fill_the_reserve(board):
     supervisor = RouterSupervisor(
         board, scheduler, platform, FlagVerifier(board, platform), worker,
         clock=FakeClock(), sleep=lambda _seconds: None,
-        active_slots=2, max_workers=0, work_root="work")
+        active_slots=2, max_workers=5, work_root="work")
 
     supervisor.tick()
 

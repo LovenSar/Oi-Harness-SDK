@@ -100,6 +100,12 @@ def test_platform_config_and_worker_command(monkeypatch, tmp_path):
     assert result["reason"] == "platform_not_configured"
 
 
+@pytest.mark.parametrize("workers", [-1, 65, True])
+def test_launch_rejects_invalid_worker_counts_before_platform_checks(workers):
+    with pytest.raises(ValueError, match="workers"):
+        local_chat_router.launch([], workers=workers)
+
+
 def test_router_worker_detail_projects_conversation_and_logs(monkeypatch, tmp_path):
     status = tmp_path / "router_status.json"
     db = tmp_path / "router.sqlite3"
@@ -464,8 +470,9 @@ def test_worker_detail_aggregates_tool_and_latency_stats(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("relative_document", [False, True])
+@pytest.mark.parametrize("workers", [0, 12, 64])
 def test_launch_archives_a_finished_status_before_watchdog_start(
-        monkeypatch, tmp_path, relative_document):
+        monkeypatch, tmp_path, relative_document, workers):
     status = tmp_path / "router_status.json"
     status.write_text(json.dumps({
         "schema": 1, "pid": 123, "updated_ts": time.time(),
@@ -506,7 +513,7 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
         lambda seconds: clock.__setitem__(0, clock[0] + float(seconds) + 1))
 
     result = local_chat_router.launch(
-        [], workers=5, active_slots=3, work_root=tmp_path / "work")
+        [], workers=workers, active_slots=3, work_root=tmp_path / "work")
 
     assert result["ok"] is True
     assert result["watchdog_pid"] == 4321
@@ -517,6 +524,8 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
         (tmp_path / "router_watchdog_spec.json").read_text(encoding="utf-8"))
     assert spec["status_path"] == str(status)
     assert spec["stale_seconds"] == local_chat_router.WATCHDOG_STALE_SECONDS
+    worker_option = spec["argv"].index("--workers")
+    assert spec["argv"][worker_option + 1] == str(workers)
     assert launch_environments[0]["CTF_PLATFORM_DOC"] == str(document.resolve())
 
 

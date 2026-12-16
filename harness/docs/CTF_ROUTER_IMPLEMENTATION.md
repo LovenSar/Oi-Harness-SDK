@@ -2,17 +2,17 @@
 
 本文是 Oi-CTF-Harness 的实现契约，不是最终用户文档。所有子代理按这里的接口和文件边界工作，避免并行修改互相覆盖。
 
-现代本机只读五槽观察入口见 [Web 控制台说明](../tools/web_chat/README.md)。该面板只呈现 Router 状态快照，不替代本文所述的既有 Router 工具；旧单会话状态视图无法呈现五个 Worker 槽。
+现代本机只读 Worker 池观察入口见 [Web 控制台说明](../tools/web_chat/README.md)。该面板只呈现 Router 状态快照，不替代本文所述的既有 Router 工具；旧单会话状态视图无法呈现完整 Worker 池。
 
 ## 目标
 
-把当前“单会话串行解题”改为“Router 管全局、最多 5 个 Worker 管单题”的 CTF 模式：
+把当前“单会话串行解题”改为“Router 管全局、本地 Worker 池管单题”的 CTF 模式：
 
-- Router 是唯一编排面：题目队列、可配置的活跃容器租约、最多 5 个 Worker 槽、预算、停滞裁决、换人和容器生命周期。
+- Router 是唯一编排面：题目队列、可配置的活跃容器租约、按硬件容量配置的本地 Worker 池（1–64，CLI 默认自动探测）、预算、停滞裁决、换人和容器生命周期。
 - Worker 是执行面：每题独立上下文，读取平台官方文档并按文档用 bash/curl 提交答案，写结构化报告。
 - 题板和证据账本是唯一事实源，聊天记录不是。
 - Worker 在模型确认所有答案已被平台接受后回复 `DONE`；Router 以平台题目列表同步完成状态。
-- 活跃槽位数由部署配置决定，必须满足 `1 <= active_slots <= max_workers - MIN_RESERVE_WORKERS`，其中 `MIN_RESERVE_WORKERS=2`、`max_workers<=5`。5 个 Worker 时活跃槽最多 3 个，至少保留 2 个机动 Worker 做换人、附件分析、复盘或验证；1 个活跃槽时保留 4 个机动 Worker。单 Worker 调试模式（`max_workers=1`）没有机动槽，仅用于本地调试。
+- 远程活跃租约与本地 Worker 数解耦：`1 <= active_slots <= 3`，`1 <= max_workers <= 64`，前者不再从后者减去预留数推导。直接构造默认保留 5 个 Worker，CLI 与本地启动默认 `--workers 0` 按逻辑 CPU 与可用内存自动定容且不超过 64；每 Worker 默认预留 256MB，可用 `CTF_ROUTER_WORKER_MEMORY_MB` 配置 64–65,536MB。探测失败时自动模式安全回退为 1 个 Worker。未占用远程租约的本地 Worker 仍可用于离线分析、侦察、换人、复盘或验证。
 
 ## 非目标
 
@@ -25,6 +25,7 @@
 | 文件 | 所有者 | 职责 |
 |---|---|---|
 | `contracts.py` | Router 核心代理 | 数据类、协议、错误类型 |
+| `capacity.py` | Router 核心代理 | 基于逻辑 CPU、可用内存、单 Worker 预留与 64 安全上限的容量决策和探测回退 |
 | `board.py` | Router 核心代理 | SQLite 题板、intent、fact、lease、budget、event |
 | `scheduler.py` | Router 核心代理 | easy-first 队列、active_slots 租约、Worker 槽、预算分配 |
 | `stagnation.py` | Router 核心代理 | 多信号停滞判定、动作建议 |
@@ -43,13 +44,13 @@
 - `harness/verification/tests/test_ctf_router_core.py`：board、scheduler、stagnation、handoff。
 - `harness/verification/tests/test_ctf_router_runtime.py`：platform、verifier、worker、supervisor（用假平台和假 Worker）。
 - `harness/verification/tests/test_ctf_router_context.py`：Router 上下文压缩器与有界 dossier。
-- `harness/verification/tests/test_ctf_router_slots.py`：active_slots、机动 Worker 与租约上限。
+- `harness/verification/tests/test_ctf_router_slots.py`：独立活跃租约上限、1–64 Worker 池与自动容量。
 - `harness/verification/tests/test_ctf_router_integration.py`：63 题调度、换人、平台列表完成状态同步与恢复。
 - `harness/verification/tests/test_ctf_worker_main.py`：champion Worker 入口与证据文件。
 - `harness/verification/tests/test_ctf_router_ctfy.py`：ctfy.io 客户端；所有请求注入，不访问网络。
 - `harness/verification/tests/test_ctf_router_ctfy_cli.py`：API 模式选择、token 环境变量、`--list-remote`、median target、`median_result` 和附件下载降级。
 - `harness/verification/tests/test_ctf_router_integration.py`：63 题模拟，验证默认 3 槽上限、easy-first、换人、无重复租约。
-- `harness/verification/tests/test_ctf_router_slots.py`：可配置活跃槽，board/scheduler/supervisor/CLI 的上下限与机动槽约束。
+- `harness/verification/tests/test_ctf_router_slots.py`：可配置活跃槽，board/scheduler/supervisor/CLI 的独立上下限与自动容量。
 
 ## ctfy.io 接入契约
 
@@ -121,7 +122,7 @@ SQLite WAL，表名固定：
 约束：
 
 - 同一 `challenge_code` 同时最多一个 `active` 租约。
-- 全局同时最多 `lease_limit` 个 `active` 租约。`lease_limit` 默认 3，即 `MAX_ACTIVE_LEASES = MAX_WORKER_SLOTS - MIN_RESERVE_WORKERS`，作为默认值和向后兼容别名；实际取值 1 到 3，调度器还要求 `lease_limit <= worker_slots - 2`（单 Worker 调试模式除外）。
+- 全局同时最多 `lease_limit` 个 `active` 租约。`MAX_ACTIVE_LEASES = 3` 是远程平台活跃上限，实际取值 1 到 3；本地 Worker 槽由 `MAX_WORKER_SLOTS = 64` 与自动或显式容量决策独立限制，不再由租约数扣除预留 Worker 推导。
 - 同一 `(challenge_code, signature)` 同时最多一个 `active` intent；第二个 Worker 想试同一假设必须显式 fork，并记录原因。
 - 所有状态变化写 `events`，事件是唯一审计来源。
 
