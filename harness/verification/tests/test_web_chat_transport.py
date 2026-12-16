@@ -342,6 +342,48 @@ def test_openai_reports_only_known_cache_reads(stream, details, expected):
     assert response.metrics.get("cache_read_tokens") == expected
 
 
+def test_last_attempt_telemetry_does_not_reuse_outer_timing():
+    adapter = OpenAIChatAdapter(base_url="http://unused/v1", model="m", stream=True)
+    stale = dict(request_started_at=2.0, headers_at=3.0, request_bytes=73, status_code=200)
+    token = HTTP_TIMING.set(stale)
+    try:
+        with patch.object(adapter, "_stream_chunks", return_value=iter([
+            {"choices": [{"delta": {"content": "test"}, "finish_reason": "stop"}]}])):
+            response = adapter.complete([])
+        assert current_timing() is stale
+        assert "attempt_headers_seconds" not in response.metrics
+        assert "attempt_request_bytes" not in response.metrics
+    finally:
+        HTTP_TIMING.reset(token)
+
+
+def test_nested_model_call_in_delta_keeps_distinct_attempt_timings(web_chat_server):
+    base, _ = web_chat_server
+    outer = OpenAIChatAdapter(base_url=base, model="m", stream=True)
+    inner = OpenAIChatAdapter(base_url=base, model="m", stream=True)
+    result, snapshots = [], []
+
+    def on_delta(stream, text):
+        if not snapshots:
+            snapshots.append(dict(current_timing()))
+            result.append(inner.complete([{"role": "user", "content": "long nested content " * 20}]))
+            snapshots.append(dict(current_timing()))
+
+    outer.on_delta = on_delta
+    sink = {"external": True}
+    token = HTTP_TIMING.set(sink)
+    try:
+        with patch("urllib.request.getproxies", return_value={}):
+            response = outer.complete([{"role": "user", "content": "short"}])
+        assert current_timing() is sink and sink["external"]
+        assert snapshots[0] == snapshots[1]
+        assert response.metrics["attempt_request_bytes"] == snapshots[0]["request_bytes"] == sink["request_bytes"]
+        assert result[0].metrics["attempt_request_bytes"] > response.metrics["attempt_request_bytes"]
+        assert sink["request_started_at"] == snapshots[0]["request_started_at"]
+    finally:
+        HTTP_TIMING.reset(token)
+
+
 def test_openai_streaming_and_base_url_normalization(web_chat_server):
     base, _ = web_chat_server
     with patch("urllib.request.getproxies", return_value={}):
@@ -389,6 +431,8 @@ def test_openai_retries_429_and_529_and_honors_budget(web_chat_server):
         resp = adapter.complete([{"role": "user", "content": "retry"}])
         assert resp.text == "recovered"
         assert resp.request_attempts == 3
+        assert 0 <= resp.metrics["attempt_headers_seconds"] <= resp.metrics["elapsed_seconds"] + .001
+        assert resp.metrics["attempt_request_bytes"] > 0
         assert state["attempts"]["/retry-429/v1/chat/completions"] == 3
 
         # Blocking mode also retries 429.
@@ -398,6 +442,8 @@ def test_openai_retries_429_and_529_and_honors_budget(web_chat_server):
         b_resp = blocking.complete([{"role": "user", "content": "retry"}])
         assert b_resp.text == "ok"
         assert b_resp.request_attempts == 2
+        assert 0 <= b_resp.metrics["attempt_headers_seconds"] <= b_resp.metrics["elapsed_seconds"] + .001
+        assert b_resp.metrics["attempt_request_bytes"] > 0
 
         # HTTP 429 surfaces immediately as RATE_LIMIT with Retry-After so core decides backoff/fallback.
         rl = OpenAIChatAdapter(
@@ -520,13 +566,17 @@ def test_openai_cancel_event_and_deadline_and_http_timing(web_chat_server):
         timing: dict = {}
         token = HTTP_TIMING.set(timing)
         try:
-            ok_adapter.complete([{"role": "user", "content": "hi"}])
+            response = ok_adapter.complete([{"role": "user", "content": "hi"}])
         finally:
             HTTP_TIMING.reset(token)
         assert current_timing() is None
         for key in ("request_started_at", "headers_at", "first_byte_at", "ended_at"):
             assert isinstance(timing.get(key), float)
         assert timing["status_code"] == 200
+        assert response.metrics["attempt_headers_seconds"] == pytest.approx(
+            timing["headers_at"] - timing["request_started_at"], abs=1e-6)
+        assert response.metrics["attempt_request_bytes"] == timing["request_bytes"]
+        assert not any(key.endswith("_at") for key in response.metrics)
 
         # Error path also leaves current_timing() as None.
         err_adapter = OpenAIChatAdapter(
@@ -570,6 +620,8 @@ def test_anthropic_omits_empty_text_blocks_and_streams_and_retries(web_chat_serv
         r_resp = retry_adapter.complete([{"role": "user", "content": "go"}])
         assert r_resp.text == "ok"
         assert r_resp.request_attempts == 2
+        assert 0 <= r_resp.metrics["attempt_headers_seconds"] <= r_resp.metrics["elapsed_seconds"] + .001
+        assert r_resp.metrics["attempt_request_bytes"] > 0
 
         # 413 maps to CONTEXT_LIMIT and is not retried.
         err_adapter = AnthropicMessagesAdapter(

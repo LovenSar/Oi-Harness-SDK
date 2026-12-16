@@ -87,6 +87,27 @@ def test_batch_search_name_is_visible_but_paths_and_pattern_are_private(tmp_path
     assert audit_trace(path, START, receipt).paired
 
 
+def test_model_evidence_keeps_only_bounded_transport_and_cache_counters(tmp_path):
+    path = tmp_path / "trace"
+    trace = Evidence(path, "oi", START)
+    nested = dict(attempt_headers_seconds=0.04, attempt_request_bytes=200, cache_read_tokens=8,
+                  headers_at=123456789.0, model=PRIVATE, text=PRIVATE, output_tokens=9000)
+    trace.on_event(event("model_completed", 1, metrics=nested, input_tokens=10, output_tokens=2))
+    trace.on_event(event("tool_completed", 2, metrics=nested))
+    trace.on_event(event("model_completed", 3, metrics={
+        "attempt_request_bytes": True, "attempt_headers_seconds": float("inf"), "cache_read_tokens": 12
+    }, input_tokens=10))
+    trace.on_event(event("model_completed", 4, metrics={"attempt_request_bytes": 1.5,
+                                                      "cache_read_tokens": 2.5}, input_tokens=10))
+    trace.finish()
+    valid, unrelated, invalid, fractional = read(path)
+    assert valid["cache_read_tokens"] == 8 and valid["output_tokens"] == 2
+    assert valid["attempt_headers_seconds"] == 0.04 and valid["attempt_request_bytes"] == 200
+    assert "headers_at" not in valid
+    for r in (unrelated, invalid, fractional):
+        assert not ({"attempt_headers_seconds", "attempt_request_bytes", "cache_read_tokens"} & r.keys())
+
+
 def test_runtime_projection_links_tools_and_separates_terminal(tmp_path):
     path = tmp_path / "trace"
     log = Evidence(path, "oi", START)

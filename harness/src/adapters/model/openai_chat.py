@@ -12,6 +12,7 @@ Configuration comes from the environment so no credential is written to a file:
 from __future__ import annotations
 
 from contextvars import ContextVar
+from dataclasses import replace
 import os
 import socket
 import threading
@@ -136,6 +137,20 @@ def _cache_metrics(usage: Mapping[str, Any]) -> dict[str, int]:
     if type(total) is int and type(cached) is int and 0 <= cached <= total:
         return {"cache_read_tokens": cached}
     return {}
+
+
+def _attempt_metrics(timing: Mapping[str, Any]) -> dict[str, int | float]:
+    """Project only the successful HTTP attempt from this call's timing sink."""
+    start = timing.get("request_started_at")
+    headers = timing.get("headers_at")
+    size = timing.get("request_bytes")
+    if (type(start) is not float or type(headers) is not float
+            or not 0 <= start <= headers <= time.monotonic()
+            or type(size) is not int or not 0 <= size < 2**63
+            or type(timing.get("status_code")) is not int
+            or not 200 <= timing["status_code"] < 300):
+        return {}
+    return {"attempt_headers_seconds": round(headers - start, 6), "attempt_request_bytes": size}
 
 
 def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -883,16 +898,21 @@ class OpenAIChatAdapter:
             )
 
     def _invoke_with_timing(self, fn: Callable[[], ModelResponse]) -> ModelResponse:
-        outer_timing = current_timing()
-        timing = outer_timing if outer_timing is not None else {}
-        timing_token = HTTP_TIMING.set(timing) if outer_timing is None else None
+        # A delta callback may invoke another model. Publish only the outermost
+        # call to the external sink, never overwrite a live parent request.
+        external = current_timing() if _REQUEST_ATTEMPTS.get() is None else None
+        timing: dict[str, Any] = {}
+        timing_token = HTTP_TIMING.set(timing)
         attempts_token = _REQUEST_ATTEMPTS.set([1])
         try:
-            return fn()
+            response = fn()
+            metrics = _attempt_metrics(timing)
+            return replace(response, metrics={**response.metrics, **metrics}) if metrics else response
         finally:
             _REQUEST_ATTEMPTS.reset(attempts_token)
-            if timing_token is not None:
-                HTTP_TIMING.reset(timing_token)
+            HTTP_TIMING.reset(timing_token)
+            if external is not None:
+                external.update(timing)
 
     @staticmethod
     def _current_attempts() -> int:

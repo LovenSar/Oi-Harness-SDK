@@ -149,6 +149,17 @@ class Evidence:
             return
         data = event.payload
         extra = _metrics(data)
+        metrics = data.get("metrics")
+        if event.kind == "model_completed" and isinstance(metrics, Mapping):
+            seconds = _number(metrics.get("attempt_headers_seconds"))
+            if seconds is not None:
+                extra["attempt_headers_seconds"] = seconds
+            size = _number(metrics.get("attempt_request_bytes"))
+            if type(size) is int:
+                extra["attempt_request_bytes"] = size
+            hits, total = _number(metrics.get("cache_read_tokens")), extra.get("input_tokens")
+            if type(hits) is int and type(total) is int and hits <= total:
+                extra["cache_read_tokens"] = hits
         if event.kind.startswith("tool_"):
             extra.update(tool=_enum(data.get("name"), _NAMES), call=_tag(data.get("call_id")))
         for name in ("compacted", "micro_compacted", "side_effect_unknown", "usage_complete", "retry_planned"):

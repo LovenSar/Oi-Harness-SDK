@@ -66,6 +66,10 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
 
 - Harness 通过 <code>RuntimeHooks.on_event</code> 传递运行时事件。若回调未包含
   <code>run_finished</code>，在退出后从本轮持久化账本补读这条终态事件一次。
+  在 `model_completed` 中保留可验证的缓存读取量和最后一次成功 HTTP 请求的两个指标。
+  `attempt_request_bytes` 统计序列化请求体的字节数，`attempt_headers_seconds` 计量该次请求
+  从传输层开始到收到响应头的时间，包含服务端处理与网络等待。TTFT 以整次模型调用为准，
+  可能包含此前的重试退避。分段耗时有重叠，不能相加。只投影数值，不保存请求正文或头字段。
 - Claude Code 使用 [Agent SDK 的钩子](https://code.claude.com/docs/en/agent-sdk/hooks)
   和类型化消息。将 <code>sdk_hooks()</code> 交给客户端，逐条调用 <code>on_message</code>。
   钩子只观察，不改变授权。工具计数以消息为准，钩子留作交叉核对。首个内容增量的到达耗时
