@@ -30,6 +30,10 @@
 <code>FixtureTools(work)</code>，同时将 <code>FILE_SPECS</code> 注册到运行时和模型工具表，
 并在系统提示中加入 <code>GUIDANCE</code>。普通对话保留原有工具和审批设置。
 
+多文件任务可用 <code>fixture_catalog(list_dir_spec, python=True)</code> 同时取得运行时工具表、
+模型参数定义和工具使用提示。将 <code>BATCH_FILE_SPECS</code> 中的调用统一分派给
+同一个 <code>FixtureTools.execute</code>。仅在有独立解释器时传入 <code>python=True</code>。
+<code>read_files</code> 接受1至20个相对路径，分别标记内容版本与截断状态。
 先用 <code>read_file</code> 读取小文件。预览不完整时，用 <code>find_text</code>
 按行查找，再用 <code>edit_text</code> 替换唯一匹配的原文。文件版本改变后须重新读取。
 工具只处理16MiB以内的 UTF-8 题目文件。执行器必须串行化同一副本的修改。

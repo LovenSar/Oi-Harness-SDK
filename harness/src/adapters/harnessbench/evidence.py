@@ -19,7 +19,7 @@ from oi_core.contracts import RuntimeEvent
 
 _NAMES = {
     "Read", "Write", "Edit", "Glob", "Grep", "mcp__bench__run_python",
-    "read_file", "write_file", "list_dir", "find_text", "edit_text", "run_python", "bash",
+    "read_file", "read_files", "write_file", "list_dir", "find_text", "edit_text", "run_python", "bash",
 }
 _STATUSES = {
     "completed", "failed", "runtime_error", "protocol_error", "cancelled",

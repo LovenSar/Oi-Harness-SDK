@@ -6,10 +6,12 @@ import hashlib
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from adapters.harnessbench.tools import FILE_SPECS, PYTHON_SPEC, FixtureTools, _replace, run_python
+from adapters.harnessbench.tools import (
+    BATCH_FILE_SPECS, FILE_SPECS, PYTHON_SPEC, FixtureTools, _replace, fixture_catalog, run_python,
+)
 from adapters.model.openai_chat import tool_schemas
 from oi_core.contracts import ToolCall
-from oi_core.tools import ToolEffect
+from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
 
 
 def _run(tools, name, path="core.py", **args):
@@ -161,3 +163,57 @@ def test_python_interpreter_interrupt_is_not_success():
 
     r = run_python(ToolCall("python", "run_python", {"command": "python x.py"}), broken)
     assert r.status == "failed" and r.error == "OSError" and r.side_effect_unknown
+
+
+def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
+    directory = ToolSpec("list_dir", ("path",), read_only=True)
+    specs, schemas, _ = fixture_catalog(directory)
+    functions = {s["function"]["name"]: s["function"] for s in schemas}
+    assert specs.keys() == functions.keys() and "run_python" not in specs
+    assert specs["read_files"] is TOOL_SPECS["read_files"]
+    paths = functions["read_files"]["parameters"]["properties"]["paths"]
+    assert paths["type"] == "array" and paths["items"]["type"] == "string"
+    specs, schemas, guide = fixture_catalog(directory, python=True)
+    assert PYTHON_SPEC.name in specs and "run_python" in guide
+    assert "Shell command" not in str(schemas)
+
+
+def test_batched_files_preserve_individual_write_guards(tmp_path):
+    names = [f"part{i}.py" for i in range(20)]
+    for idx, name in enumerate(names):
+        (tmp_path / name).write_bytes(b"z" * (5000 if idx else 3))
+    tools = FixtureTools(tmp_path)
+    response = tools.execute(ToolCall("r", "read_files", {"paths": names}))
+    assert response.status == "completed"
+    assert len(response.output) <= TOOL_SPECS["read_files"].max_output_chars
+    assert response.output.count("[sha256=") == 20
+    assert response.output.count("preview only") == 19
+    assert _run(tools, "write_file", names[0], content="new").status == "completed"
+    assert _run(tools, "write_file", names[-1], content="new").status == "failed"
+    assert (tmp_path / names[-1]).stat().st_size == 5000
+
+
+def test_batch_handles_bad_paths_without_authorizing_unread_files(tmp_path):
+    (tmp_path / "core.py").write_bytes(b"abc")
+    tools = FixtureTools(tmp_path)
+    for invalid in [[], ["core.py"] * 21, [1]]:
+        assert tools.execute(ToolCall("r", "read_files", {"paths": invalid})).status == "failed"
+    assert _run(tools, "write_file", content="blocked").status == "failed"
+    mixed = tools.execute(ToolCall("r", "read_files", {"paths": ["core.py", "../outside"]}))
+    assert mixed.status == "failed" and "abc" in mixed.output and "Unsafe" in mixed.output
+    assert (tmp_path / "core.py").read_bytes() == b"abc"
+
+
+def test_catalog_dispatch_and_stale_batch_snapshot(tmp_path):
+    tools = FixtureTools(tmp_path)
+    specs, _, _ = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True))
+    assert set(specs) - {"list_dir"} == set(BATCH_FILE_SPECS)
+    path = tmp_path / "core.py"
+    path.write_bytes(b"old")
+    dispatch = {name: tools.execute for name in specs if name in BATCH_FILE_SPECS}
+    result = dispatch["read_files"](ToolCall("r", "read_files", {"paths": ["core.py"]}))
+    assert result.status == "completed" and "old" in result.output
+    path.write_bytes(b"changed")
+    write = ToolCall("w", "write_file", {"path": "core.py", "content": "new"})
+    assert dispatch["write_file"](write).status == "failed"
+    assert path.read_bytes() == b"changed"

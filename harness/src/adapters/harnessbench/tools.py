@@ -14,7 +14,7 @@ from threading import RLock
 from typing import Callable
 
 from oi_core.contracts import ToolCall, ToolResult
-from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
+from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec, validate_tool_call
 
 _PAGE = 7200
 _MAX_BYTES = 16 * 1024 * 1024
@@ -28,6 +28,7 @@ FILE_SPECS = {
                           ("expected_sha256",), **_WRITE),
     "write_file": ToolSpec("write_file", ("path", "content"), ("expected_sha256",), **_WRITE),
 }
+BATCH_FILE_SPECS = {**FILE_SPECS, "read_files": TOOL_SPECS["read_files"]}
 PYTHON_SPEC = ToolSpec("run_python", ("command",), effect=ToolEffect.WRITE,
                        capabilities=("shell.exec",))
 GUIDANCE = (
@@ -41,6 +42,36 @@ PYTHON_GUIDANCE = (
     "Use run_python(command) for checks, e.g. python file.py or python -c \"...\". "
     "Only Python is supported. For file discovery use list_dir or Python pathlib."
 )
+BATCH_GUIDANCE = (
+    "For many small files, prefer read_files(paths) with an array of relative paths. "
+    "Make changes in small groups across replies, and verify each group before continuing. "
+    "The runtime accepts at most 12 calls in one reply. Continue across as many replies as needed."
+)
+
+
+def fixture_catalog(list_dir: ToolSpec, *, python: bool = False) -> tuple[dict, list, str]:
+    """Build matching runtime and model schemas for the isolated programming runner."""
+    from adapters.model.openai_chat import tool_schemas
+
+    specs = {**BATCH_FILE_SPECS, "list_dir": list_dir}
+    guidance = f"{GUIDANCE} {BATCH_GUIDANCE}"
+    if python:
+        specs[PYTHON_SPEC.name] = PYTHON_SPEC
+        guidance += " " + PYTHON_GUIDANCE
+    schemas = tool_schemas(specs)
+    for entry in schemas:
+        fn = entry["function"]
+        props = fn["parameters"]["properties"]
+        if fn["name"] == "read_files":
+            fn["description"] = "Read a batch of small UTF-8 files with independent version markers."
+            props["paths"] = {"type": "array", "items": {"type": "string"},
+                              "minItems": 1, "maxItems": 20}
+        elif fn["name"] == "run_python":
+            fn["description"] = PYTHON_GUIDANCE
+            props["command"]["description"] = "Python invocation in the isolated interpreter."
+        elif fn["name"] == "find_text":
+            props["start_line"] = {"type": "integer", "minimum": 1}
+    return specs, schemas, guidance
 
 
 def _reserved(part: str) -> bool:
@@ -184,7 +215,34 @@ class FixtureTools:
             raise ValueError("Result exceeds the fixture file size limit")
         return result
 
+    def _batch(self, call: ToolCall) -> ToolResult:
+        args = dict(call.arguments, tool="read_files")
+        error = validate_tool_call(args)
+        if error:
+            return ToolResult(call.id, call.name, "", "failed", error)
+        # Allocate a per-file preview *before* observing a version. Never mark a
+        # file fully read if its tail is missing from the returned batch.
+        paths = args["paths"]
+        names = [p["path"] if isinstance(p, dict) else p for p in paths]
+        budget = TOOL_SPECS["read_files"].max_output_chars
+        available = (budget - sum(map(len, names))) // len(names) - 200
+        if available < 1:
+            return ToolResult(call.id, call.name, "", "failed", "Use fewer or shorter paths")
+        limit = min(available, args.get("max_chars", _PAGE))
+        parts, failures = [], 0
+        for name in names:
+            result = self.execute(ToolCall(call.id, "read_file", {"path": name, "max_chars": limit}))
+            if result.status != "completed":
+                failures += 1
+            parts.append(f"--- {name}\n{result.output or result.error[:150]}")
+        return ToolResult(call.id, call.name, "\n".join(parts),
+                          "failed" if failures else "completed",
+                          f"{failures} files could not be read" if failures else "")
+
     def execute(self, call: ToolCall) -> ToolResult:
+        if call.name == "read_files":
+            with self._lock:
+                return self._batch(call)
         spec = FILE_SPECS.get(call.name)
         if not spec or (not spec.read_only and not self.allow_write):
             return ToolResult(call.id, call.name, "", "rejected", "Unsupported or disabled task operation")
