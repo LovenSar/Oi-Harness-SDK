@@ -338,6 +338,25 @@ class RepeatedFailingCallTests(unittest.TestCase):
                 self.assertEqual(
                     [call.arguments["attempt"] for call in tools.calls], [1, 2, 3])
 
+    def test_execution_failures_never_spend_a_refusal_slot(self):
+        class Mixed:
+            def execute(self, call):
+                if call.arguments["attempt"] in {1, 2, 3, 5}:
+                    return ToolResult(call.id, call.name, "check", "failed", "bad", exit_code=1)
+                return ToolResult(call.id, call.name, "", "rejected", "invalid")
+
+        script = [[_call(str(n), attempt=n)] for n in range(1, 8)]
+        for turns, status in ((4, RunStatus.MAX_TURNS), (6, RunStatus.MAX_TURNS),
+                              (7, RunStatus.RUNTIME_ERROR)):
+            with self.subTest(turns=turns):
+                model = _ScriptedCallModel(script)
+                result = AgentRuntime(model, Mixed(), [], policy=AllowAllPolicy(),
+                                      tool_specs=ATTEMPT_SPECS, max_turns=turns).run()
+                self.assertEqual(model.calls, turns)
+                self.assertEqual(result.status, status)
+                if status == RunStatus.RUNTIME_ERROR:
+                    self.assertIn("3 distinct rejected argument sets", result.error)
+
     def test_same_argument_failures_in_a_parallel_batch_stop_immediately(self):
         for iteration in range(25):
             model = _ScriptedCallModel([[

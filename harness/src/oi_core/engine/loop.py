@@ -131,6 +131,7 @@ def _deadline_remaining_seconds(deadline: Any) -> float | None:
 class _CallFailures:
     """Retain diagnostic digests, never the command output itself."""
     revision: int
+    rejected: bool
     seen: set[bytes] = field(default_factory=set)
 
     def observe(self, revision: int, result: ToolResult) -> bool:
@@ -1864,16 +1865,16 @@ class RunLoopMixin:
                     continue
                 return (f"the model repeated a tool call that already failed: "
                         f"{result.name}: {error}")[:1000]
-            record = _CallFailures(-1)
+            record = _CallFailures(-1, rejected=result.status == "rejected")
             record.observe(self._file_revision, result)
             self._failing_calls[key] = record
             if result.status != "rejected":
                 continue
-            distinct_failures = sum(
-                1 for failed_name, _arguments in self._failing_calls
-                if failed_name == failure_name)
-            if distinct_failures >= MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL:
-                return (f"the model produced {distinct_failures} distinct rejected "
+            distinct_rejections = sum(
+                1 for (failed_name, _arguments), entry in self._failing_calls.items()
+                if failed_name == failure_name and entry.rejected)
+            if distinct_rejections >= MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL:
+                return (f"the model produced {distinct_rejections} distinct rejected "
                         f"argument sets for tool {result.name}; stopping: "
                         f"{error}")[:1000]
         return None
