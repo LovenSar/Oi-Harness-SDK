@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import stat
+from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 from threading import RLock
 from typing import Callable, Mapping
@@ -24,7 +25,7 @@ _READ = dict(read_only=True, parallel_safe=True, effect=ToolEffect.READ,
              retry_safe=True, capabilities=("filesystem.read",), micro_compactable=True)
 _WRITE = dict(effect=ToolEffect.WRITE, capabilities=("filesystem.write",))
 FILE_SPECS = {
-    "read_file": TOOL_SPECS["read_file"],
+    "read_file": replace(TOOL_SPECS["read_file"], optional=("max_chars", "start_line")),
     "find_text": ToolSpec("find_text", ("path", "text"), ("start_line",), **_READ),
     "edit_text": ToolSpec("edit_text", ("path", "old_text", "new_text"),
                           ("expected_sha256",), **_WRITE),
@@ -147,6 +148,11 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
         elif fn["name"] == "run_python":
             fn["description"] = PYTHON_GUIDANCE
             props["command"]["description"] = "Python invocation in the isolated interpreter."
+        elif fn["name"] == "read_file":
+            props["start_line"] = {"type": "integer", "minimum": 1,
+                                   "description": "First line to read (1-based, as in find_text)."}
+            props["max_chars"] = {"type": "integer", "minimum": 1,
+                                  "description": f"Characters to return, default and cap {_PAGE}."}
         elif fn["name"] == "find_text":
             props["start_line"] = {"type": "integer", "minimum": 1}
         elif fn["name"] == "edit_text":
@@ -186,6 +192,26 @@ def _positive(value: object) -> int:
     if len(str(value)) > 10 or int(value) < 1:
         raise ValueError("Expected a positive integer")
     return int(value)
+
+
+def _line_offset(text: str, line: int) -> int:
+    """Use the LF boundaries of find_text, without materializing a list of lines."""
+    if line == 1:
+        return 0
+    pos, remaining = 0, line - 1
+    # Skip dense runs of short lines in blocks, then seek within the last block.
+    while remaining > 4096 and pos < len(text):
+        end = min(pos + 65536, len(text))
+        count = text.count("\n", pos, end)
+        if count >= remaining:
+            break
+        remaining -= count
+        pos = end
+    for _ in range(remaining):
+        pos = text.find("\n", pos) + 1
+        if not pos or pos == len(text):
+            raise ValueError("start_line is past the last line of the file")
+    return pos
 
 
 def _validate_needle(needle: object) -> None:
@@ -285,8 +311,9 @@ class FixtureTools:
         args = call.arguments
         if call.name == "read_file":
             size = min(_PAGE, _positive(args.get("max_chars", _PAGE)))
-            complete = len(text) <= size
-            output = text[:size] + ("" if complete else "\n[preview only, use find_text / edit_text]")
+            pos = _line_offset(text, _positive(args.get("start_line", 1)))
+            complete = pos == 0 and len(text) <= size
+            output = text[pos:pos + size] + ("" if complete else "\n[preview only, use find_text / edit_text]")
         else:
             complete = False
             output = _find(text, args["text"], _positive(args.get("start_line", 1)), limit)

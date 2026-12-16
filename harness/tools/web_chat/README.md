@@ -50,6 +50,9 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
 默认关闭此纠正选项。观察 <code>model_batch_rejected</code> 可核对数量与纠正决策。
 先用 <code>read_file</code> 读取小文件。预览不完整时，用 <code>find_text</code>
 按行查找，再用 <code>edit_text</code> 替换唯一匹配的原文。文件版本改变后须重新读取。
+隔离工具的 `read_file(path, start_line=1, max_chars=7200)` 可从搜索结果的行号开始读取。
+行号从1开始，按 LF 计行，保留 CRLF。单次最多返回7200个正文字符。超过末行会失败。
+从文件中间开始或未读到末尾都只算预览，不能据此覆盖整个文件。
 用 `find_in_files(paths, text)` 在至多20份指定文件中查找同一个区分大小写的单行字面量。
 搜索覆盖预览以外的内容，每份文件独立返回版本和行号。遇到分页标记，用
 `find_text(path, text, start_line)` 接续。搜索结果只算部分读取，不能单凭搜索覆盖整个文件。

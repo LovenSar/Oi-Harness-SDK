@@ -58,6 +58,78 @@ def test_snapshot_and_version_checks(tmp_path):
     assert path.read_bytes() == b"final"
 
 
+def test_fixture_line_read_uses_the_search_number_and_keeps_replacement_guard(tmp_path):
+    from types import SimpleNamespace
+    from oi_core.engine.tools import ToolExecutionMixin
+
+    specs, schemas, _ = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True))
+    props = next(s["function"]["parameters"]["properties"] for s in schemas
+                 if s["function"]["name"] == "read_file")
+    assert props["start_line"]["type"] == "integer" and props["start_line"]["minimum"] == 1
+    assert "start_line" not in TOOL_SPECS["read_file"].optional
+    call = ToolCall("later", "read_file", {"path": "core.py", "start_line": 301})
+    assert ToolExecutionMixin._validated_spec(SimpleNamespace(tool_specs=specs), call)[1] is None
+    assert ToolExecutionMixin._validated_spec(SimpleNamespace(tool_specs=TOOL_SPECS), call)[1]
+    path = tmp_path / "core.py"
+    source = ("x"*30 + "\r\n")*300 + "目标\r\nend"
+    path.write_bytes(source.encode())
+    tools = FixtureTools(tmp_path)
+    assert "301: 目标" in _run(tools, "find_text", text="目标").output
+    result = tools.execute(call)
+    assert result.status == "completed" and "目标\r\nend" in result.output
+    assert "preview only" in result.output and "xxx" not in result.output
+    assert hashlib.sha256(path.read_bytes()).hexdigest() in result.output
+    assert _run(tools, "write_file", content="tail only").status == "failed"
+    assert _run(tools, "edit_text", old_text="目标", new_text="ok").status == "completed"
+    assert path.read_bytes() == source.replace("目标", "ok").encode()
+
+
+def test_line_read_only_counts_as_complete_from_first_line_of_same_version(tmp_path):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"a\nb\nc")
+    tools = FixtureTools(tmp_path)
+    assert "\nb\n[preview only" in _run(tools, "read_file", start_line=2, max_chars=1).output
+    assert _run(tools, "write_file", content="lost").status == "failed"
+    assert "preview only" not in _run(tools, "read_file", start_line=1).output
+    assert _run(tools, "read_file", start_line=3).status == "completed"
+    assert _run(tools, "write_file", content="d\ne").status == "completed"
+    path.write_bytes(b"changed\nnew")
+    assert _run(tools, "read_file", start_line=2).status == "completed"
+    assert _run(tools, "write_file", content="lost").status == "failed"
+    assert path.read_bytes() == b"changed\nnew"
+
+
+@pytest.mark.parametrize("line", [False, True, 0, -1, 1.2, None, "", "1.0", "１２", "9"*11, 3, 10**9])
+def test_bad_or_past_end_line_read_does_not_register_a_version(tmp_path, line):
+    (tmp_path / "core.py").write_bytes(b"x\ny\n")
+    tools = FixtureTools(tmp_path)
+    assert _run(tools, "read_file", start_line=line).status == "failed"
+    assert _run(tools, "edit_text", old_text="y", new_text="z").status == "failed"
+
+
+@given(st.lists(st.text(alphabet="ab 例\r☃", max_size=30), min_size=1, max_size=60),
+       st.integers(1, 65))
+@settings(max_examples=100, database=None)
+def test_line_offset_matches_newline_boundaries(lines, number):
+    from adapters.harnessbench.tools import _line_offset
+    text = "\n".join(lines)
+    if number > len(lines) or (number > 1 and number == len(lines) and not lines[-1]):
+        with pytest.raises(ValueError):
+            _line_offset(text, number)
+    else:
+        assert text[_line_offset(text, number):] == "\n".join(lines[number-1:])
+
+
+def test_line_read_skips_dense_blocks_and_long_lines():
+    from adapters.harnessbench.tools import _line_offset
+    text = "\n"*65536 + "界"*131073 + "\n"*65537 + "tail"
+    for line in (4097, 65536, 65537, 65538, 131074):
+        pos = _line_offset(text, line)
+        assert text[pos-1] == "\n" and text.count("\n", 0, pos) == line-1
+    with pytest.raises(ValueError):
+        _line_offset(text, 10**9)
+
+
 @pytest.mark.parametrize("name", ["edit_text", "write_file"])
 def test_fixture_schema_and_recovery_require_the_current_tool_snapshot(tmp_path, name):
     _, schemas, _ = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True), python=True)
