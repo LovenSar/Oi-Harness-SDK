@@ -23,13 +23,27 @@ def test_single_turn_completes():
     model = FakeModel([assistant("done")])
     journal = MemoryJournal()
 
-    result = build(model, journal=journal).run()
+    result = build(model, journal=journal, diagnostics=False).run()
 
     assert result.status is RunStatus.COMPLETED
     assert result.turns == 1
     assert model.complete_calls == 1
+    assert model.context_calls == 0
     assert len(result.messages) == 2
     assert result.messages[-1]["role"] == "assistant"
+    assert journal.finished and journal.finished[0][0] == "completed"
+
+
+def test_default_single_turn_keeps_observation_without_adding_a_budget():
+    model = FakeModel([assistant("done")])
+    journal = MemoryJournal()
+    result = build(model, journal=journal).run()
+
+    assert result.status is RunStatus.COMPLETED and result.turns == 1
+    assert model.context_calls == 1 and model.complete_calls == 0
+    context = model.requests[0]["context"]
+    assert callable(context.on_observation)
+    assert context.max_output_tokens is None and context.reserve_attempt is None
     assert journal.finished and journal.finished[0][0] == "completed"
 
 
