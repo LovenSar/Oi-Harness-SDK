@@ -381,6 +381,20 @@ class FixtureTools:
             return ToolResult(call.id, call.name, "", "failed", error, side_effect_unknown=writing)
 
 
+def _valid_python_quoting(command: str) -> bool:
+    """Validate only the outer request. A heredoc body is Python, not POSIX argv."""
+    request = command.strip()
+    if re.match(r"py(?:thon3?)?(?:\s+-)?\s*<<", request):
+        head, _, body = request.partition("\n")
+        match = re.fullmatch(r"""py(?:thon3?)?(?:\s+-)?\s*<<\s*(['"]?)(\w+)\1\s*""", head)
+        return bool(match and body.endswith("\n" + match[2]))
+    try:
+        shlex.split(request, posix=True)
+    except ValueError:
+        return False
+    return True
+
+
 def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> ToolResult:
     """Only pass a Python request to the runner's isolated interpreter, never a host shell."""
     command = call.arguments.get("command")
@@ -395,6 +409,13 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         command = "python -c " + shlex.quote(prefix + source)
     elif command.split(maxsplit=1)[:1] not in (["python"], ["python3"], ["py"]):
         return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
+    elif not _valid_python_quoting(command):
+        return ToolResult(call.id, call.name, "", "rejected",
+                          "Unbalanced quoting or incomplete heredoc. Nothing executed. "
+                          "Send raw Python source or fix the delimiters.")
+    elif re.match(r"py(?:\s+-)?\s*<<", source):
+        # The fixture host recognizes the py alias for argv, but not for heredocs.
+        command = "python" + source[2:]
     try:
         rc, body = sandbox(command)
     except Exception as exc:

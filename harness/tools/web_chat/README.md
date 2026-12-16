@@ -62,6 +62,8 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
 回调按 POSIX 参数规则解析。工具接受 Python 命令，也能将以 <code>import</code>、
 <code>from … import</code>、<code>print()</code>、<code>open()</code>、单个变量赋值或函数定义开头的源码
 作为一个参数交给隔离解释器。其余源码请显式使用 <code>python -c</code> 或脚本文件。
+命令的引号或多行输入分隔符未闭合时，在调用解释器前拒绝，允许更正后继续。
+解释器启动后抛出的异常仍按副作用未知处理，须先核对。
 失败时保留输出首尾，便于查看末尾异常。资源耗尽时可改用小样例验证正确性，
 性能结论仍须来自完整基准的独立判题。
 

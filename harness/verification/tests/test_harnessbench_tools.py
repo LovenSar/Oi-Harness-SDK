@@ -259,6 +259,35 @@ def test_python_interpreter_interrupt_is_not_success():
     assert r.status == "failed" and r.error == "OSError" and r.side_effect_unknown
 
 
+@pytest.mark.parametrize("command", [
+    "python -c \"print('hello')", "python3 'unfinished.py", "py test.py \\",
+    "python - <<'PY'\nprint(1)\nEND", "python3 <<PY\nprint(1)", "py - <<'PY'\nprint(1)\nEND",
+])
+def test_bad_python_quoting_is_rejected_before_dispatch(command):
+    result = run_python(ToolCall("r", "run_python", {"command": command}),
+                        lambda _: pytest.fail("malformed request reached the interpreter"))
+    assert result.status == "rejected" and not result.side_effect_unknown
+    assert "quot" in result.error and "hello" not in result.error
+
+
+@pytest.mark.parametrize("executable", ["python", "python3", "py"])
+def test_python_heredoc_body_is_not_an_argv_string(executable):
+    seen = []
+    command = executable + " - <<'PY'\nprint(\"don't split\")\nPY"
+    result = run_python(ToolCall("r", "run_python", {"command": command}),
+                        lambda cmd: (seen.append(cmd) or 0, "ok"))
+    assert result.status == "completed"
+    assert seen == [command if executable != "py" else "python" + command[2:]]
+
+
+def test_value_error_from_an_invoked_interpreter_requires_reconciliation():
+    def executed(_):
+        raise ValueError("private diagnostic")
+
+    result = run_python(ToolCall("r", "run_python", {"command": "python test.py"}), executed)
+    assert result.status == "failed" and result.error == "ValueError" and result.side_effect_unknown
+
+
 @pytest.mark.parametrize("source", [
     "import json\nprint(json.dumps({'x': 'hello'}))",
     'from pathlib import Path\nprint(Path("a b").name)',
