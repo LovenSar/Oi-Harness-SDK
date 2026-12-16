@@ -133,6 +133,12 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
   所以不能用它替代 TTFT。没有增量时省略该项。缺少开始、停止原因或结束，或消息边界重复，
   则 `stream_complete=False` 并省略分段时长。非流式响应没有这些字段。
   仅比较完整的流。计时含客户端处理和传输，不能直接推算服务端生成速度。
+- 比较不同客户端的模型消息数时，使用 `audit_trace(...).messages`。其中 `total` 是完整的根消息数，
+  `with_tools` 是请求工具的消息数，`multiple_tools` 是其中一次请求多个工具的消息数。
+  `reported_turns` 单独保留后端上报的轮数。该值可能随工具调用方式变化，缺失时为 `None`。
+  OI 按模型响应之后的工具请求核对，SDK 按结束事件之前的工具请求核对。仅统计正常完成、
+  工具回执成对且以无工具消息结束的串行根会话。缺失边界、交错子流、重复标识或不一致时
+  `messages` 为 `None`，仍可单独检查原有工具账目。消息数不能用来推断网络重试次数。
 - 对完整的 Messages 流，`delta_counts` 分别记录非空正文增量的 `text_chunks`、`text_chars`
   和工具参数增量的 `tool_chunks`、`tool_chars`。字符数按 Unicode 码点计。
   只统计 `text_delta` 与 `input_json_delta`，排除初始块、思考、签名及空增量。

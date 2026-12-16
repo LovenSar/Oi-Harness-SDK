@@ -11,7 +11,7 @@ import math
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Mapping
@@ -389,6 +389,90 @@ class Evidence:
 
 
 @dataclass(frozen=True)
+class MessageCounts:
+    """Comparable root message boundaries, independent of backend turn accounting."""
+    total: int
+    with_tools: int
+    multiple_tools: int
+    reported_turns: int | None
+
+
+class _MessageTally:
+    """Match OI requests after a model response, SDK requests before message_stop."""
+
+    def __init__(self) -> None:
+        self.valid = True
+        self.seen: set[str] = set()
+        self.current: str | None = None
+        self.pending = self.with_tools = self.multiple = 0
+        self.ended = self.finished = False
+        self.reported: int | None = None
+
+    def observe(self, row: dict, calls: int) -> None:
+        if not self.valid:
+            return
+        kind, sdk = row.get("kind"), row["client"] in _SDK_CLIENTS
+        identity = row.get("message" if sdk else "turn_id")
+        if kind == "model_started":
+            self.valid = not (sdk or self.current or self.pending or self.ended) and bool(identity)
+            self.current = identity
+        elif kind == "tool_started":
+            if sdk:
+                self.valid = not self.ended
+                self.pending += 1
+            else:
+                self.valid = self.pending > 0 and identity == self.current
+                self.pending -= 1
+                if not self.pending:
+                    self.current = None
+        elif kind in ("sdk_stream", "model_completed"):
+            if (self.ended or sdk != (kind == "sdk_stream") or not isinstance(identity, str)
+                    or not identity or identity in self.seen):
+                self.valid = False
+                return
+            if sdk:
+                n = self.pending
+                self.pending = 0
+                self.valid = (row.get("parent") is None and row.get("complete") is True
+                              and row.get("boundary") == "stop"
+                              and row.get("stop") == ("tool_use" if n else "end_turn"))
+            else:
+                n = row.get("tool_calls")
+                if (identity != self.current or self.pending or row.get("stream_complete") is not True
+                        or type(n) is not int or n < 0):
+                    self.valid = False
+                    return
+                self.pending = n
+                if not n:
+                    self.current = None
+            self.seen.add(identity)
+            self.with_tools += int(n > 0)
+            self.multiple += int(n > 1)
+            self.ended = n == 0
+        elif kind in ("result", "run_summary"):
+            self.valid = (sdk == (kind == "result") and self.ended and not self.finished
+                          and row.get("status") == "completed")
+            if sdk:
+                self.valid = self.valid and row.get("stop") == "end_turn"
+            else:
+                self.valid &= (type(row.get("model_calls")) is int and row["model_calls"] == len(self.seen)
+                               and type(row.get("tool_calls")) is int and row["tool_calls"] == calls)
+            turns = row.get("turns")
+            if type(turns) is int and 0 <= turns < 2**53:
+                self.reported = turns
+            self.finished = True
+        elif kind == "run_finished":
+            self.valid = not sdk and self.finished and row.get("status") == "completed"
+        elif kind == "model_batch_rejected":
+            self.valid = False
+
+    def counts(self) -> MessageCounts | None:
+        if not self.valid or not self.finished or self.pending or self.current:
+            return None
+        return MessageCounts(len(self.seen), self.with_tools, self.multiple, self.reported)
+
+
+@dataclass(frozen=True)
 class ToolAudit:
     requests: int
     results: int
@@ -404,6 +488,7 @@ class ToolAudit:
     post_failure_hooks: int | None = None
     hook_confirmed_results: int | None = None
     hook_outcome_conflicts: int | None = None
+    messages: MessageCounts | None = None
 
     @property
     def paired(self) -> bool:
@@ -479,6 +564,7 @@ def audit_trace(path: Path, start_sha256: str, receipt: Receipt, *,
     if receipt.dropped or not receipt.terminal or not re.fullmatch("[0-9a-f]{64}", start_sha256):
         return None
     tools = _ToolLedger()
+    messages = _MessageTally()
     previous, count, terminal = start_sha256, 0, False
     client, identity, source_seq = None, None, -1
     try:
@@ -505,6 +591,7 @@ def audit_trace(path: Path, start_sha256: str, receipt: Receipt, *,
                         return None
                     source_seq = seq
                 tools.observe(record)
+                messages.observe(record, len(tools.requests))
                 terminal = record.get("kind") == ("run_finished" if client == "oi" else "result")
                 if terminal and expected_input is not None and record.get("input_id") != expected_input:
                     return None
@@ -516,7 +603,8 @@ def audit_trace(path: Path, start_sha256: str, receipt: Receipt, *,
         return None
     if not (terminal and identity and count == receipt.records and previous == receipt.sha256):
         return None
-    return tools.summary(client in _SDK_CLIENTS)
+    audit = tools.summary(client in _SDK_CLIENTS)
+    return replace(audit, messages=messages.counts()) if audit.paired else audit
 
 
 def verify_trace(path: Path, start_sha256: str, receipt: Receipt) -> bool:

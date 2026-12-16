@@ -6,13 +6,117 @@ from dataclasses import replace
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from adapters.harnessbench.evidence import Evidence
+from adapters.harnessbench.evidence import Evidence, audit_trace
 from adapters.harnessbench.recording import JournalEnd, SdkArchive, verify_recording
 from oi_core.contracts import RuntimeEvent
 
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _round_audit(tmp_path, client, sizes, *, defect="", turns=7):
+    path = tmp_path / "counts"
+    start = digest("manifest")
+    trace = Evidence(path, client, start)
+    seq = 0
+
+    def oi(kind, **fields):
+        nonlocal seq
+        seq += 1
+        trace.on_event(RuntimeEvent("e", "s", "r", identity, seq, kind, fields))
+
+    def stream(kind, **fields):
+        parent = "child" if defect == "child" else None
+        trace.on_sdk_record(dict(type="stream_event", parent_tool_use_id=parent,
+                                 event=dict(type=kind, **fields)))
+
+    for index, n in enumerate(sizes):
+        identity = "reused" if defect == "duplicate" else str(index)
+        if client == "oi":
+            if defect != "start":
+                oi("model_started")
+            metrics = dict(stream=True, stream_complete=defect != "partial",
+                           stream_start_ms=1, stream_ms=1, elapsed_seconds=0.1)
+            oi("model_completed", tool_calls=n + int(defect == "count"), metrics=metrics)
+        else:
+            stream("message_start", message={"id": identity})
+        for j in range(n):
+            key = f"{index}:{j}"
+            if client == "oi":
+                oi("tool_started", name="read_file", call_id=key)
+            else:
+                trace.on_sdk_record(dict(type="tool_use", name="Read", id=key))
+        if client != "oi":
+            reason = "tool_use" if n and defect != "stop" else "end_turn"
+            stream("message_delta", delta={"stop_reason": reason})
+            if defect != "partial":
+                stream("message_stop")
+        # The SDK message can close while tools are still running. Join results by ID.
+        if defect != "missing":
+            for j in reversed(range(n)):
+                key = f"{index}:{j}"
+                if client == "oi":
+                    oi("tool_completed", name="read_file", call_id=key, status="completed")
+                else:
+                    trace.on_sdk_record(dict(type="tool_result", tool_use_id=key, is_error=False))
+    if client == "oi":
+        oi("run_summary", turns=turns, model_calls=len(sizes),
+           tool_calls=sum(sizes) + int(defect == "summary"), status="completed")
+        oi("run_finished", status="completed")
+    else:
+        trace.on_sdk_record(dict(type="result", session_id="s", inputId="i", facts=["placed"],
+                                 outcome="completed", subtype="success", stop_reason="end_turn",
+                                 is_error=False, num_turns=turns))
+    return audit_trace(path, start, trace.finish(), expected_client=client)
+
+
+@pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
+@pytest.mark.parametrize("turns", [7, 0, None, True, 1.5, 2**53])
+def test_tool_batches_and_reported_turns_are_independent(tmp_path, client, turns):
+    audit = _round_audit(tmp_path, client, [2, 1, 0], turns=turns)
+    assert audit.paired and audit.requests == 3
+    counts = audit.messages
+    assert (counts.total, counts.with_tools, counts.multiple_tools) == (3, 2, 1)
+    expected = turns if type(turns) is int and turns < 2**53 else None
+    assert counts.reported_turns == expected
+
+
+@pytest.mark.parametrize("client, defect", [
+    ("oi", "start"), ("oi", "duplicate"), ("oi", "count"), ("oi", "summary"),
+    ("oi", "missing"), ("oi", "partial"), ("cc", "missing"), ("cc", "duplicate"),
+    ("cc", "partial"), ("cherry", "child"), ("cherry", "stop"),
+])
+def test_unconfirmed_counts_preserve_tool_audit(tmp_path, client, defect):
+    audit = _round_audit(tmp_path, client, [2, 0], defect=defect)
+    assert audit.messages is None and audit.requests == 2
+    assert audit.paired == (defect != "missing")
+
+
+@pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
+def test_only_final_response_can_end_a_comparable_sequence(tmp_path, client):
+    assert _round_audit(tmp_path, client, [0, 1, 0]).messages is None
+
+
+@given(st.lists(st.integers(min_value=1, max_value=9), max_size=15))
+@settings(max_examples=50, database=None)
+def test_message_accounting_is_invariant_to_parallel_batch_sizes(sizes):
+    from adapters.harnessbench.evidence import _MessageTally
+
+    tally = _MessageTally()
+    calls = 0
+    for i, size in enumerate([*sizes, 0]):
+        for _ in range(size):
+            calls += 1
+            tally.observe(dict(kind="tool_started", client="cc"), calls)
+        tally.observe(dict(kind="sdk_stream", client="cc", complete=True, message=str(i),
+                           boundary="stop", stop="tool_use" if size else "end_turn"), calls)
+    tally.observe(dict(kind="result", client="cc", status="completed", stop="end_turn",
+                       turns=calls + 1), calls)
+    counts = tally.counts()
+    assert counts.total == len(sizes) + 1 and counts.with_tools == len(sizes)
+    assert counts.multiple_tools == sum(n > 1 for n in sizes)
+    assert counts.reported_turns == sum(sizes) + 1
 
 
 def recording(tmp_path, client, *, status="completed", orphan=False, placed=True):
