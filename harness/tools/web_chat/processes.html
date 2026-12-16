@@ -37,13 +37,11 @@
       <path d="M33 2h7l-2 6h-7zm-3 9h7l-5 17h-7z"/>
     </svg>KERNEL
   </div>
-  <nav><span aria-current="page"><svg class="icon"><use href="#pulse"/></svg>进程观察</span>
-    <a id="to-chat" href="/"><svg class="icon"><use href="#chat"/></svg>对话</a>
+  <nav><a id="to-chat" href="#chat"><svg class="icon"><use href="#chat"/></svg>对话</a>
+    <a id="local" href="#local"><svg class="icon"><use href="#pulse"/></svg>进程观察</a>
   </nav>
   <div class="controls">
-    <div class="switch" aria-label="数据来源">
-      <a href="#local" id="local">本机会话</a><a href="#demo" id="demo">示例数据</a>
-    </div>
+    <span class="origin">本机会话</span>
     <button class="square" id="refresh" aria-label="立即刷新" title="立即刷新"><svg class="icon"><use href="#sync"/></svg></button>
     <button class="square" id="help" aria-label="指标说明" title="指标说明"><svg class="icon"><use href="#info"/></svg></button>
   </div>
@@ -83,7 +81,14 @@
       <div><span><svg class="icon"><use href="#command"/></svg>工具调用</span><strong id="tools">—</strong><small>次</small></div>
     </section>
     <div class="dashboard">
-      <section class="panel timeline">
+      <section class="panel conversation" id="conversation" hidden>
+        <div class="heading">
+          <h2><svg class="icon"><use href="#chat"/></svg>主会话对话</h2>
+          <a href="/" target="_blank" rel="noopener">完整控制台 ↗</a>
+        </div>
+        <iframe id="chat-frame" title="主会话消息与输入框"></iframe>
+      </section>
+      <section class="panel timeline" id="timeline">
         <div class="heading">
           <h2><svg class="icon"><use href="#trace"/></svg>活动时间线</h2>
           <div class="controls"><div class="switch" id="filter" aria-label="筛选活动">
@@ -118,7 +123,7 @@
 <dialog id="guide" aria-labelledby="guide-title">
   <div class="heading"><h2 id="guide-title">数据与指标</h2><form method="dialog"><button class="square" aria-label="关闭说明"><svg class="icon"><use href="#close"/></svg></button></form></div>
   <p>本机会话展示当前对话及其子会话各自最近120轮。每个节点独立统计，不包含下级数据。切换节点会保留本页的筛选与折叠状态。</p>
-  <p>示例数据为静态文档校对演示，不代表正在运行的进程。直接打开本地 HTML 文件时仅提供示例。</p>
+  <p>「对话」只向当前主会话发送消息。点选树中的节点可查看活动，切回对话保留尚未发送的草稿。</p>
   <p><b>思考摘要</b> 根据可见的轮次、用量和工具事件生成。这里不展示模型内部推理、消息正文、工具参数或返回内容。</p>
   <p><b>输出速度</b> 按同时记录了输出量与有效耗时的模型请求，用输出总量除以模型总耗时。趋势图按单轮计算。</p>
   <p><b>TTFT</b> 为模型请求至首个输出 token 的时间，主指标展示中位数。重试按各轮请求次数减一累计。缺失值显示为「—」，部分记录缺失时仅统计有值的轮次。</p>

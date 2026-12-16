@@ -1,7 +1,10 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const file = location.protocol === 'file:';
+  if (location.protocol === 'file:') {
+    document.body.innerHTML = '<div class="empty"><h3>打开本机控制台</h3><p>需要本机 Web 服务提供真实会话。</p><a href="http://127.0.0.1:8767/processes#chat">连接本机会话</a></div>';
+    return;
+  }
   const icon = id => `<svg class="icon" aria-hidden="true"><use href="#${id}"/></svg>`;
   const escape = text => String(text).replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -27,53 +30,6 @@
     return 'dim';
   }
 
-  // A fixed, offline document editing example. No browser or service connection.
-  function example(id) {
-    const tasks = [
-      ['路由文档校对请求', 'route_document', '已识别中文技术手册，按目录拆分正文和附录，将校对请求交给 Commander。'],
-      ['协调章节校对进度', 'assign_section', '已将正文分为七组。章节校对和术语检查可并行，等结果齐备后再整理校对清单。'],
-      ['检查章节编号', 'read_outline', '目录与正文的章节顺序一致，已标记两个缺少编号的小节。'],
-      ['整理中英文术语', 'match_terms', '已整理正文中的缩写，按术语表核对首次出现时的中文释义。'],
-      ['校对文档中的交叉引用', 'check_references', '第 3 章的 12 处引用已核对，发现 2 处标题发生变更。已将它们标记为待复核，保留原文。'],
-      ['检查图表标题', 'read_captions', '已收集图表标题，按编号排序后核对正文中的引用。'],
-      ['核对附录页码', 'index_pages', '正文的附录索引已整理，等待最终排版后复核页码。'],
-      ['复查段落格式', 'compare_styles', '已比对段落样式，代码块和引用段落单独记录。'],
-      ['整理文档索引', 'build_index', '已将术语与小节标题合并，生成按首字母排列的文档索引。']
-    ];
-    const nodes = tasks.map(([task], i) => ({
-      id: i < 2 ? ['router', 'commander'][i] : 'worker-' + (i - 1),
-      name: i < 2 ? ['Router', 'Commander'][i] : 'Worker 0' + (i - 1),
-      parent: i < 2 ? ['', 'router'][i] : 'commander',
-      role: i < 2 ? ['root', 'commander'][i] : 'child',
-      status: ['running', 'running', 'completed', 'running', 'running', 'running', 'pending', 'completed', 'running'][i],
-      task
-    }));
-    const index = Math.max(0, nodes.findIndex(node => node.id === (id || 'worker-3')));
-    const selected = nodes[index].id;
-    const [task, tool, note] = tasks[index];
-    const total = 20 + index;
-    const end = new Date(2026, 8, 1, 14, 38, 52).getTime() / 1000;
-    const turns = Array.from({ length: total }, (_, i) => {
-      const offset = total - i - 1;
-      const seed = (i + 4) * (index + 11);
-      const output = 200 + (seed * 47) % 643;
-      const speed = 53 + index * 4 + 12 * Math.cos(i * 1.4) + 8 * Math.sin(seed * 5) + i * 0.86;
-      const at = end - offset * 21 - index;
-      const seconds = output / speed;
-      const action = [tool, 'read_document', 'list_sections'][offset % 3];
-      return {
-        id: String(i), at, output, seconds, status: 'completed', ttft: 0.28 + (seed * 7 % 43) / 100,
-        input: 980 + seed * 43 % 1312, cached: 400 + seed % 217, attempts: 1,
-        note: offset === 0 ? note : [
-          '完成本轮校对，已将结果与上一轮记录对照，保留需要人工确认的条目。',
-          `已读取第 ${i + 1} 节正文和相关目录项，接下来将${task}。`,
-          '已确认本节的起止位置，后续检查将沿用文档中的原始编号。'
-        ][offset % 3],
-        tools: offset === 0 ? [] : [{name: action, at: at + seconds, status: 'ok', seconds: (seed * 13 % 70 + 8) / 100}]
-      };
-    });
-    return {state: 'ok', nodes, selected, turns, total};
-  }
 
   // Decorative elevation lines in the header, intentionally separate from the measured chart.
   function terrain() {
@@ -103,7 +59,7 @@
 
   const views = new Map();
   const hiddenBranches = new Set();
-  let data, view, source, serial = 0, timer, controller;
+  let data, view, serial = 0, timer, controller;
   const initialControls = document.querySelectorAll('#search, #filter button, #chart-mode button, #fold-all');
   initialControls.forEach(control => { control.disabled = true; });
   function showTree() {
@@ -115,10 +71,10 @@
       if (query && !subtree && !node.name.toLowerCase().includes(query)) return '';
       const folded = !query && hiddenBranches.has(node.id);
       const toggle = kids.length ? `<button data-branch="${node.id}" aria-label="${folded ? '展开' : '折叠'} ${escape(node.name)}" aria-expanded="${!folded}">${icon('chevron')}</button>` : '';
-      const symbol = {root:'tree', commander:'layers', child:'cpu'}[node.role];
+      const symbol = node.role === 'root' ? 'tree' : 'cpu';
       const current = data.selected === node.id;
       return `<li><div class="node ${node.role} ${current ? 'active' : ''}">${toggle}
-        <a href="#${source}/${node.id}" ${current ? 'aria-current="page"' : ''}>
+        <a href="#local/${node.id}" ${current ? 'aria-current="page"' : ''}>
           ${icon(symbol)}<span>${escape(node.name)}</span>
           <i class="dot ${tone(node.status)}" title="${status(node.status)}" aria-label="${status(node.status)}"></i>
         </a></div>${subtree && !folded ? '<ul>' + subtree + '</ul>' : ''}</li>`;
@@ -133,15 +89,15 @@
   function identity(node) {
     const ancestors = [];
     for (let p = node; p; p = data.nodes.find(item => item.id === p.parent)) ancestors.unshift(p);
-    $('path').innerHTML = ancestors.map(item => `<a href="#${source}/${item.id}">${escape(item.name)}</a>`).join(icon('chevron'));
+    $('path').innerHTML = ancestors.map(item => `<a href="#local/${item.id}">${escape(item.name)}</a>`).join(icon('chevron'));
     $('name').textContent = node?.name || '进程观察';
     $('state').hidden = !node;
     if (node) {
       $('state').className = tone(node.status);
       $('state').innerHTML = `<i class="dot"></i>${status(node.status)}`;
     }
-    $('description').textContent = node?.task || (node ? (node.parent ? '子会话' : '当前对话') + '  /  ' +
-      (data.total ? `共 ${number(data.total)} 轮，展示最近 ${data.turns.length} 轮` : '等待首轮活动') : '本机会话暂不可用');
+    $('description').textContent = node ? (node.parent ? '子会话' : '当前对话') + '  /  ' +
+      (data.total ? `共 ${number(data.total)} 轮，展示最近 ${data.turns.length} 轮` : '等待首轮活动') : '本机会话暂不可用';
     document.title = $('name').textContent + ' · Oi Kernel';
   }
 
@@ -232,7 +188,7 @@
     for (const [i, turn] of data.turns.entries()) {
       const n = data.total - data.turns.length + i + 1;
       const label = `第 ${n} 轮`;
-      const note = turn.note || `模型请求${status(turn.status)}，记录了 ${turn.tools.length} 次工具调用。`;
+      const note = `模型请求${status(turn.status)}，记录了 ${turn.tools.length} 次工具调用。`;
       rows.push({
         key: turn.id, type: 'summary', name: '思考摘要', label, at: turn.at, seconds: turn.seconds,
         body: `<p>${escape(note)}</p><span>输入 ${number(turn.input)} · 输出 ${number(turn.output)} tokens</span><span>TTFT ${duration(turn.ttft)}</span>`
@@ -275,8 +231,8 @@
         ok: '等待第一轮对话', disabled: '当前会话未启用记录', unavailable: '暂时无法读取本机会话',
         changed: '会话已切换，正在同步'
       }[data.state] || '暂无活动';
-      events.innerHTML = `<div class="empty">${icon('pulse')}<h3>${message}</h3><p>在对话中发送消息，或查看文档校对示例。</p>
-        <div><a href="/">打开对话</a><a href="#demo">查看示例</a></div></div>`;
+      events.innerHTML = `<div class="empty">${icon('pulse')}<h3>${message}</h3>
+        <div><a href="#chat">打开主会话</a></div></div>`;
     }
     events.scrollTop = view.scroll;
     foldLabel();
@@ -296,19 +252,13 @@
     $('shade').hidden = !open;
     if (open) $('search').focus();
   }
-  function render(payload, mode) {
+  function render(payload) {
     remember();
     if (!data) initialControls.forEach(control => { control.disabled = false; });
-    if (source !== mode) $('search').value = '';
-    source = mode;
     data = {turns: [], total: 0, ...payload};
-    const key = source + '/' + data.selected;
+    const key = data.selected;
     if (!views.has(key)) views.set(key, {chart: 'rate', filter: 'all', expanded: null, scroll: 0});
     view = views.get(key);
-    for (const id of [source, source === 'demo' ? 'local' : 'demo']) {
-      $(id).setAttribute('aria-current', id === mode ? 'page' : 'false');
-    }
-    $('refresh').hidden = mode === 'demo';
     showTree();
     identity(data.nodes.find(n => n.id === data.selected));
     metrics(data.turns);
@@ -320,28 +270,34 @@
     const version = ++serial;
     controller?.abort();
     const [page, id] = location.hash.slice(1).split('/');
-    if (file || page === 'demo') {
-      render(example(id), 'demo');
-      $('source').textContent = '静态示例 · 文档校对';
-      return;
-    }
+    const chat = page !== 'local';
+    const frame = $('chat-frame');
+    // Keep the main input hidden while the heading still identifies a child.
+    const childSelected = data?.nodes.some(n => n.id === data.selected && n.parent);
+    $('conversation').hidden = !chat || Boolean(childSelected);
+    $('timeline').hidden = !$('conversation').hidden;
+    $('to-chat').setAttribute('aria-current', chat ? 'page' : 'false');
+    $('local').setAttribute('aria-current', chat ? 'false' : 'page');
+    if (chat && !frame.hasAttribute('src')) frame.src = '/?view=chat';
     const request = controller = new AbortController();
     const timeout = setTimeout(() => request.abort(), 15000);
     $('refresh').classList.add('busy');
     let payload;
     try {
-      const res = await fetch('/api/process-view?node=' + encodeURIComponent(id || ''), {signal: request.signal});
+      const res = await fetch('/api/process-view?node=' + encodeURIComponent(chat ? '' : id || ''), {signal: request.signal});
       payload = res.ok ? await res.json() : {state: 'unavailable', nodes: []};
     } catch {
       payload = {state: 'unavailable', nodes: []};
     } finally {
       clearTimeout(timeout);
-      if (version === serial || source === 'demo') $('refresh').classList.remove('busy');
+      if (version === serial) $('refresh').classList.remove('busy');
     }
     if (version !== serial) return;
-    const changed = source !== 'local' || JSON.stringify({turns: [], total: 0, ...payload}) !== JSON.stringify(data);
-    if (changed) render(payload, 'local');
-    $('source').textContent = payload.state === 'ok' ? '本机只读 · 更新于 ' + clock(Date.now() / 1000) : '本机只读 · 等待数据';
+    const changed = JSON.stringify({turns: [], total: 0, ...payload}) !== JSON.stringify(data);
+    if (changed) render(payload);
+    $('conversation').hidden = !chat;
+    $('timeline').hidden = chat;
+    $('source').textContent = payload.state === 'ok' ? '指标更新于 ' + clock(Date.now() / 1000) : '等待本机记录';
     if (!document.hidden) timer = setTimeout(load, 6000);
   }
 
@@ -390,9 +346,8 @@
   window.addEventListener('hashchange', load);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearTimeout(timer);
-    else if (!file && source === 'local') load();
+    else load();
   });
-  $('local').hidden = $('to-chat').hidden = file;
   terrain();
   load();
 })();

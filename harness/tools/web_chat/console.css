@@ -72,6 +72,17 @@ header::after { background: linear-gradient(90deg, transparent, #42f5d175, #ab86
 .evt.tool .k { color: var(--ok); background: var(--ok-soft); }
 .evt.run .k { color: #cfb5ff; background: var(--think); }
 #tps { color: var(--accent); }
+.embedded-chat header, .embedded-chat #sessions, .embedded-chat .splitter,
+.embedded-chat main > aside#panel, .embedded-chat #drawer-backdrop { display: none; }
+.embedded-chat main { grid-template-columns: minmax(0, 1fr); }
+.embedded-chat #chat { padding: 14px 18px; }
+.embedded-chat #chat-empty { margin-top: clamp(0px, 10vh, 70px); }
+.embedded-chat #chat-empty::before { width: 54px; height: 54px; font-size: 26px; margin-bottom: 10px; }
+.embedded-chat #compose { padding: 10px 14px; }
+.embedded-chat #statusbar { padding: 6px 14px; }
+@media (max-width: 510px) {
+  .embedded-chat .compose-hint { display: none; }
+}
 .compose-box { background: #101b2b; }
 .compose-box:focus-within { border-color: #388c83; box-shadow: 0 0 0 3px #42f5d110; }
 #send:not(.stop), .approval button.primary, .form-actions .primary {

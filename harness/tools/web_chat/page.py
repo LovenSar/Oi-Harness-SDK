@@ -117,7 +117,7 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
     </div>
     <div id="compose">
       <div class="compose-box">
-        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送/排队，Ctrl+Enter Steer"></textarea>
+        <textarea id="input" aria-label="输入消息" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
         <button id="send">发送</button>
       </div>
       <div class="compose-hint">Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行</div>
@@ -1160,9 +1160,6 @@ async function sendMessage(mode) {
 }
 
 send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage('send'); });
-input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
-});
 effort.addEventListener('change', async () => {
   await fetch('/api/settings', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1630,7 +1627,11 @@ async function init() {
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
 }
-// __WEB_CHAT_WORKER_SLOTS_MODULE__
+if (window.parent !== window && new URLSearchParams(location.search).get('view') === 'chat') {
+  document.body.classList.add('embedded-chat');
+} else {
+  // __WEB_CHAT_WORKER_SLOTS_MODULE__
+}
 // __WEB_CHAT_TRAJECTORY_MODULE__
 renderSubagents();
 init();
