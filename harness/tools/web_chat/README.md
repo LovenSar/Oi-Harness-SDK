@@ -55,6 +55,11 @@ SDK 对单条回复最多接收12个工具调用，不限制一项任务累计�
 编辑旧文件前用 `read_file` 或 `find_text` 读取当前版本，整文件覆盖要求读全。
 对应的批量读取同样按文件登记版本。通过 `run_python` 查看内容不会登记版本。
 `expected_sha256` 可选，传入正确的摘要也不能代替读取。`missing` 只适用于新建文件。
+路径与大小检查通过后，已有文件遇到新建冲突、未读且未传摘要、指定摘要与已读版本冲突、
+整文件覆盖前未读全时，无须读取内容就能拒绝写入。未读且提供了摘要时，先流式核对摘要，
+不匹配时报告 `version_mismatch`，匹配时仍报告 `read_required`。拒绝写入不会登记已读版本。
+通过上述检查后仍会比对实际内容摘要，已读版本过期时报告 `version_mismatch`，即使没有显式传入摘要。
+覆盖前还会在打开的文件上复核字节内容与硬链接数。
 
 OI 的 `tool_completed` 事件对已知的前置条件错误追加 `failure_reason`。
 文件工具区分 `read_required`、`partial_read`、`already_exists` 和 `version_mismatch`，

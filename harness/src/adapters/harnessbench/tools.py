@@ -285,18 +285,35 @@ class FixtureTools:
         self._seen[path] = version, complete or already_read
         return f"[sha256={version}]\n{output}"
 
-    def _change(self, call: ToolCall, path: Path, text: str, version: str) -> bytes:
+    def _write_base(self, call: ToolCall, path: Path, exists: bool) -> str:
+        """Reject known conflicts before reading bytes. The caller still checks the file."""
         args = call.arguments
+        if not exists:
+            if args.get("expected_sha256", "missing") != "missing":
+                raise ValueError(_STALE)
+            if path in self._seen:
+                raise ValueError("The previously observed file is missing. Check the task directory")
+            return "missing"
+        if args.get("expected_sha256") == "missing":
+            raise ValueError(_EXISTS)
+        observed = self._seen.get(path)
+        if observed is None:
+            # An explicit digest can diagnose a conflict, but cannot authorize a write.
+            if "expected_sha256" in args:
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != args["expected_sha256"]:
+                        raise ValueError(_STALE)
+            raise ValueError(_EDIT_READ if call.name == "edit_text" else _WRITE_READ)
+        version, complete = observed
         if args.get("expected_sha256", version) != version:
-            raise ValueError(_EXISTS if args.get("expected_sha256") == "missing" else _STALE)
-        if version == "missing" and path in self._seen:
-            raise ValueError("The previously observed file is missing. Check the task directory")
-        if version != "missing":
-            seen, complete = self._seen.get(path, ("", False))
-            if seen != version:
-                raise ValueError(_EDIT_READ if call.name == "edit_text" else _WRITE_READ)
-            if call.name == "write_file" and not complete:
-                raise ValueError(_PARTIAL)
+            raise ValueError(_STALE)
+        if call.name == "write_file" and not complete:
+            raise ValueError(_PARTIAL)
+        return version
+
+    @staticmethod
+    def _change(call: ToolCall, text: str) -> bytes:
+        args = call.arguments
         if call.name == "edit_text":
             content = _replace(text, args["old_text"], args["new_text"])
         else:
@@ -400,12 +417,15 @@ class FixtureTools:
                 exists = path.exists()
                 if exists and path.stat().st_size > _MAX_BYTES:
                     raise ValueError("Only task files up to 16 MiB are supported")
+                base = None if spec.read_only else self._write_base(call, path, exists)
                 data = path.read_bytes() if exists else b""
                 version = _digest(data) if exists else "missing"
+                if base is not None and base != version:
+                    raise ValueError(_STALE)
                 text = data.decode("utf-8")
                 if spec.read_only:
                     return ToolResult(call.id, call.name, self._view(call, path, text, version, limit))
-                updated = self._change(call, path, text, version)
+                updated = self._change(call, text)
                 if not exists:
                     writing = True
                     path.parent.mkdir(parents=True, exist_ok=True)

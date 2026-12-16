@@ -9,6 +9,7 @@ from hypothesis import given, settings, strategies as st
 
 from adapters.harnessbench.tools import (
     BATCH_FILE_SPECS, FILE_SPECS, PYTHON_SPEC, FixtureTools, _replace, fixture_catalog, run_python,
+    fixture_failure_reason,
 )
 from adapters.model.openai_chat import tool_schemas
 from oi_core.contracts import ToolCall
@@ -91,6 +92,89 @@ def test_previously_seen_file_disappears(tmp_path):
     path.rename(moved)
     assert _run(tools, "write_file", content="stale").status == "failed"
     assert not path.exists() and moved.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("op,observed,expected,reason", [
+    ("edit_text", False, None, "read_required"),
+    ("write_file", False, None, "read_required"),
+    ("write_file", False, "missing", "already_exists"),
+    ("write_file", True, None, "partial_read"),
+    ("edit_text", True, "0" * 64, "version_mismatch"),
+])
+def test_known_write_failures_do_not_open_or_register_file(tmp_path, monkeypatch, op, observed,
+                                                            expected, reason):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"initial")
+    tools = FixtureTools(tmp_path)
+    if observed:
+        assert _run(tools, "read_file", max_chars=2).status == "completed"
+    args = {"old_text": "initial", "new_text": "changed"} if op == "edit_text" else {"content": "changed"}
+    if expected:
+        args["expected_sha256"] = expected
+    with monkeypatch.context() as context:
+        context.setattr(type(path), "open", lambda *a, **k: pytest.fail("unnecessary file open"))
+        result = _run(tools, op, **args)
+    assert result.status == "failed" and not result.side_effect_unknown
+    assert fixture_failure_reason(op, result.status, result.error) == reason
+    assert _run(tools, "write_file", content="blocked").status == "failed"
+    assert path.read_bytes() == b"initial"
+    assert _run(tools, "read_file").status == "completed"
+    assert _run(tools, "write_file", content="now allowed").status == "completed"
+
+
+@pytest.mark.parametrize("matches", [False, True])
+def test_digest_only_checks_version_without_granting_write(tmp_path, monkeypatch, matches):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"initial")
+    tools = FixtureTools(tmp_path)
+    digest = hashlib.sha256(b"initial" if matches else b"other").hexdigest()
+    with monkeypatch.context() as context:
+        context.setattr(type(path), "read_bytes", lambda *a: pytest.fail("unnecessary full copy"))
+        result = _run(tools, "write_file", content="bad", expected_sha256=digest)
+    reason = "read_required" if matches else "version_mismatch"
+    assert fixture_failure_reason("write_file", result.status, result.error) == reason
+    assert not result.side_effect_unknown
+    assert _run(tools, "edit_text", old_text="a", new_text="A").status == "failed"
+    assert path.read_bytes() == b"initial"
+
+
+@pytest.mark.parametrize("op", ["edit_text", "write_file"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_same_size_change_requires_fresh_read(tmp_path, op, explicit):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"ab")
+    tools = FixtureTools(tmp_path)
+    _run(tools, "read_file")
+    path.write_bytes(b"ac")
+    args = {"old_text": "a", "new_text": "A"} if op == "edit_text" else {"content": "new"}
+    if explicit:
+        args["expected_sha256"] = hashlib.sha256(b"ab").hexdigest()
+    changed = _run(tools, op, **args)
+    assert fixture_failure_reason(op, changed.status, changed.error) == "version_mismatch"
+    assert not changed.side_effect_unknown and path.read_bytes() == b"ac"
+    args["expected_sha256"] = hashlib.sha256(b"ac").hexdigest()
+    assert _run(tools, op, **args).status == "failed"
+    assert _run(tools, "read_file").status == "completed"
+    assert _run(tools, op, **args).status == "completed"
+
+
+def test_change_between_digest_and_write_preserves_external_bytes(tmp_path, monkeypatch):
+    path = tmp_path / "core.py"
+    path.write_bytes(b"ab")
+    tools = FixtureTools(tmp_path)
+    assert _run(tools, "read_file").status == "completed"
+    original_open = type(path).open
+
+    def concurrent_open(target, mode="r", *args, **kwargs):
+        if target == path and mode == "r+b":
+            with original_open(path, "wb") as external:
+                external.write(b"ac")
+        return original_open(target, mode, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "open", concurrent_open)
+    result = _run(tools, "edit_text", old_text="a", new_text="A")
+    assert result.status == "failed" and not result.side_effect_unknown
+    assert path.read_bytes() == b"ac"
 
 
 def test_invalid_version_does_not_leave_directories(tmp_path):
