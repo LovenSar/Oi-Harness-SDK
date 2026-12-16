@@ -4,7 +4,9 @@ from dataclasses import replace
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from adapters.harnessbench.comparison import Pair, Trial, Trio, session_completion, stable_completion
+from adapters.harnessbench.comparison import (
+    Pair, Trial, Trio, session_completion, stable_completion, stable_session_completion,
+)
 
 
 def trial(side, batch="run1", **updates):
@@ -223,3 +225,62 @@ def test_shared_session_and_late_missing_evidence_invalidate_the_full_comparison
     failed = replace(a, oi=replace(a.oi, grade={**a.oi.grade, "passed": False}))
     missing = replace(b, cherry=replace(b.cherry, run={**b.cherry.run, "archive_verified": False}))
     assert session_completion([failed, missing], "oi", expected=("one", "two")) is None
+
+
+def _session(number):
+    rows = []
+    for i, stage in enumerate(stages()):
+        members = []
+        for client, item in enumerate((stage.oi, stage.cc, stage.cherry)):
+            # Separate local journals can use the same session label.
+            session_id = 1 if not client else number * 10 + client
+            run = dict(item.run, profile_sha=f"{90+client:064x}", session_digest=f"{session_id:064x}")
+            if not client:
+                run["run_digest"] = f"{100+2*number+i:064x}"
+            members.append(replace(item, start=dict(item.start, batch=f"b{number}"), run=run))
+        rows.append(Trio(*members))
+    return rows
+
+
+def _score(sessions, side="oi"):
+    return stable_session_completion(sessions, side, expected=("one", "two"), batches=("b1", "b2"))
+
+
+def test_independent_session_repeats_require_both_dimensions_of_evidence():
+    first, second = _session(1), _session(2)
+    assert _score([first, second]) is True
+    assert _score([second, first], "cherry") is True
+    for invalid in ([first], [first, first], [first, second[:-1]], [first, second[::-1]]):
+        assert _score(invalid) is None
+    with pytest.raises(ValueError):
+        stable_session_completion([first, second], "oi", expected=("one", "two"), batches=("b1", "b1"))
+
+
+@pytest.mark.parametrize("side,key,value", [
+    ("cc", "session_digest", f"{11:064x}"), ("cherry", "session_digest", f"{11:064x}"),
+    ("oi", "run_digest", f"{102:064x}"), ("oi", "run_digest", None),
+    ("oi", "profile_sha", None), ("oi", "profile_sha", "c"*64), ("cc", "profile_sha", "b"*64),
+])
+def test_individually_valid_sessions_cannot_reuse_runs_or_change_configuration(side, key, value):
+    other = []
+    for index, stage in enumerate(_session(2)):
+        if key == "run_digest" and index:
+            other.append(stage)
+            continue
+        item = getattr(stage, side)
+        other.append(replace(stage, **{side: replace(item, run={**item.run, key: value})}))
+    assert session_completion(other, "oi", expected=("one", "two")) is True
+    assert _score([_session(1), other]) is None
+
+
+def test_late_overwrite_fails_only_owner_and_missing_later_evidence_wins():
+    first, second = _session(1), _session(2)
+    member = first[0].oi
+    first[0] = replace(first[0], oi=replace(member, grade=dict(member.grade, final_product="0"*64)))
+    assert _score([first, second]) is False
+    assert _score([first, second], "cc") is True
+    changed = [replace(item, grade=dict(item.grade, judge_sha="0"*64))
+               for item in (second[1].oi, second[1].cc, second[1].cherry)]
+    second[1] = Trio(*changed)
+    assert session_completion(second, "oi", expected=("one", "two")) is True
+    assert _score([first, second]) is None

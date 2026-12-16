@@ -282,3 +282,48 @@ def session_completion(stages: list[Trio], side: str, *, expected: tuple[str, ..
     if len({getattr(stages[0], k).run["session_digest"] for k in clients}) != len(clients):
         return None
     return passed
+
+
+def stable_session_completion(sessions: list[list[Trio]], side: str, *,
+                              expected: tuple[str, ...], batches: tuple[str, ...]) -> bool | None:
+    """Require independent, intact sessions AND comparable repeats at each position.
+
+    The host supplies profile digests computed from the actual build and settings,
+    and OI run digests checked against the journal. Local session labels may repeat.
+    Incomplete evidence takes precedence over an observed task failure.
+    """
+    if (not isinstance(batches, tuple) or len(batches) < 2
+            or not all(isinstance(k, str) and k.strip() for k in batches)
+            or len(set(batches)) != len(batches)):
+        raise ValueError("Expected distinct session batches")
+    if len(sessions) != len(batches):
+        return None
+    passed = True
+    profiles: dict[str, str] = {}
+    owners: set[str] = set()
+    runs: set[str] = set()
+    for stages in sessions:
+        complete = session_completion(stages, side, expected=expected)
+        if complete is None:
+            return None
+        passed = passed and complete
+        for client in ("cc", "cherry"):
+            owner = getattr(stages[0], client).run["session_digest"]
+            if owner in owners:
+                return None
+            owners.add(owner)
+        for stage in stages:
+            run_id = stage.oi.run.get("run_digest")
+            if not _digest(run_id) or run_id in runs:
+                return None
+            runs.add(run_id)
+            for client in ("oi", "cc", "cherry"):
+                profile = getattr(stage, client).run.get("profile_sha")
+                if not _digest(profile) or profile != profiles.setdefault(client, profile):
+                    return None
+    for repeats in zip(*sessions, strict=True):
+        result = stable_completion(list(repeats), side, expected=batches)
+        if result is None:
+            return None
+        passed = passed and result
+    return passed

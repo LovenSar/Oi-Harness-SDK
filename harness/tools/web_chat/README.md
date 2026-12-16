@@ -180,6 +180,13 @@ Cherry 另将 `onError` 交给运行时，在 `await access.close()` 之后再�
 中途更换会话、顺序或构建不符及证据缺失返回 `None`。跨项目改动、覆盖早期产物、
 异常退出或判题未通过记为该端 `False`。只在全部任务都满足条件时返回 `True`。
 
+重复长程评测使用 `stable_session_completion(sessions, side, expected=task_ids, batches=batch_ids)`。
+每轮提供一个按任务顺序排列的 `Trio` 列表，预先固定批次名和题序。宿主按端对实际构建、
+模型协议、指令及工具配置计算 `run.profile_sha`，排除时间戳和批次号。各端的配置可不同，
+同一端跨轮必须一致。每轮 SDK 会话标识须独立。OI 的本地会话名可复用，须另传逐题从账本
+核对的运行标识摘要 `run.run_digest`。逐轮检查会话完整性，再逐题核对重复试验。
+缺一轮、混用配置、复用运行或替换判题器时均返回 `None`。
+
 ## 本机 Router Worker 池只读观察
 
 默认选中的「Worker」页签在桌面右侧栏显示、在手机沿用现有抽屉，通过
