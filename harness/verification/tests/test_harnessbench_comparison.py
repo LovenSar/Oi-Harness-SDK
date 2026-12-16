@@ -207,6 +207,58 @@ def test_session_counters_do_not_double_count_the_first_input(tmp_path, side):
     assert sdk_session_api_deltas_ms(**args) is None
 
 
+@pytest.mark.parametrize("side", ["cc", "cherry"])
+@pytest.mark.parametrize("grades", [(False, True), (True, False), (False, False)])
+def test_optional_diagnostics_keep_wrong_answers_in_counter_order(tmp_path, side, grades):
+    args = _counter_session(tmp_path, side)
+    for i, (row, passed) in enumerate(zip(args["stages"], grades)):
+        item = getattr(row, side)
+        args["stages"][i] = replace(row, **{side: replace(item, grade=dict(item.grade, passed=passed))})
+    assert sdk_session_api_deltas_ms(**args) is None
+    assert sdk_session_api_deltas_ms(**args, include_failed_grades=1) is None
+    assert sdk_session_api_deltas_ms(**args, include_failed_grades=True) == (60, 80)
+    assert session_completion(args["stages"], side, expected=args["expected"]) is False
+    assert tuple(getattr(row, side).clean for row in args["stages"]) == grades
+
+
+@pytest.mark.parametrize("field,key,value", [
+    ("run", "other_project_edits", 1), ("grade", "final_product", "f"*64),
+    ("run", "status", "failed"), ("run", "is_error", True),
+    ("run", "outcome", "failed"), ("run", "api_status", 429),
+    ("run", "archive_verified", False), ("run", "facts", []),
+    ("grade", "environment", True), ("grade", "passed", None),
+])
+def test_bad_session_is_not_a_measurable_wrong_answer(tmp_path, field, key, value):
+    args = _counter_session(tmp_path, "cherry")
+    a, b = args["stages"]
+    args["stages"][0] = replace(a, cherry=replace(a.cherry, grade=dict(a.cherry.grade, passed=False)))
+    update = {field: {**getattr(b.cherry, field), key: value}}
+    args["stages"][1] = replace(b, cherry=replace(b.cherry, **update))
+    assert sdk_session_api_deltas_ms(**args, include_failed_grades=True) is None
+
+
+@pytest.mark.parametrize("side", ["cc", "cherry"])
+@pytest.mark.parametrize("passed", [True, False])
+def test_timing_rejects_run_api_status_that_conflicts_with_success(tmp_path, side, passed):
+    args = _counter_session(tmp_path, side)
+    row = args["stages"][1]
+    item = getattr(row, side)
+    updated = replace(item, run=dict(item.run, api_status=500), grade=dict(item.grade, passed=passed))
+    args["stages"][1] = replace(row, **{side: updated})
+    with pytest.raises(ValueError, match="SDK timing result mismatch"):
+        sdk_session_api_deltas_ms(**args, include_failed_grades=not passed)
+
+
+def test_failed_grade_never_excuses_a_damaged_receipt(tmp_path):
+    args = _counter_session(tmp_path, "cc")
+    row = args["stages"][1]
+    args["stages"][1] = replace(row, cc=replace(row.cc, grade=dict(row.cc.grade, passed=False)))
+    data, path, receipt = args["recordings"][1]
+    args["recordings"][1] = (data, path, replace(receipt, dropped=1))
+    with pytest.raises(ValueError):
+        sdk_session_api_deltas_ms(**args, include_failed_grades=True)
+
+
 @pytest.mark.parametrize("counters", [
     (10, 90), (90, 70), (60, 161), (130, 170), (None, 130), (60, 130.5),
     (True, 101), (60, 2**63),
@@ -214,6 +266,7 @@ def test_session_counters_do_not_double_count_the_first_input(tmp_path, side):
 def test_ambiguous_missing_reset_or_unbounded_counters_are_unknown(tmp_path, counters):
     args = _counter_session(tmp_path, "cc", counters)
     assert sdk_session_api_deltas_ms(**args) is None
+    assert sdk_session_api_deltas_ms(**args, include_failed_grades=True) is None
 
 
 def test_sdk_duration_cannot_outlast_observed_elapsed_time(tmp_path):

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from .comparison import Trial, Trio, _digest, _same, session_completion
+from .comparison import Trial, Trio, _digest, _intact_stage, _same, session_completion
 from .evidence import Receipt, ToolAudit, _enum, audit_trace
 
 
@@ -129,16 +129,23 @@ def _counter_deltas_ms(samples: list[tuple[Any, Any, Any]]) -> tuple[int, ...] |
 
 
 def sdk_session_api_deltas_ms(stages: list[Trio], side: str, *, expected: tuple[str, ...],
-                              recordings: list[tuple[bytes, Path, Receipt]]) -> tuple[int, ...] | None:
-    """Estimate SDK counter increments for one fresh, sequential, successful session.
+                              recordings: list[tuple[bytes, Path, Receipt]],
+                              include_failed_grades: bool = False) -> tuple[int, ...] | None:
+    """Estimate SDK counter increments for one fresh, sequential session.
 
     Supply original (manifest, trace path, receipt) triples in input order. Only
     use for runners with a zero initial counter and no overlapping inputs. Missing
-    or ambiguous measurements stay unknown. Inconsistent evidence raises.
+    or ambiguous measurements stay unknown. Inconsistent evidence raises. Diagnostics
+    may include graded wrong answers, keeping every counter in the original sequence.
     """
     if side not in ("cc", "cherry"):
         raise ValueError("Expected a Claude SDK client")
-    if len(recordings) != len(stages) or session_completion(stages, side, expected=expected) is not True:
+    if len(recordings) != len(stages):
+        return None
+    score = session_completion(stages, side, expected=expected)
+    if score is None or (not score and include_failed_grades is not True):
+        return None
+    if not score and not all(_intact_stage(getattr(stage, side)) for stage in stages):
         return None
     samples = []
     for stage, (data, path, receipt) in zip(stages, recordings, strict=True):
@@ -150,7 +157,7 @@ def sdk_session_api_deltas_ms(stages: list[Trio], side: str, *, expected: tuple[
         _, end = _checked_end(side, data, path, receipt, start["input_id"])
         if (not _matches(end, session=trial.run["session_digest"], status="completed",
                          subtype="success", outcome="completed")
-                or end.get("api_status") is not None
+                or end.get("api_status") is not None or trial.run.get("api_status") is not None
                 or (side == "cherry" and end.get("facts") != trial.run["facts"])):
             raise ValueError("SDK timing result mismatch")
         samples.append((end.get("api_ms"), end.get("duration_ms"), end.get("elapsed_ms")))

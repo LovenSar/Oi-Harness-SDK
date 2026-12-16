@@ -249,9 +249,14 @@ def _stage_evidence(item: Trial, first: Trial, inputs: set[str]) -> bool:
     return True
 
 
-def _passed_stage(target: Trial) -> bool:
-    return (target.clean is True and target.run["other_project_edits"] == 0
+def _intact_stage(target: Trial) -> bool:
+    """Check execution and retention after the stage evidence has been validated."""
+    return (target.normal_exit and target.run["other_project_edits"] == 0
             and target.run["end_product"] == target.grade["final_product"])
+
+
+def _passed_stage(target: Trial) -> bool:
+    return target.artifact is True and _intact_stage(target)
 
 
 def session_completion(stages: list[Trio], side: str, *, expected: tuple[str, ...]) -> bool | None:
