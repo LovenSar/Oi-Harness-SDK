@@ -38,6 +38,8 @@ MAX_REASONING_CHARS = 8000
 MAX_CONTENT_CHARS = 8000
 MAX_DECISIONS = 8
 DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_MAX_TOKENS = 16384
+MAX_MAX_TOKENS = 131072
 
 
 def _default_request_json_any(
@@ -76,7 +78,8 @@ class CommanderConfig:
     api_key: str
     model: str
     timeout: float = 60.0
-    max_tokens: int = 1024
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    reasoning_effort: str = ""
     session_id: str = ""
 
     @classmethod
@@ -101,13 +104,14 @@ class CommanderConfig:
         except ValueError:
             timeout = 60.0
         try:
-            max_tokens = int(read("MAX_TOKENS") or 1024)
+            max_tokens = int(read("MAX_TOKENS") or DEFAULT_MAX_TOKENS)
         except ValueError:
-            max_tokens = 1024
+            max_tokens = DEFAULT_MAX_TOKENS
         return cls(
             base_url=base_url, api_key=api_key, model=model,
             timeout=max(5.0, min(300.0, timeout)),
-            max_tokens=max(128, min(4096, max_tokens)),
+            max_tokens=max(128, min(MAX_MAX_TOKENS, max_tokens)),
+            reasoning_effort=read("REASONING_EFFORT").strip().lower(),
             session_id=read("SESSION_ID"),
         )
 
@@ -367,6 +371,8 @@ class Commander:
                 {"role": "user", "content": _brief_text(brief)},
             ],
         }
+        if self.config.reasoning_effort:
+            body["reasoning_effort"] = self.config.reasoning_effort
         headers = gateway_session_headers(self.config.base_url, self.session_id)
         started = time.monotonic()
         data = self._request_completion(
