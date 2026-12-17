@@ -44,7 +44,7 @@ from harness.tools.local_chat_trace import session_trajectory
 from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
-from . import process_view
+from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_models
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
@@ -1389,7 +1389,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             selected = (query.get("node") or [""])[0]
             try:
                 current = self.session
-                payload = process_view.snapshot(current, selected)
+                if router_worker_view.is_router_target(selected):
+                    if not self.server.worker_status_enabled:
+                        self._json({"state": "unavailable", "nodes": []}, 404)
+                        return
+                    try:
+                        base = process_view.resolve(current, "")
+                        web_nodes = base.get("nodes", []) if base.get("state") == "ok" else []
+                    except Exception:
+                        web_nodes = []
+                    payload = router_worker_view.snapshot(
+                        selected, web_nodes=web_nodes)
+                else:
+                    payload = process_view.snapshot(current, selected)
                 if current is not self.session:
                     payload = {"state": "changed", "nodes": []}
             except Exception:
@@ -1410,7 +1422,21 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/trajectory":
             query = parse_qs(urlparse(self.path).query)
-            self._trajectory_json((query.get("node") or [""])[0])
+            selected = (query.get("node") or [""])[0]
+            if router_worker_view.is_router_target(selected):
+                if not self.server.worker_status_enabled:
+                    self._json({"error": "not found", "runs": []}, 404)
+                    return
+                payload = router_worker_view.trajectory(selected)
+                if not payload.get("available"):
+                    self._json({
+                        "error": payload.get("reason") or "worker unavailable",
+                        "runs": [],
+                    }, 404)
+                    return
+                self._json(payload)
+                return
+            self._trajectory_json(selected)
             return
         if path == "/api/queue":
             payload = self.session.queue_snapshot()

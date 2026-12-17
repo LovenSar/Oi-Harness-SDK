@@ -312,8 +312,8 @@ class _FakeManager:
 
 class WorkerSlotHTTPTests(unittest.TestCase):
     def test_page_mounts_dynamic_safe_worker_panel(self) -> None:
-        # Router 槽位不再占独立页签：它只作为 header 目标选择器里的只读分组出现，
-        # 模型派生的 worker 才是可点进去看对话/轨迹/日志/状态的目标。
+        # Router worker 不占独立页签，直接从 header 目标选择器进入统一的
+        # 对话、轨迹、日志、状态视图。
         self.assertNotIn('data-pane="worker-slots"', PAGE)
         self.assertNotIn('id="pane-worker-slots"', PAGE)
         self.assertNotIn('id="worker-slots-list"', PAGE)
@@ -328,7 +328,8 @@ class WorkerSlotHTTPTests(unittest.TestCase):
             self.assertNotIn(removed, PAGE)
         for text in (
             'id="target-btn"', 'id="target-popover"', 'id="view-tabs"',
-            "Router 槽位（只读）", "/api/router/status", "oiRouterSlots",
+            "Router Worker", "/api/router/status", "oiRouterSlots",
+            "router:' + slot.worker_id", "role: 'router-worker'",
             'data-view="trajectory"', 'data-view="logs"', 'data-view="state"',
             'id="metric-strip"', 'id="usage-strip"', 'id="model-picker"',
             'id="stats-trigger"', 'id="stats-popover"', 'id="effort-picker"',

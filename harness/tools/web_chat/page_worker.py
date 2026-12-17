@@ -75,14 +75,15 @@ WORKER_VIEW_JS = r"""
     cancelled: '已取消', stopped: '已停止', done: '已完成', completed: '已完成', answered: '已完成',
     ok: '成功', success: '成功', executed: '已执行', prepared: '准备中', failed: '失败',
     error: '错误', blocked: '已阻塞', killed: '已终止', timeout: '超时', timed_out: '超时',
-    exception: '异常', unknown: '未知'
+    exception: '异常', scouting: '侦察中', reserve: '预留', starting: '启动中',
+    exited: '已退出', local: '本地', leased: '已租用', unknown: '未知'
   };
   const stateText = (value) => states[value] || '未知';
   const tone = (value) => {
-    if (['running', 'started'].includes(value)) return 'live';
+    if (['running', 'started', 'scouting', 'starting', 'local', 'leased'].includes(value)) return 'live';
     if (['failed', 'error', 'exception', 'timeout', 'timed_out', 'killed', 'blocked'].includes(value)) return 'bad';
     if (['success', 'answered', 'done', 'completed', 'ok', 'executed'].includes(value)) return 'done';
-    if (['queued', 'pending', 'prepared', 'waiting_approval', 'cancelling'].includes(value)) return 'wait';
+    if (['queued', 'pending', 'prepared', 'preparing', 'reserve', 'waiting_approval', 'cancelling'].includes(value)) return 'wait';
     return '';
   };
   const escape = (text) => String(text).replace(/[&<>"']/g, (c) => ({
@@ -93,13 +94,7 @@ WORKER_VIEW_JS = r"""
   function targetNode() {
     return nodes.find((node) => node.id === target.node) || nodes[0] || null;
   }
-  function applyTarget(node) {
-    target.node = node ? node.id : '';
-    target.child = node ? (node.child_id || '') : '';
-    target.label = node ? node.name : '主会话';
-    target.status = node ? node.status : '';
-    target.seconds = node ? node.seconds : null;
-    target.role = node ? node.role : 'root';
+  function syncTargetChrome() {
     window.oiTarget = {node: target.node, child: target.child, label: target.label};
     const label = $('target-label');
     if (label) label.textContent = target.label;
@@ -121,6 +116,15 @@ WORKER_VIEW_JS = r"""
         ? 'Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行'
         : '输入仍发往主会话 · 当前查看 ' + target.label;
     }
+  }
+  function applyTarget(node) {
+    target.node = node ? node.id : '';
+    target.child = node ? (node.child_id || '') : '';
+    target.label = node ? node.name : '主会话';
+    target.status = node ? node.status : '';
+    target.seconds = node ? node.seconds : null;
+    target.role = node ? node.role : 'root';
+    syncTargetChrome();
     renderPopover();
     renderWorkerChat();
     renderLogs();
@@ -172,11 +176,19 @@ WORKER_VIEW_JS = r"""
     }
     const slots = window.oiRouterSlots;
     if (Array.isArray(slots) && slots.length) {
-      group('Router 槽位（只读）');
+      group('Router Worker');
       slots.forEach((slot) => {
-        item({key: 'slot:' + slot.worker_id, text: slot.worker_id},
-             (slot.state || '未知') + ' · ' + seconds(slot.elapsed_seconds),
-             '', () => {});
+        const key = 'router:' + slot.worker_id;
+        const elapsed = Number.isFinite(slot.elapsed_seconds) && slot.elapsed_seconds > 0
+          ? slot.elapsed_seconds : slot.work_seconds;
+        const meta = [stateText(slot.state)];
+        if (slot.challenge_code) meta.push(slot.challenge_code);
+        if (Number.isFinite(elapsed)) meta.push(seconds(elapsed));
+        item({key: key, text: slot.worker_id}, meta.join(' · '), slot.state,
+             () => selectTarget({
+               id: key, name: slot.worker_id, child_id: '',
+               role: 'router-worker', status: slot.state, seconds: elapsed
+             }));
       });
     }
   }
@@ -294,19 +306,48 @@ WORKER_VIEW_JS = r"""
       box.appendChild(note);
       return;
     }
-    const rows = [
-      ['会话标识', sessionState ? sessionState.session_id : '—'],
-      ['会话类型', sessionState ? sessionState.kind : '—'],
-      ['状态', stateText(target.status)],
-      ['worker 标识', sessionState ? sessionState.child_id : '—'],
-      ['父会话', sessionState ? sessionState.parent : '—'],
-      ['运行时长', seconds(target.seconds)],
-      ['消息数', sessionState ? number(sessionState.messages) : '—'],
-      ['创建时间', sessionState && sessionState.created_at
-        ? new Date(sessionState.created_at * 1000).toLocaleString() : '—'],
-      ['更新时间', sessionState && sessionState.updated_at
-        ? new Date(sessionState.updated_at * 1000).toLocaleString() : '—'],
-    ];
+    const routerWorker = sessionState && sessionState.router_worker;
+    let rows;
+    if (routerWorker) {
+      const alive = routerWorker.alive === true ? '是'
+        : routerWorker.alive === false ? '否' : '—';
+      rows = [
+        ['状态', stateText(routerWorker.state || target.status)],
+        ['角色', routerWorker.role || '—'],
+        ['题目', routerWorker.challenge_code || '—'],
+        ['意图', routerWorker.intent_id || '—'],
+        ['PID', routerWorker.pid === null || routerWorker.pid === undefined
+          ? '—' : routerWorker.pid],
+        ['进程存活', alive],
+        ['租约已运行', seconds(routerWorker.elapsed_seconds)],
+        ['累计工作', seconds(routerWorker.work_seconds)],
+        ['上下文 Tokens', number(routerWorker.context_tokens)],
+        ['已载入消息', sessionState ? number(sessionState.messages) : '—'],
+      ];
+      const stats = sessionState.stats || {};
+      [
+        ['模型调用', 'model_calls'], ['工具调用', 'tool_calls'],
+        ['输入 Tokens', 'input_tokens'], ['输出 Tokens', 'output_tokens'],
+        ['上下文压缩', 'compressions'], ['命令失败', 'command_failures'],
+        ['重复调用', 'retries'],
+      ].forEach(([label, key]) => {
+        if (Number.isFinite(stats[key])) rows.push([label, number(stats[key])]);
+      });
+    } else {
+      rows = [
+        ['会话标识', sessionState ? sessionState.session_id : '—'],
+        ['会话类型', sessionState ? sessionState.kind : '—'],
+        ['状态', stateText(target.status)],
+        ['worker 标识', sessionState ? sessionState.child_id : '—'],
+        ['父会话', sessionState ? sessionState.parent : '—'],
+        ['运行时长', seconds(target.seconds)],
+        ['消息数', sessionState ? number(sessionState.messages) : '—'],
+        ['创建时间', sessionState && sessionState.created_at
+          ? new Date(sessionState.created_at * 1000).toLocaleString() : '—'],
+        ['更新时间', sessionState && sessionState.updated_at
+          ? new Date(sessionState.updated_at * 1000).toLocaleString() : '—'],
+      ];
+    }
     const list = document.createElement('dl');
     list.className = 'state-list';
     rows.forEach(([label, value]) => {
@@ -451,13 +492,33 @@ WORKER_VIEW_JS = r"""
       const response = await fetch('/api/process-view?node=' + encodeURIComponent(query));
       const payload = response.ok ? await response.json() : {state: 'unavailable', nodes: []};
       if (version !== request) return;
-      if (payload.state !== 'ok') { nodes = []; renderPopover(); return; }
+      if (payload.state !== 'ok') {
+        if (target.role !== 'router-worker') nodes = [];
+        conversation = [];
+        logs = [];
+        sessionState = null;
+        renderPopover();
+        renderWorkerChat();
+        renderLogs();
+        renderState();
+        loadRouterSlots();
+        schedule();
+        return;
+      }
       nodes = payload.nodes || [];
       conversation = payload.conversation || [];
       logs = payload.logs || [];
       sessionState = payload.session || null;
-      const current = nodes.find((node) => node.id === target.node) || nodes[0] || null;
-      if (current) applyTarget(current);
+      if (target.role === 'router-worker' && payload.target) {
+        target.label = payload.target.name || target.label;
+        target.status = payload.target.status || target.status;
+        target.seconds = payload.target.seconds;
+        syncTargetChrome();
+        renderPopover();
+      } else {
+        const current = nodes.find((node) => node.id === target.node) || nodes[0] || null;
+        if (current) applyTarget(current);
+      }
       renderWorkerChat();
       renderLogs();
       renderState();
@@ -471,10 +532,14 @@ WORKER_VIEW_JS = r"""
         if (version !== request) return;
         trajectory = payload;
         renderMetrics();
+      } else if (version === request) {
+        trajectory = {runs: []};
+        renderMetrics();
       }
     } catch (error) {
       if (version !== request) return;
     }
+    loadRouterSlots();
     schedule();
   }
   function schedule() {
@@ -484,12 +549,13 @@ WORKER_VIEW_JS = r"""
   async function loadRouterSlots() {
     try {
       const response = await fetch('/api/router/status');
-      if (!response.ok) return;
+      if (!response.ok) throw new Error('HTTP ' + response.status);
       const payload = await response.json();
       window.oiRouterSlots = Array.isArray(payload.workers) ? payload.workers : [];
       renderPopover();
     } catch (error) {
       window.oiRouterSlots = [];
+      renderPopover();
     }
   }
 

@@ -119,6 +119,18 @@ function trajectoryTurn(turn) {
   }
   model.textContent = '模型 · ' + (parts.length ? parts.join(' · ') : '无用量数据');
   body.appendChild(model);
+  for (const [label, text] of [
+    ['思考', turn.model_reasoning],
+    ['回复', turn.model_text],
+  ]) {
+    if (!text) continue;
+    const details = document.createElement('details');
+    details.className = 'traj-model-output';
+    details.appendChild(Object.assign(document.createElement('summary'),
+                                     {textContent: label}));
+    details.appendChild(el('pre', '', String(text)));
+    body.appendChild(details);
+  }
   for (const tool of turn.tools || []) body.appendChild(trajectoryTool(tool));
   if ((turn.agents || []).length) {
     const agents = el('div', 'traj-model');
