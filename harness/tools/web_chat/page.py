@@ -9,7 +9,7 @@ PAGE = """<!DOCTYPE html>
 <link rel="icon" href="data:,">
 <title>Oi Kernel Console</title>
 <style>__THEME_CSS__
-__WEB_CHAT_WORKER_SLOTS_CSS__</style>
+__WEB_CHAT_WORKER_VIEW_CSS__</style>
 <link rel="stylesheet" href="/console.css">
 </head>
 <body>
@@ -25,18 +25,17 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
     <span class="chip path" id="session-path" title="点击复制 session 信息"></span>
   </div>
   <div class="header-actions">
-    <a class="process-link" href="/processes#local" aria-label="进程" title="查看当前对话和 worker 进程的运行记录"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 13h5l3-9 4 16 3-7h5"/></svg>进程</a>
-    <select id="effort" title="思考强度">
-      <option value="auto">思考: 自动</option>
-      <option value="low">思考: 低</option>
-      <option value="medium">思考: 中</option>
-      <option value="high">思考: 高</option>
-    </select>
-    <button id="panel-toggle" class="icon" title="显示/隐藏右侧面板" aria-label="显示或隐藏右侧面板">▤</button>
+    <button id="target-btn" class="target-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="target-popover" title="选择主会话或 worker">
+      <i id="target-dot" class="target-dot"></i><span id="target-label" class="label">主会话</span><span class="caret">▾</span>
+    </button>
     <button id="settings-btn" class="icon" title="供应商与模型" aria-label="供应商与模型">⚙</button>
     <span class="status" id="status">idle</span>
   </div>
 </header>
+<div id="target-popover" class="popover" hidden aria-label="进程与 worker">
+  <div class="popover-head"><b>进程与 worker</b><span>点选后整页切到该目标</span></div>
+  <div id="target-list"></div>
+</div>
 <div id="reconcile-modal" class="modal hidden">
   <div class="modal-box reconcile-box">
     <div class="modal-head">
@@ -96,6 +95,7 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
   <nav id="sessions">
     <button id="new-session">+ 新会话</button>
     <div id="session-list"></div>
+    <button id="sessions-toggle" class="edge-toggle" type="button" aria-expanded="true" title="折叠会话栏" aria-label="折叠会话栏">‹</button>
   </nav>
   <div class="splitter" id="split-sessions" title="拖动调整会话栏宽度"></div>
   <section id="left">
@@ -104,11 +104,62 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
       <span id="recovery-message" class="recovery-message"></span>
       <button id="recovery-action" class="recovery-action">恢复会话</button>
     </div>
-    <div id="chat"><div class="empty" id="chat-empty">发送消息开始对话</div></div>
-    <button id="scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">↓</button>
+    <div id="view-tabs" class="view-tabs" role="tablist" aria-label="视图">
+      <button data-view="chat" class="active" role="tab" aria-selected="true">对话</button>
+      <button data-view="trajectory" role="tab" aria-selected="false">轨迹</button>
+      <button data-view="logs" role="tab" aria-selected="false">日志</button>
+      <button data-view="state" role="tab" aria-selected="false">状态</button>
+      <button id="target-stop" class="target-stop" type="button" hidden>停止</button>
+    </div>
+    <div class="view" id="view-chat">
+      <div id="chat"><div class="empty" id="chat-empty">发送消息开始对话</div></div>
+      <div id="worker-chat" hidden></div>
+      <button id="scroll-bottom" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">↓</button>
+    </div>
+    <div class="view" id="view-trajectory" hidden><div class="pane-body" id="trajectory"></div></div>
+    <div class="view" id="view-logs" hidden>
+      <div class="pane-toolbar" id="root-log-toolbar">
+        <input id="event-filter" placeholder="过滤日志与事件…">
+        <button id="event-clear" title="清空日志与事件">清空</button>
+      </div>
+      <div class="pane-body" id="event-list"></div>
+      <div class="pane-body" id="view-logs-body" hidden></div>
+    </div>
+    <div class="view" id="view-state" hidden><div class="pane-body"><pre id="state-json"></pre><div id="view-state-body" hidden></div></div></div>
     <div id="statusbar">
-      <span class="stat"><i>速度</i><b id="tps">0.0</b><em>tok/s</em></span>
+      <div class="speed-wrap">
+        <button class="stat stat-button" id="metric-speed" type="button" title="点击查看性能趋势">
+          <i>实时速度</i><b id="tps">0.0</b><em>tok/s</em>
+        </button>
+        <div id="trend" class="trend" hidden aria-label="性能趋势">
+          <div class="trend-head"><b>性能趋势</b>
+            <div class="switch" id="trend-mode"><button data-mode="rate" class="active">速度</button><button data-mode="ttft">TTFT</button></div>
+          </div>
+          <div class="trend-plot" id="trend-plot"></div>
+          <div class="trend-note"><span id="trend-note-left">暂无采样</span><span id="trend-note-right">tok/s</span></div>
+        </div>
+      </div>
       <span class="stat"><i>本任务</i><b id="tasktok">0</b><em>est tok</em></span>
+      <div class="stats-wrap" id="stats-wrap">
+        <button id="stats-trigger" class="stats-trigger" type="button" aria-label="查看性能与用量" aria-expanded="false" aria-describedby="stats-popover" title="性能与用量">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V10M10 18V5M15 18v-6M20 18V3"/></svg>
+        </button>
+        <div class="stats-popover" id="stats-popover" role="tooltip">
+          <div class="stats-popover-head"><b>性能与用量</b><span id="stats-rounds">0 轮</span></div>
+          <div class="metric-strip" id="metric-strip">
+            <span class="metric"><i>平均速度</i><b id="m-speed">—</b><em>tok/s</em></span>
+            <span class="metric"><i>首字延迟</i><b id="m-ttft">—</b><em>ms</em></span>
+            <span class="metric"><i>输出 Token</i><b id="m-out">—</b></span>
+            <span class="metric"><i>工具调用</i><b id="m-tools">—</b><em>次</em></span>
+          </div>
+          <div class="stats-popover-group">用量明细</div>
+          <div class="usage-strip" id="usage-strip">
+            <span><i>输入 Token</i><b id="u-in">—</b></span>
+            <span><i>缓存读取</i><b id="u-cache">—</b></span>
+            <span><i>请求重试</i><b id="u-retry">—</b></span>
+          </div>
+        </div>
+      </div>
       <span class="stat last-run" id="last-run"></span>
     </div>
     <div id="queue-dock" class="queue-dock hidden">
@@ -118,44 +169,27 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
     <div id="compose">
       <div class="compose-box">
         <textarea id="input" aria-label="输入消息" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-        <button id="send">发送</button>
+        <div class="compose-actions">
+          <label class="picker-icon" id="effort-picker" title="思考强度：自动">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 4.5a3 3 0 0 0-3 3 3 3 0 0 0-1.5 5.5 3 3 0 0 0 2.7 4.8A3 3 0 0 0 12 18V7a2.5 2.5 0 0 0-2.5-2.5Z"/><path d="M14.5 4.5a3 3 0 0 1 3 3 3 3 0 0 1 1.5 5.5 3 3 0 0 1-2.7 4.8A3 3 0 0 1 12 18V7a2.5 2.5 0 0 1 2.5-2.5Z"/><path d="M8.5 9.5h2M6.5 13h2M15.5 9.5h-2M17.5 13h-2M9.5 16.5H11M13 16.5h1.5"/></svg>
+            <select id="effort" aria-label="思考强度">
+              <option value="auto">思考: 自动</option>
+              <option value="low">思考: 低</option>
+              <option value="medium">思考: 中</option>
+              <option value="high">思考: 高</option>
+            </select>
+          </label>
+          <label class="picker-icon" id="model-picker-wrap" title="模型">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5"/><path d="m4 16.5 8 4.5 8-4.5"/></svg>
+            <select id="model-picker" aria-label="模型"></select>
+          </label>
+          <button id="send">发送</button>
+        </div>
       </div>
-      <div class="compose-hint">Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行</div>
+      <div class="compose-hint" id="compose-hint">Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行</div>
     </div>
   </section>
-  <div class="splitter" id="split-aside" title="拖动调整右侧面板宽度"></div>
-  <aside id="panel">
-    <div class="tabs">
-      <button data-pane="events">事件</button>
-      <button data-pane="trajectory">轨迹</button>
-      <button data-pane="subagents">worker</button>
-      <button data-pane="logs">日志</button>
-      <button data-pane="state">状态</button>
-      <!-- __WEB_CHAT_WORKER_SLOTS_TAB__ -->
-    </div>
-    <!-- __WEB_CHAT_WORKER_SLOTS_PANE__ -->
-    <div class="pane" id="pane-events">
-      <div class="pane-toolbar">
-        <input id="event-filter" placeholder="过滤事件…">
-        <button id="event-clear" title="清空事件">清空</button>
-      </div>
-      <div class="pane-body" id="event-list"></div>
-    </div>
-    <div class="pane" id="pane-trajectory"><div class="pane-body" id="trajectory"></div></div>
-    <div class="pane" id="pane-subagents">
-      <div class="pane-body" id="subagent-list"></div>
-    </div>
-    <div class="pane" id="pane-logs">
-      <div class="pane-toolbar">
-        <input id="log-filter" placeholder="过滤日志…">
-        <button id="log-clear" title="清空日志">清空</button>
-      </div>
-      <div class="pane-body" id="log-list"></div>
-    </div>
-    <div class="pane" id="pane-state"><div class="pane-body"><pre id="state-json"></pre></div></div>
-  </aside>
 </main>
-<div id="drawer-backdrop" class="drawer-backdrop"></div>
 
 <script>
 const chat = document.getElementById('chat');
@@ -163,22 +197,17 @@ const empty = document.getElementById('chat-empty');
 const statusEl = document.getElementById('status');
 const metaEl = document.getElementById('meta');
 const eventsPane = document.getElementById('event-list');
-const logsPane = document.getElementById('log-list');
 const stateEl = document.getElementById('state-json');
-const subagentsPane = document.getElementById('subagent-list');
 const input = document.getElementById('input');
 const send = document.getElementById('send');
 const effort = document.getElementById('effort');
+const modelPicker = document.getElementById('model-picker');
 const tpsEl = document.getElementById('tps');
 const taskTokEl = document.getElementById('tasktok');
 const lastRunEl = document.getElementById('last-run');
-const panelToggle = document.getElementById('panel-toggle');
-const drawerBackdrop = document.getElementById('drawer-backdrop');
 const scrollBottom = document.getElementById('scroll-bottom');
 const eventFilter = document.getElementById('event-filter');
 const eventClear = document.getElementById('event-clear');
-const logFilter = document.getElementById('log-filter');
-const logClear = document.getElementById('log-clear');
 const queueDock = document.getElementById('queue-dock');
 const queueList = document.getElementById('queue-list');
 const queueCount = document.getElementById('queue-count');
@@ -500,49 +529,15 @@ function addEvent(kind, extra, payload, ts) {
   scrollPane(eventsPane);
 }
 function addLog(level, message) {
-  clearPaneEmpty(logsPane);
-  const line = el('div', 'logline' + (level === 'error' ? ' error'
-    : level === 'warning' ? ' warning' : ''),
-    '[' + level + '] ' + message);
-  line.dataset.search = line.textContent.toLowerCase();
-  logsPane.appendChild(line);
-  while (logsPane.childElementCount > 500) logsPane.firstChild.remove();
-  scrollPane(logsPane);
+  addEvent('log', level || 'info', {message: message || ''}, Date.now() / 1000);
 }
 function mergeSubagent(record) {
   if (!record || !record.child_id) return;
   agentRecords[record.child_id] = Object.assign(
     agentRecords[record.child_id] || {child_id: record.child_id}, record);
-  renderSubagents();
-}
-function renderSubagents() {
-  subagentsPane.innerHTML = '';
-  const records = Object.values(agentRecords);
-  if (!records.length) {
-    subagentsPane.appendChild(el('div', 'empty', '还没有 worker。让模型调用 subagent 工具派生。'));
-    return;
-  }
-  records.forEach((record) => {
-    const card = el('div', 'agent');
-    const head = el('div', 'head');
-    head.appendChild(el('span', 'name', '🤖 ' + record.child_id));
-    head.appendChild(el('span', 'status ' + (record.status || ''),
-                         record.status || 'running'));
-    card.appendChild(head);
-    card.appendChild(el('div', 'task', String(record.task || '').slice(0, 200)));
-    card.appendChild(el('div', 'meta',
-      'turns=' + (record.turns || 0) + ' · events=' + (record.events || 0) +
-      ' · usage=' + JSON.stringify(record.usage || {})));
-    if (record.summary) {
-      card.appendChild(el('div', 'summary', String(record.summary).slice(0, 240)));
-    }
-    if (record.status === 'running' || record.status === 'cancelling') {
-      const stop = el('button', '', '停止');
-      stop.onclick = () => cancelSubagent(record.child_id);
-      card.appendChild(stop);
-    }
-    subagentsPane.appendChild(card);
-  });
+  // worker 列表现在只有一个入口：header 里的目标选择器。
+  window.oiSubagentTasks = window.oiSubagentTasks || {};
+  window.oiSubagentTasks[record.child_id] = String(record.task || '');
 }
 async function cancelSubagent(childId) {
   await fetch('/api/subagent/cancel', {
@@ -740,7 +735,6 @@ function renderHistory(messages, total) {
 function resetView() {
   chat.innerHTML = '';
   eventsPane.innerHTML = '';
-  logsPane.innerHTML = '';
   delete eventsPane.dataset.seeded;
   agentRecords = {};
   toolCards = {};
@@ -829,17 +823,56 @@ function resetLive() {
 function syncEffortOptions(capabilities, current) {
   const levels = (capabilities && capabilities.reasoning_levels) || [];
   const wanted = ['auto', ...levels];
+  const labels = {
+    auto: '自动', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大'
+  };
   const existing = Array.from(effort.options).map((option) => option.value);
   if (wanted.join(',') !== existing.join(',')) {
     effort.innerHTML = '';
     wanted.forEach((value) => {
       const option = document.createElement('option');
       option.value = value;
-      option.textContent = value === 'auto' ? '思考: 自动' : '思考: ' + value;
+      option.textContent = '思考: ' + (labels[value] || value);
       effort.appendChild(option);
     });
   }
   effort.value = current && wanted.includes(current) ? current : 'auto';
+  const chosen = effort.selectedOptions[0];
+  const text = chosen ? chosen.textContent : '思考: 自动';
+  const wrap = effort.closest('.picker-icon');
+  if (wrap) wrap.title = text;
+  effort.setAttribute('aria-label', text);
+}
+function syncModelPicker(current) {
+  if (!modelPicker) return;
+  const provider = providerData.providers.find((item) => item.id === providerData.active);
+  const models = (provider && provider.models) || [];
+  const wanted = models.map((model) => model.id);
+  const options = wanted.includes(current) ? wanted : (current ? [current] : wanted);
+  modelPicker.innerHTML = '';
+  if (!options.length) {
+    const option = el('option', '', current || '未选择模型');
+    option.value = current || '';
+    modelPicker.appendChild(option);
+    modelPicker.disabled = true;
+    const wrap = modelPicker.closest('.picker-icon');
+    if (wrap) wrap.title = '模型：未选择';
+    modelPicker.setAttribute('aria-label', '模型：未选择');
+    return;
+  }
+  modelPicker.disabled = false;
+  options.forEach((id) => {
+    const model = models.find((item) => item.id === id);
+    const option = el('option', '', (model && model.display_name) || id);
+    option.value = id;
+    modelPicker.appendChild(option);
+  });
+  modelPicker.value = current || options[0];
+  const chosen = modelPicker.selectedOptions[0];
+  const text = chosen ? chosen.textContent : (current || '未选择');
+  const wrap = modelPicker.closest('.picker-icon');
+  if (wrap) wrap.title = '模型：' + text;
+  modelPicker.setAttribute('aria-label', '模型：' + text);
 }
 
 async function refresh() {
@@ -866,6 +899,8 @@ async function refresh() {
       + ' · 压缩预算 ' + (data.compact_budget_tokens ?? '未知');
     renderLastRun(data.last_run);
     syncEffortOptions(data.capabilities, data.reasoning_effort);
+    currentModel = data.model || currentModel;
+    syncModelPicker(currentModel);
     stateEl.innerHTML = highlightJson(JSON.stringify({
       busy: data.busy, status: data.status,
       messages: data.message_count ?? data.messages.length,
@@ -882,17 +917,10 @@ async function refresh() {
       recent.forEach((event) => {
         if (!event || !event.kind) return;
         const { seq, ts, kind, ...payload } = event;
-        if (kind === 'log') {
-          addLog(payload.level || 'info', payload.message || '');
-        } else {
-          addEvent(kind, '', payload, ts);
-        }
+        addEvent(kind, kind === 'log' ? (payload.level || 'info') : '', payload, ts);
       });
       if (!recent.length && !eventsPane.childElementCount) {
-        eventsPane.appendChild(el('div', 'empty', '暂无实时事件；历史可在轨迹页查看。'));
-      }
-      if (!logsPane.childElementCount) {
-        logsPane.appendChild(el('div', 'empty', '暂无日志。'));
+        eventsPane.appendChild(el('div', 'empty', '暂无日志或事件；历史可在轨迹页查看。'));
       }
       eventsPane.dataset.seeded = '1';
     }
@@ -1175,25 +1203,7 @@ effort.addEventListener('change', async () => {
   });
   refresh();
 });
-document.querySelectorAll('.tabs button').forEach((button) => {
-  button.addEventListener('click', () => {
-    document.querySelectorAll('.tabs button').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.pane').forEach((p) => p.classList.remove('active'));
-    button.classList.add('active');
-    document.getElementById('pane-' + button.dataset.pane).classList.add('active');
-  });
-});
-
 // -- shell interactions ------------------------------------------------
-function toggleDrawer(force) {
-  const open = force === undefined
-    ? !document.body.classList.contains('drawer-open') : force;
-  document.body.classList.toggle('drawer-open', open);
-  if (panelToggle) panelToggle.setAttribute('aria-expanded', String(open));
-}
-if (panelToggle) panelToggle.onclick = () => toggleDrawer();
-if (drawerBackdrop) drawerBackdrop.onclick = () => toggleDrawer(false);
-
 function setupSplitter(handleId, variable, min, max, invert) {
   const handle = document.getElementById(handleId);
   if (!handle) return;
@@ -1233,11 +1243,49 @@ function setupSplitter(handleId, variable, min, max, invert) {
 try {
   const savedSessions = localStorage.getItem('--sessions-w');
   if (savedSessions) document.documentElement.style.setProperty('--sessions-w', savedSessions);
-  const savedAside = localStorage.getItem('--aside-w');
-  if (savedAside) document.documentElement.style.setProperty('--aside-w', savedAside);
 } catch (error) { /* storage may be unavailable */ }
 setupSplitter('split-sessions', '--sessions-w', 160, 320, false);
-setupSplitter('split-aside', '--aside-w', 300, 560, true);
+
+// -- 会话栏折叠 --------------------------------------------------------
+const sessionsToggle = document.getElementById('sessions-toggle');
+function applySessionsCollapsed(collapsed) {
+  document.body.classList.toggle('sessions-collapsed', collapsed);
+  if (!sessionsToggle) return;
+  sessionsToggle.textContent = collapsed ? '›' : '‹';
+  sessionsToggle.title = collapsed ? '展开会话栏' : '折叠会话栏';
+  sessionsToggle.setAttribute('aria-expanded', String(!collapsed));
+}
+if (sessionsToggle) {
+  sessionsToggle.onclick = () => {
+    const collapsed = !document.body.classList.contains('sessions-collapsed');
+    applySessionsCollapsed(collapsed);
+    try {
+      localStorage.setItem('sessions-collapsed', collapsed ? '1' : '0');
+    } catch (error) { /* storage may be unavailable */ }
+  };
+  let savedCollapsed = false;
+  try { savedCollapsed = localStorage.getItem('sessions-collapsed') === '1'; } catch (error) { /* ignore */ }
+  applySessionsCollapsed(savedCollapsed);
+}
+
+// -- 快捷模型选择 ------------------------------------------------------
+let currentModel = '';
+async function pickModel(modelId) {
+  if (!modelId) return;
+  await fetch('/api/models/select', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({model_id: modelId})
+  });
+  refresh();
+}
+if (modelPicker) {
+  modelPicker.addEventListener('change', () => pickModel(modelPicker.value));
+  modelPicker.addEventListener('focus', async () => {
+    if (providerData.providers.length) return;
+    await loadProviders();
+    syncModelPicker(currentModel);
+  }, {once: true});
+}
 
 if (scrollBottom) {
   scrollBottom.onclick = () => chat.scrollTo({top: chat.scrollHeight, behavior: 'smooth'});
@@ -1252,9 +1300,7 @@ function applyPaneFilter(field, pane) {
   });
 }
 if (eventFilter) eventFilter.addEventListener('input', () => applyPaneFilter(eventFilter, eventsPane));
-if (logFilter) logFilter.addEventListener('input', () => applyPaneFilter(logFilter, logsPane));
 if (eventClear) eventClear.onclick = () => eventsPane.replaceChildren();
-if (logClear) logClear.onclick = () => logsPane.replaceChildren();
 
 input.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.isComposing) return;
@@ -1285,7 +1331,6 @@ document.addEventListener('keydown', (event) => {
     input.focus();
   }
   if (event.key === 'Escape') {
-    toggleDrawer(false);
     closeSettings();
   }
 });
@@ -1363,7 +1408,9 @@ function onEvent(event) {
     addEvent(data.event_kind, data.turn_id ? 'turn ' + data.turn_id : '',
              payload, data.ts);
   }
-  else if (kind === 'log') { addLog(data.level || 'info', data.message || ''); }
+  else if (kind === 'log') {
+    addEvent('log', data.level || 'info', {message: data.message || ''}, data.ts);
+  }
   else if (kind === 'run_started') {
     setBusy(true, 'running');
     refreshQueue();
@@ -1431,7 +1478,7 @@ function onEvent(event) {
     setBusy(!!data.busy, data.status); refresh();
   }
   else if (kind === 'reset') {
-    chat.innerHTML = ''; eventsPane.innerHTML = ''; logsPane.innerHTML = '';
+    chat.innerHTML = ''; eventsPane.innerHTML = '';
     delete eventsPane.dataset.seeded;
     const note = el('div', 'empty', '已清空。');
     chat.appendChild(note);
@@ -1635,11 +1682,9 @@ async function init() {
   renderHistory(data && data.messages, data && data.message_count);
   connectEvents();
 }
-if (window.parent === window || new URLSearchParams(location.search).get('view') !== 'chat') {
-  // __WEB_CHAT_WORKER_SLOTS_MODULE__
-}
 // __WEB_CHAT_TRAJECTORY_MODULE__
-renderSubagents();
+// __WEB_CHAT_WORKER_VIEW_MODULE__
+window.oiTarget = window.oiTarget || {node: '', child: '', label: '主会话'};
 init();
 </script>
 </body>
@@ -1649,14 +1694,10 @@ init();
 from .page_md import MARKDOWN_JS
 from .page_theme import THEME_CSS
 from .page_traj import TRAJECTORY_JS
-from .page_worker_slots import (
-    WORKER_SLOTS_CSS, WORKER_SLOTS_JS, WORKER_SLOTS_PANE, WORKER_SLOTS_TAB,
-)
+from .page_worker import WORKER_VIEW_CSS, WORKER_VIEW_JS
 
 PAGE = PAGE.replace("__THEME_CSS__", THEME_CSS)
-PAGE = PAGE.replace("__WEB_CHAT_WORKER_SLOTS_CSS__", WORKER_SLOTS_CSS)
-PAGE = PAGE.replace("<!-- __WEB_CHAT_WORKER_SLOTS_TAB__ -->", WORKER_SLOTS_TAB)
-PAGE = PAGE.replace("<!-- __WEB_CHAT_WORKER_SLOTS_PANE__ -->", WORKER_SLOTS_PANE)
+PAGE = PAGE.replace("__WEB_CHAT_WORKER_VIEW_CSS__", WORKER_VIEW_CSS)
 PAGE = PAGE.replace("// __WEB_CHAT_MARKDOWN_MODULE__", MARKDOWN_JS)
 PAGE = PAGE.replace("// __WEB_CHAT_TRAJECTORY_MODULE__", TRAJECTORY_JS)
-PAGE = PAGE.replace("// __WEB_CHAT_WORKER_SLOTS_MODULE__", WORKER_SLOTS_JS)
+PAGE = PAGE.replace("// __WEB_CHAT_WORKER_VIEW_MODULE__", WORKER_VIEW_JS)

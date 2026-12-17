@@ -16,7 +16,7 @@ let trajectoryRequest = 0;
 let trajectoryTimer = null;
 
 function trajectoryTabActive() {
-  const tab = document.querySelector('.tabs button[data-pane="trajectory"]');
+  const tab = document.querySelector('#view-tabs button[data-view="trajectory"]');
   return !!(tab && tab.classList.contains('active'));
 }
 function trajectoryReset() {
@@ -194,7 +194,8 @@ async function trajectoryRefresh() {
   if (!trajectoryRoot || !trajectoryTabActive()) return;
   const requestId = ++trajectoryRequest;
   try {
-    const response = await fetch('/api/trajectory');
+    const node = (window.oiTarget && window.oiTarget.node) || '';
+    const response = await fetch('/api/trajectory?node=' + encodeURIComponent(node));
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
     if (requestId !== trajectoryRequest) return;
@@ -205,8 +206,8 @@ async function trajectoryRefresh() {
     trajectoryRoot.replaceChildren(el('div', 'empty', '轨迹不可用：' + error));
   }
 }
-document.querySelectorAll('.tabs button').forEach((button) => {
-  if (button.dataset.pane !== 'trajectory') return;
+document.querySelectorAll('#view-tabs button').forEach((button) => {
+  if (button.dataset.view !== 'trajectory') return;
   button.addEventListener('click', () => trajectoryRefresh());
 });
 trajectoryRender();

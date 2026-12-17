@@ -315,23 +315,28 @@ class _FakeManager:
 
 class WorkerSlotHTTPTests(unittest.TestCase):
     def test_page_mounts_dynamic_safe_worker_panel(self) -> None:
-        self.assertIn('data-pane="worker-slots">Router 槽位<', PAGE)
-        # 槽位页签不是默认页签，也不再默认占住右侧面板。
-        self.assertNotIn('data-pane="worker-slots" class="active"', PAGE)
-        self.assertNotIn('id="pane-worker-slots" aria-label="Worker 槽位"', PAGE)
-        self.assertIn('id="worker-slots-list"', PAGE)
-        self.assertNotIn('data-worker-id="worker-', PAGE)
+        # Router 槽位不再占独立页签：它只作为 header 目标选择器里的只读分组出现，
+        # 模型派生的 worker 才是可点进去看对话/轨迹/日志/状态的目标。
+        self.assertNotIn('data-pane="worker-slots"', PAGE)
+        self.assertNotIn('id="pane-worker-slots"', PAGE)
+        self.assertNotIn('id="worker-slots-list"', PAGE)
+        self.assertNotIn('data-pane="subagents"', PAGE)
+        self.assertNotIn('id="subagent-list"', PAGE)
         self.assertNotIn("__WEB_CHAT_WORKER_SLOTS_", PAGE)
+        self.assertNotIn('data-worker-id="worker-', PAGE)
+        for removed in (
+            'id="panel"', 'id="panel-toggle"', 'id="split-aside"',
+            'id="view-target"', 'id="log-list"', 'id="u-out"',
+        ):
+            self.assertNotIn(removed, PAGE)
         for text in (
-            "来源：本机合成夹具（离线，只读）", "合成夹具状态：",
-            "本机 Router 快照（只读）", "preparing: '准备中'",
-            "completed: '已完成'", "failed: '失败'", "cancelled: '已取消'",
-            "timed_out: '已超时'", "not_started: '未启动'",
-            "document.createElement(tag)", "node.textContent = text",
-            "isWorkerId", "Worker 总数：", "MAX_WORKERS = 64",
-            "window.setTimeout(poll, 2000)",
-            # 接口不可用时整页隐藏，不再伪造五个占位槽位。
-            "response.status === 404", "hidePanel", "worker-slots-empty",
+            'id="target-btn"', 'id="target-popover"', 'id="view-tabs"',
+            "Router 槽位（只读）", "/api/router/status", "oiRouterSlots",
+            'data-view="trajectory"', 'data-view="logs"', 'data-view="state"',
+            'id="metric-strip"', 'id="usage-strip"', 'id="model-picker"',
+            'id="stats-trigger"', 'id="stats-popover"', 'id="effort-picker"',
+            'id="model-picker-wrap"', 'id="root-log-toolbar"', 'id="event-list"',
+            'id="sessions-toggle"', 'id="target-stop"',
         ):
             self.assertIn(text, PAGE)
 
