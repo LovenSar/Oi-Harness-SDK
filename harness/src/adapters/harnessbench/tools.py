@@ -44,7 +44,7 @@ RECYCLE_GUIDANCE = (
     "Read it first and leave it unchanged until recycling. Only preapproved copies are eligible."
 )
 GUIDANCE = (
-    "Use list_dir for names. Read before changing existing files. "
+    "Use exact paths supplied by the task. Use list_dir to discover missing paths. Read before changing existing files. "
     "find_text(path,text,start_line?) finds literal text in one UTF-8 file, with line numbers. "
     "edit_text(path,old_text,new_text) replaces a unique literal, without line numbers. "
     "For long files use find_text and edit_text, never reconstruct from a preview. "
@@ -91,7 +91,10 @@ BATCH_GUIDANCE = (
     "using a distinctive literal from the request. Check the finished result against the "
     "original matching lines, including punctuation inside values. Use read_files(paths) "
     "for full contents of small files. Large batches return previews. "
-    "Make changes in small groups across replies, and verify each group before continuing. "
+    "Group independent work when inputs are ready. Keep dependencies and requested command order. "
+    "Verify the saved result against each requested behavior. Combine independent assertions into one "
+    "check where practical. Include a normal and an applicable boundary input, and state any assumption "
+    "needed to resolve conflicting rules. "
     f"Use at most {MAX_CALLS_PER_RESPONSE} calls in one reply. Continue across as many replies as needed."
 )
 INDEPENDENT_READ_GUIDANCE = (

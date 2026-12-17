@@ -29,10 +29,13 @@
 [文件工具](../../src/adapters/harnessbench/tools.py)。每题创建一个独享的
 <code>FixtureTools(work)</code>，同时将 <code>FILE_SPECS</code> 注册到运行时和模型工具表，
 并在系统提示中加入 <code>GUIDANCE</code>。普通对话保留原有工具和审批设置。
+编程任务直接使用题面给出的路径。
 
 多文件任务可用 <code>fixture_catalog(list_dir_spec, python=True)</code> 同时取得运行时工具表、
 模型参数定义和工具使用提示。将 <code>BATCH_FILE_SPECS</code> 中的调用统一分派给
 同一个 <code>FixtureTools.execute</code>。仅在有独立解释器时传入 <code>python=True</code>。
+批量工具提示要求在输入齐备时合并独立操作，并遵循用户指定的命令顺序。
+保存后按请求逐项核对产物，覆盖正常输入及适用的边界输入。
 
 同一会话连续处理多个独立编程项目时，宿主可选用
 `fixture_catalog(list_dir_spec, python=True, continuous=True)`，把返回的提示加入本会话的系统消息。
