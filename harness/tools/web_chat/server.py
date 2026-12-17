@@ -3,6 +3,7 @@
 Routes:
   GET  /              single-page UI
   GET  /api/state     current messages, run status, live token counters
+  GET  /api/history   full durable transcript for restoring the conversation UI
   GET  /api/trajectory  read-only run/turn/tool projection from the journal
   GET  /api/queue     queued and steer messages for the session
   GET  /api/session/recovery  interrupted / reconciliation state
@@ -19,6 +20,7 @@ Routes:
 from __future__ import annotations
 
 import ipaddress
+import inspect
 import json
 import logging
 import sys
@@ -106,6 +108,7 @@ class EventHub:
     def __init__(self, limit: int = 6000) -> None:
         self._items: deque[dict[str, Any]] = deque(maxlen=limit)
         self._sequence = 0
+        self.generation = uuid4().hex
         self._condition = threading.Condition()
 
     def publish(self, kind: str, **payload: Any) -> dict[str, Any]:
@@ -126,6 +129,49 @@ class EventHub:
     def snapshot(self, limit: int = 300) -> list[dict[str, Any]]:
         with self._condition:
             return list(self._items)[-limit:]
+
+    def _cursor_locked(self) -> str:
+        return f"{self.generation}:{self._sequence}"
+
+    def cursor(self) -> str:
+        """Return an opaque generation-qualified cursor for the current tail."""
+        with self._condition:
+            return self._cursor_locked()
+
+    def snapshot_with_cursor(
+            self, limit: int = 300) -> tuple[list[dict[str, Any]], str]:
+        with self._condition:
+            return list(self._items)[-limit:], self._cursor_locked()
+
+    def resolve_cursor(self, value: str, *, allow_latest: bool = False) -> int:
+        """Resolve a saved cursor, recovering from restarts and sequence wrap.
+
+        New streams use ``<generation>:<sequence>`` event IDs. A cursor from a
+        different generation is replayed from sequence zero because its numeric
+        suffix belongs to another process lifetime. Legacy bare sequence IDs are
+        accepted only while they fit inside the current lifetime.
+        """
+        text = str(value or "").strip()
+        with self._condition:
+            if not text:
+                return 0
+            if allow_latest and text == "latest":
+                return self._sequence
+            sequence_text = text
+            if ":" in text:
+                generation, _, sequence_text = text.rpartition(":")
+                if generation != self.generation:
+                    return 0
+            try:
+                sequence = int(sequence_text)
+            except ValueError:
+                return 0
+            if sequence < 0 or sequence > self._sequence:
+                return 0
+            return sequence
+
+    def event_id(self, sequence: int) -> str:
+        return f"{self.generation}:{int(sequence)}"
 
     def current_sequence(self) -> int:
         """Latest sequence; SSE starts here when history is painted separately."""
@@ -270,6 +316,38 @@ class ChatSession:
             except Exception:
                 pass
         return [{"role": "system", "content": SYSTEM_PROMPT}]
+
+    def history_snapshot(self) -> dict[str, Any]:
+        """Return the complete raw transcript, not the bounded state preview."""
+        with self.lock:
+            session_id = self.session_id
+            memory = list(self.messages)
+            event_cursor = self.hub.cursor()
+            store = self.store
+            if store is None:
+                return {
+                    "session_id": session_id,
+                    "messages": memory,
+                    "message_count": len(memory),
+                    "persistent": False,
+                    "source": "memory",
+                    "event_cursor": event_cursor,
+                }
+            persisted = store.load_messages(session_id)
+            messages = persisted
+            source = "journal"
+            if (len(memory) > len(persisted)
+                    and persisted == memory[:len(persisted)]):
+                messages = persisted + memory[len(persisted):]
+                source = "journal+memory" if persisted else "memory"
+            return {
+                "session_id": session_id,
+                "messages": messages,
+                "message_count": len(messages),
+                "persistent": True,
+                "source": source,
+                "event_cursor": event_cursor,
+            }
 
     def _refresh_from_journal(self) -> None:
         if self.store is None:
@@ -1214,7 +1292,7 @@ class ChatSession:
             preview.append(item)
         return preview
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, sessions_builder: Any | None = None) -> dict[str, Any]:
         with self._model_lock, self.lock:
             now = time.monotonic()
             window = [(stamp, size) for stamp, size in self._delta_events
@@ -1224,12 +1302,15 @@ class ChatSession:
             # The state payload is a preview: the UI renders live events and
             # only needs the recent tail.  Full history stays in the journal.
             recent_messages = self._preview_messages()
-            return {
+            events, event_cursor = self.hub.snapshot_with_cursor(STATE_EVENT_LIMIT)
+            payload = {
+                "session_id": self.session_id,
                 "busy": self.busy,
                 "status": self.status,
                 "messages": [dict(item) for item in recent_messages],
                 "message_count": len(self.messages),
-                "events": self.hub.snapshot(STATE_EVENT_LIMIT),
+                "events": events,
+                "event_cursor": event_cursor,
                 "model": getattr(self.adapter, "model", type(self.adapter).__name__),
                 "base_url": getattr(self.adapter, "base_url", ""),
                 "workspace": str(self.workspace),
@@ -1265,6 +1346,9 @@ class ChatSession:
                 "queue_state": self.queue_state(),
                 "recovery": self.recovery_state(),
             }
+            if callable(sessions_builder):
+                payload["sessions"] = sessions_builder()
+            return payload
 
     def reset(self) -> None:
         with self.lock:
@@ -1350,6 +1434,17 @@ class ChatHandler(BaseHTTPRequestHandler):
     def session(self) -> ChatSession:
         return self.manager.active
 
+    def _active_stream_session(self) -> tuple[Any, str]:
+        """Read the active session and its id without crossing a switch."""
+        manager = self.manager
+        manager_lock = getattr(manager, "_lock", None)
+        if manager_lock is None:
+            current = manager.active
+            return current, str(
+                getattr(current, "session_id", "") or manager.active_id)
+        with manager_lock:
+            return manager.active, str(manager.active_id)
+
     def log_message(self, fmt: str, *args: Any) -> None:
         return
 
@@ -1375,6 +1470,60 @@ class ChatHandler(BaseHTTPRequestHandler):
         except ValueError:
             return None
         return value if isinstance(value, dict) else None
+
+    def _state_snapshot(self) -> dict[str, Any]:
+        """Build chat state and the session list from one serialized snapshot."""
+        manager = self.manager
+        manager_lock = getattr(manager, "_lock", None)
+        def snapshot_active() -> dict[str, Any]:
+            snapshot = manager.active.snapshot
+            try:
+                parameters = inspect.signature(snapshot).parameters.values()
+            except (TypeError, ValueError):
+                parameters = ()
+            accepts_builder = any(
+                parameter.name == "sessions_builder"
+                or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+            if accepts_builder:
+                return snapshot(sessions_builder=manager.snapshot)
+            payload = dict(snapshot())
+            payload["sessions"] = manager.snapshot()
+            return payload
+
+        if manager_lock is None:
+            return snapshot_active()
+        with manager_lock:
+            return snapshot_active()
+
+    def _history_snapshot(self, requested_session: str) -> tuple[dict[str, Any], int]:
+        def build() -> tuple[dict[str, Any], int]:
+            current = self.manager.active
+            actual = current.session_id
+            if requested_session and requested_session != actual:
+                return {
+                    "error": "session changed",
+                    "code": "session_mismatch",
+                    "requested_session_id": requested_session,
+                    "session_id": actual,
+                }, 409
+            payload = current.history_snapshot()
+            if requested_session and payload["session_id"] != requested_session:
+                return {
+                    "error": "session changed",
+                    "code": "session_mismatch",
+                    "requested_session_id": requested_session,
+                    "session_id": payload["session_id"],
+                }, 409
+            return payload, 200
+
+        manager = self.manager
+        manager_lock = getattr(manager, "_lock", None)
+        if manager_lock is None:
+            return build()
+        with manager_lock:
+            return build()
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
@@ -1416,9 +1565,22 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._json(read_worker_slots(self.server.worker_status_source))
             return
         if path == "/api/state":
-            payload = self.session.snapshot()
-            payload["sessions"] = self.manager.snapshot()
-            self._json(payload)
+            self._json(self._state_snapshot())
+            return
+        if path == "/api/history":
+            query = parse_qs(urlparse(self.path).query)
+            requested_session = str((query.get("session_id") or [""])[0])
+            try:
+                payload, status = self._history_snapshot(requested_session)
+            except Exception as exc:
+                self._json({
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "code": "history_unavailable",
+                    "persistent": self.session.store is not None,
+                    "messages": [],
+                }, 503)
+                return
+            self._json(payload, status)
             return
         if path == "/api/trajectory":
             query = parse_qs(urlparse(self.path).query)
@@ -1614,29 +1776,25 @@ class ChatHandler(BaseHTTPRequestHandler):
         self._json({"error": "not found"}, 404)
 
     def _stream_events(self) -> None:
+        query = parse_qs(urlparse(self.path).query)
+        query_cursor = str((query.get("cursor") or [""])[0]).strip()
+        last_event_id = self.headers.get("Last-Event-ID", "").strip()
+        current, current_id = self._active_stream_session()
+        if last_event_id:
+            cursor = current.hub.resolve_cursor(last_event_id)
+        else:
+            cursor = current.hub.resolve_cursor(
+                query_cursor, allow_latest=(query_cursor == "latest"))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
-        cursor = 0
-        query = parse_qs(urlparse(self.path).query)
-        start_at_latest = (query.get("cursor") or [""])[0] == "latest"
-        last_event_id = self.headers.get("Last-Event-ID", "")
-        if last_event_id:
-            try:
-                cursor = max(0, int(last_event_id))
-            except ValueError:
-                cursor = 0
-        current = self.session
-        current_id = self.manager.active_id
-        if start_at_latest and not last_event_id:
-            cursor = current.hub.current_sequence()
         try:
             while True:
-                if self.manager.active_id != current_id:
-                    current_id = self.manager.active_id
-                    current = self.manager.active
+                latest, latest_id = self._active_stream_session()
+                if latest_id != current_id or latest is not current:
+                    current, current_id = latest, latest_id
                     # The client repaints history from the journal on switch;
                     # start the stream at the tail so nothing is doubled.
                     cursor = current.hub.current_sequence()
@@ -1646,9 +1804,11 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if not events:
                     self.wfile.write(b": ping\n\n")
                 for event in events:
-                    cursor = max(cursor, int(event["seq"]))
+                    event_sequence = int(event["seq"])
+                    cursor = max(cursor, event_sequence)
+                    event_id = current.hub.event_id(event_sequence).encode("ascii")
                     body = json.dumps(event, ensure_ascii=False).encode("utf-8")
-                    self.wfile.write(b"id: " + str(cursor).encode() + b"\n")
+                    self.wfile.write(b"id: " + event_id + b"\n")
                     self.wfile.write(b"data: " + body + b"\n\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):

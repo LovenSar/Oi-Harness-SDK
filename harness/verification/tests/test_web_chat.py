@@ -11,6 +11,8 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,8 +23,8 @@ from oi_core.errors import ModelRequestError
 
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
-from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, ChatSession,
-                                   serve)
+from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
+                                   ChatSession, EventHub, serve)
 from harness.tools.web_chat.tools import WebToolExecutor, _decode, _bash_executable
 
 
@@ -82,6 +84,226 @@ def _tasklist_pids(image_name: str) -> set[int]:
     }
 
 
+PAGE_JS_HARNESS = r"""
+class FakeElement {
+  constructor(tag) {
+    this.tagName = String(tag || 'div').toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this._className = '';
+    this._text = '';
+    this._html = '';
+    this.dataset = {};
+    this.style = {};
+    this.attributes = {};
+    this.value = '';
+    this.title = '';
+    this.disabled = false;
+    this.open = false;
+    this.checked = false;
+    this.hidden = false;
+    this.scrollTop = 0;
+    this.scrollHeight = 100;
+    this.clientHeight = 100;
+    this.clientWidth = 600;
+    this.offsetHeight = 0;
+    this.classList = {
+      add: (...names) => {
+        const set = new Set(this._className.split(/\s+/).filter(Boolean));
+        names.forEach((name) => set.add(name));
+        this._className = Array.from(set).join(' ');
+      },
+      remove: (...names) => {
+        const set = new Set(this._className.split(/\s+/).filter(Boolean));
+        names.forEach((name) => set.delete(name));
+        this._className = Array.from(set).join(' ');
+      },
+      contains: (name) => this._className.split(/\s+/).includes(name),
+      toggle: (name, force) => {
+        const add = force === undefined ? !this.classList.contains(name) : !!force;
+        if (add) this.classList.add(name); else this.classList.remove(name);
+        return add;
+      }
+    };
+  }
+  get className() { return this._className; }
+  set className(value) { this._className = String(value || ''); }
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join('');
+  }
+  set textContent(value) {
+    this._text = String(value === undefined || value === null ? '' : value);
+    this.children.forEach((child) => { child.parentNode = null; });
+    this.children = [];
+  }
+  get innerHTML() { return this._html; }
+  set innerHTML(value) {
+    this._html = String(value === undefined || value === null ? '' : value);
+    this._text = '';
+    this.children.forEach((child) => { child.parentNode = null; });
+    this.children = [];
+  }
+  get childElementCount() { return this.children.length; }
+  get firstChild() { return this.children[0] || null; }
+  get firstElementChild() { return this.children[0] || null; }
+  get options() {
+    return this.children.filter((child) => child.tagName === 'OPTION');
+  }
+  get selectedOptions() {
+    const options = this.options;
+    return options.filter((item) => item.value === this.value).slice(0, 1);
+  }
+  appendChild(child) {
+    if (child.parentNode) child.remove();
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  insertBefore(child, reference) {
+    if (child.parentNode) child.remove();
+    const index = this.children.indexOf(reference);
+    child.parentNode = this;
+    if (index < 0) this.children.push(child);
+    else this.children.splice(index, 0, child);
+    return child;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const index = this.parentNode.children.indexOf(this);
+    if (index >= 0) this.parentNode.children.splice(index, 1);
+    this.parentNode = null;
+  }
+  replaceChildren(...items) {
+    this.children.forEach((child) => { child.parentNode = null; });
+    this.children = [];
+    this._text = '';
+    items.forEach((item) => this.appendChild(item));
+  }
+  contains(node) {
+    let current = node;
+    while (current) {
+      if (current === this) return true;
+      current = current.parentNode;
+    }
+    return false;
+  }
+  addEventListener(type, handler) {
+    (this.listeners = this.listeners || {})[type] = handler;
+  }
+  removeEventListener() {}
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return this.attributes[name] || null; }
+  focus() {}
+  select() {}
+  scrollTo() {}
+  querySelectorAll(selector) {
+    return __allElements.filter((node) =>
+      node !== this && this.contains(node) && __matches(node, selector));
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  closest(selector) {
+    let current = this;
+    while (current) {
+      if (__matches(current, selector)) return current;
+      current = current.parentNode;
+    }
+    return null;
+  }
+}
+const __allElements = [];
+const __byId = new Map();
+function __matches(node, selector) {
+  const text = String(selector || '').trim();
+  if (text.startsWith('.')) return node.classList.contains(text.slice(1));
+  if (text.startsWith('#')) return node.id === text.slice(1);
+  if (text.startsWith('[') && text.endsWith(']')) {
+    const name = text.slice(1, -1).replace(/^data-/, '');
+    return Object.prototype.hasOwnProperty.call(node.dataset, name);
+  }
+  return node.tagName === text.toUpperCase();
+}
+function __create(tag) {
+  const node = new FakeElement(tag);
+  __allElements.push(node);
+  return node;
+}
+const document = {
+  body: new FakeElement('body'),
+  createElement: (tag) => __create(tag),
+  createTextNode: (text) => { const node = __create('#text'); node.textContent = text; return node; },
+  getElementById: (id) => {
+    if (!__byId.has(id)) {
+      const node = __create('div');
+      node.id = id;
+      __byId.set(id, node);
+    }
+    return __byId.get(id);
+  },
+  querySelectorAll: (selector) => __allElements.filter((node) => __matches(node, selector)),
+  querySelector: (selector) => __allElements.find((node) => __matches(node, selector)) || null,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  execCommand: () => true
+};
+const __storage = new Map();
+globalThis.document = document;
+globalThis.window = globalThis;
+globalThis.navigator = {};
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.localStorage = {
+  getItem: (key) => __storage.has(key) ? __storage.get(key) : null,
+  setItem: (key, value) => { __storage.set(key, String(value)); }
+};
+globalThis.confirm = () => true;
+globalThis.prompt = () => '';
+const __sources = [];
+globalThis.EventSource = class FakeEventSource {
+  constructor(url) {
+    this.url = url;
+    this.closed = false;
+    this.onopen = null;
+    this.onerror = null;
+    this.onmessage = null;
+    __sources.push(this);
+  }
+  close() { this.closed = true; }
+};
+globalThis.fetch = async (url) => {
+  throw new Error('unexpected fetch: ' + url);
+};
+const __pageTestActions = [];
+function __pageTest(action) { __pageTestActions.push(action); }
+"""
+
+PAGE_JS_RUNNER = r"""
+(async () => {
+  for (const action of __pageTestActions) await action();
+  console.log('PAGE_WEB_CHAT_OK');
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : String(error));
+  process.exitCode = 1;
+});
+"""
+
+
+def _run_page_actions(actions: str) -> subprocess.CompletedProcess[str]:
+    node = shutil.which("node")
+    if node is None:
+        raise unittest.SkipTest("node is not installed")
+    match = re.search(r"<script>(.*?)</script>", PAGE, re.S)
+    if match is None:
+        raise AssertionError("page script is missing")
+    script = re.sub(r"\ninit\(\);\s*$", "\n", match.group(1))
+    source = PAGE_JS_HARNESS + script + "\n" + actions + "\n" + PAGE_JS_RUNNER
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "page_behavior.js"
+        path.write_text(source, encoding="utf-8")
+        return subprocess.run(
+            [node, str(path)], capture_output=True, text=True, timeout=15,
+            encoding="utf-8")
+
+
 class ScriptedStream(OpenAIChatAdapter):
     def __init__(self) -> None:
         super().__init__(stream=True, base_url="http://unused", model="fake")
@@ -129,12 +351,290 @@ class PageScriptTests(unittest.TestCase):
                                     capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr[:800])
 
+    def _assert_page_action(self, action: str) -> None:
+        result = _run_page_actions("__pageTest(async () => {\n" + action + "\n});")
+        self.assertEqual(result.returncode, 0, result.stderr[:1200])
+        self.assertIn("PAGE_WEB_CHAT_OK", result.stdout)
+
+    def test_page_script_preserves_raw_arguments_and_error_status(self):
+        self._assert_page_action(r"""
+  const raw = '{"n":1.00,"dup":"first","dup":"second","esc":"'
+    + String.fromCharCode(92) + 'u0041","ctrl":"'
+    + String.fromCharCode(92) + 'u0000"}';
+  if (formatToolArguments(raw) !== raw) {
+    throw new Error('tool arguments were reformatted');
+  }
+  if (formatToolArguments('') !== '') {
+    throw new Error('empty raw arguments were replaced');
+  }
+  const call = historyToolCall({
+    id: 'call-1',
+    function: {name: 'bash', arguments: raw}
+  });
+  if (!call.querySelectorAll('pre').some((node) => node.textContent === raw)) {
+    throw new Error('raw arguments were not rendered verbatim');
+  }
+  const unsafe = '<img src=x onerror=alert(1)>\n{"x":1.00}';
+  const result = historyToolResult({
+    role: 'tool', tool_call_id: 'call-1', content: unsafe, is_error: true
+  });
+  if (result.dataset.isError !== 'true'
+      || !result.classList.contains('is-error')
+      || result.innerHTML !== '') {
+    throw new Error('tool error state or text-only rendering was lost');
+  }
+  if (result.querySelector('.tool-status').textContent !== '错误') {
+    throw new Error('error badge was not restored');
+  }
+  const values = result.querySelectorAll('pre').map((node) => node.textContent);
+  if (!values.includes('true') || !values.includes(unsafe)) {
+    throw new Error('is_error or raw output was not rendered');
+  }
+""")
+
+    def test_page_script_skips_unchanged_history_and_keeps_collapsed_state(self):
+        self._assert_page_action(r"""
+  resetView();
+  const messages = [
+    {role: 'assistant', content: '', reasoning_content: 'keep me',
+     tool_calls: [{id: 'c1', function: {name: 'bash', arguments: '{"x":1.00}'}}]},
+    {role: 'tool', tool_call_id: 'c1', content: 'complete output', is_error: true}
+  ];
+  const options = {
+    full: true, persistent: true, source: 'journal', sessionId: 'session-1'
+  };
+  if (renderHistory(messages, 2, options) !== true) {
+    throw new Error('initial history was not rendered');
+  }
+  const firstNode = chat.firstChild;
+  const thinking = chat.querySelector('.history-think');
+  thinking.open = true;
+  if (renderHistory(messages, 2, options) !== false
+      || chat.firstChild !== firstNode || !thinking.open) {
+    throw new Error('unchanged history was re-rendered or lost details state');
+  }
+  const changed = JSON.parse(JSON.stringify(messages));
+  changed[1].content = 'changed output';
+  if (renderHistory(changed, 2, options) !== true || chat.firstChild === firstNode) {
+    throw new Error('changed history was not refreshed');
+  }
+""")
+
+    def test_page_script_aborts_stale_requests_and_rejects_session_mismatch(self):
+        self._assert_page_action(r"""
+  const pending = [];
+  const fetchUrls = [];
+  function statePayload(sessionId, count) {
+    return {
+      session_id: sessionId,
+      busy: false,
+      status: 'idle',
+      messages: [{role: 'user', content: sessionId}],
+      message_count: count,
+      events: [],
+      event_cursor: 'generation:' + count,
+      sessions: {
+        active: sessionId,
+        sessions: [{
+          id: sessionId, name: sessionId, workspace: 'work/' + sessionId,
+          status: 'idle', busy: false, messages: count
+        }]
+      }
+    };
+  }
+  globalThis.fetch = (url, options) => {
+    fetchUrls.push(url);
+    return new Promise((resolve) => {
+      pending.push({url, options, resolve});
+    });
+  };
+  const oldState = refresh({expectedSession: 'session-a'});
+  const oldStateCall = pending.shift();
+  const newState = refresh({expectedSession: 'session-b'});
+  const newStateCall = pending.shift();
+  if (!oldStateCall.options.signal.aborted) {
+    throw new Error('superseded state request was not aborted');
+  }
+  oldStateCall.resolve({
+    ok: true, status: 200, json: async () => statePayload('session-a', 1)
+  });
+  newStateCall.resolve({
+    ok: true, status: 200, json: async () => statePayload('session-b', 2)
+  });
+  if (await oldState !== null || !(await newState)
+      || activeHistorySession !== 'session-b'
+      || sessionsData.active !== 'session-b') {
+    throw new Error('stale state response overwrote the newer session');
+  }
+
+  const oldHistory = loadFullHistory([], 0, 'session-b');
+  const oldHistoryCall = pending.shift();
+  const newHistory = loadFullHistory([], 0, 'session-b');
+  const newHistoryCall = pending.shift();
+  if (!oldHistoryCall.options.signal.aborted) {
+    throw new Error('superseded history request was not aborted');
+  }
+  oldHistoryCall.resolve({
+    ok: true, status: 200,
+    json: async () => ({
+      session_id: 'session-b',
+      messages: [{role: 'user', content: 'STALE_HISTORY'}],
+      message_count: 1,
+      event_cursor: 'generation:1'
+    })
+  });
+  newHistoryCall.resolve({
+    ok: true, status: 200,
+    json: async () => ({
+      session_id: 'session-b',
+      messages: [{role: 'user', content: 'FRESH_HISTORY'}],
+      message_count: 1,
+      event_cursor: 'generation:2'
+    })
+  });
+  await Promise.all([oldHistory, newHistory]);
+  if (chat.textContent.includes('STALE_HISTORY')
+      || !chat.textContent.includes('FRESH_HISTORY')) {
+    throw new Error('stale history render was applied');
+  }
+
+  const mismatch = refresh({expectedSession: 'expected-session'});
+  const mismatchCall = pending.shift();
+  mismatchCall.resolve({
+    ok: true, status: 200, json: async () => statePayload('actual-session', 1)
+  });
+  if (await mismatch !== null || metaEl.textContent !== 'session mismatch') {
+    throw new Error('session mismatch was not rejected explicitly');
+  }
+  const inconsistent = refresh();
+  const inconsistentCall = pending.shift();
+  const bad = statePayload('actual-session', 1);
+  bad.sessions.active = 'other-session';
+  inconsistentCall.resolve({ok: true, status: 200, json: async () => bad});
+  if (await inconsistent !== null || metaEl.textContent !== 'session mismatch') {
+    throw new Error('inconsistent state snapshot was accepted');
+  }
+  const countBad = statePayload('actual-session', 1);
+  countBad.sessions.sessions[0].messages = 99;
+  metaEl.textContent = '';
+  const countMismatch = refresh();
+  const countMismatchCall = pending.shift();
+  countMismatchCall.resolve({
+    ok: true, status: 200, json: async () => countBad
+  });
+  if (await countMismatch !== null
+      || metaEl.textContent !== 'session mismatch'
+      || sessionsData.active !== 'session-b') {
+    throw new Error('inconsistent session message count was accepted');
+  }
+""")
+
+    def test_page_script_sse_reconnect_keeps_prefix_and_resumes_cursor(self):
+        self._assert_page_action(r"""
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    if (url === '/api/state') {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          session_id: 'session-sse', busy: false, status: 'running',
+          messages: [], message_count: 0, events: [],
+          event_cursor: 'generation-sse:7',
+          sessions: {
+            active: 'session-sse',
+            sessions: [{
+              id: 'session-sse', name: 'sse', workspace: 'work/sse',
+              status: 'running', busy: false, messages: 0
+            }]
+          }
+        })
+      };
+    }
+    if (url === '/api/queue') {
+      return {ok: true, status: 200, json: async () => ({queue: [], steers: []})};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  resetView();
+  activeHistorySession = 'session-sse';
+  const prefix = el('div', 'bubble', 'STREAM_PREFIX');
+  chat.replaceChildren(prefix);
+  connectEvents('generation-sse:7');
+  const stream = __sources[__sources.length - 1];
+  if (stream.url !== '/api/events?cursor=generation-sse%3A7') {
+    throw new Error('SSE did not use the snapshot cursor: ' + stream.url);
+  }
+  stream.onerror();
+  stream.onopen();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  stream.onopen();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  if (stream.closed || chat.firstChild !== prefix
+      || !chat.textContent.includes('STREAM_PREFIX')) {
+    throw new Error('reconnect cleared the live streaming prefix');
+  }
+  if (urls.some((url) => url.startsWith('/api/history'))) {
+    throw new Error('reconnect reloaded history instead of resuming SSE');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_failed_switch_keeps_existing_event_stream(self):
+        self._assert_page_action(r"""
+  resetView();
+  connectEvents('generation:1');
+  const original = __sources[__sources.length - 1];
+  globalThis.fetch = async () => ({
+    ok: false, status: 503, json: async () => ({error: 'switch unavailable'})
+  });
+  const result = await switchSession({
+    path: '/api/sessions/select', body: {session_id: 'other'}
+  });
+  if (result !== false || original.closed || source !== original
+      || __sources.length !== 1) {
+    throw new Error('failed switch closed or replaced the live event stream');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_restores_stream_when_switch_refresh_fails(self):
+        self._assert_page_action(r"""
+  resetView();
+  connectEvents('generation:1');
+  const original = __sources[__sources.length - 1];
+  globalThis.fetch = async (url) => {
+    if (url === '/api/sessions/select') {
+      return {ok: true, status: 200, json: async () => ({session_id: 'next'})};
+    }
+    if (url === '/api/state') {
+      return {ok: false, status: 503, json: async () => ({error: 'offline'})};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  const result = await switchSession({
+    path: '/api/sessions/select', body: {session_id: 'next'}
+  });
+  if (result !== false || !original.closed || __sources.length !== 2
+      || !source || source.closed) {
+    throw new Error('failed refresh did not reconnect the event stream');
+  }
+  closeEvents();
+""")
+
 
 class PageTests(unittest.TestCase):
     def test_page_has_chat_events_logs_and_sse(self):
         for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程",
                        'id="target-btn"', 'id="view-tabs"', "/api/subagent/cancel",
                        "session-path", "sessionCopyText", "复制 session"):
+            self.assertIn(marker, PAGE)
+
+    def test_page_restores_full_history_without_dropping_raw_parts(self):
+        for marker in ("/api/history", "loadFullHistory", "renderHistory",
+                       "reasoning_content", "tool_calls", "historyToolCall",
+                       "historyToolResult", "输出原文", "formatToolArguments",
+                       "historyRequestSeq", "history-raw"):
             self.assertIn(marker, PAGE)
 
     def test_page_has_stop_button_header_run_time_and_folding(self):
@@ -247,6 +747,317 @@ class HistoryPreviewTests(unittest.TestCase):
                 self.assertEqual(session.snapshot()["message_count"],
                                  len(session.messages))
             finally:
+                session.close()
+
+
+class FullHistoryTests(unittest.TestCase):
+    def test_history_snapshot_returns_complete_transcript_after_reopen(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            first_prompt = "FIRST_PROMPT_SENTINEL\n" + "p" * 1600
+            reasoning = "REASONING_SENTINEL\n" + "r" * 5000
+            tool_output = "TOOL_OUTPUT_SENTINEL\n" + "t" * 1400
+            arguments = json.dumps({
+                "command": "printf " + "a" * 900,
+                "timeout": 30,
+            })
+            payload = [{"role": "user", "content": first_prompt}]
+            for index in range(110):
+                call_id = f"call-{index}-full-id-sentinel"
+                payload.append({
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": reasoning if index == 0 else f"think {index}",
+                    "tool_calls": [{
+                        "id": call_id, "type": "function",
+                        "function": {"name": "bash", "arguments": arguments},
+                    }],
+                })
+                payload.append({
+                    "role": "tool", "tool_call_id": call_id,
+                    "content": tool_output if index == 0 else f"output {index}",
+                })
+            payload.append({
+                "role": "assistant",
+                "content": "FINAL_ANSWER_SENTINEL",
+            })
+
+            first = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                first.store.append_messages(first.session_id, payload)
+                session_id = first.session_id
+            finally:
+                first.close()
+
+            reopened = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                history = reopened.history_snapshot()
+                messages = history["messages"]
+
+                self.assertEqual(history["session_id"], session_id)
+                self.assertTrue(history["persistent"])
+                self.assertEqual(history["source"], "journal")
+                self.assertRegex(history["event_cursor"], r"^[0-9a-f]{32}:\d+$")
+                self.assertEqual(history["message_count"], len(payload) + 1)
+                self.assertEqual(len(messages), len(payload) + 1)
+                self.assertEqual(messages, reopened.messages)
+                self.assertEqual(messages[0], {
+                    "role": "system", "content": SYSTEM_PROMPT})
+                self.assertEqual(messages[1]["content"], first_prompt)
+                assistant = messages[2]
+                self.assertEqual(assistant["reasoning_content"], reasoning)
+                call = assistant["tool_calls"][0]
+                self.assertEqual(call["id"], "call-0-full-id-sentinel")
+                self.assertEqual(call["function"]["arguments"], arguments)
+                tool = messages[3]
+                self.assertEqual(tool["content"], tool_output)
+                self.assertNotIn("预览已截断", tool["content"])
+                self.assertEqual(messages[-1]["content"],
+                                 "FINAL_ANSWER_SENTINEL")
+
+                preview = reopened.snapshot()["messages"]
+                self.assertLess(len(preview), len(messages))
+                self.assertNotIn(first_prompt,
+                                 [item.get("content") for item in preview])
+            finally:
+                reopened.close()
+
+    def test_history_snapshot_reports_memory_only_when_journal_is_disabled(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                use_journal=False)
+            try:
+                session.messages = [
+                    {"role": "system", "content": "raw system"},
+                    {"role": "user", "content": "raw prompt"},
+                ]
+                history = session.history_snapshot()
+                self.assertFalse(history["persistent"])
+                self.assertEqual(history["source"], "memory")
+                self.assertEqual(history["messages"], session.messages)
+                self.assertIs(history["messages"][0], session.messages[0])
+                self.assertRegex(history["event_cursor"], r"^[0-9a-f]{32}:\d+$")
+            finally:
+                session.close()
+
+
+class StateSnapshotTests(unittest.TestCase):
+    def test_state_snapshot_serializes_session_switch_and_message_counts(self):
+        with TemporaryDirectory() as tmp:
+            first = ChatSession(
+                Path(tmp) / "first", adapter=FakeModel(), executor=FakeExecutor(),
+                use_journal=False, session_id="session-first")
+            second = ChatSession(
+                Path(tmp) / "second", adapter=FakeModel(), executor=FakeExecutor(),
+                use_journal=False, session_id="session-second")
+
+            class SwitchingManager:
+                def __init__(self):
+                    self._lock = threading.RLock()
+                    self._sessions = {
+                        first.session_id: first,
+                        second.session_id: second,
+                    }
+                    self._order = [first.session_id, second.session_id]
+                    self.active_id = first.session_id
+
+                @property
+                def active(self):
+                    with self._lock:
+                        return self._sessions[self.active_id]
+
+                def select(self, session_id):
+                    with self._lock:
+                        self.active_id = session_id
+                        return self._sessions[session_id]
+
+                def snapshot(self):
+                    with self._lock:
+                        return {
+                            "active": self.active_id,
+                            "sessions": [{
+                                "id": session_id,
+                                "name": session_id,
+                                "workspace": str(self._sessions[session_id].workspace),
+                                "status": self._sessions[session_id].status,
+                                "busy": self._sessions[session_id].busy,
+                                "messages": len(self._sessions[session_id].messages),
+                            } for session_id in self._order],
+                        }
+
+            first.messages = [
+                {"role": "system", "content": "s1"},
+                {"role": "user", "content": "first prompt"},
+            ]
+            second.messages = [
+                {"role": "system", "content": "s2"},
+                {"role": "user", "content": "second prompt"},
+                {"role": "assistant", "content": "second answer"},
+            ]
+            manager = SwitchingManager()
+            entered = threading.Event()
+            release = threading.Event()
+            original_snapshot = first.snapshot
+
+            def slow_snapshot(*args, **kwargs):
+                entered.set()
+                if not release.wait(3):
+                    raise AssertionError("test did not release state snapshot")
+                return original_snapshot(*args, **kwargs)
+
+            first.snapshot = slow_snapshot
+            server = serve(manager, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            result: dict[str, object] = {}
+            errors: list[BaseException] = []
+
+            def request_state():
+                try:
+                    raw = urllib.request.urlopen(
+                        base + "/api/state", timeout=5).read()
+                    result["payload"] = json.loads(raw)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            request_thread = threading.Thread(target=request_state, daemon=True)
+            request_thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                switch_started = threading.Event()
+                switch_done = threading.Event()
+
+                def switch():
+                    switch_started.set()
+                    try:
+                        manager.select(second.session_id)
+                    finally:
+                        switch_done.set()
+
+                switch_thread = threading.Thread(target=switch, daemon=True)
+                switch_thread.start()
+                self.assertTrue(switch_started.wait(2))
+                self.assertFalse(
+                    switch_done.wait(0.15),
+                    "session switch entered between snapshot fields")
+                release.set()
+                request_thread.join(3)
+                switch_thread.join(3)
+                self.assertFalse(request_thread.is_alive())
+                self.assertFalse(switch_thread.is_alive())
+                self.assertEqual(errors, [])
+
+                payload = result["payload"]
+                self.assertEqual(payload["session_id"], first.session_id)
+                self.assertEqual(payload["sessions"]["active"], first.session_id)
+                active_record = next(
+                    item for item in payload["sessions"]["sessions"]
+                    if item["id"] == first.session_id)
+                self.assertEqual(active_record["messages"],
+                                 payload["message_count"])
+                self.assertEqual(active_record["messages"], 2)
+            finally:
+                release.set()
+                server.shutdown()
+                server.server_close()
+                first.close()
+                second.close()
+
+
+class EventHubTests(unittest.TestCase):
+    def test_generation_cursor_recovers_from_restart_and_numeric_wrap(self):
+        first = EventHub()
+        first.publish("token", stream="content", text="a")
+        first.publish("token", stream="content", text="b")
+        saved = first.cursor()
+
+        self.assertEqual(first.resolve_cursor(saved), 2)
+        self.assertEqual(first.resolve_cursor("2"), 2)
+        self.assertEqual(first.resolve_cursor("9"), 0)
+        self.assertEqual(
+            first.resolve_cursor("latest", allow_latest=True), 2)
+        self.assertEqual(first.event_id(2), f"{first.generation}:2")
+
+        restarted = EventHub()
+        restarted.publish("token", stream="content", text="after restart")
+        self.assertNotEqual(first.generation, restarted.generation)
+        self.assertEqual(restarted.resolve_cursor(saved), 0)
+        self.assertEqual(restarted.resolve_cursor(restarted.cursor()), 1)
+
+    def test_sse_replays_snapshot_window_and_restart_cursor(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                use_journal=False)
+            session.hub.publish("token", stream="content", text="one")
+            snapshot_cursor = session.snapshot()["event_cursor"]
+            second_event = session.hub.publish(
+                "token", stream="content", text="two")
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+
+            def read_event(response):
+                event_id = None
+                data = None
+                while True:
+                    line = response.readline()
+                    if not line:
+                        raise AssertionError("SSE stream closed before an event")
+                    text = line.decode("utf-8").rstrip("\r\n")
+                    if text.startswith("id: "):
+                        event_id = text[4:]
+                    elif text.startswith("data: "):
+                        data = json.loads(text[6:])
+                    elif text == "":
+                        return event_id, data
+
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as mismatch:
+                    urllib.request.urlopen(
+                        base + "/api/history?session_id=stale-session",
+                        timeout=5).read()
+                self.assertEqual(mismatch.exception.code, 409)
+                try:
+                    mismatch_body = json.loads(mismatch.exception.read())
+                finally:
+                    mismatch.exception.close()
+                self.assertEqual(mismatch_body["code"], "session_mismatch")
+                self.assertEqual(mismatch_body["session_id"], session.session_id)
+
+                url = (base + "/api/events?cursor="
+                       + urllib.parse.quote(snapshot_cursor))
+                response = urllib.request.urlopen(url, timeout=5)
+                try:
+                    event_id, data = read_event(response)
+                finally:
+                    response.close()
+                self.assertEqual(event_id, session.hub.event_id(2))
+                self.assertEqual(data["seq"], second_event["seq"])
+                self.assertEqual(data["text"], "two")
+                session.hub.publish("log", level="info", message="wake-one")
+
+                stale_restart_cursor = "00000000000000000000000000000000:999"
+                request = urllib.request.Request(
+                    base + "/api/events",
+                    headers={"Last-Event-ID": stale_restart_cursor})
+                response = urllib.request.urlopen(request, timeout=5)
+                try:
+                    event_id, data = read_event(response)
+                finally:
+                    response.close()
+                self.assertEqual(event_id, session.hub.event_id(1))
+                self.assertEqual(data["seq"], 1)
+                self.assertEqual(data["text"], "one")
+                session.hub.publish("log", level="info", message="wake-two")
+            finally:
+                server.shutdown()
+                server.server_close()
                 session.close()
 
 
@@ -896,8 +1707,15 @@ class HttpTests(unittest.TestCase):
                 _wait_idle(session)
                 state = json.loads(urllib.request.urlopen(base + "/api/state", timeout=5).read())
                 self.assertEqual(state["status"], "completed")
+                self.assertEqual(state["session_id"], session.session_id)
                 contents = [item.get("content") for item in state["messages"]]
                 self.assertIn("pong", contents)
+                history = json.loads(
+                    urllib.request.urlopen(base + "/api/history", timeout=5).read())
+                self.assertEqual(history["session_id"], session.session_id)
+                self.assertTrue(history["persistent"])
+                self.assertEqual(history["messages"][0]["role"], "system")
+                self.assertEqual(history["messages"][-1]["content"], "pong")
             finally:
                 server.shutdown()
                 server.server_close()

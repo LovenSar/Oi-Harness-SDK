@@ -238,6 +238,15 @@ let currentActivity = null;
 let activityChars = 0;
 let activityTools = 0;
 let taskChars = 0;
+let stateRequestSeq = 0;
+let stateAbortController = null;
+let historyRequestSeq = 0;
+let historyAbortController = null;
+let switchRequestSeq = 0;
+let switchAbortController = null;
+let activeHistorySession = '';
+let streamCursor = '';
+let lastHistoryFingerprint = '';
 
 // __WEB_CHAT_MARKDOWN_MODULE__
 
@@ -288,7 +297,7 @@ function clampBubble(wrap, bubble) {
   };
   wrap.appendChild(button);
 }
-function addUser(text, steer) {
+function addUser(text, steer, shouldScroll) {
   clearEmpty();
   const wrap = el('div', 'msg user' + (steer ? ' steer' : ''));
   wrap.appendChild(el('div', 'role', steer ? 'steer' : 'you'));
@@ -296,17 +305,22 @@ function addUser(text, steer) {
   wrap.appendChild(bubble);
   chat.appendChild(wrap);
   clampBubble(wrap, bubble);
-  scrollChat(true);
+  if (shouldScroll !== false) scrollChat(true);
+  return wrap;
+}
+function appendAssistantBubble(parent, text) {
+  const bubble = el('div', 'bubble md');
+  bubble.__mdRaw = String(text);
+  bubble.innerHTML = renderMarkdown(bubble.__mdRaw);
+  parent.appendChild(bubble);
+  return bubble;
 }
 function addAssistant(text) {
   if (!text) return;
   clearEmpty();
   const wrap = el('div', 'msg assistant');
   wrap.appendChild(el('div', 'role', 'assistant'));
-  const bubble = el('div', 'bubble md');
-  bubble.__mdRaw = String(text);
-  bubble.innerHTML = renderMarkdown(bubble.__mdRaw);
-  wrap.appendChild(bubble);
+  const bubble = appendAssistantBubble(wrap, text);
   chat.appendChild(wrap);
   clampBubble(wrap, bubble);
   scrollChat();
@@ -689,53 +703,247 @@ function renderSessions() {
     sessionList.appendChild(item);
   });
 }
-function renderHistory(messages, total) {
-  const list = messages || [];
-  // Drop the reset placeholder before painting; otherwise it sits above the
-  // restored conversation forever.
-  chat.querySelectorAll('.empty').forEach((node) => node.remove());
-  let toolResults = 0;
-  const toolCalls = {};
+function historyText(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  try { return JSON.stringify(value, null, 2); } catch (err) { return String(value); }
+}
+function formatToolArguments(raw) {
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (raw === undefined) return '';
+  try { return JSON.stringify(raw, null, 2); } catch (err) { return String(raw); }
+}
+function reportSessionMismatch(scope, expected, actual) {
+  const wanted = String(expected || '(未知)');
+  const got = String(actual || '(未知)');
+  addLog('warning', '会话响应不一致（' + scope + '）：期望 ' + wanted
+    + '，实际 ' + got + '；已忽略该响应。');
+  metaEl.textContent = 'session mismatch';
+  sessionPath.textContent = '会话不一致，等待同步';
+}
+function historyThinking(raw) {
+  const box = el('details', 'think history-think');
+  box.appendChild(el('summary', '', thinkLabel(raw.length)));
+  box.appendChild(el('pre', 'history-raw', raw));
+  return box;
+}
+function historyToolCall(call) {
+  const fn = call.function || {};
+  const name = String(fn.name || call.name || 'tool');
+  const callId = String(call.id || call.call_id || '');
+  const args = fn.arguments !== undefined ? fn.arguments : call.arguments;
+  const box = el('details', 'tool history-tool-call');
+  const summary = el('summary');
+  summary.appendChild(el('span', 'tool-name', '⚙ ' + name));
+  summary.appendChild(el('span', 'tool-call-id', shortCallId(callId)));
+  summary.appendChild(el('span', 'tool-status', 'call'));
+  box.appendChild(summary);
+  const body = el('div', 'tool-body');
+  body.appendChild(el('div', 'tool-label', '调用 ID'));
+  body.appendChild(el('pre', '', callId || '(无)'));
+  body.appendChild(el('div', 'tool-label', '参数原文'));
+  body.appendChild(el('pre', 'history-raw', formatToolArguments(args)));
+  box.appendChild(body);
+  return box;
+}
+function historyToolResult(message) {
+  const callId = String(message.tool_call_id || message.call_id || '');
+  const output = historyText(message.content);
+  const isError = message.is_error === true;
+  const errorValue = message.is_error === undefined
+    ? '(未提供)' : historyText(message.is_error);
+  const box = el('details', 'tool history-tool-result'
+    + (isError ? ' bad is-error' : ''));
+  box.dataset.isError = isError ? 'true' : 'false';
+  const summary = el('summary');
+  summary.appendChild(el('span', 'tool-name', '⚙ 工具结果'));
+  summary.appendChild(el('span', 'tool-call-id', shortCallId(callId)));
+  summary.appendChild(el('span', 'tool-status ' + (isError ? 'bad' : 'ok'),
+    isError ? '错误' : output.length + ' 字'));
+  box.appendChild(summary);
+  const body = el('div', 'tool-body');
+  body.appendChild(el('div', 'tool-label', '工具调用 ID'));
+  body.appendChild(el('pre', '', callId || '(无)'));
+  body.appendChild(el('div', 'tool-label', 'is_error'));
+  body.appendChild(el('pre', '', errorValue));
+  body.appendChild(el('div', 'tool-label', '输出原文'));
+  body.appendChild(el('pre', 'history-raw', output));
+  box.appendChild(body);
+  return box;
+}
+function historyFingerprint(messages, total, options, sessionId) {
+  let serialized;
+  try {
+    serialized = JSON.stringify({
+      session_id: String(sessionId || ''),
+      total: total,
+      full: options.full === true,
+      persistent: options.persistent === true,
+      source: String(options.source || ''),
+      messages: messages
+    });
+  } catch (err) {
+    return '';
+  }
+  let first = 2166136261;
+  let second = 2246822519;
+  for (let index = 0; index < serialized.length; index += 1) {
+    const code = serialized.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second ^ code, 3266489917);
+  }
+  return serialized.length + ':' + (first >>> 0).toString(16)
+    + ':' + (second >>> 0).toString(16);
+}
+function renderHistory(messages, total, options) {
+  const list = Array.isArray(messages) ? messages : [];
+  const opts = options || {};
+  const normalizedTotal = total === undefined || total === null
+    ? list.length : Number(total);
+  const fingerprint = historyFingerprint(
+    list, normalizedTotal, opts,
+    String(opts.sessionId || activeHistorySession || ''));
+  if (fingerprint && fingerprint === lastHistoryFingerprint) return false;
+  const existingApprovals = Array.from(chat.querySelectorAll('.approval'));
+  chat.innerHTML = '';
+  currentThink = null;
+  currentAnswer = null;
+  currentAnswerWrap = null;
+  currentActivity = null;
+  activityChars = 0;
+  activityTools = 0;
+  toolCards = {};
+  if (opts.full !== true) {
+    const count = normalizedTotal || list.length;
+    chat.appendChild(el('div', 'note',
+      '完整历史加载失败，当前仅显示 ' + list.length + ' 条预览，共 ' + count + ' 条。'));
+  }
   list.forEach((message) => {
-    const role = message.role;
-    if (role === 'system') return;
+    if (!message || typeof message !== 'object') return;
+    const role = String(message.role || '');
+    if (role === 'system') {
+      const content = historyText(message.content);
+      const box = el('details', 'activity history-system');
+      box.dataset.history = '1';
+      box.appendChild(el('summary', '', '系统提示词 · ' + content.length + ' 字'));
+      const body = el('div', 'activity-body');
+      body.appendChild(el('pre', 'history-raw', content));
+      box.appendChild(body);
+      chat.appendChild(box);
+      return;
+    }
     if (role === 'user') {
-      addUser(String(message.content || ''));
+      const node = addUser(historyText(message.content), false, false);
+      node.dataset.history = '1';
       return;
     }
     if (role === 'assistant') {
-      const content = String(message.content || '');
-      if (content) addAssistant(content);
-      (message.tool_calls || []).forEach((call) => {
-        const name = (call.function || {}).name;
-        if (name) toolCalls[name] = (toolCalls[name] || 0) + 1;
-      });
+      const reasoning = historyText(
+        message.reasoning_content !== undefined
+          ? message.reasoning_content : message.reasoning);
+      const content = historyText(message.content);
+      const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      if (!reasoning && !content && !calls.length) return;
+      const wrap = el('div', 'msg assistant');
+      wrap.dataset.history = '1';
+      wrap.appendChild(el('div', 'role', 'assistant'));
+      if (reasoning) wrap.appendChild(historyThinking(reasoning));
+      if (content) {
+        const bubble = appendAssistantBubble(wrap, content);
+        clampBubble(wrap, bubble);
+      }
+      calls.forEach((call) => wrap.appendChild(historyToolCall(call || {})));
+      chat.appendChild(wrap);
       return;
     }
-    if (role === 'tool') toolResults += 1;
+    if (role === 'tool') {
+      const box = historyToolResult(message);
+      box.dataset.history = '1';
+      chat.appendChild(box);
+    }
   });
-  if (total && total > list.length) {
-    chat.insertBefore(el('div', 'note',
-      '仅显示最近 ' + list.length + ' 条，共 ' + total + ' 条；完整记录在 journal。'),
-      chat.firstChild);
-  }
-  const names = Object.keys(toolCalls);
-  if (names.length || toolResults) {
-    const summary = names.map(
-      (name) => (toolCalls[name] > 1 ? name + ' ×' + toolCalls[name] : name)).join(' · ');
-    chat.appendChild(el('div', 'note',
-      '本段历史含 ' + summary + ' 共 ' + toolResults +
-      ' 次工具输出，已在预览中折叠；完整内容见 journal 与事件流。'));
-  }
+  existingApprovals.forEach((node) => chat.appendChild(node));
   if (!chat.childElementCount) {
     chat.appendChild(el('div', 'empty', '这个会话还没有消息。'));
   }
+  lastHistoryFingerprint = fingerprint;
   scrollChat(true);
+  return true;
+}
+async function loadFullHistory(fallbackMessages, fallbackTotal, expectedSession) {
+  const requestSeq = ++historyRequestSeq;
+  if (historyAbortController) historyAbortController.abort();
+  const controller = typeof AbortController === 'function'
+    ? new AbortController() : null;
+  historyAbortController = controller;
+  const expected = String(expectedSession || activeHistorySession
+    || (sessionsData && sessionsData.active) || '');
+  try {
+    if (!expected) {
+      reportSessionMismatch('history', '', activeHistorySession);
+      return null;
+    }
+    const url = '/api/history?session_id=' + encodeURIComponent(expected);
+    const response = await fetch(url, {
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined
+    });
+    const data = await response.json().catch(() => ({}));
+    if (requestSeq !== historyRequestSeq) return null;
+    if (!response.ok) {
+      if (response.status === 409 || data.code === 'session_mismatch') {
+        reportSessionMismatch('history', expected, data.session_id);
+        return null;
+      }
+      throw new Error(data.error || ('HTTP ' + response.status));
+    }
+    const actual = String(data.session_id || '');
+    if (actual !== expected || actual !== activeHistorySession) {
+      reportSessionMismatch('history', expected, actual || activeHistorySession);
+      return null;
+    }
+    if (data.event_cursor) streamCursor = String(data.event_cursor);
+    renderHistory(data.messages, data.message_count, {
+      full: true, persistent: data.persistent === true,
+      source: data.source, sessionId: actual
+    });
+    return data;
+  } catch (err) {
+    if (requestSeq !== historyRequestSeq || (err && err.name === 'AbortError')) {
+      return null;
+    }
+    if (Array.isArray(fallbackMessages) && expected === activeHistorySession) {
+      renderHistory(fallbackMessages, fallbackTotal, {
+        full: false, sessionId: expected
+      });
+      return {fallback: true, event_cursor: streamCursor};
+    }
+    addLog('error', '加载完整历史失败：' + (err && err.message ? err.message : String(err)));
+    return null;
+  } finally {
+    if (historyAbortController === controller) historyAbortController = null;
+  }
+}
+function cancelPendingViewRequests() {
+  stateRequestSeq += 1;
+  historyRequestSeq += 1;
+  if (stateAbortController) {
+    stateAbortController.abort();
+    stateAbortController = null;
+  }
+  if (historyAbortController) {
+    historyAbortController.abort();
+    historyAbortController = null;
+  }
 }
 function resetView() {
   chat.innerHTML = '';
   eventsPane.innerHTML = '';
   delete eventsPane.dataset.seeded;
+  lastHistoryFingerprint = '';
+  streamCursor = '';
   agentRecords = {};
   toolCards = {};
   currentThink = null;
@@ -745,7 +953,7 @@ function resetView() {
   activityChars = 0;
   activityTools = 0;
   document.querySelectorAll('.approval').forEach((node) => node.remove());
-  renderSubagents();
+  if (typeof renderSubagents === 'function') renderSubagents();
   if (typeof trajectoryReset === 'function') trajectoryReset();
   applyQueue({queue: [], steers: []});
   applyRecovery({kind: 'none', operations: []});
@@ -753,22 +961,57 @@ function resetView() {
   chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
 }
 async function switchSession(request) {
-  const response = await fetch(request.path, {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(request.body)
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    addLog('error', data.error || ('HTTP ' + response.status));
+  const requestSeq = ++switchRequestSeq;
+  if (switchAbortController) switchAbortController.abort();
+  const controller = typeof AbortController === 'function'
+    ? new AbortController() : null;
+  switchAbortController = controller;
+  cancelPendingViewRequests();
+  let completed = false;
+  try {
+    const response = await fetch(request.path, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(request.body),
+      signal: controller ? controller.signal : undefined
+    });
+    const result = await response.json().catch(() => ({}));
+    if (requestSeq !== switchRequestSeq) return false;
+    if (!response.ok || result.error) {
+      addLog('error', result.error || ('HTTP ' + response.status));
+      return false;
+    }
+    const requested = String(
+      (request.body && request.body.session_id) || '');
+    const confirmed = String(result.session_id || '');
+    if (requested && confirmed && requested !== confirmed) {
+      reportSessionMismatch('switch', requested, confirmed);
+      return false;
+    }
+    const expected = requested || confirmed;
+    closeEvents();
+    resetView();
+    if (expected) activeHistorySession = expected;
+    const data = await refresh({expectedSession: expected});
+    if (requestSeq !== switchRequestSeq || !data) return false;
+    const history = await loadFullHistory(
+      data.messages, data.message_count, data.session_id);
+    if (requestSeq !== switchRequestSeq || !history) return false;
+    connectEvents((history && history.event_cursor) || streamCursor);
+    refreshQueue();
+    if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
+    completed = true;
+    return true;
+  } catch (err) {
+    if (requestSeq === switchRequestSeq && !(err && err.name === 'AbortError')) {
+      addLog('error', '切换会话失败：' + (err && err.message ? err.message : String(err)));
+    }
     return false;
+  } finally {
+    if (switchAbortController === controller) switchAbortController = null;
+    if (!completed && requestSeq === switchRequestSeq && !source) {
+      connectEvents(streamCursor);
+    }
   }
-  resetView();
-  const data = await refresh();
-  renderHistory(data && data.messages, data && data.message_count);
-  connectEvents();
-  refreshQueue();
-  if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
-  return true;
 }
 function selectSession(sessionId) {
   return switchSession({path: '/api/sessions/select', body: {session_id: sessionId}});
@@ -791,20 +1034,48 @@ async function deleteSession(session) {
     return;
   }
   if (!confirm('删除会话「' + session.name + '」？会话目录会移到 trash。')) return;
-  const response = await fetch('/api/sessions/delete', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_id: session.id, name: session.name})
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.error) {
-    addLog('error', data.error || ('HTTP ' + response.status));
-    return;
+  const requestSeq = ++switchRequestSeq;
+  if (switchAbortController) switchAbortController.abort();
+  const controller = typeof AbortController === 'function'
+    ? new AbortController() : null;
+  switchAbortController = controller;
+  cancelPendingViewRequests();
+  let completed = false;
+  try {
+    const response = await fetch('/api/sessions/delete', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({session_id: session.id, name: session.name}),
+      signal: controller ? controller.signal : undefined
+    });
+    const data = await response.json().catch(() => ({}));
+    if (requestSeq !== switchRequestSeq) return;
+    if (!response.ok || data.error) {
+      addLog('error', data.error || ('HTTP ' + response.status));
+      return;
+    }
+    const expected = String(data.active || '');
+    closeEvents();
+    resetView();
+    if (expected) activeHistorySession = expected;
+    const state = await refresh({expectedSession: expected});
+    if (requestSeq !== switchRequestSeq || !state) return;
+    const history = await loadFullHistory(
+      state.messages, state.message_count, state.session_id);
+    if (requestSeq !== switchRequestSeq || !history) return;
+    connectEvents((history && history.event_cursor) || streamCursor);
+    if (typeof trajectoryReset === 'function') trajectoryReset();
+    if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
+    completed = true;
+  } catch (err) {
+    if (requestSeq === switchRequestSeq && !(err && err.name === 'AbortError')) {
+      addLog('error', '删除会话失败：' + (err && err.message ? err.message : String(err)));
+    }
+  } finally {
+    if (switchAbortController === controller) switchAbortController = null;
+    if (!completed && requestSeq === switchRequestSeq && !source) {
+      connectEvents(streamCursor);
+    }
   }
-  const state = await refresh();
-  renderHistory(state && state.messages, state && state.message_count);
-  connectEvents();
-  if (typeof trajectoryReset === 'function') trajectoryReset();
-  if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
 }
 
 function resetLive() {
@@ -875,21 +1146,61 @@ function syncModelPicker(current) {
   modelPicker.setAttribute('aria-label', '模型：' + text);
 }
 
-async function refresh() {
+async function refresh(options) {
+  const opts = options || {};
+  const expected = String(opts.expectedSession || '');
+  const requestSeq = ++stateRequestSeq;
+  if (stateAbortController) stateAbortController.abort();
+  const controller = typeof AbortController === 'function'
+    ? new AbortController() : null;
+  stateAbortController = controller;
   try {
-    const res = await fetch('/api/state');
-    const data = await res.json();
-    sessionsData = data.sessions || sessionsData;
-    renderSessions();
-    const activeRecord = (sessionsData.sessions || []).find(
-      (session) => session.id === sessionsData.active);
-    if (activeRecord) {
-      const tail = String(activeRecord.workspace || '')
-        .split(/[\\/]/).slice(-2).join('/');
-      sessionPath.textContent = activeRecord.id + ' · ' + tail;
-      sessionPath.title = sessionCopyText(activeRecord);
-      sessionPath.onclick = () => copySessionInfo(activeRecord, null);
+    const res = await fetch('/api/state', {
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined
+    });
+    const data = await res.json().catch(() => ({}));
+    if (requestSeq !== stateRequestSeq) return null;
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    const sessions = data.sessions && typeof data.sessions === 'object'
+      ? data.sessions : {active: '', sessions: []};
+    const snapshotSession = String(data.session_id || '');
+    const activeSession = String(sessions.active || '');
+    if (!snapshotSession || snapshotSession !== activeSession) {
+      reportSessionMismatch(
+        'state', expected || snapshotSession, activeSession || snapshotSession);
+      return null;
     }
+    if (expected && snapshotSession !== expected) {
+      reportSessionMismatch('state', expected, snapshotSession);
+      return null;
+    }
+    const sessionRecords = Array.isArray(sessions.sessions)
+      ? sessions.sessions : [];
+    const activeRecord = sessionRecords.find(
+      (session) => session.id === sessions.active);
+    if (!activeRecord) {
+      reportSessionMismatch(
+        'state active record', snapshotSession, activeSession || '');
+      return null;
+    }
+    if (data.message_count !== undefined
+        && Number(activeRecord.messages) !== Number(data.message_count)) {
+      reportSessionMismatch(
+        'state messages',
+        snapshotSession + ':' + data.message_count,
+        snapshotSession + ':' + activeRecord.messages);
+      return null;
+    }
+    sessionsData = sessions;
+    activeHistorySession = snapshotSession;
+    if (data.event_cursor) streamCursor = String(data.event_cursor);
+    renderSessions();
+    const tail = String(activeRecord.workspace || '')
+      .split(/[\\/]/).slice(-2).join('/');
+    sessionPath.textContent = activeRecord.id + ' · ' + tail;
+    sessionPath.title = sessionCopyText(activeRecord);
+    sessionPath.onclick = () => copySessionInfo(activeRecord, null);
     const windowTokens = data.context_window_tokens;
     const declared = data.capabilities?.catalog_window_tokens;
     metaEl.textContent = data.model + (data.stream ? ' · stream' : ' · blocking')
@@ -903,7 +1214,8 @@ async function refresh() {
     syncModelPicker(currentModel);
     stateEl.innerHTML = highlightJson(JSON.stringify({
       busy: data.busy, status: data.status,
-      messages: data.message_count ?? data.messages.length,
+      messages: data.message_count
+        ?? (Array.isArray(data.messages) ? data.messages.length : 0),
       model: data.model, base_url: data.base_url, stream: data.stream,
       context_window_tokens: windowTokens, context_window_source: data.context_window_source,
       compact_budget_tokens: data.compact_budget_tokens,
@@ -934,8 +1246,13 @@ async function refresh() {
     (data.subagents || []).forEach(mergeSubagent);
     return data;
   } catch (err) {
+    if (requestSeq !== stateRequestSeq || (err && err.name === 'AbortError')) {
+      return null;
+    }
     metaEl.textContent = 'state unavailable';
     return null;
+  } finally {
+    if (stateAbortController === controller) stateAbortController = null;
   }
 }
 function applyQueue(data) {
@@ -1336,14 +1653,39 @@ document.addEventListener('keydown', (event) => {
 });
 
 let source = null;
-function connectEvents() {
-  if (source) source.close();
-  // History is painted from /api/state; start the stream at the tail so the
-  // same events are not rendered twice.
-  source = new EventSource('/api/events?cursor=latest');
-  source.onopen = () => { metaEl.textContent = 'connected'; refresh(); };
-  source.onerror = () => { metaEl.textContent = 'reconnecting…'; };
-  source.onmessage = onEvent;
+let eventSourceSeq = 0;
+function closeEvents() {
+  eventSourceSeq += 1;
+  if (!source) return;
+  const previous = source;
+  source = null;
+  previous.onopen = null;
+  previous.onmessage = null;
+  previous.onerror = null;
+  previous.close();
+}
+function connectEvents(cursor) {
+  closeEvents();
+  const connectionSeq = eventSourceSeq;
+  const initialCursor = String(cursor || streamCursor || 'latest');
+  const connection = new EventSource(
+    '/api/events?cursor=' + encodeURIComponent(initialCursor));
+  source = connection;
+  connection.onopen = () => {
+    if (connectionSeq !== eventSourceSeq || source !== connection) return;
+    metaEl.textContent = 'connected';
+    // EventSource resumes from Last-Event-ID on reconnect. Refresh only the
+    // metadata so an already painted streaming prefix is never discarded.
+    refresh();
+  };
+  connection.onerror = () => {
+    if (connectionSeq !== eventSourceSeq || source !== connection) return;
+    metaEl.textContent = 'reconnecting…';
+  };
+  connection.onmessage = (event) => {
+    if (connectionSeq !== eventSourceSeq || source !== connection) return;
+    onEvent(event);
+  };
 }
 function onEvent(event) {
   let data;
@@ -1679,8 +2021,11 @@ document.getElementById('new-session').onclick = newSession;
 
 async function init() {
   const data = await refresh();
-  renderHistory(data && data.messages, data && data.message_count);
-  connectEvents();
+  if (!data) return;
+  const history = await loadFullHistory(
+    data.messages, data.message_count, data.session_id);
+  if (!history) return;
+  connectEvents(history.event_cursor || streamCursor);
 }
 // __WEB_CHAT_TRAJECTORY_MODULE__
 // __WEB_CHAT_WORKER_VIEW_MODULE__

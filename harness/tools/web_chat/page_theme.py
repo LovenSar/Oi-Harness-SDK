@@ -317,6 +317,17 @@ button.expand:hover { text-decoration: underline; }
   overflow: auto; max-height: 220px;
   font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
 }
+.history-raw {
+  margin: 8px 0 2px; padding: 9px 11px; background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 8px; color: var(--text);
+  overflow: auto; max-height: 420px;
+  font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.history-system .history-raw { max-height: 520px; }
+.history-think .history-raw {
+  background: rgba(255, 255, 255, .5); border-color: var(--think-line);
+  color: #6b5310;
+}
 .approval {
   background: var(--warn-soft); border: 1px solid #f5d9a8; border-radius: 11px;
   padding: 11px 13px; margin: 0 auto 12px; font-size: var(--fs-base);
