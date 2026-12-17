@@ -30,6 +30,7 @@ from typing import Any
 from oi_core.engine.arbitration import ArbitrationEvidence, ArbitrationTrigger
 
 _ARGUMENT_PREVIEW_LIMIT = 400
+_ERROR_PREVIEW_LIMIT = 500
 
 # A refusal decided by the permission layer cannot be re-read away.
 _POLICY_REFUSAL_MARKERS = (
@@ -61,6 +62,14 @@ def _is_policy_refusal(evidence: ArbitrationEvidence) -> bool:
     return any(marker in error for marker in _POLICY_REFUSAL_MARKERS)
 
 
+def _preview_error(error: str) -> str:
+    """Keep the question bounded even when the tool error is a wall of text."""
+    text = error or ""
+    if len(text) > _ERROR_PREVIEW_LIMIT:
+        return text[:_ERROR_PREVIEW_LIMIT] + "..."
+    return text
+
+
 def _opening(evidence: ArbitrationEvidence) -> str:
     if evidence.trigger is ArbitrationTrigger.REPEATED_REJECTION:
         return (f"The same tool produced {evidence.distinct_rejections} distinct "
@@ -86,7 +95,7 @@ class ProgrammingIntentArbitrator:
             _opening(evidence),
             f"Failing tool: {evidence.tool_name}",
             f"Failure type: {evidence.status}",
-            f"Failure reason: {evidence.error}",
+            f"Failure reason: {_preview_error(evidence.error)}",
             f"Call arguments: {_preview_arguments(evidence.arguments)}",
             f"This is direction check {evidence.attempt}/{evidence.attempts_allowed}. "
             "Nothing is waiting for an external answer, and it will not be asked "

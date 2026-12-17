@@ -189,6 +189,23 @@ class SessionTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_intent_arbitration_configuration_reaches_the_runtime(self):
+        class Judge:
+            def arbitrate(self, evidence):
+                return None
+
+        with TemporaryDirectory() as tmp:
+            judge = Judge()
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                intent_arbitrator=judge, max_arbitrations=2)
+            try:
+                runtime = session._runtime([])
+                self.assertIs(runtime._intent_arbitrator, judge)
+                self.assertEqual(runtime._max_arbitrations, 2)
+            finally:
+                session.close()
+
     def test_second_message_is_rejected_while_busy(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())

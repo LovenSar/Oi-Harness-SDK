@@ -69,3 +69,11 @@ def test_long_arguments_are_previewed_not_truncated_silently():
     assert message is not None
     assert "..." in message
     assert len(message) < 3000
+
+
+def test_long_tool_errors_are_bounded_in_the_question():
+    message = ProgrammingIntentArbitrator().arbitrate(_evidence(
+        error="x" * 600))
+    assert message is not None
+    assert "x" * 500 + "..." in message
+    assert "x" * 501 not in message

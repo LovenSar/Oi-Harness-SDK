@@ -1816,21 +1816,31 @@ class RunLoopMixin:
         failed_approval_records = [r for r in results if r.status == "not_started"
             and r.error.startswith("approval request persistence failed:")]
         repeated = self._repeated_failing_call(calls, results)
-        plan = self._prepare_arbitration(repeated)
-        decision = self._decide_with_diagnostics(ControlEvent.TOOLS_COMPLETED,
-            side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
+        arbitration_available = (
+            repeated is not None
+            and self._intent_arbitrator is not None
+            and self._arbitration_count < self._max_arbitrations)
+        facts = dict(
+            side_effect_unknown=bool(unknown_ids),
+            approval_required=bool(approval_ids),
             approval_persist_failed=bool(failed_approval_records),
             repeated_failing_call=repeated is not None,
-            arbitration_available=plan is not None,
+            arbitration_available=arbitration_available,
             turn=turns, max_turns=self.max_turns, needs_followup=needs_followup)
+        decision = self._decide_with_diagnostics(ControlEvent.TOOLS_COMPLETED,
+                                                 **facts)
         if decision.status is RunStatus.NEEDS_RECONCILIATION:
             status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
             self._emit("needs_reconciliation", calls=unknown_ids)
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
         if decision.status is RunStatus.PERSISTENCE_ERROR:
-            status, error = RunStatus.PERSISTENCE_ERROR, failed_approval_records[0].error
-            self._emit("runtime_error", category="approval", error=error)
+            if failed_approval_records:
+                status, error = (RunStatus.PERSISTENCE_ERROR,
+                                 failed_approval_records[0].error)
+                self._emit("runtime_error", category="approval", error=error)
+            else:
+                status, error = RunStatus.PERSISTENCE_ERROR, decision.reason or error
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
         if decision.status is RunStatus.WAITING_APPROVAL:
@@ -1842,8 +1852,21 @@ class RunLoopMixin:
             self._emit("run_waiting_approval", calls=approval_ids)
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
-        if decision.action is NextAction.ARBITRATE and plan is not None:
-            return self._ask_direction(plan, status, error, error_kind, needs_followup)
+        # Global rules (journal failure, deadline, cancellation, request budget)
+        # outrank every tool-specific outcome, including the repeat guard.
+        if decision.status is not None and decision.status is not RunStatus.RUNTIME_ERROR:
+            status = decision.status
+            error = decision.reason or error
+            status, error = self._persistence_override(status, error)
+            return "break", status, error, error_kind, needs_followup
+        # Only a repeat that survived every higher-priority table rule may call
+        # the domain judge. A judge that declines or raises then falls through
+        # to the original repeat terminal below.
+        if decision.action is NextAction.ARBITRATE:
+            plan = self._prepare_arbitration(repeated)
+            if plan is not None:
+                return self._ask_direction(plan, status, error, error_kind,
+                                           needs_followup)
         if repeated is not None:
             status, error = RunStatus.RUNTIME_ERROR, _repeated_failure_message(repeated)
             self._emit("runtime_error", category="tool", error=error)

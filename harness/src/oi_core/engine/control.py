@@ -81,9 +81,10 @@ class ControlState:
     # reached the loop's guard: an exact argument repeat or the distinct-argument
     # cap. Facts only; the loop fills it and the table maps it to a terminal status.
     repeated_failing_call: bool = False
-    # Whether a domain judge already prepared a question for this repeat.
-    # Facts only: the loop asks the judge and the table maps the answer to
-    # the ARBITRATE action. No question text ever reaches this table.
+    # Whether the loop may consult a domain judge for this repeat because an
+    # implementation is injected and budget remains. The table decides whether
+    # that mechanical opportunity survives higher-priority stop rules; only
+    # then does the loop call the judge. No question text reaches this table.
     arbitration_available: bool = False
     oversized_batch_repair: bool = False
 

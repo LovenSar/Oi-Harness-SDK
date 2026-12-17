@@ -85,7 +85,12 @@ def plan_arbitration(arbitrator: IntentArbitrator,
     if attempts_allowed <= 0 or attempt < 1 or attempt > attempts_allowed:
         return None
     prepared = replace(evidence, attempt=attempt, attempts_allowed=attempts_allowed)
-    message = arbitrator.arbitrate(prepared)
+    try:
+        message = arbitrator.arbitrate(prepared)
+    except Exception:
+        # An injected judge must never change the run's terminal semantics:
+        # a judge that raises keeps the original stop behaviour.
+        return None
     if not isinstance(message, str) or not message.strip():
         return None
     return ArbitrationPlan(evidence=prepared, attempt=attempt,
