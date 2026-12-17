@@ -3059,11 +3059,13 @@ def test_command_worker_passes_generation_through_task_and_environment(
         environments.append(kwargs["env"])
         return FinishedProcess()
 
-    def fake_run(_champion, _task, _timeout, *, work_dir):
+    def fake_run(_champion, _task, _timeout, *, work_dir, redact=None):
         observed_generations.append(os.environ.get(generation_key))
         return worker_main.RunOutcome({}, worker_main.ToolRecorder(), 0.0)
 
-    monkeypatch.setattr(worker_main, "import_champion_agent", lambda _env: None)
+    monkeypatch.setattr(
+        worker_main, "import_champion_agent",
+        lambda _env, **_kwargs: None)
     monkeypatch.setattr(worker_main, "run_champion", fake_run)
     executor = CommandWorker(
         [sys.executable, "-c", "pass"], popen_factory=fake_popen)

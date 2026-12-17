@@ -39,6 +39,7 @@ for _path in (SOURCE_ROOT, REPO_ROOT):
         sys.path.insert(0, str(_path))
 
 from oi_core.note_memory import append_tool_line
+from ctf_worker_recovery import recover_persisted_facts
 
 RESULT_FILE, FLAGS_FILE = "result.json", "flags.json"
 TASK_FILE, CHALLENGE_FILE, DOSSIER_FILE = "task.json", "challenge.json", "dossier.json"
@@ -320,6 +321,54 @@ def authorized_platform_environment(
     }
 
 
+def _platform_secret_values(
+        source: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Snapshot platform token values for redaction before environment purge."""
+    environment = os.environ if source is None else source
+    names = {"BENCHMARK_TOKEN", "CTFY_TOKEN", "CORTEX_AGENT_TOKEN"}
+    configured = str(environment.get("CTF_PLATFORM_TOKEN_ENV") or "").strip()
+    if PLATFORM_ENV_NAME_RE.fullmatch(configured):
+        names.add(configured)
+    values: list[str] = []
+    for key, raw in environment.items():
+        upper = str(key).upper()
+        is_named_secret = upper in {name.upper() for name in names}
+        is_platform_secret = (
+            _is_platform_environment_key(key)
+            and any(marker in upper for marker in (
+                "TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "COOKIE",
+                "CREDENTIAL",
+            ))
+        )
+        if not (is_named_secret or is_platform_secret):
+            continue
+        value = str(raw or "")
+        if len(value) >= 4 and value not in values:
+            values.append(value)
+    return tuple(values)
+
+
+def _compose_redactor(
+        redact: Callable[[Any], Any] | None,
+        secrets: list[str],
+) -> Callable[[Any], str]:
+    """Remove captured secrets before applying the optional champion redactor."""
+    def scrub(value: Any) -> str:
+        text = str(value)
+        for secret in tuple(secrets):
+            text = text.replace(secret, "[REDACTED]")
+        if callable(redact):
+            try:
+                redacted = redact(text)
+            except Exception:
+                return "[redaction failed]"
+            if redacted is None:
+                return "[redaction failed]"
+            text = str(redacted)
+        return text
+    return scrub
+
+
 def _is_platform_environment_key(key: str) -> bool:
     upper = str(key).upper()
     return ((upper.startswith("CTF_ROUTER_")
@@ -346,7 +395,9 @@ def purge_platform_environment(
 
 
 def import_champion_agent(
-        authorized_platform_env: Mapping[str, str] | None = None):
+        authorized_platform_env: Mapping[str, str] | None = None,
+        *,
+        secret_sink: Callable[[tuple[str, ...]], None] | None = None):
     authorized = (authorized_platform_environment()
                   if authorized_platform_env is None
                   else dict(authorized_platform_env))
@@ -354,6 +405,8 @@ def import_champion_agent(
     try:
         return importlib.import_module("adapters.ctf.champion_agent")
     finally:
+        if callable(secret_sink):
+            secret_sink(_platform_secret_values())
         purge_platform_environment(authorized)
 
 
@@ -432,9 +485,13 @@ class ToolRecorder:
 
 
 def run_champion(champion: Any, task: dict[str, Any],
-                 timeout: float | None, work_dir: str | Path | None = None
+                 timeout: float | None, work_dir: str | Path | None = None,
+                 *, redact: Callable[[Any], Any] | None = None,
                  ) -> RunOutcome:
-    recorder = ToolRecorder(getattr(champion, "redact", None), work_dir=work_dir)
+    effective_redact = (
+        redact if callable(redact) else getattr(champion, "redact", None)
+    )
+    recorder = ToolRecorder(effective_redact, work_dir=work_dir)
     cancel_event, box = threading.Event(), {}
 
     def target() -> None:
@@ -483,12 +540,16 @@ def _invoke_run_agent(champion: Any, task: dict[str, Any],
 # ----------------------------------------------------------------------
 def build_result_document(outcome: RunOutcome, task: Mapping[str, Any],
                           work_dir: Path, champion: Any, *, worker_id: str = "",
-                          intent_id: str = "") -> dict[str, Any]:
+                          intent_id: str = "",
+                          redact: Callable[[Any], Any] | None = None
+                          ) -> dict[str, Any]:
     run = outcome.result
     answers = _normalized_answers(run.get("answers"))
     question_ids = [str(item["id"]) for item in task.get("questions", [])
                     if isinstance(item, Mapping) and item.get("id")]
-    redact = getattr(champion, "redact", None)
+    effective_redact = (
+        redact if callable(redact) else getattr(champion, "redact", None)
+    )
     flags: list[dict[str, str]] = []
     facts: list[dict[str, str]] = []
     artifacts = {RESULT_FILE, FLAGS_FILE}
@@ -499,29 +560,43 @@ def build_result_document(outcome: RunOutcome, task: Mapping[str, Any],
         if evidence is None:
             skipped += 1
             continue
-        evidence = _redacted_evidence(evidence, redact)
-        safe_question_id = _safe_redact(question_id, redact)
-        safe_value = _safe_redact(value, redact)
+        evidence = _redacted_evidence(evidence, effective_redact)
+        safe_question_id = _safe_redact(question_id, effective_redact)
+        safe_value = _safe_redact(value, effective_redact)
         reference = _write_evidence(
             work_dir, safe_question_id, safe_value, evidence, used_paths)
         artifacts.add(reference)
         source_call_id = ":".join(filter(None, (
-            worker_id, intent_id, _safe_redact(evidence.source_call_id, redact))))
+            worker_id, intent_id,
+            _safe_redact(evidence.source_call_id, effective_redact))))
         flags.append({"value": safe_value, "question_id": safe_question_id,
                       "evidence_ref": reference, "source_call_id": source_call_id})
         facts.append({"kind": "flag_candidate", "statement": safe_value,
                       "evidence_ref": reference})
-    hypothesis = _safe_redact(run.get("next_hypothesis") or "", redact)[:500]
-    if task.get("scout") and hypothesis:
+    hypothesis = _safe_redact(
+        run.get("next_hypothesis") or "", effective_redact)[:500]
+    status = _status_for(run, answers, question_ids, flags)
+    if status == STATUS_ERROR:
+        recovered_facts, recovered_hypothesis = recover_persisted_facts(
+            work_dir,
+            redact=lambda value: _safe_redact(value, effective_redact))
+        facts.extend(recovered_facts)
+        artifacts.update(_artifact_references(facts, work_dir))
+        if not hypothesis:
+            hypothesis = recovered_hypothesis
+    if (task.get("scout") and hypothesis
+            and not any(item.get("kind") == "open_question"
+                        and item.get("statement") == hypothesis
+                        for item in facts)):
         facts.append({"kind": "open_question", "statement": hypothesis})
     return {
-        "status": _status_for(run, answers, question_ids, flags),
+        "status": status,
         "flags": flags, "facts": facts,
-        "commands": [_safe_redact(item, redact)
+        "commands": [_safe_redact(item, effective_redact)
                      for item in outcome.recorder.commands[-40:]],
         "output_summary": _safe_redact(
             _summary(run, answers, flags, skipped,
-                     outcome.elapsed_seconds), redact)[:MAX_SUMMARY],
+                     outcome.elapsed_seconds), effective_redact)[:MAX_SUMMARY],
         "context_tokens": _positive_int(run.get("input_tokens"), 0),
         "elapsed_seconds": round(outcome.elapsed_seconds, 3),
         "next_hypothesis": hypothesis,
@@ -715,8 +790,17 @@ def _invocation_text(name: str, args: tuple, kwargs: Mapping[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     authorized_platform_env = authorized_platform_environment()
+    platform_secrets = list(_platform_secret_values())
+    redact = _compose_redactor(None, platform_secrets)
     work_dir = _resolve_work_dir(args.work_dir)
     started = time.monotonic()
+    champion: Any = None
+
+    def remember_secrets(values: tuple[str, ...]) -> None:
+        for value in values:
+            if value and value not in platform_secrets:
+                platform_secrets.append(value)
+
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
         task_path = _resolve_task_path(work_dir, args.task_json)
@@ -728,23 +812,28 @@ def main(argv: list[str] | None = None) -> int:
                        or str(inputs.router_task.get("worker_id") or "")),
             worker_generation=_text(inputs.router_task.get("worker_generation")),
             authorized_platform_env=authorized_platform_env)
-        champion = import_champion_agent(authorized_platform_env)
+        champion = import_champion_agent(
+            authorized_platform_env, secret_sink=remember_secrets)
+        redact = _compose_redactor(
+            getattr(champion, "redact", None), platform_secrets)
         task = build_champion_task(inputs, challenge_override=args.challenge)
-        outcome = run_champion(champion, task, timeout, work_dir=work_dir)
+        outcome = run_champion(
+            champion, task, timeout, work_dir=work_dir, redact=redact)
         document = build_result_document(outcome, task, work_dir, champion,
                                          worker_id=args.worker_id,
-                                         intent_id=args.intent_id)
+                                         intent_id=args.intent_id,
+                                         redact=redact)
         _write_json(work_dir / FLAGS_FILE, {"flags": document["flags"]})
         _write_json(work_dir / RESULT_FILE, document)
         return 0
     except KeyboardInterrupt:
-        _write_failure(work_dir, "interrupted by keyboard", started)
+        _write_failure(work_dir, "interrupted by keyboard", started, redact)
         return 130
     except WorkerTimeout as exc:
-        _write_failure(work_dir, str(exc), started)
+        _write_failure(work_dir, str(exc), started, redact)
         return 124
     except BaseException as exc:
-        _write_failure(work_dir, _error_text(exc), started)
+        _write_failure(work_dir, _error_text(exc), started, redact)
         return 1
 
 
@@ -807,16 +896,45 @@ def resolve_timeout(requested: float | None,
     return float(_positive_int(router_task.get("budget_seconds"), 0))
 
 
-def _write_failure(work_dir: Path, summary: str, started: float) -> None:
-    document = {"status": STATUS_ERROR, "flags": [], "facts": [], "commands": [],
-                "output_summary": _safe_redact(summary)[:MAX_SUMMARY],
+def _write_failure(work_dir: Path, summary: str, started: float,
+                   redact: Callable[[Any], Any] | None = None) -> None:
+    facts, hypothesis = recover_persisted_facts(
+        work_dir, redact=lambda value: _safe_redact(value, redact))
+    artifacts = {RESULT_FILE}
+    artifacts.update(_artifact_references(facts, work_dir))
+    document = {"status": STATUS_ERROR, "flags": [], "facts": facts, "commands": [],
+                "output_summary": _safe_redact(summary, redact)[:MAX_SUMMARY],
                 "context_tokens": 0,
                 "elapsed_seconds": round(max(0.0, time.monotonic() - started), 3),
-                "next_hypothesis": "", "artifacts": [RESULT_FILE]}
+                "next_hypothesis": hypothesis, "artifacts": sorted(artifacts)}
     try:
         _write_json(work_dir / RESULT_FILE, document)
     except OSError:
         pass
+
+
+def _artifact_references(facts: list[dict[str, str]],
+                         work_dir: Path) -> set[str]:
+    artifacts: set[str] = set()
+    root = work_dir.resolve()
+    for fact in facts:
+        reference = str(fact.get("evidence_ref") or "")
+        if not reference.startswith("file:"):
+            continue
+        raw = reference[5:].split("#", 1)[0]
+        if not raw:
+            continue
+        relative = Path(raw)
+        if relative.is_absolute():
+            continue
+        try:
+            candidate = (root / relative).resolve()
+            candidate.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        if candidate.is_file():
+            artifacts.add(candidate.relative_to(root).as_posix())
+    return artifacts
 
 
 def _error_text(exc: BaseException) -> str:

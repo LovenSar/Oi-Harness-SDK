@@ -78,7 +78,8 @@ def _fake_champion(monkeypatch, *, result: dict, error: Exception | None = None)
         "HTTP/1.1 200 OK\nFLAG{real_flag_123}\n"
     )
     monkeypatch.setattr(
-        worker, "import_champion_agent", lambda _authorized=None: module)
+        worker, "import_champion_agent",
+        lambda _authorized=None, **_kwargs: module)
     return module
 
 
@@ -348,6 +349,189 @@ def test_exception_writes_error_result_for_router(tmp_path, monkeypatch):
     assert "RuntimeError: model unavailable" in result["output_summary"]
 
 
+def _write_recovery_artifacts(work_dir: Path, secret: str) -> None:
+    _write_json(work_dir / "blackboard.json", {
+        "claims": [
+            {"text": f"admin endpoint reachable with {secret}",
+             "verdict": "confirmed", "turn": 3},
+            {"text": "default password rejected", "verdict": "ruled_out",
+             "turn": 4},
+            {"text": "try debug route next", "verdict": "open", "turn": 5},
+        ],
+        "failed_paths": [
+            {"value": f"GET /missing?token={secret}", "reason": "HTTP 404",
+             "turn": 6},
+        ],
+    })
+    (work_dir / "notes.md").write_text(
+        "\n".join([
+            "# notes",
+            f"CONFIRMED: source leaked {secret} in header",
+            "RULED_OUT: anonymous upload endpoint",
+            "Next: audit /debug after provisioning",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    notes = work_dir / "notes"
+    notes.mkdir()
+    (notes / "worker-1.md").write_text(
+        "- [confirmed] route /health responds 200\n"
+        "- HYPOTHESIS: path traversal may expose logs\n",
+        encoding="utf-8",
+    )
+
+
+def test_deadline_error_recovers_persisted_facts_and_redacts_secrets(
+        tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _task(work_dir)
+    secret = "DUMMY_RECOVERY_SECRET"
+    _write_recovery_artifacts(work_dir, secret)
+    fake = _fake_champion(monkeypatch, result={
+        "stop_reason": "deadline_exceeded",
+        "next_hypothesis": "",
+    })
+    fake.redact = lambda value: str(value).replace(secret, "[REDACTED]")
+
+    code = worker.main(["--work-dir", str(work_dir), "--timeout", "10"])
+
+    assert code == 0
+    result_text = (work_dir / "result.json").read_text(encoding="utf-8")
+    assert secret not in result_text
+    result = json.loads(result_text)
+    assert result["status"] == "error"
+    assert result["next_hypothesis"] == "path traversal may expose logs"
+    by_statement = {item["statement"]: item for item in result["facts"]}
+    assert by_statement[
+        "admin endpoint reachable with [REDACTED]"
+    ]["evidence_ref"] == "file:blackboard.json#claims[0]"
+    assert by_statement["default password rejected"]["kind"] == "ruled_out"
+    assert by_statement[
+        "GET /missing?token=[REDACTED] -> HTTP 404"
+    ]["evidence_ref"] == "file:blackboard.json#failed_paths[0]"
+    assert by_statement["source leaked [REDACTED] in header"]["kind"] == (
+        "confirmed")
+    assert by_statement["source leaked [REDACTED] in header"][
+        "evidence_ref"] == "file:notes.md#L2"
+    assert by_statement["route /health responds 200"]["kind"] == "confirmed"
+    assert all(item.get("evidence_ref") for item in result["facts"])
+    assert {"blackboard.json", "notes.md", "notes/worker-1.md"}.issubset(
+        set(result["artifacts"]))
+
+
+def test_deadline_error_redacts_platform_token_without_champion_knowledge(
+        tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _task(work_dir)
+    secret = "DUMMY_PLATFORM_TOKEN_ONLY"
+    _write_recovery_artifacts(work_dir, secret)
+    monkeypatch.setenv("CTF_ROUTER_MANAGED_SUBMISSION", "1")
+    monkeypatch.setenv("CTF_PLATFORM_TOKEN_ENV", "BENCHMARK_TOKEN")
+    monkeypatch.setenv("BENCHMARK_TOKEN", secret)
+    fake = _fake_champion(monkeypatch, result={
+        "stop_reason": "deadline_exceeded",
+        "next_hypothesis": f"retry with {secret}",
+    })
+    fake.redact = lambda value: str(value)
+
+    assert worker.main(["--work-dir", str(work_dir), "--timeout", "10"]) == 0
+
+    result_text = (work_dir / "result.json").read_text(encoding="utf-8")
+    assert secret not in result_text
+    result = json.loads(result_text)
+    assert result["status"] == "error"
+    assert "[REDACTED]" in result["output_summary"] or "[REDACTED]" in (
+        result["next_hypothesis"] + json.dumps(result["facts"]))
+    assert secret not in json.dumps(result["facts"])
+
+
+def test_worker_timeout_exception_recovers_persisted_facts(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _task(work_dir)
+    secret = "DUMMY_TIMEOUT_SECRET"
+    _write_recovery_artifacts(work_dir, secret)
+    fake = _fake_champion(monkeypatch, result={})
+    fake.redact = lambda value: str(value).replace(secret, "[REDACTED]")
+    fake.run_agent = lambda _task, cancel_event=None: time.sleep(0.5)
+
+    code = worker.main(["--work-dir", str(work_dir), "--timeout", "0.05"])
+
+    assert code == 124
+    result_text = (work_dir / "result.json").read_text(encoding="utf-8")
+    assert secret not in result_text
+    result = json.loads(result_text)
+    assert result["status"] == "error"
+    assert result["next_hypothesis"] == "path traversal may expose logs"
+    assert result["facts"]
+    assert all(item.get("evidence_ref") for item in result["facts"])
+
+
+def test_failure_before_champion_import_redacts_purged_platform_token(
+        tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _task(work_dir)
+    secret = "DUMMY_PREIMPORT_PLATFORM_TOKEN"
+    monkeypatch.setenv("CTF_ROUTER_MANAGED_SUBMISSION", "1")
+    monkeypatch.setenv("CTF_PLATFORM_TOKEN_ENV", "BENCHMARK_TOKEN")
+    monkeypatch.setenv("BENCHMARK_TOKEN", secret)
+
+    def fail_import(_authorized=None, **_kwargs):
+        raise RuntimeError(f"import failed with {secret}")
+
+    monkeypatch.setattr(worker, "import_champion_agent", fail_import)
+
+    code = worker.main(["--work-dir", str(work_dir), "--timeout", "10"])
+
+    assert code == 1
+    result_text = (work_dir / "result.json").read_text(encoding="utf-8")
+    assert secret not in result_text
+    assert "[REDACTED]" in result_text
+
+
+def test_import_time_injected_platform_token_is_captured_before_purge(
+        tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _task(work_dir)
+    secret = "DUMMY_DOTENV_PLATFORM_TOKEN"
+
+    def fail_import(_name):
+        os.environ["custom_platform_token"] = secret
+        raise RuntimeError(f"import failed with {secret}")
+
+    monkeypatch.setattr(worker.importlib, "import_module", fail_import)
+
+    assert worker.main(["--work-dir", str(work_dir), "--timeout", "10"]) == 1
+
+    result_text = (work_dir / "result.json").read_text(encoding="utf-8")
+    assert secret not in result_text
+    assert "[REDACTED]" in result_text
+    assert "custom_platform_token" not in os.environ
+    assert "CUSTOM_PLATFORM_TOKEN" not in os.environ
+
+
+def test_recovery_prefers_newest_claims_before_older_entries(tmp_path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    claims = [
+        {"text": f"claim {index}", "verdict": "confirmed"}
+        for index in range(20)
+    ]
+    _write_json(work_dir / "blackboard.json", {"claims": claims})
+
+    facts, _hypothesis = worker.recover_persisted_facts(work_dir)
+
+    assert len(facts) == 16
+    assert facts[0]["statement"] == "claim 19"
+    assert facts[-1]["statement"] == "claim 4"
+    assert all(fact["evidence_ref"].startswith("file:blackboard.json#claims[")
+               for fact in facts)
+
+
 def test_timeout_writes_error_result_for_router(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
@@ -357,7 +541,8 @@ def test_timeout_writes_error_result_for_router(tmp_path, monkeypatch):
     module.run_agent = lambda task, cancel_event=None: (
         time.sleep(0.2) or {"answers": {}})
     monkeypatch.setattr(
-        worker, "import_champion_agent", lambda _authorized=None: module)
+        worker, "import_champion_agent",
+        lambda _authorized=None, **_kwargs: module)
 
     code = worker.main(["--work-dir", str(work_dir), "--timeout", "0.05"])
 
