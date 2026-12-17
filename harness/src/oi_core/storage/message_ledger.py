@@ -83,28 +83,43 @@ class MessageLedgerMixin:
             raise RuntimeStoreError(f"tool invocation {call_id} is corrupt") from exc
 
     def load_messages(self, session_id: str, *, after: int | None = None,
-                       limit: int | None = None) -> list[dict[str, Any]]:
+                       limit: int | None = None, last: int | None = None
+                       ) -> list[dict[str, Any]]:
         """Load durable messages ordered by ordinal, optionally paged by ordinal.
 
         输入 session 标识；``after`` 只返回 ordinal 大于该值的行，``limit`` 限制条数；
-        两者默认 None 等同全量装载。前置：session 存在。易误解点：分页按 DB ordinal
+        两者默认 None 等同全量装载。``last`` 取尾部 N 条（仍按 ordinal 升序返回），
+        用于只读视图投影最近的消息而不必全量装载；它与 ``limit`` 互斥。
+        前置：session 存在。易误解点：分页按 DB ordinal
         而非请求下标；``after`` 是排他下界。返回消息 dict 列表，按 ordinal 升序。
         """
         if after is not None and (type(after) is not int or after < 0):
             raise ValueError("after must be a non-negative integer")
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("limit must be a positive integer")
+        if last is not None:
+            if type(last) is not int or last < 1:
+                raise ValueError("last must be a positive integer")
+            if limit is not None:
+                raise ValueError("pass either limit or last, not both")
         clauses = ["session_id=?"]
         params: list[Any] = [session_id]
         if after is not None:
             clauses.append("ordinal > ?")
             params.append(after)
-        sql = "SELECT message_json FROM messages WHERE " + " AND ".join(clauses) + " ORDER BY ordinal"
-        if limit is not None:
+        order = "DESC" if last is not None else "ASC"
+        sql = ("SELECT message_json FROM messages WHERE "
+               + " AND ".join(clauses) + f" ORDER BY ordinal {order}")
+        if last is not None:
+            sql += " LIMIT ?"
+            params.append(last)
+        elif limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
         with self._lock:
             rows = self._db.execute(sql, params).fetchall()
+        if last is not None:
+            rows = list(reversed(rows))
         try:
             return [json.loads(row[0]) for row in rows]
         except (TypeError, ValueError) as exc:

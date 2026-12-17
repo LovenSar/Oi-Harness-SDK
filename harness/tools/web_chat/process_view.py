@@ -16,6 +16,10 @@ ASSETS = {
     "/console.css": ("console.css", "text/css"),
 }
 TURN_LIMIT = 120
+THINKING_TAIL = 400
+THINKING_BLOCKS = 12
+THINKING_BLOCK_CHARS = 3000
+THINKING_TOTAL_CHARS = 12000
 _STATES = frozenset({
     "idle", "running", "started", "pending", "waiting_approval", "queued",
     "completed", "done", "success", "ok", "answered", "failed", "error",
@@ -50,7 +54,7 @@ def _status(value: Any) -> str:
 
 
 def _project_turn(turn: dict, run_id: str, index: int) -> dict:
-    """Use observable events. Never send the model text, private reasoning or tool bodies."""
+    """Use observable events. Never send tool bodies or tool arguments."""
     metrics = turn.get("model_metrics") or {}
     tools = [{
         "name": _label(tool.get("name"), "tool"),
@@ -72,6 +76,36 @@ def _project_turn(turn: dict, run_id: str, index: int) -> dict:
         "attempts": _number(turn.get("request_attempts")),
         "tools": tools,
     }
+
+
+def _project_thinking(store: Any, session_id: str) -> list[dict]:
+    """Project the recent model thinking of one session as bounded text blocks.
+
+    读取消息账本里 assistant 消息的 reasoning_content，按最新在前返回。
+    只投影思考文本：工具参数与工具输出仍然不投影。每段与总量都有上限，
+    避免把整段会话读进内存或撑爆页面。
+    """
+    try:
+        rows = store.load_messages(session_id, last=THINKING_TAIL)
+    except Exception:
+        return []
+    blocks: list[dict] = []
+    total = 0
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        text = str(row.get("reasoning_content") or "").strip()
+        if not text:
+            continue
+        clipped = text[:THINKING_BLOCK_CHARS]
+        if total + len(clipped) > THINKING_TOTAL_CHARS:
+            break
+        total += len(clipped)
+        blocks.append({"text": clipped, "chars": len(text),
+                       "truncated": len(text) > len(clipped)})
+        if len(blocks) >= THINKING_BLOCKS:
+            break
+    return blocks
 
 
 def _children(session: Any, root: str) -> list[tuple[str, str, str]]:
@@ -121,4 +155,5 @@ def snapshot(session: Any, selected: str = "") -> dict:
         return {"state": "changed", "nodes": []}
     return {"state": "ok", "nodes": nodes, "selected": _key(selected_id),
             "total": len(turns), "turns": [_project_turn(turn, run_id, index)
-                                          for run_id, index, turn in turns[-TURN_LIMIT:]]}
+                                          for run_id, index, turn in turns[-TURN_LIMIT:]],
+            "thinking": _project_thinking(store, selected_id)}

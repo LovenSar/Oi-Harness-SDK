@@ -90,6 +90,29 @@ def test_pagination_rejects_bad_bounds(store):
         store.load_messages("s1", limit=0)
 
 
+def test_tail_matches_the_full_slice(store):
+    """load_messages(last=N) 必须等于全量结果的尾部切片。"""
+    full = _seed_messages(store, "s1", 20)
+    for last in (1, 5, 20, 40):
+        assert store.load_messages("s1", last=last) == full[-last:]
+
+
+def test_tail_after_keeps_the_ordinal_window(store):
+    """last 与 after 同时给出时，取 after 之后的尾部 N 条。"""
+    full = _seed_messages(store, "s1", 20)
+    assert store.load_messages("s1", after=4, last=3) == full[17:20]
+
+
+def test_tail_rejects_bad_bounds(store):
+    _seed_messages(store, "s1", 5)
+    with pytest.raises(ValueError):
+        store.load_messages("s1", last=0)
+    with pytest.raises(ValueError):
+        store.load_messages("s1", last=-1)
+    with pytest.raises(ValueError):
+        store.load_messages("s1", last=2, limit=2)
+
+
 # ── E3：按状态查与全遍历结果集等价 ───────────────────────────────────────────
 
 
