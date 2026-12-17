@@ -225,38 +225,42 @@ class BashBatchRuleTests(unittest.TestCase):
                     "tool": "bash_batch", "commands": ["id"],
                     "max_parallel": parallel}), message)
 
-    def test_batch_schema_matches_runtime_shapes_and_limits(self):
+    def test_batch_schema_carries_no_limits_while_runtime_keeps_them(self):
         schemas = {item["function"]["name"]: item["function"]["parameters"]
                    for item in tool_schemas({
                        "bash_batch": TOOL_SPECS["bash_batch"],
                        "read_files": TOOL_SPECS["read_files"],
                    })}
+        from oi_core.tools import model_schema_limit_keys
+
         batch = schemas["bash_batch"]
+        assert model_schema_limit_keys(batch) == set()
+        assert model_schema_limit_keys(schemas["read_files"]) == set()
         assert batch["properties"]["max_parallel"]["type"] == "integer"
-        assert batch["properties"]["max_parallel"]["minimum"] == 1
-        assert batch["properties"]["max_parallel"]["maximum"] == 8
         assert batch["properties"]["commands"]["type"] == "array"
-        assert batch["properties"]["commands"]["minItems"] == 1
-        assert batch["properties"]["commands"]["maxItems"] == 8
         item_shapes = batch["properties"]["commands"]["items"]["anyOf"]
         assert {item.get("type") for item in item_shapes} == {"string", None}
         text_shape = next(item for item in item_shapes if item.get("type") == "string")
-        assert text_shape["minLength"] == 1 and text_shape["pattern"] == r"\S"
+        assert text_shape["type"] == "string"
         command_object = batch["$defs"]["_BatchCommand"]
         assert command_object["required"] == ["command"]
-        assert command_object["properties"]["command"]["pattern"] == r"\S"
+        assert command_object["properties"]["command"]["type"] == "string"
         timeout_shapes = command_object["properties"]["timeout"]["anyOf"]
-        assert all(item["minimum"] == 1 and item["maximum"] == 300
-                   for item in timeout_shapes)
+        assert {item["type"] for item in timeout_shapes} == {"integer", "number"}
 
         paths = schemas["read_files"]["properties"]["paths"]
-        assert paths["type"] == "array" and paths["maxItems"] == 20
+        assert paths["type"] == "array"
         path_shapes = paths["items"]["anyOf"]
         assert {item.get("type") for item in path_shapes} == {"string", None}
-        assert next(item for item in path_shapes if item.get("type") == "string")["pattern"] == r"\S"
+        assert next(item for item in path_shapes
+                   if item.get("type") == "string")["type"] == "string"
         self.assertIsNotNone(validate_tool_call({
             "tool": "bash_batch", "commands": ["   "], "max_parallel": 4}))
         self.assertIsNotNone(validate_tool_call({"tool": "read_files", "paths": ["\t"]}))
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "bash_batch", "commands": ["id"], "timeout": 301}))
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "read_files", "paths": ["a.py"], "max_chars": 100001}))
 
     def test_batch_compatibility_forms_are_normalized_before_validation(self):
         commands = (
@@ -374,7 +378,7 @@ class BrowserRuleTests(unittest.TestCase):
             "tool": "browser", "action": "eval"}),
             "Error: script must be text")
 
-    def test_schema_describes_action_enum_and_required_fields(self):
+    def test_schema_describes_action_enum_while_runtime_requires_fields(self):
         from jsonschema import Draft202012Validator
         from oi_core.tools import tool_input_json_schema
 
@@ -389,25 +393,28 @@ class BrowserRuleTests(unittest.TestCase):
             {"action": "eval", "script": "1"},
             {"action": "text", "url": 5},
         )
-        rejected = (
+        runtime_rejected = (
             {},
             {"action": "click"},
             {"action": "fill", "selector": ".a"},
             {"action": "eval"},
-            {"action": "unknown"},
         )
         for arguments in accepted:
             with self.subTest(arguments=arguments):
                 self.assertTrue(validator.is_valid(arguments))
                 self.assertIsNone(validate_tool_call({"tool": "browser", **arguments}))
-        for arguments in rejected:
+        for arguments in runtime_rejected:
             with self.subTest(arguments=arguments):
-                self.assertFalse(validator.is_valid(arguments))
+                # 模型侧 schema 不再写条件必填；缺字段由运行时契约拦下。
+                self.assertTrue(validator.is_valid(arguments))
                 self.assertIsNotNone(validate_tool_call({"tool": "browser", **arguments}))
+        # 取值集合仍写进 schema，运行时同样拒绝未知动作。
+        self.assertFalse(validator.is_valid({"action": "unknown"}))
+        self.assertIsNotNone(validate_tool_call({"tool": "browser", "action": "unknown"}))
 
 
 class ReadFileMaxCharsCompatibilityTests(unittest.TestCase):
-    def test_none_and_zero_remain_runtime_compatible_but_not_schema_inputs(self):
+    def test_none_and_zero_remain_runtime_compatible(self):
         from jsonschema import Draft202012Validator
         from oi_core.tools import tool_input_json_schema
 
@@ -418,8 +425,11 @@ class ReadFileMaxCharsCompatibilityTests(unittest.TestCase):
                 call = {"tool": "read_file", "path": "sample.txt",
                         "max_chars": max_chars}
                 self.assertIsNone(validate_tool_call(call))
-                self.assertFalse(read_file_schema.is_valid({
-                    "path": "sample.txt", "max_chars": max_chars}))
+                # schema 只剩类型约束：None 不是整数，0 是合法整数。
+                self.assertEqual(
+                    read_file_schema.is_valid({
+                        "path": "sample.txt", "max_chars": max_chars}),
+                    max_chars == 0)
                 self.assertIsNotNone(validate_tool_call({
                     "tool": "read_files", "paths": ["sample.txt"],
                     "max_chars": max_chars}))
@@ -592,6 +602,42 @@ class AcceptedMinimalCallsTests(unittest.TestCase):
         for call in calls:
             with self.subTest(call=call):
                 self.assertIsNone(validate_tool_call(call))
+
+
+class ModelSchemaProjectionTests(unittest.TestCase):
+    """模型侧参数说明只描述形状与语义，人为上限留给运行时契约。"""
+
+    def test_no_registered_tool_publishes_artificial_limits(self):
+        from oi_core.tools import (TOOL_SPECS, model_schema_limit_keys,
+                                   tool_input_json_schema)
+
+        for name, spec in TOOL_SPECS.items():
+            with self.subTest(tool=name):
+                schema = tool_input_json_schema(spec)
+                self.assertIsNotNone(schema)
+                self.assertEqual(model_schema_limit_keys(schema), set())
+
+    def test_projection_keeps_shape_types_and_descriptions(self):
+        from oi_core.tools import TOOL_SPECS, tool_input_json_schema
+
+        schema = tool_input_json_schema(TOOL_SPECS["read_file"])
+        self.assertEqual(schema["type"], "object")
+        self.assertEqual(set(schema["required"]), {"path"})
+        self.assertIn("max_chars", schema["properties"])
+        self.assertEqual(schema["properties"]["max_chars"]["type"], "integer")
+        self.assertTrue(schema["properties"]["path"]["description"])
+
+    def test_runtime_still_enforces_the_boundaries_the_schema_no_longer_shows(self):
+        from oi_core.tools import TOOL_SPECS, validate_tool_call
+
+        self.assertIsNone(validate_tool_call({
+            "tool": "bash", "command": "id", "timeout": 300}))
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "bash", "command": "id", "timeout": 301}))
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "bash_batch", "commands": ["id"] * 9}))
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "read_files", "paths": ["a.py"] * 21}))
 
 
 if __name__ == "__main__":

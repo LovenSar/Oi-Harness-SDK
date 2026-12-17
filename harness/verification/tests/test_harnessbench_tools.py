@@ -81,7 +81,8 @@ def test_fixture_line_read_uses_the_search_number_and_keeps_replacement_guard(tm
     specs, schemas, _ = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True))
     props = next(s["function"]["parameters"]["properties"] for s in schemas
                  if s["function"]["name"] == "read_file")
-    assert props["start_line"]["type"] == "integer" and props["start_line"]["minimum"] == 1
+    assert props["start_line"]["type"] == "integer"
+    assert "minimum" not in props["start_line"]
     assert "start_line" not in TOOL_SPECS["read_file"].optional
     call = ToolCall("later", "read_file", {"path": "core.py", "start_line": 301})
     assert ToolExecutionMixin._validated_spec(SimpleNamespace(tool_specs=specs), call)[1] is None
@@ -452,6 +453,60 @@ def test_tool_schemas_and_effects():
     assert not FILE_SPECS["edit_text"].parallel_safe
 
 
+@pytest.mark.parametrize("needle", ["", "\n", "tail\n", "\r", "tail\r", "x" * 301])
+def test_find_text_runtime_rejects_out_of_range_literals(needle):
+    from jsonschema import Draft202012Validator
+    from oi_core.tools._core import tool_input_json_schema, validate_spec_call
+
+    for spec, arguments in (
+        (FILE_SPECS["find_text"], {"path": "core.py", "text": needle}),
+        (BATCH_FILE_SPECS["find_in_files"],
+         {"paths": ["core.py"], "text": needle}),
+    ):
+        validator = Draft202012Validator(tool_input_json_schema(spec))
+        # 模型侧 schema 不写长度与正则限制，越界输入由运行时契约拦下。
+        assert validator.is_valid(arguments)
+        assert validate_spec_call(spec, arguments) is not None
+
+
+def test_find_text_accepts_maximum_length_literal():
+    from jsonschema import Draft202012Validator
+    from oi_core.tools._core import tool_input_json_schema, validate_spec_call
+
+    needle = "x" * 300
+    for spec, arguments in (
+        (FILE_SPECS["find_text"], {"path": "core.py", "text": needle}),
+        (BATCH_FILE_SPECS["find_in_files"],
+         {"paths": ["core.py"], "text": needle}),
+    ):
+        assert Draft202012Validator(tool_input_json_schema(spec)).is_valid(arguments)
+        assert validate_spec_call(spec, arguments) is None
+
+
+@pytest.mark.parametrize("path", ["", " ", "\t", "\r", "\n"])
+def test_find_in_files_runtime_rejects_blank_paths(path):
+    from jsonschema import Draft202012Validator
+    from oi_core.tools._core import tool_input_json_schema, validate_spec_call
+
+    arguments = {"paths": [path], "text": "needle"}
+    schema = tool_input_json_schema(BATCH_FILE_SPECS["find_in_files"])
+    assert Draft202012Validator(schema).is_valid(arguments)
+    assert validate_spec_call(BATCH_FILE_SPECS["find_in_files"], arguments) is not None
+
+
+def test_edit_text_accepts_empty_old_text_and_executor_guards_it():
+    from jsonschema import Draft202012Validator
+    from oi_core.tools._core import tool_input_json_schema, validate_spec_call
+
+    arguments = {"path": "core.py", "old_text": "", "new_text": "replacement"}
+    schema = tool_input_json_schema(FILE_SPECS["edit_text"])
+    assert Draft202012Validator(schema).is_valid(arguments)
+    # 运行时不再拦空 old_text，语义护栏交回执行器。
+    assert validate_spec_call(FILE_SPECS["edit_text"], arguments) is None
+    with pytest.raises(ValueError, match="nonempty old_text"):
+        _replace("body", "", "replacement")
+
+
 def test_harnessbench_numeric_string_compatibility_matches_typed_contract():
     from oi_core.tools._core import normalize_tool_arguments, validate_spec_call
 
@@ -470,8 +525,8 @@ def test_harnessbench_numeric_string_compatibility_matches_typed_contract():
         "path": "core.py", "start_line": 10**11,
     }) is not None
     schema = tool_schemas({"read_file": FILE_SPECS["read_file"]})[0]["function"]
-    assert schema["parameters"]["properties"]["start_line"]["maximum"] == 9999999999
-    assert schema["parameters"]["properties"]["max_chars"]["maximum"] == 9999999999
+    assert "maximum" not in schema["parameters"]["properties"]["start_line"]
+    assert "maximum" not in schema["parameters"]["properties"]["max_chars"]
 
 
 def test_expected_sha_contract_preserves_omission_null_and_digest():
@@ -697,7 +752,7 @@ def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
     assert specs.keys() == functions.keys() and "run_python" not in specs
     assert specs["read_files"] is TOOL_SPECS["read_files"]
     paths = functions["read_files"]["parameters"]["properties"]["paths"]
-    assert paths["type"] == "array" and paths["maxItems"] == 20
+    assert paths["type"] == "array"
     assert {item.get("type") for item in paths["items"]["anyOf"]} == {"string", None}
     specs, schemas, guide = fixture_catalog(directory, python=True)
     assert PYTHON_SPEC.name in specs and "run_python" in guide
@@ -774,8 +829,8 @@ def test_search_is_optional_fixture_tool_with_literal_array_schema():
     assert set(params["required"]) == {"paths", "text"}
     paths = params["properties"]["paths"]
     assert paths["type"] == "array" and paths["items"]["type"] == "string"
-    assert paths["minItems"] == 1 and paths["maxItems"] == 20
-    assert params["properties"]["text"]["maxLength"] == 300
+    assert "minItems" not in paths and "maxItems" not in paths
+    assert "maxLength" not in params["properties"]["text"]
 
 
 @pytest.mark.parametrize("python", [False, True])

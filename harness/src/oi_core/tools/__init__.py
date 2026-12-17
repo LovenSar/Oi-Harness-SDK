@@ -13,6 +13,11 @@ from ._core import (
     tool_input_json_schema,
     validate_tool_call,
 )
+from .model_schema import (
+    MODEL_SCHEMA_LIMIT_KEYS,
+    model_schema_limit_keys,
+    strip_model_limits,
+)
 from .shell_status import (
     is_abnormal_termination,
     parse_exit_code,
@@ -25,6 +30,7 @@ __all__ = [
     "format_catalog", "micro_compactable_tool_names", "normalized_commands",
     "read_only_tool_names",
     "tool_input_json_schema",
+    "MODEL_SCHEMA_LIMIT_KEYS", "model_schema_limit_keys", "strip_model_limits",
     "is_abnormal_termination", "parse_exit_code", "shell_exit_code",
     "split_status_marker", "validate_tool_call",
 ]

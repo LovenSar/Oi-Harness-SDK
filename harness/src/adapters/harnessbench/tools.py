@@ -91,7 +91,7 @@ class _FindTextInput(TypedDict):
 class _EditTextInput(TypedDict):
     __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
     path: Annotated[str, Field(description="Path of an existing fixture file.")]
-    old_text: Annotated[str, Field(min_length=1, description="Unique literal to replace.")]
+    old_text: Annotated[str, Field(description="Unique literal to replace.")]
     new_text: Annotated[str, Field(description="Replacement text.")]
     expected_sha256: NotRequired[
         Annotated[str | None, Field(description="Optional SHA-256 from the latest file tool read.")]

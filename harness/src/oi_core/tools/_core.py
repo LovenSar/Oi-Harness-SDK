@@ -17,6 +17,8 @@ from pydantic import (
 )
 from typing_extensions import Annotated, Literal, NotRequired, Required, TypedDict
 
+from .model_schema import strip_model_limits
+
 
 class ToolEffect(str, Enum):
     """Side-effect class used for scheduling and retry decisions."""
@@ -42,7 +44,12 @@ def _input_adapter(input_type: Any) -> TypeAdapter:
 
 
 def tool_input_json_schema(spec: "ToolSpec") -> dict[str, Any] | None:
-    """Return a fresh JSON Schema for declared inputs, or None for legacy specs."""
+    """Return the model-facing JSON Schema for declared inputs.
+
+    这是发给模型的参数说明，只保留形状、类型与用途描述；人为上限在
+    :func:`oi_core.tools.model_schema.strip_model_limits` 里去掉，运行时契约
+    （``_check_input_contract``）仍然按完整声明校验。
+    """
     contract = spec.input_contract
     if contract is None:
         return None
@@ -60,7 +67,7 @@ def tool_input_json_schema(spec: "ToolSpec") -> dict[str, Any] | None:
         raise ValueError("tool input contract JSON Schema must be JSON data") from exc
     if not isinstance(plain_schema, dict):
         raise ValueError("tool input contract JSON Schema must be an object")
-    return plain_schema
+    return strip_model_limits(plain_schema)
 
 
 _NonBlankText = Annotated[
