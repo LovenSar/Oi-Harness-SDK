@@ -1723,11 +1723,15 @@ class RunLoopMixin:
         self.lifecycle.transition(LifecycleState.RESULTS_COMMITTED)
         results_seen.extend(results)
         if self.journal is not None:
-            try:
-                for result in results:
+            finish_error = None
+            for result in results:
+                try:
                     self.journal.finish_tool_call(self.run_id, result)
-            except Exception as exc:
-                self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+                except Exception as exc:
+                    if finish_error is None:
+                        finish_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
+            if finish_error is not None:
+                self._journal_error = finish_error
                 status, error = self._persistence_override(status, error)
                 return "break", status, error, results
         for result in results:

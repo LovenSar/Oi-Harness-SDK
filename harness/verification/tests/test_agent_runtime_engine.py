@@ -986,6 +986,40 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         self.assertEqual(result.status, RunStatus.PERSISTENCE_ERROR)
         self.assertEqual(model.requests, [])
 
+    def test_tool_finish_failure_attempts_remaining_results_once(self):
+        journal = mock.Mock()
+        journal.append_event.side_effect = lambda event: event
+        finish_attempts = []
+        persisted = []
+
+        def finish_tool_call(_run_id, tool_result):
+            finish_attempts.append(tool_result.call_id)
+            if tool_result.call_id == "read-2":
+                raise OSError("disk full")
+            persisted.append(tool_result.call_id)
+
+        journal.finish_tool_call.side_effect = finish_tool_call
+        model = ScriptedModel(
+            response(
+                call("read-1", "read_file", path="one.txt"),
+                call("read-2", "read_file", path="two.txt"),
+                call("read-3", "read_file", path="three.txt"),
+            ),
+            response(text="must not be requested"),
+        )
+        tools = RecordingTools()
+        result = run_with_allow_all(
+            model, tools, [], journal=journal,
+        ).run()
+
+        self.assertEqual(result.status, RunStatus.PERSISTENCE_ERROR)
+        self.assertEqual(result.error, "runtime journal failed: OSError: disk full")
+        self.assertEqual(finish_attempts, ["read-1", "read-2", "read-3"])
+        self.assertEqual(persisted, ["read-1", "read-3"])
+        self.assertEqual(len(tools.calls), 3)
+        self.assertEqual(len(model.requests), 1)
+        journal.commit_tool_results.assert_not_called()
+
     def test_unknown_side_effect_stops_model_and_marks_session_for_reconciliation(self):
         with tempfile.TemporaryDirectory() as temp:
             store = SQLiteRuntimeStore(Path(temp) / "runtime.sqlite3")
