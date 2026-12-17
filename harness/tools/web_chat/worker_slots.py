@@ -8,7 +8,6 @@ from typing import Any
 
 from adapters.ctf.ctf_router.contracts import (
     MAX_ACTIVE_LEASES,
-    MAX_WORKER_SLOTS,
 )
 
 _LEGACY_WORKER_COUNT = 5
@@ -77,10 +76,8 @@ def _slot(worker_id: str, state: str) -> dict[str, Any]:
     }
 
 
-def _worker_ids_and_map(raw_workers: Any, declared_count: Any = None
-                        ) -> tuple[list[str], dict[str, dict[str, Any]]]:
+def _worker_map(raw_workers: Any) -> dict[str, dict[str, Any]]:
     by_id: dict[str, dict[str, Any]] = {}
-    highest = 0
     if isinstance(raw_workers, list):
         for item in raw_workers:
             if not isinstance(item, dict):
@@ -91,15 +88,11 @@ def _worker_ids_and_map(raw_workers: Any, declared_count: Any = None
             if worker_id in by_id:
                 continue
             by_id[worker_id] = item
-            highest = max(highest, int(worker_id.removeprefix("worker-")))
+    return by_id
 
-    declared = _safe_integer(declared_count, minimum=1,
-                             maximum=MAX_WORKER_SLOTS)
-    # A legacy snapshot without max_workers represented a five-slot pool.
-    # Higher observed Worker ids still reveal a larger pool and are retained.
-    count = max(declared or _LEGACY_WORKER_COUNT, highest)
-    count = min(MAX_WORKER_SLOTS, max(1, count))
-    return [f"worker-{index}" for index in range(1, count + 1)], by_id
+
+def _ordered_worker_ids(by_id: dict[str, dict[str, Any]]) -> list[str]:
+    return sorted(by_id, key=lambda worker_id: int(worker_id.removeprefix("worker-")))
 
 
 def _empty_view(status: str, reason: str, slot_state: str) -> dict[str, Any]:
@@ -111,9 +104,8 @@ def _empty_view(status: str, reason: str, slot_state: str) -> dict[str, Any]:
         "active_leases": None,
         "lease_limit": None,
         "tick": None,
-        "max_workers": _LEGACY_WORKER_COUNT,
-        "workers": [_slot(f"worker-{index}", slot_state)
-                    for index in range(1, _LEGACY_WORKER_COUNT + 1)],
+        "max_workers": 0,
+        "workers": [],
     }
 
 
@@ -127,11 +119,8 @@ def _project_worker_smoke(snapshot: dict[str, Any]) -> dict[str, Any]:
               else "unavailable")
 
     raw_workers = snapshot.get("workers")
-    has_worker_list = isinstance(raw_workers, list)
-    worker_ids, by_id = _worker_ids_and_map(
-        raw_workers, _LEGACY_WORKER_COUNT)
-    worker_ids = [worker_id for worker_id in worker_ids
-                  if int(worker_id.removeprefix("worker-")) <= _LEGACY_WORKER_COUNT]
+    by_id = _worker_map(raw_workers)
+    worker_ids = [f"worker-{index}" for index in range(1, _LEGACY_WORKER_COUNT + 1)]
 
     workers: list[dict[str, Any]] = []
     for worker_id in worker_ids:
@@ -204,24 +193,12 @@ def project_worker_slots(snapshot: Any) -> dict[str, Any]:
 
     status, reason = _router_status(snapshot)
     workers_value = snapshot.get("workers")
-    has_worker_list = isinstance(workers_value, list)
-    if status == "unavailable" and reason == "router_status_missing":
-        missing_state = "no_snapshot"
-    elif not has_worker_list:
-        missing_state = "unavailable"
-    else:
-        missing_state = "missing"
-
-    worker_ids, by_id = _worker_ids_and_map(
-        workers_value, snapshot.get("max_workers"))
+    by_id = _worker_map(workers_value)
+    worker_ids = _ordered_worker_ids(by_id)
 
     workers: list[dict[str, Any]] = []
     for worker_id in worker_ids:
-        raw = by_id.get(worker_id)
-        if raw is None:
-            workers.append(_slot(worker_id, missing_state))
-            continue
-
+        raw = by_id[worker_id]
         raw_state = raw.get("state")
         normalized_state = (raw_state.strip().lower()
                             if isinstance(raw_state, str) and len(raw_state) <= 32

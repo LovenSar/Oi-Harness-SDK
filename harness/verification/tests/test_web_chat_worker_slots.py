@@ -132,7 +132,7 @@ class WorkerSlotProjectionTests(unittest.TestCase):
         self.assertEqual(view["workers"][0]["state"], "local")
         self.assertEqual(view["workers"][0]["role"], "local")
 
-    def test_fixed_order_and_allowlisted_projection(self) -> None:
+    def test_actual_worker_order_and_allowlisted_projection(self) -> None:
         snapshot = {
             "running": True,
             "age_seconds": 0.4,
@@ -168,18 +168,17 @@ class WorkerSlotProjectionTests(unittest.TestCase):
         view = project_worker_slots(snapshot)
 
         self.assertEqual([slot["worker_id"] for slot in view["workers"]], [
-            "worker-1", "worker-2", "worker-3", "worker-4", "worker-5",
+            "worker-1", "worker-2", "worker-4", "worker-5",
         ])
         self.assertEqual(view["status"], "running")
         self.assertEqual(view["active_leases"], 2)
         self.assertEqual(view["lease_limit"], 2)
-        self.assertEqual(view["max_workers"], 5)
+        self.assertEqual(view["max_workers"], 4)
         self.assertEqual(view["workers"][1]["summary"], {
             "attempts": 3, "tool_calls": 7,
         })
-        self.assertEqual(view["workers"][2]["state"], "missing")
-        self.assertIsNone(view["workers"][2]["role"])
-        self.assertIsNone(view["workers"][3]["challenge_code"])
+        self.assertEqual(view["workers"][2]["state"], "running")
+        self.assertIsNone(view["workers"][2]["challenge_code"])
         self.assertEqual(set(view), {
             "status", "reason", "source", "age_seconds", "active_leases",
             "lease_limit", "tick", "max_workers", "workers",
@@ -255,36 +254,34 @@ class WorkerSlotProjectionTests(unittest.TestCase):
         self.assertIsNone(view["age_seconds"])
         self.assertIsNone(view["tick"])
         self.assertIsNone(view["active_leases"])
-        self.assertEqual(len(view["workers"]), 5)
-        slot = view["workers"][2]
+        self.assertEqual(len(view["workers"]), 1)
+        slot = view["workers"][0]
+        self.assertEqual(slot["worker_id"], "worker-3")
         self.assertEqual(slot["state"], "unknown")
         for field in ("role", "challenge_code", "intent_id", "alive", "pid",
                       "elapsed_seconds", "work_seconds", "context_tokens"):
             self.assertIsNone(slot[field])
         self.assertEqual(slot["summary"], {})
-        for other in (view["workers"][0], view["workers"][1],
-                      view["workers"][3], view["workers"][4]):
-            self.assertEqual(other["state"], "missing")
         serialized = json.dumps(view, ensure_ascii=False)
         for excluded in ("secret", "Traceback", "https://", "synthetic"):
             self.assertNotIn(excluded, serialized)
 
-    def test_missing_snapshot_and_source_exception_keep_five_slots(self) -> None:
+    def test_missing_snapshot_and_source_exception_do_not_fabricate_workers(self) -> None:
         missing = project_worker_slots({
             "running": False, "reason": "router_status_missing", "workers": [],
         })
         self.assertEqual(missing["status"], "unavailable")
         self.assertIsNone(missing["active_leases"])
-        self.assertTrue(all(slot["state"] == "no_snapshot" for slot in missing["workers"]))
+        self.assertEqual(missing["max_workers"], 0)
+        self.assertEqual(missing["workers"], [])
 
         def fail() -> Any:
             raise RuntimeError("synthetic secret exception")
 
         unavailable = read_worker_slots(fail)
         self.assertEqual(unavailable["reason"], "status_read_failed")
-        self.assertEqual(len(unavailable["workers"]), 5)
-        self.assertTrue(all(slot["state"] == "unavailable"
-                            for slot in unavailable["workers"]))
+        self.assertEqual(unavailable["max_workers"], 0)
+        self.assertEqual(unavailable["workers"], [])
         self.assertNotIn("synthetic secret", json.dumps(unavailable))
 
 
@@ -358,8 +355,9 @@ class WorkerSlotHTTPTests(unittest.TestCase):
         try:
             with urllib.request.urlopen(base + "/api/router/status?view=synthetic", timeout=3) as response:
                 status = json.loads(response.read())
-            self.assertEqual(status["workers"][3]["state"], "running")
-            self.assertEqual(len(status["workers"]), 5)
+            self.assertEqual(len(status["workers"]), 1)
+            self.assertEqual(status["workers"][0]["worker_id"], "worker-4")
+            self.assertEqual(status["workers"][0]["state"], "running")
             self.assertEqual(source_calls, [1])
             self.assertEqual(manager.snapshot_calls, 0)
             self.assertEqual(manager.active.snapshot_calls, 0)
