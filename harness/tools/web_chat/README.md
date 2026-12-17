@@ -318,17 +318,21 @@ Cherry 另将 `onError` 交给运行时，在 `await access.close()` 之后再�
 
 ## 本机 Router Worker 池只读观察
 
-默认选中的「Worker」页签在桌面右侧栏显示、在手机沿用现有抽屉，通过
+右侧「Router 槽位」页签在桌面显示、在手机沿用现有抽屉，通过
 `GET /api/router/status` 读取本机 `local_chat_router.read_status()` 的只读快照。
 它按快照的 `max_workers` 动态显示 `worker-1` 起的 1–64 个槽位，约每两秒串行刷新，
 并标注快照来源、新鲜度、Worker 总数、活跃租约数、动态租约上限和 tick。没有快照、
 旧快照未提供容量或合成夹具时仍兼容显示 5 个槽位。接口仅在服务绑定回环地址时开放，
-不启动或控制 Router。
+不启动或控制 Router。接口返回 404 时整个页签隐藏，不留空面板。
 
 页面只投影状态、角色、题号、intent、安全 ID、alive/PID、耗时、context tokens，
 以及数值型 `summary.attempts` 和 `summary.tool_calls`；原始命令、地址、聊天文本、
-路径、异常和未知字段会被省略。缺失槽、无快照、陈旧快照和请求断开均按安全默认
-五槽明确呈现。显式启用合成模式时，来源会显示为「本机合成夹具」，不会标成真实 Router。
+路径、异常和未知字段会被省略。缺失槽、无快照和陈旧快照按安全默认五槽明确呈现；
+请求断开时只显示一行说明，不再编造占位条目。显式启用合成模式时，来源会显示为
+「本机合成夹具」，不会标成真实 Router。
+
+这一组槽位属于 CTF Router，与 `subagent` 派生的 worker 进程不是同一回事，
+界面用「Router 槽位」和「worker」区分。
 
 ## 显式本地合成模式
 
@@ -462,18 +466,19 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
   同类调用直接通过；「拒绝」只记录拒绝，不执行。
 - 审批通过后内核只执行被批准的那一条调用，不会重放同批其他调用。
 
-## 子代理
+## worker（subagent 派生）
 
-模型可调用 `subagent` 派生拥有独立会话记录的子代理。
+模型可调用 `subagent` 派生拥有独立会话记录的 worker。每个 worker 是一个独立
+OS 进程，在进程观察页作为独立节点列出。
 
 ```json
 {"task": "回答 Python GIL 是什么", "label": "gil", "max_turns": 6}
 ```
 
-- 子代理有自己的消息历史、派生预算和独立 `cancel_event`，不能再派子代理。
-- 前端「子代理」页签显示每个 child 的状态、轮次、用量与摘要，运行中可单独「停止」。
+- worker 有自己的消息历史、派生预算和独立 `cancel_event`，不能再派 worker。
+- 前端「worker」页签显示每个 child 的状态、轮次、用量与摘要，运行中可单独「停止」。
 - 停止是协作式的：子运行会在下一个轮次边界响应，正在进行的模型请求不会被抢占。
-- 子代理的 token 回冲父预算；attempts 使用子预算自己的配额。
+- worker 的 token 回冲父预算；attempts 使用子预算自己的配额。
 
 ## 轨迹
 

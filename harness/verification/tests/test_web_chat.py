@@ -133,8 +133,8 @@ class PageScriptTests(unittest.TestCase):
 class PageTests(unittest.TestCase):
     def test_page_has_chat_events_logs_and_sse(self):
         for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程",
-                       "子代理", "/api/subagent/cancel", "session-path",
-                       "sessionCopyText", "复制 session"):
+                       'data-pane="subagents">worker<', "/api/subagent/cancel",
+                       "session-path", "sessionCopyText", "复制 session"):
             self.assertIn(marker, PAGE)
 
     def test_page_has_stop_button_header_run_time_and_folding(self):

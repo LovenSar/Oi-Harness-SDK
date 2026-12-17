@@ -1,8 +1,13 @@
-"""Worker-slot panel markup, styles, and polling behavior."""
+"""Router worker-slot panel markup, styles, and polling behavior.
 
-WORKER_SLOTS_TAB = '<button data-pane="worker-slots" class="active">Worker</button>'
+这里显示的是 CTF Router 的槽位池，和模型派生的 worker 进程是两回事：
+前者按 `worker-N` 命名，后者由 `subagent` 派生。因此页签叫「Router 槽位」，
+避免和「worker」页签混淆。接口不可用时整个页签隐藏，不留空面板。
+"""
 
-WORKER_SLOTS_PANE = """<div class="pane active" id="pane-worker-slots" aria-label="Worker 槽位">
+WORKER_SLOTS_TAB = '<button data-pane="worker-slots">Router 槽位</button>'
+
+WORKER_SLOTS_PANE = """<div class="pane" id="pane-worker-slots" aria-label="Router 槽位">
   <div class="worker-slots-toolbar">
     <span id="worker-slots-source">等待状态来源</span>
     <span id="worker-slots-freshness" aria-live="polite">等待首次读取</span>
@@ -23,12 +28,12 @@ WORKER_SLOTS_CSS = """
 .worker-slot summary{cursor:pointer;user-select:none}
 .worker-slot dl{display:grid;grid-template-columns:minmax(120px,auto) 1fr;gap:4px 10px;margin:8px 0 0;font-size:12px}
 .worker-slot dt{color:var(--muted)}.worker-slot dd{margin:0;color:var(--text);overflow-wrap:anywhere}
+.worker-slots-empty{color:var(--muted);font-size:12px;padding:12px 4px;line-height:1.7}
 """
 
 WORKER_SLOTS_JS = r"""
 (() => {
   const MAX_WORKERS = 64;
-  const LEGACY_WORKERS = 5;
   const isWorkerId = (value) => {
     if (typeof value !== 'string' || !value.startsWith('worker-')) return false;
     const suffix = value.slice('worker-'.length);
@@ -59,6 +64,7 @@ WORKER_SLOTS_JS = r"""
   const list = document.getElementById('worker-slots-list');
   let hasSnapshot = false;
   let polling = false;
+  let disabled = false;
 
   function makeNode(tag, className, text) {
     const node = document.createElement(tag);
@@ -120,10 +126,18 @@ WORKER_SLOTS_JS = r"""
   }
 
   function renderUnavailable() {
-    const workers = Array.from({length: LEGACY_WORKERS}, (_, index) => ({
-      worker_id: `worker-${index + 1}`, state: 'no_snapshot'
-    }));
-    renderWorkers(workers, LEGACY_WORKERS);
+    if (!list) return;
+    list.textContent = '';
+    list.appendChild(makeNode('p', 'worker-slots-empty',
+      '本机没有可读的 Router 快照。槽位列表不可用，这里不显示占位条目。'));
+    setText('worker-slots-count', 'Worker 总数：—');
+  }
+
+  function hidePanel() {
+    const tab = document.querySelector('.tabs button[data-pane="worker-slots"]');
+    const pane = document.getElementById('pane-worker-slots');
+    if (tab) tab.hidden = true;
+    if (pane) pane.hidden = true;
   }
 
   function freshness(data) {
@@ -143,6 +157,11 @@ WORKER_SLOTS_JS = r"""
     polling = true;
     try {
       const response = await fetch('/api/router/status', {method: 'GET', cache: 'no-store'});
+      if (response.status === 404) {
+        disabled = true;
+        hidePanel();
+        return;
+      }
       if (!response.ok) throw new Error('status request failed');
       const data = await response.json();
       const workers = data && safeWorkers(data);
@@ -175,7 +194,7 @@ WORKER_SLOTS_JS = r"""
       }
     } finally {
       polling = false;
-      window.setTimeout(poll, 2000);
+      if (!disabled) window.setTimeout(poll, 2000);
     }
   }
 

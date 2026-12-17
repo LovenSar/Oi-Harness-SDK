@@ -315,7 +315,10 @@ class _FakeManager:
 
 class WorkerSlotHTTPTests(unittest.TestCase):
     def test_page_mounts_dynamic_safe_worker_panel(self) -> None:
-        self.assertIn('data-pane="worker-slots" class="active"', PAGE)
+        self.assertIn('data-pane="worker-slots">Router 槽位<', PAGE)
+        # 槽位页签不是默认页签，也不再默认占住右侧面板。
+        self.assertNotIn('data-pane="worker-slots" class="active"', PAGE)
+        self.assertNotIn('id="pane-worker-slots" aria-label="Worker 槽位"', PAGE)
         self.assertIn('id="worker-slots-list"', PAGE)
         self.assertNotIn('data-worker-id="worker-', PAGE)
         self.assertNotIn("__WEB_CHAT_WORKER_SLOTS_", PAGE)
@@ -327,6 +330,8 @@ class WorkerSlotHTTPTests(unittest.TestCase):
             "document.createElement(tag)", "node.textContent = text",
             "isWorkerId", "Worker 总数：", "MAX_WORKERS = 64",
             "window.setTimeout(poll, 2000)",
+            # 接口不可用时整页隐藏，不再伪造五个占位槽位。
+            "response.status === 404", "hidePanel", "worker-slots-empty",
         ):
             self.assertIn(text, PAGE)
 

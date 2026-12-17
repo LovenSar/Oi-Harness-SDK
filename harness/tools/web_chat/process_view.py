@@ -147,7 +147,7 @@ def snapshot(session: Any, selected: str = "") -> dict:
         if selected == ident:
             selected_id = sid
         nodes.append({"id": ident, "parent": root_key, "role": "child",
-                      "name": _label(name, "子代理 " + ident[:5]), "status": _status(status)})
+                      "name": _label(name, "worker " + ident[:5]), "status": _status(status)})
     item = session_trajectory(store, selected_id)
     turns = [(run.get("run_id"), index, turn) for run in item.get("runs", ())
              for index, turn in enumerate(run.get("turns", ()))]

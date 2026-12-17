@@ -122,7 +122,7 @@ function trajectoryTurn(turn) {
   for (const tool of turn.tools || []) body.appendChild(trajectoryTool(tool));
   if ((turn.agents || []).length) {
     const agents = el('div', 'traj-model');
-    agents.textContent = '子代理 · ' + turn.agents.map(
+    agents.textContent = 'worker · ' + turn.agents.map(
       (agent) => (agent.name || agent.agent_id) + ':' + (agent.status || '')).join(' · ');
     body.appendChild(agents);
   }

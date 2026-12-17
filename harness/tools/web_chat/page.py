@@ -25,7 +25,7 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
     <span class="chip path" id="session-path" title="点击复制 session 信息"></span>
   </div>
   <div class="header-actions">
-    <a class="process-link" href="/processes#local" aria-label="进程" title="查看当前对话和子代理的运行记录"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 13h5l3-9 4 16 3-7h5"/></svg>进程</a>
+    <a class="process-link" href="/processes#local" aria-label="进程" title="查看当前对话和 worker 进程的运行记录"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 13h5l3-9 4 16 3-7h5"/></svg>进程</a>
     <select id="effort" title="思考强度">
       <option value="auto">思考: 自动</option>
       <option value="low">思考: 低</option>
@@ -128,7 +128,7 @@ __WEB_CHAT_WORKER_SLOTS_CSS__</style>
     <div class="tabs">
       <button data-pane="events">事件</button>
       <button data-pane="trajectory">轨迹</button>
-      <button data-pane="subagents">子代理</button>
+      <button data-pane="subagents">worker</button>
       <button data-pane="logs">日志</button>
       <button data-pane="state">状态</button>
       <!-- __WEB_CHAT_WORKER_SLOTS_TAB__ -->
@@ -519,7 +519,7 @@ function renderSubagents() {
   subagentsPane.innerHTML = '';
   const records = Object.values(agentRecords);
   if (!records.length) {
-    subagentsPane.appendChild(el('div', 'empty', '还没有子代理。让模型调用 subagent 工具。'));
+    subagentsPane.appendChild(el('div', 'empty', '还没有 worker。让模型调用 subagent 工具派生。'));
     return;
   }
   records.forEach((record) => {
