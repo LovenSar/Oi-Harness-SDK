@@ -1197,7 +1197,7 @@ class CTFRunAdapter(TaskAdapter):
                 list(history), attempt_guard=attempt_guard,
                 cancel_event=cancel_event, deadline=deadline,
                 max_tokens=(planner_output_limit if max_tokens is None else max_tokens),
-                timeout=120, reasoning_effort="")
+                timeout=120, reasoning_effort=None)
 
         try:
             planner_outcome = services.run_planner(

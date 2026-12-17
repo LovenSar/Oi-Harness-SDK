@@ -318,7 +318,7 @@ class CTFRunAdapterTests(unittest.TestCase):
 
         self.assertEqual(received, ["", ""])
 
-    def test_planner_uses_independent_budget_and_omits_worker_reasoning_effort(self):
+    def test_planner_uses_independent_budget_and_inherits_reasoning_effort(self):
         planner_limits = []
         llm_requests = []
 
@@ -382,7 +382,7 @@ class CTFRunAdapterTests(unittest.TestCase):
         self.assertGreater(planner_limits[0], 1400)
         self.assertEqual(llm_requests, [{
             "max_tokens": 4096,
-            "reasoning_effort": "",
+            "reasoning_effort": None,
         }])
 
     def test_driver_runs_whole_ctf_run_to_completed(self):

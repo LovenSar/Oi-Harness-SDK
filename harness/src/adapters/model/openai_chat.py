@@ -2,11 +2,12 @@
 
 Configuration comes from the environment so no credential is written to a file:
 
-* ``OI_WEB_BASE_URL``       default ``http://127.0.0.1:3425/v1``
-* ``OI_WEB_MODEL``          default ``group/auto-balance``
-* ``OI_WEB_API_KEY``        optional; omitted for local gateways
-* ``OI_WEB_TIMEOUT``        optional request timeout in seconds
-* ``OI_WEB_REASONING``      reasoning effort: low / medium / high / auto
+* ``OI_WEB_BASE_URL``       default ``https://opencode.ai/inference/go/openai/v1``
+* ``OI_WEB_MODEL``          default ``deepseek-v4.1-flash``
+* ``OI_WEB_API_KEY``        falls back to ``LLM_API_KEY``
+* ``OI_WEB_TIMEOUT``        falls back to ``LLM_TIMEOUT``
+* ``OI_WEB_MAX_TOKENS``     falls back to ``LLM_MAX_TOKENS``
+* ``OI_WEB_REASONING``      falls back to ``LLM_REASONING_EFFORT``; default ``max``
 * ``OI_WEB_STREAM``         ``0`` disables streaming; default on
 """
 from __future__ import annotations
@@ -18,11 +19,13 @@ import socket
 import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
+from uuid import uuid4
 
 import httpx
 
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult, _decode_tool_arguments
 from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.gateway_headers import gateway_session_headers
 from oi_core.model_capabilities import (
     ModelCapabilities,
     capabilities_from_catalog,
@@ -50,8 +53,9 @@ from oi_core.transport import (
 )
 from oi_core.tools import tool_input_json_schema
 
-DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
-DEFAULT_MODEL = "group/auto-balance"
+DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
+DEFAULT_REASONING_EFFORT = "max"
 DEFAULT_OUTPUT_TOKENS = 4096
 DEFAULT_MAX_ATTEMPTS = 3
 
@@ -112,6 +116,22 @@ _REQUEST_ATTEMPTS: ContextVar[list[int] | None] = ContextVar(
 _REQUEST_OBSERVE: ContextVar[Callable[[str, Mapping[str, Any]], None] | None] = ContextVar(
     "_web_chat_request_observe", default=None
 )
+
+
+def resolve_default_config(env: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """Resolve base URL and model as one group so providers cannot be mixed."""
+    source = os.environ if env is None else env
+    if any(str(source.get(name) or "").strip()
+           for name in ("OI_WEB_BASE_URL", "OI_WEB_MODEL")):
+        base = str(source.get("OI_WEB_BASE_URL") or "").strip() or DEFAULT_BASE_URL
+        model = str(source.get("OI_WEB_MODEL") or "").strip() or DEFAULT_MODEL
+    elif any(str(source.get(name) or "").strip()
+             for name in ("LLM_BASE_URL", "LLM_MODEL")):
+        base = str(source.get("LLM_BASE_URL") or "").strip() or DEFAULT_BASE_URL
+        model = str(source.get("LLM_MODEL") or "").strip() or DEFAULT_MODEL
+    else:
+        base, model = DEFAULT_BASE_URL, DEFAULT_MODEL
+    return base, model
 
 
 def _report_observation(kind: str, **payload: Any) -> None:
@@ -284,29 +304,72 @@ class OpenAIChatAdapter:
                  stream: bool | None = None,
                  reasoning_effort: str | None = None,
                  on_delta: DeltaCallback | None = None,
-                 max_attempts: int | None = None) -> None:
-        raw_base = base_url or os.environ.get("OI_WEB_BASE_URL") or DEFAULT_BASE_URL
+                 max_attempts: int | None = None,
+                 gateway_session_id: str | None = None) -> None:
+        env = os.environ
+        env_base, env_model = resolve_default_config(env)
+        raw_base = base_url or env_base
         self.base_url = openai_chat_base(raw_base)
-        self.model = model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL
-        self.api_key = api_key if api_key is not None else os.environ.get("OI_WEB_API_KEY", "")
-        self.timeout = float(timeout or os.environ.get("OI_WEB_TIMEOUT") or 180.0)
+        self.model = model or env_model
+        if api_key is not None:
+            self.api_key = api_key
+        elif "OI_WEB_API_KEY" in env:
+            self.api_key = str(env.get("OI_WEB_API_KEY") or "")
+        else:
+            self.api_key = str(env.get("LLM_API_KEY") or "")
+        configured_timeout = (
+            timeout
+            if timeout is not None
+            else next(
+                (env.get(name) for name in ("OI_WEB_TIMEOUT", "LLM_TIMEOUT")
+                 if str(env.get(name) or "").strip()),
+                180.0,
+            )
+        )
+        self.timeout = float(configured_timeout)
         raw_attempts = (
             max_attempts
             if max_attempts is not None
-            else (os.environ.get("OI_WEB_RETRIES") or DEFAULT_MAX_ATTEMPTS)
+            else next(
+                (env.get(name) for name in ("OI_WEB_RETRIES", "LLM_RETRIES")
+                 if str(env.get(name) or "").strip()),
+                DEFAULT_MAX_ATTEMPTS,
+            )
         )
         self.max_attempts = max(1, int(raw_attempts))
-        self._configured_output_limit = max_output_tokens
+        configured_limit = max_output_tokens
+        if configured_limit is None:
+            for name in ("OI_WEB_MAX_TOKENS", "LLM_MAX_TOKENS"):
+                raw_limit = str(env.get(name) or "").strip()
+                if not raw_limit:
+                    continue
+                try:
+                    parsed_limit = int(raw_limit)
+                except ValueError:
+                    parsed_limit = 0
+                if parsed_limit > 0:
+                    configured_limit = parsed_limit
+                    break
+        self._configured_output_limit = configured_limit
         self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
         self.capabilities: ModelCapabilities | None = None
         self.endpoint = "/chat/completions"
         self.extra_headers: dict[str, str] = {}
+        self.gateway_session_id = (
+            str(gateway_session_id or "").strip() or uuid4().hex
+        )
         if stream is None:
-            stream = os.environ.get("OI_WEB_STREAM", "1").strip() not in {"0", "false", "off"}
+            stream = env.get("OI_WEB_STREAM", "1").strip() not in {"0", "false", "off"}
         self.stream = bool(stream)
-        self.reasoning_effort = (
-            reasoning_effort if reasoning_effort is not None
-            else os.environ.get("OI_WEB_REASONING", "")).strip()
+        if reasoning_effort is not None:
+            configured_effort = reasoning_effort
+        else:
+            configured_effort = next(
+                (env.get(name) for name in ("OI_WEB_REASONING", "LLM_REASONING_EFFORT")
+                 if str(env.get(name) or "").strip()),
+                DEFAULT_REASONING_EFFORT,
+            )
+        self.reasoning_effort = str(configured_effort or "").strip()
         self.on_delta = on_delta
         self.calls = 0
         self.input_tokens = 0
@@ -574,7 +637,8 @@ class OpenAIChatAdapter:
             error_category=err.kind.value)
 
     def _request_headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
-        merged = dict(self.extra_headers)
+        merged = gateway_session_headers(self.base_url, self.gateway_session_id)
+        merged.update(self.extra_headers)
         if self.api_key:
             merged["Authorization"] = f"Bearer {self.api_key}"
         if extra:

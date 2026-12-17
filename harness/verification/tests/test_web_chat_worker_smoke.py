@@ -100,6 +100,7 @@ class _CliManagerStub:
 
 
 def _prepare_cli_run(monkeypatch, arguments, *, interrupt=False, serve_error=None):
+    monkeypatch.setattr(web_cli, "_load_local_env", lambda: None)
     args = web_cli.build_parser().parse_args(["--no-browser", *arguments])
     owned = _LifecycleHandle()
     unrelated = _LifecycleHandle()
@@ -199,6 +200,7 @@ def test_cli_run_serve_start_failure_closes_only_its_lifecycle(monkeypatch):
 
 
 def _prepare_server_main(monkeypatch, arguments, *, interrupt=False, serve_error=None):
+    monkeypatch.setattr(web_cli, "_load_local_env", lambda: None)
     monkeypatch.setattr(web_server.sys, "argv", ["web-chat", *arguments])
     session = SimpleNamespace(
         adapter=SimpleNamespace(model="synthetic-model", base_url="http://synthetic"),

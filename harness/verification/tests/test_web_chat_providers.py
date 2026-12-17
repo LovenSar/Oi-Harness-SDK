@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -212,6 +213,178 @@ class ModelSummaryTests(unittest.TestCase):
             "id": "m", "supported_reasoning_levels": [{"effort": "low"},
                                                       {"effort": "xhigh"}]})
         self.assertEqual(summary["reasoning_levels"], ["low", "xhigh"])
+
+    def test_opencode_nested_catalog_summary_preserves_capabilities(self):
+        item = {
+            "id": "deepseek-v4.1-flash",
+            "name": "DeepSeek V4.1 Flash 1214",
+            "owned_by": "opencode",
+            "modalities": {
+                "input": ["text", "image/png"],
+                "output": ["text"],
+            },
+            "capabilities": {
+                "tools": {"supported": True},
+                "reasoning": {
+                    "supported": True,
+                    "effort": ["low", "high", "max"],
+                },
+            },
+            "limit": {"context": 1000000, "output": 384000},
+        }
+        summary = model_summary(item)
+        self.assertEqual(summary["display_name"], "DeepSeek V4.1 Flash 1214")
+        self.assertEqual(summary["context_window"], 1000000)
+        self.assertEqual(summary["max_output_tokens"], 384000)
+        self.assertTrue(summary["tools"])
+        self.assertTrue(summary["reasoning"])
+        self.assertTrue(summary["vision"])
+        self.assertEqual(summary["reasoning_levels"], ["low", "high", "max"])
+
+
+class OpenCodeConfigTests(unittest.TestCase):
+    def test_defaults_use_opencode_and_stable_gateway_header(self):
+        with patch.dict(os.environ, {}, clear=True):
+            adapter = OpenAIChatAdapter(stream=False)
+            self.assertEqual(
+                adapter.base_url,
+                "https://opencode.ai/inference/go/openai/v1",
+            )
+            self.assertEqual(adapter.model, "deepseek-v4.1-flash")
+            self.assertEqual(adapter.reasoning_effort, "max")
+            first = adapter._request_headers()
+            second = adapter._request_headers()
+            self.assertTrue(first["x-opencode-session"])
+            self.assertEqual(first["x-opencode-session"], second["x-opencode-session"])
+
+        local = OpenAIChatAdapter(
+            base_url="http://127.0.0.1:3425/v1", model="local", stream=False)
+        self.assertNotIn("x-opencode-session", local._request_headers())
+
+    def test_llm_environment_maps_to_adapter_without_splitting_provider_group(self):
+        env = {
+            "LLM_BASE_URL": "https://opencode.ai/inference/go/openai/v1/",
+            "LLM_MODEL": "deepseek-v4.1-flash",
+            "LLM_API_KEY": "unit-test-key",
+            "LLM_TIMEOUT": "240",
+            "LLM_MAX_TOKENS": "128000",
+            "LLM_REASONING_EFFORT": "max",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            adapter = OpenAIChatAdapter(stream=False)
+            self.assertEqual(
+                adapter.base_url,
+                "https://opencode.ai/inference/go/openai/v1",
+            )
+            self.assertEqual(adapter.model, "deepseek-v4.1-flash")
+            self.assertEqual(adapter.api_key, "unit-test-key")
+            self.assertEqual(adapter.timeout, 240.0)
+            self.assertEqual(adapter.output_token_limit, 128000)
+            self.assertEqual(adapter.reasoning_effort, "max")
+
+        with patch.dict(
+            os.environ,
+            {
+                "OI_WEB_BASE_URL": "https://web.example/v1",
+                "LLM_BASE_URL": "https://llm.example/v1",
+                "LLM_MODEL": "llm-only-model",
+            },
+            clear=True,
+        ):
+            adapter = OpenAIChatAdapter(stream=False)
+            self.assertEqual(adapter.base_url, "https://web.example/v1")
+            self.assertEqual(adapter.model, "deepseek-v4.1-flash")
+
+    def test_invalid_persisted_provider_is_skipped_instead_of_mixed(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            path.write_text(json.dumps({
+                "active": "broken",
+                "providers": [{
+                    "id": "broken",
+                    "base_url": "http://127.0.0.1:3425/v1",
+                    "model": "",
+                    "api_format": "openai",
+                }],
+            }), encoding="utf-8")
+            store = ProviderStore(
+                Path(tmp),
+                default_base_url="https://opencode.ai/inference/go/openai/v1",
+                default_model="deepseek-v4.1-flash",
+            )
+            self.assertEqual(store.active.id, "default")
+            self.assertEqual(
+                store.active.base_url,
+                "https://opencode.ai/inference/go/openai/v1",
+            )
+            self.assertEqual(store.active.model, "deepseek-v4.1-flash")
+
+    def test_corrupt_default_cannot_fall_back_to_old_custom_provider(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            path.write_text(json.dumps({
+                "active": "default",
+                "providers": [
+                    {
+                        "id": "default",
+                        "base_url": "http://127.0.0.1:3425/v1",
+                        "model": "",
+                        "api_format": "openai",
+                    },
+                    {
+                        "id": "legacy",
+                        "base_url": "http://legacy.invalid/v1",
+                        "model": "old-model",
+                        "api_format": "openai",
+                    },
+                ],
+            }), encoding="utf-8")
+            store = ProviderStore(
+                Path(tmp),
+                default_base_url="https://opencode.ai/inference/go/openai/v1",
+                default_model="deepseek-v4.1-flash",
+            )
+            self.assertEqual(store.active.id, "default")
+            self.assertEqual(
+                store.active.base_url,
+                "https://opencode.ai/inference/go/openai/v1",
+            )
+            self.assertEqual(store.active.model, "deepseek-v4.1-flash")
+            self.assertEqual(store.active.name, "OpenCode Go")
+
+    def test_chat_session_forwards_reasoning_effort_to_adapter(self):
+        with TemporaryDirectory() as tmp, patch.object(
+                OpenAIChatAdapter, "_get_json", return_value={"data": []}):
+            chat = ChatSession(
+                Path(tmp), base_url="https://opencode.ai/inference/go/openai/v1",
+                model="deepseek-v4.1-flash", use_journal=False,
+                reasoning_effort="max")
+            try:
+                self.assertEqual(chat.reasoning_effort, "max")
+                self.assertEqual(chat.adapter.reasoning_effort, "max")
+            finally:
+                chat.close()
+
+    def test_provider_change_never_silently_downgrades_max(self):
+        catalog = {"data": [{
+            "id": "limited",
+            "reasoning_levels": ["low", "high"],
+        }]}
+        with TemporaryDirectory() as tmp, patch.object(
+                OpenAIChatAdapter, "_get_json", return_value=catalog):
+            chat = ChatSession(
+                Path(tmp), base_url="https://opencode.ai/inference/go/openai/v1",
+                model="deepseek-v4.1-flash", use_journal=False,
+                reasoning_effort="max")
+            try:
+                result = chat.select_model("limited")
+                self.assertEqual(chat.reasoning_effort, "max")
+                self.assertEqual(chat.adapter.reasoning_effort, "max")
+                self.assertIn("does not advertise", result.get("warning", ""))
+                rejected = chat.set_settings({"reasoning_effort": "max"})
+                self.assertIn("supports", rejected.get("error", ""))
+            finally:
+                chat.close()
 
 
 if __name__ == "__main__":

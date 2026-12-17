@@ -55,7 +55,7 @@ _CONTEXT_KEYS = (
 # Catalog keys probed for a max output completion token count.
 _OUTPUT_KEYS = (
     "limit.max_output_tokens", "max_output_tokens", "max_completion_tokens",
-    "limit.max_completion_tokens", "output_token_limit",
+    "limit.max_completion_tokens", "limit.output", "output_token_limit",
 )
 
 
@@ -85,7 +85,8 @@ def _strict_bool(value: Any) -> bool | None:
 
 def _modalities(value: Any) -> frozenset[str] | None:
     """Normalize a modality list to a frozenset of non-empty strings."""
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+    if (isinstance(value, (str, bytes, Mapping))
+            or not isinstance(value, (Sequence, set, frozenset))):
         return None
     items = {str(item).strip() for item in value if str(item).strip()}
     return frozenset(items) if items else None
@@ -93,7 +94,8 @@ def _modalities(value: Any) -> frozenset[str] | None:
 
 def _levels(value: Any) -> tuple[str, ...] | None:
     """Normalize reasoning levels to an ordered tuple; order is meaningful."""
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+    if (isinstance(value, (str, bytes, Mapping))
+            or not isinstance(value, (Sequence, set, frozenset))):
         return None
     items = tuple(str(item).strip() for item in value if str(item).strip())
     return items if items else None
@@ -195,22 +197,29 @@ def _catalog_modalities(item: Mapping[str, Any]) -> frozenset[str] | None:
 
 def _catalog_levels(item: Mapping[str, Any]) -> tuple[str, ...] | None:
     """Read reasoning levels from either a string list or ``{effort: ...}`` items."""
-    direct = _levels(item.get("reasoning_levels"))
-    if direct:
-        return direct
-    raw = item.get("supported_reasoning_levels")
-    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
-        efforts = tuple(str(entry.get("effort")).strip() for entry in raw
-                        if isinstance(entry, Mapping)
-                        and str(entry.get("effort") or "").strip())
-        if efforts:
-            return efforts
+    for raw in (
+        item.get("reasoning_levels"),
+        _dig(item, "capabilities.reasoning.effort"),
+        item.get("supported_reasoning_levels"),
+    ):
+        if (isinstance(raw, (Sequence, set, frozenset))
+                and not isinstance(raw, (str, bytes, Mapping))):
+            if any(isinstance(entry, Mapping) for entry in raw):
+                efforts = tuple(str(entry.get("effort")).strip() for entry in raw
+                                if isinstance(entry, Mapping)
+                                and str(entry.get("effort") or "").strip())
+                if efforts:
+                    return efforts
+            else:
+                direct = _levels(raw)
+                if direct:
+                    return direct
     return None
 
 
 def _catalog_bool(item: Mapping[str, Any], *keys: str) -> bool | None:
     for key in keys:
-        value = _strict_bool(item.get(key))
+        value = _strict_bool(_dig(item, key))
         if value is not None:
             return value
     return None
@@ -237,14 +246,19 @@ def capabilities_from_catalog(item: Mapping[str, Any]) -> dict[str, Any]:
     modalities = _catalog_modalities(item)
     if modalities is not None:
         extracted["input_modalities"] = modalities
-    tools = _catalog_bool(item, "tool_call", "supports_tools")
+    tools = _catalog_bool(
+        item, "tool_call", "supports_tools", "capabilities.tools.supported",
+    )
     parameters = item.get("supported_parameters")
     if (tools is None and isinstance(parameters, Sequence)
             and not isinstance(parameters, (str, bytes))):
         tools = "tools" in {str(parameter) for parameter in parameters}
     if tools is not None:
         extracted["supports_tools"] = tools
-    reasoning = _catalog_bool(item, "reasoning", "supports_reasoning")
+    reasoning = _catalog_bool(
+        item, "reasoning", "supports_reasoning",
+        "capabilities.reasoning.supported",
+    )
     if reasoning is not None:
         extracted["supports_reasoning"] = reasoning
     levels = _catalog_levels(item)

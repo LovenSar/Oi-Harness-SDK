@@ -418,6 +418,7 @@ def test_ctf_model_client_empty_string_vs_content_and_tool_call_empty_streak():
             "LLM_MODEL": "m",
             "LLM_BASE_URL": "https://example.invalid/v1",
             "LLM_REASONING_EFFORT": "high",
+            "LLM_REASONING_DOWNGRADE": "1",
         },
         retries=1,
     )
@@ -452,7 +453,7 @@ def test_ctf_model_client_empty_string_vs_content_and_tool_call_empty_streak():
     assert seen_efforts == ["high", "medium", "low", "high", "medium"]
 
 
-def _reasoning_test_client(transport, *, retries=1):
+def _reasoning_test_client(transport, *, retries=1, downgrade=False):
     class FastTime:
         @staticmethod
         def monotonic():
@@ -462,14 +463,17 @@ def _reasoning_test_client(transport, *, retries=1):
         def sleep(_seconds):
             return None
 
+    environ = {
+        "LLM_API_KEY": object(),
+        "LLM_MODEL": "reasoning-contract-test",
+        "LLM_BASE_URL": "https://example.invalid/v1",
+        "LLM_REASONING_EFFORT": "max",
+    }
+    if downgrade:
+        environ["LLM_REASONING_DOWNGRADE"] = "1"
     return ModelClient(
         transport=transport,
-        environ={
-            "LLM_API_KEY": object(),
-            "LLM_MODEL": "reasoning-contract-test",
-            "LLM_BASE_URL": "https://example.invalid/v1",
-            "LLM_REASONING_EFFORT": "max",
-        },
+        environ=environ,
         retries=retries,
         time_module=FastTime(),
     )
@@ -527,8 +531,48 @@ def test_model_client_explicit_complete_isolates_empty_streak_and_retries():
     content, error = client.complete([], max_tokens=128, reasoning_effort="max")
 
     assert (content, error) == ("answer", None)
-    assert efforts == ["max", "high", "medium"]
+    assert efforts == ["max", "max", "max"]
     assert client._empty_streak == 2
+
+
+def test_model_client_strict_max_does_not_downgrade_after_empty_responses():
+    responses = iter([
+        _reasoning_response(""),
+        _reasoning_response(""),
+        _reasoning_response("answer"),
+    ])
+    efforts = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        efforts.append(payload.get("reasoning_effort"))
+        return next(responses)
+
+    client = _reasoning_test_client(transport, retries=3)
+
+    content, error = client.complete([], max_tokens=128)
+
+    assert (content, error) == ("answer", None)
+    assert efforts == ["max", "max", "max"]
+
+
+def test_model_client_legacy_downgrade_requires_explicit_opt_in():
+    responses = iter([
+        _reasoning_response(""),
+        _reasoning_response(""),
+        _reasoning_response("answer"),
+    ])
+    efforts = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        efforts.append(payload.get("reasoning_effort"))
+        return next(responses)
+
+    client = _reasoning_test_client(transport, retries=3, downgrade=True)
+
+    content, error = client.complete([], max_tokens=128, reasoning_effort="max")
+
+    assert (content, error) == ("answer", None)
+    assert efforts == ["max", "high", "medium"]
 
 
 def test_model_client_explicit_empty_complete_keeps_main_empty_streak():

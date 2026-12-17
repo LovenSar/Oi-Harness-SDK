@@ -6,6 +6,7 @@ import socket
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from harness.tools import cli as launcher
 
@@ -69,6 +70,30 @@ class LockTests(unittest.TestCase):
 
 
 class DependencyCheckTests(unittest.TestCase):
+    def test_local_env_loader_only_accepts_model_configuration(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "LLM_MODEL=deepseek-v4.1-flash\n"
+                "LLM_API_KEY=unit-test-key\n"
+                "CTFY_TOKEN=must-not-be-loaded\n"
+                "UNRELATED_SETTING=must-not-be-loaded\n",
+                encoding="utf-8",
+            )
+            original = launcher.ROOT
+            launcher.ROOT = root
+            try:
+                with patch.dict(os.environ, {}, clear=True):
+                    launcher._load_local_env()
+                    self.assertEqual(
+                        os.environ.get("LLM_MODEL"), "deepseek-v4.1-flash")
+                    self.assertEqual(
+                        os.environ.get("LLM_API_KEY"), "unit-test-key")
+                    self.assertNotIn("CTFY_TOKEN", os.environ)
+                    self.assertNotIn("UNRELATED_SETTING", os.environ)
+            finally:
+                launcher.ROOT = original
+
     def test_checks_cover_python_modules_and_port(self):
         with TemporaryDirectory() as tmp:
             checks = launcher.check_dependencies(

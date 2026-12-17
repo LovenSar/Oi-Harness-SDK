@@ -722,12 +722,12 @@ def _positive_environment_int(name: str, default: int) -> int:
 
 LLM_RETRIES = max(1, int(os.environ.get("LLM_RETRIES", "3")))
 LLM_MAX_RETRY_DELAY = 60
-# 备用模型：主模型连接/超时连续失败达阈值后切换。默认指向本机 auto-balance
-# 网关；部署时可用 LLM_FALLBACK_BASE_URL / LLM_FALLBACK_MODEL 覆盖。
+# 备用模型：仅在显式配置 LLM_FALLBACK_BASE_URL / LLM_FALLBACK_MODEL 时启用，
+# 避免主后端限流时静默切到其他网关或模型。
 LLM_FALLBACK_BASE_URL = os.environ.get(
-    "LLM_FALLBACK_BASE_URL", "http://127.0.0.1:3425").strip()
+    "LLM_FALLBACK_BASE_URL", "").strip()
 LLM_FALLBACK_MODEL = os.environ.get(
-    "LLM_FALLBACK_MODEL", "group/auto-balance").strip()
+    "LLM_FALLBACK_MODEL", "").strip()
 LLM_FALLBACK_API_KEY = os.environ.get("LLM_FALLBACK_API_KEY", "").strip()
 LLM_FALLBACK_THRESHOLD = _positive_environment_int(
     "LLM_FALLBACK_THRESHOLD", 3)

@@ -637,6 +637,12 @@ class PageTests(unittest.TestCase):
                        "historyRequestSeq", "history-raw"):
             self.assertIn(marker, PAGE)
 
+    def test_page_provider_placeholders_use_opencode_defaults(self):
+        self.assertNotIn("http://127.0.0.1:3425/v1", PAGE)
+        self.assertNotIn("group/auto-balance", PAGE)
+        self.assertIn("https://opencode.ai/inference/go/openai/v1", PAGE)
+        self.assertIn("deepseek-v4.1-flash", PAGE)
+
     def test_page_has_stop_button_header_run_time_and_folding(self):
         for marker in ("/api/stop", "last-run", "上次运行", "已深度思考",
                        "展开全部", "clampBubble", "工作过程", "finishActivity"):
@@ -1092,6 +1098,26 @@ class BashToolTests(unittest.TestCase):
             self.skipTest("no bash installed, cannot verify POSIX semantics")
         result = self._run("echo 'hello world'")
         self.assertEqual(result.output.strip(), "hello world")
+
+    def test_bash_child_environment_excludes_model_and_platform_secrets(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+        injected = {
+            "LLM_API_KEY": "unit-test-model-key",
+            "CTFY_TOKEN": "unit-test-platform-token",
+            "BENCHMARK_TOKEN": "unit-test-benchmark-token",
+            "SAFE_VISIBLE_VAR": "visible",
+        }
+        with patch.dict(os.environ, injected, clear=False), \
+                TemporaryDirectory() as tmp:
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {
+                "command": 'printf "%s|%s|%s|%s" "${LLM_API_KEY-}" '
+                           '"${CTFY_TOKEN-}" "${BENCHMARK_TOKEN-}" '
+                           '"${SAFE_VISIBLE_VAR-}"',
+            }))
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(result.output.strip(), "|||visible")
 
     def test_gbk_output_is_decoded(self):
         self.assertEqual(_decode("中文".encode("gbk")), "中文")

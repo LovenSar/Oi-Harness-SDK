@@ -237,6 +237,9 @@ class ModelClient:
         self.retries = max(1, retries)
         self.max_retry_delay = max_retry_delay
         self._empty_streak = 0
+        self._reasoning_downgrade = str(
+            self._environ.get("LLM_REASONING_DOWNGRADE", "")
+        ).strip().lower() in {"1", "true", "yes", "on"}
         self.last_finish_reason = ""
 
     # ── 单次 provider 请求 ─────────────────────────────────────────────
@@ -397,7 +400,8 @@ class ModelClient:
                                    "max_tokens": max_tokens}
         effort = (env.get("LLM_REASONING_EFFORT", "")
                   if reasoning_effort is None else reasoning_effort)
-        if effort and self._empty_streak > 0 and reasoning_effort is None:
+        if (effort and self._reasoning_downgrade
+                and self._empty_streak > 0 and reasoning_effort is None):
             # 连续空内容（纯思考无正文）时按连续次数渐进降推理强度，让模型产出
             # 正文/工具调用，而不是原样重发同一高推理请求空转。
             effort = _lower_reasoning_effort(effort, self._empty_streak)
@@ -489,8 +493,11 @@ class ModelClient:
                     if reasoning_effort is None:
                         content, err = once(messages, max_tokens, request_timeout)
                     else:
-                        attempt_effort = _lower_reasoning_effort(
-                            reasoning_effort, self._empty_streak)
+                        attempt_effort = (
+                            _lower_reasoning_effort(
+                                reasoning_effort, self._empty_streak)
+                            if self._reasoning_downgrade else reasoning_effort
+                        )
                         content, err = once(
                             messages, max_tokens, request_timeout,
                             reasoning_effort=attempt_effort)

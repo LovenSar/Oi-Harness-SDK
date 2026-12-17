@@ -11,7 +11,7 @@ Routes:
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
-  POST /api/settings  {"reasoning_effort": "low|medium|high|auto"}
+  POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
   POST /api/approve   {"run_id", "call_id", "remember": true|false}
   POST /api/reject    {"run_id", "call_id"}
   POST /api/sessions/delete  {"session_id"} moves one session directory to trash
@@ -217,6 +217,7 @@ class ChatSession:
                  session_id: str = "web-chat",
                  providers: Any | None = None,
                  approval: bool = True,
+                 reasoning_effort: str | None = None,
                  intent_arbitrator: Any | None = None,
                  max_arbitrations: int = 1) -> None:
         self.workspace = Path(workspace).resolve()
@@ -226,9 +227,20 @@ class ChatSession:
         self.journal_dir = self.workspace / "journal"
         self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
                       if use_journal else None)
-        self.adapter = adapter if adapter is not None else OpenAIChatAdapter(
-            base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
-            on_delta=self._on_delta)
+        if adapter is not None:
+            self.adapter = adapter
+            if reasoning_effort is not None and hasattr(
+                    self.adapter, "reasoning_effort"):
+                self.adapter.reasoning_effort = str(reasoning_effort)
+            self.reasoning_effort = str(
+                reasoning_effort if reasoning_effort is not None
+                else getattr(self.adapter, "reasoning_effort", "") or "")
+        else:
+            self.adapter = OpenAIChatAdapter(
+                base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
+                reasoning_effort=reasoning_effort, on_delta=self._on_delta)
+            self.reasoning_effort = str(
+                getattr(self.adapter, "reasoning_effort", "") or "")
         self.executor = executor if executor is not None else WebToolExecutor(self.workspace)
         self.subagent_bridge = WebSubagentBridge(
             self, tool_specs=WEB_TOOL_SPECS, executor=self.executor,
@@ -261,7 +273,6 @@ class ChatSession:
                 workspace=str(self.workspace), version="web-chat-1")
         else:
             self.policy = AllowAllPolicy()
-        self.reasoning_effort = str(getattr(self.adapter, "reasoning_effort", "") or "")
         # 领域注入的意图判断：重复失败时由领域决定要不要向模型追问方向。
         # 缺省 None 表示不仲裁，保持"重复失败即终止"的旧行为。
         self.intent_arbitrator = intent_arbitrator
@@ -1068,17 +1079,22 @@ class ChatSession:
         self._refresh_model_limits()
         levels = (tuple(self.capabilities.reasoning_levels)
                   if self.capabilities is not None else ())
+        warning = ""
         if (self.reasoning_effort not in {"", "auto"} and levels
                 and self.reasoning_effort not in levels):
-            self.reasoning_effort = "auto"
+            warning = (f"model does not advertise reasoning effort "
+                       f"{self.reasoning_effort}")
         self.hub.publish("provider_changed", provider=provider.id,
                          base_url=provider.base_url, model=self.adapter.model)
-        return {"ok": True, "provider": provider.public(),
-                "model": getattr(self.adapter, "model", ""),
-                "context_window_tokens": self.context_window,
-                "compact_budget_tokens": self.compact_budget,
-                "context_window_source": self.window_source,
-                "capabilities": self._capabilities_payload()}
+        result = {"ok": True, "provider": provider.public(),
+                  "model": getattr(self.adapter, "model", ""),
+                  "context_window_tokens": self.context_window,
+                  "compact_budget_tokens": self.compact_budget,
+                  "context_window_source": self.window_source,
+                  "capabilities": self._capabilities_payload()}
+        if warning:
+            result["warning"] = warning
+        return result
 
     @_with_model_lock
     def select_model(self, model_id: str) -> dict[str, Any]:
@@ -1943,7 +1959,9 @@ class WorkerSmokeLifecycle:
 
 def main() -> None:
     import argparse
+    from harness.tools.cli import _load_local_env
 
+    _load_local_env()
     parser = argparse.ArgumentParser(description="Minimal oi_core web console")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8767)
@@ -1958,18 +1976,21 @@ def main() -> None:
                         default=False,
                         help="start the local five-process synthetic worker fixture")
     parser.add_argument("--reasoning", default=None,
-                        choices=["auto", "low", "medium", "high"])
+                        choices=["auto", "low", "medium", "high", "xhigh", "max"])
     args = parser.parse_args()
 
     workspace = Path(args.workspace)
     session = ChatSession(workspace, model=args.model, base_url=args.base_url,
                           context_window=args.context_window,
                           compact_budget=args.compact_budget,
-                          use_journal=not args.no_journal)
+                          use_journal=not args.no_journal,
+                          reasoning_effort=args.reasoning)
     if args.no_stream:
         session.adapter.stream = False
     if args.reasoning:
-        session.set_settings({"reasoning_effort": args.reasoning})
+        applied = session.set_settings({"reasoning_effort": args.reasoning})
+        if applied.get("error"):
+            raise SystemExit(applied["error"])
     worker_lifecycle = None
     server = None
     print(f"oi web chat: http://{args.host}:{args.port}/")

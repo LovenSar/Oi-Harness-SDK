@@ -195,3 +195,47 @@ def test_catalog_entry_levels_from_object_list_only():
                                                       {"effort": "xhigh"}]}
     extracted = capabilities_from_catalog(item)
     assert extracted["reasoning_levels"] == ("low", "xhigh")
+
+
+def test_opencode_nested_catalog_round_trips_without_losing_capabilities():
+    item = {
+        "id": "deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "modalities": {
+            "input": ["text", "image/jpeg", "image/png"],
+            "output": ["text"],
+        },
+        "capabilities": {
+            "tools": {"supported": True},
+            "reasoning": {"supported": True, "effort": ["low", "high", "max"]},
+        },
+        "limit": {"context": 1000000, "output": 384000},
+    }
+    extracted = capabilities_from_catalog(item)
+    assert extracted == {
+        "context_window_tokens": 1000000,
+        "max_output_tokens": 384000,
+        "input_modalities": frozenset({"text", "image/jpeg", "image/png"}),
+        "supports_tools": True,
+        "supports_reasoning": True,
+        "reasoning_levels": ("low", "high", "max"),
+    }
+
+    resolved = resolve_model_capabilities(catalog=extracted)
+    assert resolved.context_window_tokens == 1000000
+    assert resolved.max_output_tokens == 384000
+    assert resolved.supports_tools is True
+    assert resolved.supports_reasoning is True
+    assert resolved.reasoning_levels == ("low", "high", "max")
+    assert resolved.input_modalities == extracted["input_modalities"]
+    assert "input_modalities" not in resolved.assumed_fields
+
+
+def test_catalog_levels_accept_set_forms_for_round_trip():
+    extracted = capabilities_from_catalog({
+        "id": "m",
+        "reasoning_levels": frozenset({"max"}),
+    })
+    assert extracted["reasoning_levels"] == ("max",)
+    resolved = resolve_model_capabilities(catalog=extracted)
+    assert resolved.reasoning_levels == ("max",)

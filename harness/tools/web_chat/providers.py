@@ -22,24 +22,24 @@ DEFAULT_PROVIDER_ID = "default"
 def model_summary(item: dict[str, Any]) -> dict[str, Any]:
     """Normalize one /v1/models entry for the UI."""
     model_id = str(item.get("id") or "")
-    modalities = item.get("modalities")
-    inputs = modalities.get("input") if isinstance(modalities, dict) else None
-    vision = bool(inputs and any(tag in inputs for tag in ("image", "video", "pdf")))
-    levels = item.get("reasoning_levels") or []
-    if not levels:
-        raw = item.get("supported_reasoning_levels")
-        if isinstance(raw, list):
-            levels = [entry.get("effort") for entry in raw
-                      if isinstance(entry, dict) and entry.get("effort")]
+    capabilities = capabilities_from_catalog(item)
+    inputs = capabilities.get("input_modalities", frozenset())
+    vision = any(
+        tag in inputs or tag.startswith(("image/", "video/"))
+        for tag in ("image", "video", "pdf")
+    ) or any(
+        str(tag).startswith(("image/", "video/")) for tag in inputs
+    )
+    levels = list(capabilities.get("reasoning_levels", ()))
     return {
         "id": model_id,
-        "display_name": str(item.get("display_name") or model_id),
+        "display_name": str(item.get("display_name") or item.get("name") or model_id),
         "provider": str(item.get("owned_by") or model_id.split("/")[0]),
-        "context_window": capabilities_from_catalog(item).get("context_window_tokens"),
-        "max_output_tokens": item.get("max_output_tokens"),
-        "reasoning": bool(item.get("reasoning")),
-        "reasoning_levels": list(levels),
-        "tools": bool(item.get("tool_call")),
+        "context_window": capabilities.get("context_window_tokens"),
+        "max_output_tokens": capabilities.get("max_output_tokens"),
+        "reasoning": bool(capabilities.get("supports_reasoning", False)),
+        "reasoning_levels": levels,
+        "tools": bool(capabilities.get("supports_tools", False)),
         "vision": vision,
     }
 
@@ -109,24 +109,29 @@ class ProviderStore:
             except Exception:
                 data = {}
             for item in data.get("providers") or []:
-                if not isinstance(item, dict) or not item.get("id"):
+                if not isinstance(item, dict):
                     continue
-                api_format = str(item.get("api_format") or "openai")
+                provider_id = str(item.get("id") or "").strip()
+                base_url = str(item.get("base_url") or "").strip().rstrip("/")
+                model = str(item.get("model") or "").strip()
+                api_format = str(item.get("api_format") or "openai").strip()
+                if (not provider_id or not base_url or not model
+                        or api_format not in API_FORMATS):
+                    continue
                 provider = ProviderConfig(
-                    id=str(item["id"]),
-                    name=str(item.get("name") or item["id"]),
-                    base_url=str(item.get("base_url") or default_base_url),
-                    model=str(item.get("model") or default_model),
-                    api_format=api_format if api_format in API_FORMATS else "openai")
+                    id=provider_id,
+                    name=str(item.get("name") or provider_id),
+                    base_url=base_url,
+                    model=model,
+                    api_format=api_format)
                 self._providers[provider.id] = provider
             self.active_id = str(data.get("active") or DEFAULT_PROVIDER_ID)
-        if not self._providers:
+        if DEFAULT_PROVIDER_ID not in self._providers:
             self._providers[DEFAULT_PROVIDER_ID] = ProviderConfig(
-                id=DEFAULT_PROVIDER_ID, name="本机网关",
+                id=DEFAULT_PROVIDER_ID, name="OpenCode Go",
                 base_url=default_base_url, model=default_model)
-            self.active_id = DEFAULT_PROVIDER_ID
         if self.active_id not in self._providers:
-            self.active_id = next(iter(self._providers))
+            self.active_id = DEFAULT_PROVIDER_ID
 
     def save(self) -> None:
         """Persist the layout only; keys are intentionally left out."""

@@ -27,6 +27,29 @@ except ImportError:
 
 DEFAULT_TIMEOUT = 60
 OUTPUT_LIMIT = 12_000
+_SENSITIVE_ENV_PREFIXES = (
+    "LLM_", "OI_WEB_", "BENCHMARK_", "CTFY_", "CORTEX_",
+    "CTF_PLATFORM_", "PLATFORM_",
+)
+_SENSITIVE_ENV_PARTS = (
+    "API_KEY", "PRIVATE_KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD",
+    "CREDENTIAL",
+)
+
+
+def _child_environment() -> dict[str, str]:
+    """Pass ordinary shell settings while excluding model and platform secrets."""
+    clean: dict[str, str] = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper.startswith(_SENSITIVE_ENV_PREFIXES):
+            continue
+        if any(part in upper for part in _SENSITIVE_ENV_PARTS):
+            continue
+        if upper == "KEY" or upper.endswith("_KEY") or "_KEY_" in upper:
+            continue
+        clean[key] = value
+    return clean
 
 
 @lru_cache(maxsize=1)
@@ -104,7 +127,7 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         options: dict[str, Any] = {
             "cwd": str(cwd), "stdout": stdout_file, "stderr": stderr_file,
-            "shell": shell,
+            "shell": shell, "env": _child_environment(),
         }
         if os.name == "nt":
             options["stdin"] = subprocess.PIPE

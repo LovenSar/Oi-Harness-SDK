@@ -59,13 +59,13 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
       <section class="provider-panel">
         <div id="provider-form" class="hidden">
           <label>名称<input id="pf-name" placeholder="我的网关"></label>
-          <label>API 地址<input id="pf-base" placeholder="http://127.0.0.1:3425/v1"></label>
+          <label>API 地址<input id="pf-base" placeholder="https://opencode.ai/inference/go/openai/v1"></label>
           <label>API 格式<select id="pf-format">
             <option value="openai">OpenAI 兼容</option>
             <option value="anthropic">Anthropic Messages</option>
           </select></label>
           <label>API Key<input id="pf-key" type="password" placeholder="留空沿用当前内存中的 Key"></label>
-          <label>默认模型<input id="pf-model" placeholder="group/auto-balance"></label>
+          <label>默认模型<input id="pf-model" placeholder="deepseek-v4.1-flash"></label>
           <div class="form-actions">
             <button id="pf-save" class="primary">保存并切换</button>
             <button id="pf-cancel">取消</button>

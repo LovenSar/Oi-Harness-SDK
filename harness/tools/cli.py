@@ -41,6 +41,14 @@ OK = "[ok]"
 WARN = "[warn]"
 FAIL = "[fail]"
 
+_LOCAL_ENV_ALLOWED = frozenset({
+    "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT",
+    "LLM_MAX_TOKENS", "LLM_REASONING_EFFORT", "LLM_REASONING_DOWNGRADE",
+    "LLM_RETRIES", "OI_WEB_BASE_URL", "OI_WEB_MODEL", "OI_WEB_API_KEY",
+    "OI_WEB_TIMEOUT", "OI_WEB_MAX_TOKENS", "OI_WEB_REASONING",
+    "OI_WEB_RETRIES", "OI_WEB_STREAM",
+})
+
 
 def _force_utf8() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -49,6 +57,15 @@ def _force_utf8() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (AttributeError, OSError, ValueError):
                 pass
+
+
+def _load_local_env() -> None:
+    """Load repository-local model settings without overriding process values."""
+    from oi_core.storage.atomic import parse_env_file
+
+    for key, value in parse_env_file(ROOT / ".env").items():
+        if key in _LOCAL_ENV_ALLOWED:
+            os.environ.setdefault(key, value)
 
 
 def lock_path(port: int) -> Path:
@@ -284,7 +301,14 @@ def _create_prompt_workspace(prompt_path: Path, workdir: Path | None) -> Path:
 
 
 def run(args: argparse.Namespace) -> int:
+    _load_local_env()
     host, port = args.host, args.port
+    reasoning_effort = (
+        args.reasoning
+        or os.environ.get("OI_WEB_REASONING")
+        or os.environ.get("LLM_REASONING_EFFORT")
+        or "max"
+    )
     prompt_text: str | None = None
     prompt_path: Path | None = None
     if args.prompt_path is not None:
@@ -359,16 +383,27 @@ def run(args: argparse.Namespace) -> int:
         manager = SessionManager(
             workspace, model=args.model, base_url=args.base_url,
             context_window=args.context_window,
-            compact_budget=args.compact_budget, approval=args.approval)
+            compact_budget=args.compact_budget, approval=args.approval,
+            reasoning_effort=reasoning_effort)
         active_session = manager.active
         session_label = f"sessions={manager.sessions_dir}"
     else:
         manager = ChatSession(
             workspace, model=args.model, base_url=args.base_url,
             context_window=args.context_window,
-            compact_budget=args.compact_budget, approval=args.approval)
+            compact_budget=args.compact_budget, approval=args.approval,
+            reasoning_effort=reasoning_effort)
         active_session = manager
         session_label = f"session={active_session.session_id}"
+
+    set_settings = getattr(active_session, "set_settings", None)
+    if callable(set_settings):
+        applied = set_settings({"reasoning_effort": reasoning_effort}) or {}
+        if applied.get("error"):
+            print(f"{FAIL} {applied['error']}")
+            active_session.close()
+            release_lock(port, force=True)
+            return 2
 
     worker_lifecycle = None
     server = None
@@ -438,7 +473,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _default_base_url() -> str:
-    return os.environ.get("OI_WEB_BASE_URL") or "http://127.0.0.1:3425/v1"
+    from adapters.model.openai_chat import resolve_default_config
+
+    return resolve_default_config()[0]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -454,6 +491,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="exact tool workspace for PROMPT (default: sibling directory)")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", default=None)
+    parser.add_argument("--reasoning", default=None,
+                        choices=["auto", "low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--context-window", type=int, default=32000)
     parser.add_argument("--compact-budget", type=int, default=16000)
     parser.add_argument("--no-browser", action="store_true")

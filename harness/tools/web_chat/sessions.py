@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from .model import DEFAULT_BASE_URL, DEFAULT_MODEL
+from .model import resolve_default_config
 from .providers import ProviderStore
 
 if TYPE_CHECKING:
@@ -79,19 +79,21 @@ class SessionManager:
     def __init__(self, base_workspace: Path, *, providers: ProviderStore | None = None,
                  model: str | None = None, base_url: str | None = None,
                  context_window: int = 32000, compact_budget: int = 16000,
-                 approval: bool = True) -> None:
+                 approval: bool = True,
+                 reasoning_effort: str | None = None) -> None:
         self.base = Path(base_workspace).resolve()
         self.base.mkdir(parents=True, exist_ok=True)
         self.sessions_dir = self.base / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.index_path = self.sessions_dir / "index.json"
-        default_base = (base_url or os.environ.get("OI_WEB_BASE_URL")
-                        or DEFAULT_BASE_URL)
-        default_model = (model or os.environ.get("OI_WEB_MODEL") or DEFAULT_MODEL)
+        default_base, default_model = resolve_default_config()
+        default_base = base_url or default_base
+        default_model = model or default_model
         self.providers = providers or ProviderStore(
             self.base, default_base_url=default_base, default_model=default_model)
         self._model = model
         self._base_url = base_url
+        self._reasoning_effort = reasoning_effort
         self._context_window = context_window
         self._compact_budget = compact_budget
         self._approval = bool(approval)
@@ -162,6 +164,7 @@ class SessionManager:
                 context_window=self._context_window,
                 compact_budget=self._compact_budget,
                 approval=self._approval,
+                reasoning_effort=self._reasoning_effort,
                 session_id=record["id"])
             self._sessions[session_id] = session
             return session

@@ -33,7 +33,7 @@ def _free_port() -> int:
 
 
 def _start_provider():
-    state = {"prompts": [], "authorization": []}
+    state = {"prompts": [], "authorization": [], "reasoning_efforts": []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -70,6 +70,7 @@ def _start_provider():
                            if item.get("role") == "user"), "")
             state["prompts"].append(prompt)
             state["authorization"].append(self.headers.get("Authorization"))
+            state["reasoning_efforts"].append(payload.get("reasoning_effort"))
             self._send(200, {
                 "choices": [{"message": {"role": "assistant",
                                           "content": "PROMPT_CLI_SMOKE_OK"},
@@ -208,6 +209,7 @@ class PromptLauncherEndToEndTests(unittest.TestCase):
                     "Return the result for prompt CLI smoke test.",
                 ])
                 self.assertEqual(provider_state["authorization"], [None, None])
+                self.assertEqual(provider_state["reasoning_efforts"], ["max", "max"])
         finally:
             provider.shutdown()
             provider.server_close()
