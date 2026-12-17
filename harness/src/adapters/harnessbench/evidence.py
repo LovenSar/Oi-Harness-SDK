@@ -531,6 +531,7 @@ class ToolAudit:
     hook_outcome_conflicts: int | None = None
     messages: MessageCounts | None = None
     outcomes: ToolOutcomes | None = None
+    sdk_tool_receipt_sha: str | None = None
 
     @property
     def paired(self) -> bool:
@@ -547,6 +548,10 @@ class _ToolLedger:
         self.post = Counter()
         self.failure_hooks = Counter()
         self.sdk_outcomes: dict[str | int, bool] = {}
+        self.sdk_receipt_valid = True
+        self.sdk_tool_names: dict[str | int, str] = {}
+        self.sdk_request_sequences: dict[str | int, int] = {}
+        self.sdk_result_states: dict[str | int, int] = {}
         self.outcomes = Counter()
 
     def observe(self, record: dict) -> None:
@@ -556,13 +561,35 @@ class _ToolLedger:
         key = call or record["seq"]
         if kind == "tool_started":
             self.requests[key] += 1
+            if record.get("client") in _SDK_CLIENTS:
+                name = record.get("tool")
+                seq = record.get("seq")
+                if (self.requests[key] != 1 or not isinstance(call, str)
+                        or not re.fullmatch("[0-9a-f]{64}", call)
+                        or not isinstance(name, str) or name not in _NAMES
+                        or type(seq) is not int or seq < 1):
+                    self.sdk_receipt_valid = False
+                else:
+                    self.sdk_tool_names[key] = _hash(name.encode("utf-8", "replace"))
+                    self.sdk_request_sequences[key] = seq
         elif kind == "tool_completed":
             self.results[key] += 1
             status = record.get("status")
             category = status if status in ("completed", "failed", "rejected", "cancelled") else "other"
             self.outcomes[category] += 1
-            if record.get("client") in _SDK_CLIENTS and status in ("completed", "failed"):
-                self.sdk_outcomes[key] = status == "failed"
+            if record.get("client") in _SDK_CLIENTS:
+                seq = record.get("seq")
+                request_seq = self.sdk_request_sequences.get(key)
+                if (self.results[key] != 1 or not isinstance(call, str)
+                        or not re.fullmatch("[0-9a-f]{64}", call)
+                        or self.requests[key] != 1 or request_seq is None
+                        or type(seq) is not int or seq <= request_seq
+                        or status not in ("completed", "failed")):
+                    self.sdk_receipt_valid = False
+                elif key not in self.sdk_result_states:
+                    self.sdk_result_states[key] = int(status == "failed")
+                if status in ("completed", "failed"):
+                    self.sdk_outcomes[key] = status == "failed"
         elif kind == "hook":
             if record.get("event") == "PreToolUse":
                 self.pre[key] += 1
@@ -589,6 +616,7 @@ class _ToolLedger:
         matched_pre = self.pre & self.requests
         confirmed, conflicts = self._hook_outcomes() if sdk else (None, None)
         outcomes = ToolOutcomes(**self.outcomes)
+        receipt_sha = self._sdk_tool_receipt_sha() if sdk else None
         return ToolAudit(
             self.requests.total(), self.results.total(), outcomes.failed + outcomes.rejected,
             (self.requests - self.results).total(), (self.results - self.requests).total(),
@@ -599,8 +627,22 @@ class _ToolLedger:
             ((self.pre - self.requests).total() + (self.post - matched_pre).total()) if sdk else None,
             post_failure_hooks=self.failure_hooks.total() if sdk else None,
             hook_confirmed_results=confirmed, hook_outcome_conflicts=conflicts,
-            outcomes=outcomes,
+            outcomes=outcomes, sdk_tool_receipt_sha=receipt_sha,
         )
+
+    def _sdk_tool_receipt_sha(self) -> str | None:
+        if (not self.sdk_receipt_valid or self.requests.total() != self.results.total()
+                or any(count != 1 for count in self.requests.values())
+                or any(count != 1 for count in self.results.values())
+                or set(self.sdk_tool_names) != set(self.requests)
+                or set(self.sdk_result_states) != set(self.requests)):
+            return None
+        digest = hashlib.sha256()
+        for call_sha in sorted(self.requests):
+            if not isinstance(call_sha, str) or not re.fullmatch("[0-9a-f]{64}", call_sha):
+                return None
+            digest.update(f"{call_sha}:{self.sdk_tool_names[call_sha]}:{self.sdk_result_states[call_sha]}\n".encode("ascii"))
+        return digest.hexdigest()
 
 
 def audit_trace(path: Path, start_sha256: str, receipt: Receipt, *,

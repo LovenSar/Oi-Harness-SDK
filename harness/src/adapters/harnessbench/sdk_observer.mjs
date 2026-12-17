@@ -2,7 +2,92 @@
  * transport to Evidence, which hashes correlation IDs before persistence.
  * Never forward whole SDK objects, message bodies, tool arguments, or exception text.
  */
+import { createHash } from 'node:crypto'
+
 const counters = ['input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens']
+const sha256Pattern = /^[0-9a-f]{64}$/
+
+function sha256(value) {
+  return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+
+function invalidArchive() {
+  throw new Error('Invalid SDK archive')
+}
+
+/** Project a closed SDK session archive into a content-free tool receipt. */
+export function projectArchivedTools(messages, options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) invalidArchive()
+  const { sessionId, inputSha } = options
+  if (!Array.isArray(messages) || typeof sessionId !== 'string' || !sessionId ||
+      typeof inputSha !== 'string' || !sha256Pattern.test(inputSha)) invalidArchive()
+
+  const matchingInputs = []
+  const toolBlocks = []
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (!message || typeof message !== 'object' || Array.isArray(message) ||
+        message.session_id !== sessionId) invalidArchive()
+
+    const content = message.message?.content
+    const hasResult = Array.isArray(content) && content.some(block => block?.type === 'tool_result')
+    if (hasResult && content.some(block => block?.type !== 'tool_result')) invalidArchive()
+    if (message.type === 'user' && message.parent_tool_use_id == null &&
+        message.parent_agent_id == null && message.agent_id == null &&
+        (typeof content === 'string' ||
+         (Array.isArray(content) && !hasResult))) {
+      matchingInputs.push({ index, uuid: message.uuid })
+    }
+
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (block?.type !== 'tool_use' && block?.type !== 'tool_result') continue
+      const expectedType = block.type === 'tool_use' ? 'assistant' : 'user'
+      if (message.type !== expectedType || message.parent_tool_use_id != null ||
+          message.parent_agent_id != null || message.agent_id != null) {
+        invalidArchive()
+      }
+      toolBlocks.push({ index, block })
+    }
+  }
+
+  if (matchingInputs.length !== 1 || typeof matchingInputs[0].uuid !== 'string' ||
+      !matchingInputs[0].uuid || sha256(matchingInputs[0].uuid) !== inputSha) invalidArchive()
+  const inputIndex = matchingInputs[0].index
+  const requests = new Map()
+  const results = new Set()
+
+  for (const { index, block } of toolBlocks) {
+    if (index <= inputIndex) invalidArchive()
+    if (block.type === 'tool_use') {
+      if (typeof block.id !== 'string' || !block.id ||
+          typeof block.name !== 'string' || !block.name || requests.has(block.id)) invalidArchive()
+      requests.set(block.id, { callSha: sha256(block.id), nameSha: sha256(block.name) })
+      continue
+    }
+
+    if (typeof block.tool_use_id !== 'string' || !block.tool_use_id ||
+        !requests.has(block.tool_use_id) || results.has(block.tool_use_id)) invalidArchive()
+    if (Object.hasOwn(block, 'is_error') && typeof block.is_error !== 'boolean') invalidArchive()
+    results.add(block.tool_use_id)
+    requests.get(block.tool_use_id).state = block.is_error === true ? 1 : 0
+  }
+
+  if (results.size !== requests.size) invalidArchive()
+  const digest = createHash('sha256')
+  const ordered = [...requests.values()].sort((left, right) =>
+    left.callSha < right.callSha ? -1 : left.callSha > right.callSha ? 1 : 0)
+  for (const call of ordered) {
+    digest.update(`${call.callSha}:${call.nameSha}:${call.state}\n`, 'ascii')
+  }
+  return {
+    version: 1,
+    session_sha: sha256(sessionId),
+    input_sha: inputSha,
+    calls: requests.size,
+    sha256: digest.digest('hex'),
+  }
+}
 
 function usage(data) {
   return Object.fromEntries(counters.filter(k => Number.isSafeInteger(data?.[k]) && data[k] >= 0)

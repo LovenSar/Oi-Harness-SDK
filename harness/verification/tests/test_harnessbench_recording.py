@@ -1,8 +1,11 @@
 """Single-input comparison must reconcile the host, sealed trace and archive."""
 import hashlib
 import json
+import shutil
+import subprocess
 from dataclasses import replace
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -207,7 +210,8 @@ def test_message_accounting_is_invariant_to_parallel_batch_sizes(sizes):
     assert len(counts.tool_groups) == int(bool(sizes))
 
 
-def recording(tmp_path, client, *, status="completed", orphan=False, placed=True):
+def recording(tmp_path, client, *, status="completed", orphan=False, placed=True,
+              tool_calls=None, tool_statuses=None, tool_event_order="normal", tool_receipt=None):
     path = tmp_path / "events"
     session = digest("session")
     worker = digest("reader")
@@ -225,6 +229,31 @@ def recording(tmp_path, client, *, status="completed", orphan=False, placed=True
     else:
         if orphan:
             trace.on_sdk_record(dict(type="tool_use", id="orphan", name="Read"))
+        tool_calls = list(tool_calls or ())
+        tool_statuses = tool_statuses or {}
+
+        def write_request(call_id, name):
+            trace.on_sdk_record(dict(type="tool_use", id=call_id, name=name))
+
+        def write_result(call_id):
+            trace.on_sdk_record(dict(type="tool_result", tool_use_id=call_id,
+                                     is_error=tool_statuses.get(call_id, "completed") == "failed"))
+
+        ordered_results = list(reversed(tool_calls))
+        if tool_event_order == "results_first":
+            for call_id, _ in ordered_results:
+                write_result(call_id)
+            for call_id, name in tool_calls:
+                write_request(call_id, name)
+        else:
+            for call_id, name in tool_calls:
+                write_request(call_id, name)
+            if tool_event_order == "duplicate_request" and tool_calls:
+                write_request(*tool_calls[0])
+            for call_id, _ in ordered_results:
+                write_result(call_id)
+            if tool_event_order == "duplicate_result" and tool_calls:
+                write_result(tool_calls[0][0])
         facts = ["accepted", "placed"] if placed else ["accepted"]
         trace.on_sdk_record(dict(type="result", session_id="session", inputId="input",
                                  stop_reason="end_turn", subtype="success", is_error=False,
@@ -235,11 +264,23 @@ def recording(tmp_path, client, *, status="completed", orphan=False, placed=True
         owner = dict(rc=0, extra=0, closed=True, errors=0)
         recovery = dict(rc=0, matched=1, hits=1, end=True, err=False, ordered=True,
                         session_digest=session, worker_sha=worker)
+        if tool_receipt is not None:
+            recovery["tool_receipt"] = tool_receipt
         archive = SdkArchive(owner, recovery, worker)
     grade = dict(environment=False, passed=True, artifact_sha=digest("product"),
                  judge_sha=digest("judge"), control_sha=digest("control"))
     return dict(client=client, manifest=manifest, run=run, grade=grade, archive=archive,
                 path=path, receipt=trace.finish())
+
+
+def expected_tool_receipt(tool_calls, *, statuses=None, session="session", input_text="input"):
+    statuses = statuses or {}
+    rows = sorted(
+        (digest(call_id), f"{digest(call_id)}:{digest(name)}:{int(statuses.get(call_id, 'completed') == 'failed')}\n")
+        for call_id, name in tool_calls
+    )
+    return dict(version=1, session_sha=digest(session), input_sha=digest(input_text),
+                calls=len(tool_calls), sha256=digest("".join(line for _, line in rows)))
 
 
 @pytest.mark.parametrize("client", ["oi", "cc", "cherry"])
@@ -310,3 +351,154 @@ def test_new_start_bytes_always_break_the_chain(tmp_path):
             verify_recording(**{**args, "manifest": args["manifest"] + suffix.encode()})
 
     check()
+
+
+def test_sdk_tool_receipt_hash_uses_sorted_ids_names_and_binary_status(tmp_path_factory):
+    tools = [["Read", "mcp__bench__run_python"]]
+    statuses = ["failed", "completed"]
+    audit = _round_audit(tmp_path_factory.mktemp("sorted"), "cc", [2], tools=tools, statuses=statuses)
+    pairs = [("0:0", "Read", 1), ("0:1", "mcp__bench__run_python", 0)]
+    rows = sorted((digest(call_id), f"{digest(call_id)}:{digest(name)}:{state}\n")
+                  for call_id, name, state in pairs)
+    assert audit.paired
+    assert audit.sdk_tool_receipt_sha == digest("".join(line for _, line in rows))
+    assert _round_audit(tmp_path_factory.mktemp("empty-sdk"), "cc", [0]).sdk_tool_receipt_sha == digest("")
+    assert _round_audit(tmp_path_factory.mktemp("empty-oi"), "oi", [0]).sdk_tool_receipt_sha is None
+    unknown = _round_audit(tmp_path_factory.mktemp("unknown"), "cc", [1], tools=[["private-tool"]])
+    assert unknown.paired and unknown.sdk_tool_receipt_sha is None
+
+
+def test_sdk_tool_receipt_legacy_entry_and_untrusted_run_marker(tmp_path_factory):
+    args = recording(tmp_path_factory.mktemp("sdk"), "cc")
+    args["run"]["sdk_tool_receipts_verified"] = True
+    verified = verify_recording(**args)
+    assert verified.trial.run["archive_verified"] is True
+    assert "sdk_tool_receipts_verified" not in verified.trial.run
+    assert verified.audit.sdk_tool_receipt_sha == digest("")
+
+    with pytest.raises(ValueError):
+        verify_recording(**args, require_sdk_tool_receipts=True)
+
+    oi = recording(tmp_path_factory.mktemp("oi"), "oi")
+    oi_result = verify_recording(**oi, require_sdk_tool_receipts=True)
+    assert oi_result.trial.run["archive_verified"] is True
+    assert "sdk_tool_receipts_verified" not in oi_result.trial.run
+
+
+def test_sdk_tool_receipt_verifies_independent_archive_projection(tmp_path):
+    calls = [("call-b", "mcp__bench__run_python"), ("call-a", "Read")]
+    statuses = {"call-b": "failed", "call-a": "completed"}
+    tool_receipt = expected_tool_receipt(calls, statuses=statuses)
+    args = recording(tmp_path, "cc", tool_calls=calls, tool_statuses=statuses,
+                     tool_receipt=tool_receipt)
+    result = verify_recording(**args, require_sdk_tool_receipts=True)
+    assert result.audit.sdk_tool_receipt_sha == tool_receipt["sha256"]
+    assert result.trial.run["sdk_tool_receipts_verified"] is True
+
+
+@pytest.mark.parametrize("mutation", ["id", "name", "status", "input", "session"])
+def test_sdk_tool_receipt_mismatches_are_rejected(tmp_path, mutation):
+    calls = [("call-a", "Read")]
+    statuses = {"call-a": "completed"}
+    changed_calls, changed_statuses = calls, statuses
+    session, input_text = "session", "input"
+    if mutation == "id":
+        changed_calls = [("other-call", "Read")]
+    elif mutation == "name":
+        changed_calls = [("call-a", "Write")]
+    elif mutation == "status":
+        changed_statuses = {"call-a": "failed"}
+    elif mutation == "input":
+        input_text = "other-input"
+    else:
+        session = "other-session"
+    supplied = expected_tool_receipt(changed_calls, statuses=changed_statuses,
+                                    session=session, input_text=input_text)
+    args = recording(tmp_path, "cc", tool_calls=calls, tool_statuses=statuses,
+                     tool_receipt=supplied)
+    with pytest.raises(ValueError):
+        verify_recording(**args)
+
+
+@pytest.mark.parametrize("tool_event_order", ["results_first", "duplicate_result", "duplicate_request"])
+def test_sdk_tool_receipt_withholds_unordered_or_repeated_pairs(tmp_path, tool_event_order):
+    calls = [("call-a", "Read")]
+    args = recording(tmp_path, "cc", tool_calls=calls,
+                     tool_receipt=expected_tool_receipt(calls), tool_event_order=tool_event_order)
+    with pytest.raises(ValueError):
+        verify_recording(**args)
+
+
+@pytest.mark.parametrize("required", [1, "yes", None])
+def test_sdk_tool_receipt_requirement_is_strictly_boolean(tmp_path, required):
+    with pytest.raises(ValueError):
+        verify_recording(**recording(tmp_path, "cc"), require_sdk_tool_receipts=required)
+
+
+def test_node_archive_projection_matches_python_chain_and_rejects_bad_archives(tmp_path):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is unavailable")
+    module_path = Path(__file__).resolve().parents[3] / "harness/src/adapters/harnessbench/sdk_observer.mjs"
+    input_sha = digest("input")
+    body_sha = digest("body differs from UUID")
+    script = r'''import { pathToFileURL } from "node:url";
+const { projectArchivedTools } = await import(pathToFileURL(process.argv[1]));
+const inputSha = process.argv[2];
+const bodySha = process.argv[3];
+const sessionId = "session";
+const base = [
+  { type: "user", session_id: sessionId, uuid: "input", message: { content: [{ type: "text", text: "body differs from UUID" }] } },
+  { type: "assistant", session_id: sessionId, uuid: "assistant-uuid", message: { content: [
+    { type: "tool_use", id: "call-b", name: "mcp__bench__run_python" },
+    { type: "tool_use", id: "call-a", name: "Read" }
+  ] } },
+  { type: "user", session_id: sessionId, uuid: "result-uuid", message: { content: [
+    { type: "tool_result", tool_use_id: "call-b", is_error: true },
+    { type: "tool_result", tool_use_id: "call-a" }
+  ] } }
+];
+function attempt(messages, sha = inputSha) {
+  try { return { ok: true, value: projectArchivedTools(messages, { sessionId, inputSha: sha }) }; }
+  catch (error) { return { ok: false, message: error.message }; }
+}
+const clone = value => structuredClone(value);
+const wrongSession = clone(base); wrongSession[1].session_id = "other-session";
+const missingResult = base.slice(0, 2);
+const wrongId = clone(base); wrongId[2].message.content[0].tool_use_id = "other-call";
+const wrongName = clone(base); wrongName[1].message.content[0].name = "";
+const wrongStatus = clone(base); wrongStatus[2].message.content[0].is_error = "true";
+const earlyResult = [base[0], base[2], base[1]];
+const duplicateResult = clone(base); duplicateResult[2].message.content.push({ type: "tool_result", tool_use_id: "call-a" });
+const mixedInput = clone(base); mixedInput[2].message.content.push({ type: "text", text: "second input" });
+const duplicateRequest = clone(base); duplicateRequest[1].message.content.push({ type: "tool_use", id: "call-a", name: "Read" });
+const childTool = clone(base); childTool[1].parent_tool_use_id = "parent-call";
+const childAgentTool = clone(base); childAgentTool[1].parent_agent_id = "child-agent";
+const missingUuid = clone(base); delete missingUuid[0].uuid;
+const multipleInputs = clone(base); multipleInputs.splice(1, 0,
+  { type: "user", session_id: sessionId, uuid: "other-input", message: { content: "second input" } });
+const beforeInput = [base[1], base[0], base[2]];
+const invalid = [wrongSession, missingResult, wrongId, wrongName, wrongStatus, earlyResult,
+  duplicateResult, mixedInput, duplicateRequest, childTool, childAgentTool, missingUuid, multipleInputs,
+  beforeInput].map(messages => attempt(messages));
+const wrongInput = attempt(base, "0".repeat(64));
+const bodyBoundInput = attempt(base, bodySha);
+process.stdout.write(JSON.stringify({ receipt: attempt(base).value, invalid, wrongInput, bodyBoundInput }));
+'''
+    completed = subprocess.run(
+        [node, "--input-type=module", "-e", script, str(module_path), input_sha, body_sha],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    projected = json.loads(completed.stdout)
+    assert all(not case["ok"] and case["message"] == "Invalid SDK archive"
+               for case in projected["invalid"])
+    assert not projected["wrongInput"]["ok"]
+    assert not projected["bodyBoundInput"]["ok"]
+    tool_receipt = projected["receipt"]
+    calls = [("call-b", "mcp__bench__run_python"), ("call-a", "Read")]
+    statuses = {"call-b": "failed", "call-a": "completed"}
+    args = recording(tmp_path, "cc", tool_calls=calls, tool_statuses=statuses,
+                     tool_receipt=tool_receipt)
+    verified = verify_recording(**args, require_sdk_tool_receipts=True)
+    assert verified.audit.sdk_tool_receipt_sha == tool_receipt["sha256"]
+    assert verified.trial.run["sdk_tool_receipts_verified"] is True

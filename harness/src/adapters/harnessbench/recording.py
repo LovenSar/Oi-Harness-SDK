@@ -86,10 +86,14 @@ def _checked_end(client: str, manifest: bytes, path: Path, receipt: Receipt,
 
 
 def verify_recording(*, client: str, manifest: bytes, path: Path, receipt: Receipt,
-                     run: Mapping, grade: Mapping | None, archive: JournalEnd | SdkArchive) -> Recording:
+                     run: Mapping, grade: Mapping | None, archive: JournalEnd | SdkArchive,
+                     require_sdk_tool_receipts: bool = False) -> Recording:
     """Validate before constructing a Trial. An invalid recording is not a failed grade."""
+    if type(require_sdk_tool_receipts) is not bool:
+        raise ValueError("Invalid SDK tool receipt requirement")
     start = json.loads(manifest)
     summary = deepcopy(dict(run))
+    summary.pop("sdk_tool_receipts_verified", None)
     status = summary.get("status")
     if (client not in ("oi", "cc", "cherry") or not isinstance(start, dict)
             or start.get("side") != client or "sequence" in start or "initial_workspace" in start
@@ -104,6 +108,20 @@ def verify_recording(*, client: str, manifest: bytes, path: Path, receipt: Recei
             raise ValueError("OI journal mismatch")
     elif isinstance(archive, SdkArchive):
         _check_sdk(archive, start, summary, end)
+        has_tool_receipt = "tool_receipt" in archive.recovery
+        if has_tool_receipt:
+            tool_receipt = archive.recovery["tool_receipt"]
+            expected_receipt = dict(
+                version=1, session_sha=end.get("session"), input_sha=start.get("input_id"),
+                calls=audit.requests, sha256=audit.sdk_tool_receipt_sha,
+            )
+            if (audit.sdk_tool_receipt_sha is None or not isinstance(tool_receipt, Mapping)
+                    or set(tool_receipt) != set(expected_receipt)
+                    or not _matches(tool_receipt, **expected_receipt)):
+                raise ValueError("SDK tool receipt mismatch")
+            summary["sdk_tool_receipts_verified"] = True
+        elif require_sdk_tool_receipts:
+            raise ValueError("Missing SDK tool receipt")
     else:
         raise ValueError("Missing SDK archive")
     summary["archive_verified"] = True

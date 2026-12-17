@@ -237,6 +237,14 @@ OI 内核无需安装外部引擎。这里仅接入 Cherry 的 Claude 运行时�
 判题器、初始文件和最终产物的摘要仍由宿主独立复算。产物通过但终态为待核对时，
 `trial.artifact` 为真，`trial.clean` 为假。连续会话按下文的顺序规则另行核对。
 
+新普通编程批次在 SDK 会话关闭后调用 `getSessionMessages()` 回读顶层归档，
+再用 `projectArchivedTools(messages, {sessionId, inputSha})` 生成工具回执，
+放入 `SdkArchive.recovery.tool_receipt`。回执只包含 `version`、`session_sha`、
+`input_sha`、`calls` 和 `sha256`。调用 `verify_recording` 时传入
+`require_sdk_tool_receipts=True`。默认值仍为 `False`，历史 SDK 回执继续按旧入口核验。
+其中 `inputSha` 是该次顶层 SDK 输入 UUID 的 SHA-256。该归档入口适用于每个新会话仅一次评测输入。
+严格核验支持已登记的工具，工具结果所在的顶层消息只包含 `tool_result` 块。
+
 宿主将工具块、流事件、系统事件、钩子和已核对的结果传给 `Evidence.on_sdk_record`。
 每个会话创建一个 [`observeSdk(write)`](../../src/adapters/harnessbench/sdk_observer.mjs)，
 将 `hooks` 交给 SDK，将 `onMessage` 交给接入层。仅在 `submit` 返回后调用
