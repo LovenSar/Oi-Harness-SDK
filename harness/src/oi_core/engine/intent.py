@@ -44,10 +44,10 @@ def classify_response(
     """Return the one branch this response belongs to.
 
     Order is deliberate and mirrors the runtime: duplicate ids and a missing
-    assistant continuation are protocol violations; an incomplete response that
-    also carries tool calls is unusable; tool calls win over everything else;
-    then blocked, truncation, empty, and plain text. Changing this order changes
-    run semantics, so any reorder must be covered by a failing test first.
+    assistant continuation are protocol violations; an incomplete or truncated
+    response that carries tool calls is unusable; then valid tool calls win over
+    blocked, truncation, empty, and plain text. Changing this order changes run
+    semantics, so any reorder must be covered by a failing test first.
     """
     calls = response.tool_calls
     if duplicate_call_ids:
@@ -60,10 +60,13 @@ def classify_response(
             ResponseIntent.PROTOCOL_MISSING_HISTORY,
             reason="tool calls have no assistant continuation message",
         )
-    if calls and response.incomplete:
+    truncated = response.finish_reason in TRUNCATION_FINISH_REASONS
+    if calls and (response.incomplete or truncated):
         return IntentDecision(
             ResponseIntent.INCOMPLETE,
-            reason="incomplete response contained tool calls",
+            truncated=truncated,
+            reason=(response.finish_reason if truncated
+                    else "incomplete response contained tool calls"),
         )
     if calls:
         return IntentDecision(ResponseIntent.TOOLS)
@@ -72,7 +75,6 @@ def classify_response(
             ResponseIntent.BLOCKED,
             reason="model provider blocked or declined the response",
         )
-    truncated = response.finish_reason in TRUNCATION_FINISH_REASONS
     if response.incomplete or truncated:
         return IntentDecision(
             ResponseIntent.INCOMPLETE,

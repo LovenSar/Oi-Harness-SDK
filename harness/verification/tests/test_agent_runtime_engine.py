@@ -77,12 +77,13 @@ def call(call_id, name, **arguments):
     return ToolCall(call_id, name, arguments)
 
 
-def response(*calls, text="", history=None, incomplete=False):
+def response(*calls, text="", history=None, incomplete=False, finish_reason="stop"):
     return ModelResponse(
         text=text,
         tool_calls=tuple(calls),
         history_items=tuple(history or ({"role": "assistant", "content": text},)),
         incomplete=incomplete,
+        finish_reason=finish_reason,
     )
 
 
@@ -884,6 +885,42 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         result = run_with_allow_all(model, tools, []).run()
 
         self.assertEqual(result.status, RunStatus.INCOMPLETE)
+        self.assertEqual(tools.calls, [])
+
+    def test_truncated_tool_candidates_use_incomplete_rejection_path(self):
+        for finish_reason in ("length", "max_tokens"):
+            with self.subTest(finish_reason=finish_reason):
+                model = ScriptedModel(response(
+                    call("partial-read", "read_file", path="input.txt"),
+                    finish_reason=finish_reason,
+                ))
+                tools = RecordingTools(lambda _call: "safe read result")
+                events = []
+
+                result = run_with_allow_all(
+                    model, tools, [], tool_specs=SPECS,
+                    hooks=RuntimeHooks(on_event=events.append),
+                ).run()
+
+                self.assertEqual(result.status, RunStatus.INCOMPLETE)
+                self.assertEqual(tools.calls, [])
+                self.assertTrue(any(
+                    event.kind == "runtime_error"
+                    and event.payload.get("category") == "incomplete"
+                    for event in events
+                ))
+
+    def test_plain_text_truncation_continues_to_completion(self):
+        model = ScriptedModel(
+            response(text="partial answer", finish_reason="length"),
+            response(text="completed answer"),
+        )
+        tools = RecordingTools()
+
+        result = run_with_allow_all(model, tools, []).run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(len(model.requests), 2)
         self.assertEqual(tools.calls, [])
 
     def test_final_text_on_turn_limit_is_still_complete(self):

@@ -58,6 +58,26 @@ def test_truncated_finish_is_incomplete(finish):
     assert decision.truncated is True
 
 
+@pytest.mark.parametrize("finish", ["length", "max_tokens"])
+def test_truncated_finish_with_tools_is_incomplete(finish):
+    decision = classify_response(response("", (call(),), finish=finish))
+    assert decision.kind is ResponseIntent.INCOMPLETE
+    assert decision.truncated is True
+
+
+@pytest.mark.parametrize("finish", ["length", "max_tokens"])
+def test_truncated_finish_does_not_override_tool_protocol_errors(finish):
+    missing_history = classify_response(
+        response("", (call(),), history=False, finish=finish))
+    duplicate_id = classify_response(
+        response("", (call(),), finish=finish),
+        duplicate_call_ids=frozenset({"c1"}),
+    )
+
+    assert missing_history.kind is ResponseIntent.PROTOCOL_MISSING_HISTORY
+    assert duplicate_id.kind is ResponseIntent.PROTOCOL_DUPLICATE_CALL
+
+
 def test_unknown_finish_with_text_is_text():
     assert classify_response(response("done", finish="weird")).kind is ResponseIntent.TEXT
 
