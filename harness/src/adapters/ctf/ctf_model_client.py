@@ -51,6 +51,12 @@ _REQUEST_CTX: ContextVar[tuple[Any, float | None] | None] = ContextVar(
     "_ctf_model_request_ctx", default=None
 )
 _CATEGORY_TO_FAILURE_KIND = {"auth": "authentication"}
+_EMPTY_RESPONSE_RECOVERY = (
+    "[RUNTIME RECOVERY] The previous attempt ended without a visible tool call "
+    "or final answer. Keep the task, evidence, and reasoning rigor unchanged; "
+    "finish this response with one valid tool call, or a concise final answer "
+    "if the task is solved."
+)
 
 
 class LLMFailure(str):
@@ -490,8 +496,17 @@ class ModelClient:
                 )
                 ctx_token = _REQUEST_CTX.set((cancel_event, deadline))
                 try:
+                    request_messages = messages
+                    if (attempt > 0 and isinstance(last, LLMFailure)
+                            and last.kind == "incomplete_response"):
+                        request_messages = list(messages)
+                        request_messages.append({
+                            "role": "user",
+                            "content": _EMPTY_RESPONSE_RECOVERY,
+                        })
                     if reasoning_effort is None:
-                        content, err = once(messages, max_tokens, request_timeout)
+                        content, err = once(
+                            request_messages, max_tokens, request_timeout)
                     else:
                         attempt_effort = (
                             _lower_reasoning_effort(
@@ -499,7 +514,7 @@ class ModelClient:
                             if self._reasoning_downgrade else reasoning_effort
                         )
                         content, err = once(
-                            messages, max_tokens, request_timeout,
+                            request_messages, max_tokens, request_timeout,
                             reasoning_effort=attempt_effort)
                 except RequestCancelledError:
                     return "", "[CANCELLED]"

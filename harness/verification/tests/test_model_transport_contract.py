@@ -555,6 +555,31 @@ def test_model_client_strict_max_does_not_downgrade_after_empty_responses():
     assert efforts == ["max", "max", "max"]
 
 
+def test_model_client_recovers_an_empty_response_without_lowering_max():
+    responses = iter([
+        _reasoning_response(""),
+        _reasoning_response("answer"),
+    ])
+    payloads = []
+
+    def transport(_url, _token, _method, payload, _timeout, headers=None):
+        payloads.append(dict(payload))
+        return next(responses)
+
+    client = _reasoning_test_client(transport, retries=3)
+    original = [{"role": "user", "content": "task"}]
+    content, error = client.complete(original, max_tokens=128)
+
+    assert (content, error) == ("answer", None)
+    assert [payload["reasoning_effort"] for payload in payloads] == ["max", "max"]
+    assert payloads[0]["messages"] == original
+    assert len(payloads[1]["messages"]) == len(original) + 1
+    recovery = payloads[1]["messages"][-1]
+    assert recovery["role"] == "user"
+    assert "RUNTIME RECOVERY" in recovery["content"]
+    assert original == [{"role": "user", "content": "task"}]
+
+
 def test_model_client_legacy_downgrade_requires_explicit_opt_in():
     responses = iter([
         _reasoning_response(""),
