@@ -4,7 +4,10 @@ import unittest
 
 from oi_core.contracts import ModelResponse, RunStatus, ToolCall, ToolHookDecision
 from oi_core.engine import AgentRuntime, RuntimeHooks
-from oi_core.policy import AllowAllPolicy, ApprovalGrant, CapabilityPolicy, PolicyRequest
+from oi_core.policy import (
+    AllowAllPolicy, ApprovalGrant, CapabilityPolicy, PolicyRequest,
+    arguments_digest,
+)
 from oi_core.tools import TOOL_SPECS
 
 
@@ -284,6 +287,57 @@ class AgentRuntimeToolHookTests(unittest.TestCase):
         ).run()
         self.assertEqual(rejected.tool_results[0].status, "rejected")
         self.assertEqual(rejected.tool_results[0].name, "read_file")
+
+    def test_hook_replacement_is_normalized_before_reauthorization_and_execution(self):
+        class RecordingPolicy(AllowAllPolicy):
+            def __init__(self):
+                super().__init__()
+                self.authorized = []
+
+            def authorize(self, request):
+                self.authorized.append((dict(request.call.arguments),
+                                        arguments_digest(request.call)))
+                return super().authorize(request)
+
+        policy = RecordingPolicy()
+        tools = RecordingTools()
+        hook_arguments = []
+
+        def before_tool(context):
+            hook_arguments.append(context.arguments)
+            return ToolHookDecision(True, arguments={
+                "commands": '[{"command":"hook command","timeout":1.5}]',
+                "max_parallel": 2,
+            })
+
+        result = AgentRuntime(
+            ScriptedModel(
+                response(ToolCall("batch", "bash_batch", {
+                    "commands": '{"command":"model command","timeout":1.5}',
+                    "max_parallel": 4,
+                })),
+                response(text="done"),
+            ),
+            tools, [], policy=policy,
+            hooks=RuntimeHooks(before_tool=before_tool),
+        ).run()
+
+        assert result.tool_results[0].status == "completed"
+        assert hook_arguments[0]["commands"] == ({
+            "command": "model command", "timeout": 1.5,
+        },)
+        expected = {"commands": [{"command": "hook command", "timeout": 1.5}],
+                    "max_parallel": 2}
+        original = {"commands": [{"command": "model command", "timeout": 1.5}],
+                    "max_parallel": 4}
+        assert [item[0] for item in policy.authorized] == [
+            original, original, expected, expected,
+        ]
+        assert all(digest == arguments_digest(
+            ToolCall("batch", "bash_batch", arguments))
+            for arguments, digest in policy.authorized)
+        assert dict(tools.calls[0].arguments) == expected
+        assert policy.authorized[-1][1] == arguments_digest(tools.calls[0])
 
 
 if __name__ == "__main__":

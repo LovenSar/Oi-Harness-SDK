@@ -65,7 +65,8 @@ class MessageLedgerMixin:
         """Return one tool invocation with its arguments and result."""
         with self._lock:
             row = self._db.execute(
-                "SELECT call_id,ordinal,turn_id,name,arguments_json,state,result_json,"
+                "SELECT call_id,ordinal,turn_id,name,arguments_json,arguments_parse_status,"
+                "state,result_json,"
                 "started_at,completed_at FROM tool_invocations "
                 "WHERE run_id=? AND call_id=?", (run_id, call_id)).fetchone()
         if row is None:
@@ -74,6 +75,7 @@ class MessageLedgerMixin:
             return {"call_id": row["call_id"], "ordinal": row["ordinal"],
                     "turn_id": row["turn_id"], "name": row["name"],
                     "arguments": json.loads(row["arguments_json"]),
+                    "arguments_parse_status": row["arguments_parse_status"],
                     "state": row["state"],
                     "result": json.loads(row["result_json"]) if row["result_json"] else None,
                     "started_at": row["started_at"], "completed_at": row["completed_at"]}
@@ -194,7 +196,7 @@ class MessageLedgerMixin:
         with self._lock:
             rows = self._db.execute(
                 f"""SELECT i.run_id, i.call_id, i.ordinal, i.turn_id, i.name,
-                           i.arguments_json, i.state, i.result_json
+                            i.arguments_json, i.arguments_parse_status, i.state, i.result_json
                     FROM tool_invocations i
                     JOIN runs r ON r.id=i.run_id
                     WHERE r.session_id=? AND i.state IN ({placeholders})
@@ -208,6 +210,7 @@ class MessageLedgerMixin:
                     "ordinal": row["ordinal"], "turn_id": row["turn_id"],
                     "name": row["name"],
                     "arguments": json.loads(row["arguments_json"]),
+                    "arguments_parse_status": row["arguments_parse_status"],
                     "state": row["state"],
                     "result": json.loads(row["result_json"]) if row["result_json"] else None,
                 })
@@ -312,10 +315,12 @@ class MessageLedgerMixin:
                 (run_id,)).fetchone()[0]
             db.executemany("""INSERT INTO tool_invocations
                 (run_id, call_id, ordinal, turn_id, name, arguments_json,
-                 domain, domain_operation_id, state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'prepared')""",
+                 arguments_parse_status, domain, domain_operation_id, state)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared')""",
                            [(run_id, call.id, call_ordinal + index, turn_id, call.name,
-                             _json(dict(call.arguments)), call.domain,
+                              _json(dict(call.arguments)),
+                              "error" if call.argument_error else "success",
+                              call.domain,
                              call.domain_operation_id) for index, call in enumerate(calls)])
             db.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
 
@@ -469,6 +474,7 @@ class MessageLedgerMixin:
             return [{"call_id": row["call_id"], "ordinal": row["ordinal"],
                      "turn_id": row["turn_id"],
                      "name": row["name"], "arguments": json.loads(row["arguments_json"]),
+                     "arguments_parse_status": row["arguments_parse_status"],
                      "state": row["state"],
                      "result": json.loads(row["result_json"]) if row["result_json"] else None}
                     for row in rows]

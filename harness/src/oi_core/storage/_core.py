@@ -34,7 +34,7 @@ from ..storage_inputs import SessionInputStorageMixin
 from ..task_storage import TaskStorageMixin
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 
 
 class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
@@ -174,6 +174,8 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                     turn_id TEXT NOT NULL,
                     name TEXT NOT NULL,
                     arguments_json TEXT NOT NULL,
+                    arguments_parse_status TEXT CHECK(arguments_parse_status IS NULL OR
+                        arguments_parse_status IN ('success','error')),
                     domain TEXT NOT NULL DEFAULT '',
                     domain_operation_id TEXT NOT NULL DEFAULT '',
                     state TEXT NOT NULL,
@@ -188,6 +190,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                     call_id TEXT NOT NULL,
                     tool_name TEXT NOT NULL,
                     arguments_sha256 TEXT NOT NULL,
+                    approved_arguments_json TEXT,
                     workspace TEXT NOT NULL,
                     policy_version TEXT NOT NULL,
                     required_capabilities_json TEXT NOT NULL,
@@ -299,6 +302,8 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                     turn_id TEXT NOT NULL,
                     name TEXT NOT NULL,
                     arguments_json TEXT NOT NULL,
+                    arguments_parse_status TEXT CHECK(arguments_parse_status IS NULL OR
+                        arguments_parse_status IN ('success','error')),
                     domain TEXT NOT NULL DEFAULT '',
                     domain_operation_id TEXT NOT NULL DEFAULT '',
                     state TEXT NOT NULL,
@@ -315,7 +320,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 db.execute("INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,))
             elif versions[0][0] < SCHEMA_VERSION:
                 previous_version = versions[0][0]
-                if previous_version not in {1, 2, 3, 4, 5, 6, 7, 8, 9}:
+                if previous_version not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}:
                     raise RuntimeStoreError("runtime journal schema migration is unavailable")
                 run_columns = {row["name"] for row in
                                db.execute("PRAGMA table_info(runs)").fetchall()}
@@ -341,6 +346,21 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 if "domain_operation_id" not in invocation_columns:
                     db.execute("ALTER TABLE tool_invocations ADD COLUMN domain_operation_id "
                                "TEXT NOT NULL DEFAULT ''")
+                if "arguments_parse_status" not in invocation_columns:
+                    db.execute("ALTER TABLE tool_invocations ADD COLUMN arguments_parse_status "
+                               "TEXT CHECK(arguments_parse_status IS NULL OR "
+                               "arguments_parse_status IN ('success','error'))")
+                archive_invocation_columns = {row["name"] for row in
+                    db.execute("PRAGMA table_info(tool_invocations_archive)").fetchall()}
+                if "arguments_parse_status" not in archive_invocation_columns:
+                    db.execute("ALTER TABLE tool_invocations_archive ADD COLUMN "
+                               "arguments_parse_status TEXT CHECK(arguments_parse_status IS NULL OR "
+                               "arguments_parse_status IN ('success','error'))")
+                approval_columns = {row["name"] for row in
+                                    db.execute("PRAGMA table_info(approval_requests)").fetchall()}
+                if "approved_arguments_json" not in approval_columns:
+                    db.execute("ALTER TABLE approval_requests ADD COLUMN "
+                               "approved_arguments_json TEXT")
                 event_columns = db.execute("PRAGMA table_info(events)").fetchall()
                 run_id_column = next(
                     (row for row in event_columns if row["name"] == "run_id"), None)

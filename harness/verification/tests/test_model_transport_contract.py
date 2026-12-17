@@ -11,14 +11,31 @@ import pytest
 from adapters.ctf.mcp_http import MCPHttpClient, MCPHttpError, MCPSessionError
 from adapters.ctf import ctf_model_client
 from adapters.ctf.ctf_model_client import ModelClient
+from adapters.model.anthropic_messages import AnthropicMessagesAdapter
+from adapters.model.openai_chat import OpenAIChatAdapter
+from oi_core.contracts import ModelResponse, ToolResult
+from oi_core.engine import AgentRuntime
 from oi_core.orchestration import commander as commander_mod
 from oi_core.orchestration.commander import Commander, CommanderConfig, CommanderError
+from oi_core.policy import AllowAllPolicy
 from oi_core.transport import HTTP_TIMING, close_pooled_clients, dumps_bytes, loads
 
 
 class _ContractServer(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
+
+
+def _model_adapter(adapter_type, chunks=()):
+    adapter = object.__new__(adapter_type)
+    adapter.model = "local-fixture"
+    adapter.calls = 0
+    adapter.input_tokens = 0
+    adapter.output_tokens = 0
+    adapter.last_ttft = None
+    adapter._stream_chunks = lambda _payload, cancel_event=None: iter(chunks)
+    adapter._emit_delta = lambda *_args: None
+    return adapter
 
 
 @pytest.fixture
@@ -610,3 +627,217 @@ def test_mcp_http_expired_session_reinitializes_idempotent_only(
         client.call_tool("echo", {"x": 1})
     assert caught.value.session_invalid is True
     assert len(state["requests"]) == before_calls + 1
+
+
+def _openai_arguments_response(raw: str, streaming: bool):
+    adapter = _model_adapter(OpenAIChatAdapter)
+    call_item = {
+        "id": "openai-call", "type": "function",
+        "function": {"name": "read_file", "arguments": raw},
+    }
+    if streaming:
+        chunk = {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, **call_item},
+        ]}, "finish_reason": "tool_calls"}]}
+        adapter._stream_chunks = lambda _payload, cancel_event=None: iter([chunk])
+        return adapter._stream_response({}, time.monotonic())
+    return adapter._response_from_blocking({
+        "choices": [{"message": {"tool_calls": [call_item]}}],
+    }, 0.01)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(("raw", "problem"), [
+    ("{}", ""),
+    ("", "incomplete or invalid JSON"),
+    ('{"path":', "incomplete or invalid JSON"),
+    ("[]", "received array"),
+    ("null", "received null"),
+    ("7", "received number"),
+    ('"text"', "received string"),
+])
+def test_openai_tool_arguments_distinguish_objects_syntax_and_scalars(
+        streaming, raw, problem):
+    response = _openai_arguments_response(raw, streaming)
+    call, = response.tool_calls
+    if problem:
+        assert problem in call.argument_error
+        assert call.arguments == {}
+    else:
+        assert call.argument_error == ""
+        assert call.arguments == {}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_openai_missing_arguments_remains_distinct_from_empty_json(streaming):
+    adapter = _model_adapter(OpenAIChatAdapter)
+    item = {"id": "openai-call", "type": "function",
+            "function": {"name": "read_file"}}
+    if streaming:
+        chunk = {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, **item},
+        ]}, "finish_reason": "tool_calls"}]}
+        adapter._stream_chunks = lambda _payload, cancel_event=None: iter([chunk])
+        response = adapter._stream_response({}, time.monotonic())
+    else:
+        response = adapter._response_from_blocking({
+            "choices": [{"message": {"tool_calls": [item]}}],
+        }, 0.01)
+    call, = response.tool_calls
+    assert call.argument_error == "" and call.arguments == {}
+
+
+def _anthropic_stream_arguments_response(raw: str):
+    adapter = _model_adapter(AnthropicMessagesAdapter)
+    chunks = [
+        {"type": "content_block_start", "index": 0,
+         "content_block": {"type": "tool_use", "id": "anthropic-call", "name": "read_file"}},
+        {"type": "content_block_delta", "index": 0,
+         "delta": {"type": "input_json_delta", "partial_json": raw}},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+    ]
+    adapter._stream_chunks = lambda _payload, cancel_event=None: iter(chunks)
+    return adapter._stream_response({}, time.monotonic())
+
+
+@pytest.mark.parametrize(("raw", "problem"), [
+    ("{}", ""),
+    ("", "incomplete or invalid JSON"),
+    ('{"path":', "incomplete or invalid JSON"),
+    ("[]", "received array"),
+    ("null", "received null"),
+    ("7", "received number"),
+    ('"text"', "received string"),
+])
+def test_anthropic_streaming_tool_input_distinguishes_objects_syntax_and_scalars(
+        raw, problem):
+    response = _anthropic_stream_arguments_response(raw)
+    call, = response.tool_calls
+    if problem:
+        assert problem in call.argument_error
+        assert call.arguments == {}
+    else:
+        assert call.argument_error == ""
+        assert call.arguments == {}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_anthropic_missing_tool_input_remains_distinct_from_empty_text(streaming):
+    adapter = _model_adapter(AnthropicMessagesAdapter)
+    if streaming:
+        chunks = [
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "tool_use", "id": "anthropic-call",
+                               "name": "read_file"}},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+        ]
+        adapter._stream_chunks = lambda _payload, cancel_event=None: iter(chunks)
+        response = adapter._stream_response({}, time.monotonic())
+    else:
+        response = adapter._from_message({
+            "content": [{"type": "tool_use", "id": "anthropic-call",
+                         "name": "read_file"}],
+            "stop_reason": "tool_use",
+        }, 0.01, False)
+    call, = response.tool_calls
+    assert call.argument_error == "" and call.arguments == {}
+
+
+@pytest.mark.parametrize(("value", "problem"), [
+    ({}, ""),
+    ([], "received array"),
+    (None, "received null"),
+    (9, "received number"),
+    ("text", "received string"),
+    ("{", "received string"),
+])
+def test_anthropic_nonstream_tool_input_requires_a_json_object(value, problem):
+    adapter = _model_adapter(AnthropicMessagesAdapter)
+    response = adapter._from_message({
+        "content": [{"type": "tool_use", "id": "anthropic-call",
+                     "name": "read_file", "input": value}],
+        "stop_reason": "tool_use",
+    }, 0.01, False)
+    call, = response.tool_calls
+    if problem:
+        assert problem in call.argument_error
+        assert call.arguments == {}
+    else:
+        assert call.argument_error == ""
+        assert call.arguments == {}
+
+
+def test_valid_custom_raw_argument_is_not_a_parse_error():
+    response = _openai_arguments_response('{"_raw":"valid user value"}', False)
+    call, = response.tool_calls
+    assert call.argument_error == ""
+    assert call.arguments == {"_raw": "valid user value"}
+
+
+def test_provider_tool_receipts_preserve_identity_output_and_error_state():
+    result = ToolResult("call-1", "read_file", "original output", "failed",
+                        "original error", side_effect_unknown=True)
+    openai = _model_adapter(OpenAIChatAdapter)
+    receipt, = openai.format_tool_results([result])
+    assert receipt["tool_call_id"] == "call-1"
+    assert receipt["content"] == "original output"
+    assert receipt["is_error"] is True
+
+    system, messages = AnthropicMessagesAdapter._convert_messages([
+        {"role": "assistant", "tool_calls": [{
+            "id": "call-1", "function": {"name": "read_file", "arguments": "{}"},
+        }]},
+        {"role": "tool", "tool_call_id": receipt["tool_call_id"],
+         "content": receipt["content"], "is_error": receipt["is_error"]},
+    ])
+    assert system == []
+    tool_use, = messages[0]["content"]
+    tool_result, = messages[1]["content"]
+    assert tool_use["id"] == tool_result["tool_use_id"] == "call-1"
+    assert tool_result["content"] == "original output"
+    assert tool_result["is_error"] is True
+
+
+def test_mixed_provider_batch_returns_one_paired_result_per_call():
+    adapter = _model_adapter(OpenAIChatAdapter)
+    response = adapter._response_from_blocking({
+        "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [
+            {"id": "bad-call", "function": {"name": "read_file", "arguments": "{"}},
+            {"id": "good-call", "function": {
+                "name": "read_file", "arguments": '{"path":"fixture.txt"}',
+            }},
+        ]}}],
+    }, 0.01)
+
+    class Model:
+        def __init__(self):
+            self.responses = [response, ModelResponse(text="done")]
+
+        def complete(self, _messages):
+            return self.responses.pop(0)
+
+        @staticmethod
+        def format_tool_results(results):
+            return tuple({"role": "tool", "tool_call_id": item.call_id,
+                          "content": item.model_content,
+                          "is_error": item.status != "completed"}
+                         for item in results)
+
+    class Tools:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, call):
+            self.calls.append(call)
+            return "fixture contents"
+
+    tools = Tools()
+    result = AgentRuntime(Model(), tools, [], policy=AllowAllPolicy()).run()
+
+    assert [item.call_id for item in result.tool_results] == ["bad-call", "good-call"]
+    assert result.tool_results[0].status == "rejected"
+    assert "complete JSON object" in result.tool_results[0].error
+    assert result.tool_results[0].output == result.tool_results[0].error
+    assert result.tool_results[0].side_effect_unknown is False
+    assert result.tool_results[1].status == "completed"
+    assert [call.id for call in tools.calls] == ["good-call"]

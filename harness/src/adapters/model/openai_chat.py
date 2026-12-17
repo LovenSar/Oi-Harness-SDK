@@ -21,7 +21,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import httpx
 
-from oi_core.contracts import ModelResponse, ToolCall, ToolResult
+from oi_core.contracts import ModelResponse, ToolCall, ToolResult, _decode_tool_arguments
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.model_capabilities import (
     ModelCapabilities,
@@ -48,6 +48,7 @@ from oi_core.transport import (
     sleep_with_cancel,
     stream_request,
 )
+from oi_core.tools import tool_input_json_schema
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MODEL = "group/auto-balance"
@@ -164,25 +165,28 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Build OpenAI function schemas from kernel ToolSpec objects."""
     schemas: list[dict[str, Any]] = []
     for name, spec in specs.items():
-        properties = {}
-        for field in (*spec.required, *spec.optional):
-            numeric = field in INTEGER_ARGUMENTS and field not in spec.required
-            entry = {"type": "integer" if numeric else "string"}
-            if field in getattr(spec, "array_fields", ()):
-                entry = {"type": "array", "items": {}}
-            elif field in ARGUMENT_DESCRIPTIONS and (field not in INTEGER_ARGUMENTS or numeric):
-                entry["description"] = ARGUMENT_DESCRIPTIONS[field]
-            properties[field] = entry
+        parameters = tool_input_json_schema(spec)
+        if parameters is None:
+            properties = {}
+            for field in (*spec.required, *spec.optional):
+                numeric = field in INTEGER_ARGUMENTS and field not in spec.required
+                entry = {"type": "integer" if numeric else "string"}
+                if field in getattr(spec, "array_fields", ()):
+                    entry = {"type": "array", "items": {}}
+                elif field in ARGUMENT_DESCRIPTIONS and (field not in INTEGER_ARGUMENTS or numeric):
+                    entry["description"] = ARGUMENT_DESCRIPTIONS[field]
+                properties[field] = entry
+            parameters = {
+                "type": "object",
+                "properties": properties,
+                "required": list(spec.required),
+            }
         schemas.append({
             "type": "function",
             "function": {
                 "name": name,
                 "description": TOOL_DESCRIPTIONS.get(name, name),
-                "parameters": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": list(spec.required),
-                },
+                "parameters": parameters,
             },
         })
     return schemas
@@ -1142,7 +1146,10 @@ class OpenAIChatAdapter:
                                 next_tool_index += 1
 
                         last_tool_index = index
-                        entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                        entry = calls.setdefault(index, {
+                            "id": "", "name": "", "arguments": "",
+                            "arguments_received": False,
+                        })
                         if item.get("id"):
                             entry["id"] = str(item["id"])
                             call_id_to_index[entry["id"]] = index
@@ -1151,6 +1158,8 @@ class OpenAIChatAdapter:
                                 if first_chunk_at is None:
                                     first_chunk_at = chunk_received_at
                                 entry["name"] += str(function["name"])
+                            if "arguments" in function:
+                                entry["arguments_received"] = True
                             if function.get("arguments"):
                                 if first_chunk_at is None:
                                     first_chunk_at = chunk_received_at
@@ -1163,7 +1172,9 @@ class OpenAIChatAdapter:
         reasoning = _clean_text("".join(reasoning_parts))
         tool_calls = self._parse_tool_calls([
             {"id": entry["id"] or f"call_{index}", "type": "function",
-             "function": {"name": entry["name"], "arguments": entry["arguments"]}}
+             "function": {"name": entry["name"], **(
+                 {"arguments": entry["arguments"]}
+                 if entry["arguments_received"] else {})}}
             for index, entry in sorted(calls.items()) if entry["name"]])
         self.last_payload = {"streamed": True}
         return self._assemble(
@@ -1236,21 +1247,19 @@ class OpenAIChatAdapter:
             if not isinstance(item, Mapping):
                 continue
             function = item.get("function") or {}
+            if not isinstance(function, Mapping):
+                continue
             name = str(function.get("name") or "")
             if not name:
                 continue
-            arguments = function.get("arguments")
-            if isinstance(arguments, str):
-                try:
-                    arguments = loads(arguments or "{}")
-                except ValueError:
-                    arguments = {"_raw": arguments}
-            if not isinstance(arguments, Mapping):
-                arguments = {}
+            raw_arguments = function.get("arguments")
+            arguments, argument_error = _decode_tool_arguments(
+                raw_arguments, decoder=loads if isinstance(raw_arguments, str) else None,
+                missing="arguments" not in function)
             calls.append(ToolCall(
                 id=str(item.get("id") or f"call_{index}"),
                 name=name, arguments=dict(arguments), ordinal=index,
-                native=dict(item)))
+                native=dict(item), argument_error=argument_error))
         return tuple(calls)
 
     @staticmethod

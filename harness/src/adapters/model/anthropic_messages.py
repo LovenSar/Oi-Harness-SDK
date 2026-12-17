@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
-from oi_core.contracts import ToolCall
+from oi_core.contracts import ToolCall, _decode_tool_arguments
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 from oi_core.transport import loads
 
@@ -291,14 +291,12 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     blocks.append({"type": "text", "text": text})
             for call in message.get("tool_calls") or []:
                 function = call.get("function") or {}
-                arguments = function.get("arguments")
-                if isinstance(arguments, str):
-                    try:
-                        arguments = loads(arguments or "{}")
-                    except ValueError:
-                        arguments = {"_raw": arguments}
-                if not isinstance(arguments, Mapping):
-                    arguments = {}
+                if not isinstance(function, Mapping):
+                    continue
+                raw_arguments = function.get("arguments")
+                arguments, _argument_error = _decode_tool_arguments(
+                    raw_arguments, decoder=loads if isinstance(raw_arguments, str) else None,
+                    missing="arguments" not in function)
                 blocks.append({
                     "type": "tool_use",
                     "id": str(call.get("id") or ""),
@@ -407,12 +405,13 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
             elif kind == "thinking":
                 reasoning_parts.append(str(block.get("thinking") or ""))
             elif kind == "tool_use":
-                arguments = block.get("input")
+                arguments, argument_error = _decode_tool_arguments(
+                    block.get("input"), missing="input" not in block)
                 calls.append(ToolCall(
                     id=str(block.get("id") or f"call_{index}"),
                     name=str(block.get("name") or ""),
-                    arguments=dict(arguments) if isinstance(arguments, Mapping) else {},
-                    ordinal=index, native=dict(block)))
+                    arguments=arguments, ordinal=index, native=dict(block),
+                    argument_error=argument_error))
         return self._assemble(
             text="".join(text_parts), reasoning="".join(reasoning_parts),
             tool_calls=tuple(calls),
@@ -475,6 +474,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                         "id": str(block.get("id") or ""),
                         "name": str(block.get("name") or ""),
                         "json": "",
+                        "json_received": False,
                     }
                 elif kind == "content_block_delta":
                     index = int(chunk.get("index") or 0)
@@ -486,7 +486,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                         )
                     target = blocks.setdefault(index, {"type": "text", "text": "",
                                                        "thinking": "", "id": "",
-                                                       "name": "", "json": ""})
+                                                       "name": "", "json": "",
+                                                       "json_received": False})
                     delta_type = delta.get("type")
                     if delta_type == "text_delta":
                         piece = str(delta.get("text") or "")
@@ -501,6 +502,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                             emitted_partial = True
                             self._emit_delta("reasoning", piece)
                     elif delta_type == "input_json_delta":
+                        target["json_received"] = True
                         target["json"] += str(delta.get("partial_json") or "")
                     elif delta_type == "citations_delta":
                         citation = delta.get("citation")
@@ -529,15 +531,13 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 reasoning_parts.append(block["thinking"])
             elif block.get("type") == "tool_use":
                 raw = block.get("json") or ""
-                try:
-                    arguments = loads(raw) if raw else {}
-                except ValueError:
-                    arguments = {"_raw": raw}
+                arguments, argument_error = _decode_tool_arguments(
+                    raw, decoder=loads, missing=not block.get("json_received", False))
                 calls.append(ToolCall(
                     id=block.get("id") or f"call_{index}",
                     name=block.get("name") or "",
-                    arguments=arguments if isinstance(arguments, Mapping) else {},
-                    ordinal=index))
+                    arguments=arguments, ordinal=index,
+                    argument_error=argument_error))
         self.last_payload = {"streamed": True, "stop_reason": stop_reason}
         fields = _usage_fields(usage, citations)
         fields["extra_metrics"].update(clock.metrics(started))

@@ -10,6 +10,8 @@ import threading
 import time
 
 import pytest
+from pydantic import BaseModel, ConfigDict, field_validator
+from typing_extensions import Literal, TypedDict
 
 from oi_core.contracts import ProtocolError, ToolCall, ToolHookDecision, ToolResult
 from oi_core.engine.tools import ToolExecutionMixin, _ScopedCancel
@@ -20,7 +22,47 @@ from oi_core.policy import (
     PolicyRequest,
     arguments_digest,
 )
-from oi_core.tools._core import TOOL_SPECS, ToolEffect, ToolSpec
+from oi_core.tools._core import (
+    TOOL_SPECS, ToolEffect, ToolInputContract, ToolSpec,
+)
+
+
+class _DeclaredToolArgument(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    tool: Literal["payload"]
+
+
+class _NormalizedToolArgument(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    value: Literal["initial-normalized", "hook-normalized"]
+
+
+def _increment(value):
+    return value + 1
+
+
+def _raise_validator(_value):
+    raise RuntimeError("validator-private-detail")
+
+
+class _IncrementedArgument(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    value: int
+
+    @field_validator("value")
+    @classmethod
+    def increment_value(cls, value):
+        return _increment(value)
+
+
+class _FailingValidatorArgument(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    value: int
+
+    @field_validator("value")
+    @classmethod
+    def fail_value(cls, value):
+        return _raise_validator(value)
 
 
 class _Hooks:
@@ -40,7 +82,8 @@ class _Journal:
         self.fail = fail
         self.requests: list[tuple[str, PolicyAction]] = []
 
-    def record_approval_request(self, session_id, run_id, call, decision):
+    def record_approval_request(self, session_id, run_id, call, decision,
+                                *, original_arguments=None):
         if self.fail:
             raise OSError("disk full")
         self.requests.append((call.id, decision.action))
@@ -199,6 +242,167 @@ def test_preflight_rejects_wrong_required_type_for_custom_spec():
     assert "path must be text" in result.error
 
 
+def test_custom_tool_argument_is_validated_and_preserved_separately_from_tool_name():
+    class RecordingPolicy(AllowAllPolicy):
+        def __init__(self):
+            super().__init__()
+            self.arguments = []
+
+        def authorize(self, request):
+            self.arguments.append(dict(request.call.arguments))
+            return super().authorize(request)
+
+    policy = RecordingPolicy()
+    tools = _Tools(lambda call: call.arguments["tool"])
+    spec = ToolSpec(
+        "custom", input_contract=ToolInputContract(_DeclaredToolArgument))
+    host = _Host(specs={"custom": spec}, policy=policy, tools=tools)
+    results = host._execute_calls([
+        _call(name="custom", arguments={"tool": "payload"}),
+    ])
+
+    assert results[0].status == "completed"
+    assert results[0].output == "payload"
+    assert policy.arguments and all(
+        arguments == {"tool": "payload"} for arguments in policy.arguments)
+    assert dict(tools.calls[0].arguments) == {"tool": "payload"}
+
+    extra = _Host(specs={"custom": ToolSpec("custom", ("path",))})
+    rejected, _ = extra._preflight(_call(
+        name="custom", arguments={"path": "x", "tool": "shadowed"}))
+    assert rejected.status == "rejected"
+    assert "unexpected argument(s) for custom: tool" in rejected.error
+
+
+def test_non_idempotent_normalizer_runs_once_and_hook_arguments_are_rechecked():
+    class RecordingPolicy(AllowAllPolicy):
+        def __init__(self):
+            super().__init__()
+            self.arguments = []
+
+        def authorize(self, request):
+            self.arguments.append(dict(request.call.arguments))
+            return super().authorize(request)
+
+    def make_normalizer(observed):
+        def normalize(arguments):
+            observed.append(dict(arguments))
+            values = {
+                "initial": "initial-normalized",
+                "hook": "hook-normalized",
+                "illegal": "invalid",
+                # A second normalization would conceal the invalid hook value.
+                "invalid": "hook-normalized",
+            }
+            return {"value": values.get(arguments.get("value"), "invalid")}
+        return normalize
+
+    normalized_inputs = []
+    spec = ToolSpec(
+        "normalize_once",
+        input_contract=ToolInputContract(
+            _NormalizedToolArgument, make_normalizer(normalized_inputs)))
+    policy = RecordingPolicy()
+    tools = _Tools(lambda call: call.arguments["value"])
+    hooks = _Hooks(lambda name, *_args: (
+        ToolHookDecision(allow=True, arguments={"value": "hook"})
+        if name == "before_tool" else ToolHookDecision(allow=True)))
+    host = _Host(specs={"normalize_once": spec}, policy=policy,
+                 hooks=hooks, tools=tools)
+    completed, = host._execute_calls([
+        _call(name="normalize_once", arguments={"value": "initial"}),
+    ])
+
+    assert completed.status == "completed"
+    assert completed.output == "hook-normalized"
+    assert normalized_inputs == [{"value": "initial"}, {"value": "hook"}]
+    assert {"value": "initial-normalized"} in policy.arguments
+    assert {"value": "hook-normalized"} in policy.arguments
+    assert dict(tools.calls[0].arguments) == {"value": "hook-normalized"}
+
+    invalid_inputs = []
+    invalid_spec = ToolSpec(
+        "normalize_once",
+        input_contract=ToolInputContract(
+            _NormalizedToolArgument, make_normalizer(invalid_inputs)))
+    invalid_policy = RecordingPolicy()
+    invalid_tools = _Tools()
+    invalid_hooks = _Hooks(lambda name, *_args: (
+        ToolHookDecision(allow=True, arguments={"value": "illegal"})
+        if name == "before_tool" else ToolHookDecision(allow=True)))
+    invalid_host = _Host(
+        specs={"normalize_once": invalid_spec}, policy=invalid_policy,
+        hooks=invalid_hooks, tools=invalid_tools)
+    rejected, = invalid_host._execute_calls([
+        _call("invalid", "normalize_once", {"value": "initial"}),
+    ])
+
+    assert rejected.status == "rejected"
+    assert invalid_inputs == [{"value": "initial"}, {"value": "illegal"}]
+    assert invalid_policy.arguments and all(
+        arguments == {"value": "initial-normalized"}
+        for arguments in invalid_policy.arguments)
+    assert invalid_tools.calls == []
+
+
+def test_adapter_validated_arguments_reach_policy_and_executor():
+    class RecordingPolicy(AllowAllPolicy):
+        def __init__(self):
+            super().__init__()
+            self.arguments = []
+
+        def authorize(self, request):
+            self.arguments.append(dict(request.call.arguments))
+            return super().authorize(request)
+
+    policy = RecordingPolicy()
+    tools = _Tools(lambda call: str(call.arguments["value"]))
+    host = _Host(
+        specs={"increment": ToolSpec(
+            "increment", input_contract=ToolInputContract(_IncrementedArgument))},
+        policy=policy, tools=tools)
+
+    result, = host._execute_calls([
+        _call(name="increment", arguments={"value": 4}),
+    ])
+
+    assert result.status == "completed"
+    assert result.output == "5"
+    assert policy.arguments and all(arguments == {"value": 5}
+                                    for arguments in policy.arguments)
+    assert dict(tools.calls[0].arguments) == {"value": 5}
+
+
+def test_normalizer_and_validator_exceptions_are_safe_and_batch_local():
+    def fail_normalizer(_arguments):
+        raise RuntimeError("normalizer-private-detail")
+
+    specs = {
+        "normalizer_failure": ToolSpec(
+            "normalizer_failure",
+            input_contract=ToolInputContract(_NormalizedToolArgument, fail_normalizer)),
+        "validator_failure": ToolSpec(
+            "validator_failure",
+            input_contract=ToolInputContract(_FailingValidatorArgument)),
+        "ok": ToolSpec("ok", required=("path",)),
+    }
+    tools = _Tools()
+    host = _Host(specs=specs, tools=tools)
+
+    results = host._execute_calls([
+        _call("normalizer", "normalizer_failure", {"value": "value"}),
+        _call("validator", "validator_failure", {"value": 2}),
+        _call("ok", "ok", {"path": "safe"}),
+    ])
+
+    assert [result.status for result in results] == [
+        "rejected", "rejected", "completed"]
+    assert "normalization failed" in results[0].error
+    assert "validation failed" in results[1].error
+    assert "private-detail" not in results[0].error + results[1].error
+    assert [call.id for call in tools.calls] == ["ok"]
+
+
 def test_custom_arrays_are_declared_and_follow_normal_preflight_policy():
     spec = ToolSpec("convert", ("rows", "format"), ("columns",),
                     array_fields=("rows", "columns"))
@@ -214,6 +418,75 @@ def test_custom_arrays_are_declared_and_follow_normal_preflight_policy():
     denied = _Host(specs={"convert": spec}, policy=_FixedPolicy(PolicyAction.DENY))
     result, _ = denied._preflight(call)
     assert result.status == "rejected"
+
+
+def test_compatibility_normalization_is_shared_by_policy_and_execution():
+    class RecordingPolicy(AllowAllPolicy):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
+        def authorize(self, request):
+            self.calls.append((dict(request.call.arguments),
+                               arguments_digest(request.call)))
+            return super().authorize(request)
+
+    policy = RecordingPolicy()
+    tools = _Tools()
+    observed = []
+
+    def hook(name, context):
+        if name != "before_tool":
+            return ToolHookDecision(allow=True)
+        observed.append(dict(context.arguments))
+        return ToolHookDecision(allow=True, arguments={
+            "commands": '[{"command":"second","timeout":1.5}]',
+            "max_parallel": 2,
+        })
+
+    host = _Host(policy=policy, hooks=_Hooks(hook), tools=tools)
+    call = ToolCall("batch", "bash_batch", {
+        "commands": '{"command":"first","timeout":1.5}',
+        "max_parallel": 4,
+    })
+    result, = host._execute_calls([call])
+
+    assert result.status == "completed"
+    assert observed == [{"commands": ({"command": "first", "timeout": 1.5},),
+                         "max_parallel": 4}]
+    original = {"commands": [{"command": "first", "timeout": 1.5}],
+                "max_parallel": 4}
+    replacement = {"commands": [{"command": "second", "timeout": 1.5}],
+                   "max_parallel": 2}
+    assert [entry[0] for entry in policy.calls] == [
+        original, original, replacement, replacement,
+    ]
+    assert len(tools.calls) == 1
+    assert dict(tools.calls[0].arguments) == policy.calls[-1][0]
+    assert all(digest == arguments_digest(ToolCall("batch", "bash_batch", arguments))
+               for arguments, digest in policy.calls)
+    assert policy.calls[-1][1] == arguments_digest(tools.calls[0])
+
+
+def test_input_parse_error_and_valid_custom_raw_keep_mixed_batch_pairing():
+    tools = _Tools()
+    host = _Host(specs={"custom": ToolSpec("custom", optional=("_raw",))},
+                 tools=tools)
+    malformed = ToolCall(
+        "bad-call", "custom", {}, argument_error=(
+            "Error: tool arguments contain incomplete or invalid JSON. "
+            "Return a complete JSON object."))
+    legitimate_raw = ToolCall("raw-call", "custom", {"_raw": "application value"})
+
+    results = host._execute_calls([malformed, legitimate_raw])
+
+    assert [item.call_id for item in results] == ["bad-call", "raw-call"]
+    assert results[0].status == "rejected" and "complete JSON object" in results[0].error
+    assert results[0].output == results[0].error
+    assert results[0].side_effect_unknown is False
+    assert results[1].status == "completed"
+    assert [call.id for call in tools.calls] == ["raw-call"]
+    assert tools.calls[0].arguments["_raw"] == "application value"
 
 
 @pytest.mark.parametrize("fields", ["rows", ("missing",), ("rows", "rows"), (1,)])
@@ -669,10 +942,10 @@ def test_late_approval_stops_parallel_peer_before_approval_record_is_written():
     checks = {"c1": 0, "c2": 0}
 
     class Journal(_Journal):
-        def record_approval_request(self, *args):
+        def record_approval_request(self, *args, **kwargs):
             recorder_entered.set()
             assert peer_finished.wait(3)
-            super().record_approval_request(*args)
+            super().record_approval_request(*args, **kwargs)
 
     class Policy(_FixedPolicy):
         def authorize(self, request):

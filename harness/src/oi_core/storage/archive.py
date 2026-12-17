@@ -28,7 +28,7 @@ _MESSAGE_COLUMNS = ["session_id", "ordinal", "run_id", "source", "message_json",
 _EVENT_COLUMNS = ["session_id", "sequence", "event_id", "run_id", "turn_id", "kind",
                   "payload_json", "created_at"]
 _INVOCATION_COLUMNS = ["run_id", "call_id", "ordinal", "turn_id", "name", "arguments_json",
-                       "domain", "domain_operation_id", "state", "result_json",
+                       "arguments_parse_status", "domain", "domain_operation_id", "state", "result_json",
                        "started_at", "completed_at"]
 
 _ARCHIVE_SPECS: dict[str, dict[str, Any]] = {

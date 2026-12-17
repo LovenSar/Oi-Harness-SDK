@@ -8,9 +8,12 @@ see a normalized argument.
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
-from oi_core.tools import validate_tool_call
+from adapters.model.openai_chat import tool_schemas
+from oi_core.tools import TOOL_SPECS, validate_tool_call
 
 
 class DispatchRuleTests(unittest.TestCase):
@@ -222,6 +225,67 @@ class BashBatchRuleTests(unittest.TestCase):
                     "tool": "bash_batch", "commands": ["id"],
                     "max_parallel": parallel}), message)
 
+    def test_batch_schema_matches_runtime_shapes_and_limits(self):
+        schemas = {item["function"]["name"]: item["function"]["parameters"]
+                   for item in tool_schemas({
+                       "bash_batch": TOOL_SPECS["bash_batch"],
+                       "read_files": TOOL_SPECS["read_files"],
+                   })}
+        batch = schemas["bash_batch"]
+        assert batch["properties"]["max_parallel"]["type"] == "integer"
+        assert batch["properties"]["max_parallel"]["minimum"] == 1
+        assert batch["properties"]["max_parallel"]["maximum"] == 8
+        assert batch["properties"]["commands"]["type"] == "array"
+        assert batch["properties"]["commands"]["minItems"] == 1
+        assert batch["properties"]["commands"]["maxItems"] == 8
+        item_shapes = batch["properties"]["commands"]["items"]["anyOf"]
+        assert {item.get("type") for item in item_shapes} == {"string", None}
+        text_shape = next(item for item in item_shapes if item.get("type") == "string")
+        assert text_shape["minLength"] == 1 and text_shape["pattern"] == r"\S"
+        command_object = batch["$defs"]["_BatchCommand"]
+        assert command_object["required"] == ["command"]
+        assert command_object["properties"]["command"]["pattern"] == r"\S"
+        timeout_shapes = command_object["properties"]["timeout"]["anyOf"]
+        assert all(item["minimum"] == 1 and item["maximum"] == 300
+                   for item in timeout_shapes)
+
+        paths = schemas["read_files"]["properties"]["paths"]
+        assert paths["type"] == "array" and paths["maxItems"] == 20
+        path_shapes = paths["items"]["anyOf"]
+        assert {item.get("type") for item in path_shapes} == {"string", None}
+        assert next(item for item in path_shapes if item.get("type") == "string")["pattern"] == r"\S"
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "bash_batch", "commands": ["   "], "max_parallel": 4}))
+        self.assertIsNotNone(validate_tool_call({"tool": "read_files", "paths": ["\t"]}))
+
+    def test_batch_compatibility_forms_are_normalized_before_validation(self):
+        commands = (
+            ("id", ["id"]),
+            (json.dumps([{"command": "id", "timeout": 1.5}]),
+             [{"command": "id", "timeout": 1.5}]),
+            ({"command": "id", "label": "legacy"},
+             [{"command": "id", "label": "legacy"}]),
+            (["id", {"command": "pwd", "timeout": 2}],
+             ["id", {"command": "pwd", "timeout": 2}]),
+        )
+        for raw, expected in commands:
+            with self.subTest(raw=raw):
+                call = {"tool": "bash_batch", "commands": raw, "max_parallel": 4}
+                self.assertIsNone(validate_tool_call(call))
+                self.assertEqual(call["commands"], expected)
+
+        paths = (
+            ("src/a.py", ["src/a.py"]),
+            (json.dumps(["src/a.py", {"path": "src/b.py"}]),
+             ["src/a.py", {"path": "src/b.py"}]),
+            ([{"path": "src/a.py"}], [{"path": "src/a.py"}]),
+        )
+        for raw, expected in paths:
+            with self.subTest(raw=raw):
+                call = {"tool": "read_files", "paths": raw}
+                self.assertIsNone(validate_tool_call(call))
+                self.assertEqual(call["paths"], expected)
+
     def test_normalized_commands_survive_a_later_failure(self):
         call = {"tool": "bash_batch", "commands": ["id"], "max_parallel": 0}
         self.assertEqual(validate_tool_call(call),
@@ -309,6 +373,80 @@ class BrowserRuleTests(unittest.TestCase):
         self.assertEqual(validate_tool_call({
             "tool": "browser", "action": "eval"}),
             "Error: script must be text")
+
+    def test_schema_describes_action_enum_and_required_fields(self):
+        from jsonschema import Draft202012Validator
+        from oi_core.tools import tool_input_json_schema
+
+        validator = Draft202012Validator(
+            tool_input_json_schema(TOOL_SPECS["browser"]))
+        accepted = (
+            {"url": "http://x"},
+            {"action": "navigate", "url": "http://x"},
+            {"action": "text"},
+            {"action": "click", "selector": ".a"},
+            {"action": "fill", "selector": ".a", "value": "v"},
+            {"action": "eval", "script": "1"},
+            {"action": "text", "url": 5},
+        )
+        rejected = (
+            {},
+            {"action": "click"},
+            {"action": "fill", "selector": ".a"},
+            {"action": "eval"},
+            {"action": "unknown"},
+        )
+        for arguments in accepted:
+            with self.subTest(arguments=arguments):
+                self.assertTrue(validator.is_valid(arguments))
+                self.assertIsNone(validate_tool_call({"tool": "browser", **arguments}))
+        for arguments in rejected:
+            with self.subTest(arguments=arguments):
+                self.assertFalse(validator.is_valid(arguments))
+                self.assertIsNotNone(validate_tool_call({"tool": "browser", **arguments}))
+
+
+class ReadFileMaxCharsCompatibilityTests(unittest.TestCase):
+    def test_none_and_zero_remain_runtime_compatible_but_not_schema_inputs(self):
+        from jsonschema import Draft202012Validator
+        from oi_core.tools import tool_input_json_schema
+
+        read_file_schema = Draft202012Validator(
+            tool_input_json_schema(TOOL_SPECS["read_file"]))
+        for max_chars in (None, 0):
+            with self.subTest(max_chars=max_chars):
+                call = {"tool": "read_file", "path": "sample.txt",
+                        "max_chars": max_chars}
+                self.assertIsNone(validate_tool_call(call))
+                self.assertFalse(read_file_schema.is_valid({
+                    "path": "sample.txt", "max_chars": max_chars}))
+                self.assertIsNotNone(validate_tool_call({
+                    "tool": "read_files", "paths": ["sample.txt"],
+                    "max_chars": max_chars}))
+        self.assertTrue(read_file_schema.is_valid({
+            "path": "sample.txt", "max_chars": 1}))
+
+    def test_real_web_tool_executor_uses_default_for_none_and_zero(self):
+        from tools.web_chat.tools import WebToolExecutor
+        from oi_core.contracts import ToolCall
+
+        content = "x" * 20_010
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "sample.txt").write_text(content, encoding="utf-8")
+            executor = WebToolExecutor(workspace)
+            for max_chars in (None, 0):
+                with self.subTest(max_chars=max_chars):
+                    call = ToolCall(
+                        f"read-{max_chars}", "read_file",
+                        {"path": "sample.txt", "max_chars": max_chars})
+                    self.assertIsNone(validate_tool_call({
+                        "tool": "read_file", **dict(call.arguments)}))
+                    result = executor.execute(call)
+                    self.assertEqual(result.status, "completed")
+                    self.assertTrue(result.output.startswith(content[:20_000]))
+                    self.assertIn("[truncated 10 chars]", result.output)
+                    self.assertIs(call.arguments["max_chars"], max_chars)
 
 
 class McpRuleTests(unittest.TestCase):
@@ -407,13 +545,19 @@ class ToolScopedRuleTests(unittest.TestCase):
     def test_bash_timeout_rule_does_not_apply_to_bash_batch_items_of_text(self):
         self.assertIsNone(validate_tool_call({
             "tool": "bash_batch", "commands": ["id"], "timeout": 0}))
+        self.assertIsNotNone(validate_tool_call({
+            "tool": "bash_batch", "commands": ["id"], "timeout": "bad"}))
+        self.assertEqual(validate_tool_call({
+            "tool": "bash_batch", "commands": ["id"], "timeout": 301}),
+            "Error: timeout must be a finite number from 1 to 300")
         self.assertIsNone(validate_tool_call({
             "tool": "bash_batch", "commands": [{"command": "id"}],
             "timeout": 60}))
 
     def test_max_chars_rule_only_applies_to_read_files(self):
-        self.assertIsNone(validate_tool_call({
-            "tool": "read_file", "path": "a", "max_chars": "anything"}))
+        call = {"tool": "read_file", "path": "a", "max_chars": "anything"}
+        self.assertIsNone(validate_tool_call(call))
+        self.assertEqual(call["max_chars"], "anything")
         self.assertEqual(
             validate_tool_call({"tool": "read_files", "paths": ["a"],
                                 "max_chars": "anything"}),

@@ -58,6 +58,22 @@ def test_snapshot_and_version_checks(tmp_path):
     assert path.read_bytes() == b"final"
 
 
+def test_harnessbench_numeric_strings_pass_runtime_preflight():
+    from types import SimpleNamespace
+    from oi_core.engine.tools import ToolExecutionMixin
+
+    specs, _, _ = fixture_catalog(ToolSpec("list_dir", ("path",), read_only=True))
+    host = SimpleNamespace(tool_specs=specs)
+    call = ToolCall("legacy", "read_file", {
+        "path": "core.py", "start_line": "301", "max_chars": "12",
+    })
+    assert ToolExecutionMixin._validated_spec(host, call)[1] is None
+    oversized = ToolCall("oversized", "read_file", {
+        "path": "core.py", "start_line": 10**11,
+    })
+    assert ToolExecutionMixin._validated_spec(host, oversized)[1] is not None
+
+
 def test_fixture_line_read_uses_the_search_number_and_keeps_replacement_guard(tmp_path):
     from types import SimpleNamespace
     from oi_core.engine.tools import ToolExecutionMixin
@@ -69,6 +85,10 @@ def test_fixture_line_read_uses_the_search_number_and_keeps_replacement_guard(tm
     assert "start_line" not in TOOL_SPECS["read_file"].optional
     call = ToolCall("later", "read_file", {"path": "core.py", "start_line": 301})
     assert ToolExecutionMixin._validated_spec(SimpleNamespace(tool_specs=specs), call)[1] is None
+    numeric_compat = ToolCall("legacy", "read_file", {
+        "path": "core.py", "start_line": "301", "max_chars": "12"})
+    assert ToolExecutionMixin._validated_spec(
+        SimpleNamespace(tool_specs=specs), numeric_compat)[1] is None
     assert ToolExecutionMixin._validated_spec(SimpleNamespace(tool_specs=TOOL_SPECS), call)[1]
     path = tmp_path / "core.py"
     source = ("x"*30 + "\r\n")*300 + "目标\r\nend"
@@ -208,6 +228,37 @@ def test_digest_only_checks_version_without_granting_write(tmp_path, monkeypatch
     assert not result.side_effect_unknown
     assert _run(tools, "edit_text", old_text="a", new_text="A").status == "failed"
     assert path.read_bytes() == b"initial"
+
+
+def test_expected_sha_omission_null_and_external_version_keep_distinct_meaning(tmp_path):
+    from oi_core.tools._core import normalize_tool_arguments, validate_spec_call
+
+    path = tmp_path / "core.py"
+    path.write_bytes(b"initial")
+    spec = FILE_SPECS["write_file"]
+    omitted = {"path": "core.py", "content": "new"}
+    explicit_null = {**omitted, "expected_sha256": None}
+    assert "expected_sha256" not in normalize_tool_arguments(spec, omitted)
+    assert normalize_tool_arguments(spec, explicit_null)["expected_sha256"] is None
+    assert validate_spec_call(spec, omitted) is None
+    assert validate_spec_call(spec, explicit_null) is None
+
+    tools = FixtureTools(tmp_path)
+    missing_digest = _run(tools, "write_file", content="new")
+    null_digest = _run(tools, "write_file", content="new", expected_sha256=None)
+    assert missing_digest.status == null_digest.status == "failed"
+    assert "read_file" in missing_digest.error
+    assert "Version mismatch" in null_digest.error
+    assert path.read_bytes() == b"initial"
+
+    correct = hashlib.sha256(b"initial").hexdigest()
+    supplied_digest = _run(tools, "write_file", content="new", expected_sha256=correct)
+    assert supplied_digest.status == "failed" and "read_file" in supplied_digest.error
+    assert _run(tools, "read_file").status == "completed"
+    path.write_bytes(b"external")
+    stale = _run(tools, "write_file", content="new", expected_sha256=correct)
+    assert stale.status == "failed" and "Version mismatch" in stale.error
+    assert path.read_bytes() == b"external"
 
 
 @pytest.mark.parametrize("op", ["edit_text", "write_file"])
@@ -399,6 +450,43 @@ def test_tool_schemas_and_effects():
     assert FILE_SPECS["find_text"].effect is ToolEffect.READ
     assert FILE_SPECS["edit_text"].effect is ToolEffect.WRITE
     assert not FILE_SPECS["edit_text"].parallel_safe
+
+
+def test_harnessbench_numeric_string_compatibility_matches_typed_contract():
+    from oi_core.tools._core import normalize_tool_arguments, validate_spec_call
+
+    cases = (
+        ("read_file", {"path": "core.py", "start_line": "301", "max_chars": "12"},
+         {"path": "core.py", "start_line": 301, "max_chars": 12}),
+        ("find_text", {"path": "core.py", "text": "target", "start_line": "2"},
+         {"path": "core.py", "text": "target", "start_line": 2}),
+    )
+    for name, legacy, normalized in cases:
+        spec = FILE_SPECS[name]
+        actual = normalize_tool_arguments(spec, legacy)
+        assert actual == normalized
+        assert validate_spec_call(spec, actual) is None
+    assert validate_spec_call(FILE_SPECS["read_file"], {
+        "path": "core.py", "start_line": 10**11,
+    }) is not None
+    schema = tool_schemas({"read_file": FILE_SPECS["read_file"]})[0]["function"]
+    assert schema["parameters"]["properties"]["start_line"]["maximum"] == 9999999999
+    assert schema["parameters"]["properties"]["max_chars"]["maximum"] == 9999999999
+
+
+def test_expected_sha_contract_preserves_omission_null_and_digest():
+    from oi_core.tools._core import normalize_tool_arguments, validate_spec_call
+
+    spec = FILE_SPECS["write_file"]
+    digest = "a" * 64
+    omitted = {"path": "core.py", "content": "updated"}
+    explicit_null = {**omitted, "expected_sha256": None}
+    explicit_digest = {**omitted, "expected_sha256": digest}
+    assert normalize_tool_arguments(spec, omitted) == omitted
+    assert normalize_tool_arguments(spec, explicit_null) == explicit_null
+    assert normalize_tool_arguments(spec, explicit_digest) == explicit_digest
+    assert all(validate_spec_call(spec, value) is None
+               for value in (omitted, explicit_null, explicit_digest))
 
 
 @pytest.mark.parametrize("old,new", [("", "x"), ("aa", "x"), ("b", "x"), ("a", "a")])
@@ -609,7 +697,8 @@ def test_matching_batch_schemas_do_not_register_an_interpreter_by_default():
     assert specs.keys() == functions.keys() and "run_python" not in specs
     assert specs["read_files"] is TOOL_SPECS["read_files"]
     paths = functions["read_files"]["parameters"]["properties"]["paths"]
-    assert paths["type"] == "array" and paths["items"]["type"] == "string"
+    assert paths["type"] == "array" and paths["maxItems"] == 20
+    assert {item.get("type") for item in paths["items"]["anyOf"]} == {"string", None}
     specs, schemas, guide = fixture_catalog(directory, python=True)
     assert PYTHON_SPEC.name in specs and "run_python" in guide
     assert "Shell command" not in str(schemas)
@@ -683,8 +772,9 @@ def test_search_is_optional_fixture_tool_with_literal_array_schema():
     assert "find_in_files" in guide and spec.array_fields == ("paths",)
     params = next(s["function"]["parameters"] for s in schemas if s["function"]["name"] == spec.name)
     assert set(params["required"]) == {"paths", "text"}
-    assert params["properties"]["paths"] == {"type":"array", "items":{"type":"string"},
-                                             "minItems":1, "maxItems":20}
+    paths = params["properties"]["paths"]
+    assert paths["type"] == "array" and paths["items"]["type"] == "string"
+    assert paths["minItems"] == 1 and paths["maxItems"] == 20
     assert params["properties"]["text"]["maxLength"] == 300
 
 

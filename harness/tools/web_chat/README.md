@@ -117,8 +117,22 @@ SHA-256 映射传给 `FixtureTools(work, recyclable=versions, recycler=send_to_b
 原始输出和错误保持独立，重复失败检查仍使用原始输出。提示随工具结果持久化。
 
 自定义工具可用 <code>ToolSpec("convert", ("rows",), array_fields=("rows",))</code>
-声明数组参数。模型工具表与运行时预检共用该声明，未声明的必填参数仍按文本校验。
-数组元素形状、数量和业务约束由适配器在产生副作用前校验，审批与执行权限保持不变。
+声明兼容数组参数。新工具可用 <code>ToolInputContract</code> 和 Pydantic v2 类型声明
+必填、字段类型、范围、嵌套形状及描述；模型 JSON Schema 与执行前校验从同一类型生成。
+旧自定义 <code>ToolSpec</code> 仍可使用 <code>array_fields</code> 走原有宽松校验路径。
+
+批量工具的模型输入使用数组：<code>bash_batch.commands</code> 的元素为命令字符串或命令对象，
+<code>read_files.paths</code> 的元素为路径字符串或含 <code>path</code> 的对象。
+为旧客户端保留的单字符串、JSON 编码字符串或单对象输入，会在预检前显式归一为数组，
+后续授权、钩子复核和执行使用同一份归一参数。HarnessBench 的 <code>start_line</code> 与
+<code>max_chars</code> 仍接受最多10位的正整数数字字符串。纯字符串批次保留外层
+<code>timeout=0</code> 的旧兼容值；其他外层和对象命令超时范围为1至300秒。文件版本参数缺省与显式
+<code>null</code> 保持不同含义。
+核心 <code>read_file.max_chars</code> 的旧字符串值仍交给工具层解释，模型 Schema 只公布整数类型。
+
+OpenAI 与 Anthropic 工具参数只有对象可进入执行流程。合法 <code>{}</code>、缺失参数、显式空文本、
+不完整 JSON 和解析为数组、null、数字或字符串的输入分别处理；错误输入在授权和钩子前按原
+<code>call_id</code> 返回拒绝回执。自定义工具的 <code>_raw</code> 是普通参数名，不作为解析错误标志。
 
 ### 可复核的运行证据
 

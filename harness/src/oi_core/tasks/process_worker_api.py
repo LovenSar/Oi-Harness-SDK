@@ -6,7 +6,7 @@ versioned JSON-compatible values only.
 """
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from enum import Enum
 import threading
 from typing import Any, Mapping
@@ -14,8 +14,9 @@ from typing import Any, Mapping
 from ..budget import RequestAttemptBudget
 from ..contracts import ModelResponse, RuntimeEvent, ToolCall, ToolResult
 from ..model_capabilities import CapabilitySource, ModelCapabilities
-from ..policy import PolicyAction, PolicyDecision, PolicyRequest
-from ..tools import ToolEffect, ToolSpec
+from ..policy import PolicyAction, PolicyDecision, PolicyRequest, arguments_digest
+from ..tools import ToolEffect, ToolInputContract, ToolSpec
+from ..tools._core import tool_input_json_schema
 
 
 JOURNAL_RPC_METHODS = frozenset({
@@ -49,6 +50,7 @@ def to_wire(value: Any) -> Any:
             "ordinal": value.ordinal,
             "domain": value.domain,
             "domain_operation_id": value.domain_operation_id,
+            "argument_error": value.argument_error,
         }
     if isinstance(value, ToolResult):
         return {"__type__": "ToolResult", **to_wire(value.to_payload())}
@@ -124,12 +126,19 @@ def from_wire(value: Any) -> Any:
         return value
     kind = value.get("__type__")
     if kind == "ToolCall":
+        raw_arguments = value["arguments"] if "arguments" in value else {}
+        if not isinstance(raw_arguments, Mapping):
+            raise TypeError("worker tool call arguments must be an object")
+        arguments = from_wire(raw_arguments)
+        if not isinstance(arguments, Mapping):
+            raise TypeError("worker tool call arguments must be an object")
         return ToolCall(
             id=str(value["id"]), name=str(value["name"]),
-            arguments=from_wire(value.get("arguments") or {}),
+            arguments=arguments,
             ordinal=int(value.get("ordinal") or 0),
             domain=str(value.get("domain") or ""),
-            domain_operation_id=str(value.get("domain_operation_id") or ""))
+            domain_operation_id=str(value.get("domain_operation_id") or ""),
+            argument_error=value.get("argument_error", ""))
     if kind == "ToolResult":
         return ToolResult(
             call_id=str(value["call_id"]), name=str(value["name"]),
@@ -188,11 +197,12 @@ def tool_call_to_wire(call: ToolCall) -> dict[str, Any]:
 
 
 def tool_spec_to_wire(spec: ToolSpec) -> dict[str, Any]:
-    return {
+    result = {
         "__type__": "ToolSpec",
         "name": spec.name,
         "required": list(spec.required),
         "optional": list(spec.optional),
+        "array_fields": list(spec.array_fields),
         "read_only": spec.read_only,
         "parallel_safe": spec.parallel_safe,
         "concurrent_safe": spec.concurrent_safe,
@@ -204,13 +214,24 @@ def tool_spec_to_wire(spec: ToolSpec) -> dict[str, Any]:
         "aliases": list(spec.aliases),
         "micro_compactable": spec.micro_compactable,
     }
+    input_schema = tool_input_json_schema(spec)
+    if input_schema is not None:
+        result["input_schema"] = input_schema
+    return result
 
 
 def tool_spec_from_wire(value: Mapping[str, Any]) -> ToolSpec:
+    input_contract = None
+    if "input_schema" in value:
+        input_schema = value["input_schema"]
+        if not isinstance(input_schema, Mapping):
+            raise TypeError("worker tool input schema must be an object")
+        input_contract = ToolInputContract(json_schema=input_schema)
     return ToolSpec(
         name=str(value["name"]),
         required=tuple(value.get("required") or ()),
         optional=tuple(value.get("optional") or ()),
+        array_fields=tuple(value.get("array_fields") or ()),
         read_only=bool(value.get("read_only", False)),
         parallel_safe=bool(value.get("parallel_safe", False)),
         concurrent_safe=bool(value.get("concurrent_safe", False)),
@@ -220,7 +241,8 @@ def tool_spec_from_wire(value: Mapping[str, Any]) -> ToolSpec:
         capabilities=tuple(value.get("capabilities") or ()),
         max_output_chars=int(value.get("max_output_chars") or 8000),
         aliases=tuple(value.get("aliases") or ()),
-        micro_compactable=bool(value.get("micro_compactable", False)))
+        micro_compactable=bool(value.get("micro_compactable", False)),
+        input_contract=input_contract)
 
 
 def tool_specs_to_wire(specs: Mapping[str, ToolSpec]) -> list[dict[str, Any]]:
@@ -324,15 +346,58 @@ class WorkerToolExecutor:
     def bind_runtime(self, runtime: Any) -> None:
         self._runtime = runtime
 
+    def preflight(self, call: ToolCall) -> ToolCall:
+        """Ask the parent to normalize and validate before policy authorization."""
+        native = dict(call.native)
+        original_arguments = native.get(
+            "_oi_original_arguments", dict(call.arguments))
+        payload = {
+            "call": tool_call_to_wire(call),
+            "session_id": self._session_id,
+            "run_id": str(getattr(self._runtime, "run_id", "") or ""),
+            "workspace": self._workspace,
+            "original_arguments": to_wire(original_arguments),
+        }
+        previous_preflight = native.get("_oi_parent_tool_preflight")
+        if previous_preflight is not None:
+            payload["previous_preflight"] = dict(previous_preflight)
+        response = self._channel.request("tool_preflight", payload)
+        if not isinstance(response, Mapping):
+            raise RuntimeError("parent tool preflight returned an invalid response")
+        if response.get("ok") is not True:
+            error = response.get("error")
+            raise ValueError(error if isinstance(error, str) and error
+                             else "parent tool preflight failed")
+        normalized_call = from_wire(response.get("normalized_call"))
+        preflight = response.get("preflight")
+        if (not isinstance(normalized_call, ToolCall)
+                or normalized_call.id != call.id
+                or normalized_call.name != call.name
+                or not isinstance(preflight, Mapping)
+                or set(preflight) != {"receipt", "arguments_sha256"}
+                or not isinstance(preflight.get("receipt"), str)
+                or not preflight["receipt"]
+                or not isinstance(preflight.get("arguments_sha256"), str)
+                or not preflight["arguments_sha256"]
+                or arguments_digest(normalized_call) != preflight["arguments_sha256"]):
+            raise RuntimeError("parent tool preflight did not match the child call")
+        native["_oi_original_arguments"] = dict(original_arguments)
+        native["_oi_parent_tool_preflight"] = dict(preflight)
+        return replace(normalized_call, native=native)
+
     def execute(self, call: ToolCall) -> ToolResult:
         return self.execute_with_cancel(call, None)
 
     def execute_with_cancel(self, call: ToolCall, cancel: Any) -> ToolResult:
+        preflight = call.native.get("_oi_parent_tool_preflight")
+        if not isinstance(preflight, Mapping):
+            raise RuntimeError("parent tool preflight is missing")
         response = self._channel.request("tool", {
             "call": tool_call_to_wire(call),
             "session_id": self._session_id,
             "run_id": str(getattr(self._runtime, "run_id", "") or ""),
             "workspace": self._workspace,
+            "preflight": dict(preflight),
         })
         result = from_wire(response)
         if not isinstance(result, ToolResult):
@@ -352,12 +417,16 @@ class WorkerPolicy:
         self.version = version
 
     def authorize(self, request: PolicyRequest) -> PolicyDecision:
+        preflight = request.call.native.get("_oi_parent_tool_preflight")
+        if not isinstance(preflight, Mapping):
+            raise RuntimeError("parent tool preflight is missing")
         response = self._channel.request("policy", {
             "session_id": request.session_id,
             "run_id": request.run_id,
             "workspace": request.workspace,
             "call": tool_call_to_wire(request.call),
             "tool_name": request.spec.name,
+            "preflight": dict(preflight),
         })
         decision = from_wire(response)
         if not isinstance(decision, PolicyDecision):

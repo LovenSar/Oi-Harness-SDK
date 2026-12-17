@@ -11,34 +11,146 @@ import os
 import re
 import shlex
 import stat
-from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 from threading import RLock
 from typing import Callable, Mapping
 
+from pydantic import AfterValidator, ConfigDict, Field
+from typing_extensions import Annotated, NotRequired, TypedDict
+
 from oi_core.contracts import MAX_CALLS_PER_RESPONSE, ToolCall, ToolResult
-from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec, validate_tool_call
+from oi_core.tools import (
+    TOOL_SPECS, ToolEffect, ToolInputContract, ToolSpec, validate_tool_call,
+)
 
 _PAGE = 7200
 _MAX_BYTES = 16 * 1024 * 1024
 _READ = dict(read_only=True, parallel_safe=True, effect=ToolEffect.READ,
              retry_safe=True, capabilities=("filesystem.read",), micro_compactable=True)
 _WRITE = dict(effect=ToolEffect.WRITE, capabilities=("filesystem.write",))
+
+
+def _validate_needle(needle: object) -> str:
+    if (not isinstance(needle, str) or not needle or "\n" in needle or "\r" in needle
+            or len(needle) > 300):
+        raise ValueError("Use a nonempty single-line literal up to 300 characters")
+    return needle
+
+
+_FindTextLiteral = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=300,
+        description="Nonempty single-line literal, not a regular expression.",
+        json_schema_extra={"not": {"pattern": r"[\r\n]"}},
+    ),
+    AfterValidator(_validate_needle),
+]
+_NonBlankPath = Annotated[
+    str,
+    Field(min_length=1, pattern=r"\S",
+          description="Path containing at least one non-whitespace character."),
+]
+
+
+def _normalize_numeric_compatibility(arguments: Mapping[str, object]
+                                      ) -> Mapping[str, object]:
+    normalized = dict(arguments)
+    for name in ("start_line", "max_chars"):
+        value = normalized.get(name)
+        if (isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value)
+                and int(value) >= 1):
+            normalized[name] = int(value)
+    return normalized
+
+
+class _ReadFileInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    path: Annotated[str, Field(description="Path of a fixture file.")]
+    max_chars: NotRequired[
+        Annotated[int, Field(strict=True, ge=1, le=9999999999,
+                              description=f"Maximum characters to return, default and cap {_PAGE}.")]
+    ]
+    start_line: NotRequired[
+        Annotated[int, Field(strict=True, ge=1, le=9999999999,
+                              description="First line to read (1-based, as in find_text).")]
+    ]
+
+
+class _FindTextInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    path: Annotated[str, Field(description="Path of a fixture file.")]
+    text: _FindTextLiteral
+    start_line: NotRequired[
+        Annotated[int, Field(strict=True, ge=1, le=9999999999,
+                              description="First line to search (1-based).")]
+    ]
+
+
+class _EditTextInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    path: Annotated[str, Field(description="Path of an existing fixture file.")]
+    old_text: Annotated[str, Field(min_length=1, description="Unique literal to replace.")]
+    new_text: Annotated[str, Field(description="Replacement text.")]
+    expected_sha256: NotRequired[
+        Annotated[str | None, Field(description="Optional SHA-256 from the latest file tool read.")]
+    ]
+
+
+class _WriteFileInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    path: Annotated[str, Field(description="Path of a fixture file.")]
+    content: Annotated[str, Field(description="UTF-8 text to write.")]
+    expected_sha256: NotRequired[
+        Annotated[str | None,
+                  Field(description="Optional SHA-256 from the latest file tool read. Use 'missing' only for new files.")]
+    ]
+
+
+class _FindInFilesInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    paths: Annotated[
+        list[_NonBlankPath], Field(min_length=1, max_length=20,
+                         description="One to twenty explicit file paths.")
+    ]
+    text: _FindTextLiteral
+
+
+class _RunPythonInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    command: Annotated[str, Field(description="Python invocation in the isolated interpreter.")]
+
+
+class _PathInput(TypedDict):
+    __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
+    path: Annotated[str, Field(description="Path of an original fixture file.")]
+
+
 FILE_SPECS = {
-    "read_file": replace(TOOL_SPECS["read_file"], optional=("max_chars", "start_line")),
-    "find_text": ToolSpec("find_text", ("path", "text"), ("start_line",), **_READ),
-    "edit_text": ToolSpec("edit_text", ("path", "old_text", "new_text"),
-                          ("expected_sha256",), **_WRITE),
-    "write_file": ToolSpec("write_file", ("path", "content"), ("expected_sha256",), **_WRITE),
+    "read_file": ToolSpec(
+        "read_file",
+        input_contract=ToolInputContract(_ReadFileInput, _normalize_numeric_compatibility),
+        **_READ),
+    "find_text": ToolSpec(
+        "find_text",
+        input_contract=ToolInputContract(_FindTextInput, _normalize_numeric_compatibility),
+        **_READ),
+    "edit_text": ToolSpec("edit_text", input_contract=ToolInputContract(_EditTextInput),
+                          **_WRITE),
+    "write_file": ToolSpec("write_file", input_contract=ToolInputContract(_WriteFileInput),
+                           **_WRITE),
 }
 BATCH_FILE_SPECS = {
     **FILE_SPECS, "read_files": TOOL_SPECS["read_files"],
-    "find_in_files": ToolSpec("find_in_files", ("paths", "text"), array_fields=("paths",),
-                              max_output_chars=TOOL_SPECS["read_files"].max_output_chars, **_READ),
+    "find_in_files": ToolSpec(
+        "find_in_files", input_contract=ToolInputContract(_FindInFilesInput),
+        max_output_chars=TOOL_SPECS["read_files"].max_output_chars, **_READ),
 }
-PYTHON_SPEC = ToolSpec("run_python", ("command",), effect=ToolEffect.WRITE,
+PYTHON_SPEC = ToolSpec("run_python", input_contract=ToolInputContract(_RunPythonInput),
+                       effect=ToolEffect.WRITE,
                        capabilities=("shell.exec",))
-RECYCLE_SPEC = ToolSpec("recycle_file", ("path",), **_WRITE)
+RECYCLE_SPEC = ToolSpec("recycle_file", input_contract=ToolInputContract(_PathInput), **_WRITE)
 RECYCLE_GUIDANCE = (
     "Use recycle_file(path) only for an original task copy explicitly requested for removal. "
     "Read it first and leave it unchanged until recycling. Only preapproved copies are eligible."
@@ -134,37 +246,20 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
     schemas = tool_schemas(specs)
     for entry in schemas:
         fn = entry["function"]
-        props = fn["parameters"]["properties"]
-        if fn["name"] in ("read_files", "find_in_files"):
-            props["paths"] = {"type": "array", "items": {"type": "string"},
-                              "minItems": 1, "maxItems": 20}
         if fn["name"] == "read_files":
             fn["description"] = ("Read small UTF-8 files with independent versions. Large batches "
                                  "return previews. For exact values across files, prefer find_in_files.")
         elif fn["name"] == "find_in_files":
             fn["description"] = ("Search explicit UTF-8 files for one case-sensitive literal. "
                                  "Return lines with file names and numbers. Continue with find_text.")
-            props["text"] = {"type": "string", "minLength": 1, "maxLength": 300,
-                             "description": "Single-line literal, not a regular expression."}
         elif fn["name"] == RECYCLE_SPEC.name:
             fn["description"] = RECYCLE_GUIDANCE
         elif fn["name"] == "run_python":
             fn["description"] = PYTHON_GUIDANCE
-            props["command"]["description"] = "Python invocation in the isolated interpreter."
-        elif fn["name"] == "read_file":
-            props["start_line"] = {"type": "integer", "minimum": 1,
-                                   "description": "First line to read (1-based, as in find_text)."}
-            props["max_chars"] = {"type": "integer", "minimum": 1,
-                                  "description": f"Characters to return, default and cap {_PAGE}."}
-        elif fn["name"] == "find_text":
-            props["start_line"] = {"type": "integer", "minimum": 1}
         elif fn["name"] == "edit_text":
             fn["description"] = "Replace one unique literal in an existing file. " + _EDIT_READ
-            props["expected_sha256"]["description"] = "Optional SHA-256 from the latest file tool read."
         elif fn["name"] == "write_file":
             fn["description"] = "Create or replace a UTF-8 file. " + _WRITE_READ
-            props["expected_sha256"]["description"] = (
-                "Optional SHA-256 from the latest file tool read. Use 'missing' only for new files.")
     return specs, schemas, guidance
 
 
@@ -215,12 +310,6 @@ def _line_offset(text: str, line: int) -> int:
         if not pos or pos == len(text):
             raise ValueError("start_line is past the last line of the file")
     return pos
-
-
-def _validate_needle(needle: object) -> None:
-    if (not isinstance(needle, str) or not needle or "\n" in needle or "\r" in needle
-            or len(needle) > 300):
-        raise ValueError("Use a nonempty single-line literal up to 300 characters")
 
 
 def _find(text: str, needle: str, start: int, limit: int = _PAGE) -> str:

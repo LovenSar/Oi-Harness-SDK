@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 from oi_core.contracts import (ModelResponse, ProtocolError, RunRequest,
                                      RuntimeEvent, ToolCall, ToolResult)
-from oi_core.policy import CapabilityPolicy, PolicyRequest
+from oi_core.policy import CapabilityPolicy, PolicyRequest, arguments_digest
 from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
-from oi_core.storage_common import RequestIdConflict
+from oi_core.storage_common import RequestIdConflict, encode_json
 from oi_core.storage.sqlite_util import (
     checkpoint_sqlite, checkpoint_wal, open_sqlite,
 )
@@ -348,7 +348,7 @@ class RuntimeStorageTests(unittest.TestCase):
             "SELECT name FROM sqlite_master WHERE type='table' AND name='session_inputs'").fetchone()
         approval_table = self.store._db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='approval_requests'").fetchone()
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
         self.assertIsNotNone(table)
         self.assertIsNotNone(input_table)
         self.assertIsNotNone(approval_table)
@@ -375,7 +375,7 @@ class RuntimeStorageTests(unittest.TestCase):
         version = self.store._db.execute("SELECT version FROM schema_meta").fetchone()[0]
         self.assertIn("domain", columns)
         self.assertIn("domain_operation_id", columns)
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
 
     def test_tool_domain_operation_binding_is_durably_saved(self):
         self.store.create_session("s1", {"domain": "research"})
@@ -412,7 +412,7 @@ class RuntimeStorageTests(unittest.TestCase):
         version = self.store._db.execute("SELECT version FROM schema_meta").fetchone()[0]
         table = self.store._db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='session_inputs'").fetchone()
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
         self.assertIsNotNone(table)
 
     def test_schema_v3_migrates_to_durable_approval_requests(self):
@@ -429,7 +429,7 @@ class RuntimeStorageTests(unittest.TestCase):
         version = self.store._db.execute("SELECT version FROM schema_meta").fetchone()[0]
         table = self.store._db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='approval_requests'").fetchone()
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
         self.assertIsNotNone(table)
 
     def test_schema_v4_migrates_to_approval_resume_link(self):
@@ -452,7 +452,7 @@ class RuntimeStorageTests(unittest.TestCase):
         version = self.store._db.execute("SELECT version FROM schema_meta").fetchone()[0]
         columns = {row["name"] for row in self.store._db.execute(
             "PRAGMA table_info(approval_requests)").fetchall()}
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
         self.assertIn("resumed_run_id", columns)
 
     def test_schema_v5_migrates_run_request_fields(self):
@@ -481,7 +481,7 @@ class RuntimeStorageTests(unittest.TestCase):
             "PRAGMA table_info(session_inputs)").fetchall()}
         version = self.store._db.execute("SELECT version FROM schema_meta").fetchone()[0]
 
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
         self.assertIn("request_json", columns)
         self.assertIn("run_id", columns)
 
@@ -905,7 +905,7 @@ class RuntimeStorageTests(unittest.TestCase):
         version = self.store._db.execute("SELECT version FROM schema_meta").fetchone()[0]
         table = self.store._db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='domain_events'").fetchone()
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 12)
         self.assertIsNotNone(table)
 
     def test_domain_receipt_ack_is_idempotent_and_requires_a_superseding_hash(self):

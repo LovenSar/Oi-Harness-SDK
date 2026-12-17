@@ -4,11 +4,13 @@ from __future__ import annotations
 from ._core import (
     TOOL_SPECS,
     ToolEffect,
+    ToolInputContract,
     ToolSpec,
     format_catalog,
     micro_compactable_tool_names,
     normalized_commands,
     read_only_tool_names,
+    tool_input_json_schema,
     validate_tool_call,
 )
 from .shell_status import (
@@ -19,9 +21,10 @@ from .shell_status import (
 )
 
 __all__ = [
-    "TOOL_SPECS", "ToolEffect", "ToolSpec",
+    "TOOL_SPECS", "ToolEffect", "ToolInputContract", "ToolSpec",
     "format_catalog", "micro_compactable_tool_names", "normalized_commands",
     "read_only_tool_names",
+    "tool_input_json_schema",
     "is_abnormal_termination", "parse_exit_code", "shell_exit_code",
     "split_status_marker", "validate_tool_call",
 ]

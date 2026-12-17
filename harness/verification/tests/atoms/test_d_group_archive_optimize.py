@@ -140,6 +140,28 @@ def test_invocations_archive_only_moves_requested_session(tmp_path):
         store.close()
 
 
+def test_invocation_argument_parse_status_survives_archive_restore(tmp_path):
+    store = _seed_store(tmp_path / "r.sqlite3")
+    try:
+        store._db.execute(
+            "UPDATE tool_invocations SET arguments_parse_status='error' "
+            "WHERE run_id='r1' AND call_id='c1'")
+        store.upsert_domain_results_marker("r1", 1, _digest(store, "r1"))
+
+        archived = store.archive_cold_data(
+            "s1", kinds=["tool_invocations"], dry_run=False)
+
+        assert archived["archived"]["tool_invocations"] == 1
+        assert store._db.execute(
+            "SELECT arguments_parse_status FROM tool_invocations_archive "
+            "WHERE run_id='r1' AND call_id='c1'").fetchone()[0] == "error"
+        assert store.restore_archive("tool_invocations") == 1
+        assert store.get_tool_invocation("r1", "c1")[
+            "arguments_parse_status"] == "error"
+    finally:
+        store.close()
+
+
 def test_optimize_records_deterministic_metrics(tmp_path):
     store = _seed_store(tmp_path / "r.sqlite3")
     metrics = store.optimize_store()

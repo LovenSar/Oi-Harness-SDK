@@ -8,6 +8,7 @@ printed by the dedicated benchmark run, not hard-coded into product behavior.
 from __future__ import annotations
 
 import subprocess
+import sqlite3
 import sys
 import threading
 import time
@@ -85,6 +86,85 @@ def test_commit_model_response_records_messages_and_prepared_calls(store):
     invocation = store.get_tool_invocation("r1", "c1")
     assert invocation["state"] == "prepared"
     assert invocation["arguments"] == {"command": "true"}
+
+
+def test_tool_invocation_keeps_argument_parse_status_separate_from_arguments(store):
+    _start(store)
+    parsed = ToolCall("c-parsed", "example", {})
+    failed = ToolCall("c-failed", "example", {}, argument_error="invalid JSON")
+    store.commit_model_response(
+        "s1", "r1", "t1", _model_response(calls=[parsed, failed]))
+
+    parsed_row = store.get_tool_invocation("r1", "c-parsed")
+    failed_row = store.get_tool_invocation("r1", "c-failed")
+    assert parsed_row["arguments"] == failed_row["arguments"] == {}
+    assert parsed_row["arguments_parse_status"] == "success"
+    assert failed_row["arguments_parse_status"] == "error"
+    assert "invalid JSON" not in str(failed_row)
+    listed = {row["call_id"]: row for row in store.list_tool_invocations("r1")}
+    assert listed["c-parsed"]["arguments_parse_status"] == "success"
+    assert listed["c-failed"]["arguments_parse_status"] == "error"
+    pending = {row["call_id"]: row for row in store.list_pending_invocations(
+        "s1", ["prepared"])}
+    assert pending["c-parsed"]["arguments_parse_status"] == "success"
+    assert pending["c-failed"]["arguments_parse_status"] == "error"
+
+
+def test_v10_tool_invocation_schema_migrates_and_reopens_idempotently(tmp_path):
+    database = tmp_path / "runtime-v10.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.executescript("""
+        CREATE TABLE schema_meta (version INTEGER NOT NULL);
+        INSERT INTO schema_meta VALUES (10);
+        CREATE TABLE tool_invocations (
+            run_id TEXT NOT NULL, call_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            turn_id TEXT NOT NULL, name TEXT NOT NULL, arguments_json TEXT NOT NULL,
+            domain TEXT NOT NULL DEFAULT '', domain_operation_id TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL, result_json TEXT, started_at REAL, completed_at REAL,
+            PRIMARY KEY(run_id, call_id));
+        CREATE TABLE tool_invocations_archive (
+            run_id TEXT NOT NULL, call_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            turn_id TEXT NOT NULL, name TEXT NOT NULL, arguments_json TEXT NOT NULL,
+            domain TEXT NOT NULL DEFAULT '', domain_operation_id TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL, result_json TEXT, started_at REAL, completed_at REAL,
+            archived_at REAL NOT NULL, PRIMARY KEY(run_id, call_id));
+        INSERT INTO tool_invocations VALUES
+            ('r-old', 'c-old', 0, 't-old', 'example', '{}', '', '',
+             'prepared', NULL, NULL, NULL);
+        INSERT INTO tool_invocations_archive VALUES
+            ('r-archived', 'c-archived', 0, 't-old', 'example', '{}', '', '',
+             'result_committed', '{"output":"ok"}', NULL, NULL, 1.0);
+    """)
+    connection.commit()
+    connection.close()
+
+    migrated = SQLiteRuntimeStore(database)
+    try:
+        assert migrated._db.execute(
+            "SELECT version FROM schema_meta").fetchone()[0] == 11
+        hot_columns = {row["name"] for row in migrated._db.execute(
+            "PRAGMA table_info(tool_invocations)").fetchall()}
+        archive_columns = {row["name"] for row in migrated._db.execute(
+            "PRAGMA table_info(tool_invocations_archive)").fetchall()}
+        assert "arguments_parse_status" in hot_columns
+        assert "arguments_parse_status" in archive_columns
+        assert migrated.get_tool_invocation("r-old", "c-old")[
+            "arguments_parse_status"] is None
+        assert migrated._db.execute(
+            "SELECT arguments_parse_status FROM tool_invocations_archive").fetchone()[0] is None
+    finally:
+        migrated.close()
+
+    reopened = SQLiteRuntimeStore(database)
+    try:
+        assert reopened._db.execute(
+            "SELECT version FROM schema_meta").fetchone()[0] == 11
+        assert reopened.get_tool_invocation("r-old", "c-old")[
+            "arguments_parse_status"] is None
+        assert reopened._db.execute(
+            "SELECT arguments_parse_status FROM tool_invocations_archive").fetchone()[0] is None
+    finally:
+        reopened.close()
 
 
 def test_start_and_finish_tool_call_transitions(store):

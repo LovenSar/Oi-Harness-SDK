@@ -23,9 +23,10 @@ from ..policy import (
 from ..tools._core import (
     TOOL_SPECS,
     ToolSpec,
+    _validate_spec_arguments,
+    _validate_tool_arguments,
+    normalize_tool_arguments,
     resolve_tool_spec,
-    validate_spec_call,
-    validate_tool_call,
 )
 from ..transport.json_codec import dumps
 from ..observability.diagnostics import timed_phase
@@ -158,6 +159,9 @@ class ToolExecutionMixin:
     def _preflight(self, call: ToolCall) -> tuple[ToolResult | None, PolicyDecision | None]:
         if self._stop_status() is not None:
             return ToolResult(call.id, call.name, "", "cancelled", "not started"), None
+        native = dict(call.native)
+        native["_oi_original_arguments"] = _clone_arg_value(dict(call.arguments))
+        call = replace(call, native=native)
         spec, canonical = resolve_tool_spec(self.tool_specs, call.name)
         if spec is None:
             error = f"Error: unknown tool {call.name!r}"
@@ -166,10 +170,32 @@ class ToolExecutionMixin:
             self._emit("tool_alias", call_id=call.id, requested_name=call.name,
                        name=canonical)
             call = replace(call, name=canonical)
-            self._prepared_calls[call.id] = call
-        spec, validation = self._validated_spec(call)
-        if validation:
-            return ToolResult(call.id, call.name, validation, "rejected", validation), None
+        if call.argument_error:
+            return ToolResult(call.id, call.name, call.argument_error,
+                              "rejected", call.argument_error), None
+        parent_preflight = getattr(self.tools, "preflight", None)
+        if callable(parent_preflight):
+            try:
+                call = parent_preflight(call)
+            except Exception:
+                error = "Error: parent tool preflight failed"
+                return ToolResult(call.id, call.name, error, "rejected", error), None
+        else:
+            try:
+                call = replace(
+                    call, arguments=normalize_tool_arguments(spec, call.arguments))
+            except Exception:
+                error = "Error: tool argument normalization failed"
+                return ToolResult(call.id, call.name, error, "rejected", error), None
+            normalized_arguments: dict[str, Any] = {}
+            spec, validation = self._validated_spec(
+                call, arguments_normalized=True,
+                normalized_target=normalized_arguments)
+            if validation:
+                return ToolResult(
+                    call.id, call.name, validation, "rejected", validation), None
+            call = replace(call, arguments=normalized_arguments)
+        self._prepared_calls[call.id] = call
         return self._authorize_preflight(call, spec)
 
     def _preflight_hook(self, call: ToolCall) -> tuple[ToolResult | None, PolicyDecision | None]:
@@ -195,24 +221,56 @@ class ToolExecutionMixin:
             return blocked, None
         if hook_decision is None or hook_decision.arguments is None:
             return None, decision
-        call = replace(call, arguments=dict(hook_decision.arguments))
-        spec, validation = self._validated_spec(call)
-        if validation:
-            return ToolResult(call.id, call.name, validation, "rejected", validation), None
+        if dict(hook_decision.arguments) == dict(call.arguments):
+            return None, decision
+        parent_preflight = getattr(self.tools, "preflight", None)
+        changed_call = replace(call, arguments=hook_decision.arguments)
+        if callable(parent_preflight):
+            try:
+                call = parent_preflight(changed_call)
+            except Exception:
+                error = "Error: parent tool preflight failed"
+                return ToolResult(call.id, call.name, error, "rejected", error), None
+            spec = self.tool_specs.get(call.name)
+            if spec is None:
+                return ToolResult(call.id, call.name, "Error: tool disappeared",
+                                  "rejected", "tool disappeared"), None
+        else:
+            try:
+                normalized = normalize_tool_arguments(spec, changed_call.arguments)
+            except Exception:
+                error = "Error: tool argument normalization failed"
+                return ToolResult(call.id, call.name, error, "rejected", error), None
+            changed_call = replace(changed_call, arguments=normalized)
+            normalized_arguments = {}
+            spec, validation = self._validated_spec(
+                changed_call, arguments_normalized=True,
+                normalized_target=normalized_arguments)
+            if validation:
+                return ToolResult(
+                    call.id, call.name, validation, "rejected", validation), None
+            call = replace(changed_call, arguments=normalized_arguments)
         self._prepared_calls[call.id] = call
         cached = self._cached_allow_decision(call, spec)
         if cached is not None:
             return None, cached
         return self._authorize_preflight(call, spec)
 
-    def _validated_spec(self, call: ToolCall) -> tuple[ToolSpec | None, str | None]:
-        wire_call = {**dict(call.arguments), "tool": call.name}
+    def _validated_spec(self, call: ToolCall, *, arguments_normalized: bool = False,
+                        normalized_target: dict[str, Any] | None = None
+                        ) -> tuple[ToolSpec | None, str | None]:
         spec = self.tool_specs.get(call.name)
         if spec is None:
             return None, f"Error: unknown tool {call.name!r}"
         if TOOL_SPECS.get(call.name) is spec:
-            return spec, validate_tool_call(wire_call)
-        return spec, validate_spec_call(spec, wire_call)
+            return spec, _validate_tool_arguments(
+                call.name, call.arguments,
+                normalize_compatibility=not arguments_normalized,
+                normalized_target=normalized_target)
+        return spec, _validate_spec_arguments(
+            spec, call.arguments,
+            normalize_compatibility=not arguments_normalized,
+            normalized_target=normalized_target)
 
     def _before_tool_result(self, call: ToolCall
                             ) -> tuple[ToolResult | None, ToolHookDecision | None]:
@@ -283,8 +341,11 @@ class ToolExecutionMixin:
     def _approval_preflight(self, call: ToolCall, decision: PolicyDecision) -> ToolResult:
         if self.journal is not None:
             try:
+                original_arguments = call.native.get(
+                    "_oi_original_arguments", call.arguments)
                 self.journal.record_approval_request(
-                    self.session_id, self.run_id, call, decision)
+                    self.session_id, self.run_id, call, decision,
+                    original_arguments=original_arguments)
             except Exception as exc:
                 error = (f"approval request persistence failed: "
                          f"{type(exc).__name__}: {exc}")[:1000]

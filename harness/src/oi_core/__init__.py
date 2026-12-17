@@ -92,6 +92,7 @@ from .storage import RuntimeStoreError, SQLiteRuntimeStore
 from .tools import (
     TOOL_SPECS,
     ToolEffect,
+    ToolInputContract,
     ToolSpec,
     format_catalog,
     micro_compactable_tool_names,
@@ -136,7 +137,7 @@ __all__ = [
     "DomainCapabilities", "capabilities_from_parts",
     "default_capabilities", "RetainedValuePolicy", "NullRetainedValuePolicy",
     "TOOL_SPECS",
-    "ToolEffect", "ToolSpec", "format_catalog", "validate_tool_call",
+    "ToolEffect", "ToolInputContract", "ToolSpec", "format_catalog", "validate_tool_call",
     "micro_compactable_tool_names", "read_only_tool_names",
     "format_skills", "select_skills",
     "RuntimeStoreError", "SQLiteRuntimeStore",

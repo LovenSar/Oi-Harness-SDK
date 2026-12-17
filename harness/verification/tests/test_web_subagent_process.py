@@ -8,13 +8,16 @@ import threading
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
+from typing_extensions import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
-from oi_core.policy import AllowAllPolicy
+from oi_core.policy import AllowAllPolicy, arguments_digest
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
-from oi_core.tools import ToolEffect, ToolSpec
+from oi_core.tools import ToolEffect, ToolInputContract, ToolSpec
 from harness.tools.subagent_process_broker import ParentSubagentBroker
 from harness.tools.web_chat.process_subagent import build_worker
 from harness.tools.web_chat.model import OpenAIChatAdapter
@@ -22,6 +25,22 @@ from harness.tools.web_chat.server import ChatSession
 from harness.tools.web_chat.subagents import WebSubagentBridge
 from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.tasks.subagent import SubagentRequest
+
+
+class _CountArguments(BaseModel):
+    count: int = Field(strict=True, ge=3)
+
+
+def _raise_preflight_validator(_value):
+    raise RuntimeError("validator-private-detail")
+
+
+class _ToolFieldArguments(BaseModel):
+    tool: str
+
+
+class _FailingArguments(BaseModel):
+    count: Annotated[int, AfterValidator(_raise_preflight_validator)]
 
 
 class _RecordingPolicy(AllowAllPolicy):
@@ -34,25 +53,344 @@ class _RecordingPolicy(AllowAllPolicy):
         return super().authorize(request)
 
 
+class _DigestRecordingPolicy(_RecordingPolicy):
+    def __init__(self):
+        super().__init__()
+        self.argument_digests = []
+
+    def authorize(self, request):
+        self.argument_digests.append(arguments_digest(request.call))
+        return super().authorize(request)
+
+
+class _CaptureExecutor:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, call):
+        self.calls.append(call)
+        return ToolResult(call.id, call.name, "captured", "completed")
+
+
 class _RecordingExecutor(WebToolExecutor):
     def __init__(self, workspace):
         super().__init__(workspace)
         self.calls = []
+        self.arguments = []
 
     def execute_with_cancel(self, call, cancel_event):
         self.calls.append(call.name)
+        self.arguments.append(dict(call.arguments))
         return super().execute_with_cancel(call, cancel_event)
 
 
 class WebSubagentProcessTests(unittest.TestCase):
     @staticmethod
-    def _tool_payload(call, *, session_id="child", workspace="work"):
-        return {
+    def _tool_payload(call, *, session_id="child", workspace="work",
+                      preflight=None, previous_preflight=None):
+        payload = {
             "call": to_wire(call),
             "session_id": session_id,
             "run_id": "child-run",
             "workspace": workspace,
         }
+        if preflight is not None:
+            payload["preflight"] = preflight
+        if previous_preflight is not None:
+            payload["previous_preflight"] = previous_preflight
+        return payload
+
+    @staticmethod
+    def _parent_broker(spec, executor=None, policy=None):
+        return ParentSubagentBroker(
+            child_id="child", session_id="child", workspace="work",
+            tool_specs={spec.name: spec}, executor=executor or _CaptureExecutor(),
+            policy=policy or _RecordingPolicy(), cancel_event=threading.Event(),
+            journal=lambda: None)
+
+    def test_contract_arguments_are_preflighted_before_policy_and_execution(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        call = ToolCall("count-invalid", spec.name, {"count": 1})
+        payload = self._tool_payload(call)
+
+        result = from_wire(broker("tool", payload))
+        preflight = broker("tool_preflight", payload)
+
+        self.assertEqual(result.status, "rejected")
+        self.assertFalse(preflight["ok"])
+        self.assertEqual(preflight["call_id"], call.id)
+        self.assertEqual(executor.calls, [])
+        self.assertEqual(policy.calls, [])
+
+    def test_preflight_normalizes_once_and_policy_executor_share_digest(self):
+        normalizer_calls = []
+
+        def increment_count(arguments):
+            normalizer_calls.append(dict(arguments))
+            return {**arguments, "count": arguments["count"] + 1}
+
+        spec = ToolSpec(
+            "count_tool",
+            input_contract=ToolInputContract(_CountArguments, increment_count),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _DigestRecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        call = ToolCall("count-normalized", spec.name, {"count": 2})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+
+        self.assertTrue(preflight["ok"])
+        normalized_call = from_wire(preflight["normalized_call"])
+        self.assertEqual(dict(normalized_call.arguments), {"count": 3})
+        payload = self._tool_payload(
+            normalized_call, preflight=preflight["preflight"])
+        result = from_wire(broker("tool", payload))
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(dict(executor.calls[0].arguments), {"count": 3})
+        self.assertEqual(len(normalizer_calls), 1)
+        self.assertEqual(len(policy.argument_digests), 1)
+        self.assertEqual(
+            policy.argument_digests[0], arguments_digest(executor.calls[0]))
+
+    def test_preflight_receipt_cannot_dispatch_the_same_call_twice(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        call = ToolCall("count-once", spec.name, {"count": 3})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        payload = self._tool_payload(
+            from_wire(preflight["normalized_call"]), preflight=preflight["preflight"])
+
+        first_result = from_wire(broker("tool", payload))
+        repeated_preflight = broker("tool_preflight", self._tool_payload(call))
+        replay_result = from_wire(broker("tool", payload))
+
+        self.assertEqual(first_result.status, "completed")
+        self.assertFalse(repeated_preflight["ok"])
+        self.assertEqual(repeated_preflight["call_id"], call.id)
+        self.assertEqual(replay_result.status, "rejected")
+        self.assertEqual(len(policy.calls), 1)
+        self.assertEqual(len(executor.calls), 1)
+
+    def test_preflight_capacity_fails_closed_without_evicting_dispatched_ids(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        first_call = None
+        first_payload = None
+        for index in range(128):
+            call = ToolCall(f"capacity-{index}", spec.name, {"count": 3})
+            preflight = broker("tool_preflight", self._tool_payload(call))
+            self.assertTrue(preflight["ok"], preflight)
+            if index == 0:
+                first_call = call
+                first_payload = self._tool_payload(
+                    from_wire(preflight["normalized_call"]),
+                    preflight=preflight["preflight"])
+                self.assertEqual(
+                    from_wire(broker("tool", first_payload)).status, "completed")
+
+        overflow_call = ToolCall("capacity-overflow", spec.name, {"count": 3})
+        overflow = broker("tool_preflight", self._tool_payload(overflow_call))
+        repeated_first = broker("tool_preflight", self._tool_payload(first_call))
+        replay = from_wire(broker("tool", first_payload))
+
+        self.assertFalse(overflow["ok"])
+        self.assertFalse(repeated_first["ok"])
+        self.assertEqual(repeated_first["call_id"], first_call.id)
+        self.assertEqual(replay.status, "rejected")
+        self.assertEqual(len(executor.calls), 1)
+        self.assertEqual(len(policy.calls), 1)
+
+    def test_changed_arguments_require_a_new_preflight_and_policy_decision(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        original = ToolCall("count-rewrite", spec.name, {"count": 3})
+        first = broker("tool_preflight", self._tool_payload(original))
+        original_payload = self._tool_payload(
+            from_wire(first["normalized_call"]), preflight=first["preflight"])
+        first_decision = from_wire(broker("policy", original_payload))
+        self.assertEqual(first_decision.action.value, "allow")
+
+        rewritten = ToolCall(original.id, original.name, {"count": 4})
+        stale_payload = self._tool_payload(
+            rewritten, preflight=first["preflight"])
+        with self.assertRaisesRegex(ValueError, "preflight"):
+            broker("policy", stale_payload)
+        stale_result = from_wire(broker("tool", stale_payload))
+        self.assertEqual(stale_result.status, "rejected")
+        self.assertEqual(policy.calls, [(spec.name, original.id)])
+        self.assertEqual(executor.calls, [])
+
+        second = broker("tool_preflight", self._tool_payload(
+            rewritten, previous_preflight=first["preflight"]))
+        rewritten_payload = self._tool_payload(
+            from_wire(second["normalized_call"]), preflight=second["preflight"])
+        second_decision = from_wire(broker("policy", rewritten_payload))
+        self.assertEqual(second_decision.action.value, "allow")
+        final_result = from_wire(broker("tool", rewritten_payload))
+
+        self.assertEqual(final_result.status, "completed")
+        self.assertEqual(len(policy.calls), 3)
+        self.assertEqual(dict(executor.calls[0].arguments), {"count": 4})
+
+    def test_same_name_custom_contract_uses_the_parent_spec_instance(self):
+        spec = ToolSpec(
+            "read_file", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        broker = self._parent_broker(spec, executor)
+        call = ToolCall("custom-read-file", spec.name, {"count": 3})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+
+        self.assertTrue(preflight["ok"])
+        payload = self._tool_payload(
+            from_wire(preflight["normalized_call"]), preflight=preflight["preflight"])
+        result = from_wire(broker("tool", payload))
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(dict(executor.calls[0].arguments), {"count": 3})
+
+    def test_custom_browser_name_uses_its_own_input_contract(self):
+        spec = ToolSpec(
+            "browser", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        broker = self._parent_broker(spec, executor)
+        call = ToolCall("custom-browser", "browser", {"count": 3})
+
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        prepared = from_wire(preflight["normalized_call"])
+        payload = self._tool_payload(prepared, preflight=preflight["preflight"])
+        result = from_wire(broker("tool", payload))
+
+        self.assertTrue(preflight["ok"])
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(dict(executor.calls[0].arguments), {"count": 3})
+
+    def test_custom_tool_argument_name_is_not_treated_as_wire_control(self):
+        spec = ToolSpec(
+            "custom", input_contract=ToolInputContract(_ToolFieldArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        broker = self._parent_broker(spec, executor)
+        call = ToolCall("custom-tool-field", "custom", {"tool": "payload"})
+
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        payload = self._tool_payload(
+            from_wire(preflight["normalized_call"]), preflight=preflight["preflight"])
+        result = from_wire(broker("tool", payload))
+
+        self.assertTrue(preflight["ok"])
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(dict(executor.calls[0].arguments), {"tool": "payload"})
+
+    def test_preflight_extension_exceptions_do_not_leak_details(self):
+        def fail_normalizer(_arguments):
+            raise RuntimeError("normalizer-private-detail")
+
+        normalizer_spec = ToolSpec(
+            "normalizer", input_contract=ToolInputContract(
+                _CountArguments, fail_normalizer))
+        normalizer_broker = self._parent_broker(normalizer_spec)
+        normalizer_result = normalizer_broker(
+            "tool_preflight",
+            self._tool_payload(ToolCall("bad-normalizer", "normalizer", {"count": 3})))
+
+        validator_spec = ToolSpec(
+            "validator", input_contract=ToolInputContract(_FailingArguments))
+        validator_broker = self._parent_broker(validator_spec)
+        validator_result = validator_broker(
+            "tool_preflight",
+            self._tool_payload(ToolCall("bad-validator", "validator", {"count": 3})))
+
+        self.assertFalse(normalizer_result["ok"])
+        self.assertFalse(validator_result["ok"])
+        self.assertNotIn("private-detail", normalizer_result["error"])
+        self.assertNotIn("private-detail", validator_result["error"])
+        self.assertEqual(normalizer_result["error"], "tool argument normalization failed")
+        self.assertEqual(validator_result["error"],
+                         "tool input validation failed")
+
+    def test_policy_exception_is_safe_in_tool_result(self):
+        class ExplodingPolicy:
+            def authorize(self, _request):
+                raise RuntimeError("policy-private-detail")
+
+        spec = ToolSpec("policy_tool", required=("value",), read_only=True,
+                        effect=ToolEffect.READ)
+        broker = self._parent_broker(spec, policy=ExplodingPolicy())
+        call = ToolCall("policy-failure", spec.name, {"value": "ok"})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        payload = self._tool_payload(
+            from_wire(preflight["normalized_call"]), preflight=preflight["preflight"])
+
+        result = from_wire(broker("tool", payload))
+
+        self.assertEqual(result.status, "rejected")
+        self.assertEqual(result.error, "parent tool policy failed closed")
+        self.assertNotIn("private-detail", result.error)
+
+    def test_preflight_parse_and_rpc_failures_leave_contract_calls_unexecutable(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        malformed = self._tool_payload(ToolCall("placeholder", spec.name, {}))
+        malformed["call"] = {
+            "__type__": "ToolCall", "id": "parse-failure", "name": spec.name,
+            "arguments": [],
+        }
+
+        parse_error = broker("tool_preflight", malformed)
+        call = ToolCall("rpc-failure", spec.name, {"count": 3})
+        payload = self._tool_payload(call)
+        with mock.patch.object(
+                broker, "_preflight_tool",
+                side_effect=RuntimeError("simulated preflight RPC failure")):
+            with self.assertRaisesRegex(RuntimeError, "preflight RPC failure"):
+                broker("tool_preflight", payload)
+        missing_preflight_result = from_wire(broker("tool", payload))
+
+        self.assertFalse(parse_error["ok"])
+        self.assertEqual(parse_error["call_id"], "parse-failure")
+        self.assertEqual(missing_preflight_result.status, "rejected")
+        self.assertEqual(policy.calls, [])
+        self.assertEqual(executor.calls, [])
+
+    def test_argument_parse_error_never_reaches_policy_or_executor(self):
+        spec = ToolSpec("legacy_tool", required=("value",), read_only=True,
+                        effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        broker = self._parent_broker(spec, executor, policy)
+        call = ToolCall(
+            "argument-error", spec.name, {"value": "ok"},
+            argument_error="arguments were not valid JSON")
+
+        result = from_wire(broker("tool", self._tool_payload(call)))
+
+        self.assertEqual(result.status, "rejected")
+        self.assertEqual(policy.calls, [])
+        self.assertEqual(executor.calls, [])
 
     def test_cancel_after_side_effecting_handler_marks_result_unknown(self):
         cancel = threading.Event()
@@ -70,7 +408,10 @@ class WebSubagentProcessTests(unittest.TestCase):
             journal=lambda: None)
         call = ToolCall("write-1", "write_file", {"path": "x", "content": "y"})
 
-        result = from_wire(broker("tool", self._tool_payload(call)))
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        payload = self._tool_payload(
+            from_wire(preflight["normalized_call"]), preflight=preflight["preflight"])
+        result = from_wire(broker("tool", payload))
 
         self.assertEqual(result.status, "cancelled")
         self.assertTrue(result.side_effect_unknown)
@@ -91,7 +432,10 @@ class WebSubagentProcessTests(unittest.TestCase):
             journal=lambda: None)
         call = ToolCall("write-2", "write_file", {"path": "x", "content": "y"})
 
-        result = from_wire(broker("tool", self._tool_payload(call)))
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        payload = self._tool_payload(
+            from_wire(preflight["normalized_call"]), preflight=preflight["preflight"])
+        result = from_wire(broker("tool", payload))
 
         self.assertEqual(result.status, "cancelled")
         self.assertFalse(result.side_effect_unknown)
@@ -243,16 +587,26 @@ class WebSubagentProcessTests(unittest.TestCase):
             session.active_run_id = "parent-web-run"
             bridge = session.subagent_bridge
             bridge.bind(parent_budget, session.active_run_id)
-            try:
-                receipt = bridge.dispatch(SubagentRequest(
-                    task="Read input.txt and report its contents.",
-                    label="process-child"))
-                bridge.finish_run()
+            rpc_calls = []
+            original_broker_call = ParentSubagentBroker.__call__
 
+            def record_broker_call(broker, operation, payload):
+                result = original_broker_call(broker, operation, payload)
+                rpc_calls.append((operation, dict(payload), result))
+                return result
+
+            try:
+                with mock.patch.object(
+                        ParentSubagentBroker, "__call__", record_broker_call):
+                    receipt = bridge.dispatch(SubagentRequest(
+                        task="Read input.txt and report its contents.",
+                        label="process-child"))
+                    bridge.finish_run()
                 self.assertEqual(receipt.status, "completed")
                 self.assertIn("parent workspace data", receipt.summary)
                 self.assertEqual(receipt.usage["tool_uses"], 1)
                 self.assertEqual(executor.calls, ["read_file"])
+                self.assertEqual(executor.arguments, [{"path": "input.txt"}])
                 self.assertGreaterEqual(len(session.policy.calls), 2)
                 self.assertEqual(parent_budget.attempts_used, 2)
                 self.assertEqual(parent_budget.tokens_used, 50)
@@ -263,6 +617,24 @@ class WebSubagentProcessTests(unittest.TestCase):
                                     for item in messages))
                 with lock:
                     self.assertEqual(len(calls), 2)
+                operations = [operation for operation, _payload, _result in rpc_calls]
+                preflight_index = operations.index("tool_preflight")
+                policy_index = operations.index("policy")
+                tool_index = operations.index("tool")
+                self.assertLess(preflight_index, policy_index)
+                self.assertLess(policy_index, tool_index)
+                preflight = rpc_calls[preflight_index][2]["preflight"]
+                policy_payloads = [payload for operation, payload, _result in rpc_calls
+                                   if operation == "policy"]
+                tool_payload = rpc_calls[tool_index][1]
+                self.assertTrue(policy_payloads)
+                self.assertTrue(all(payload["preflight"] == preflight
+                                    for payload in policy_payloads))
+                self.assertEqual(tool_payload["preflight"], preflight)
+                normalized_call = from_wire(
+                    rpc_calls[preflight_index][2]["normalized_call"])
+                self.assertEqual(dict(normalized_call.arguments),
+                                 dict(from_wire(tool_payload["call"]).arguments))
             finally:
                 bridge.finish_run()
                 session.close()

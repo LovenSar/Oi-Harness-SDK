@@ -340,6 +340,36 @@ def _require_token(name: str, value: Any, limit: int) -> None:
         raise ProtocolError(f"{name} must be non-empty text up to {limit} characters without whitespace")
 
 
+def _decode_tool_arguments(
+        value: Any, *, decoder: Callable[[str], Any] | None = None,
+        missing: bool = False) -> tuple[dict[str, Any], str]:
+    """Decode provider arguments without using a user-visible sentinel key."""
+    if missing:
+        return {}, ""
+    if decoder is not None and isinstance(value, str):
+        try:
+            value = decoder(value)
+        except (TypeError, ValueError):
+            return {}, ("Error: tool arguments contain incomplete or invalid JSON. "
+                        "Return a complete JSON object.")
+    if isinstance(value, Mapping):
+        return dict(value), ""
+    if value is None:
+        kind = "null"
+    elif isinstance(value, list):
+        kind = "array"
+    elif isinstance(value, bool):
+        kind = "boolean"
+    elif isinstance(value, (int, float)):
+        kind = "number"
+    elif isinstance(value, str):
+        kind = "string"
+    else:
+        kind = type(value).__name__
+    return {}, (f"Error: tool arguments must be a JSON object; received {kind}. "
+                "Return an object such as {}.")
+
+
 @dataclass(frozen=True)
 class ToolCall:
     """One normalized tool call with optional stable domain-operation identity."""
@@ -351,6 +381,7 @@ class ToolCall:
     native: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
     domain: str = ""
     domain_operation_id: str = ""
+    argument_error: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
@@ -359,6 +390,8 @@ class ToolCall:
             raise ProtocolError("tool call name must be a non-empty string")
         if not isinstance(self.arguments, Mapping):
             raise ProtocolError("tool call arguments must be an object")
+        if not isinstance(self.argument_error, str) or len(self.argument_error) > 1000:
+            raise ProtocolError("tool call argument_error must be text of at most 1000 characters")
         if type(self.ordinal) is not int or self.ordinal < 0:
             raise ProtocolError("tool call ordinal must be a non-negative integer")
         if (not isinstance(self.domain, str) or not isinstance(self.domain_operation_id, str) or
