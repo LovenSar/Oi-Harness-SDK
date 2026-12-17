@@ -48,6 +48,12 @@ from .hooks import (
 from ..observability.probes import message_shape, safe_metrics
 from ..observability.diagnostics import timed_phase
 from .adapters import _context_output_limit, _estimate_request_tokens
+from .arbitration import (
+    ArbitrationEvidence,
+    ArbitrationPlan,
+    ArbitrationTrigger,
+    plan_arbitration,
+)
 from .control import ControlEvent, ControlState, ControlDecision, NextAction, decide_next
 from .intent import ResponseIntent, classify_response
 
@@ -133,6 +139,8 @@ class _CallFailures:
     revision: int
     rejected: bool
     seen: set[bytes] = field(default_factory=set)
+    # How many times this exact call has failed in this run.
+    occurrences: int = 1
 
     def observe(self, revision: int, result: ToolResult) -> bool:
         if (result.status != "failed" or type(result.exit_code) is not int or not result.exit_code
@@ -380,6 +388,20 @@ def _call_arguments_key(arguments: Any) -> str:
     except (TypeError, ValueError):
         return str(sorted((str(key), str(value))
                           for key, value in arguments.items()))
+
+
+def _repeated_failure_message(evidence: ArbitrationEvidence) -> str:
+    """The run's own error text for a repeated failure.
+
+    这条文案属于内核的运行终态，与领域提问无关：领域只提供"该问什么"，
+    内核只提供"这次运行为什么终止"。
+    """
+    if evidence.trigger is ArbitrationTrigger.REPEATED_REJECTION:
+        return (f"the model produced {evidence.distinct_rejections} distinct rejected "
+                f"argument sets for tool {evidence.tool_name}; stopping: "
+                f"{evidence.error}")[:1000]
+    return (f"the model repeated a tool call that already failed: "
+            f"{evidence.tool_name}: {evidence.error}")[:1000]
 
 
 def _preview(value: Any, limit: int) -> str:
@@ -1794,10 +1816,13 @@ class RunLoopMixin:
         failed_approval_records = [r for r in results if r.status == "not_started"
             and r.error.startswith("approval request persistence failed:")]
         repeated = self._repeated_failing_call(calls, results)
+        plan = self._prepare_arbitration(repeated)
         decision = self._decide_with_diagnostics(ControlEvent.TOOLS_COMPLETED,
             side_effect_unknown=bool(unknown_ids), approval_required=bool(approval_ids),
             approval_persist_failed=bool(failed_approval_records),
-            repeated_failing_call=repeated is not None)
+            repeated_failing_call=repeated is not None,
+            arbitration_available=plan is not None,
+            turn=turns, max_turns=self.max_turns, needs_followup=needs_followup)
         if decision.status is RunStatus.NEEDS_RECONCILIATION:
             status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
             self._emit("needs_reconciliation", calls=unknown_ids)
@@ -1817,8 +1842,10 @@ class RunLoopMixin:
             self._emit("run_waiting_approval", calls=approval_ids)
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
+        if decision.action is NextAction.ARBITRATE and plan is not None:
+            return self._ask_direction(plan, status, error, error_kind, needs_followup)
         if repeated is not None:
-            status, error = RunStatus.RUNTIME_ERROR, repeated
+            status, error = RunStatus.RUNTIME_ERROR, _repeated_failure_message(repeated)
             self._emit("runtime_error", category="tool", error=error)
             status, error = self._persistence_override(status, error)
             return "break", status, error, error_kind, needs_followup
@@ -1827,8 +1854,37 @@ class RunLoopMixin:
             return "break", status, error, error_kind, needs_followup
         return "continue", status, error, error_kind, needs_followup
 
+    def _prepare_arbitration(self, failure: ArbitrationEvidence | None
+                             ) -> ArbitrationPlan | None:
+        """Ask the domain judge whether this repeat may become a question.
+
+        前置：failure 非空表示内核已经判定这次重复失败会终结本次运行。
+        返回：领域给出问题时的仲裁计划；预算用尽或领域判定不可恢复时返回 None。
+        易误解点：内核不判断"是不是歧义"，只负责预算与记账。
+        """
+        if failure is None or self._intent_arbitrator is None:
+            return None
+        attempt = self._arbitration_count + 1
+        return plan_arbitration(self._intent_arbitrator, failure, attempt=attempt,
+                                attempts_allowed=self._max_arbitrations)
+
+    def _ask_direction(self, plan: ArbitrationPlan, status: RunStatus, error: str,
+                       error_kind: str, needs_followup: bool
+                       ) -> tuple[str, RunStatus, str, str, bool]:
+        """Put the domain's question back to the model and keep the run going."""
+        self._arbitration_count += 1
+        self._append(({"role": "user", "content": plan.message},))
+        self._emit("intent_arbitration", trigger=plan.evidence.trigger.value,
+                   tool=plan.evidence.tool_name, status=plan.evidence.status,
+                   attempt=plan.attempt,
+                   attempts_allowed=plan.attempts_allowed,
+                   error=plan.evidence.error[:500])
+        self.lifecycle.transition(LifecycleState.PAUSED)
+        return "continue", status, error, error_kind, needs_followup
+
     def _repeated_failing_call(self, calls: Sequence[ToolCall],
-                               results: list[ToolResult]) -> str | None:
+                               results: list[ToolResult]
+                               ) -> ArbitrationEvidence | None:
         """Bound deterministic refusals and exact execution-failure repeats.
 
         A completed file write can change the result of a check. Only a
@@ -1842,6 +1898,10 @@ class RunLoopMixin:
         for repeats and never count toward the variant cap.
         Infrastructure failures (``not_started``) and unknown effects are not
         cached; unknown effects still take reconciliation priority.
+
+        Returns the evidence of the repeat that would end the run, or None.
+        The evidence carries no question text: a domain judge reads it and
+        decides whether the run may ask the model for a new direction.
         """
         arguments_by_id = {call.id: call.arguments for call in calls}
         for result in results:
@@ -1867,8 +1927,12 @@ class RunLoopMixin:
             if previous is not None:
                 if previous.seen and previous.observe(self._file_revision, result):
                     continue
-                return (f"the model repeated a tool call that already failed: "
-                        f"{result.name}: {error}")[:1000]
+                previous.occurrences += 1
+                return ArbitrationEvidence(
+                    trigger=ArbitrationTrigger.REPEATED_CALL,
+                    tool_name=result.name, status=result.status, error=error,
+                    arguments=arguments_by_id.get(result.call_id) or {},
+                    occurrences=previous.occurrences)
             record = _CallFailures(-1, rejected=result.status == "rejected")
             record.observe(self._file_revision, result)
             self._failing_calls[key] = record
@@ -1878,9 +1942,12 @@ class RunLoopMixin:
                 1 for (failed_name, _arguments), entry in self._failing_calls.items()
                 if failed_name == failure_name and entry.rejected)
             if distinct_rejections >= MAX_DISTINCT_FAILED_ARGUMENTS_PER_TOOL:
-                return (f"the model produced {distinct_rejections} distinct rejected "
-                        f"argument sets for tool {result.name}; stopping: "
-                        f"{error}")[:1000]
+                return ArbitrationEvidence(
+                    trigger=ArbitrationTrigger.REPEATED_REJECTION,
+                    tool_name=result.name, status=result.status, error=error,
+                    arguments=arguments_by_id.get(result.call_id) or {},
+                    occurrences=distinct_rejections,
+                    distinct_rejections=distinct_rejections)
         return None
 
     _LIFECYCLE_FAILURE_STATUSES = frozenset({

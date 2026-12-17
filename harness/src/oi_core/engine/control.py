@@ -43,6 +43,7 @@ class NextAction(str, Enum):
     RETRY = "retry"
     COMPACT_RETRY = "compact_retry"
     SWITCH_FALLBACK = "switch_fallback"
+    ARBITRATE = "arbitrate"
     STOP = "stop"
 
 
@@ -80,6 +81,10 @@ class ControlState:
     # reached the loop's guard: an exact argument repeat or the distinct-argument
     # cap. Facts only; the loop fills it and the table maps it to a terminal status.
     repeated_failing_call: bool = False
+    # Whether a domain judge already prepared a question for this repeat.
+    # Facts only: the loop asks the judge and the table maps the answer to
+    # the ARBITRATE action. No question text ever reaches this table.
+    arbitration_available: bool = False
     oversized_batch_repair: bool = False
 
 
@@ -161,6 +166,12 @@ def _repeated_failing_call(state: ControlState) -> bool:
     return state.repeated_failing_call
 
 
+def _can_arbitrate(state: ControlState) -> bool:
+    """A prepared question outranks the repeat guard, but not the turn cap."""
+    return (state.repeated_failing_call and state.arbitration_available
+            and not _turn_limit_reached(state))
+
+
 def _journal_error_reason(state: ControlState) -> str:
     return state.journal_error
 
@@ -229,6 +240,10 @@ _EVENT_RULES: dict[ControlEvent, tuple[_Rule, ...]] = {
         # exact bucket repeats, and caps distinct refused argument sets. Ordinary
         # execution failures are only cached for an exact repeat because changed
         # arguments may fix them. Unknown effects win above.
+        # A domain that can judge the repeat may re-align the model instead of
+        # ending the run. The question text is the domain's; the kernel only
+        # bounds how often it may ask.
+        _Rule(_can_arbitrate, NextAction.ARBITRATE),
         _Rule(_repeated_failing_call, NextAction.STOP, RunStatus.RUNTIME_ERROR,
               "the model repeated a tool call that already failed"),
         _Rule(_always, NextAction.CONTINUE),

@@ -58,6 +58,7 @@ from .adapters import (
     _context_output_limit,
     _estimate_request_tokens,
 )
+from .arbitration import IntentArbitrator
 from .context_prep import ContextPrepMixin
 from .hooks import CheckpointHookContext
 from .loop import RunLoopMixin, _CallFailures
@@ -466,6 +467,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         reasoning_effort: str | None = None,
         diagnostics: bool = True,
         repair_oversized_batches: bool = False,
+        intent_arbitrator: IntentArbitrator | None = None,
+        max_arbitrations: int = 1,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -481,6 +484,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             raise TypeError("diagnostics must be a boolean")
         if type(repair_oversized_batches) is not bool:
             raise TypeError("repair_oversized_batches must be a boolean")
+        if type(max_arbitrations) is not int or max_arbitrations < 0:
+            raise ValueError("max_arbitrations must be a non-negative integer")
         self.repair_oversized_batches = repair_oversized_batches
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
@@ -640,6 +645,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         # Unknown-tool names share a bucket; other tools keep their registered name.
         self._file_revision = 0
         self._failing_calls: dict[tuple[tuple[str, str], str], _CallFailures] = {}
+        # 意图仲裁：领域注入判断实现，内核只管预算与记账。未注入时重复失败
+        # 仍按原样终结，不改变既有行为。
+        self._intent_arbitrator = intent_arbitrator
+        self._max_arbitrations = max_arbitrations
+        self._arbitration_count = 0
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""

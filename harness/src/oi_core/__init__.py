@@ -84,6 +84,12 @@ from .orchestration.tasks import (
     TaskPlan,
 )
 from .context import compact_messages
+from .engine.arbitration import (
+    ArbitrationEvidence,
+    ArbitrationPlan,
+    ArbitrationTrigger,
+    IntentArbitrator,
+)
 from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
 from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
 from .skills import format_skills, select_skills
@@ -118,6 +124,8 @@ __all__ = [
     "ADAPTER_ENTRY_POINT_GROUP", "discover_adapters", "load_adapter",
     "validate_discovered", "AdapterDiscoveryError", "AdapterLoadError",
     "AgentRuntime", "RuntimeHooks", "ContextualModelAdapter",
+    "ArbitrationEvidence", "ArbitrationPlan", "ArbitrationTrigger",
+    "IntentArbitrator",
     "ModelRequestContext", "ModelResponse", "ProtocolError", "DomainOutcome",
     "RunResult", "RunStatus", "RuntimeEvent", "ToolCall", "ToolResult",
     "ToolHookContext", "ToolHookDecision",

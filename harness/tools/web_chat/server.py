@@ -170,7 +170,9 @@ class ChatSession:
                  executor: Any | None = None, use_journal: bool = True,
                  session_id: str = "web-chat",
                  providers: Any | None = None,
-                 approval: bool = True) -> None:
+                 approval: bool = True,
+                 intent_arbitrator: Any | None = None,
+                 max_arbitrations: int = 1) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.hub = EventHub()
@@ -214,6 +216,10 @@ class ChatSession:
         else:
             self.policy = AllowAllPolicy()
         self.reasoning_effort = str(getattr(self.adapter, "reasoning_effort", "") or "")
+        # 领域注入的意图判断：重复失败时由领域决定要不要向模型追问方向。
+        # 缺省 None 表示不仲裁，保持"重复失败即终止"的旧行为。
+        self.intent_arbitrator = intent_arbitrator
+        self.max_arbitrations = max_arbitrations
         self.lock = threading.Lock()
         self.busy = False
         self.status = "idle"
@@ -829,6 +835,8 @@ class ChatSession:
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
+            intent_arbitrator=self.intent_arbitrator,
+            max_arbitrations=self.max_arbitrations,
             auto_compact=LlmAutoCompactor(
                 self.adapter.complete,
                 complete_with_context=self.adapter.complete_with_context),

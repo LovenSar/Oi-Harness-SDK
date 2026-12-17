@@ -81,6 +81,8 @@ flowchart TB
 11. **领域解释：** Runtime 返回 `RunResult`（只描述运行状态和运行级证据）；Adapter 根据平台/构建/研究规则解释运行结果，并可写入独立 `DomainOutcome`。运行完成不等于领域目标已验证。
 12. **提交与呈现：** `TaskDriver` 持久化决策和检查点，失去 generation 的旧 worker 不覆盖新状态；事件账本及其投影供 CLI、网页、诊断和复核定位。
 
+第 10 步里有一个容易混淆的分支：同一工具调用以相同参数再次失败，或同一工具累计出多组被拒参数时，内核会先把这份失败证据交给构造时注入的 `IntentArbitrator`。领域返回问题文本，内核就把问题作为一条 `user` 消息附回上下文并继续下一轮，同时发一条关键事件 `intent_arbitration`；领域返回 `None`（判定这次失败追问也救不回来，例如权限层从未授予的能力）或仲裁预算用尽时，运行仍按原规则以 `runtime_error` 终止。提问文本、把失败读成"题面歧义 / 模型走偏"的判断都属于适配器；内核只负责识别触发、执行 `max_arbitrations` 预算、落账和决定继续还是停止。默认不注入仲裁器，行为与先前的"重复失败即终止"完全一致；`adapters/harnessbench/intent.py` 是编程基准使用的那份实现。
+
 几个状态必须始终区分：`RunResult.status=completed` 仅表示运行循环正常结束；`DomainOutcome.status=accepted` 必须由领域规定的权威证据支持；工具 `completed` 仅表示这次工具执行报告已完成；写操作的外部效果未知时是 `needs_reconciliation`，不是失败或成功。
 
 ## 执行内核与领域循环的分工
