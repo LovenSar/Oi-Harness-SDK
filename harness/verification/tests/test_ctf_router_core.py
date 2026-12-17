@@ -262,6 +262,31 @@ def test_scheduler_allows_only_one_active_multiflag_lease(board):
     assert second is not None and second.challenge_code == "multi-2"
 
 
+def test_scheduler_priority_fill_can_lease_three_multiflag_challenges(board):
+    board.upsert_challenges([
+        make_challenge("b-01", "medium", 1200, flag_count=4),
+        make_challenge("b-02", "medium", 1800, flag_count=6),
+        make_challenge("b-03", "medium", 1200, flag_count=4),
+        make_challenge("easy-single", "easy", 200),
+    ])
+    scheduler = Scheduler(
+        board, lease_limit=3, max_multiflag_leases=3,
+        automatic_opening=False)
+
+    ordered = [
+        challenge.code for challenge in scheduler.next_candidates(limit=4)]
+    assert ordered == ["b-02", "b-01", "b-03", "easy-single"]
+
+    decisions = [scheduler.assign(f"w{i}") for i in range(3)]
+    assert [decision.challenge_code for decision in decisions] == [
+        "b-02", "b-01", "b-03"]
+    assert sum(
+        1 for lease in board.active_leases()
+        if (board.get_challenge(lease.challenge_code).flag_count > 1)
+    ) == 3
+    assert scheduler.assign("w3") is None
+
+
 def test_scheduler_assign_fills_only_the_three_leases(board):
     board.upsert_challenges([make_challenge(f"C{i}") for i in range(5)])
     scheduler = Scheduler(board)

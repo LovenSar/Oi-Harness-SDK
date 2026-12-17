@@ -111,6 +111,17 @@ def build_parser() -> argparse.ArgumentParser:
         help=("multiply the difficulty budget and stall threshold; use 6 for a "
               "long-session commander profile (default: %(default)s)"))
     parser.add_argument(
+        "--max-multiflag-leases", type=int,
+        default=os.environ.get("CTF_ROUTER_MAX_MULTIFLAG_LEASES", "1"),
+        help=("maximum concurrent multi-flag challenge leases "
+              "(default: %(default)s)"))
+    parser.add_argument(
+        "--priority-fill", action="store_true",
+        default=(os.environ.get("CTF_ROUTER_PRIORITY_FILL", "").strip().lower()
+                 in {"1", "true", "yes", "on"}),
+        help=("fill slots by points/expected-second priority instead of the "
+              "easy single-flag opening order"))
+    parser.add_argument(
         "--commander", action="store_true",
         help=("ask the model for bounded router advice on continue/extend/"
               "handoff/park; close and verify stay rule-owned"))
@@ -317,7 +328,9 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
     effective_workers = capacity.effective
     scheduler = Scheduler(board, lease_limit=args.active_slots,
                           worker_slots=effective_workers,
-                          budget_scale=args.budget_scale)
+                          budget_scale=args.budget_scale,
+                          max_multiflag_leases=args.max_multiflag_leases,
+                          automatic_opening=not args.priority_fill)
     style = _resolve_api_style(args)
     token_env = _resolve_token_env(args, style)
     platform = _build_platform(args, token)
@@ -391,6 +404,8 @@ def _run_router(board: RouterBoard, args, token: str) -> dict:
     result["worker_auto_sizing"] = capacity.source == "auto"
     result["capacity_decision"] = capacity.to_dict()
     result["active_slots"] = args.active_slots
+    result["max_multiflag_leases"] = args.max_multiflag_leases
+    result["priority_fill"] = bool(args.priority_fill)
     result["status_path"] = str(status_path)
     result["seeded_sessions"] = seeded
     result["submission_transport"] = _submission_transport(args, style)
@@ -471,7 +486,9 @@ def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
     by_status = Counter(challenge.status for challenge in challenges)
     scheduler = Scheduler(board, lease_limit=args.active_slots,
                           worker_slots=effective_workers,
-                          budget_scale=args.budget_scale)
+                          budget_scale=args.budget_scale,
+                          max_multiflag_leases=args.max_multiflag_leases,
+                          automatic_opening=not args.priority_fill)
     next_candidates = [challenge.code for challenge in
                        scheduler.next_candidates(limit=args.active_slots)]
     return {
@@ -492,6 +509,8 @@ def _dry_run_summary(board: RouterBoard, args, *, token_present: bool,
         "worker_auto_sizing": capacity.source == "auto",
         "capacity_decision": capacity.to_dict(),
         "active_slots": args.active_slots,
+        "max_multiflag_leases": args.max_multiflag_leases,
+        "priority_fill": bool(args.priority_fill),
         "tick_seconds": args.tick,
         "worker_timeout_seconds": args.worker_timeout,
         "work_root": str(Path(args.work_root)),

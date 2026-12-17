@@ -32,9 +32,12 @@ class Scheduler:
                  global_seconds: float | None = None,
                  global_tool_calls: int | None = None,
                  global_input_tokens: int | None = None,
-                 budget_scale: float = 1.0):
+                 budget_scale: float = 1.0,
+                 max_multiflag_leases: int = MAX_ACTIVE_MULTIFLAG_LEASES,
+                 automatic_opening: bool = True):
         worker_slots = int(worker_slots)
         lease_limit = int(lease_limit)
+        max_multiflag_leases = int(max_multiflag_leases)
         budget_scale = float(budget_scale)
         if not budget_scale > 0:
             raise ValueError("budget_scale must be positive")
@@ -44,8 +47,13 @@ class Scheduler:
         if not 1 <= lease_limit <= MAX_ACTIVE_LEASES:
             raise ValueError(
                 f"lease_limit must be between 1 and {MAX_ACTIVE_LEASES}")
+        if not 0 <= max_multiflag_leases <= lease_limit:
+            raise ValueError(
+                "max_multiflag_leases must be between 0 and lease_limit")
         self.board = board
         self.lease_limit = lease_limit
+        self.max_multiflag_leases = max_multiflag_leases
+        self.automatic_opening = bool(automatic_opening)
         self.worker_slots = worker_slots
         self.global_seconds = global_seconds
         self.global_tool_calls = global_tool_calls
@@ -90,7 +98,8 @@ class Scheduler:
             and challenge.status not in TERMINAL_CHALLENGE_STATUSES
         ]
         if opening is None:
-            opening = len(leased) < self.lease_limit
+            opening = (self.automatic_opening
+                       and len(leased) < self.lease_limit)
         if opening:
             ordered = sorted(eligible, key=lambda challenge: (
                 0 if challenge.flag_count == 1
@@ -110,7 +119,7 @@ class Scheduler:
             ))
         if not include_multiflag:
             allowed_multiflag = max(
-                0, MAX_ACTIVE_MULTIFLAG_LEASES - active_multiflag)
+                0, self.max_multiflag_leases - active_multiflag)
             filtered: list[Challenge] = []
             for challenge in ordered:
                 if challenge.flag_count > 1:
@@ -151,12 +160,14 @@ class Scheduler:
             if challenge.status in TERMINAL_CHALLENGE_STATUSES:
                 raise BoardError(
                     f"challenge {challenge.code!r} is {challenge.status}")
-            if challenge.flag_count > 1 and any(
-                    (leased_challenge := self.board.get_challenge(
+            if challenge.flag_count > 1:
+                active_multiflag = sum(
+                    1 for lease in active
+                    if (leased_challenge := self.board.get_challenge(
                         lease.challenge_code)) is not None
-                    and leased_challenge.flag_count > 1
-                    for lease in active):
-                return None
+                    and leased_challenge.flag_count > 1)
+                if active_multiflag >= self.max_multiflag_leases:
+                    return None
         seconds = self.budget_for(challenge)
         lease = self.board.acquire_lease(
             challenge.code, worker_id,
