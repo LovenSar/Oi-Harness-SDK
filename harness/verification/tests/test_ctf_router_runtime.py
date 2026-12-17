@@ -1412,6 +1412,360 @@ def test_status_snapshot_exposes_router_and_workers(board, tmp_path):
     assert "BENCHMARK_TOKEN" not in json.dumps(payload)
 
 
+def test_stopped_workers_keep_terminal_snapshot_and_restore_after_restart(
+        board, tmp_path):
+    seed(board, ["C1", "C2"])
+    platform = NativeFakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle, auto_stop=False, context_tokens=321)
+    status_path = tmp_path / "terminal-router-status.json"
+    supervisor = make_supervisor(
+        board, platform, worker, FakeClock(), active_slots=2, workers=2,
+        status_path=status_path, work_root=tmp_path / "work")
+    supervisor.tick()
+    active = supervisor.status_snapshot()["workers"]
+    assert [item["state"] for item in active] == ["running", "running"]
+    assert all(item["work_dir"] for item in active)
+
+    platform.list_error = PlatformError(
+        "task finished", category=ERROR_TASK_FINISHED, status_code=409)
+    supervisor.tick()
+
+    payload = json.loads(status_path.read_text(encoding="utf-8"))
+    assert payload["active_workers"] == 0
+    assert len(payload["workers"]) == 2
+    for item in payload["workers"]:
+        assert item["state"] == "stopped"
+        assert item["stop_reason"] == "task_finished"
+        assert item["mode"] in {"scout", "solve"}
+        assert item["challenge_code"]
+        assert item["intent_id"]
+        assert item["work_dir"]
+        assert item["alive"] is False
+        assert item["pid"] is None
+        assert item["context_tokens"] == 321
+        assert item["summary"]["challenge_code"] == item["challenge_code"]
+
+    before = dict(supervisor.status_snapshot()["workers"][0])
+    supervisor._stop_handle("worker-1", "duplicate_stop", release_lease=False)
+    assert supervisor.status_snapshot()["workers"][0] == before
+
+    restarted = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), active_slots=2,
+        workers=2, status_path=status_path, work_root=tmp_path / "work")
+    restored = restarted.status_snapshot()["workers"]
+    assert [item["worker_id"] for item in restored] == ["worker-1", "worker-2"]
+    assert all(item["state"] == "stopped" for item in restored)
+    assert all(item["work_dir"] for item in restored)
+    assert all(item["pid"] is None and item["alive"] is False
+               for item in restored)
+
+
+def test_terminal_snapshot_survives_a_retained_lease(board, tmp_path):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    worker = FakeWorker(_idle, auto_stop=False, context_tokens=88)
+    clock = FakeClock()
+    supervisor = make_supervisor(
+        board, platform, worker, clock, active_slots=1, workers=1,
+        work_root=tmp_path / "work")
+    supervisor.tick()
+    clock.advance(7.5)
+
+    supervisor._stop_handle(
+        "worker-1", "lease_missing", release_lease=False)
+
+    assert len(board.active_leases()) == 1
+    snapshot = supervisor.status_snapshot()
+    row = snapshot["workers"][0]
+    assert row["state"] == "stopped"
+    assert row["stop_reason"] == "lease_missing"
+    assert row["alive"] is False and row["pid"] is None
+    assert row["challenge_code"] == "C1"
+    assert row["work_dir"]
+    assert row["elapsed_seconds"] == 7.5
+    assert row["context_tokens"] == 88
+    assert row["summary"]["lease_id"] == snapshot["leases"][0]["lease_id"]
+    assert row["summary"]["attempts"] == 0
+    assert "tool_calls" in row["summary"]
+
+
+def test_stopped_scout_without_a_lease_keeps_the_full_summary(
+        board, tmp_path):
+    seed(board, ["C1"], description="login portal")
+    supervisor = make_supervisor(
+        board, NativeFakePlatform(board.list_challenges()),
+        FakeWorker(_idle, auto_stop=False),
+        FakeClock(), active_slots=1, workers=1,
+        work_root=tmp_path / "work")
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id="scout:C1", work_dir=tmp_path / "work" / "scout",
+        mode="scout", hypothesis="compare login responses",
+        challenge={"name": "Login", "category": "web"})
+
+    assert supervisor._start_handle(task) is not None
+    supervisor._clock.advance(9.0)
+    supervisor._stop_handle(
+        "worker-1", "reclaimed_for_active_slot", release_lease=False)
+
+    row = supervisor.status_snapshot()["workers"][0]
+    assert row["state"] == "stopped"
+    assert row["mode"] == "scout"
+    assert row["elapsed_seconds"] == 9.0
+    assert row["work_seconds"] == 9.0
+    assert row["summary"]["name"] == "Login"
+    assert row["summary"]["category"] == "web"
+    assert row["summary"]["lease_id"] == ""
+    assert row["summary"]["attempts"] == 0
+    assert row["summary"]["tool_calls"] == 0
+    assert row["summary"]["tools"] == []
+    assert row["summary"]["commands"] == []
+    assert row["summary"]["facts"] == []
+    assert row["summary"]["last_summary"] == ""
+
+
+def test_corrupt_terminal_status_rows_do_not_break_startup(
+        board, tmp_path):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    status_path = tmp_path / "corrupt-status.json"
+
+    status_path.write_text(json.dumps({
+        "schema": 1, "db": "bad\x00path", "workers": [{
+            "worker_id": "worker-1", "state": "stopped",
+            "work_dir": str(tmp_path / "work")}],
+    }), encoding="utf-8")
+    make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), workers=1,
+        status_path=status_path, work_root=tmp_path / "work")
+
+    status_path.write_text(json.dumps({
+        "schema": 1, "db": str(board.path), "max_workers": 1,
+        "workers": [{
+            "worker_id": "worker-1", "state": "stopped",
+            "mode": "solve", "work_dir": str(tmp_path / "work"),
+            "elapsed_seconds": 10**400, "context_tokens": 4,
+            "summary": {"oversized": "x" * 70000}}],
+    }), encoding="utf-8")
+    degraded = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), workers=1,
+        status_path=status_path, work_root=tmp_path / "work")
+    restored = degraded.status_snapshot()["workers"][0]
+    assert restored["state"] == "stopped"
+    assert restored["work_dir"] == str(tmp_path / "work")
+    assert restored["elapsed_seconds"] == 0.0
+    assert restored["context_tokens"] == 4
+    assert len(json.dumps(
+        restored["summary"], ensure_ascii=False).encode("utf-8")) <= 32768
+
+    status_path.write_text(json.dumps({
+        "schema": 1, "db": str(board.path), "workers": [{
+            "worker_id": "worker-1", "state": "stopped",
+            "mode": "solve", "work_dir": str(tmp_path / "work"),
+            "elapsed_seconds": 10**400, "context_tokens": True,
+            "stopped_at": 10**400, "summary": {}}],
+    }), encoding="utf-8")
+    safe = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(), workers=1,
+        status_path=status_path, work_root=tmp_path / "work")
+    restored = safe.status_snapshot()["workers"][0]
+    assert restored["state"] == "stopped"
+    assert restored["elapsed_seconds"] == 0.0
+    assert restored["context_tokens"] == 0
+    assert restored["stopped_at"] is None
+
+
+def test_terminal_event_recovers_when_status_json_is_still_running(
+        board, tmp_path):
+    seed(board, ["C1"])
+    platform = NativeFakePlatform(board.list_challenges())
+    status_path = tmp_path / "stale-running-status.json"
+    supervisor = make_supervisor(
+        board, platform,
+        FakeWorker(_idle, auto_stop=False, context_tokens=654),
+        FakeClock(), active_slots=1, workers=1,
+        status_path=status_path, work_root=tmp_path / "work")
+    supervisor.tick()
+    stale = json.loads(status_path.read_text(encoding="utf-8"))
+    assert stale["workers"][0]["state"] == "running"
+
+    supervisor._stop_handle(
+        "worker-1", "task_finished", release_lease=False)
+
+    stale = json.loads(status_path.read_text(encoding="utf-8"))
+    assert stale["workers"][0]["state"] == "running"
+    event = board.events(kind="worker_stopped")[-1]["payload"]
+    assert event["work_dir"]
+    assert event["context_tokens"] == 654
+
+    restarted = make_supervisor(
+        board, platform, FakeWorker(_idle), FakeClock(),
+        active_slots=1, workers=1, status_path=status_path,
+        work_root=tmp_path / "work")
+    row = restarted.status_snapshot()["workers"][0]
+    assert row["state"] == "stopped"
+    assert row["work_dir"] == event["work_dir"]
+    assert row["mode"] == event["mode"]
+    assert row["intent_id"] == event["intent_id"]
+    assert row["context_tokens"] == 654
+    assert row["alive"] is False
+    assert row["pid"] is None
+
+
+def test_terminal_snapshot_is_published_before_handle_cleanup(
+        board, tmp_path):
+    seed(board, ["C1"])
+    supervisor = make_supervisor(
+        board, NativeFakePlatform(board.list_challenges()),
+        FakeWorker(_idle, auto_stop=False), FakeClock(),
+        active_slots=1, workers=1, work_root=tmp_path / "work")
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id="scout:worker-1:C1", work_dir=tmp_path / "work" / "scout",
+        mode="scout")
+    handle = supervisor._start_handle(task)
+    observed = []
+    original_stop = handle.stop
+
+    def probe_status(reason=""):
+        observed.append(supervisor.status_snapshot()["workers"][0])
+        original_stop(reason)
+
+    handle.stop = probe_status
+    supervisor._stop_handle(
+        "worker-1", "reclaimed_for_active_slot", release_lease=False)
+
+    assert observed
+    assert observed[0]["state"] == "stopped"
+    assert observed[0]["work_dir"] == str(task.work_dir)
+    assert observed[0]["stop_reason"] == "reclaimed_for_active_slot"
+
+
+def test_unleased_worker_elapsed_does_not_accumulate_across_runs(
+        board, tmp_path):
+    seed(board, ["C1"])
+    clock = FakeClock()
+    supervisor = make_supervisor(
+        board, NativeFakePlatform(board.list_challenges()),
+        FakeWorker(_idle, auto_stop=False), clock,
+        active_slots=1, workers=1, work_root=tmp_path / "work")
+    first_task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id="scout:worker-1:first",
+        work_dir=tmp_path / "work" / "first", mode="scout")
+    second_task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id="scout:worker-1:second",
+        work_dir=tmp_path / "work" / "second", mode="scout")
+
+    supervisor._start_handle(first_task)
+    clock.advance(5.0)
+    supervisor._stop_handle(
+        "worker-1", "worker_exited", release_lease=False)
+    first = supervisor.status_snapshot()["workers"][0]
+    assert first["elapsed_seconds"] == 5.0
+    assert first["work_seconds"] == 5.0
+
+    clock.advance(10.0)
+    supervisor._start_handle(second_task)
+    clock.advance(7.0)
+    supervisor._stop_handle(
+        "worker-1", "worker_exited", release_lease=False)
+    second = supervisor.status_snapshot()["workers"][0]
+    assert second["work_dir"] == str(second_task.work_dir)
+    assert second["elapsed_seconds"] == 7.0
+    assert second["work_seconds"] == 12.0
+    assert board.worker_work_seconds()["worker-1"] == 12.0
+
+
+def test_oversized_terminal_summary_and_commands_are_bounded(
+        board, tmp_path):
+    seed(board, ["C1"])
+    status_path = tmp_path / "bound-status.json"
+    supervisor = make_supervisor(
+        board, NativeFakePlatform(board.list_challenges()),
+        FakeWorker(_idle, auto_stop=False, context_tokens=77),
+        FakeClock(), active_slots=1, workers=1,
+        status_path=status_path, work_root=tmp_path / "work")
+    task = WorkerTask(
+        worker_id="worker-1", challenge_code="C1",
+        intent_id="solve:worker-1:C1", work_dir=tmp_path / "work" / "solve")
+    handle = supervisor._start_handle(task)
+    supervisor._ingest_report(
+        handle, WorkerReport(
+            worker_id="worker-1", challenge_code="C1",
+            intent_id=task.intent_id, status="progress",
+            commands=("command " + "x" * 100_000,),
+            output_summary="summary " + "y" * 100_000,
+            context_tokens=77))
+    supervisor._stop_handle(
+        "worker-1", "task_finished", release_lease=False)
+
+    row = supervisor.status_snapshot()["workers"][0]
+    assert len(json.dumps(
+        row["summary"], ensure_ascii=False).encode("utf-8")) <= 32768
+    assert row["summary"]["commands"] == ["command " + "x" * 1016]
+    assert len(row["summary"]["last_summary"]) == 800
+    event = board.events(kind="worker_stopped")[-1]["payload"]
+    assert len(json.dumps(
+        event, ensure_ascii=False).encode("utf-8")) <= 65536
+
+    status = supervisor.status_snapshot()
+    status["workers"][0]["summary"] = {
+        "commands": ["z" * 100_000],
+        "last_summary": "w" * 100_000,
+    }
+    status_path.write_text(
+        json.dumps(status, ensure_ascii=False), encoding="utf-8")
+    restarted = make_supervisor(
+        board, NativeFakePlatform(board.list_challenges()),
+        FakeWorker(_idle), FakeClock(), active_slots=1, workers=1,
+        status_path=status_path, work_root=tmp_path / "work")
+    restored = restarted.status_snapshot()["workers"][0]
+    assert restored["state"] == "stopped"
+    assert restored["work_dir"] == str(task.work_dir)
+    assert restored["context_tokens"] == 77
+    assert len(json.dumps(
+        restored["summary"], ensure_ascii=False).encode("utf-8")) <= 32768
+
+
+def test_duplicate_worker_ids_restore_first_slot_deterministically(
+        board, tmp_path):
+    seed(board, ["C1"])
+    status_path = tmp_path / "duplicate-status.json"
+    first_dir = tmp_path / "work" / "first"
+    status_path.write_text(json.dumps({
+        "schema": 1, "db": str(board.path), "max_workers": 2,
+        "workers": [
+            {"worker_id": "worker-1", "state": "stopped", "mode": "solve",
+             "challenge_code": "C1", "intent_id": "first",
+             "work_dir": str(first_dir), "elapsed_seconds": 3.0,
+             "context_tokens": 11, "alive": False, "pid": None},
+            {"worker_id": "worker-1", "state": "stopped", "mode": "scout",
+             "challenge_code": "C1", "intent_id": "duplicate",
+             "work_dir": str(tmp_path / "work" / "duplicate"),
+             "elapsed_seconds": 99.0, "context_tokens": 99,
+             "alive": False, "pid": None},
+            {"worker_id": "worker-2", "state": "reserve"},
+            {"worker_id": "worker-99", "state": "stopped", "mode": "solve",
+             "work_dir": str(tmp_path / "work" / "invalid")},
+        ],
+    }), encoding="utf-8")
+
+    supervisor = make_supervisor(
+        board, NativeFakePlatform(board.list_challenges()),
+        FakeWorker(_idle), FakeClock(), active_slots=1, workers=2,
+        status_path=status_path, work_root=tmp_path / "work")
+    rows = supervisor.status_snapshot()["workers"]
+
+    assert [row["worker_id"] for row in rows] == ["worker-1", "worker-2"]
+    assert rows[0]["intent_id"] == "first"
+    assert rows[0]["work_dir"] == str(first_dir)
+    assert rows[0]["elapsed_seconds"] == 3.0
+    assert rows[0]["context_tokens"] == 11
+    assert rows[1]["state"] == "reserve"
+
+
 def test_worker_timeout_override_is_carried_in_the_task(board):
     seed(board, ["C1"])
     platform = FakePlatform(board.list_challenges())

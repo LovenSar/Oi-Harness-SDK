@@ -101,12 +101,157 @@ DEFAULT_CAPACITY_BACKOFF_SECONDS = 10.0
 TEMP_SUBMISSION_LEASE_TTL_SECONDS = 120.0
 ROUTER_PROCESS_LEASE_TTL_SECONDS = 30.0
 MAX_STORED_REPORTS = 50
+MAX_TERMINAL_WORK_DIR_CHARS = 4096
+MAX_TERMINAL_SUMMARY_BYTES = 32_768
+MAX_TERMINAL_SUMMARY_ITEMS = 20
+MAX_TERMINAL_SUMMARY_FIELDS = 32
+MAX_TERMINAL_SUMMARY_DEPTH = 4
+MAX_TERMINAL_TEXT_CHARS = 512
+MAX_TERMINAL_COMMAND_CHARS = 1024
+_TERMINAL_WORKER_STATES = frozenset(
+    {"completed", "exited", "failed", "stopped"})
+_TERMINAL_REASON_STATES = {
+    "worker_exited": "exited",
+    "poll_error": "failed",
+    "task_finished": "stopped",
+}
+_TERMINAL_SUMMARY_LIMITS = {
+    "name": 200,
+    "category": 80,
+    "description": 2000,
+    "scenario": 600,
+    "hypothesis": 600,
+    "technique": 200,
+    "last_summary": 800,
+    "work_dir": MAX_TERMINAL_WORK_DIR_CHARS,
+    "commands": MAX_TERMINAL_COMMAND_CHARS,
+    "tools": 80,
+    "facts": 500,
+}
 _SUBMISSION_INSTANCE_EVENT_CATEGORIES = frozenset({
     ERROR_AUTH, ERROR_CAPACITY, ERROR_DUPLICATE, ERROR_INVALID_STATE,
     ERROR_NETWORK, ERROR_PAUSED, ERROR_RATE_LIMIT, ERROR_TASK_FINISHED,
     ERROR_UNKNOWN, "start_failed", "close_failed", "close_unavailable",
     "instance_not_ready", "board_state_unavailable", "lease_release_failed",
 })
+
+
+def _terminal_text(value: Any, limit: int, default: str = "") -> str:
+    """Return one bounded JSON-friendly text field."""
+    if value is None:
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    if isinstance(value, (str, int, float, bool, os.PathLike)):
+        text = str(value)
+    else:
+        return default
+    if not text:
+        return default
+    return text[:limit].replace("\x00", "")
+
+
+def _nonnegative_finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def _context_token_count(value: Any) -> int:
+    if (isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= 2**63 - 1):
+        return 0
+    return value
+
+
+def _bounded_summary_value(
+        value: Any, *, depth: int = 0, field: str = "") -> Any:
+    """Bound nested Worker summary data before status or event writes."""
+    if depth > MAX_TERMINAL_SUMMARY_DEPTH:
+        return "[truncated]"
+    if isinstance(value, str):
+        limit = _TERMINAL_SUMMARY_LIMITS.get(field, MAX_TERMINAL_TEXT_CHARS)
+        return value[:limit].replace("\x00", "")
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if -(2**63) <= value <= 2**63 - 1:
+            return value
+        try:
+            return str(value)[:128]
+        except ValueError:
+            return "[integer truncated]"
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for index, (key, nested) in enumerate(value.items()):
+            if index >= MAX_TERMINAL_SUMMARY_FIELDS:
+                break
+            if not isinstance(key, str):
+                continue
+            safe_key = key[:80].replace("\x00", "")
+            result[safe_key] = _bounded_summary_value(
+                nested, depth=depth + 1, field=safe_key)
+        return result
+    if isinstance(value, (list, tuple)):
+        return [
+            _bounded_summary_value(item, depth=depth + 1, field=field)
+            for item in value[:MAX_TERMINAL_SUMMARY_ITEMS]
+        ]
+    return _terminal_text(value, MAX_TERMINAL_TEXT_CHARS)
+
+
+def _terminal_base_summary(
+        worker_id: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "challenge_code": fields["challenge_code"],
+        "worker_id": worker_id,
+        "mode": fields["mode"],
+        "intent_id": fields["intent_id"],
+        "work_dir": fields["work_dir"],
+    }
+
+
+def _bounded_terminal_summary(
+        value: Any, fallback: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep a terminal row serializable within a fixed summary byte budget."""
+    combined = dict(fallback)
+    if isinstance(value, Mapping):
+        combined.update(value)
+    candidate = _bounded_summary_value(
+        combined)
+
+    def encoded_size(item: Any) -> int | None:
+        try:
+            return len(json.dumps(
+                item, ensure_ascii=False, allow_nan=False,
+                separators=(",", ":")).encode("utf-8"))
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return None
+
+    size = encoded_size(candidate)
+    if size is not None and size <= MAX_TERMINAL_SUMMARY_BYTES:
+        return candidate
+    degraded = _bounded_summary_value(dict(fallback))
+    size = encoded_size(degraded)
+    if size is not None and size <= MAX_TERMINAL_SUMMARY_BYTES:
+        return degraded
+    base = fallback if isinstance(fallback, Mapping) else {}
+    return {
+        "worker_id": _terminal_text(base.get("worker_id"), 128),
+        "challenge_code": _terminal_text(
+            base.get("challenge_code"), 256),
+        "work_dir": _terminal_text(
+            base.get("work_dir"), MAX_TERMINAL_WORK_DIR_CHARS),
+    }
 
 
 def _safe_submission_event_category(value: Any, fallback: str) -> str:
@@ -327,6 +472,7 @@ class RouterSupervisor:
         self._median_checked: set[str] = set()
         self._median_recorded: set[str] = set()
         self._handles: dict[str, WorkerHandle] = {}
+        self._last_workers: dict[str, dict[str, Any]] = {}
         self._worker_generations: dict[str, str] = {}
         self._scouts: dict[str, str] = {}
         self._scouted: set[str] = set()
@@ -412,6 +558,7 @@ class RouterSupervisor:
         self._dependency_cache: dict[str, tuple[str, ...]] = {}
         self._worker_updates: list[dict[str, Any]] = []
         self._command_state_history: list[dict[str, Any]] = []
+        self._restore_terminal_workers()
 
     # ------------------------------------------------------------------
     # public loop
@@ -1584,8 +1731,11 @@ class RouterSupervisor:
             "challenge_code": task.challenge_code, "worker_id": task.worker_id,
             "intent_id": task.intent_id, "resume": task.resume,
             "budget_seconds": task.budget_seconds, "mode": task.mode,
-            "fresh": task.fresh, "hypothesis": task.hypothesis[:1200],
-            "technique": task.technique[:200], "work_dir": str(task.work_dir)})
+            "fresh": task.fresh,
+            "hypothesis": _terminal_text(task.hypothesis, 1200),
+            "technique": _terminal_text(task.technique, 200),
+            "work_dir": _terminal_text(
+                task.work_dir, MAX_TERMINAL_WORK_DIR_CHARS)})
         return handle
 
     # ------------------------------------------------------------------
@@ -3097,34 +3247,399 @@ class RouterSupervisor:
 
     def _stop_handle(self, worker_id: str, reason: str, *,
                      release_lease: bool) -> None:
-        if not worker_id:
+        handle = self._handles.get(worker_id)
+        if not worker_id or handle is None:
             return
+        generation = self._worker_generations.get(worker_id, "")
+        code = _terminal_text(getattr(handle, "challenge_code", ""), 256)
+        now = self._now()
+        run_started = _nonnegative_finite(
+            self._worker_work_since.get(worker_id))
+        run_elapsed = (max(0.0, now - run_started)
+                       if run_started is not None else 0.0)
+        reported_elapsed = _nonnegative_finite(
+            self._worker_elapsed.get(worker_id, 0.0)) or 0.0
+        matching_lease = None
+        if code:
+            try:
+                candidate = self._lease_for(code)
+            except Exception:
+                candidate = None
+            if candidate is not None and candidate.worker_id == worker_id:
+                matching_lease = candidate
+        terminal = self._terminal_worker_snapshot(
+            worker_id, handle, reason, generation=generation)
+        lease_started = _nonnegative_finite(
+            self._leases_started.get(matching_lease.lease_id)
+            if matching_lease is not None else None)
+        if lease_started is not None:
+            session_elapsed = max(0.0, now - lease_started)
+        else:
+            session_elapsed = max(run_elapsed, reported_elapsed)
+        terminal["elapsed_seconds"] = round(
+            _nonnegative_finite(session_elapsed) or 0.0, 3)
+        if code:
+            try:
+                challenge = self.board.get_challenge(code)
+            except Exception:
+                challenge = None
+            if challenge is not None:
+                try:
+                    summary = self._worker_summary(
+                        handle, challenge, matching_lease)
+                    terminal["summary"] = _bounded_terminal_summary(
+                        summary, _terminal_base_summary(
+                            worker_id, terminal))
+                except Exception:
+                    pass
         self._pause_worker_work(worker_id)
-        handle = self._handles.pop(worker_id, None)
+        terminal["work_seconds"] = round(
+            self._worker_work_total(worker_id), 3)
+        # Publish the terminal snapshot before removing the handle so a
+        # concurrent projection can only observe live or terminal state.
+        self._last_workers[worker_id] = terminal
+        self._handles.pop(worker_id, None)
         self._worker_generations.pop(worker_id, None)
         self._scouts.pop(worker_id, None)
         self._handle_started_tick.pop(worker_id, None)
         self._worker_elapsed.pop(worker_id, None)
-        code = str(getattr(handle, "challenge_code", "")) if handle else ""
         self._clear_command_state(code or None, worker_id)
-        if handle is not None:
+        try:
+            handle.stop(reason)
+        except Exception:
+            pass
+        if bool(getattr(handle, "alive", False)):
             try:
-                handle.stop(reason)
+                handle.kill()
             except Exception:
                 pass
-            if bool(getattr(handle, "alive", False)):
-                try:
-                    handle.kill()
-                except Exception:
-                    pass
-            self._emit("worker_stopped", {
-                "challenge_code": code, "worker_id": worker_id,
-                "reason": reason})
+        self._emit("worker_stopped", {
+            "challenge_code": code, "worker_id": worker_id,
+            "reason": _terminal_text(reason, 500),
+            "state": terminal["state"], "work_dir": terminal["work_dir"],
+            "mode": terminal["mode"], "intent_id": terminal["intent_id"],
+            "elapsed_seconds": terminal["elapsed_seconds"],
+            "work_seconds": terminal["work_seconds"],
+            "context_tokens": terminal["context_tokens"],
+            "generation": terminal["generation"],
+            "stopped_at": terminal["stopped_at"],
+            "summary": terminal["summary"]})
         if release_lease and code:
             lease = self._lease_for(code)
             if lease is not None and lease.worker_id == worker_id:
                 self.board.release_lease(lease.lease_id, reason=reason)
                 self._leases_started.pop(lease.lease_id, None)
+
+    def _terminal_worker_snapshot(
+            self, worker_id: str, handle: Any, reason: str, *,
+            generation: str) -> dict[str, Any]:
+        """Freeze the last observable state without retaining a live handle."""
+        task = getattr(handle, "task", None)
+        code = _terminal_text(
+            getattr(handle, "challenge_code", ""), 256)
+        mode = _terminal_text(
+            getattr(task, "mode", "solve"), 64, "solve") or "solve"
+        intent_id = _terminal_text(getattr(task, "intent_id", ""), 512)
+        work_dir = _terminal_text(
+            getattr(task, "work_dir", ""),
+            MAX_TERMINAL_WORK_DIR_CHARS).strip()
+        stop_reason = _terminal_text(reason, 500)
+        state = _TERMINAL_REASON_STATES.get(stop_reason, "stopped")
+        fields = {
+            "challenge_code": code,
+            "mode": mode,
+            "intent_id": intent_id,
+            "work_dir": work_dir,
+        }
+        summary = _terminal_base_summary(worker_id, fields)
+        summary.update({
+            "hypothesis": _terminal_text(
+                getattr(task, "hypothesis", ""), 600),
+            "technique": _terminal_text(
+                getattr(task, "technique", ""), 200),
+        })
+        tokens = _context_token_count(
+            getattr(handle, "context_tokens", 0))
+        return {
+            "worker_id": worker_id,
+            "state": state,
+            "mode": mode,
+            "alive": False,
+            "pid": None,
+            "challenge_code": code,
+            "intent_id": intent_id,
+            "work_dir": work_dir,
+            "elapsed_seconds": 0.0,
+            "work_seconds": round(self._worker_work_total(worker_id), 3),
+            "context_tokens": tokens,
+            "summary": _bounded_terminal_summary(summary, summary),
+            "generation": _terminal_text(
+                generation or getattr(task, "worker_generation", ""), 128),
+            "stop_reason": stop_reason,
+            "stopped_at": round(time.time(), 3),
+        }
+
+    def _restore_terminal_workers(self) -> None:
+        """Restore terminal Workers from matching status plus the event ledger."""
+        persisted = self._restore_status_terminal_workers()
+        self._restore_ledger_terminal_workers(persisted)
+
+    def _restore_status_terminal_workers(self) -> dict[str, dict[str, Any]]:
+        """Read bounded, uniquely slotted rows from the matching status file."""
+        if self.status_path is None:
+            return {}
+        try:
+            previous = json.loads(
+                self.status_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError, RecursionError):
+            return {}
+        if not isinstance(previous, dict):
+            return {}
+        previous_db = previous.get("db")
+        board_db = str(getattr(self.board, "path", "") or "")
+        if (not isinstance(previous_db, str)
+                or len(previous_db) > 32768
+                or "\x00" in previous_db):
+            return {}
+        try:
+            if Path(previous_db.strip()).resolve() != Path(board_db).resolve():
+                return {}
+        except (OSError, ValueError, RuntimeError):
+            return {}
+        rows = previous.get("workers")
+        if not isinstance(rows, list):
+            return {}
+        allowed = set(self.worker_ids)
+        unique: dict[str, dict[str, Any]] = {}
+        scan_limit = max(1, len(self.worker_ids)) * 4
+        for raw in rows[:scan_limit]:
+            if not isinstance(raw, dict):
+                continue
+            worker_id = raw.get("worker_id")
+            if (not isinstance(worker_id, str)
+                    or worker_id not in allowed
+                    or worker_id in unique):
+                continue
+            unique[worker_id] = raw
+            restored = self._restored_terminal_snapshot(raw)
+            if restored is not None:
+                self._last_workers[worker_id] = restored
+            if len(unique) >= len(self.worker_ids):
+                break
+        return unique
+
+    def _restore_ledger_terminal_workers(
+            self, persisted: Mapping[str, Mapping[str, Any]]) -> None:
+        """Pair durable Worker events and overlay the last stopped session."""
+        loaded: dict[str, list[dict[str, Any]]] = {}
+        for kind in ("worker_started", "worker_report", "worker_stopped"):
+            try:
+                loaded[kind] = list(self.board.events(kind=kind))
+            except Exception:
+                loaded[kind] = []
+        stopped = loaded["worker_stopped"]
+        if not stopped:
+            return
+        allowed = set(self.worker_ids)
+        events: list[tuple[int, str, dict[str, Any]]] = []
+        for kind in ("worker_started", "worker_report", "worker_stopped"):
+            for event in loaded[kind]:
+                payload = event.get("payload")
+                worker_id = (
+                    payload.get("worker_id")
+                    if isinstance(payload, Mapping) else None)
+                if (not isinstance(worker_id, str)
+                        or worker_id not in allowed):
+                    continue
+                try:
+                    seq = int(event.get("seq"))
+                except (TypeError, ValueError):
+                    continue
+                events.append((seq, kind, {
+                    "seq": seq,
+                    "payload": dict(payload),
+                    "created_at": event.get("created_at"),
+                }))
+        events.sort(key=lambda item: item[0])
+        sessions: dict[str, dict[str, Any]] = {}
+        for _seq, kind, event in events:
+            worker_id = str(event["payload"]["worker_id"])
+            if kind == "worker_started":
+                sessions[worker_id] = {
+                    "started": event, "report": None, "stopped": None}
+            elif kind == "worker_report":
+                session = sessions.setdefault(
+                    worker_id,
+                    {"started": None, "report": None, "stopped": None})
+                session["report"] = event
+            else:
+                session = sessions.setdefault(
+                    worker_id,
+                    {"started": None, "report": None, "stopped": None})
+                session["stopped"] = event
+        for worker_id, session in sessions.items():
+            if session["stopped"] is None:
+                if session["started"] is not None:
+                    self._last_workers.pop(worker_id, None)
+                continue
+            raw = self._ledger_terminal_row(
+                worker_id, session, persisted.get(worker_id, {}))
+            restored = self._restored_terminal_snapshot(raw)
+            if restored is not None:
+                self._last_workers[worker_id] = restored
+
+    def _ledger_terminal_row(
+            self, worker_id: str, session: Mapping[str, Any],
+            persisted: Mapping[str, Any]) -> dict[str, Any]:
+        started_event = session.get("started") or {}
+        report_event = session.get("report") or {}
+        stopped_event = session.get("stopped") or {}
+        started = started_event.get("payload") or {}
+        report = report_event.get("payload") or {}
+        stopped = stopped_event.get("payload") or {}
+
+        def first_text(name: str, limit: int, default: str = "") -> str:
+            for source in (stopped, started, persisted):
+                value = source.get(name)
+                if (isinstance(value, (str, int, float, bool))
+                        and str(value).strip()):
+                    return _terminal_text(value, limit)
+            return default
+
+        work_dir = first_text(
+            "work_dir", MAX_TERMINAL_WORK_DIR_CHARS).strip()
+        reason = _terminal_text(
+            stopped.get("reason") or stopped.get("stop_reason"), 500)
+        state = stopped.get("state")
+        if (not isinstance(state, str)
+                or state.lower() not in _TERMINAL_WORKER_STATES):
+            state = _TERMINAL_REASON_STATES.get(reason, "stopped")
+
+        token_values = [
+            _context_token_count(source.get("context_tokens"))
+            if "context_tokens" in source else None
+            for source in (stopped, report, started)
+        ]
+        tokens = next(
+            (value for value in token_values if value), 0)
+        if not any("context_tokens" in source
+                   for source in (stopped, report, started)):
+            tokens = _context_token_count(persisted.get("context_tokens"))
+        elapsed = _nonnegative_finite(stopped.get("elapsed_seconds"))
+        if elapsed is None:
+            stop_at = _nonnegative_finite(stopped_event.get("created_at"))
+            start_at = _nonnegative_finite(started_event.get("created_at"))
+            elapsed = (max(0.0, stop_at - start_at)
+                       if stop_at is not None and start_at is not None else 0.0)
+        summary: dict[str, Any] = {}
+        for source in (persisted.get("summary"), stopped.get("summary")):
+            if isinstance(source, Mapping):
+                summary.update(source)
+        summary.setdefault("challenge_code", first_text("challenge_code", 256))
+        summary.setdefault("worker_id", worker_id)
+        summary.setdefault("mode", first_text("mode", 64, "solve"))
+        summary.setdefault("intent_id", first_text("intent_id", 512))
+        summary.setdefault("hypothesis", _terminal_text(
+            started.get("hypothesis"), 600))
+        summary.setdefault("technique", _terminal_text(
+            started.get("technique"), 200))
+        summary.setdefault("work_dir", work_dir)
+        report_summary = report.get("summary")
+        if isinstance(report_summary, str) and report_summary:
+            summary.setdefault("last_summary", report_summary[:800])
+        ordered_summary = {
+            "challenge_code": first_text("challenge_code", 256),
+            "worker_id": worker_id,
+            "mode": first_text("mode", 64, "solve") or "solve",
+            "intent_id": first_text("intent_id", 512),
+            "work_dir": work_dir,
+        }
+        for key, value in summary.items():
+            if key not in ordered_summary:
+                ordered_summary[key] = value
+        work_seconds = _nonnegative_finite(stopped.get("work_seconds"))
+        if work_seconds is None:
+            work_seconds = _nonnegative_finite(
+                persisted.get("work_seconds"))
+        return {
+            "worker_id": worker_id,
+            "state": state,
+            "mode": first_text("mode", 64, "solve") or "solve",
+            "challenge_code": first_text("challenge_code", 256),
+            "intent_id": first_text("intent_id", 512),
+            "work_dir": work_dir,
+            "elapsed_seconds": elapsed,
+            "work_seconds": work_seconds,
+            "context_tokens": tokens,
+            "summary": ordered_summary,
+            "generation": first_text("generation", 128),
+            "stop_reason": reason,
+            "stopped_at": stopped_event.get("created_at"),
+        }
+
+    def _restored_terminal_snapshot(
+            self, raw: Any) -> dict[str, Any] | None:
+        """Validate one persisted terminal row before retaining it."""
+        if not isinstance(raw, dict):
+            return None
+        worker_id = raw.get("worker_id")
+        if (not isinstance(worker_id, str)
+                or worker_id not in self.worker_ids):
+            return None
+        state = str(raw.get("state") or "").lower()
+        if state not in _TERMINAL_WORKER_STATES:
+            return None
+        fields: dict[str, str] = {}
+        for name, limit, default in (
+                ("work_dir", MAX_TERMINAL_WORK_DIR_CHARS, ""),
+                ("mode", 64, "reserve"),
+                ("challenge_code", 256, ""),
+                ("intent_id", 512, ""),
+                ("generation", 128, ""),
+                ("stop_reason", 500, "")):
+            fields[name] = _terminal_text(raw.get(name), limit, default)
+        fields["work_dir"] = fields["work_dir"].strip()
+        if not fields["work_dir"]:
+            return None
+        base_summary = _terminal_base_summary(worker_id, fields)
+        summary_value = (
+            dict(raw["summary"])
+            if isinstance(raw.get("summary"), Mapping) else {})
+        summary_value.update(base_summary)
+        summary = _bounded_terminal_summary(summary_value, base_summary)
+        elapsed_number = _nonnegative_finite(raw.get("elapsed_seconds")) or 0.0
+        work_seconds = self._worker_work_total(worker_id)
+        event_work = _nonnegative_finite(raw.get("work_seconds"))
+        if event_work is not None:
+            work_seconds = max(work_seconds, event_work)
+        context_tokens = _context_token_count(raw.get("context_tokens"))
+        stopped_at = raw.get("stopped_at")
+        if isinstance(stopped_at, bool) or not isinstance(
+                stopped_at, (int, float)):
+            stopped_at = None
+        else:
+            try:
+                if not math.isfinite(float(stopped_at)):
+                    stopped_at = None
+            except (OverflowError, ValueError):
+                stopped_at = None
+        return {
+            "worker_id": worker_id,
+            "state": state,
+            "mode": fields["mode"],
+            "alive": False,
+            "pid": None,
+            "challenge_code": fields["challenge_code"],
+            "intent_id": fields["intent_id"],
+            "work_dir": fields["work_dir"],
+            "elapsed_seconds": round(max(0.0, elapsed_number), 3),
+            "work_seconds": round(work_seconds, 3),
+            "context_tokens": context_tokens,
+            "summary": summary,
+            "generation": fields["generation"],
+            "stop_reason": fields["stop_reason"],
+            "stopped_at": stopped_at,
+        }
 
     def _stop_workers(self, challenge_code: str, *, reason: str,
                       release_lease: bool = True) -> None:
@@ -3345,20 +3860,22 @@ class RouterSupervisor:
             pass
         commands = []
         for report in reports[-8:]:
-            commands.extend(report.commands[-8:])
+            commands.extend(
+                _terminal_text(command, MAX_TERMINAL_COMMAND_CHARS)
+                for command in report.commands[-8:])
         tools = []
         for command in commands:
-            token = str(command).strip().split(maxsplit=1)[0].lower()
+            token = command.strip().split(maxsplit=1)[0].lower()
             if token and token not in tools:
                 tools.append(token)
         return {
-            "challenge_code": challenge.code,
-            "name": str(metadata.get("name") or ""),
-            "category": str(metadata.get("category") or ""),
-            "description": str(metadata.get("description")
-                               or challenge.description or "")[:2000],
-            "scenario": str(metadata.get("description")
-                            or challenge.description or "")[:600],
+            "challenge_code": _terminal_text(challenge.code, 256),
+            "name": _terminal_text(metadata.get("name"), 200),
+            "category": _terminal_text(metadata.get("category"), 80),
+            "description": _terminal_text(
+                metadata.get("description") or challenge.description, 2000),
+            "scenario": _terminal_text(
+                metadata.get("description") or challenge.description, 600),
             "difficulty": challenge.difficulty,
             "points": int(challenge.points),
             "flag_count": int(challenge.flag_count),
@@ -3367,15 +3884,24 @@ class RouterSupervisor:
             "worker_id": str(getattr(handle, "worker_id", "")),
             "mode": str(getattr(task, "mode", "solve")),
             "intent_id": str(getattr(task, "intent_id", "")),
-            "hypothesis": str(getattr(task, "hypothesis", ""))[:600],
-            "technique": str(getattr(task, "technique", ""))[:200],
+            "hypothesis": _terminal_text(
+                getattr(task, "hypothesis", ""), 600),
+            "technique": _terminal_text(
+                getattr(task, "technique", ""), 200),
             "attempts": len(reports),
             "tool_calls": sum(len(report.commands) for report in reports),
             "tools": tools[:20],
             "commands": commands[-10:],
-            "facts": [fact.statement[:500] for fact in facts[-8:]],
-            "last_summary": reports[-1].output_summary[:800] if reports else "",
-            "work_dir": str(getattr(task, "work_dir", "")),
+            "facts": [
+                _terminal_text(fact.statement, 500)
+                for fact in facts[-8:]
+            ],
+            "last_summary": (
+                _terminal_text(reports[-1].output_summary, 800)
+                if reports else ""),
+            "work_dir": _terminal_text(
+                getattr(task, "work_dir", ""),
+                MAX_TERMINAL_WORK_DIR_CHARS),
             "lease_id": lease.lease_id if lease is not None else "",
         }
 
@@ -3392,12 +3918,53 @@ class RouterSupervisor:
         for worker_id in self.worker_ids:
             handle = self._handles.get(worker_id)
             lease = next((item for item in leases if item.worker_id == worker_id), None)
+            if handle is None and worker_id in self._last_workers:
+                terminal = dict(self._last_workers[worker_id])
+                work_seconds = self._worker_work_total(worker_id)
+                restored_work = _nonnegative_finite(
+                    terminal.get("work_seconds"))
+                if restored_work is not None:
+                    work_seconds = max(work_seconds, restored_work)
+                terminal["work_seconds"] = round(work_seconds, 3)
+                workers.append(terminal)
+                continue
             process = getattr(handle, "process", None)
-            mode = str(getattr(getattr(handle, "task", None), "mode", "solve"))
+            task = getattr(handle, "task", None)
+            mode = _terminal_text(
+                getattr(task, "mode", "solve"), 64, "solve") or "solve"
+            challenge_code = _terminal_text(
+                lease.challenge_code if lease else
+                getattr(handle, "challenge_code", ""), 256)
+            work_dir = _terminal_text(
+                getattr(task, "work_dir", ""),
+                MAX_TERMINAL_WORK_DIR_CHARS)
+            intent_id = _terminal_text(
+                getattr(task, "intent_id", ""), 512)
             challenge = self.board.get_challenge(
                 (lease.challenge_code if lease else
                  str(getattr(handle, "challenge_code", ""))))
             alive = bool(getattr(handle, "alive", False)) if handle else False
+            summary: dict[str, Any] = {}
+            if handle is not None and challenge is not None:
+                try:
+                    raw_summary = self._worker_summary(
+                        handle, challenge, lease)
+                    summary = _bounded_terminal_summary(
+                        raw_summary, _terminal_base_summary(
+                            worker_id, {
+                                "challenge_code": challenge_code,
+                                "mode": mode,
+                                "intent_id": intent_id,
+                                "work_dir": work_dir,
+                            }))
+                except Exception:
+                    summary = _terminal_base_summary(
+                        worker_id, {
+                            "challenge_code": challenge_code,
+                            "mode": mode,
+                            "intent_id": intent_id,
+                            "work_dir": work_dir,
+                        })
             workers.append({
                 "worker_id": worker_id,
                 "state": ("exited" if handle is not None and not alive
@@ -3409,16 +3976,15 @@ class RouterSupervisor:
                          else "solve" if lease is not None else "reserve"),
                 "alive": bool(getattr(handle, "alive", False)) if handle else False,
                 "pid": getattr(process, "pid", None) if process else None,
-                "challenge_code": (lease.challenge_code if lease else
-                                   str(getattr(handle, "challenge_code", ""))),
-                "intent_id": str(getattr(getattr(handle, "task", None), "intent_id", "")),
-                "work_dir": str(getattr(getattr(handle, "task", None), "work_dir", "")),
+                "challenge_code": challenge_code,
+                "intent_id": intent_id,
+                "work_dir": work_dir,
                 "elapsed_seconds": round(max(0.0, self._now() - self._leases_started.get(
                     lease.lease_id, self._now())) if lease else 0.0, 3),
                 "work_seconds": round(self._worker_work_total(worker_id), 3),
-                "context_tokens": int(getattr(handle, "context_tokens", 0) or 0),
-                "summary": (self._worker_summary(handle, challenge, lease)
-                            if handle is not None and challenge is not None else {}),
+                "context_tokens": _context_token_count(
+                    getattr(handle, "context_tokens", 0)),
+                "summary": summary,
             })
         return {
             "schema": 1,
@@ -3492,10 +4058,12 @@ class RouterSupervisor:
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.status_path.with_name(self.status_path.name + ".tmp")
             temporary.write_text(
-                json.dumps(self.status_snapshot(), ensure_ascii=False, indent=2),
+                json.dumps(
+                    self.status_snapshot(), ensure_ascii=False,
+                    allow_nan=False, indent=2),
                 encoding="utf-8")
             temporary.replace(self.status_path)
-        except OSError:
+        except (OSError, TypeError, ValueError):
             # The console is observability; it must never stop the router.
             return
 

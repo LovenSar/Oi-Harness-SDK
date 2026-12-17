@@ -8,6 +8,7 @@ it only reads these two files.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -43,6 +44,34 @@ WATCHDOG_STARTUP_GRACE_SECONDS = 45.0
 WATCHDOG_STOP_TIMEOUT_SECONDS = 40.0
 # Retained in the spec for compatibility; restarts have no fixed limit.
 WATCHDOG_MAX_RESTARTS = 0
+MAX_WORKER_SLOTS = 64
+MAX_PROJECTED_WORK_DIR_CHARS = 4096
+MAX_PROJECTED_SUMMARY_BYTES = 32_768
+MAX_PROJECTED_SUMMARY_ITEMS = 20
+MAX_PROJECTED_SUMMARY_FIELDS = 32
+MAX_PROJECTED_SUMMARY_DEPTH = 4
+MAX_PROJECTED_TEXT_CHARS = 512
+MAX_PROJECTED_COMMAND_CHARS = 1024
+_TERMINAL_WORKER_STATES = frozenset(
+    {"completed", "exited", "failed", "stopped"})
+_TERMINAL_REASON_STATES = {
+    "worker_exited": "exited",
+    "poll_error": "failed",
+    "task_finished": "stopped",
+}
+_PROJECTED_SUMMARY_LIMITS = {
+    "name": 200,
+    "category": 80,
+    "description": 2000,
+    "scenario": 600,
+    "hypothesis": 600,
+    "technique": 200,
+    "last_summary": 800,
+    "work_dir": MAX_PROJECTED_WORK_DIR_CHARS,
+    "commands": MAX_PROJECTED_COMMAND_CHARS,
+    "tools": 80,
+    "facts": 500,
+}
 
 
 def status_path() -> Path:
@@ -77,8 +106,423 @@ def _watchdog_info(path: Path) -> dict[str, Any]:
     }
 
 
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _nonnegative_finite(value: Any) -> float | None:
+    number = _finite_number(value)
+    return number if number is not None and number >= 0 else None
+
+
+def _nonnegative_int(value: Any) -> bool:
+    return (not isinstance(value, bool)
+            and isinstance(value, int)
+            and 0 <= value <= 2**63 - 1)
+
+
+def _projection_text(value: Any, limit: int, default: str = "") -> str:
+    if value is None:
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    if isinstance(value, (str, int, float, bool)):
+        text = str(value)
+    else:
+        return default
+    if not text:
+        return default
+    return text[:limit].replace("\x00", "")
+
+
+def _bounded_projection_value(
+        value: Any, *, depth: int = 0, field: str = "") -> Any:
+    if depth > MAX_PROJECTED_SUMMARY_DEPTH:
+        return "[truncated]"
+    if isinstance(value, str):
+        limit = _PROJECTED_SUMMARY_LIMITS.get(
+            field, MAX_PROJECTED_TEXT_CHARS)
+        return value[:limit].replace("\x00", "")
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if -(2**63) <= value <= 2**63 - 1:
+            return value
+        try:
+            return str(value)[:128]
+        except ValueError:
+            return "[integer truncated]"
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for index, (key, nested) in enumerate(value.items()):
+            if index >= MAX_PROJECTED_SUMMARY_FIELDS:
+                break
+            if not isinstance(key, str):
+                continue
+            safe_key = key[:80].replace("\x00", "")
+            result[safe_key] = _bounded_projection_value(
+                nested, depth=depth + 1, field=safe_key)
+        return result
+    if isinstance(value, (list, tuple)):
+        return [
+            _bounded_projection_value(
+                item, depth=depth + 1, field=field)
+            for item in value[:MAX_PROJECTED_SUMMARY_ITEMS]
+        ]
+    return _projection_text(value, MAX_PROJECTED_TEXT_CHARS)
+
+
+def _bounded_projection_summary(
+        value: Any, fallback: dict[str, Any]) -> dict[str, Any]:
+    combined = dict(fallback)
+    if isinstance(value, dict):
+        combined.update(value)
+    candidate = _bounded_projection_value(
+        combined)
+
+    def encoded_size(item: Any) -> int | None:
+        try:
+            return len(json.dumps(
+                item, ensure_ascii=False, allow_nan=False,
+                separators=(",", ":")).encode("utf-8"))
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return None
+
+    size = encoded_size(candidate)
+    if size is not None and size <= MAX_PROJECTED_SUMMARY_BYTES:
+        return candidate
+    degraded = _bounded_projection_value(fallback)
+    size = encoded_size(degraded)
+    if size is not None and size <= MAX_PROJECTED_SUMMARY_BYTES:
+        return degraded
+    return {
+        "worker_id": _projection_text(fallback.get("worker_id"), 128),
+        "challenge_code": _projection_text(
+            fallback.get("challenge_code"), 256),
+        "work_dir": _projection_text(
+            fallback.get("work_dir"), MAX_PROJECTED_WORK_DIR_CHARS),
+    }
+
+
+def _status_db_matches(value: dict[str, Any], current: Path) -> bool:
+    configured = value.get("db")
+    if (not isinstance(configured, str)
+            or len(configured) > 32768
+            or "\x00" in configured):
+        return False
+    configured = configured.strip()
+    if not configured or configured == ":memory:":
+        return False
+    try:
+        expected = str(Path(configured).expanduser().resolve())
+        actual = str(current.expanduser().resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return os.path.normcase(expected) == os.path.normcase(actual)
+
+
+def _status_worker_limit(value: dict[str, Any]) -> int | None:
+    limit = value.get("max_workers")
+    if (isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= MAX_WORKER_SLOTS):
+        return None
+    return limit
+
+
+def _legal_worker_slot(worker_id: Any, limit: int) -> bool:
+    if not isinstance(worker_id, str):
+        return False
+    match = re.fullmatch(r"worker-([1-9][0-9]?)", worker_id)
+    if match is None:
+        return False
+    slot = int(match.group(1))
+    return 1 <= slot <= limit and worker_id == f"worker-{slot}"
+
+
+def _historical_terminal_sessions(
+        path: Path, worker_ids: Any
+) -> dict[str, dict[str, Any]]:
+    """Read bounded Worker event sessions from one read-only connection."""
+    identifiers = tuple(dict.fromkeys(
+        item for item in worker_ids
+        if isinstance(item, str) and item))[:MAX_WORKER_SLOTS]
+    if not identifiers:
+        return {}
+    connection = _connect_readonly(path)
+    if connection is None:
+        return {}
+    placeholders = ",".join("?" for _ in identifiers)
+    try:
+        totals: dict[str, float] = {}
+        try:
+            for row in connection.execute(
+                    "SELECT worker_id, work_seconds FROM worker_time "
+                    f"WHERE worker_id IN ({placeholders})", identifiers):
+                total = _nonnegative_finite(row["work_seconds"])
+                if total is not None:
+                    totals[str(row["worker_id"])] = total
+        except sqlite3.Error:
+            pass
+        rows = list(connection.execute(
+            "SELECT seq, kind, payload_json, created_at FROM events "
+            "WHERE kind IN ('worker_started','worker_report','worker_stopped') "
+            "AND json_valid(payload_json) "
+            "AND json_extract(payload_json, '$.worker_id') "
+            f"IN ({placeholders}) ORDER BY seq", identifiers))
+        sessions: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            payload = _decode(row["payload_json"], {})
+            if not isinstance(payload, dict):
+                continue
+            worker_id = payload.get("worker_id")
+            if worker_id not in identifiers:
+                continue
+            kind = str(row["kind"] or "")
+            try:
+                event = {
+                    "seq": int(row["seq"]),
+                    "payload": payload,
+                    "created_at": row["created_at"],
+                }
+            except (TypeError, ValueError):
+                continue
+            if kind == "worker_started":
+                sessions[worker_id] = {
+                    "started": event, "report": None, "stopped": None}
+            elif kind == "worker_report":
+                session = sessions.setdefault(
+                    worker_id,
+                    {"started": None, "report": None, "stopped": None})
+                session["report"] = event
+            elif kind == "worker_stopped":
+                session = sessions.setdefault(
+                    worker_id,
+                    {"started": None, "report": None, "stopped": None})
+                session["stopped"] = event
+        for worker_id, session in sessions.items():
+            if worker_id in totals:
+                session["work_seconds"] = totals[worker_id]
+        return sessions
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
+
+
+def _historical_worker_payloads(
+        path: Path, worker_id: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None,
+           dict[str, Any] | None]:
+    """Compatibility wrapper around the batched session reader."""
+    session = _historical_terminal_sessions(path, [worker_id]).get(worker_id)
+    if session is None:
+        return None, None, None
+    return session.get("started"), session.get("report"), session.get("stopped")
+
+
+def _historical_worker_row(
+        path: Path, worker_id: str, raw: dict[str, Any], *,
+        session: dict[str, Any] | None = None,
+        allow_unstopped: bool = False) -> dict[str, Any] | None:
+    """Fill a terminal status row from the Router's append-only event ledger."""
+    if session is None:
+        session = _historical_terminal_sessions(path, [worker_id]).get(worker_id)
+    if not session:
+        return None
+    stopped_event = session.get("stopped")
+    if stopped_event is None and (
+            not allow_unstopped or session.get("started") is None):
+        return None
+    started_event = session.get("started") or {}
+    report_event = session.get("report") or {}
+    stopped_event = stopped_event or {}
+    start = started_event.get("payload") or {}
+    report = report_event.get("payload") or {}
+    stop = stopped_event.get("payload") or {}
+
+    def first_text(name: str, limit: int, default: str = "") -> str:
+        for source in (stop, start, raw):
+            value = source.get(name)
+            if (isinstance(value, (str, int, float, bool))
+                    and str(value).strip()):
+                return _projection_text(value, limit)
+        return default
+
+    work_dir = first_text(
+        "work_dir", MAX_PROJECTED_WORK_DIR_CHARS).strip()
+    challenge = first_text("challenge_code", 256).strip()
+    mode = first_text("mode", 64, "solve").strip() or "solve"
+    intent_id = first_text("intent_id", 512).strip()
+    reason = _projection_text(
+        stop.get("reason") or stop.get("stop_reason"), 500)
+    state = stop.get("state")
+    if isinstance(state, str) and state.lower() in _TERMINAL_WORKER_STATES:
+        state = state.lower()
+    else:
+        state = _TERMINAL_REASON_STATES.get(
+            reason, "stopped" if stop else "exited")
+
+    def token_value(source: dict[str, Any]) -> int | None:
+        if "context_tokens" not in source:
+            return None
+        tokens = source.get("context_tokens")
+        return (
+            tokens if not isinstance(tokens, bool)
+            and isinstance(tokens, int)
+            and 0 <= tokens <= 2**63 - 1
+            else 0)
+
+    token_values = [
+        token_value(source) for source in (stop, report, start)]
+    tokens = next((value for value in token_values if value), 0)
+    if all(value is None for value in token_values):
+        fallback_tokens = token_value(raw)
+        tokens = fallback_tokens if fallback_tokens is not None else 0
+    elapsed = _nonnegative_finite(
+        stop.get("elapsed_seconds") if stop else raw.get("elapsed_seconds"))
+    if elapsed is None:
+        start_number = _finite_number(started_event.get("created_at"))
+        stop_number = _finite_number(stopped_event.get("created_at"))
+        if start_number is not None and stop_number is not None:
+            elapsed = max(0.0, stop_number - start_number)
+        else:
+            elapsed = _nonnegative_finite(raw.get("elapsed_seconds")) or 0.0
+    stopped_at = _finite_number(stopped_event.get("created_at"))
+
+    base_summary = {
+        "challenge_code": challenge,
+        "worker_id": worker_id,
+        "mode": mode,
+        "intent_id": intent_id,
+        "hypothesis": _projection_text(start.get("hypothesis"), 600),
+        "technique": _projection_text(start.get("technique"), 200),
+        "work_dir": work_dir,
+    }
+    summary: dict[str, Any] = {}
+    if isinstance(raw.get("summary"), dict):
+        summary.update(raw["summary"])
+    if isinstance(stop.get("summary"), dict):
+        summary.update(stop["summary"])
+    for key, value in base_summary.items():
+        summary.setdefault(key, value)
+    report_summary = report.get("summary")
+    if isinstance(report_summary, str) and report_summary:
+        summary.setdefault("last_summary", report_summary[:800])
+    ordered_summary = dict(base_summary)
+    for key, value in summary.items():
+        if key not in ordered_summary:
+            ordered_summary[key] = value
+
+    row = dict(raw)
+    row.update({
+        "worker_id": worker_id,
+        "state": state,
+        "mode": mode,
+        "alive": False,
+        "pid": None,
+        "challenge_code": challenge,
+        "intent_id": intent_id,
+        "work_dir": work_dir,
+        "elapsed_seconds": round(max(0.0, elapsed), 3),
+        "context_tokens": tokens,
+        "stop_reason": reason,
+        "stopped_at": stopped_at,
+        "generation": first_text("generation", 128),
+        "summary": _bounded_projection_summary(
+            ordered_summary, base_summary),
+    })
+    event_totals = [
+        _nonnegative_finite(value) for value in (
+            session.get("work_seconds"),
+            stop.get("work_seconds"))
+    ]
+    event_totals = [value for value in event_totals if value is not None]
+    work_seconds = max(event_totals) if event_totals else _nonnegative_finite(
+        raw.get("work_seconds"))
+    if work_seconds is not None:
+        row["work_seconds"] = round(work_seconds, 3)
+    return row
+
+
+def _legacy_terminal_reserve_snapshot(value: dict[str, Any]) -> bool:
+    """Identify the old terminal layout whose Worker rows all reset to reserve."""
+    if not (value.get("task_finished")
+            or value.get("stopped")
+            or value.get("halted")):
+        return False
+    if value.get("active_workers") not in (0, None):
+        return False
+    rows = value.get("workers")
+    if not isinstance(rows, list) or not rows:
+        return False
+    for raw in rows:
+        if not isinstance(raw, dict):
+            return False
+        if str(raw.get("state") or "").lower() != "reserve":
+            return False
+        if str(raw.get("work_dir") or "").strip():
+            return False
+        if raw.get("pid") not in (None, ""):
+            return False
+        if raw.get("alive") not in (False, None):
+            return False
+    return True
+
+
+def _projected_status_workers(
+        value: dict[str, Any], current_db: Path) -> list[Any]:
+    rows = value.get("workers")
+    if not isinstance(rows, list):
+        return []
+    limit = _status_worker_limit(value)
+    canonical_limit = limit if limit is not None else MAX_WORKER_SLOTS
+    candidates: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in rows[:MAX_WORKER_SLOTS * 4]:
+        if not isinstance(raw, dict):
+            continue
+        worker_id = raw.get("worker_id")
+        if (not _legal_worker_slot(worker_id, canonical_limit)
+                or worker_id in seen):
+            continue
+        seen.add(worker_id)
+        candidates.append(raw)
+        if len(candidates) >= canonical_limit:
+            break
+    if limit is None or not _status_db_matches(value, current_db):
+        return candidates
+    legacy = _legacy_terminal_reserve_snapshot(value)
+    sessions = _historical_terminal_sessions(current_db, seen)
+    projected: list[Any] = []
+    for raw in candidates:
+        worker_id = str(raw["worker_id"])
+        session = sessions.get(worker_id)
+        has_terminal_session = bool(
+            session is not None
+            and (session.get("stopped") is not None
+                 or (legacy and session.get("started") is not None)))
+        recovered = (
+            _historical_worker_row(
+                current_db, worker_id, raw, session=session,
+                allow_unstopped=legacy)
+            if has_terminal_session
+            else None)
+        projected.append(recovered or raw)
+    return projected
+
+
 def read_status() -> dict[str, Any]:
     path = status_path()
+    current_db = db_path()
     value = _read_json(path)
     watchdog = _watchdog_info(path)
     if not value:
@@ -87,13 +531,13 @@ def read_status() -> dict[str, Any]:
             "reason": ("watchdog_starting" if watchdog["alive"]
                        else "router_status_missing"),
             "status_path": str(path),
-            "db_path": str(db_path()),
+            "db_path": str(current_db),
             "workers": [],
             "challenges": [],
             "watchdog": watchdog,
         }
-    updated = value.get("updated_ts")
-    age = max(0.0, time.time() - float(updated)) if isinstance(updated, (int, float)) else None
+    updated = _finite_number(value.get("updated_ts"))
+    age = max(0.0, time.time() - updated) if updated is not None else None
     running = (age is not None and age <= STALE_SECONDS
                and not value.get("stopped") and not value.get("halted"))
     value = dict(value)
@@ -106,7 +550,9 @@ def read_status() -> dict[str, Any]:
                            "router_status_stale")
     value["watchdog"] = watchdog
     value["status_path"] = str(path)
-    value["db_path"] = str(db_path())
+    value["db_path"] = str(current_db)
+    if isinstance(value.get("workers"), list):
+        value["workers"] = _projected_status_workers(value, current_db)
     return value
 
 

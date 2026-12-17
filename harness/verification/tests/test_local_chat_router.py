@@ -148,6 +148,329 @@ def test_router_worker_detail_projects_conversation_and_logs(monkeypatch, tmp_pa
     assert "ledger line" in external["sections"][0]["ledger"]
 
 
+def test_reserve_rows_recover_last_real_worker_from_router_events(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    db = tmp_path / "router.sqlite3"
+    _make_board(db)
+    work = tmp_path / "work" / "scouts" / "C2" / "worker-2"
+    work.mkdir(parents=True)
+    (work / "worker.log").write_text("historical worker log\n",
+                                     encoding="utf-8")
+    runtime = sqlite3.connect(work / "runtime.sqlite3")
+    runtime.execute(
+        "CREATE TABLE messages (ordinal INTEGER, source TEXT, message_json TEXT)")
+    runtime.execute(
+        "INSERT INTO messages VALUES (0, 'model', ?)",
+        (json.dumps({"role": "assistant", "content": "last worker reply"}),))
+    runtime.commit()
+    runtime.close()
+    con = sqlite3.connect(db)
+    for kind, payload, created_at in (
+        ("worker_started", {
+            "worker_id": "worker-2", "challenge_code": "C1",
+            "mode": "scout", "intent_id": "scout:old",
+            "work_dir": str(tmp_path / "work" / "old")}, 10.0),
+        ("worker_stopped", {
+            "worker_id": "worker-2", "challenge_code": "C1",
+            "reason": "handoff"}, 20.0),
+        ("worker_started", {
+            "worker_id": "worker-2", "challenge_code": "C2",
+            "mode": "scout", "intent_id": "scout:worker-2:C2",
+            "work_dir": str(work), "hypothesis": "check the second route"}, 30.0),
+        ("worker_report", {
+            "worker_id": "worker-2", "challenge_code": "C2",
+            "intent_id": "scout:worker-2:C2", "context_tokens": 777}, 35.0),
+        ("worker_stopped", {
+            "worker_id": "worker-2", "challenge_code": "C2",
+            "reason": "task_finished"}, 42.0),
+    ):
+        con.execute(
+            "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+            (kind, json.dumps(payload), created_at))
+    con.commit()
+    con.close()
+    status.write_text(json.dumps({
+        "schema": 1, "pid": 123, "updated_ts": time.time(),
+        "db": str(db), "max_workers": 2,
+        "task_finished": True, "active_workers": 0,
+        "workers": [
+            {"worker_id": "worker-1", "state": "reserve", "mode": "reserve",
+             "challenge_code": "", "work_dir": "", "elapsed_seconds": 0.0,
+             "context_tokens": 0, "alive": False, "pid": None},
+            {"worker_id": "worker-2", "state": "reserve", "mode": "reserve",
+             "challenge_code": "", "work_dir": "", "elapsed_seconds": 0.0,
+             "context_tokens": 0, "alive": False, "pid": None},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(db))
+    monkeypatch.setattr(local_chat_router, "ROOT", tmp_path)
+
+    rows = local_chat_router.read_status()["workers"]
+    unused, recovered = rows
+    assert unused["state"] == "reserve"
+    assert recovered["state"] == "stopped"
+    assert recovered["mode"] == "scout"
+    assert recovered["challenge_code"] == "C2"
+    assert recovered["intent_id"] == "scout:worker-2:C2"
+    assert recovered["work_dir"] == str(work)
+    assert recovered["stop_reason"] == "task_finished"
+    assert recovered["elapsed_seconds"] == 12.0
+    assert recovered["context_tokens"] == 777
+    assert recovered["alive"] is False
+    assert recovered["pid"] is None
+    assert recovered["summary"]["hypothesis"] == "check the second route"
+
+    detail = local_chat_router.worker_detail("worker-2")
+    assert detail["available"] is True
+    assert detail["conversation"][0]["content"] == "last worker reply"
+    assert "historical worker log" in detail["worker_log"]
+
+
+def test_historical_worker_backfill_does_not_touch_active_or_mixed_status(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    db = tmp_path / "router.sqlite3"
+    _make_board(db)
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+        ("worker_started", json.dumps({
+            "worker_id": "worker-2", "challenge_code": "OLD",
+            "mode": "scout", "intent_id": "scout:old",
+            "work_dir": str(tmp_path / "work" / "old")}), 10.0))
+    con.execute(
+        "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+        ("worker_stopped", json.dumps({
+            "worker_id": "worker-2", "reason": "task_finished"}), 20.0))
+    con.commit()
+    con.close()
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(db))
+    monkeypatch.setattr(local_chat_router, "ROOT", tmp_path)
+
+    active = {
+        "schema": 1, "pid": 456, "updated_ts": time.time(),
+        "task_finished": False, "stopped": False, "halted": "",
+        "active_workers": 1,
+        "workers": [
+            {"worker_id": "worker-1", "state": "running", "mode": "solve",
+             "challenge_code": "NEW", "work_dir": str(tmp_path / "work" / "new"),
+             "alive": True, "pid": 999},
+            {"worker_id": "worker-2", "state": "reserve", "mode": "reserve",
+             "challenge_code": "", "work_dir": "", "alive": False, "pid": None},
+        ],
+    }
+    status.write_text(json.dumps(active), encoding="utf-8")
+    workers = local_chat_router.read_status()["workers"]
+    assert workers[1]["state"] == "reserve"
+    assert workers[1]["work_dir"] == ""
+
+    active["updated_ts"] = time.time() - 3600
+    active["task_finished"] = True
+    status.write_text(json.dumps(active), encoding="utf-8")
+    workers = local_chat_router.read_status()["workers"]
+    assert workers[1]["state"] == "reserve"
+    assert workers[1]["work_dir"] == ""
+
+
+def test_stopped_event_overrides_stale_running_status_and_bounds_summary(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    db = tmp_path / "router.sqlite3"
+    _make_board(db)
+    work = tmp_path / "work" / "stale-run"
+    con = sqlite3.connect(db)
+    for kind, payload, created_at in (
+        ("worker_started", {
+            "worker_id": "worker-1", "challenge_code": "C1",
+            "mode": "scout", "intent_id": "scout:stale",
+            "work_dir": str(work)}, 10.0),
+        ("worker_report", {
+            "worker_id": "worker-1", "challenge_code": "C1",
+            "context_tokens": 456}, 15.0),
+        ("worker_stopped", {
+            "worker_id": "worker-1", "challenge_code": "C1",
+            "reason": "task_finished", "work_seconds": 9.5}, 22.0),
+    ):
+        con.execute(
+            "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+            (kind, json.dumps(payload), created_at))
+    con.commit()
+    con.close()
+    status.write_text(json.dumps({
+        "schema": 1, "pid": 123, "updated_ts": time.time(),
+        "db": str(db), "max_workers": 1,
+        "task_finished": False, "active_workers": 1,
+        "workers": [{
+            "worker_id": "worker-1", "state": "running", "mode": "solve",
+            "challenge_code": "OLD", "intent_id": "stale",
+            "work_dir": str(tmp_path / "work" / "old"),
+            "context_tokens": 1, "pid": 999, "alive": True,
+            "work_seconds": 99.0,
+            "summary": {
+                "commands": ["x" * 100_000],
+                "last_summary": "y" * 100_000,
+            },
+        }],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(db))
+
+    payload = local_chat_router.read_status()
+    worker = payload["workers"][0]
+
+    assert payload["running"] is True
+    assert worker["state"] == "stopped"
+    assert worker["mode"] == "scout"
+    assert worker["challenge_code"] == "C1"
+    assert worker["intent_id"] == "scout:stale"
+    assert worker["work_dir"] == str(work)
+    assert worker["elapsed_seconds"] == 12.0
+    assert worker["work_seconds"] == 9.5
+    assert worker["context_tokens"] == 456
+    assert worker["alive"] is False and worker["pid"] is None
+    assert len(json.dumps(
+        worker["summary"], ensure_ascii=False).encode("utf-8")) <= 32768
+
+
+def test_legacy_reserve_backfill_requires_matching_status_db(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    db = tmp_path / "router.sqlite3"
+    other_db = tmp_path / "other.sqlite3"
+    _make_board(db)
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+        ("worker_started", json.dumps({
+            "worker_id": "worker-2", "challenge_code": "C2",
+            "mode": "scout", "intent_id": "scout:foreign",
+            "work_dir": str(tmp_path / "work" / "foreign")}), 10.0))
+    con.execute(
+        "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+        ("worker_stopped", json.dumps({
+            "worker_id": "worker-2", "reason": "task_finished"}), 20.0))
+    con.commit()
+    con.close()
+    status.write_text(json.dumps({
+        "schema": 1, "pid": 123, "updated_ts": time.time(),
+        "db": str(other_db), "max_workers": 2,
+        "task_finished": True, "active_workers": 0,
+        "workers": [
+            {"worker_id": "worker-1", "state": "reserve", "mode": "reserve",
+             "work_dir": "", "alive": False, "pid": None},
+            {"worker_id": "worker-1", "state": "reserve", "mode": "reserve",
+             "work_dir": "", "alive": False, "pid": None},
+            {"worker_id": "worker-2", "state": "reserve", "mode": "reserve",
+             "work_dir": "", "alive": False, "pid": None},
+            {"worker_id": "worker-2", "state": "reserve", "mode": "reserve",
+             "work_dir": "", "alive": False, "pid": None},
+            {"worker_id": "worker-99", "state": "reserve", "mode": "reserve",
+             "work_dir": "", "alive": False, "pid": None},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(db))
+
+    rows = local_chat_router.read_status()["workers"]
+    assert [row["worker_id"] for row in rows] == ["worker-1", "worker-2"]
+    assert len({row["worker_id"] for row in rows}) == len(rows) == 2
+    assert all(row["state"] == "reserve" for row in rows)
+    assert all(row["work_dir"] == "" for row in rows)
+
+
+def test_status_rows_deduplicate_when_worker_limit_is_missing(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    db = tmp_path / "router.sqlite3"
+    _make_board(db)
+    reserve = {
+        "state": "reserve", "mode": "reserve", "work_dir": "",
+        "alive": False, "pid": None,
+    }
+    status.write_text(json.dumps({
+        "schema": 1, "updated_ts": time.time(), "db": str(db),
+        "workers": [
+            {"worker_id": "worker-1", **reserve},
+            {"worker_id": "worker-1", **reserve},
+            {"worker_id": "worker-99", **reserve},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(db))
+
+    rows = local_chat_router.read_status()["workers"]
+
+    assert [row["worker_id"] for row in rows] == ["worker-1"]
+    assert rows[0]["state"] == "reserve"
+
+
+def test_legacy_reserve_backfill_is_bounded_to_unique_legal_slots(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    db = tmp_path / "router.sqlite3"
+    _make_board(db)
+    con = sqlite3.connect(db)
+    for kind, payload, created_at in (
+        ("worker_started", {
+            "worker_id": "worker-2", "challenge_code": "C2",
+            "mode": "scout", "intent_id": "scout:worker-2",
+            "work_dir": str(tmp_path / "work" / "worker-2")}, 10.0),
+        ("worker_stopped", {
+            "worker_id": "worker-2", "reason": "task_finished"}, 20.0),
+    ):
+        con.execute(
+            "INSERT INTO events(kind,payload_json,created_at) VALUES (?,?,?)",
+            (kind, json.dumps(payload), created_at))
+    con.commit()
+    con.close()
+    reserve = {
+        "state": "reserve", "mode": "reserve", "work_dir": "",
+        "alive": False, "pid": None,
+    }
+    status.write_text(json.dumps({
+        "schema": 1, "pid": 123, "updated_ts": time.time(),
+        "db": str(db), "max_workers": 2,
+        "task_finished": True, "active_workers": 0,
+        "workers": [
+            {"worker_id": "worker-1", **reserve},
+            {"worker_id": "worker-1", **reserve},
+            {"worker_id": "worker-2", **reserve},
+            {"worker_id": "worker-2", **reserve},
+            {"worker_id": "worker-99", **reserve},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(db))
+
+    rows = local_chat_router.read_status()["workers"]
+
+    assert [row["worker_id"] for row in rows] == ["worker-1", "worker-2"]
+    assert len({row["worker_id"] for row in rows}) == len(rows) == 2
+    assert rows[0]["state"] == "reserve"
+    assert rows[1]["state"] == "stopped"
+    assert rows[1]["work_dir"] == str(tmp_path / "work" / "worker-2")
+
+
+@pytest.mark.parametrize(
+    "updated_ts", [10**400, float("nan"), float("inf")])
+def test_corrupt_updated_timestamp_does_not_raise(
+        monkeypatch, tmp_path, updated_ts):
+    status = tmp_path / "router_status.json"
+    status.write_text(
+        json.dumps({"schema": 1, "updated_ts": updated_ts, "workers": []}),
+        encoding="utf-8")
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+
+    payload = local_chat_router.read_status()
+
+    assert payload["running"] is False
+    assert payload["age_seconds"] is None
+    assert payload["reason"] == "router_status_stale"
+
+
 def test_page_has_router_tab():
     from harness.tools.local_chat_page import PAGE
     assert 'data-view="router"' in PAGE
