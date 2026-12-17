@@ -1409,7 +1409,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._json(payload)
             return
         if path == "/api/trajectory":
-            self._trajectory_json()
+            query = parse_qs(urlparse(self.path).query)
+            self._trajectory_json((query.get("node") or [""])[0])
             return
         if path == "/api/queue":
             payload = self.session.queue_snapshot()
@@ -1430,14 +1431,21 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         self._json({"error": "not found"}, 404)
 
-    def _trajectory_json(self) -> None:
-        """Serve the existing journal projection; the console only renders it."""
+    def _trajectory_json(self, selected: str = "") -> None:
+        """Serve the existing journal projection; the console only renders it.
+
+        ``selected`` 指向 worker 时投影它的子会话，主会话与 worker 共用同一渲染。
+        """
         store = self.session.store
         if store is None:
             self._json({"error": "journal disabled", "runs": []})
             return
         try:
-            payload = session_trajectory(store, self.session.session_id)
+            target = process_view.resolve(self.session, selected)
+            if target["state"] != "ok":
+                self._json({"error": "session not found"}, 404)
+                return
+            payload = session_trajectory(store, target["session_id"])
         except KeyError:
             self._json({"error": "session not found"}, 404)
             return

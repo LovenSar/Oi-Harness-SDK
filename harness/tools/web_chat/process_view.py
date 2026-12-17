@@ -1,25 +1,28 @@
-"""Read-only view of the active web conversation and its own child sessions."""
+"""Read-only projection of one web conversation and the workers it spawned.
+
+控制台用同一套投影查看主会话与 worker：节点列表、对话、状态、日志都出自这里。
+轮次级轨迹不在这里重复实现，走 journal 的 ``session_trajectory``，同一行为只有
+一份实现。
+"""
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 import re
+import time
 from typing import Any
 
-from harness.tools.local_chat_trace import session_trajectory
-
 ASSETS = {
-    "/processes": ("processes.html", "text/html"),
-    "/processes.css": ("processes.css", "text/css"),
-    "/processes.js": ("processes.js", "text/javascript"),
     "/console.css": ("console.css", "text/css"),
 }
-TURN_LIMIT = 120
-THINKING_TAIL = 400
-THINKING_BLOCKS = 12
-THINKING_BLOCK_CHARS = 3000
-THINKING_TOTAL_CHARS = 12000
+CONVERSATION_TAIL = 60
+CONVERSATION_CHARS = 4000
+THINKING_CHARS = 3000
+TOOL_ARGS_CHARS = 400
+LOG_TAIL = 80
+LOG_PAYLOAD_CHARS = 600
 _STATES = frozenset({
     "idle", "running", "started", "pending", "waiting_approval", "queued",
     "completed", "done", "success", "ok", "answered", "failed", "error",
@@ -35,6 +38,11 @@ def asset(path: str) -> tuple[bytes, str]:
 
 def _key(*values: object) -> str:
     return hashlib.sha256("\0".join(map(str, values)).encode()).hexdigest()[:16]
+
+
+def node_id(session_id: str) -> str:
+    """The opaque node key of one session inside the process tree."""
+    return _key(session_id)
 
 
 def _number(value: Any) -> int | float | None:
@@ -53,59 +61,104 @@ def _status(value: Any) -> str:
     return value if isinstance(value, str) and value in _STATES else "unknown"
 
 
-def _project_turn(turn: dict, run_id: str, index: int) -> dict:
-    """Use observable events. Never send tool bodies or tool arguments."""
-    metrics = turn.get("model_metrics") or {}
-    tools = [{
-        "name": _label(tool.get("name"), "tool"),
-        "status": _status(tool.get("state") if tool.get("state") in
-                          ("prepared", "started", "running", "pending", "queued")
-                          else tool.get("status") or tool.get("state")),
-        "seconds": _number(tool.get("duration_seconds")),
-        "at": _number(tool.get("started_at")),
-    } for tool in turn.get("tools", ())]
+def _project_messages(store: Any, session_id: str) -> list[dict]:
+    """Project the recorded exchange of one session as chat rows.
+
+    读取消息账本，按落盘顺序返回最近若干条消息。工具调用只投影工具名与截断后的
+    参数预览；思考原文按段截断后随消息一起返回，页面无需再单独取一次。
+    """
+    try:
+        rows = store.load_messages(session_id, last=CONVERSATION_TAIL)
+    except Exception:
+        return []
+    messages: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        content = str(row.get("content") or "")
+        reasoning = str(row.get("reasoning_content") or "").strip()
+        calls = []
+        for call in row.get("tool_calls") or ():
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            function = function if isinstance(function, dict) else {}
+            calls.append({
+                "name": _label(function.get("name"), "tool"),
+                "arguments": str(function.get("arguments") or "")[:TOOL_ARGS_CHARS],
+            })
+        messages.append({
+            "role": str(row.get("role") or ""),
+            "content": content[:CONVERSATION_CHARS],
+            "chars": len(content),
+            "truncated": len(content) > CONVERSATION_CHARS,
+            "thinking": reasoning[:THINKING_CHARS],
+            "thinking_chars": len(reasoning),
+            "tools": calls,
+        })
+    return messages
+
+
+def _project_state(store: Any, session_id: str,
+                   messages: list[dict]) -> dict:
+    """Summarize one session: identity, status, counters and timestamps."""
+    record = store.get_session(session_id) or {}
+    metadata = record.get("metadata") or {}
     return {
-        "id": _key(run_id, turn.get("turn_id") or index),
-        "at": _number(turn.get("started_at")),
-        "status": _status(turn.get("model_status")),
-        "seconds": _number(turn.get("model_duration_seconds")),
-        "ttft": _number(turn.get("ttft_seconds")),
-        "input": _number(turn.get("input_tokens")),
-        "output": _number(turn.get("output_tokens")),
-        "cached": _number(metrics.get("cache_read_tokens")),
-        "attempts": _number(turn.get("request_attempts")),
-        "tools": tools,
+        "session_id": session_id,
+        "kind": str(metadata.get("kind") or ""),
+        "status": _status(record.get("status")),
+        "child_id": str(metadata.get("child_id") or ""),
+        "parent": str(metadata.get("parent") or ""),
+        "created_at": _number(record.get("created_at")),
+        "updated_at": _number(record.get("updated_at")),
+        "messages": len(messages),
     }
 
 
-def _project_thinking(store: Any, session_id: str) -> list[dict]:
-    """Project the recent model thinking of one session as bounded text blocks.
+def _project_logs(store: Any, session_id: str) -> list[dict]:
+    """Project the tail of the durable event log of one session.
 
-    读取消息账本里 assistant 消息的 reasoning_content，按最新在前返回。
-    只投影思考文本：工具参数与工具输出仍然不投影。每段与总量都有上限，
-    避免把整段会话读进内存或撑爆页面。
+    只投影事件种类、时间、轮次与截断后的载荷预览，不投影完整载荷。
     """
     try:
-        rows = store.load_messages(session_id, last=THINKING_TAIL)
+        events = store.list_events(session_id)
     except Exception:
         return []
-    blocks: list[dict] = []
-    total = 0
-    for row in reversed(rows):
-        if not isinstance(row, dict):
+    rows: list[dict] = []
+    for event in events[-LOG_TAIL:]:
+        if not isinstance(event, dict):
             continue
-        text = str(row.get("reasoning_content") or "").strip()
-        if not text:
-            continue
-        clipped = text[:THINKING_BLOCK_CHARS]
-        if total + len(clipped) > THINKING_TOTAL_CHARS:
-            break
-        total += len(clipped)
-        blocks.append({"text": clipped, "chars": len(text),
-                       "truncated": len(text) > len(clipped)})
-        if len(blocks) >= THINKING_BLOCKS:
-            break
-    return blocks
+        payload = event.get("payload")
+        try:
+            text = json.dumps(payload, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(payload)
+        rows.append({
+            "kind": str(event.get("kind") or ""),
+            "at": _number(event.get("created_at")),
+            "turn": str(event.get("turn_id") or ""),
+            "payload": text[:LOG_PAYLOAD_CHARS],
+        })
+    return rows
+
+
+def _runtime(store: Any, session_id: str) -> tuple[float | None, float | None]:
+    """Return the (started_at, ended_at) span of the session's runs."""
+    try:
+        runs = store.list_runs(session_id)
+    except Exception:
+        return None, None
+    started: float | None = None
+    ended: float | None = None
+    for run in runs:
+        begin = _number(run.get("started_at"))
+        finish = _number(run.get("ended_at"))
+        if begin is not None and (started is None or begin < started):
+            started = begin
+        if finish is not None and (ended is None or finish > ended):
+            ended = finish
+    return started, ended
 
 
 def _children(session: Any, root: str) -> list[tuple[str, str, str]]:
@@ -129,31 +182,76 @@ def _children(session: Any, root: str) -> list[tuple[str, str, str]]:
     return children
 
 
-def snapshot(session: Any, selected: str = "") -> dict:
-    """Resolve an opaque node key inside this web session, never as a filesystem path."""
+def _node(store: Any, session_id: str, name: str, role: str, parent: str,
+          status: Any, child_id: str = "") -> dict:
+    """Project one process node: identity, live status and runtime length.
+
+    只有 worker 才有"运行时长"：主会话跨越多天多轮，把首轮至今算成运行时长
+    会误导，所以根节点不投影时长。
+    """
+    started, ended = (None, None) if role == "root" else _runtime(store, session_id)
+    seconds = None
+    if started is not None:
+        seconds = round((ended if ended is not None else time.time()) - started, 3)
+    return {"id": node_id(session_id), "name": name, "role": role, "parent": parent,
+            "status": _status(status), "child_id": child_id,
+            "started_at": started, "ended_at": ended, "seconds": seconds}
+
+
+def _nodes(session: Any, root: str) -> list[dict]:
+    """Project the root node and every worker it spawned."""
+    store = session.store
+    nodes = [_node(store, root, "主会话", "root", "", session.status)]
+    for sid, child, status in _children(session, root):
+        nodes.append(_node(store, sid, _label(child, "worker " + node_id(sid)[:5]),
+                           "child", node_id(root), status, child))
+    return nodes
+
+
+def resolve(session: Any, selected: str = "") -> dict:
+    """Resolve the selected node into the session it stands for.
+
+    ``selected`` 可以是节点标识，也可以是 ``child:<child_id>``；后者让控制台按
+    worker 标识跳转过来，不必知道节点标识。匹配不上时回落到主会话。
+    """
     root = session.session_id
     store = session.store
     if store is None:
-        return {"state": "disabled", "nodes": []}
+        return {"state": "disabled", "session_id": root, "node_id": "", "role": ""}
     record = store.get_session(root)
     if not record or record.get("metadata", {}).get("kind") != "web-chat":
-        return {"state": "unavailable", "nodes": []}
-    root_key = _key(root)
-    nodes = [{"id": root_key, "name": "主会话", "role": "root", "parent": "",
-              "status": _status(session.status)}]
-    selected_id = root
-    for sid, name, status in _children(session, root):
-        ident = _key(sid)
-        if selected == ident:
-            selected_id = sid
-        nodes.append({"id": ident, "parent": root_key, "role": "child",
-                      "name": _label(name, "worker " + ident[:5]), "status": _status(status)})
-    item = session_trajectory(store, selected_id)
-    turns = [(run.get("run_id"), index, turn) for run in item.get("runs", ())
-             for index, turn in enumerate(run.get("turns", ()))]
-    if root != session.session_id:
-        return {"state": "changed", "nodes": []}
-    return {"state": "ok", "nodes": nodes, "selected": _key(selected_id),
-            "total": len(turns), "turns": [_project_turn(turn, run_id, index)
-                                          for run_id, index, turn in turns[-TURN_LIMIT:]],
-            "thinking": _project_thinking(store, selected_id)}
+        return {"state": "unavailable", "session_id": root, "node_id": "", "role": ""}
+    nodes = _nodes(session, root)
+    for node in nodes:
+        if node["id"] == selected or (node["child_id"]
+                                      and selected == f"child:{node['child_id']}"):
+            chosen = root if node["role"] == "root" else root + "-sub-" + node["child_id"]
+            return {"state": "ok", "session_id": chosen, "node_id": node["id"],
+                    "role": node["role"], "child_id": node["child_id"],
+                    "name": node["name"], "status": node["status"],
+                    "seconds": node["seconds"], "nodes": nodes}
+    return {"state": "ok", "session_id": root, "node_id": node_id(root),
+            "role": "root", "child_id": "", "name": "主会话",
+            "status": nodes[0]["status"], "seconds": nodes[0]["seconds"],
+            "nodes": nodes}
+
+
+def snapshot(session: Any, selected: str = "") -> dict:
+    """Project the selected target: worker list, conversation, state and logs."""
+    target = resolve(session, selected)
+    if target["state"] != "ok":
+        return {"state": target["state"], "nodes": []}
+    store = session.store
+    session_id = target["session_id"]
+    messages = _project_messages(store, session_id)
+    return {
+        "state": "ok",
+        "nodes": target["nodes"],
+        "selected": target["node_id"],
+        "target": {"name": target["name"], "role": target["role"],
+                   "child_id": target["child_id"], "status": target["status"],
+                   "seconds": target["seconds"]},
+        "conversation": messages,
+        "session": _project_state(store, session_id, messages),
+        "logs": _project_logs(store, session_id),
+    }
