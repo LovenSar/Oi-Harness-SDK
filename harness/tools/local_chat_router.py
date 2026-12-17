@@ -1338,7 +1338,10 @@ def _watchdog_paths(status: Path) -> tuple[Path, Path, Path, Path]:
 
 def launch(seed_sessions: list[str] | None = None, *,
            workers: int = 0, active_slots: int = 3,
-           work_root: str | Path | None = None) -> dict[str, Any]:
+           work_root: str | Path | None = None,
+           max_multiflag_leases: int | None = None,
+           priority_fill: bool = False,
+           keep_containers: bool = False) -> dict[str, Any]:
     """Start one watched Router subprocess if it is not already running."""
     if isinstance(workers, bool):
         raise ValueError("workers must be zero or between 1 and 64")
@@ -1350,6 +1353,24 @@ def launch(seed_sessions: list[str] | None = None, *,
         raise ValueError("workers must be zero or between 1 and 64")
     if not 0 <= worker_count <= 64:
         raise ValueError("workers must be zero or between 1 and 64")
+    effective_slots = max(1, min(3, int(active_slots)))
+    multiflag_limit: int | None = None
+    if max_multiflag_leases is not None:
+        if isinstance(max_multiflag_leases, bool):
+            raise ValueError(
+                "max_multiflag_leases must be between 0 and active slots")
+        if (isinstance(max_multiflag_leases, float)
+                and not max_multiflag_leases.is_integer()):
+            raise ValueError(
+                "max_multiflag_leases must be between 0 and active slots")
+        try:
+            multiflag_limit = int(max_multiflag_leases)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "max_multiflag_leases must be between 0 and active slots") from None
+        if not 0 <= multiflag_limit <= effective_slots:
+            raise ValueError(
+                "max_multiflag_leases must be between 0 and active slots")
     current = read_status()
     status = status_path()
     db = db_path()
@@ -1390,13 +1411,19 @@ def launch(seed_sessions: list[str] | None = None, *,
         "--platform-base", config["base"],
         "--token-env", config["token_env"],
         "--workers", str(worker_count),
-        "--active-slots", str(max(1, min(3, int(active_slots)))),
+        "--active-slots", str(effective_slots),
         "--budget-scale", str(budget_scale),
         "--work-root", str(root),
         "--db", str(db),
         "--status", str(status),
         "--command", worker_command(),
     ]
+    if multiflag_limit is not None:
+        command += ["--max-multiflag-leases", str(multiflag_limit)]
+    if priority_fill:
+        command += ["--priority-fill"]
+    if keep_containers:
+        command += ["--keep-containers"]
     if (os.environ.get("CTF_ROUTER_COMMANDER", "1").strip() != "0"
             and (os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY"))):
         command += [
@@ -1442,6 +1469,7 @@ def launch(seed_sessions: list[str] | None = None, *,
         "PYTHONPATH": os.pathsep.join(
             [str(SOURCE_ROOT), str(ROOT), os.environ.get("PYTHONPATH", "")]),
         "CTF_PLATFORM_DOC": str(platform_document),
+        "CTF_ROUTER_PRIORITY_FILL": "1" if priority_fill else "0",
     }
     try:
         process = subprocess.Popen(

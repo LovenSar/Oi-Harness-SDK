@@ -106,6 +106,56 @@ def test_launch_rejects_invalid_worker_counts_before_platform_checks(workers):
         local_chat_router.launch([], workers=workers)
 
 
+@pytest.mark.parametrize("limit", [-1, 4, 1.5, True])
+def test_launch_rejects_invalid_multiflag_limit_before_status_checks(
+        monkeypatch, limit):
+    monkeypatch.setattr(
+        local_chat_router, "read_status",
+        lambda: pytest.fail("status must not be read for an invalid limit"))
+    with pytest.raises(ValueError, match="max_multiflag_leases"):
+        local_chat_router.launch(
+            [], active_slots=3, max_multiflag_leases=limit)
+
+
+def test_launch_environment_can_disable_priority_fill_override(
+        monkeypatch, tmp_path):
+    status = tmp_path / "router_status.json"
+    monkeypatch.setenv("CTF_ROUTER_STATUS", str(status))
+    monkeypatch.setenv("CTF_ROUTER_DB", str(tmp_path / "router.sqlite3"))
+    monkeypatch.setenv("CTF_ROUTER_WORK_ROOT", str(tmp_path / "work"))
+    monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
+    monkeypatch.setenv("CTFY_TOKEN", "token")
+    monkeypatch.setenv("CTFY_COMPETITION_ID", "comp")
+    monkeypatch.setenv("CTF_ROUTER_PRIORITY_FILL", "1")
+    document = tmp_path / "platform.md"
+    document.write_text("platform API documentation\n", encoding="utf-8")
+    monkeypatch.setenv("CTF_PLATFORM_DOC", str(document))
+    captured = {}
+
+    class FakeProcess:
+        pid = 4321
+
+    def fake_popen(argv, **kwargs):
+        captured["argv"] = list(argv)
+        captured["env"] = kwargs["env"]
+        return FakeProcess()
+
+    clock = [0.0]
+    monkeypatch.setattr(local_chat_router.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(local_chat_router.time, "time", lambda: clock[0])
+    monkeypatch.setattr(
+        local_chat_router.time, "sleep",
+        lambda seconds: clock.__setitem__(0, clock[0] + float(seconds) + 1))
+
+    result = local_chat_router.launch([])
+
+    assert result["ok"] is True
+    assert captured["env"]["CTF_ROUTER_PRIORITY_FILL"] == "0"
+    spec = json.loads(
+        (tmp_path / "router_watchdog_spec.json").read_text(encoding="utf-8"))
+    assert "--priority-fill" not in spec["argv"]
+
+
 def test_router_worker_detail_projects_conversation_and_logs(monkeypatch, tmp_path):
     status = tmp_path / "router_status.json"
     db = tmp_path / "router.sqlite3"
@@ -836,7 +886,8 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
         lambda seconds: clock.__setitem__(0, clock[0] + float(seconds) + 1))
 
     result = local_chat_router.launch(
-        [], workers=workers, active_slots=3, work_root=tmp_path / "work")
+        [], workers=workers, active_slots=3, work_root=tmp_path / "work",
+        max_multiflag_leases=3, priority_fill=True, keep_containers=True)
 
     assert result["ok"] is True
     assert result["watchdog_pid"] == 4321
@@ -849,7 +900,11 @@ def test_launch_archives_a_finished_status_before_watchdog_start(
     assert spec["stale_seconds"] == local_chat_router.WATCHDOG_STALE_SECONDS
     worker_option = spec["argv"].index("--workers")
     assert spec["argv"][worker_option + 1] == str(workers)
+    assert spec["argv"][spec["argv"].index("--max-multiflag-leases") + 1] == "3"
+    assert "--priority-fill" in spec["argv"]
+    assert "--keep-containers" in spec["argv"]
     assert launch_environments[0]["CTF_PLATFORM_DOC"] == str(document.resolve())
+    assert launch_environments[0]["CTF_ROUTER_PRIORITY_FILL"] == "1"
 
 
 @pytest.mark.parametrize("document_kind", ["missing", "nonexistent", "directory"])
