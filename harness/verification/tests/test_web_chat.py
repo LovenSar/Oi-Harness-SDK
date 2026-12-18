@@ -257,6 +257,18 @@ globalThis.localStorage = {
 };
 globalThis.confirm = () => true;
 globalThis.prompt = () => '';
+// Worker polling and the run clock reschedule forever; timer handles must not
+// keep the Node test process alive after the action script finishes.
+for (const name of ['setTimeout', 'setInterval']) {
+  const original = globalThis[name];
+  globalThis[name] = (fn, delay, ...rest) => {
+    const handle = original(fn, delay, ...rest);
+    if (Number(delay) >= 500 && handle && typeof handle.unref === 'function') {
+      handle.unref();
+    }
+    return handle;
+  };
+}
 const __sources = [];
 globalThis.EventSource = class FakeEventSource {
   constructor(url) {

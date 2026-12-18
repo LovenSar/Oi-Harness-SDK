@@ -628,6 +628,15 @@ function setBusy(value, text) {
   }
   updateQueueStartButton();
 }
+function applySnapshotStatus(value, text) {
+  // The snapshot is authoritative on load and after session switches, where no
+  // run event has fired in the new view yet.
+  if (value) {
+    if (!busy) setBusy(true, text || 'running');
+    return;
+  }
+  setBusy(false, text || 'idle');
+}
 async function stopRun() {
   if (!busy) return;
   stopping = true;
@@ -977,6 +986,7 @@ function resetView() {
   if (typeof trajectoryReset === 'function') trajectoryReset();
   applyQueue({queue: [], steers: []});
   applyRecovery({kind: 'none', operations: []});
+  setBusy(false, 'idle');
   resetLive();
   chat.appendChild(el('div', 'empty', '新会话。发一条消息开始。'));
 }
@@ -1266,6 +1276,7 @@ async function refresh(options) {
       + ' · 目录上报 ' + (declared ?? '未知')
       + ' · 压缩预算 ' + (data.compact_budget_tokens ?? '未知');
     renderLastRun(data.last_run);
+    applySnapshotStatus(data.busy, data.status);
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     currentModel = data.model || currentModel;
     syncModelPicker(currentModel);
@@ -1907,6 +1918,7 @@ function onEvent(event) {
     activityTools = 0;
     if (typeof trajectoryReset === 'function') trajectoryReset();
     applyQueue({queue: [], steers: []});
+    setBusy(false, 'idle');
     resetLive();
   }
 }
