@@ -141,8 +141,24 @@ class SessionManagerTests(unittest.TestCase):
                               if item["id"] == first_id)
                 # System prompt plus the appended user turn.
                 self.assertEqual(record["messages"], 2)
+                self.assertEqual(record["conversation_messages"], 1)
             finally:
                 again.close_all()
+
+    def test_sidebar_conversation_count_excludes_system_prompt(self):
+        with TemporaryDirectory() as tmp:
+            manager = self._manager(tmp)
+            try:
+                record = manager.snapshot()["sessions"][0]
+                self.assertEqual(record["messages"], 1)
+                self.assertEqual(record["conversation_messages"], 0)
+                manager.active.messages.append({"role": "user", "content": "hi"})
+                manager.active.messages.append({"role": "assistant", "content": "yo"})
+                record = manager.snapshot()["sessions"][0]
+                self.assertEqual(record["messages"], 3)
+                self.assertEqual(record["conversation_messages"], 2)
+            finally:
+                manager.close_all()
 
     def test_index_survives_a_restart(self):
         with TemporaryDirectory() as tmp:

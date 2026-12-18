@@ -729,7 +729,8 @@ function renderSessions() {
     item.appendChild(head);
     item.appendChild(el('span', '',
       shortId(session.id) + ' · ' +
-      (session.busy ? 'running · ' : '') + (session.messages || 0) + ' 条消息'));
+      (session.busy ? 'running · ' : '')
+      + (session.conversation_messages ?? session.messages ?? 0) + ' 条消息'));
     item.title = session.workspace || '';
     item.onclick = () => selectSession(session.id);
     item.ondblclick = () => renameSession(session);
