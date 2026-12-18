@@ -163,15 +163,17 @@ GUIDANCE = (
     "write_file creates files or replaces small files you have read in full."
 )
 PYTHON_GUIDANCE = (
-    "Use run_python(command) for checks, e.g. python file.py, python -c \"...\", "
-    "or Python source starting with import, from, print(), open(), a variable assignment, "
-    "def, a multiline for loop with one loop variable, or a multiline with open(...) as f: block. "
-    "Only Python is supported. For file discovery use list_dir or Python pathlib. "
-    "When the needed inputs are known and small, use one run_python script to read the files, "
-    "write the result, and verify it in the same call. edit_text and write_file require a prior "
-    "file-tool read; a run_python script that reads a file before writing it needs no separate "
-    "read_file call."
+    "Use run_python(command) for small tasks and checks. When the task names the files and the "
+    "change is small, start with one run_python script that reads the inputs, writes the result, "
+    "and verifies it in the same call; do not spend separate replies on list_dir, write_file, or "
+    "edit_text. Call list_dir only when a path is unknown. Commands can be python file.py, "
+    "python -c \"...\", or Python source starting with import, from, print(), open(), a variable "
+    "assignment, def, a multiline for loop with one loop variable, or a multiline with open(...) "
+    "as f: block. Only Python is supported; inside a script, discover files with Python pathlib. "
+    "edit_text and write_file require a prior file-tool read; a run_python script that reads a file "
+    "before writing it needs no separate read_file call."
 )
+_PYTHON_PREFER = " For a small self-contained task with run_python available, write and verify with one run_python script instead."
 _SOURCE_START = re.compile(
     r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
     r"|with[ \t]+open[ \t]*\([^\r\n]+\)[ \t]+as[ \t]+[^\W\d]\w*[ \t]*:[ \t]*\r?\n"
@@ -262,9 +264,9 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
         elif fn["name"] == "run_python":
             fn["description"] = PYTHON_GUIDANCE
         elif fn["name"] == "edit_text":
-            fn["description"] = "Replace one unique literal in an existing file. " + _EDIT_READ
+            fn["description"] = "Replace one unique literal in an existing file. " + _EDIT_READ + (_PYTHON_PREFER if python else "")
         elif fn["name"] == "write_file":
-            fn["description"] = "Create or replace a UTF-8 file. " + _WRITE_READ
+            fn["description"] = "Create or replace a UTF-8 file. " + _WRITE_READ + (_PYTHON_PREFER if python else "")
     return specs, schemas, guidance
 
 

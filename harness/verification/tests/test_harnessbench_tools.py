@@ -777,14 +777,23 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
     directory = ToolSpec("list_dir", ("path",), read_only=True)
     _, _, plain = fixture_catalog(directory)
     _, schemas, guide = fixture_catalog(directory, python=True)
-    assert "one run_python script to read the files" not in plain
-    assert guide.count("one run_python script to read the files") == 1
+    run = next(s["function"] for s in schemas if s["function"]["name"] == "run_python")
+    assert run["description"].startswith("Use run_python(command) for small tasks and checks.")
+    assert "start with one run_python script that reads the inputs" in run["description"]
+    assert "do not spend separate replies on list_dir, write_file, or edit_text" in run["description"]
+    assert "start with one run_python script" not in plain
+    assert guide.count("start with one run_python script") == 1
+    assert "Call list_dir only when a path is unknown" in guide
     assert "edit_text and write_file require a prior file-tool read" in guide
     assert "needs no separate read_file call" in guide
     assert "Verify the saved change separately after a file-tool edit" in guide
-    run = next(s["function"] for s in schemas if s["function"]["name"] == "run_python")
-    assert "one run_python script to read the files" in run["description"]
-    assert "needs no separate read_file call" in run["description"]
+    for name in ("edit_text", "write_file"):
+        fn = next(s["function"] for s in schemas if s["function"]["name"] == name)
+        assert "write and verify with one run_python script instead" in fn["description"]
+    _, plain_schemas, _ = fixture_catalog(directory)
+    for name in ("edit_text", "write_file"):
+        fn = next(s["function"] for s in plain_schemas if s["function"]["name"] == name)
+        assert "one run_python script instead" not in fn["description"]
 
 
 def test_search_scans_beyond_batch_previews_without_authorizing_full_replacement(tmp_path):
