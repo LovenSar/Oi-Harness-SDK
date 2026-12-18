@@ -153,6 +153,7 @@ main {
 body.split-dragging { cursor: col-resize; user-select: none; }
 body.sessions-collapsed main { grid-template-columns: 0 0 minmax(0, 1fr); }
 body.sessions-collapsed #sessions { border-right: 0; }
+body.sessions-collapsed #sessions #clear-history,
 body.sessions-collapsed #sessions #new-session,
 body.sessions-collapsed #sessions #session-list { display: none; }
 .edge-toggle {
@@ -164,6 +165,8 @@ body.sessions-collapsed #sessions #session-list { display: none; }
 #sessions { position: relative; }
 
 /* ---- sessions ----------------------------------------------------- */
+#clear-history { margin: 0 12px 8px; padding: 6px; color: var(--muted); font-size: var(--fs-sm); }
+#clear-history:hover { color: var(--danger, #e65c62); }
 #new-session {
   margin: 12px 12px 8px; padding: 9px 10px; border-radius: 10px;
   border: 1px dashed var(--line-strong); background: var(--panel-2);

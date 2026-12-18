@@ -97,6 +97,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
 <main>
   <nav id="sessions">
     <button id="new-session">+ 新会话</button>
+    <button id="clear-history">清空历史</button>
     <div id="session-list"></div>
     <button id="sessions-toggle" class="edge-toggle" type="button" aria-expanded="true" title="折叠会话栏" aria-label="折叠会话栏">‹</button>
   </nav>
@@ -1039,6 +1040,28 @@ async function deleteSession(session) {
     return;
   }
   if (!confirm('删除会话「' + session.name + '」？会话目录会移到 trash。')) return;
+  return deleteSessions([session]);
+}
+
+async function clearHistory() {
+  const button = document.getElementById('clear-history');
+  if (button.disabled) return;
+  const targets = sessionsData.sessions.filter(session => !session.busy);
+  if (!targets.length) return alert('没有可清空的会话。运行中的会话会保留。');
+  if (!confirm(`将 ${targets.length} 个会话及其工作目录移到 trash？运行中的会话会保留。`)) return;
+  // Keep the current view valid until the last request.
+  targets.sort((a, b) => Number(a.id === sessionsData.active) - Number(b.id === sessionsData.active));
+  button.disabled = true;
+  button.textContent = '正在清空…';
+  try {
+    await deleteSessions(targets);
+  } finally {
+    button.disabled = false;
+    button.textContent = '清空历史';
+  }
+}
+
+async function deleteSessions(targets) {
   const requestSeq = ++switchRequestSeq;
   if (switchAbortController) switchAbortController.abort();
   const controller = typeof AbortController === 'function'
@@ -1047,18 +1070,31 @@ async function deleteSession(session) {
   cancelPendingViewRequests();
   let completed = false;
   try {
-    const response = await fetch('/api/sessions/delete', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({session_id: session.id, name: session.name}),
-      signal: controller ? controller.signal : undefined
-    });
-    const data = await response.json().catch(() => ({}));
-    if (requestSeq !== switchRequestSeq) return;
-    if (!response.ok || data.error) {
-      addLog('error', data.error || ('HTTP ' + response.status));
+    let expected = '';
+    const failures = [];
+    for (const session of targets) {
+      const response = await fetch('/api/sessions/delete', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({session_id: session.id, name: session.name}),
+        signal: controller ? controller.signal : undefined
+      });
+      // A non-JSON reply (proxy page, empty body) must count as a failure for
+      // this session instead of throwing away the rest of the batch.
+      const data = await response.json().catch(() => ({}));
+      if (requestSeq !== switchRequestSeq) return;
+      if (!response.ok || !data.ok) {
+        failures.push(data.error || ('HTTP ' + response.status));
+        continue;
+      }
+      expected = String(data.active || '');
+    }
+    if (failures.length) alert(`${failures.length} 个会话未移除。${failures[0]}`);
+    if (!expected) {
+      // Every delete failed (or reported no active session): resync the sidebar
+      // with the server so a partially emptied list is never left behind.
+      await refresh();
       return;
     }
-    const expected = String(data.active || '');
     closeEvents();
     resetView();
     if (expected) activeHistorySession = expected;
@@ -1073,6 +1109,7 @@ async function deleteSession(session) {
     completed = true;
   } catch (err) {
     if (requestSeq === switchRequestSeq && !(err && err.name === 'AbortError')) {
+      if (targets.length > 1) alert('清空中断，部分会话可能已移到 trash。请刷新查看。');
       addLog('error', '删除会话失败：' + (err && err.message ? err.message : String(err)));
     }
   } finally {
@@ -2078,6 +2115,7 @@ document.getElementById('pv-edit').onclick = () => {
 document.getElementById('pf-cancel').onclick = hideProviderForm;
 document.getElementById('pf-save').onclick = saveProvider;
 document.getElementById('new-session').onclick = newSession;
+document.getElementById('clear-history').onclick = clearHistory;
 
 async function init() {
   const data = await refresh();
