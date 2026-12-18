@@ -166,7 +166,10 @@ PYTHON_GUIDANCE = (
     "Use run_python(command) for small tasks and checks. When the task names the files and the "
     "change is small, start with one run_python script that reads the inputs, writes the result, "
     "and verifies it in the same call; do not spend separate replies on list_dir, write_file, or "
-    "edit_text. Call list_dir only when a path is unknown. Commands can be python file.py, "
+    "edit_text. If the target file is unknown, one discovery script can list the project and "
+    "print its small files, then the next script writes and verifies the change. Base checks on "
+    "the task's examples and stated rules, not guessed extra numeric expectations. Call list_dir "
+    "only when a path is unknown. Commands can be python file.py, "
     "python -c \"...\", or Python source starting with import, from, print(), open(), a variable "
     "assignment, def, a multiline for loop with one loop variable, or a multiline with open(...) "
     "as f: block. Only Python is supported; inside a script, discover files with Python pathlib. "
@@ -632,8 +635,8 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
             hint = ("Check the sandbox capabilities. Use a supported in-process check "
                     "or report what could not be verified.")
         else:
-            hint = ("Inspect the final exception. After editing, isolate the failing input "
-                    "in a small focused check before running the full test again.")
+            hint = ("Inspect the final exception and any failing input, correct the saved "
+                    "result or a wrong expectation, then rerun one combined verification script.")
         guidance = f"Python exited with {rc}. {hint}"
         return ToolResult(call.id, call.name, preview, "failed", guidance,
                           exit_code=rc, model_hint=guidance)

@@ -787,6 +787,10 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
     assert "edit_text and write_file require a prior file-tool read" in guide
     assert "needs no separate read_file call" in guide
     assert "Verify the saved change separately after a file-tool edit" in guide
+    assert "one discovery script can list the project and print its small files" in guide
+    assert "Base checks on the task's examples and stated rules" in guide
+    assert "rerun one combined verification script" in run_python(
+        ToolCall("check", "run_python", {"command": "python check.py"}), lambda _: (1, "AssertionError")).error
     for name in ("edit_text", "write_file"):
         fn = next(s["function"] for s in schemas if s["function"]["name"] == name)
         assert "write and verify with one run_python script instead" in fn["description"]
