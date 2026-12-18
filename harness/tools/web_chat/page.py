@@ -1990,8 +1990,9 @@ function renderModels(provider) {
     const group = el('div', 'model-group');
     group.appendChild(el('h3', '', name));
     groups[name].sort((a, b) => a.id.localeCompare(b.id)).forEach((model) => {
-      const row = el('div', 'model-row' + (model.id === provider.model ? ' active' : ''));
+      const row = el('div', 'model-row' + (model.id === (currentModel || provider.model) ? ' active' : ''));
       const tags = [];
+      if (model.id === provider.model) tags.push({text: '默', title: '供应商默认模型'});
       if (model.vision) tags.push({text: '视', title: '多模态'});
       if (model.reasoning) tags.push({text: '思', title: '思考'});
       if (model.tools) tags.push({text: '具', title: '工具'});

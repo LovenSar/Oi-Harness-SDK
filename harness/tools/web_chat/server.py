@@ -1356,6 +1356,9 @@ class ChatSession:
                 "events": events,
                 "event_cursor": event_cursor,
                 "model": getattr(self.adapter, "model", type(self.adapter).__name__),
+                # Provider default for new sessions; this session may have
+                # kept the model it was bound to before the default changed.
+                "default_model": getattr(self.providers.active, "model", ""),
                 "base_url": getattr(self.adapter, "base_url", ""),
                 "workspace": str(self.workspace),
                 "stream": bool(getattr(self.adapter, "stream", False)),

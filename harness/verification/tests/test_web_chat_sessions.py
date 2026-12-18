@@ -68,6 +68,25 @@ class SessionManagerTests(unittest.TestCase):
             finally:
                 manager.close_all()
 
+    def test_session_model_stays_separate_from_provider_default(self):
+        with TemporaryDirectory() as tmp:
+            manager = SessionManager(
+                Path(tmp), model="qa-a", base_url="http://mock.invalid/v1")
+            try:
+                first_id = manager.active_id
+                first = manager.active
+                second = manager.create("second")
+                second.select_model("qa-b")
+
+                manager.select(first_id)
+                state = manager.active.snapshot()
+                self.assertEqual(state["model"], "qa-a")
+                self.assertEqual(state["default_model"], "qa-b")
+                self.assertEqual(first.adapter.model, "qa-a")
+                self.assertEqual(second.adapter.model, "qa-b")
+            finally:
+                manager.close_all()
+
     def test_delete_moves_workspace_to_trash_and_switches_active(self):
         with TemporaryDirectory() as tmp:
             manager = self._manager(tmp)
