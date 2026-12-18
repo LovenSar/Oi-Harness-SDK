@@ -773,6 +773,20 @@ def test_independent_reads_hint_only_when_python_is_available(continuous, recycl
     assert "Verify the saved change separately" in guide
 
 
+def test_python_guidance_allows_one_script_for_small_known_tasks():
+    directory = ToolSpec("list_dir", ("path",), read_only=True)
+    _, _, plain = fixture_catalog(directory)
+    _, schemas, guide = fixture_catalog(directory, python=True)
+    assert "one run_python script to read the files" not in plain
+    assert guide.count("one run_python script to read the files") == 1
+    assert "edit_text and write_file require a prior file-tool read" in guide
+    assert "needs no separate read_file call" in guide
+    assert "Verify the saved change separately after a file-tool edit" in guide
+    run = next(s["function"] for s in schemas if s["function"]["name"] == "run_python")
+    assert "one run_python script to read the files" in run["description"]
+    assert "needs no separate read_file call" in run["description"]
+
+
 def test_search_scans_beyond_batch_previews_without_authorizing_full_replacement(tmp_path):
     tools = FixtureTools(tmp_path)
     names = ["notes.md", "version.md", "other.md"]

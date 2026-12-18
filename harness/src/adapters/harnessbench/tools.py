@@ -166,7 +166,11 @@ PYTHON_GUIDANCE = (
     "Use run_python(command) for checks, e.g. python file.py, python -c \"...\", "
     "or Python source starting with import, from, print(), open(), a variable assignment, "
     "def, a multiline for loop with one loop variable, or a multiline with open(...) as f: block. "
-    "Only Python is supported. For file discovery use list_dir or Python pathlib."
+    "Only Python is supported. For file discovery use list_dir or Python pathlib. "
+    "When the needed inputs are known and small, use one run_python script to read the files, "
+    "write the result, and verify it in the same call. edit_text and write_file require a prior "
+    "file-tool read; a run_python script that reads a file before writing it needs no separate "
+    "read_file call."
 )
 _SOURCE_START = re.compile(
     r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
@@ -213,8 +217,9 @@ INDEPENDENT_READ_GUIDANCE = (
     "When a change needs evidence from other files, gather independent inputs in the same reply. "
     "Read known edit targets with read_file or read_files and, alongside that read, use one "
     "read-only run_python call to discover and search the source files. Return only relevant "
-    "lines with their paths. A Python lookup does not register an edit target. Wait for the "
-    "results before editing. Verify the saved change separately."
+    "lines with their paths. A Python lookup does not register an edit target for edit_text "
+    "or write_file. Wait for the results before editing. Verify the saved change separately "
+    "after a file-tool edit."
 )
 CONTINUOUS_PYTHON_GUIDANCE = (
     "For a continuing conversation, reuse methods, never prior answers. "
