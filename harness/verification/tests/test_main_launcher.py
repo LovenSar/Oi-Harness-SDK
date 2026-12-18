@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import os
 import socket
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from harness.tools import cli as launcher
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class PidAndPortTests(unittest.TestCase):
@@ -113,6 +117,35 @@ class DependencyCheckTests(unittest.TestCase):
         blocker = [(ok, message) for ok, message in checks
                    if not ok and "gateway" not in message]
         self.assertEqual(blocker, [])
+
+
+class RootEntryTests(unittest.TestCase):
+    """``python main.py`` must delegate to the existing launcher."""
+
+    def _run(self, *args: str, cwd: Path | None = None):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "main.py"), *args],
+            cwd=str(cwd or ROOT), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60)
+
+    def test_help_is_forwarded(self):
+        finished = self._run("--help")
+        self.assertEqual(finished.returncode, 0)
+        self.assertIn("Launch the Oi web console", finished.stdout)
+
+    def test_status_forwards_port_and_exit_code(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        finished = self._run("--status", "--port", str(port))
+        self.assertEqual(finished.returncode, 1)
+        self.assertIn(f"port {port}: not running", finished.stdout)
+
+    def test_launches_from_another_working_directory(self):
+        with TemporaryDirectory() as tmp:
+            finished = self._run("--help", cwd=Path(tmp))
+        self.assertEqual(finished.returncode, 0)
+        self.assertIn("Launch the Oi web console", finished.stdout)
 
 
 if __name__ == "__main__":

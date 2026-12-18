@@ -14,7 +14,7 @@ from harness.tools import verify_package as verifier
 
 ROOT_FILES = ['pyproject.toml', 'Dockerfile', 'compose.yaml', '.dockerignore',
               '.gitignore', '.gitattributes', '.env.example', 'README.md',
-              'LICENSE', 'THIRD_PARTY_NOTICES.md',
+              'LICENSE', 'THIRD_PARTY_NOTICES.md', 'main.py',
               'harness/verification/requirements-dev.txt']
 DIRECTORIES = ['harness/verification/tests', 'harness/verification/bench',
                'harness/verification/specs', 'harness/verification/lean',

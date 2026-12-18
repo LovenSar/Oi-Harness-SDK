@@ -36,6 +36,19 @@ harness/
 
 根目录仅保留仓库入口、构建与版本管理文件，以及供 CTF 工具镜像独立构建的 Docker/Compose 配置。旧 AOVS 工作台和网关部署已退出当前源码树。
 
+## 启动 Web 控制台
+
+在仓库根目录执行：
+
+```bash
+python main.py                 # 启动并打开浏览器，Ctrl+C 停止
+python main.py --check         # 只做依赖检查
+python main.py --status        # 查看当前端口的实例
+python main.py --stop          # 停止实例并释放端口
+```
+
+`main.py` 是 `harness/tools/cli.py` 的根目录入口，默认监听 `127.0.0.1:8767`。其余参数与说明见 [Web 控制台说明](harness/tools/web_chat/README.md)。
+
 ## 本地 SDK 与离线验证
 
 要求 Python 3.11+。在仓库根目录执行：
