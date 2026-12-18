@@ -2098,6 +2098,8 @@ function testProvider() {
 async function removeProvider() {
   const provider = currentProvider();
   if (!provider || provider.id === 'default') return;
+  if (!confirm('删除供应商「' + (provider.name || provider.id)
+      + '」？使用它的会话可能需要重新选择模型。')) return;
   await fetch('/api/providers', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({action: 'remove', provider_id: provider.id})
