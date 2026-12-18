@@ -592,13 +592,18 @@ function stopRunClock() {
   if (runTimer) { clearInterval(runTimer); runTimer = null; }
   runStartedAt = 0;
 }
+function syncComposeAction() {
+  const viewingWorker = window.oiTarget?.role && window.oiTarget.role !== 'root';
+  send.disabled = busy && stopping;
+  send.textContent = busy ? (stopping ? '结束中…' : '结束') : '发送';
+  if (viewingWorker) send.textContent = busy ? (stopping ? '主会话结束中…' : '结束主会话') : '发送至主会话';
+  send.classList.toggle('stop', busy);
+  send.title = busy ? '中断主会话运行' : '发送消息至主会话';
+}
 function setBusy(value, text) {
   busy = value;
   if (!value) stopping = false;
-  send.disabled = false;
-  send.textContent = value ? (stopping ? '结束中…' : '结束') : '发送';
-  send.classList.toggle('stop', value);
-  send.title = value ? '中断当前运行' : '发送消息';
+  syncComposeAction();
   statusEl.className = 'status' + (value ? ' running' : '');
   if (value) {
     statusEl.textContent = stopping ? 'cancelling' : (text || 'running');
@@ -612,8 +617,7 @@ function setBusy(value, text) {
 async function stopRun() {
   if (!busy) return;
   stopping = true;
-  send.disabled = true;
-  send.textContent = '结束中…';
+  syncComposeAction();
   statusEl.textContent = 'cancelling';
   try {
     const res = await fetch('/api/stop', {
@@ -622,14 +626,12 @@ async function stopRun() {
     const data = await res.json().catch(() => ({}));
     if (!data.ok) {
       stopping = false;
-      send.disabled = false;
-      send.textContent = '结束';
+      syncComposeAction();
       statusEl.textContent = 'running';
     }
   } catch (err) {
     stopping = false;
-    send.disabled = false;
-    send.textContent = '结束';
+    syncComposeAction();
     statusEl.textContent = 'running';
   }
 }
@@ -1778,8 +1780,7 @@ function onEvent(event) {
   }
   else if (kind === 'stop_requested') {
     stopping = true;
-    send.textContent = '结束中…';
-    send.disabled = true;
+    syncComposeAction();
     statusEl.textContent = 'cancelling';
     addEvent('stop_requested', data.run_id || '', {}, data.ts);
   }

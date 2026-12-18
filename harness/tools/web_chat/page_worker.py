@@ -38,10 +38,12 @@ WORKER_VIEW_CSS = r"""
 .view[hidden]{display:none}
 #worker-chat{padding:14px 16px;overflow:auto;flex:1}
 .worker-msg{margin-bottom:14px;max-width:820px}
+.worker-msg.tool{padding:10px 12px}
 .worker-msg .head{display:flex;align-items:center;gap:8px;margin-bottom:5px;color:var(--muted);font-size:11px}
 .worker-msg .head b{color:var(--text);font-size:12px}
 .worker-msg .body{white-space:pre-wrap;word-break:break-word;color:var(--text);font-size:13px;line-height:1.75}
-.worker-msg.system .body,.worker-msg.tool .body{color:var(--muted);font-family:var(--mono);font-size:12px}
+.worker-msg .body.md{white-space:normal;overflow-wrap:anywhere;overflow-x:auto}
+.worker-msg.system .body{color:var(--muted);font-family:var(--mono);font-size:12px}
 .worker-think{margin:6px 0;padding:8px 10px;border-left:2px solid var(--line);background:var(--panel);color:var(--muted);font-size:12px;white-space:pre-wrap;word-break:break-word}
 .worker-tools{margin-top:6px;display:grid;gap:4px}
 .worker-tool{padding:5px 9px;border:1px solid var(--line);border-radius:7px;color:var(--muted);font-family:var(--mono);font-size:11px;overflow-wrap:anywhere}
@@ -95,7 +97,8 @@ WORKER_VIEW_JS = r"""
     return nodes.find((node) => node.id === target.node) || nodes[0] || null;
   }
   function syncTargetChrome() {
-    window.oiTarget = {node: target.node, child: target.child, label: target.label};
+    window.oiTarget = {node: target.node, child: target.child, label: target.label, role: target.role};
+    syncComposeAction();
     const label = $('target-label');
     if (label) label.textContent = target.label;
     const dot = $('target-dot');
@@ -103,7 +106,9 @@ WORKER_VIEW_JS = r"""
     const stop = $('target-stop');
     if (stop) {
       const live = target.role === 'child' && ['running', 'started', 'pending', 'queued', 'cancelling'].includes(target.status);
-      stop.hidden = !live;
+      stop.hidden = !live || !target.child;
+      stop.disabled = target.status === 'cancelling';
+      stop.textContent = stop.disabled ? '停止中…' : '停止 Worker';
     }
     const root = target.role === 'root';
     const liveChat = $('chat');
@@ -114,7 +119,7 @@ WORKER_VIEW_JS = r"""
     if (hint) {
       hint.textContent = root
         ? 'Enter 发送/排队 · Ctrl+Enter Steer · Shift+Enter 换行'
-        : '输入仍发往主会话 · 当前查看 ' + target.label;
+        : '当前查看 ' + target.label + ' · ' + stateText(target.status) + ' · 输入仍发往主会话';
     }
   }
   function applyTarget(node) {
@@ -208,11 +213,24 @@ WORKER_VIEW_JS = r"""
   }
 
   // -- 视图内容 --------------------------------------------------------
+  function workerBody(role, text) {
+    if (role !== 'tool') return renderMarkdown(text);
+    // A diff can contain Markdown list markers and fenced source lines.
+    const diff = /^(?:diff --git |@@ .* @@|--- .*\r?\n\+\+\+ |--- diff |[ MADRCU?][MDARCU?] )/m.exec(text);
+    const fence = text.search(/^```/m);
+    if (diff && (fence < 0 || diff.index < fence)) return renderCodeBlock('diff', text);
+    const markdown = /^(?:#{1,6} |[-*] |\d+\. |> |\|)|\*\*[^*\n]+\*\*|`[^`\n]+`|\[.+?\]\(https?:/m;
+    return fence >= 0 || markdown.test(text) ? renderMarkdown(text) : renderCodeBlock('text', text);
+  }
   function renderWorkerChat() {
     const box = $('worker-chat');
     if (!box) return;
-    box.textContent = '';
     const rows = target.role === 'root' ? [] : conversation;
+    // Polling must not reset code scroll positions or the user's selection.
+    const signature = JSON.stringify([target.node, rows]);
+    if (box.__workerSignature === signature) return;
+    box.__workerSignature = signature;
+    box.textContent = '';
     if (!rows.length) {
       const empty = document.createElement('p');
       empty.className = 'worker-empty';
@@ -244,7 +262,12 @@ WORKER_VIEW_JS = r"""
       if (row.content) {
         const body = document.createElement('div');
         body.className = 'body';
-        body.textContent = row.content;
+        if (row.role === 'assistant' || row.role === 'tool') {
+          body.className = 'body md';
+          body.innerHTML = workerBody(row.role, row.content);
+        } else {
+          body.textContent = row.content;
+        }
         article.appendChild(body);
       }
       if (row.tools && row.tools.length) {
@@ -610,7 +633,7 @@ WORKER_VIEW_JS = r"""
     const stop = $('target-stop');
     if (stop) {
       stop.onclick = async () => {
-        if (!target.child) return;
+        if (!target.child || stop.hidden || stop.disabled) return;
         await fetch('/api/subagent/cancel', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({child_id: target.child})

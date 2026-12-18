@@ -37,6 +37,11 @@ function isBlockStart(line) {
     || /^\s*([-*+]|\d+\.)\s+/.test(line)
     || /^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line);
 }
+function renderCodeBlock(lang, text) {
+  return '<div class="code-block"><div class="code-head"><span class="lang">'
+        + escapeHtml(lang) + '</span><button type="button" data-copy-code>复制</button></div><pre><code>'
+        + escapeHtml(text) + '</code></pre></div>';
+}
 function renderMarkdown(text) {
   const source = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
@@ -55,9 +60,7 @@ function renderMarkdown(text) {
         index += 1;
       }
       if (index < lines.length) index += 1;
-      out.push('<div class="code-block"><div class="code-head"><span class="lang">'
-        + escapeHtml(lang) + '</span><button type="button" data-copy-code>复制</button></div><pre><code>'
-        + escapeHtml(buffer.join('\n')) + '</code></pre></div>');
+      out.push(renderCodeBlock(lang, buffer.join('\n')));
       continue;
     }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
