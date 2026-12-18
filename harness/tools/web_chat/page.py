@@ -1538,20 +1538,38 @@ async function postChat(text, mode) {
   if (!busy) mode = 'send';
   if (mode === 'send' && busy) mode = 'queue';
   if (mode === 'send') resetLive();
-  const response = await fetch('/api/chat', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({message: text, mode: mode})
-  });
+  let response;
+  try {
+    response = await fetch('/api/chat', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: text, mode: mode})
+    });
+  } catch (error) {
+    addLog('error', '发送失败：' + ((error && error.message) || String(error)));
+    return false;
+  }
   const data = await response.json().catch(() => ({}));
   if (data.queue) applyQueue(data);
-  if (!response.ok && data.error) addLog('error', data.error);
+  if (!response.ok || data.accepted === false) {
+    addLog('error', data.error || ('发送失败：HTTP ' + response.status));
+    return false;
+  }
+  return true;
+}
+function restoreDraft(text) {
+  if (input.value.trim()) return;
+  input.value = text;
+  input.focus();
+  input.style.height = 'auto';
+  input.style.height = Math.min(160, input.scrollHeight) + 'px';
 }
 async function sendMessage(mode) {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
   input.style.height = 'auto';
-  await postChat(text, mode || (busy ? 'queue' : 'send'));
+  const accepted = await postChat(text, mode || (busy ? 'queue' : 'send'));
+  if (!accepted) restoreDraft(text);
 }
 
 send.addEventListener('click', () => { if (busy) stopRun(); else sendMessage('send'); });
