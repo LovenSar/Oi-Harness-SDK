@@ -571,6 +571,34 @@ WORKER_VIEW_JS = r"""
     if (timer) clearTimeout(timer);
     timer = setTimeout(load, 5000);
   }
+  function resetWorker() {
+    // Drop the previous session's targets and data before the next poll so
+    // the popover never offers workers that belong to another session.
+    request += 1;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    nodes = [];
+    conversation = [];
+    logs = [];
+    sessionState = null;
+    trajectory = {runs: []};
+    window.oiRouterSlots = [];
+    target.node = '';
+    target.child = '';
+    target.label = '主会话';
+    target.status = '';
+    target.seconds = null;
+    target.role = 'root';
+    closePopover();
+    syncTargetChrome();
+    renderPopover();
+    renderWorkerChat();
+    renderLogs();
+    renderState();
+    renderMetrics();
+    load();
+  }
+  window.oiResetWorkerView = resetWorker;
   async function loadRouterSlots() {
     try {
       const response = await fetch('/api/router/status');

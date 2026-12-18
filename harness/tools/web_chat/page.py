@@ -973,6 +973,7 @@ function resetView() {
   activityTools = 0;
   document.querySelectorAll('.approval').forEach((node) => node.remove());
   if (typeof renderSubagents === 'function') renderSubagents();
+  if (typeof window.oiResetWorkerView === 'function') window.oiResetWorkerView();
   if (typeof trajectoryReset === 'function') trajectoryReset();
   applyQueue({queue: [], steers: []});
   applyRecovery({kind: 'none', operations: []});
