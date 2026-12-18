@@ -1460,17 +1460,22 @@ async function recoverSession() {
     return;
   }
   recoveryAction.disabled = true;
-  const response = await fetch('/api/session/recover', {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
-  });
-  const data = await response.json().catch(() => ({}));
-  recoveryAction.disabled = false;
-  if (data.recovery) applyRecovery(data.recovery);
-  if (!data.ok) {
-    addLog('error', data.error || '恢复失败');
-    return;
+  try {
+    const response = await fetch('/api/session/recover', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    const data = await response.json().catch(() => ({}));
+    if (data.recovery) applyRecovery(data.recovery);
+    if (!data.ok) {
+      addLog('error', data.error || '恢复失败');
+      return;
+    }
+    await refresh();
+  } catch (error) {
+    addLog('error', '恢复失败：' + ((error && error.message) || String(error)));
+  } finally {
+    recoveryAction.disabled = false;
   }
-  await refresh();
 }
 function openReconcile() {
   if (reconcileModal) reconcileModal.classList.remove('hidden');
@@ -1537,22 +1542,27 @@ async function submitReconcile(op, form, button) {
   if (!evidence) { addLog('warning', '请填写对账证据'); return; }
   if (!confirmed) { addLog('warning', '请勾选确认'); return; }
   button.disabled = true;
-  const response = await fetch('/api/session/reconcile', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      run_id: op.run_id, call_id: op.call_id,
-      outcome: outcome, evidence: evidence, confirmed: confirmed
-    })
-  });
-  const data = await response.json().catch(() => ({}));
-  button.disabled = false;
-  if (!data.ok) {
-    addLog('error', data.error || '对账失败');
-    return;
+  try {
+    const response = await fetch('/api/session/reconcile', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        run_id: op.run_id, call_id: op.call_id,
+        outcome: outcome, evidence: evidence, confirmed: confirmed
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!data.ok) {
+      addLog('error', data.error || '对账失败');
+      return;
+    }
+    if (data.recovery) applyRecovery(data.recovery);
+    await refresh();
+    renderReconcile();
+  } catch (error) {
+    addLog('error', '对账失败：' + ((error && error.message) || String(error)));
+  } finally {
+    button.disabled = false;
   }
-  if (data.recovery) applyRecovery(data.recovery);
-  await refresh();
-  renderReconcile();
 }
 if (recoveryAction) recoveryAction.onclick = recoverSession;
 if (reconcileClose) reconcileClose.onclick = () => reconcileModal.classList.add('hidden');
