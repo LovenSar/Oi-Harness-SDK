@@ -639,6 +639,9 @@ function applySnapshotStatus(value, text) {
 }
 async function stopRun() {
   if (!busy) return;
+  const pending = ((queueData && queueData.queue) || []).length
+    + ((queueData && queueData.steers) || []).length;
+  if (pending && !confirm(`还有 ${pending} 条排队或插入消息，结束当前运行后会自动继续发送。仍要结束当前任务？`)) return;
   stopping = true;
   syncComposeAction();
   statusEl.textContent = 'cancelling';
@@ -651,6 +654,8 @@ async function stopRun() {
       stopping = false;
       syncComposeAction();
       statusEl.textContent = 'running';
+    } else if (pending) {
+      addLog('info', `已请求结束当前运行，剩余 ${pending} 条排队或插入消息将在结束后继续`);
     }
   } catch (err) {
     stopping = false;
