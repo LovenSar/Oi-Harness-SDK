@@ -37,7 +37,10 @@ from uuid import uuid4
 
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
-from oi_core.model_capabilities import CapabilitySource, adapter_capabilities, advertised_window
+from oi_core.model_capabilities import (
+    CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
+    catalog_entry, resolve_model_capabilities,
+)
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
@@ -47,7 +50,7 @@ from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
 from . import process_view, router_worker_view
-from .providers import ProviderStore, fetch_models
+from .providers import ProviderStore, fetch_catalog, model_summary
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
 from .worker_slots import read_worker_slots
@@ -216,6 +219,7 @@ class ChatSession:
                  executor: Any | None = None, use_journal: bool = True,
                  session_id: str = "web-chat",
                  providers: Any | None = None,
+                 defer_catalog: bool = False,
                  approval: bool = True,
                  reasoning_effort: str | None = None,
                  intent_arbitrator: Any | None = None,
@@ -252,8 +256,13 @@ class ChatSession:
             self.workspace, default_base_url=getattr(self.adapter, "base_url", ""),
             default_model=getattr(self.adapter, "model", ""))
         active = self.providers.active
-        if not active.api_key:
-            active.api_key = str(getattr(self.adapter, "api_key", "") or "")
+        self._defer_catalog = defer_catalog
+        default = self.providers.get("default")
+        if (default and not default.api_key
+                and default.base_url.rstrip("/") == str(getattr(self.adapter, "base_url", "")).rstrip("/")):
+            default.api_key = str(getattr(self.adapter, "api_key", "") or "")
+        if isinstance(self.adapter, OpenAIChatAdapter):
+            self.adapter.api_key = active.api_key
         if active.api_format == "anthropic":
             self._rebuild_adapter(active)
         else:
@@ -261,9 +270,10 @@ class ChatSession:
                 self.adapter.base_url = active.base_url
             if active.model:
                 self.adapter.model = active.model
+        self._bound_provider = active
         self._window_override = context_window
         self._budget_override = compact_budget
-        self._model_lock = threading.RLock()
+        self._model_lock = self.providers.lock if defer_catalog else threading.RLock()
         self._refresh_model_limits()
         self._ensure_session()
         self.messages: list[dict[str, Any]] = self._load_messages()
@@ -1019,7 +1029,15 @@ class ChatSession:
 
     # -- providers ----------------------------------------------------
     def _refresh_model_limits(self) -> None:
-        self.capabilities = adapter_capabilities(self.adapter, refresh=True)
+        # Browser sessions use the same catalog as the model picker. Never do
+        # network I/O during construction or while binding a provider.
+        if self._defer_catalog:
+            entry = catalog_entry({"data": self._bound_provider.catalog}, self.adapter.model)
+            fields = capabilities_from_catalog(entry) if entry else {}
+            self.capabilities = resolve_model_capabilities(catalog=fields) if fields else None
+            self.adapter.capabilities = self.capabilities
+        else:
+            self.capabilities = adapter_capabilities(self.adapter, refresh=True)
         declared = advertised_window(self.capabilities)
         if self._window_override is not None:
             self.context_window, self.window_source = self._window_override, "explicit"
@@ -1076,6 +1094,7 @@ class ChatSession:
             if provider.model:
                 self.adapter.model = provider.model
             self.adapter.api_key = provider.api_key
+        self._bound_provider = provider
         self._refresh_model_limits()
         levels = (tuple(self.capabilities.reasoning_levels)
                   if self.capabilities is not None else ())
@@ -1119,25 +1138,36 @@ class ChatSession:
         return self.apply_provider(self.providers.active_id)
 
     def test_provider(self, provider_id: str = "") -> dict[str, Any]:
-        provider = self.providers.get(provider_id) if provider_id else self.providers.active
-        if provider is None:
-            return {"error": "unknown provider"}
+        with self._model_lock:
+            provider = self.providers.get(provider_id) if provider_id else self.providers.active
+            if provider is None:
+                return {"error": "unknown provider"}
+            provider.revision += 1
+            revision = provider.revision
+            url, key = provider.base_url, provider.api_key
         try:
-            models, elapsed = fetch_models(provider.base_url, provider.api_key)
+            items, elapsed = fetch_catalog(url, key)
+            models = [model_summary(item) for item in items]
+            result = {"ok": True, "models": len(models), "seconds": round(elapsed, 3)}
         except Exception as exc:
-            provider.last_test = {"ok": False,
-                                  "error": f"{type(exc).__name__}: {exc}"[:300],
-                                  "at": time.time()}
-            return {"ok": False, "error": provider.last_test["error"],
-                    "provider": provider.public()}
-        provider.models = models
-        provider.last_test = {"ok": True, "models": len(models),
-                              "seconds": round(elapsed, 3), "at": time.time()}
-        return {"ok": True, "models": len(models), "seconds": round(elapsed, 3),
-                "provider": provider.public()}
+            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+        with self._model_lock:
+            if self.providers.get(provider.id) is not provider or provider.revision != revision:
+                return {"ok": False, "error": "provider changed"}
+            if result["ok"]:
+                provider.catalog, provider.models = items, models
+                if self._defer_catalog and self._bound_provider is provider:
+                    self._refresh_model_limits()
+            provider.last_test = {**result, "at": time.time()}
+            return {**result, "provider": provider.public()}
+
+    def provider_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("action") in ("test", "refresh"):
+            return self.test_provider(str(payload.get("provider_id") or ""))
+        return self._change_provider(payload)
 
     @_with_model_lock
-    def provider_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _change_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action") or "")
         provider_id = str(payload.get("provider_id") or "")
         if action == "select":
@@ -1149,8 +1179,6 @@ class ChatSession:
                 str(payload.get("api_format") or "openai"))
         if action == "remove":
             return self.remove_provider(provider_id)
-        if action in {"test", "refresh"}:
-            return self.test_provider(provider_id)
         if action == "update":
             provider = self.providers.update(
                 provider_id, name=payload.get("name"),

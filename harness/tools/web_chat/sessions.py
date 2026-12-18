@@ -159,7 +159,7 @@ class SessionManager:
             from .server import ChatSession
 
             session = ChatSession(
-                Path(record["workspace"]), providers=self.providers,
+                Path(record["workspace"]), providers=self.providers, defer_catalog=True,
                 model=self._model, base_url=self._base_url,
                 context_window=self._context_window,
                 compact_budget=self._compact_budget,
@@ -177,7 +177,7 @@ class SessionManager:
     def _journal_message_count(self, record: dict[str, Any]) -> int:
         """Message count straight from the journal of a not-yet-open session.
 
-        Instantiation would fetch the model catalog over the network, so the
+        Instantiation would open the full session and journal, so the
         sidebar preview reads the SQLite file read-only instead.  A session
         that is not open cannot run, so caching the number is safe.
         """

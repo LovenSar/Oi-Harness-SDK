@@ -64,9 +64,10 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
             <option value="openai">OpenAI 兼容</option>
             <option value="anthropic">Anthropic Messages</option>
           </select></label>
-          <label>API Key<input id="pf-key" type="password" placeholder="留空沿用当前内存中的 Key"></label>
+          <label>API Key<input id="pf-key" type="password" placeholder="仅保存在本次服务内存中"></label>
           <label>默认模型<input id="pf-model" placeholder="deepseek-v4.1-flash"></label>
           <div class="form-actions">
+            <span id="pf-error" role="alert"></span>
             <button id="pf-save" class="primary">保存并切换</button>
             <button id="pf-cancel">取消</button>
           </div>
@@ -1850,15 +1851,25 @@ function openSettings() {
 }
 function closeSettings() { settingsModal.classList.add('hidden'); }
 
+let providerLoad = 0;
+const syncingProviders = new Set();
 async function loadProviders() {
-  const res = await fetch('/api/providers');
-  providerData = await res.json();
-  renderProviders();
-  const active = providerData.providers.find((p) => p.id === providerData.active);
-  if (active && (!active.models || !active.models.length)) {
-    await refreshProvider(active.id, false);
-  } else {
+  const version = ++providerLoad;
+  try {
+    const res = await fetch('/api/providers');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (version !== providerLoad) return;
+    providerData = data;
+    renderProviders();
     renderProviderView();
+    syncModelPicker(currentModel);
+    const active = currentProvider();
+    if (active && !active.models?.length && !active.last_test) {
+      refreshProvider(active.id);
+    }
+  } catch (error) {
+    if (version === providerLoad) pvStatus.textContent = '加载失败：' + error.message;
   }
 }
 function renderProviders() {
@@ -1900,7 +1911,9 @@ function renderProviderView() {
 function renderModels(provider) {
   const query = modelSearch.value.trim().toLowerCase();
   const groups = {};
-  (provider.models || []).forEach((model) => {
+  const models = provider.models?.length || !provider.model ? provider.models || []
+    : [{id: provider.model, display_name: provider.model, provider: '当前配置'}];
+  models.forEach((model) => {
     if (query && !(model.id + ' ' + model.display_name).toLowerCase().includes(query)) return;
     (groups[model.provider] = groups[model.provider] || []).push(model);
   });
@@ -1941,34 +1954,35 @@ async function selectModel(modelId) {
   closeSettings();
   refresh();
 }
-async function refreshProvider(providerId, announce) {
-  pvStatus.textContent = '正在同步…';
-  const res = await fetch('/api/providers', {
+async function refreshProvider(providerId, action = 'refresh') {
+  pvStatus.textContent = action === 'test' ? '正在检测…' : '正在同步…';
+  if (syncingProviders.has(providerId)) return;
+  const request = fetch('/api/providers', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({action: 'refresh', provider_id: providerId})
-  });
-  const data = await res.json();
-  if (!data.ok) { pvStatus.textContent = '同步失败：' + (data.error || ''); return; }
-  const provider = currentProvider();
-  if (provider) { provider.models = data.provider.models; provider.last_test = data.provider.last_test; }
-  renderProviderView();
-  if (announce) refresh();
-}
-async function testProvider() {
-  const provider = currentProvider();
-  if (!provider) return;
-  const res = await fetch('/api/providers', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({action: 'test', provider_id: provider.id})
-  });
-  const data = await res.json();
-  if (data.ok) {
+    body: JSON.stringify({action, provider_id: providerId})
+  }).then(res => res.json());
+  syncingProviders.add(providerId);
+  try {
+    const data = await request;
+    const provider = currentProvider();
+    if (provider?.id !== providerId) return;
+    if (!data.ok) throw new Error(data.error || '请求失败');
     provider.models = data.provider.models;
     provider.last_test = data.provider.last_test;
     renderProviderView();
-  } else {
-    pvStatus.textContent = '检测失败：' + (data.error || '');
+    syncModelPicker(currentModel);
+    refresh();
+  } catch (error) {
+    if (currentProvider()?.id === providerId) {
+      pvStatus.textContent = (action === 'test' ? '检测失败：' : '同步失败：') + error.message;
+    }
+  } finally {
+    syncingProviders.delete(providerId);
   }
+}
+function testProvider() {
+  const provider = currentProvider();
+  if (provider) refreshProvider(provider.id, 'test');
 }
 async function removeProvider() {
   const provider = currentProvider();
@@ -1985,18 +1999,32 @@ async function saveProvider() {
   const apiKey = document.getElementById('pf-key').value;
   const model = document.getElementById('pf-model').value.trim();
   const apiFormat = document.getElementById('pf-format').value;
-  if (!baseUrl) { pvStatus.textContent = 'API 地址不能为空'; return; }
-  const res = await fetch('/api/providers', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({action: 'add', name: name || baseUrl, base_url: baseUrl,
-                          api_key: apiKey, model: model, api_format: apiFormat})
-  });
-  const data = await res.json();
-  if (data.error) { pvStatus.textContent = data.error; return; }
-  providerForm.classList.add('hidden');
-  providerView.classList.remove('hidden');
-  document.getElementById('pf-key').value = '';
-  loadProviders(); refresh();
+  const button = document.getElementById('pf-save');
+  const errorBox = document.getElementById('pf-error');
+  if (button.disabled) return;
+  if (!baseUrl) { errorBox.textContent = 'API 地址不能为空'; return; }
+  errorBox.textContent = '';
+  button.disabled = true;
+  button.textContent = '正在保存…';
+  try {
+    const res = await fetch('/api/providers', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action: 'add', name: name || baseUrl, base_url: baseUrl,
+                            api_key: apiKey, model: model, api_format: apiFormat})
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'HTTP ' + res.status);
+    providerForm.classList.add('hidden');
+    providerView.classList.remove('hidden');
+    document.getElementById('pf-key').value = '';
+    await loadProviders();
+    refresh();
+  } catch (error) {
+    errorBox.textContent = '保存失败：' + error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = '保存并切换';
+  }
 }
 
 settingsBtn.onclick = openSettings;
@@ -2005,10 +2033,11 @@ settingsModal.onclick = (event) => { if (event.target === settingsModal) closeSe
 modelSearch.oninput = () => { const provider = currentProvider(); if (provider) renderModels(provider); };
 document.getElementById('pv-test').onclick = testProvider;
 document.getElementById('pv-refresh').onclick = () => {
-  const provider = currentProvider(); if (provider) refreshProvider(provider.id, true);
+  const provider = currentProvider(); if (provider) refreshProvider(provider.id);
 };
 document.getElementById('pv-remove').onclick = removeProvider;
 document.getElementById('provider-add-toggle').onclick = () => {
+  document.getElementById('pf-error').textContent = '';
   providerForm.classList.remove('hidden');
   providerView.classList.add('hidden');
 };
@@ -2026,6 +2055,7 @@ async function init() {
     data.messages, data.message_count, data.session_id);
   if (!history) return;
   connectEvents(history.event_cursor || streamCursor);
+  loadProviders();
 }
 // __WEB_CHAT_TRAJECTORY_MODULE__
 // __WEB_CHAT_WORKER_VIEW_MODULE__

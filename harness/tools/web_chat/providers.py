@@ -7,6 +7,7 @@ key must be re-entered (or supplied through the environment) after a restart.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +48,12 @@ def model_summary(item: dict[str, Any]) -> dict[str, Any]:
 def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 30.0
                  ) -> tuple[list[dict[str, Any]], float]:
     """GET /v1/models and return normalized entries plus elapsed seconds."""
+    items, elapsed = fetch_catalog(base_url, api_key, timeout=timeout)
+    return [model_summary(item) for item in items], elapsed
+
+
+def fetch_catalog(base_url: str, api_key: str, *, timeout: float = 10.0
+                  ) -> tuple[list[dict[str, Any]], float]:
     url = base_url.rstrip("/") + "/models"
     headers = {"Accept": "application/json"}
     if api_key:
@@ -61,7 +68,7 @@ def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 30.0
     items = body.get("data") if isinstance(body, dict) else body
     if not isinstance(items, list):
         raise ValueError("model catalog is not a list")
-    return [model_summary(item) for item in items if isinstance(item, dict)], elapsed
+    return [item for item in items if isinstance(item, dict)], elapsed
 
 
 API_FORMATS = ("openai", "anthropic")
@@ -77,6 +84,10 @@ class ProviderConfig:
     api_key: str = ""  # memory only; never serialized
     models: list[dict[str, Any]] = field(default_factory=list)
     last_test: dict[str, Any] | None = None
+
+    # Raw catalog data stays in memory for model-specific limits.
+    catalog: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    revision: int = 0
 
     def public(self) -> dict[str, Any]:
         return {
@@ -97,6 +108,7 @@ class ProviderStore:
 
     def __init__(self, workspace: Path, *, default_base_url: str,
                  default_model: str) -> None:
+        self.lock = threading.RLock()
         self.path = Path(workspace) / "providers.json"
         self._providers: dict[str, ProviderConfig] = {}
         self.active_id = DEFAULT_PROVIDER_ID
@@ -162,10 +174,16 @@ class ProviderStore:
             base_url=base_url.strip().rstrip("/"),
             model=model.strip(), api_key=api_key,
             api_format=api_format if api_format in API_FORMATS else "openai")
-        self._providers[provider_id] = provider
-        self.active_id = provider_id
-        self.save()
-        return provider
+        with self.lock:
+            for existing in self._providers.values():
+                if (existing.name == provider.name and existing.base_url == provider.base_url
+                        and existing.api_format == provider.api_format and existing.model == provider.model
+                        and existing.api_key == api_key):
+                    return self.select(existing.id)
+            self._providers[provider_id] = provider
+            self.active_id = provider_id
+            self.save()
+            return provider
 
     def update(self, provider_id: str, **fields: Any) -> ProviderConfig | None:
         provider = self._providers.get(provider_id)
@@ -178,6 +196,11 @@ class ProviderStore:
                     value = value.strip().rstrip("/")
                 if key == "api_format" and value not in API_FORMATS:
                     continue
+                if key in {'base_url', 'api_key', 'api_format'} and getattr(provider, key) != value:
+                    provider.revision += 1
+                    provider.models = []
+                    provider.catalog = []
+                    provider.last_test = None
                 setattr(provider, key, value)
         self.save()
         return provider
@@ -200,9 +223,9 @@ class ProviderStore:
         return provider
 
     def snapshot(self) -> dict[str, Any]:
-        return {"active": self.active_id,
-                "providers": [provider.public()
-                              for provider in self._providers.values()]}
+        with self.lock:
+            return {"active": self.active_id,
+                    "providers": [provider.public() for provider in self._providers.values()]}
 
 
 __all__ = [
