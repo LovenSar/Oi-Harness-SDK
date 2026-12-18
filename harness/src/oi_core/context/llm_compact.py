@@ -7,6 +7,7 @@ so a run never loses its folded context.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -38,8 +39,15 @@ _PROMPT_HEADER = (
     "explicit requests, decisions and their reasons, file paths and code "
     "changes, commands that failed and why, current progress, open questions, "
     "and any constraints or permissions. Do not call tools. Do not add "
-    "commentary. Return only the summary text."
+    "commentary. First write your working notes inside <analysis>...</analysis>. "
+    "Then write the final summary inside <summary>...</summary>. The analysis "
+    "block is discarded, so everything needed must appear inside the summary."
 )
+# Two-stage output: the model reasons inside <analysis>, then writes the
+# retained summary inside <summary>.  Only the summary reaches the context
+# window; the scratchpad never consumes tokens on later turns.
+_SUMMARY_BLOCK = re.compile(r"<summary>(.*?)(?:</summary>|$)", re.DOTALL | re.IGNORECASE)
+_ANALYSIS_BLOCK = re.compile(r"<analysis>.*?</analysis>", re.DOTALL | re.IGNORECASE)
 
 
 class LlmAutoCompactor:
@@ -138,6 +146,27 @@ class LlmAutoCompactor:
             text.encode("utf-8")).hexdigest()
         return replaced, True, merged
 
+    @staticmethod
+    def _extract_summary(text: str) -> str:
+        """Keep the tagged summary and discard analysis; tolerate plain text."""
+        stripped = text.strip()
+        # Strip closed analysis blocks first so a literal <summary> mentioned
+        # in the scratchpad cannot win over the real tagged summary.
+        masked = _ANALYSIS_BLOCK.sub("", stripped)
+        for match in _SUMMARY_BLOCK.finditer(masked):
+            content = match.group(1).strip()
+            if content:
+                return content
+        if _SUMMARY_BLOCK.search(masked):
+            # Every summary block is empty; fall back to the deterministic summary.
+            return ""
+        if stripped.lower().startswith("<analysis>"):
+            remainder = masked.strip()
+            if remainder.lower().startswith("<analysis>"):
+                return ""
+            return remainder
+        return stripped
+
     def _summarise(self, messages, should_cancel, *, complete) -> str:
         self._check_cancelled(should_cancel)
         try:
@@ -154,7 +183,7 @@ class LlmAutoCompactor:
             text = result
         else:
             text = getattr(result, "text", "")
-        return str(text or "").strip()[:self.max_summary_chars]
+        return self._extract_summary(str(text or ""))[:self.max_summary_chars]
 
     def _summarise_via_context(self, messages, should_cancel, *, complete) -> str:
         """Summarize through the adapter's context-aware entry point.
@@ -178,7 +207,7 @@ class LlmAutoCompactor:
             text = result
         else:
             text = getattr(result, "text", "")
-        return str(text or "").strip()[:self.max_summary_chars]
+        return self._extract_summary(str(text or ""))[:self.max_summary_chars]
 
     @staticmethod
     def _check_cancelled(should_cancel) -> None:

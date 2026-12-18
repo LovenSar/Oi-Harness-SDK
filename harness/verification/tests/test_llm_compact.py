@@ -135,6 +135,101 @@ class LlmAutoCompactorTests(unittest.TestCase):
         self.assertIn("LATEST-CRITICAL-FACT", combined)
         self.assertLessEqual(len(prompt[0]["content"]) + len(combined), 1_200)
 
+    def test_two_stage_output_drops_analysis_and_keeps_summary(self):
+        prompts = []
+
+        def complete(prompt):
+            prompts.append(prompt)
+            return ("<analysis>scratch reasoning that must not survive</analysis>\n"
+                    "<summary>\n## Goal\nKeep the flag in notes.md\n</summary>")
+
+        compactor = LlmAutoCompactor(complete)
+        compacted, did, provenance = compactor(
+            _messages(),
+            estimate_input_tokens=lambda _rows: 900,
+            context_window_tokens=1_000,
+            compact_ratio=0.5,
+            summary_chars=400,
+            keep_recent=4,
+        )
+        self.assertTrue(did)
+        self.assertIn("<summary>", prompts[0][0]["content"])
+        self.assertIn("<analysis>", prompts[0][0]["content"])
+        summary = _summaries(compacted)[0]
+        self.assertIn("Keep the flag in notes.md", summary)
+        self.assertNotIn("scratch reasoning", summary)
+        self.assertNotIn("<summary>", summary)
+        self.assertEqual(provenance["summary_source"], "llm")
+
+    def test_context_path_also_extracts_summary(self):
+        def complete(_prompt):
+            raise AssertionError("plain complete must not be used")
+
+        def complete_with_context(prompt, _context):
+            return "<analysis>notes</analysis><summary>CONTEXT SUMMARY</summary>"
+
+        compactor = LlmAutoCompactor(complete, complete_with_context=complete_with_context)
+        compacted, did, provenance = compactor(
+            _messages(),
+            estimate_input_tokens=lambda _rows: 900,
+            context_window_tokens=1_000,
+            compact_ratio=0.5,
+            summary_chars=400,
+            keep_recent=4,
+        )
+        self.assertTrue(did)
+        summary = _summaries(compacted)[0]
+        self.assertIn("CONTEXT SUMMARY", summary)
+        self.assertNotIn("notes", summary)
+        self.assertEqual(provenance["summary_source"], "llm")
+
+    def test_empty_tagged_summary_falls_back_to_deterministic(self):
+        compactor = LlmAutoCompactor(
+            lambda _prompt: "<analysis>only working notes</analysis><summary>   </summary>")
+        compacted, did, provenance = compactor(
+            _messages(),
+            estimate_input_tokens=lambda _rows: 900,
+            context_window_tokens=1_000,
+            compact_ratio=0.5,
+            summary_chars=400,
+            keep_recent=4,
+        )
+        self.assertTrue(did)
+        summary = _summaries(compacted)[0]
+        self.assertNotIn("only working notes", summary)
+        self.assertNotEqual((provenance or {}).get("summary_source"), "llm")
+
+    def test_analysis_mentioning_summary_tag_does_not_win(self):
+        self.assertEqual(
+            LlmAutoCompactor._extract_summary(
+                "<analysis>I should write <summary>fake</summary> here</analysis>"
+                "<summary>REAL</summary>"),
+            "REAL")
+
+    def test_plain_text_with_inline_analysis_literal_is_unchanged(self):
+        text = "plain summary mentioning <analysis>literal</analysis> tags"
+        self.assertEqual(LlmAutoCompactor._extract_summary(text), text)
+
+    def test_analysis_only_output_falls_back(self):
+        compactor = LlmAutoCompactor(lambda _prompt: "<analysis>working notes only</analysis>")
+        compacted, did, provenance = compactor(
+            _messages(),
+            estimate_input_tokens=lambda _rows: 900,
+            context_window_tokens=1_000,
+            compact_ratio=0.5,
+            summary_chars=400,
+            keep_recent=4,
+        )
+        self.assertTrue(did)
+        self.assertNotIn("working notes only", _summaries(compacted)[0])
+        self.assertNotEqual((provenance or {}).get("summary_source"), "llm")
+
+    def test_first_nonempty_summary_block_is_used(self):
+        self.assertEqual(
+            LlmAutoCompactor._extract_summary(
+                "<summary></summary><summary>SECOND</summary>"),
+            "SECOND")
+
     def test_cancellation_during_compaction_raises(self):
         compactor = LlmAutoCompactor(lambda _prompt: "late summary")
         with self.assertRaises(CompactionError):
