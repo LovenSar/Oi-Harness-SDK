@@ -174,8 +174,10 @@ WORKER_VIEW_JS = r"""
       empty.textContent = '本机会话还没有落盘的 worker。';
       list.appendChild(empty);
     }
-    const slots = window.oiRouterSlots;
-    if (Array.isArray(slots) && slots.length) {
+    // Router capacity and unstarted smoke slots are not selectable workers.
+    const slots = (window.oiRouterSlots || []).filter(slot =>
+      slot.state !== 'reserve' && slot.state !== 'not_started');
+    if (slots.length) {
       group('Router Worker');
       slots.forEach((slot) => {
         const key = 'router:' + slot.worker_id;
