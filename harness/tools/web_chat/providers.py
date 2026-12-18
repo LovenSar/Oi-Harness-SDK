@@ -194,6 +194,9 @@ class ProviderStore:
                 value = str(fields[key])
                 if key == "base_url":
                     value = value.strip().rstrip("/")
+                    # Never send the previous endpoint's credential to a new URL.
+                    if value != provider.base_url and fields.get("api_key") is None:
+                        provider.api_key = ""
                 if key == "api_format" and value not in API_FORMATS:
                     continue
                 if key in {'base_url', 'api_key', 'api_format'} and getattr(provider, key) != value:

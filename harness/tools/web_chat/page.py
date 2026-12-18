@@ -58,6 +58,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
       </aside>
       <section class="provider-panel">
         <div id="provider-form" class="hidden">
+          <b id="pf-title">添加供应商</b>
           <label>名称<input id="pf-name" placeholder="我的网关"></label>
           <label>API 地址<input id="pf-base" placeholder="https://opencode.ai/inference/go/openai/v1"></label>
           <label>API 格式<select id="pf-format">
@@ -79,6 +80,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
               <span id="pv-base" class="muted"></span>
             </div>
             <div class="provider-actions">
+              <button id="pv-edit">修改</button>
               <button id="pv-test">检测连接</button>
               <button id="pv-refresh">同步模型</button>
               <button id="pv-remove" class="danger">删除</button>
@@ -1849,10 +1851,13 @@ function openSettings() {
   settingsModal.classList.remove('hidden');
   loadProviders();
 }
-function closeSettings() { settingsModal.classList.add('hidden'); }
+function closeSettings() {
+  hideProviderForm();
+  settingsModal.classList.add('hidden');
+}
 
 let providerLoad = 0;
-const syncingProviders = new Set();
+const syncingProviders = new Map();
 async function loadProviders() {
   const version = ++providerLoad;
   try {
@@ -1880,6 +1885,8 @@ function renderProviders() {
     item.appendChild(el('span', '', (provider.api_format === 'anthropic'
       ? 'Anthropic · ' : 'OpenAI · ') + provider.base_url));
     item.onclick = async () => {
+      if (document.getElementById('pf-save').disabled) return;
+      hideProviderForm();
       await fetch('/api/providers', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({action: 'select', provider_id: provider.id})
@@ -1961,11 +1968,11 @@ async function refreshProvider(providerId, action = 'refresh') {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({action, provider_id: providerId})
   }).then(res => res.json());
-  syncingProviders.add(providerId);
+  syncingProviders.set(providerId, request);
   try {
     const data = await request;
     const provider = currentProvider();
-    if (provider?.id !== providerId) return;
+    if (provider?.id !== providerId || syncingProviders.get(providerId) !== request) return;
     if (!data.ok) throw new Error(data.error || '请求失败');
     provider.models = data.provider.models;
     provider.last_test = data.provider.last_test;
@@ -1973,11 +1980,11 @@ async function refreshProvider(providerId, action = 'refresh') {
     syncModelPicker(currentModel);
     refresh();
   } catch (error) {
-    if (currentProvider()?.id === providerId) {
+    if (currentProvider()?.id === providerId && syncingProviders.get(providerId) === request) {
       pvStatus.textContent = (action === 'test' ? '检测失败：' : '同步失败：') + error.message;
     }
   } finally {
-    syncingProviders.delete(providerId);
+    if (syncingProviders.get(providerId) === request) syncingProviders.delete(providerId);
   }
 }
 function testProvider() {
@@ -2002,29 +2009,55 @@ async function saveProvider() {
   const button = document.getElementById('pf-save');
   const errorBox = document.getElementById('pf-error');
   if (button.disabled) return;
-  if (!baseUrl) { errorBox.textContent = 'API 地址不能为空'; return; }
+  const editId = providerForm.dataset.providerId;
+  if (editId && !model) { errorBox.textContent = '请填写默认模型'; return; }
+  if (!baseUrl.split('/').some(Boolean)) { errorBox.textContent = 'API 地址不能为空'; return; }
   errorBox.textContent = '';
   button.disabled = true;
   button.textContent = '正在保存…';
   try {
     const res = await fetch('/api/providers', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({action: 'add', name: name || baseUrl, base_url: baseUrl,
-                            api_key: apiKey, model: model, api_format: apiFormat})
+      body: JSON.stringify({action: editId ? 'update' : 'add', provider_id: editId || undefined,
+                            name: name || baseUrl, base_url: baseUrl, model, api_format: apiFormat,
+                            api_key: editId && !apiKey ? undefined : apiKey})
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'HTTP ' + res.status);
-    providerForm.classList.add('hidden');
-    providerView.classList.remove('hidden');
-    document.getElementById('pf-key').value = '';
+    if (editId) syncingProviders.delete(editId);
+    hideProviderForm();
     await loadProviders();
     refresh();
   } catch (error) {
     errorBox.textContent = '保存失败：' + error.message;
   } finally {
     button.disabled = false;
-    button.textContent = '保存并切换';
+    button.textContent = editId ? '保存修改' : '保存并切换';
   }
+}
+
+function showProviderForm(provider) {
+  const button = document.getElementById('pf-save');
+  if (button.disabled) return;
+  providerForm.dataset.providerId = provider?.id || '';
+  document.getElementById('pf-title').textContent = provider ? '修改供应商' : '添加供应商';
+  document.getElementById('pf-name').value = provider?.name || '';
+  document.getElementById('pf-base').value = provider?.base_url || '';
+  document.getElementById('pf-format').value = provider?.api_format || 'openai';
+  document.getElementById('pf-model').value = provider?.model || '';
+  const key = document.getElementById('pf-key');
+  key.value = '';
+  key.placeholder = provider?.has_key ? '留空保留原 Key，换地址需重填' : '仅保存在本次服务内存中';
+  button.textContent = provider ? '保存修改' : '保存并切换';
+  document.getElementById('pf-error').textContent = '';
+  providerForm.classList.remove('hidden');
+  providerView.classList.add('hidden');
+}
+function hideProviderForm() {
+  providerForm.dataset.providerId = '';
+  document.getElementById('pf-key').value = '';
+  providerForm.classList.add('hidden');
+  providerView.classList.remove('hidden');
 }
 
 settingsBtn.onclick = openSettings;
@@ -2036,15 +2069,12 @@ document.getElementById('pv-refresh').onclick = () => {
   const provider = currentProvider(); if (provider) refreshProvider(provider.id);
 };
 document.getElementById('pv-remove').onclick = removeProvider;
-document.getElementById('provider-add-toggle').onclick = () => {
-  document.getElementById('pf-error').textContent = '';
-  providerForm.classList.remove('hidden');
-  providerView.classList.add('hidden');
+document.getElementById('provider-add-toggle').onclick = () => showProviderForm(null);
+document.getElementById('pv-edit').onclick = () => {
+  const provider = currentProvider();
+  if (provider) showProviderForm(provider);
 };
-document.getElementById('pf-cancel').onclick = () => {
-  providerForm.classList.add('hidden');
-  providerView.classList.remove('hidden');
-};
+document.getElementById('pf-cancel').onclick = hideProviderForm;
 document.getElementById('pf-save').onclick = saveProvider;
 document.getElementById('new-session').onclick = newSession;
 
