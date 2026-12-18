@@ -19,6 +19,7 @@ const logs = [], queued = [];
 function addLog(level, message) {{ logs.push([level, message]); }}
 function resetLive() {{ resets += 1; }}
 function applyQueue(data) {{ queued.push(data); }}
+function rememberDraft() {{}}
 async function fetch(url, options) {{
   if (url !== '/api/chat') throw Error(url);
   const kind = {json.dumps(kind)};

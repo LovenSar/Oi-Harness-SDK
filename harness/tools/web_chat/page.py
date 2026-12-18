@@ -249,6 +249,19 @@ let historyAbortController = null;
 let switchRequestSeq = 0;
 let switchAbortController = null;
 let activeHistorySession = '';
+let draftOwner = '';
+const drafts = new Map();
+function rememberDraft() {
+  if (draftOwner) drafts.set(draftOwner, input.value);
+}
+function applyDraft(sessionId) {
+  const id = String(sessionId || '');
+  if (id === draftOwner) return;
+  draftOwner = id;
+  input.value = drafts.get(id) || '';
+  input.style.height = 'auto';
+  input.style.height = Math.min(160, input.scrollHeight) + 'px';
+}
 let streamCursor = '';
 let lastHistoryFingerprint = '';
 
@@ -1236,6 +1249,7 @@ async function refresh(options) {
     }
     sessionsData = sessions;
     activeHistorySession = snapshotSession;
+    applyDraft(snapshotSession);
     if (data.event_cursor) streamCursor = String(data.event_cursor);
     renderSessions();
     const tail = String(activeRecord.workspace || '')
@@ -1377,6 +1391,7 @@ async function takeQueued(id) {
   const data = await response.json().catch(() => ({}));
   if (!data.ok || !data.item) { refreshQueue(); return; }
   input.value = data.item.text;
+  rememberDraft();
   input.focus();
   input.style.height = 'auto';
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
@@ -1559,6 +1574,7 @@ async function postChat(text, mode) {
 function restoreDraft(text) {
   if (input.value.trim()) return;
   input.value = text;
+  rememberDraft();
   input.focus();
   input.style.height = 'auto';
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
@@ -1567,6 +1583,7 @@ async function sendMessage(mode) {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
+  rememberDraft();
   input.style.height = 'auto';
   const accepted = await postChat(text, mode || (busy ? 'queue' : 'send'));
   if (!accepted) restoreDraft(text);
@@ -1697,6 +1714,7 @@ input.addEventListener('keydown', (event) => {
   }
 });
 input.addEventListener('input', () => {
+  rememberDraft();
   input.style.height = 'auto';
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
   updateScrollButtonPosition();
