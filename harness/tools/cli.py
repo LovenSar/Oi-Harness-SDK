@@ -152,7 +152,8 @@ def gateway_reachable(base_url: str, timeout: float = 2.0) -> tuple[bool, str]:
 
 
 def check_dependencies(*, host: str, port: int, base_url: str,
-                       workspace: Path, verbose: bool = True) -> list[tuple[bool, str]]:
+                       workspace: Path, verbose: bool = True,
+                       allow_running: bool = False) -> list[tuple[bool, str]]:
     """Run every precondition; return (ok, message) pairs in display order."""
     results: list[tuple[bool, str]] = []
     version_ok = sys.version_info >= MIN_PYTHON
@@ -183,7 +184,11 @@ def check_dependencies(*, host: str, port: int, base_url: str,
     except Exception as exc:
         results.append((False, f"workspace {workspace}: {type(exc).__name__}: {exc}"))
 
-    if port_free(host, port):
+    # On Windows SO_REUSEADDR can bind even when the console is listening.
+    holder = read_lock(port) if allow_running else None
+    if holder and pid_running(holder):
+        results.append((True, f"launcher running on port {port} (pid {holder})"))
+    elif port_free(host, port):
         results.append((True, f"port {host}:{port} free"))
     else:
         holder = read_lock(port)
@@ -334,7 +339,8 @@ def run(args: argparse.Namespace) -> int:
         workspace = (ROOT / workspace_arg).resolve() \
             if not workspace_arg.is_absolute() else workspace_arg.resolve()
 
-    existing = read_lock(port)
+    # Only a launch may replace an instance or clean up a stale PID file.
+    existing = None if args.check else read_lock(port)
     if existing and pid_running(existing):
         if not args.force:
             print(f"{WARN} already running on port {port} (pid {existing})")
@@ -351,7 +357,7 @@ def run(args: argparse.Namespace) -> int:
 
     checks = check_dependencies(host=host, port=port,
                                 base_url=args.base_url or _default_base_url(),
-                                workspace=workspace)
+                                workspace=workspace, allow_running=args.check)
     if not all(ok for ok, _ in checks if "gateway" not in _):
         failed = [message for ok, message in checks
                   if not ok and "gateway" not in message]
@@ -503,10 +509,11 @@ def build_parser() -> argparse.ArgumentParser:
                         default=False,
                         help="require approval for write/shell tools; "
                              "default is allow-all")
-    parser.add_argument("--check", action="store_true",
-                        help="run dependency checks and exit")
-    parser.add_argument("--stop", action="store_true",
-                        help="stop the instance recorded for this port")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true",
+                      help="check dependencies without stopping a running instance")
+    mode.add_argument("--stop", action="store_true",
+                      help="stop the instance recorded for this port")
     parser.add_argument("--status", action="store_true",
                         help="report whether an instance is running")
     parser.add_argument("--force", action=argparse.BooleanOptionalAction,
