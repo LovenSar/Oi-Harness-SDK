@@ -1075,8 +1075,11 @@ class ToolSchemaTests(unittest.TestCase):
         schema = {item["function"]["name"]: item for item in tool_schemas(TOOL_SPECS)}
         properties = schema["bash"]["function"]["parameters"]["properties"]
 
-        self.assertEqual(properties["timeout"]["type"], "integer")
-        self.assertIn("1-300", properties["timeout"]["description"])
+        # The kernel also accepts fractional seconds, so each branch describes its own range.
+        variants = properties["timeout"]["anyOf"]
+        self.assertCountEqual([item["type"] for item in variants], ["integer", "number"])
+        for item in variants:
+            self.assertIn("from 1 to 300", item["description"])
         self.assertEqual(properties["command"]["type"], "string")
 
 
