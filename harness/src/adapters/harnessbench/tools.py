@@ -687,6 +687,17 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
             hint = ("This sandbox does not support file removal, rename, or temporary directories. "
                     "Check the sandbox capabilities, use a fresh workspace-relative file and leave "
                     "it in place, then rerun one supported in-process check.")
+        elif "does not support processes" in tail:
+            hint = ("This sandbox has no subprocesses, and retrying process creation cannot succeed. "
+                    "Import the target module and call its functions in-process, then rerun one "
+                    "combined verification script.")
+        elif "can't start new thread" in tail:
+            hint = ("This sandbox cannot start threads. Verify the logic sequentially with small "
+                    "deterministic inputs; do not retry thread creation.")
+        elif "ModuleNotFoundError:" in tail and "Standard library module" in tail:
+            hint = ("Native extension modules such as sqlite3 are unavailable in this interpreter, "
+                    "and retrying the import cannot succeed. Check behavior with a pure-Python test "
+                    "or a minimal stub for the missing module, then rerun one in-process check.")
         elif "ModuleNotFoundError:" in tail:
             hint = ("Check the sandbox capabilities. Use a supported in-process check "
                     "or report what could not be verified.")
