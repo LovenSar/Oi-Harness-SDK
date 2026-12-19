@@ -839,10 +839,8 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "use other file tools when their semantics fit better" in run["description"]
     assert "Keep only the output needed to complete or verify the result" in guide
     assert "run_python output is truncated" in guide
-    assert "Verify against the task's stated rules and examples using small deterministic inputs" in guide
-    assert "expected values derived from those examples or a separate calculation" in guide
-    assert "no exhaustive mutation or stress loops" in guide
-    assert "preserve exact tokens and punctuation" in guide
+    assert "Verify against the task's stated rules and examples, use small deterministic inputs" in guide
+    assert "avoid timing or stress loops" in guide
     assert "Call list_dir only when a path is unknown" not in guide
     assert "edit_text and write_file require a prior read_file or find_text call" in guide
     assert "a run_python read does not authorize them" in guide
