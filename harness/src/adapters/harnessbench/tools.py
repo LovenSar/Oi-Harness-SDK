@@ -202,7 +202,8 @@ _RUN_PYTHON_RECOVERY = (" Or combine the read, change, and verification in one r
 _EDIT_READ_RUNTIME = _EDIT_READ + _RUN_PYTHON_RECOVERY
 _WRITE_READ_RUNTIME = _WRITE_READ + _RUN_PYTHON_RECOVERY
 _EXISTS = "File already exists. Use read_file before editing. 'missing' is only for creating a new file."
-_STALE = "Version mismatch. Read the current file"
+_STALE = ("Version mismatch. Copy the full sha256 from the latest read_file or write_file output, "
+          "or omit expected_sha256 after reading the current file.")
 _PARTIAL = "Partial read. Use edit_text or read the entire small file"
 _QUOTING = ("Unbalanced quoting or incomplete heredoc. Nothing executed. "
             "Send raw Python source or fix the delimiters.")

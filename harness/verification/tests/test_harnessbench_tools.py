@@ -261,6 +261,8 @@ def test_expected_sha_omission_null_and_external_version_keep_distinct_meaning(t
     path.write_bytes(b"external")
     stale = _run(tools, "write_file", content="new", expected_sha256=correct)
     assert stale.status == "failed" and "Version mismatch" in stale.error
+    assert "Copy the full sha256 from the latest read_file or write_file output" in stale.error
+    assert "omit expected_sha256" in stale.error
     assert path.read_bytes() == b"external"
 
 
