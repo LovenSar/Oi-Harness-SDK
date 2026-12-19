@@ -669,6 +669,11 @@ def test_value_error_from_an_invoked_interpreter_requires_reconciliation():
     "open ('input.csv', encoding='utf-8').read()",
     "with open('items.txt', encoding='utf-8') as stream:\n    print(sum(map(int, stream)))",
     'with open ("file with spaces") as 数据:\r\n    print(数据.read())\r\n',
+    "try:\n    print(open('a.txt').read())\nexcept OSError:\n    print('missing')",
+    "try: print('ok')\nfinally: pass",
+    "if True:\n    print('ok')",
+    "while False:\n    print('never')",
+    "class Box:\n    value = 1",
 ])
 def test_source_remains_one_interpreter_argument(source):
     commands = []

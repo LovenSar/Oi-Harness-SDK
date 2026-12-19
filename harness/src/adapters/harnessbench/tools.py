@@ -185,8 +185,9 @@ PYTHON_GUIDANCE = (
     "regex ending at a period splits decimal numbers. Call list_dir "
     "only when a path is unknown. Commands can be python file.py, "
     "python -c \"...\", or Python source starting with import, from, print(), open(), a variable "
-    "assignment, def, a multiline for loop with one loop variable, or a multiline with open(...) "
-    "as f: block. Only Python is supported; inside a script, discover files with Python pathlib. "
+    "assignment, def, a multiline for loop with one loop variable, a multiline with open(...) "
+    "as f: block, or try/if/while/class blocks. Only Python is supported; inside a script, "
+    "discover files with Python pathlib. "
     "edit_text and write_file require a prior file-tool read; a run_python script that reads a file "
     "before writing it needs no separate read_file call."
 )
@@ -195,6 +196,9 @@ _SOURCE_START = re.compile(
     r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
     r"|with[ \t]+open[ \t]*\([^\r\n]+\)[ \t]+as[ \t]+[^\W\d]\w*[ \t]*:[ \t]*\r?\n"
     r"|for[ \t]+[^\W\d]\w*[ \t]+in[ \t]+[^\s:][^\r\n]*:[ \t]*\r?\n"
+    r"|(?:try|else|finally)[ \t]*:"
+    r"|(?:if|elif|while|match)[ \t]+[^\r\n]+:"
+    r"|class[ \t]+[^\W\d]\w*[^\r\n]*:"
     r"|[^\W\d]\w*[ \t]*=(?!=)|(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*\()"
 )
 _EDIT_READ = "Use read_file or find_text on the current version first. A run_python read does not count."
