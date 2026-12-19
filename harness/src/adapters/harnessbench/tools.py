@@ -207,6 +207,10 @@ _STALE = ("Version mismatch. Copy the full sha256 from the latest read_file or w
 _PARTIAL = "Partial read. Use edit_text or read the entire small file"
 _QUOTING = ("Unbalanced quoting or incomplete heredoc. Nothing executed. "
             "Send raw Python source or fix the delimiters.")
+_SHELL_UNSUPPORTED = ("Shell pipes and redirections are unsupported. Run python file.py with "
+                      "arguments only, or send plain Python source that performs the work in-process.")
+_SHELL_OPERATOR = frozenset({"|", "||", "&"})
+_SHELL_REDIRECT = re.compile(r"^[0-9]*(?:>>?|<|>&)")
 
 
 def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
@@ -214,7 +218,8 @@ def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
     if type(error) is not str:
         return None
     if tool == "run_python" and status == "rejected":
-        return {PYTHON_GUIDANCE: "python_form", _QUOTING: "python_quoting"}.get(error)
+        return {PYTHON_GUIDANCE: "python_form", _QUOTING: "python_quoting",
+                _SHELL_UNSUPPORTED: "python_shell"}.get(error)
     if tool not in ("edit_text", "write_file") or status != "failed":
         return None
     if error in ((_EDIT_READ, _EDIT_READ_RUNTIME) if tool == "edit_text"
@@ -643,6 +648,15 @@ def _valid_python_quoting(command: str) -> bool:
     return True
 
 
+def _has_unsupported_shell_syntax(command: str) -> bool:
+    """Reject shell operators that the isolated argv runner would pass as literal arguments."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    return any(token in _SHELL_OPERATOR or _SHELL_REDIRECT.match(token) for token in tokens[1:])
+
+
 def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> ToolResult:
     """Only pass a Python request to the runner's isolated interpreter, never a host shell."""
     command = call.arguments.get("command")
@@ -659,6 +673,8 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         return ToolResult(call.id, call.name, "", "rejected", PYTHON_GUIDANCE)
     elif not _valid_python_quoting(command):
         return ToolResult(call.id, call.name, "", "rejected", _QUOTING)
+    elif not re.match(r"py(?:thon3?)?(?:\s+-)?\s*<<", source) and _has_unsupported_shell_syntax(command):
+        return ToolResult(call.id, call.name, "", "rejected", _SHELL_UNSUPPORTED)
     elif re.match(r"py(?:\s+-)?\s*<<", source):
         # The fixture host recognizes the py alias for argv, but not for heredocs.
         command = "python" + source[2:]

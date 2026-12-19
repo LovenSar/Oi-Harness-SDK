@@ -656,6 +656,32 @@ def test_bad_python_quoting_is_rejected_before_dispatch(command):
     assert "quot" in result.error and "hello" not in result.error
 
 
+@pytest.mark.parametrize("command", [
+    "python script.py 2>&1 | head -3 || true",
+    "python script.py data.txt > out.txt",
+    "python script.py < in.txt",
+    "python3 script.py &",
+])
+def test_shell_operators_in_interpreter_commands_are_rejected(command):
+    result = run_python(ToolCall("r", "run_python", {"command": command}),
+                        lambda _: pytest.fail("shell syntax reached the interpreter"))
+    assert result.status == "rejected" and not result.side_effect_unknown
+    assert "Shell pipes and redirections are unsupported" in result.error
+    assert fixture_failure_reason("run_python", result.status, result.error) == "python_shell"
+
+
+def test_quoted_shell_tokens_and_heredoc_are_not_shell_syntax():
+    seen = []
+    quoted = "python -c \"print('a | b > c')\""
+    result = run_python(ToolCall("r", "run_python", {"command": quoted}),
+                        lambda command: (seen.append(command) or 0, "ok"))
+    assert result.status == "completed" and seen == [quoted]
+    heredoc = "python - <<'PY'\nprint('a | b')\nPY"
+    result = run_python(ToolCall("r", "run_python", {"command": heredoc}),
+                        lambda command: (seen.append(command) or 0, "ok"))
+    assert result.status == "completed" and seen == [quoted, heredoc]
+
+
 @pytest.mark.parametrize("executable", ["python", "python3", "py"])
 def test_python_heredoc_body_is_not_an_argv_string(executable):
     seen = []
