@@ -795,6 +795,8 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
     assert "applies the change and runs the final checks in the same call" in guide
     assert "Send plain Python source only; no markdown fences or surrounding triple quotes" in guide
     assert "small deterministic inputs and never run timing or stress loops" in guide
+    assert "print the full matching source lines and compare the exact tokens" in guide
+    assert "a sentence regex ending at a period splits decimal numbers" in guide
     assert "Base checks on the task's examples and stated rules" in guide
     assert "rerun one combined verification script" in run_python(
         ToolCall("check", "run_python", {"command": "python check.py"}), lambda _: (1, "AssertionError")).error
