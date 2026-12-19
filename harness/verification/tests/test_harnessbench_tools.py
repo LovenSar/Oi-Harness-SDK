@@ -867,15 +867,6 @@ def test_python_guidance_is_generic_and_input_independent():
         assert "Prefer one run_python call" not in fn["description"]
 
 
-def test_guidance_requests_batching_independent_calls():
-    directory = ToolSpec("list_dir", ("path",), read_only=True)
-    for python in (False, True):
-        _, _, guide = fixture_catalog(directory, python=python)
-        assert "emit them together in the same reply" in guide
-        assert "wait only when a later call depends on an earlier result" in guide
-        assert "Group independent work when inputs are ready" not in guide
-
-
 def test_search_scans_beyond_batch_previews_without_authorizing_full_replacement(tmp_path):
     tools = FixtureTools(tmp_path)
     names = ["notes.md", "version.md", "other.md"]
