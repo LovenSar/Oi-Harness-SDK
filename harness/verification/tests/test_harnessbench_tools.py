@@ -841,8 +841,10 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "use small deterministic inputs, and avoid timing or stress loops" in guide
     assert "preserve exact tokens and punctuation" in guide
     assert "Call list_dir only when a path is unknown" not in guide
-    assert "edit_text and write_file require a prior file-tool read" in guide
-    assert "needs no separate read_file call" in guide
+    assert "edit_text and write_file require a prior read_file or find_text call" in guide
+    assert "a run_python read does not authorize them" in guide
+    assert "A single run_python script that reads, changes, and verifies a file needs no separate read_file call" in guide
+    assert "reads a file before writing it needs no separate" not in guide
     assert "Verify the saved change separately after a file-tool edit" in guide
     for forbidden in (
         "documentation", "decimal numbers", "sentence regex", "small tasks",
