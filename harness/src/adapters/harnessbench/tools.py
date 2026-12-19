@@ -188,7 +188,7 @@ PYTHON_GUIDANCE = (
 )
 _PYTHON_PREFER = " Prefer one run_python call that applies and verifies the request when the tool can complete it directly."
 _SOURCE_START = re.compile(
-    r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
+    r"(?:#[^\r\n]*(?:\r?\n|$)[ \t]*)*(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
     r"|with[ \t]+open[ \t]*\([^\r\n]+\)[ \t]+as[ \t]+[^\W\d]\w*[ \t]*:[ \t]*\r?\n"
     r"|for[ \t]+[^\W\d]\w*[ \t]+in[ \t]+[^\s:][^\r\n]*:[ \t]*\r?\n"
     r"|(?:try|else|finally)[ \t]*:"

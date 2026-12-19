@@ -685,6 +685,8 @@ def test_value_error_from_an_invoked_interpreter_requires_reconciliation():
     "for name in ['one', \"two's\"]:\n    print(name)\n    print('x; &&')",
     "for 编号 in range(2):\r\n    print(编号)\r\n",
     "\r\n \r\nvalue = 42\nprint(value)",
+    "# comment before code\nimport json\nprint(1)",
+    "# first\n# second\r\nvalue = 1",
     """open("a b.txt", "w").write("don't split this; &&")""",
     "open ('input.csv', encoding='utf-8').read()",
     "with open('items.txt', encoding='utf-8') as stream:\n    print(sum(map(int, stream)))",
