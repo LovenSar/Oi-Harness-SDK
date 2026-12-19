@@ -106,7 +106,8 @@ class ChatApprovalMixin:
                 self._record(events, {"kind": "note", "text": note})
 
         runtime = AgentRuntime(
-            LegacyModelAdapter(self.agent), ChatToolExecutor(self, calls_by_id, results_by_id),
+            LegacyModelAdapter(self.runtime_model()),
+            ChatToolExecutor(self, calls_by_id, results_by_id),
             deepcopy(self.messages),
             # The resumed call is authorized against the registered spec, so the
             # continuation runtime needs the same tool surface as the run that
