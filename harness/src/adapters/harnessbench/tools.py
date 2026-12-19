@@ -650,9 +650,15 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         # These hints affect feedback only. A failed check is never a pass.
         tail = body[-512:]
         if "Python sandbox limit:" in tail:
-            hint = ("Interpreter resources exhausted. Performance remains unverified. "
-                    "Use a small deterministic correctness check instead of a timing workload.")
-        elif "PermissionError:" in tail or "ModuleNotFoundError:" in tail:
+            hint = ("The script exceeded the interpreter fuel limit, usually from large inputs or "
+                    "long loops. Performance remains unverified. Reduce input sizes and iteration "
+                    "counts, then run one small deterministic check; do not rerun the same workload.")
+        elif ("PermissionError:" in tail or "No usable temporary directory" in tail
+              or "Operation not supported" in tail):
+            hint = ("This sandbox does not support file removal, rename, or temporary directories. "
+                    "Check the sandbox capabilities, use a fresh workspace-relative file and leave "
+                    "it in place, then rerun one supported in-process check.")
+        elif "ModuleNotFoundError:" in tail:
             hint = ("Check the sandbox capabilities. Use a supported in-process check "
                     "or report what could not be verified.")
         elif any(name in tail for name in ("SyntaxError:", "IndentationError:", "TabError:")):

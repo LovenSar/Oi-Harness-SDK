@@ -729,8 +729,13 @@ def test_unknown_interpreter_forms_are_rejected(source):
 
 @pytest.mark.parametrize("tail,hint", [
     ("Python sandbox limit: fuel exhausted", "unverified"),
+    ("Python sandbox limit: fuel exhausted", "do not rerun the same workload"),
     ("AssertionError: boundary mismatch", "failing input"),
     ("ModuleNotFoundError: unavailable", "sandbox capabilities"),
+    ("PermissionError: This operation is not supported in this benchmark environment",
+     "does not support file removal, rename, or temporary directories"),
+    ("FileNotFoundError: [Errno 44] No usable temporary directory found in ['/tmp', '/var/tmp']",
+     "fresh workspace-relative file"),
     ("SyntaxError: unexpected EOF while parsing", "without markdown fences or surrounding triple quotes"),
 ])
 def test_large_python_failure_preserves_last_diagnostic(tail, hint):
