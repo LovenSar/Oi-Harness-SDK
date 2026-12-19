@@ -1,0 +1,25 @@
+description: Oi Harness single-prompt debugging through `python main.py "<prompt>"`
+
+prompts:
+  - "{{prompt}}"
+
+providers:
+  - id: python:provider.py
+    label: oi-cli
+    config:
+      pythonExecutable: python
+      timeoutSeconds: 300
+
+tests:
+  - description: Echo smoke test through the OI CLI
+    vars:
+      prompt: "请只回复这串校验词，不要添加其他内容：OI_PROMPTFOO_OK"
+    assert:
+      - type: contains
+        value: OI_PROMPTFOO_OK
+  - description: Arithmetic smoke test through the OI CLI
+    vars:
+      prompt: "只回复数字结果，不要解释：12 * 7 = ?"
+    assert:
+      - type: contains
+        value: "84"

@@ -62,6 +62,17 @@ python main.py "列出当前目录文件" --workdir _temp/my_test
 
 可用 `--base-url`、`--model`、`--workdir`、`--workspace` 覆盖默认值。不指定工作目录时，每次在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。参数若是已存在的文件路径，仍按原方式读取提示词文件并启动 Web 控制台。HarnessBench 三方对比评测仍由 `_temp/hbench_all_*/loop/trio_driver.py` 驱动，本命令用于 OI 单次复现与快速验证。
 
+### 用 Promptfoo 与 Langfuse 调试
+
+批量调试验证可以用 Promptfoo 驱动同一条 `python main.py "<prompt>"` 路径，用 Langfuse 查看每次模型与工具调用的轨迹：
+
+```bash
+# 已安装 Promptfoo 0.128.0 到 _temp/oi-promptfoo 时
+node _temp/oi-promptfoo/node_modules/promptfoo/dist/src/main.js eval -c harness/tools/promptfoo/promptfooconfig.yaml --no-cache --max-concurrency 1
+```
+
+配置在 `harness/tools/promptfoo/promptfooconfig.yaml`，Python provider 为 `harness/tools/promptfoo/provider.py`，每个用例启动一次 `main.py` 并解析回答、退出码与 token 用量。设置 `LANGFUSE_HOST`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`，或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 与 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` 后，CLI 会把根 span、模型 generation 和工具 span 通过 OTLP/HTTP 发往 Langfuse；未设置时零请求、不改变原有输出。详见 [Promptfoo + Langfuse 调试说明](harness/tools/promptfoo/README.md)。
+
 ## 本地 SDK 与离线验证
 
 要求 Python 3.11+。在仓库根目录执行：

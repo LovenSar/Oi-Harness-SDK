@@ -51,6 +51,11 @@ _LOCAL_ENV_ALLOWED = frozenset({
     "LLM_RETRIES", "OI_WEB_BASE_URL", "OI_WEB_MODEL", "OI_WEB_API_KEY",
     "OI_WEB_TIMEOUT", "OI_WEB_MAX_TOKENS", "OI_WEB_REASONING",
     "OI_WEB_RETRIES", "OI_WEB_STREAM", "SSL_CERT_FILE",
+    "LANGFUSE_HOST", "LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY", "LANGFUSE_TRACING_ENABLED",
+    "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    "OI_TRACE_TIMEOUT_SECONDS", "OI_TRACE_USER_ID",
 })
 
 
@@ -387,6 +392,15 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
     session.adapter.base_url = openai_chat_base(base_url)
     session.adapter.model = model
 
+    from harness.tools.langfuse_trace import LangfuseTrace, trace_config_from_env
+
+    trace_config = trace_config_from_env()
+    tracer = (LangfuseTrace(
+        trace_config, name="oi.cli", session_id=session.session_id,
+        prompt=text, model=session.adapter.model,
+        user_id=os.environ.get("OI_TRACE_USER_ID") or None)
+        if trace_config is not None else None)
+
     original_on_event = session._on_event
 
     def on_event(event: object) -> None:
@@ -399,9 +413,27 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
         elif kind == "tool_completed":
             print(f"[tool] {payload.get('name', '')} -> {payload.get('status', '')}",
                   file=sys.stderr, flush=True)
+        if tracer is not None:
+            try:
+                tracer.on_event(event)
+            except Exception:
+                pass
         original_on_event(event)
 
+    original_on_response = session._on_response
+
+    def on_response(response: object) -> None:
+        if tracer is not None:
+            try:
+                tracer.on_response(
+                    response,
+                    list(getattr(session.adapter, "last_request_messages", []) or []))
+            except Exception:
+                pass
+        original_on_response(response)
+
     session._on_event = on_event
+    session._on_response = on_response
     print(f"[config] base_url={session.adapter.base_url} "
           f"model={session.adapter.model} workspace={workspace}",
           file=sys.stderr, flush=True)
@@ -409,6 +441,14 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
     if not session.start_run(text):
         print(f"{FAIL} prompt was not started; the session is busy or needs recovery",
               file=sys.stderr)
+        if tracer is not None:
+            try:
+                tracer.finish(status="not_started", error="run was not started")
+                exported, detail = tracer.export()
+                print(f"[trace] {'exported' if exported else 'export failed'}: {detail}",
+                      file=sys.stderr, flush=True)
+            except Exception:
+                pass
         session.close()
         return 1
     thread = session.thread
@@ -432,6 +472,25 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
     error = str(session.last_run.get("error") or "")
     if error:
         print(f"[error] {error}", file=sys.stderr)
+    if tracer is not None:
+        try:
+            tracer.finish(
+                status=status, output=final, error=error,
+                metadata={
+                    "input_tokens": getattr(session.adapter, "input_tokens", 0),
+                    "output_tokens": getattr(session.adapter, "output_tokens", 0),
+                    "seconds": round(elapsed, 3),
+                })
+            exported, detail = tracer.export()
+            if exported:
+                print(f"[trace] exported trace_id={tracer.trace_id} {detail}",
+                      file=sys.stderr, flush=True)
+            else:
+                print(f"[trace] export failed: {detail}",
+                      file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"[trace] export failed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
     session.close()
     return 0 if status == "completed" else 1
 
