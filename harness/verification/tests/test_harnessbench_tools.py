@@ -795,9 +795,11 @@ def test_independent_reads_hint_only_when_python_is_available(continuous, recycl
     _, _, guide = fixture_catalog(directory, python=True, **options)
     assert "gather independent inputs" not in plain
     assert guide.count("gather independent inputs") == 1
+    assert "use list_dir, find_in_files, or find_text for the remaining lookups" in guide
+    assert "recursive traversal or logic that file tools cannot express" in guide
     assert "Python lookup does not register an edit target" in guide
     assert "Wait for the results before editing" in guide
-    assert "Verify the saved change separately" in guide
+    assert "Verify the saved result after edits" in guide
 
 
 def test_python_guidance_is_generic_and_input_independent():
@@ -806,9 +808,12 @@ def test_python_guidance_is_generic_and_input_independent():
     _, schemas, guide = fixture_catalog(directory, python=True)
     run = next(s["function"] for s in schemas if s["function"]["name"] == "run_python")
     assert run["description"].startswith(
-        "Use run_python(command) to execute Python for computation, file processing, and verification.")
-    assert "Choose the tool sequence from the request's goal" in run["description"]
-    assert "use other file tools when their semantics fit better" in run["description"]
+        "Use run_python(command) to execute Python for computation, program execution, bulk file processing, and verification.")
+    assert "Use the dedicated file tools to read, list, search, and make small edits" in run["description"]
+    assert "do not run a Python script only to list or print files" in run["description"]
+    assert "When the request already identifies a file, read that path directly" in run["description"]
+    assert "Use write_file for new content that is already known" in run["description"]
+    assert "verify it in the same script rather than a separate reply" in run["description"]
     assert "Keep only the output needed to complete or verify the result" in guide
     assert "run_python output is truncated" in guide
     assert "Verify against the task's stated rules and examples" in guide
@@ -817,7 +822,6 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "Call list_dir only when a path is unknown" not in guide
     assert "edit_text and write_file require a prior file-tool read" in guide
     assert "needs no separate read_file call" in guide
-    assert "Verify the saved change separately after a file-tool edit" in guide
     for forbidden in (
         "documentation", "decimal numbers", "sentence regex", "small tasks",
         "when the task names the files", "one discovery script",
@@ -834,7 +838,7 @@ def test_python_guidance_is_generic_and_input_independent():
         lambda _: (1, "SyntaxError: invalid syntax")).error
     for name in ("edit_text", "write_file"):
         fn = next(s["function"] for s in schemas if s["function"]["name"] == name)
-        assert "Prefer one run_python call that applies and verifies the request" in fn["description"]
+        assert "Prefer one run_python call" not in fn["description"]
     _, plain_schemas, _ = fixture_catalog(directory)
     for name in ("edit_text", "write_file"):
         fn = next(s["function"] for s in plain_schemas if s["function"]["name"] == name)

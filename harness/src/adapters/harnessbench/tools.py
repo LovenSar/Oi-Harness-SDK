@@ -170,9 +170,13 @@ GUIDANCE = (
     "write_file creates files or replaces small files you have read in full."
 )
 PYTHON_GUIDANCE = (
-    "Use run_python(command) to execute Python for computation, file processing, and verification. "
-    "Choose the tool sequence from the request's goal: use run_python when one Python call can "
-    "complete and verify the requested work, and use other file tools when their semantics fit better. "
+    "Use run_python(command) to execute Python for computation, program execution, bulk file "
+    "processing, and verification. Use the dedicated file tools to read, list, search, and make "
+    "small edits; do not run a Python script only to list or print files that a file tool can "
+    "read directly. When the request already identifies a file, read that path directly. "
+    "Use write_file for new content that is already known, edit_text for a small change to an "
+    "existing file, and run_python when content must be derived or transformed. If a run_python "
+    "script saves the requested result, verify it in the same script rather than a separate reply. "
     "Keep only the output needed to complete or verify the result, because run_python output is truncated. "
     "Send plain Python source only; no markdown fences or surrounding triple quotes. "
     "Verify against the task's stated rules and examples, use small deterministic inputs, and avoid "
@@ -181,11 +185,10 @@ PYTHON_GUIDANCE = (
     "Commands can be python file.py, python -c \"...\", or Python source starting with import, from, "
     "print(), open(), a variable assignment, def, a multiline for loop with one loop variable, a "
     "multiline with open(...) as f: block, or try/if/while/class blocks. Only Python is supported; "
-    "inside a script, discover files with Python pathlib. "
+    "use pathlib inside a script when a file tool cannot perform the required discovery or processing. "
     "edit_text and write_file require a prior file-tool read; a run_python script that reads a file "
     "before writing it needs no separate read_file call."
 )
-_PYTHON_PREFER = " Prefer one run_python call that applies and verifies the request when the tool can complete it directly."
 _SOURCE_START = re.compile(
     r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
     r"|with[ \t]+open[ \t]*\([^\r\n]+\)[ \t]+as[ \t]+[^\W\d]\w*[ \t]*:[ \t]*\r?\n"
@@ -236,11 +239,12 @@ BATCH_GUIDANCE = (
 )
 INDEPENDENT_READ_GUIDANCE = (
     "When a change needs evidence from other files, gather independent inputs in the same reply. "
-    "Read known edit targets with read_file or read_files and, alongside that read, use one "
-    "read-only run_python call to discover and search the source files. Return only relevant "
-    "lines with their paths. A Python lookup does not register an edit target for edit_text "
-    "or write_file. Wait for the results before editing. Verify the saved change separately "
-    "after a file-tool edit."
+    "Read known edit targets with read_file or read_files and, alongside that read, use list_dir, "
+    "find_in_files, or find_text for the remaining lookups. Use one read-only run_python call only "
+    "when the discovery or search needs recursive traversal or logic that file tools cannot express. "
+    "Return only relevant lines with their paths. A Python lookup does not register an edit target "
+    "for edit_text or write_file. Wait for the results before editing. Verify the saved result "
+    "after edits, covering all requested behaviors in one check where practical."
 )
 CONTINUOUS_PYTHON_GUIDANCE = (
     "For a continuing conversation, reuse methods, never prior answers. "
@@ -283,9 +287,9 @@ def fixture_catalog(list_dir: ToolSpec, *, python: bool = False,
         elif fn["name"] == "run_python":
             fn["description"] = PYTHON_GUIDANCE
         elif fn["name"] == "edit_text":
-            fn["description"] = "Replace one unique literal in an existing file. " + _EDIT_READ + (_PYTHON_PREFER if python else "")
+            fn["description"] = "Replace one unique literal in an existing file. " + _EDIT_READ
         elif fn["name"] == "write_file":
-            fn["description"] = "Create or replace a UTF-8 file. " + _WRITE_READ + (_PYTHON_PREFER if python else "")
+            fn["description"] = "Create or replace a UTF-8 file. " + _WRITE_READ
     return specs, schemas, guidance
 
 
