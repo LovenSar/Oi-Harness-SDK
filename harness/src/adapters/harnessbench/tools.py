@@ -5,6 +5,7 @@ its sandbox and provides a separate Python interpreter. No shell fallback.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import ntpath
 import os
@@ -425,6 +426,31 @@ class FixtureTools:
                 raise
         return path
 
+    def _missing_hint(self, raw: str) -> str:
+        """Name nearby files when a read target is missing, so a guessed name is self-correcting."""
+        parts = raw.replace("\\", "/").split("/")
+        name, parents = parts[-1], [p for p in parts[:-1] if p not in ("", ".")]
+        if any(p == ".." for p in parents):
+            return f"Missing file {raw!r}"
+        directory = self.root
+        try:
+            for part in parents:
+                directory /= part
+                _check_entry(directory, directory=True)
+            with os.scandir(directory) as scan:
+                entries = sorted(entry.name for entry in scan
+                                 if not entry.is_symlink() and not entry.name.startswith("."))
+        except (OSError, ValueError):
+            return f"Missing file {raw!r}"
+        if not entries:
+            return f"Missing file {raw!r}. The directory is empty"
+        close = difflib.get_close_matches(name, entries, n=3, cutoff=0.5)
+        if close:
+            shown = ", ".join("/".join((*parents, c)) for c in close)
+            return f"Missing file {raw!r}. Similar names: {shown}"
+        shown = ", ".join(entries[:8])
+        return f"Missing file {raw!r}. Directory has: {shown}" + (" ..." if len(entries) > 8 else "")
+
     def _view(self, call: ToolCall, path: Path, text: str, version: str, limit: int) -> str:
         args = call.arguments
         if call.name == "read_file":
@@ -594,6 +620,9 @@ class FixtureTools:
                 self._seen[path] = digest, len(updated.decode("utf-8")) <= _PAGE and (
                     call.name == "write_file" or self._seen.get(path, ("", False))[1])
                 return ToolResult(call.id, call.name, f"Updated {len(updated)} bytes [sha256={digest}]")
+        except FileNotFoundError:
+            error = self._missing_hint(args["path"]) if spec.read_only else "FileNotFoundError"
+            return ToolResult(call.id, call.name, "", "failed", error, side_effect_unknown=writing)
         except (OSError, ValueError) as exc:
             error = str(exc) if type(exc) is ValueError else type(exc).__name__
             return ToolResult(call.id, call.name, "", "failed", error, side_effect_unknown=writing)

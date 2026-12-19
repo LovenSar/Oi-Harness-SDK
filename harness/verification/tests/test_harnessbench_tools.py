@@ -354,6 +354,26 @@ def test_link_disabled_writes_and_new_files(tmp_path):
     assert path.read_bytes() == b"hi"
 
 
+def test_missing_read_names_nearby_files(tmp_path):
+    folder = tmp_path / "perf_dedup"
+    folder.mkdir()
+    (folder / "dedup.py").write_text("def dedupe(items): return items\n")
+    tools = FixtureTools(tmp_path)
+    miss = _run(tools, "read_file", "perf_dedup/dedupe.py")
+    assert miss.status == "failed"
+    assert "perf_dedup/dedupe.py" in miss.error and "perf_dedup/dedup.py" in miss.error
+    batch = tools.execute(ToolCall("r", "read_files", {"paths": ["perf_dedup/dedupe.py"]}))
+    assert batch.status == "failed" and "dedup.py" in batch.output
+    absent = _run(tools, "read_file", "nowhere/x.py")
+    assert absent.status == "failed" and absent.error == "Missing file 'nowhere/x.py'"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert _run(tools, "read_file", "empty/x.py").error == "Missing file 'empty/x.py'. The directory is empty"
+    (tmp_path / "notes.txt").write_text("n")
+    listed = _run(tools, "read_file", "zzz.py")
+    assert listed.status == "failed" and "Directory has: empty, notes.txt, perf_dedup" == listed.error.split(". ", 1)[1]
+
+
 def test_recycle_is_opt_in_and_preserves_the_approved_copy(tmp_path):
     root = tmp_path / "work"
     root.mkdir()
