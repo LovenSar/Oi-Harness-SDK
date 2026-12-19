@@ -803,6 +803,10 @@ class RuntimeStorageTests(unittest.TestCase):
     def test_recovery_skips_a_session_with_a_live_process_lease(self):
         self.store.create_session("s1", {})
         self.store.begin_run("s1", "r1")
+        root = Path(__file__).resolve().parents[3]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+            str(root / "harness" / "src"), env.get("PYTHONPATH", ""))))
         child = subprocess.run(
             [sys.executable, "-c",
              "from oi_core.resources.leases import SessionLeaseRegistry; "
@@ -810,7 +814,7 @@ class RuntimeStorageTests(unittest.TestCase):
              "print(r.try_acquire(sys.argv[2]))",
              str(self.path) + ".leases", "s1"],
             capture_output=True, text=True, check=True, timeout=10,
-            cwd=Path(__file__).resolve().parents[3])
+            cwd=root, env=env)
         self.assertEqual(child.stdout.strip(), "False")
         other = SQLiteRuntimeStore(self.path)
         try:

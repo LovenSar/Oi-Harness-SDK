@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
 import importlib.util
+from pathlib import Path
 import unittest
 
 FUNCTIONAL_PACKAGES = (
@@ -47,7 +49,9 @@ class FunctionalPackageTests(unittest.TestCase):
         for name in ("AgentRuntime", "RunStatus", "RequestAttemptBudget",
                      "CapabilityPolicy", "ToolSpec"):
             self.assertTrue(hasattr(runtime, name))
-        self.assertIsNone(importlib.util.find_spec("agent_runtime"))
+        source_root = Path(__file__).resolve().parents[3] / "harness" / "src"
+        self.assertIsNone(importlib.machinery.PathFinder.find_spec(
+            "agent_runtime", [str(source_root)]))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -136,10 +137,14 @@ class FileVersionManagerTests(unittest.TestCase):
                 "print(FileVersionManager(sys.argv[1], sys.argv[2]).write("
                 "'shared.txt', 'child', expected_sha256=sys.argv[3]))"
             )
+            repo_root = Path(__file__).resolve().parents[3]
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+                str(repo_root / "harness" / "src"), env.get("PYTHONPATH", ""))))
             with manager._exclusive_lock(manager._target("shared.txt")):
                 process = subprocess.Popen(
                     [sys.executable, "-c", script, str(root), str(root / "locks"), version],
-                    cwd=Path(__file__).resolve().parents[3],
+                    cwd=repo_root, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 ready = process.stdout.readline().strip()
                 time.sleep(0.2)

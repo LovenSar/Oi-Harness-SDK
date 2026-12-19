@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -223,10 +224,14 @@ class CTFRunJournalTests(unittest.TestCase):
             "print('busy' if lease is None else 'acquired'); "
             "lease.close() if lease is not None else None"
         )
+        root = Path(__file__).resolve().parents[3]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+            str(root / "harness" / "src"), env.get("PYTHONPATH", ""))))
         try:
             child = subprocess.run(
                 [sys.executable, "-c", script, str(self.db_path)],
-                cwd=Path(__file__).resolve().parents[3],
+                cwd=root, env=env,
                 capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(child.returncode, 0, child.stderr)
@@ -236,7 +241,7 @@ class CTFRunJournalTests(unittest.TestCase):
 
         child = subprocess.run(
             [sys.executable, "-c", script, str(self.db_path)],
-            cwd=Path(__file__).resolve().parents[3],
+            cwd=root, env=env,
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(child.returncode, 0, child.stderr)
