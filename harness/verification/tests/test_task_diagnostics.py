@@ -214,7 +214,7 @@ class TaskDiagnosticTests(unittest.TestCase):
                         "model_completed", payload, created_at))
                     schema_version = store._db.execute(
                         "SELECT version FROM schema_meta").fetchone()[0]
-                    self.assertEqual(schema_version, 10)
+                    self.assertEqual(schema_version, 12)
                     run_column = next(
                         item for item in store._db.execute("PRAGMA table_info(events)")
                         if item["name"] == "run_id")

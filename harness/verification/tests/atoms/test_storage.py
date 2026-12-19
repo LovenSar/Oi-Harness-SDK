@@ -7,6 +7,7 @@ printed by the dedicated benchmark run, not hard-coded into product behavior.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sqlite3
 import sys
@@ -141,7 +142,7 @@ def test_v10_tool_invocation_schema_migrates_and_reopens_idempotently(tmp_path):
     migrated = SQLiteRuntimeStore(database)
     try:
         assert migrated._db.execute(
-            "SELECT version FROM schema_meta").fetchone()[0] == 11
+            "SELECT version FROM schema_meta").fetchone()[0] == 12
         hot_columns = {row["name"] for row in migrated._db.execute(
             "PRAGMA table_info(tool_invocations)").fetchall()}
         archive_columns = {row["name"] for row in migrated._db.execute(
@@ -158,7 +159,7 @@ def test_v10_tool_invocation_schema_migrates_and_reopens_idempotently(tmp_path):
     reopened = SQLiteRuntimeStore(database)
     try:
         assert reopened._db.execute(
-            "SELECT version FROM schema_meta").fetchone()[0] == 11
+            "SELECT version FROM schema_meta").fetchone()[0] == 12
         assert reopened.get_tool_invocation("r-old", "c-old")[
             "arguments_parse_status"] is None
         assert reopened._db.execute(
@@ -541,10 +542,14 @@ def test_close_while_another_thread_reads_does_not_crash(path):
         "    t.join(timeout=5)\n"
         "print('survived')\n"
     )
+    root = Path(__file__).resolve().parents[4]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+        str(root / "harness" / "src"), env.get("PYTHONPATH", ""))))
     result = subprocess.run(
         [sys.executable, "-c", script, str(path)],
         capture_output=True, text=True, timeout=120,
-        cwd=Path(__file__).resolve().parents[4])
+        cwd=root, env=env)
     # 未修复时子进程以 0xC0000005 崩溃退出；修复后应正常结束并打印标记。
     assert result.returncode == 0, (
         f"child crashed with exit code {result.returncode}: {result.stderr[-2000:]}")

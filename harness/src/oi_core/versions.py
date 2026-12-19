@@ -8,7 +8,7 @@ HARNESS_VERSION = "1.0.0-rc2"
 
 SCHEMA_VERSIONS: dict[str, int | str] = {
     "manifest": 1,
-    "runtime_store": 10,
+    "runtime_store": 12,
     "checkpoint": 1,
     "subtask_contract": 1,
     "worker_task_file": 1,
