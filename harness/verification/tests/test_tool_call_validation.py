@@ -437,10 +437,11 @@ class ReadFileMaxCharsCompatibilityTests(unittest.TestCase):
             "path": "sample.txt", "max_chars": 1}))
 
     def test_real_web_tool_executor_uses_default_for_none_and_zero(self):
-        from tools.web_chat.tools import WebToolExecutor
+        from harness.tools.web_chat.tools import WebToolExecutor
         from oi_core.contracts import ToolCall
 
         content = "x" * 20_010
+        limit = TOOL_SPECS["read_file"].max_output_chars
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             (workspace / "sample.txt").write_text(content, encoding="utf-8")
@@ -454,8 +455,9 @@ class ReadFileMaxCharsCompatibilityTests(unittest.TestCase):
                         "tool": "read_file", **dict(call.arguments)}))
                     result = executor.execute(call)
                     self.assertEqual(result.status, "completed")
-                    self.assertTrue(result.output.startswith(content[:20_000]))
-                    self.assertIn("[truncated 10 chars]", result.output)
+                    self.assertEqual(len(result.output), limit)
+                    self.assertTrue(result.output.startswith(content[:limit - 500]))
+                    self.assertIn("output truncated", result.output)
                     self.assertIs(call.arguments["max_chars"], max_chars)
 
 
