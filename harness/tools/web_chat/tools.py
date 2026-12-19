@@ -310,9 +310,14 @@ class WebToolExecutor:
         expected = args.get("expected_sha256")
         if expected:
             import hashlib
-            current = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
-            if current != str(expected):
-                return _fail(call, "expected_sha256 does not match", "rejected")
+            if str(expected) == "missing":
+                if path.exists():
+                    return _fail(call, "expected_sha256 does not match", "rejected")
+            else:
+                current = (hashlib.sha256(path.read_bytes()).hexdigest()
+                           if path.is_file() else "")
+                if current != str(expected):
+                    return _fail(call, "expected_sha256 does not match", "rejected")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return ToolResult(call_id=call.id, name=call.name,
