@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from oi_core.contracts import ToolCall, ToolResult
+from oi_core.tools import TOOL_SPECS
 
 try:
     from oi_core.process_lifetime import WINDOWS_SHELL_GATE, WindowsProcessJob
@@ -296,9 +297,17 @@ class WebToolExecutor:
         if not path.is_file():
             return _fail(call, f"not a file: {args.get('path')}")
         max_chars = int(args.get("max_chars") or 20_000)
+        limit = min(max(1, min(max_chars, 100_000)),
+                    TOOL_SPECS["read_file"].max_output_chars)
         text = path.read_text(encoding="utf-8", errors="replace")
-        return ToolResult(call_id=call.id, name=call.name,
-                          output=_clip(text, max(1, min(max_chars, 100_000))))
+        if len(text) > limit:
+            footer = (f"\n[output truncated: {len(text)} chars total; limit {limit} "
+                      "chars. Use bash head/tail/sed for later sections.]")
+            if len(footer) < limit:
+                text = text[:limit - len(footer)] + footer
+            else:
+                text = text[:limit]
+        return ToolResult(call_id=call.id, name=call.name, output=text)
 
     def _write_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         if not self.allow_write:

@@ -84,6 +84,8 @@ SYSTEM_PROMPT = (
     "You are a debugging assistant running on the oi_core execution kernel. "
     "Use tools when they help. Keep answers short. "
     "bash runs in Git Bash; pass timeout as seconds (integer, 1-300). "
+    "When a tool output starts with [full output: PATH], use bash head/tail/sed "
+    "on PATH for later sections instead of re-reading it with read_file. "
     "The workspace is the current directory; paths outside it are rejected. "
     "For background child work, use subagent_start, keep working, then poll "
     "subagent_result with its child_id; use subagent_cancel to stop a child. "
