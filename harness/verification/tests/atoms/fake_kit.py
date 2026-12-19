@@ -115,7 +115,8 @@ class MemoryJournal:
         self._maybe_fail("start_tool_calls")
 
     def record_approval_request(self, session_id: str, run_id: str,
-                                call: ToolCall, decision) -> None:
+                                call: ToolCall, decision, *,
+                                original_arguments=None) -> None:
         self._maybe_fail("record_approval_request")
 
     def finish_tool_call(self, run_id: str, result: ToolResult) -> None:
