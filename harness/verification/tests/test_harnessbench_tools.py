@@ -752,8 +752,10 @@ def test_unknown_interpreter_forms_are_rejected(source):
 @pytest.mark.parametrize("tail,hint", [
     ("Python sandbox limit: fuel exhausted", "unverified"),
     ("Python sandbox limit: fuel exhausted", "do not rerun the same workload"),
+    ("Python sandbox limit: fuel exhausted", "exhaustive mutation suites"),
     ("AssertionError: boundary mismatch", "failing input"),
     ("ModuleNotFoundError: unavailable", "sandbox capabilities"),
+    ("ModuleNotFoundError: unavailable", "add its directory to sys.path"),
     ("ModuleNotFoundError: Standard library module '_sqlite3' was not found",
      "retrying the import cannot succeed"),
     ("OSError: [Errno 58] wasi does not support processes.", "no subprocesses"),
@@ -837,8 +839,9 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "use other file tools when their semantics fit better" in run["description"]
     assert "Keep only the output needed to complete or verify the result" in guide
     assert "run_python output is truncated" in guide
-    assert "Verify against the task's stated rules and examples" in guide
-    assert "use small deterministic inputs, and avoid timing or stress loops" in guide
+    assert "Verify against the task's stated rules and examples using small deterministic inputs" in guide
+    assert "expected values derived from those examples or a separate calculation" in guide
+    assert "no exhaustive mutation or stress loops" in guide
     assert "preserve exact tokens and punctuation" in guide
     assert "Call list_dir only when a path is unknown" not in guide
     assert "edit_text and write_file require a prior read_file or find_text call" in guide

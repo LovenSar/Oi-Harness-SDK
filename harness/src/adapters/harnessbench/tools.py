@@ -176,8 +176,9 @@ PYTHON_GUIDANCE = (
     "complete and verify the requested work, and use other file tools when their semantics fit better. "
     "Keep only the output needed to complete or verify the result, because run_python output is truncated. "
     "Send plain Python source only; no markdown fences or surrounding triple quotes. "
-    "Verify against the task's stated rules and examples, use small deterministic inputs, and avoid "
-    "timing or stress loops. When producing text that encodes values, preserve exact tokens and "
+    "Verify against the task's stated rules and examples using small deterministic inputs, "
+    "expected values derived from those examples or a separate calculation, and no exhaustive "
+    "mutation or stress loops. When producing text that encodes values, preserve exact tokens and "
     "punctuation rather than transforming them with assumptions. "
     "Commands can be python file.py, python -c \"...\", or Python source starting with import, from, "
     "print(), open(), a variable assignment, def, a multiline for loop with one loop variable, a "
@@ -680,9 +681,10 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         # These hints affect feedback only. A failed check is never a pass.
         tail = body[-512:]
         if "Python sandbox limit:" in tail:
-            hint = ("The script exceeded the interpreter fuel limit, usually from large inputs or "
-                    "long loops. Performance remains unverified. Reduce input sizes and iteration "
-                    "counts, then run one small deterministic check; do not rerun the same workload.")
+            hint = ("The script exceeded the interpreter fuel limit, usually from large inputs, "
+                    "brute-force loops, or exhaustive mutation suites. Performance remains unverified. "
+                    "Reduce input sizes and iteration counts and test only a few small representative "
+                    "cases; do not rerun the same workload.")
         elif ("PermissionError:" in tail or "No usable temporary directory" in tail
               or "Operation not supported" in tail):
             hint = ("This sandbox does not support file removal, rename, or temporary directories. "
@@ -700,8 +702,9 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
                     "and retrying the import cannot succeed. Check behavior with a pure-Python test "
                     "or a minimal stub for the missing module, then rerun one in-process check.")
         elif "ModuleNotFoundError:" in tail:
-            hint = ("Check the sandbox capabilities. Use a supported in-process check "
-                    "or report what could not be verified.")
+            hint = ("Check the sandbox capabilities. If a script imports sibling modules, add its "
+                    "directory to sys.path before importing. Use a supported in-process check or "
+                    "report what could not be verified.")
         elif any(name in tail for name in ("SyntaxError:", "IndentationError:", "TabError:")):
             hint = ("Syntax error in the submitted script. Send plain Python source without "
                     "markdown fences or surrounding triple quotes, fix the shown line, then "
