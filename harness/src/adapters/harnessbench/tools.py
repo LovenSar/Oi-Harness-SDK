@@ -24,6 +24,12 @@ from oi_core.tools import (
 )
 
 _PAGE = 7200
+# A Python discovery script often prints several small documents plus headers.
+# Keep that bounded near the kernel's 16,000-char bulk read cap instead of the
+# shorter file preview size, while preserving file-tool previews at _PAGE.
+_PYTHON_PAGE = 16000
+_TRUNCATED = "\n[output truncated]"
+_TRUNCATED_MIDDLE = "\n[output truncated]\n"
 _MAX_BYTES = 16 * 1024 * 1024
 _READ = dict(read_only=True, parallel_safe=True, effect=ToolEffect.READ,
              retry_safe=True, capabilities=("filesystem.read",), micro_compactable=True)
@@ -149,7 +155,8 @@ BATCH_FILE_SPECS = {
 }
 PYTHON_SPEC = ToolSpec("run_python", input_contract=ToolInputContract(_RunPythonInput),
                        effect=ToolEffect.WRITE,
-                       capabilities=("shell.exec",))
+                       capabilities=("shell.exec",),
+                       max_output_chars=_PYTHON_PAGE + 1000)
 RECYCLE_SPEC = ToolSpec("recycle_file", input_contract=ToolInputContract(_PathInput), **_WRITE)
 RECYCLE_GUIDANCE = (
     "Use recycle_file(path) only for an original task copy explicitly requested for removal. "
@@ -633,12 +640,17 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
     except Exception as exc:
         return ToolResult(call.id, call.name, "", "failed", type(exc).__name__,
                           side_effect_unknown=True)
-    preview = body[:_PAGE] + ("\n[output truncated]" if len(body) > _PAGE else "")
-    if rc:
+    if len(body) <= _PYTHON_PAGE:
+        preview = body
+    elif rc:
         # The exception and assertion are normally at the end of a traceback.
+        # Keep both ends so the failure hint still classifies the real tail.
+        half = (_PYTHON_PAGE - len(_TRUNCATED_MIDDLE)) // 2
+        preview = body[:half] + _TRUNCATED_MIDDLE + body[-half:]
+    else:
+        preview = body[:_PYTHON_PAGE - len(_TRUNCATED)] + _TRUNCATED
+    if rc:
         # These hints affect feedback only. A failed check is never a pass.
-        if len(body) > _PAGE:
-            preview = body[:_PAGE // 2] + "\n[output truncated]\n" + body[-_PAGE // 2:]
         tail = body[-512:]
         if "Python sandbox limit:" in tail:
             hint = ("Interpreter resources exhausted. Performance remains unverified. "

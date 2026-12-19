@@ -563,19 +563,19 @@ def test_python_uses_only_injected_interpreter():
 
     def sandbox(command):
         commands.append(command)
-        return (1, "trace" * 2000) if len(commands) == 1 else (0, "")
+        return (1, "trace" * 6000) if len(commands) == 1 else (0, "")
 
     def run(command):
         return run_python(ToolCall("python", PYTHON_SPEC.name, {"command": command}), sandbox)
 
     assert run("ls -la").status == "rejected" and not commands
     failed = run("python check.py")
-    assert failed.exit_code == 1 and len(failed.output) <= 8000 and "truncated" in failed.output
+    assert failed.exit_code == 1 and len(failed.output) <= 16000 and "truncated" in failed.output
     assert run("python3 -c 'pass'").status == "completed"
     assert commands == ["python check.py", "python3 -c 'pass'"]
 
 
-@pytest.mark.parametrize("body", ["", "AssertionError", "x" * 9000 + "PermissionError:",
+@pytest.mark.parametrize("body", ["", "AssertionError", "x" * 20000 + "PermissionError:",
                                    "Python sandbox limit: timeout"],
                          ids=["empty", "assertion", "truncated", "limit"])
 def test_failed_python_check_delivers_one_safe_hint_in_both_model_formats(body):
@@ -599,6 +599,20 @@ def test_failed_python_check_delivers_one_safe_hint_in_both_model_formats(body):
             assert block["content"] == message["content"] and block["is_error"] is True
     assert replayed.to_payload() == before and replayed.exit_code == 1
     assert failed.output == body or "truncated" in failed.output
+
+
+def test_python_preview_keeps_small_document_discovery_dump_bounded():
+    call = ToolCall("check", "run_python", {"command": "python check.py"})
+    files = [("billing.md", 3337), ("changelog.md", 3385), ("faq.md", 3000),
+             ("operations.md", 2818), ("overview.md", 2204), ("pricing.py", 257)]
+    body = "".join(f"== {name}\n" + chr(97 + i) * size for i, (name, size) in enumerate(files))
+    assert 15000 < len(body) < 16000
+    ok = run_python(call, lambda _: (0, body))
+    assert ok.status == "completed" and ok.output == body
+    failed = run_python(call, lambda _: (1, body + "\nAssertionError"))
+    assert failed.output == body + "\nAssertionError" and "truncated" not in failed.output
+    big = run_python(call, lambda _: (0, body + "x" * 8000))
+    assert len(big.output) <= 16000 and big.output.endswith("[output truncated]")
 
 
 def test_python_interpreter_interrupt_is_not_success():
@@ -718,7 +732,7 @@ def test_large_python_failure_preserves_last_diagnostic(tail, hint):
     call = ToolCall("check", "run_python", {"command": "python check.py"})
     r = run_python(call, lambda _: (1, "header" + "x" * 20000 + tail))
     assert r.status == "failed" and r.exit_code == 1
-    assert r.output.startswith("header") and r.output.endswith(tail) and len(r.output) <= 8000
+    assert r.output.startswith("header") and r.output.endswith(tail) and len(r.output) <= 16000
     assert hint in r.error
 
 
