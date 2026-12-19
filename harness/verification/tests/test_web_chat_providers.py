@@ -251,7 +251,7 @@ class OpenCodeConfigTests(unittest.TestCase):
                 "https://opencode.ai/inference/go/openai/v1",
             )
             self.assertEqual(adapter.model, "deepseek-v4.1-flash")
-            self.assertEqual(adapter.reasoning_effort, "max")
+            self.assertEqual(adapter.reasoning_effort, "low")
             first = adapter._request_headers()
             second = adapter._request_headers()
             self.assertTrue(first["x-opencode-session"])

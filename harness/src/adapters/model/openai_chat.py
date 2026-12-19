@@ -7,7 +7,7 @@ Configuration comes from the environment so no credential is written to a file:
 * ``OI_WEB_API_KEY``        falls back to ``LLM_API_KEY``
 * ``OI_WEB_TIMEOUT``        falls back to ``LLM_TIMEOUT``
 * ``OI_WEB_MAX_TOKENS``     falls back to ``LLM_MAX_TOKENS``
-* ``OI_WEB_REASONING``      falls back to ``LLM_REASONING_EFFORT``; default ``max``
+* ``OI_WEB_REASONING``      falls back to ``LLM_REASONING_EFFORT``; default ``low``
 * ``OI_WEB_STREAM``         ``0`` disables streaming; default on
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ from oi_core.tools import tool_input_json_schema
 
 DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
-DEFAULT_REASONING_EFFORT = "max"
+DEFAULT_REASONING_EFFORT = "low"
 DEFAULT_OUTPUT_TOKENS = 4096
 DEFAULT_MAX_ATTEMPTS = 3
 
