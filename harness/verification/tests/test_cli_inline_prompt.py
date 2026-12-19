@@ -67,6 +67,69 @@ class InlinePromptCliTests(unittest.TestCase):
                              prompt.resolve())
             self.assertIsNone(launcher._existing_prompt_file("plain prompt"))
 
+    def test_inline_prompt_session_gets_direction_check_arbitrator(self):
+        import argparse
+        from types import SimpleNamespace
+        from unittest import mock
+
+        seen: dict[str, object] = {}
+
+        class _StubSession:
+            def __init__(self, workspace, **kwargs):
+                seen.update(kwargs)
+                seen["workspace"] = workspace
+                self.session_id = kwargs.get("session_id", "")
+                self.adapter = SimpleNamespace(
+                    base_url="", model="", input_tokens=0, output_tokens=0)
+                self.messages = [{"role": "assistant", "content": "done"}]
+                self.status = "completed"
+                self.last_run = {}
+                self.thread = None
+
+            def _on_event(self, event):
+                pass
+
+            def _on_response(self, response):
+                pass
+
+            def start_run(self, text):
+                return True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch("harness.tools.web_chat.server.ChatSession",
+                           _StubSession), \
+                mock.patch("harness.tools.langfuse_trace.trace_config_from_env",
+                           return_value=None):
+            args = argparse.Namespace(
+                workspace=str(Path(temporary) / "work"), workdir=None,
+                base_url="http://127.0.0.1:1/v1", model="m",
+                context_window=None, compact_budget=None, approval=False)
+            self.assertEqual(launcher._run_inline_prompt("solve it", args, "low"), 0)
+        from adapters.harnessbench import ProgrammingIntentArbitrator
+        self.assertIsInstance(seen.get("intent_arbitrator"),
+                              ProgrammingIntentArbitrator)
+
+    def test_console_session_manager_passes_direction_check_arbitrator(self):
+        from unittest import mock
+
+        seen: dict[str, object] = {}
+
+        class _StubSession:
+            def __init__(self, workspace, **kwargs):
+                seen.update(kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch("harness.tools.web_chat.server.ChatSession",
+                           _StubSession):
+            from harness.tools.web_chat.sessions import SessionManager
+            judge = object()
+            SessionManager(Path(temporary) / "console",
+                           intent_arbitrator=judge)
+        self.assertIs(seen.get("intent_arbitrator"), judge)
+
 
 if __name__ == "__main__":
     unittest.main()

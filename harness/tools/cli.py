@@ -362,6 +362,18 @@ def _inline_workspace(args: argparse.Namespace) -> Path:
     raise OSError("could not allocate a unique CLI workspace")
 
 
+def _default_intent_arbitrator():
+    """One direction check before an identical failing call ends the run.
+
+    The kernel terminates a run when the same failing call repeats with the
+    same arguments. A transient probe (service still booting, slow network)
+    also matches that rule, so every interactive CLI session gets the
+    programming direction check; a second repeat still terminates the run.
+    """
+    from adapters.harnessbench import ProgrammingIntentArbitrator
+    return ProgrammingIntentArbitrator()
+
+
 def _run_inline_prompt(prompt: str, args: argparse.Namespace,
                        reasoning_effort: str) -> int:
     """Run one prompt headlessly against the local gateway and print the answer."""
@@ -386,6 +398,7 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
         compact_budget=args.compact_budget,
         approval=args.approval,
         reasoning_effort=reasoning_effort,
+        intent_arbitrator=_default_intent_arbitrator(),
         session_id=f"cli-{uuid4().hex[:8]}")
     # A reused --workdir may carry a providers.json; one-shot tests still use
     # the requested endpoint and model.
@@ -584,7 +597,8 @@ def run(args: argparse.Namespace) -> int:
             workspace, model=args.model, base_url=args.base_url,
             context_window=args.context_window,
             compact_budget=args.compact_budget, approval=args.approval,
-            reasoning_effort=reasoning_effort)
+            reasoning_effort=reasoning_effort,
+            intent_arbitrator=_default_intent_arbitrator())
         active_session = manager.active
         session_label = f"sessions={manager.sessions_dir}"
     else:
@@ -592,7 +606,8 @@ def run(args: argparse.Namespace) -> int:
             workspace, model=args.model, base_url=args.base_url,
             context_window=args.context_window,
             compact_budget=args.compact_budget, approval=args.approval,
-            reasoning_effort=reasoning_effort)
+            reasoning_effort=reasoning_effort,
+            intent_arbitrator=_default_intent_arbitrator())
         active_session = manager
         session_label = f"session={active_session.session_id}"
 

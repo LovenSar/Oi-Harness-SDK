@@ -80,7 +80,8 @@ class SessionManager:
                  model: str | None = None, base_url: str | None = None,
                  context_window: int = 32000, compact_budget: int = 16000,
                  approval: bool = True,
-                 reasoning_effort: str | None = None) -> None:
+                 reasoning_effort: str | None = None,
+                 intent_arbitrator: Any | None = None) -> None:
         self.base = Path(base_workspace).resolve()
         self.base.mkdir(parents=True, exist_ok=True)
         self.sessions_dir = self.base / "sessions"
@@ -97,6 +98,7 @@ class SessionManager:
         self._context_window = context_window
         self._compact_budget = compact_budget
         self._approval = bool(approval)
+        self._intent_arbitrator = intent_arbitrator
         self.records: list[dict[str, Any]] = []
         self._sessions: dict[str, ChatSession] = {}
         self._journal_counts: dict[str, tuple[int, int]] = {}
@@ -165,6 +167,7 @@ class SessionManager:
                 compact_budget=self._compact_budget,
                 approval=self._approval,
                 reasoning_effort=self._reasoning_effort,
+                intent_arbitrator=self._intent_arbitrator,
                 session_id=record["id"])
             self._sessions[session_id] = session
             return session
