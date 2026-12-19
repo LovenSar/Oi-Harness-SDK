@@ -790,8 +790,9 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
     assert "edit_text and write_file require a prior file-tool read" in guide
     assert "needs no separate read_file call" in guide
     assert "Verify the saved change separately after a file-tool edit" in guide
-    assert "one discovery script can list the project and print its small files" in guide
-    assert "print its small files with their full contents" in guide
+    assert "one discovery script can list the project paths and sizes" in guide
+    assert "print full contents for small files and only matching lines for larger documents" in guide
+    assert "run_python output is truncated" in guide
     assert "applies the change and runs the final checks in the same call" in guide
     assert "Send plain Python source only; no markdown fences or surrounding triple quotes" in guide
     assert "small deterministic inputs and never run timing or stress loops" in guide
