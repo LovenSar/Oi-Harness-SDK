@@ -801,9 +801,12 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
     assert "Base checks on the task's examples and stated rules" in guide
     assert "rerun one combined verification script" in run_python(
         ToolCall("check", "run_python", {"command": "python check.py"}), lambda _: (1, "AssertionError")).error
-    assert "Check the failing input" in run_python(
+    assertion_error = run_python(
         ToolCall("check", "run_python", {"command": "python check.py"}),
         lambda _: (1, "AssertionError: boundary mismatch")).error
+    assert "Check the failing input" in assertion_error
+    assert "printing the actual value" in assertion_error
+    assert "remove the guessed assertion instead of repeating the same expected value" in assertion_error
     assert "Syntax error in the submitted script" in run_python(
         ToolCall("check", "run_python", {"command": "python check.py"}),
         lambda _: (1, "SyntaxError: invalid syntax")).error

@@ -651,8 +651,9 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
                     "markdown fences or surrounding triple quotes, fix the shown line, then "
                     "rerun one combined script.")
         elif "AssertionError" in tail:
-            hint = ("Check the failing input against the task's examples and stated rules. "
-                    "Remove any guessed extra expectation or correct the saved result, then "
+            hint = ("Check the failing input against the task's examples and stated rules by "
+                    "printing the actual value. If the saved result matches the rules, remove "
+                    "the guessed assertion instead of repeating the same expected value, then "
                     "rerun one combined verification script.")
         else:
             hint = ("Inspect the final exception and any failing input, correct the saved "
