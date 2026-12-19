@@ -49,6 +49,19 @@ python main.py --stop          # 停止实例并释放端口
 
 `main.py` 是 `harness/tools/cli.py` 的根目录入口，默认监听 `127.0.0.1:8767`。其余参数与说明见 [Web 控制台说明](harness/tools/web_chat/README.md)。
 
+## 单次命令行测试
+
+在仓库根目录直接传入提示词，会以无头模式运行一次对话并把最终回答打印到标准输出：
+
+```bash
+python main.py "用一句话说明这个仓库是做什么的"
+python main.py "列出当前目录文件" --workdir _temp/my_test
+```
+
+默认连接本机网关 `http://127.0.0.1:3425/v1`，模型为 `opencode-go/deepseek-v4.1-flash`（网关 `/v1/models` 中的实际 ID）。工具调用轨迹和 `[config]`/`[done]` 汇总写入标准错误，最终回答写入标准输出；运行成功退出码为 0，否则为 1。
+
+可用 `--base-url`、`--model`、`--workdir`、`--workspace` 覆盖默认值。不指定工作目录时，每次在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。参数若是已存在的文件路径，仍按原方式读取提示词文件并启动 Web 控制台。HarnessBench 三方对比评测仍由 `_temp/hbench_all_*/loop/trio_driver.py` 驱动，本命令用于 OI 单次复现与快速验证。
+
 ## 本地 SDK 与离线验证
 
 要求 Python 3.11+。在仓库根目录执行：

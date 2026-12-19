@@ -24,6 +24,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -35,6 +36,9 @@ if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8767
 DEFAULT_WORKSPACE = "_temp/web_chat"
+DEFAULT_PROMPT_BASE_URL = "http://127.0.0.1:3425/v1"
+DEFAULT_PROMPT_MODEL = "opencode-go/deepseek-v4.1-flash"
+DEFAULT_PROMPT_WORKSPACE = "_temp/cli_chat"
 MIN_PYTHON = (3, 11)
 
 OK = "[ok]"
@@ -305,6 +309,133 @@ def _create_prompt_workspace(prompt_path: Path, workdir: Path | None) -> Path:
     raise FileExistsError("could not allocate a unique prompt workspace")
 
 
+def _existing_prompt_file(value: str) -> Path | None:
+    """Treat the positional argument as a prompt file only when it names one.
+
+    A plain string such as ``python main.py "fix the bug"`` is an inline
+    one-shot prompt; an existing path keeps the legacy prompt-file launcher.
+    """
+    if not value or "\n" in value or "\r" in value:
+        return None
+    try:
+        candidate = Path(value).expanduser()
+        if candidate.is_symlink() or candidate.is_file():
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _inline_workspace(args: argparse.Namespace) -> Path:
+    """Resolve the tool workspace for a one-shot inline prompt."""
+    if args.workdir is not None and args.workspace is not None:
+        raise ValueError("choose either --workdir or --workspace with a prompt")
+    if args.workdir is not None or args.workspace is not None:
+        candidate = Path(args.workdir if args.workdir is not None
+                         else args.workspace).expanduser()
+        if args.workdir is None and not candidate.is_absolute():
+            candidate = ROOT / candidate
+        if candidate.is_symlink():
+            label = "workdir" if args.workdir is not None else "workspace"
+            raise ValueError(f"{label} must not be a symbolic link")
+        resolved = candidate.resolve()
+        resolved.mkdir(parents=True, exist_ok=True)
+        if not resolved.is_dir():
+            raise ValueError("workspace path is not a directory")
+        return resolved
+
+    base = ROOT / DEFAULT_PROMPT_WORKSPACE
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for suffix in range(1, 1_001):
+        name = f"run-{stamp}-{os.getpid()}" + ("" if suffix == 1 else f"-{suffix}")
+        candidate = base / name
+        try:
+            candidate.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return candidate.resolve()
+    raise OSError("could not allocate a unique CLI workspace")
+
+
+def _run_inline_prompt(prompt: str, args: argparse.Namespace,
+                       reasoning_effort: str) -> int:
+    """Run one prompt headlessly against the local gateway and print the answer."""
+    text = prompt.strip()
+    if not text:
+        print(f"{FAIL} prompt is empty")
+        return 2
+    try:
+        workspace = _inline_workspace(args)
+    except (OSError, ValueError) as exc:
+        print(f"{FAIL} {exc}")
+        return 2
+
+    from harness.tools.web_chat.server import ChatSession
+    from oi_core.transport import openai_chat_base
+
+    base_url = args.base_url or DEFAULT_PROMPT_BASE_URL
+    model = args.model or DEFAULT_PROMPT_MODEL
+    session = ChatSession(
+        workspace, model=model, base_url=base_url,
+        context_window=args.context_window,
+        compact_budget=args.compact_budget,
+        approval=args.approval,
+        reasoning_effort=reasoning_effort,
+        session_id=f"cli-{uuid4().hex[:8]}")
+    # A reused --workdir may carry a providers.json; one-shot tests still use
+    # the requested endpoint and model.
+    session.adapter.base_url = openai_chat_base(base_url)
+    session.adapter.model = model
+
+    original_on_event = session._on_event
+
+    def on_event(event: object) -> None:
+        kind = str(getattr(event, "kind", "") or "")
+        payload = dict(getattr(event, "payload", {}) or {})
+        if kind == "tool_started":
+            detail = " ".join(str(payload.get("arguments", "") or "").split())[:240]
+            print(f"[tool] {payload.get('name', '')} {detail}",
+                  file=sys.stderr, flush=True)
+        elif kind == "tool_completed":
+            print(f"[tool] {payload.get('name', '')} -> {payload.get('status', '')}",
+                  file=sys.stderr, flush=True)
+        original_on_event(event)
+
+    session._on_event = on_event
+    print(f"[config] base_url={session.adapter.base_url} "
+          f"model={session.adapter.model} workspace={workspace}",
+          file=sys.stderr, flush=True)
+    started = time.monotonic()
+    if not session.start_run(text):
+        print(f"{FAIL} prompt was not started; the session is busy or needs recovery",
+              file=sys.stderr)
+        session.close()
+        return 1
+    thread = session.thread
+    if thread is not None:
+        thread.join()
+    elapsed = time.monotonic() - started
+    final = ""
+    for item in reversed(session.messages):
+        if item.get("role") == "assistant":
+            content = str(item.get("content") or "")
+            if content.strip():
+                final = content
+                break
+    if final:
+        print(final)
+    status = session.status
+    print(f"[done] status={status} seconds={elapsed:.2f} "
+          f"input_tokens={getattr(session.adapter, 'input_tokens', 0)} "
+          f"output_tokens={getattr(session.adapter, 'output_tokens', 0)}",
+          file=sys.stderr, flush=True)
+    error = str(session.last_run.get("error") or "")
+    if error:
+        print(f"[error] {error}", file=sys.stderr)
+    session.close()
+    return 0 if status == "completed" else 1
+
+
 def run(args: argparse.Namespace) -> int:
     _load_local_env()
     host, port = args.host, args.port
@@ -316,12 +447,16 @@ def run(args: argparse.Namespace) -> int:
     )
     prompt_text: str | None = None
     prompt_path: Path | None = None
-    if args.prompt_path is not None:
+    prompt_file = (_existing_prompt_file(args.prompt)
+                   if args.prompt is not None else None)
+    if args.prompt is not None and not args.check and prompt_file is None:
+        return _run_inline_prompt(args.prompt, args, reasoning_effort)
+    if prompt_file is not None:
         if args.workdir is not None and args.workspace is not None:
             print(f"{FAIL} choose either --workdir or --workspace with a prompt")
             return 2
         try:
-            prompt_path, prompt_text = _read_prompt(args.prompt_path)
+            prompt_path, prompt_text = _read_prompt(prompt_file)
             requested_workdir = args.workdir
             if requested_workdir is None and args.workspace is not None:
                 requested_workdir = Path(args.workspace)
@@ -486,15 +621,19 @@ def _default_base_url() -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Launch the Oi web console (single instance per port).")
-    parser.add_argument("prompt_path", nargs="?", type=Path, metavar="PROMPT",
-                        help="UTF-8 prompt file to run automatically")
+        description="Launch the Oi web console (single instance per port), "
+                    "or run one inline PROMPT headlessly.")
+    parser.add_argument("prompt", nargs="?", type=str, metavar="PROMPT",
+                        help="inline prompt text for a one-shot run, or a UTF-8 "
+                             "prompt file path to launch the web console")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--workspace", type=Path, default=None,
                         help="session root; legacy alias for --workdir with PROMPT")
     parser.add_argument("--workdir", type=Path, default=None,
-                        help="exact tool workspace for PROMPT (default: sibling directory)")
+                        help="exact tool workspace for PROMPT (inline default: "
+                             "a unique _temp/cli_chat run; file default: sibling "
+                             "directory)")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--reasoning", default=None,
