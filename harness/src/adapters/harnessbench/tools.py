@@ -155,7 +155,7 @@ BATCH_FILE_SPECS = {
 }
 PYTHON_SPEC = ToolSpec("run_python", input_contract=ToolInputContract(_RunPythonInput),
                        effect=ToolEffect.WRITE,
-                       capabilities=("shell.exec",),
+                       capabilities=("shell.exec", "filesystem.write"),
                        max_output_chars=_PYTHON_PAGE + 1000)
 RECYCLE_SPEC = ToolSpec("recycle_file", input_contract=ToolInputContract(_PathInput), **_WRITE)
 RECYCLE_GUIDANCE = (

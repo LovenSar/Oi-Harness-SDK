@@ -968,3 +968,58 @@ def test_catalog_dispatch_and_stale_batch_snapshot(tmp_path):
     write = ToolCall("w", "write_file", {"path": "core.py", "content": "new"})
     assert dispatch["write_file"](write).status == "failed"
     assert path.read_bytes() == b"changed"
+
+
+def test_successful_python_patch_allows_retry_with_new_diagnostic():
+    from oi_core.contracts import ModelResponse, RunStatus, ToolResult
+    from oi_core.engine.runtime import AgentRuntime
+    from oi_core.policy import AllowAllPolicy
+
+    script = [
+        [ToolCall("c1", "run_python", {"command": "python check.py"})],
+        [ToolCall("c2", "run_python", {"command": "python patch.py"})],
+        [ToolCall("c3", "run_python", {"command": "python check.py"})],
+        [],
+    ]
+    failures = iter([
+        ToolResult("c1", "run_python", "AssertionError: A", status="failed",
+                   error="Python exited with 1", exit_code=1),
+        ToolResult("c3", "run_python", "AssertionError: B", status="failed",
+                   error="Python exited with 1", exit_code=1),
+    ])
+
+    class Executor:
+        def execute(self, call):
+            if call.id == "c2":
+                return ToolResult(call.id, call.name, "patched", exit_code=0)
+            return next(failures)
+
+    class Model:
+        output_token_limit = 100
+
+        def __init__(self):
+            self.calls = 0
+
+        def estimate_request_tokens(self, messages, output_tokens=0):
+            return 10
+
+        def complete(self, messages):
+            return self.complete_with_context(messages, None)
+
+        def complete_with_context(self, messages, request_context):
+            self.calls += 1
+            calls = tuple(script[self.calls - 1])
+            if request_context is not None and request_context.reserve_attempt:
+                request_context.reserve_attempt()
+            return ModelResponse(text="" if calls else "done", tool_calls=calls,
+                                 history_items=({"role": "assistant", "content": ""},))
+
+        def format_tool_results(self, results):
+            return ({"role": "user", "content": "result"},)
+
+    model = Model()
+    runtime = AgentRuntime(model, Executor(), [], policy=AllowAllPolicy(),
+                           tool_specs={PYTHON_SPEC.name: PYTHON_SPEC}, max_turns=4)
+    result = runtime.run()
+    assert result.status == RunStatus.COMPLETED
+    assert model.calls == 4
