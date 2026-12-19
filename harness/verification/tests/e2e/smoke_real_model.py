@@ -24,10 +24,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-# 允许从 tests/e2e/ 直接运行：把仓库根加入导入路径。
+# 允许从 tests/e2e/ 直接运行：加入内核源码与仓库根导入路径。
 REPO_ROOT = Path(__file__).resolve().parents[4]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+for entry in (REPO_ROOT, REPO_ROOT / "harness" / "src"):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
 
 from oi_core.budget import estimate_request_tokens  # noqa: E402
 from oi_core.contracts import (  # noqa: E402
@@ -46,7 +47,7 @@ from oi_core.tools import TOOL_SPECS  # noqa: E402
 # ── 固定场景配置（照抄规格 1.1，不改判据）─────────────────────────────────────
 
 BASE_URL = "http://127.0.0.1:3425/v1"
-MODEL_NAME = "group/auto-balance"
+MODEL_NAME = "opencode-go/deepseek-v4.1-flash"
 SECRET_TEXT = "SMOKE-SECRET-20261126-7f3a9c21be44"
 TASK_INSTRUCTION = "读取 secret.txt，把文件内容原样作为最终答复。"
 RUN_COUNT = 3

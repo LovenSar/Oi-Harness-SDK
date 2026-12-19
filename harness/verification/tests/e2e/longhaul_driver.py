@@ -5,7 +5,7 @@
 共用入口。
 
 运行约束（照 5.1 / 5.6，会被核脚本检查）：
-- 真端点 ``http://127.0.0.1:3425/v1``、模型 ``group/auto-balance``；端点不可用即停报，
+- 真端点 ``http://127.0.0.1:3425/v1``、模型 ``opencode-go/deepseek-v4.1-flash``；端点不可用即停报，
   不换假模型、不换模型；
 - 单会话、单库：不重置会话、不恢复复位、不清上下文、不中途重建库；
 - 不空转、不反复读同一文件拖时间；driver 不代写笔记、不代答探针。
@@ -83,7 +83,7 @@ from longhaul_workspace import (  # noqa: E402
 # ── 固定端点与模型（不许替换）──────────────────────────────────────────────────
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:3425/v1"
-DEFAULT_MODEL = "group/auto-balance"
+DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash"
 HTTP_TIMEOUT_SECONDS = 120
 MAX_RATE_LIMIT_WAIT_SECONDS = 30
 MAX_MODEL_TOKENS = 50_000_000

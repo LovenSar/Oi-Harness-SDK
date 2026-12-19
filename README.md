@@ -88,7 +88,7 @@ python harness/tools/arch_guard.py
 python harness/tools/verify_package.py
 ```
 
-模型协议实现在 `harness/src/adapters/model/`。实际 provider、模型及密钥通过本地配置或环境变量选择，密钥不入库。离线测试使用模拟模型与工具，不要求访问外部模型服务。
+模型协议实现在 `harness/src/adapters/model/`。实际 provider、模型及密钥通过本地配置或环境变量选择，密钥不入库。需要调用大模型的 CLI、Promptfoo 和端到端测试使用默认本机网关 `http://127.0.0.1:3425/v1` 与模型 `opencode-go/deepseek-v4.1-flash`；纯内核、传输层和界面契约测试使用模拟模型，保持离线运行。
 
 知识库构建与检索入口：
 

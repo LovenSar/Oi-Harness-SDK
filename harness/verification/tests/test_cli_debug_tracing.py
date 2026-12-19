@@ -13,7 +13,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
+from harness.tools import cli as launcher
 from harness.tools.langfuse_trace import (
     LangfuseTrace,
     TraceConfig,
@@ -23,6 +25,8 @@ from harness.tools.langfuse_trace import (
 ROOT = Path(__file__).resolve().parents[3]
 PROVIDER = ROOT / "harness" / "tools" / "promptfoo" / "provider.py"
 CONFIG = ROOT / "harness" / "tools" / "promptfoo" / "promptfooconfig.yaml"
+SMOKE_TOKEN = "TRACE_SMOKE_OK"
+SMOKE_PROMPT = f"请只回复这串校验词，不要调用任何工具，不要添加其他内容：{SMOKE_TOKEN}"
 
 
 class _LoopbackServer(ThreadingHTTPServer):
@@ -64,45 +68,6 @@ def _start_collector(recorder: _Recorder):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
-
-
-def _start_provider():
-    state = {"prompts": []}
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            return
-
-        def do_GET(self):
-            if self.path == "/v1/models":
-                _json_response(self, 200, {"data": [{
-                    "id": "prompt-test-model", "context_length": 8192,
-                    "max_output_tokens": 1024, "tool_call": False,
-                }]})
-                return
-            _json_response(self, 404, {"error": "not found"})
-
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length) or b"{}")
-            if self.path != "/v1/chat/completions":
-                _json_response(self, 404, {"error": "not found"})
-                return
-            messages = payload.get("messages") or []
-            prompt = next((str(item.get("content") or "")
-                           for item in reversed(messages)
-                           if item.get("role") == "user"), "")
-            state["prompts"].append(prompt)
-            _json_response(self, 200, {
-                "choices": [{"message": {"role": "assistant",
-                                          "content": "TRACE_SMOKE_OK"},
-                             "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 7, "completion_tokens": 2},
-            })
-    server = _LoopbackServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, thread, state, f"http://127.0.0.1:{server.server_port}/v1"
 
 
 def _safe_child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -216,13 +181,11 @@ class InlineTraceCliTests(unittest.TestCase):
     def test_cli_exports_trace_when_otel_environment_is_set(self):
         collector_state = _Recorder()
         collector, collector_thread = _start_collector(collector_state)
-        provider, provider_thread, state, base_url = _start_provider()
         try:
             endpoint = f"http://127.0.0.1:{collector.server_port}/v1/traces"
             with tempfile.TemporaryDirectory() as temporary:
                 command = [
-                    sys.executable, str(ROOT / "main.py"), "trace smoke prompt",
-                    "--base-url", base_url, "--model", "prompt-test-model",
+                    sys.executable, str(ROOT / "main.py"), SMOKE_PROMPT,
                     "--workdir", str(Path(temporary) / "work"), "--no-browser",
                 ]
                 finished = subprocess.run(
@@ -233,11 +196,14 @@ class InlineTraceCliTests(unittest.TestCase):
                         "OI_TRACE_USER_ID": "promptfoo-user",
                     }),
                     capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=60)
+                    errors="replace", timeout=180)
                 self.assertEqual(finished.returncode, 0, finished.stderr)
-                self.assertIn("TRACE_SMOKE_OK", finished.stdout)
+                self.assertIn(SMOKE_TOKEN, finished.stdout)
                 self.assertIn("[trace] exported trace_id=", finished.stderr)
-                self.assertEqual(state["prompts"], ["trace smoke prompt"])
+                self.assertIn(
+                    f"[config] base_url={launcher.DEFAULT_PROMPT_BASE_URL} "
+                    f"model={launcher.DEFAULT_PROMPT_MODEL}",
+                    finished.stderr)
             self.assertEqual(len(collector_state.requests), 1)
             request = collector_state.requests[0]
             self.assertEqual(request["path"], "/v1/traces")
@@ -248,20 +214,28 @@ class InlineTraceCliTests(unittest.TestCase):
             self.assertIn("oi.model", names)
             root = next(span for span in spans if span["name"] == "oi.cli")
             attrs = _attributes(root)
-            self.assertEqual(attrs["langfuse.trace.input"], "trace smoke prompt")
+            self.assertEqual(attrs["langfuse.trace.input"], SMOKE_PROMPT)
             self.assertEqual(attrs["langfuse.user.id"], "promptfoo-user")
             self.assertEqual(attrs["langfuse.trace.metadata.status"], "completed")
-            generation = next(span for span in spans if span["name"] == "oi.model")
-            gen_attrs = _attributes(generation)
-            self.assertEqual(gen_attrs["langfuse.observation.type"], "generation")
-            self.assertIn("trace smoke prompt", gen_attrs["langfuse.observation.input"])
-            self.assertIn("TRACE_SMOKE_OK", gen_attrs["langfuse.observation.output"])
+            self.assertEqual(attrs["langfuse.trace.metadata.model"],
+                             launcher.DEFAULT_PROMPT_MODEL)
+            generations = [span for span in spans
+                           if _attributes(span).get("langfuse.observation.type")
+                           == "generation"]
+            self.assertTrue(generations)
+            self.assertTrue(any(
+                SMOKE_PROMPT in _attributes(span)["langfuse.observation.input"]
+                for span in generations))
+            self.assertTrue(any(
+                SMOKE_TOKEN in _attributes(span)["langfuse.observation.output"]
+                for span in generations))
+            self.assertTrue(all(
+                _attributes(span)["langfuse.observation.model.name"]
+                == launcher.DEFAULT_PROMPT_MODEL for span in generations))
         finally:
-            for server, thread in ((provider, provider_thread),
-                                   (collector, collector_thread)):
-                server.shutdown()
-                server.server_close()
-                thread.join(timeout=5)
+            collector.shutdown()
+            collector.server_close()
+            collector_thread.join(timeout=5)
 
 
 class PromptfooProviderTests(unittest.TestCase):
@@ -289,26 +263,41 @@ class PromptfooProviderTests(unittest.TestCase):
         self.assertIn('"{{prompt}}"', text)
         self.assertIn("OI_PROMPTFOO_OK", text)
 
+    @staticmethod
+    def _default_model_environment() -> dict[str, str]:
+        skipped = {
+            "LANGFUSE_TRACING_ENABLED",
+            "OI_PROMPTFOO_BASE_URL", "OI_PROMPTFOO_MODEL",
+            "OI_PROMPTFOO_WORKDIR",
+        }
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in skipped}
+        environment["LANGFUSE_TRACING_ENABLED"] = "false"
+        return environment
+
+    def _assert_real_model_usage(self, result: dict) -> None:
+        self.assertNotIn("error", result)
+        self.assertIn(SMOKE_TOKEN, result["output"])
+        usage = result["tokenUsage"]
+        self.assertEqual(set(usage), {"prompt", "completion", "total"})
+        self.assertTrue(all(isinstance(value, int) and value >= 0
+                            for value in usage.values()))
+        self.assertEqual(usage["total"], usage["prompt"] + usage["completion"])
+        self.assertGreater(usage["total"], 0)
+        self.assertEqual(result["metadata"]["exit_code"], 0)
+        self.assertIn(
+            f"[config] base_url={launcher.DEFAULT_PROMPT_BASE_URL} "
+            f"model={launcher.DEFAULT_PROMPT_MODEL}",
+            result["metadata"]["stderr_tail"])
+
     def test_call_api_runs_main_cli_and_reports_usage(self):
-        provider, provider_thread, state, base_url = _start_provider()
-        try:
-            with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.dict(os.environ, self._default_model_environment(),
+                                 clear=True):
                 result = self.provider.call_api(
-                    "provider smoke prompt",
-                    {"config": {
-                        "baseUrl": base_url, "model": "prompt-test-model",
-                        "workdir": str(Path(temporary) / "work"),
-                    }}, {})
-            self.assertNotIn("error", result)
-            self.assertIn("TRACE_SMOKE_OK", result["output"])
-            self.assertEqual(result["tokenUsage"],
-                             {"prompt": 7, "completion": 2, "total": 9})
-            self.assertEqual(result["metadata"]["exit_code"], 0)
-            self.assertEqual(state["prompts"], ["provider smoke prompt"])
-        finally:
-            provider.shutdown()
-            provider.server_close()
-            provider_thread.join(timeout=5)
+                    SMOKE_PROMPT,
+                    {"config": {"workdir": str(Path(temporary) / "work")}}, {})
+        self._assert_real_model_usage(result)
 
     @unittest.skipUnless(
         (ROOT / "_temp" / "oi-promptfoo" / "node_modules" / "promptfoo"
@@ -317,33 +306,24 @@ class PromptfooProviderTests(unittest.TestCase):
     def test_promptfoo_python_wrapper_protocol(self):
         wrapper = (ROOT / "_temp" / "oi-promptfoo" / "node_modules" / "promptfoo"
                    / "dist" / "src" / "python" / "wrapper.py")
-        provider, provider_thread, _state, base_url = _start_provider()
-        try:
-            with tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                input_path, output_path = base / "in.json", base / "out.json"
-                input_path.write_text(json.dumps([
-                    "wrapper smoke prompt",
-                    {"config": {
-                        "baseUrl": base_url, "model": "prompt-test-model",
-                        "workdir": str(base / "work"),
-                    }},
-                    {},
-                ]), encoding="utf-8")
-                finished = subprocess.run(
-                    [sys.executable, str(wrapper), str(PROVIDER), "call_api",
-                     str(input_path), str(output_path)],
-                    cwd=ROOT, env=_safe_child_env(),
-                    capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=60)
-                self.assertEqual(finished.returncode, 0, finished.stderr)
-                wrapped = json.loads(output_path.read_text(encoding="utf-8"))
-            self.assertEqual(wrapped["type"], "final_result")
-            self.assertIn("TRACE_SMOKE_OK", wrapped["data"]["output"])
-        finally:
-            provider.shutdown()
-            provider.server_close()
-            provider_thread.join(timeout=5)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            input_path, output_path = base / "in.json", base / "out.json"
+            input_path.write_text(json.dumps([
+                SMOKE_PROMPT,
+                {"config": {"workdir": str(base / "work")}},
+                {},
+            ]), encoding="utf-8")
+            finished = subprocess.run(
+                [sys.executable, str(wrapper), str(PROVIDER), "call_api",
+                 str(input_path), str(output_path)],
+                cwd=ROOT, env=_safe_child_env(),
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=180)
+            self.assertEqual(finished.returncode, 0, finished.stderr)
+            wrapped = json.loads(output_path.read_text(encoding="utf-8"))
+        self.assertEqual(wrapped["type"], "final_result")
+        self._assert_real_model_usage(wrapped["data"])
 
 
 if __name__ == "__main__":
