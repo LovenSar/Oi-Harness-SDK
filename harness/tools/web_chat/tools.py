@@ -301,8 +301,9 @@ class WebToolExecutor:
                     TOOL_SPECS["read_file"].max_output_chars)
         text = path.read_text(encoding="utf-8", errors="replace")
         if len(text) > limit:
-            footer = (f"\n[output truncated: {len(text)} chars total; limit {limit} "
-                      "chars. Use bash head/tail/sed for later sections.]")
+            footer = (f"\n[output truncated: file has {len(text)} chars, read_file "
+                      f"shows at most {limit} from the start and cannot page forward. "
+                      "Use bash head/tail/sed for later sections.]")
             if len(footer) < limit:
                 text = text[:limit - len(footer)] + footer
             else:
