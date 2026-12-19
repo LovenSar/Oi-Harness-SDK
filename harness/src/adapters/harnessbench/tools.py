@@ -167,8 +167,11 @@ PYTHON_GUIDANCE = (
     "change is small, start with one run_python script that reads the inputs, writes the result, "
     "and verifies it in the same call; do not spend separate replies on list_dir, write_file, or "
     "edit_text. If the target file is unknown, one discovery script can list the project and "
-    "print its small files, then the next script writes and verifies the change. Base checks on "
-    "the task's examples and stated rules, not guessed extra numeric expectations. Call list_dir "
+    "print its small files with their full contents, then the next script applies the change "
+    "and runs the final checks in the same call. Send plain Python source only; no markdown "
+    "fences or surrounding triple quotes. Base checks on the task's examples and stated rules, "
+    "not guessed extra numeric expectations; use small deterministic inputs and never run "
+    "timing or stress loops. Call list_dir "
     "only when a path is unknown. Commands can be python file.py, "
     "python -c \"...\", or Python source starting with import, from, print(), open(), a variable "
     "assignment, def, a multiline for loop with one loop variable, or a multiline with open(...) "
@@ -185,6 +188,10 @@ _SOURCE_START = re.compile(
 )
 _EDIT_READ = "Use read_file or find_text on the current version first. A run_python read does not count."
 _WRITE_READ = "Before replacing an existing file, read it in full with read_file. A run_python read does not count."
+_RUN_PYTHON_RECOVERY = (" Or use one run_python script that reads the file, applies the change, "
+                        "and verifies it in the same call.")
+_EDIT_READ_RUNTIME = _EDIT_READ + _RUN_PYTHON_RECOVERY
+_WRITE_READ_RUNTIME = _WRITE_READ + _RUN_PYTHON_RECOVERY
 _EXISTS = "File already exists. Use read_file before editing. 'missing' is only for creating a new file."
 _STALE = "Version mismatch. Read the current file"
 _PARTIAL = "Partial read. Use edit_text or read the entire small file"
@@ -200,7 +207,8 @@ def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
         return {PYTHON_GUIDANCE: "python_form", _QUOTING: "python_quoting"}.get(error)
     if tool not in ("edit_text", "write_file") or status != "failed":
         return None
-    if error == (_EDIT_READ if tool == "edit_text" else _WRITE_READ):
+    if error in ((_EDIT_READ, _EDIT_READ_RUNTIME) if tool == "edit_text"
+                 else (_WRITE_READ, _WRITE_READ_RUNTIME)):
         return "read_required"
     if tool == "write_file" and error == _PARTIAL:
         return "partial_read"
@@ -441,7 +449,7 @@ class FixtureTools:
                 with path.open("rb") as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() != args["expected_sha256"]:
                         raise ValueError(_STALE)
-            raise ValueError(_EDIT_READ if call.name == "edit_text" else _WRITE_READ)
+            raise ValueError(_EDIT_READ_RUNTIME if call.name == "edit_text" else _WRITE_READ_RUNTIME)
         version, complete = observed
         if args.get("expected_sha256", version) != version:
             raise ValueError(_STALE)
@@ -634,6 +642,14 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         elif "PermissionError:" in tail or "ModuleNotFoundError:" in tail:
             hint = ("Check the sandbox capabilities. Use a supported in-process check "
                     "or report what could not be verified.")
+        elif any(name in tail for name in ("SyntaxError:", "IndentationError:", "TabError:")):
+            hint = ("Syntax error in the submitted script. Send plain Python source without "
+                    "markdown fences or surrounding triple quotes, fix the shown line, then "
+                    "rerun one combined script.")
+        elif "AssertionError" in tail:
+            hint = ("Check the failing input against the task's examples and stated rules. "
+                    "Remove any guessed extra expectation or correct the saved result, then "
+                    "rerun one combined verification script.")
         else:
             hint = ("Inspect the final exception and any failing input, correct the saved "
                     "result or a wrong expectation, then rerun one combined verification script.")

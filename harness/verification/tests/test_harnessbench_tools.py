@@ -209,6 +209,8 @@ def test_known_write_failures_do_not_open_or_register_file(tmp_path, monkeypatch
         result = _run(tools, op, **args)
     assert result.status == "failed" and not result.side_effect_unknown
     assert fixture_failure_reason(op, result.status, result.error) == reason
+    if reason == "read_required":
+        assert "Or use one run_python script that reads the file" in result.error
     assert _run(tools, "write_file", content="blocked").status == "failed"
     assert path.read_bytes() == b"initial"
     assert _run(tools, "read_file").status == "completed"
@@ -710,6 +712,7 @@ def test_unknown_interpreter_forms_are_rejected(source):
     ("Python sandbox limit: fuel exhausted", "unverified"),
     ("AssertionError: boundary mismatch", "failing input"),
     ("ModuleNotFoundError: unavailable", "sandbox capabilities"),
+    ("SyntaxError: unexpected EOF while parsing", "without markdown fences or surrounding triple quotes"),
 ])
 def test_large_python_failure_preserves_last_diagnostic(tail, hint):
     call = ToolCall("check", "run_python", {"command": "python check.py"})
@@ -788,9 +791,19 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
     assert "needs no separate read_file call" in guide
     assert "Verify the saved change separately after a file-tool edit" in guide
     assert "one discovery script can list the project and print its small files" in guide
+    assert "print its small files with their full contents" in guide
+    assert "applies the change and runs the final checks in the same call" in guide
+    assert "Send plain Python source only; no markdown fences or surrounding triple quotes" in guide
+    assert "small deterministic inputs and never run timing or stress loops" in guide
     assert "Base checks on the task's examples and stated rules" in guide
     assert "rerun one combined verification script" in run_python(
         ToolCall("check", "run_python", {"command": "python check.py"}), lambda _: (1, "AssertionError")).error
+    assert "Check the failing input" in run_python(
+        ToolCall("check", "run_python", {"command": "python check.py"}),
+        lambda _: (1, "AssertionError: boundary mismatch")).error
+    assert "Syntax error in the submitted script" in run_python(
+        ToolCall("check", "run_python", {"command": "python check.py"}),
+        lambda _: (1, "SyntaxError: invalid syntax")).error
     for name in ("edit_text", "write_file"):
         fn = next(s["function"] for s in schemas if s["function"]["name"] == name)
         assert "write and verify with one run_python script instead" in fn["description"]
