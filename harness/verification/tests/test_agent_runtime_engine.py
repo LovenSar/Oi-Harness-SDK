@@ -690,6 +690,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
 
         class Agent:
             last_reasoning = ""
+            LLM_MAX_TOKENS = 64
 
             @staticmethod
             def llm(_messages, cancel_event=None, attempt_guard=None):

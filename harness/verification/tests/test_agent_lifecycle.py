@@ -165,9 +165,9 @@ class AgentLifecycleTests(unittest.TestCase):
         try:
             self.assertEqual(agent.read_task()["questions"][0]["id"], "flag")
             redirect = agent.submit_flag("flag{a1b2c3d4e5f6}", "flag")
-            # 平台提交已交还模型：底座只说明不代提交，要求自行调用端点。
-            self.assertIn("does not model platform submission", redirect)
-            self.assertIn("Submit it yourself", redirect)
+            # 平台提交已交还模型：底座只说明不代提交，要求记录证据支持的答案。
+            self.assertIn("Worker submission is disabled", redirect)
+            self.assertIn("record_answer", redirect)
             self.assertIn("disabled", agent.mcp_call("get_instance"))
         finally:
             agent.set_runtime_task(None)

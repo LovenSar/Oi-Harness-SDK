@@ -18,7 +18,7 @@ from oi_core.engine.intent import ResponseIntent, classify_response
 class CTFDomainAdapterTests(unittest.TestCase):
     def make_model(self, reply, calls, read_only_tools=frozenset({"read_file", "kb_search"})):
         return CTFModelAdapter(lambda _messages: (reply, None), lambda _text: calls,
-                               read_only_tools=read_only_tools)
+                               read_only_tools=read_only_tools, max_output_tokens=64)
 
     def test_keeps_all_tool_calls_and_provider_ids(self):
         model = self.make_model("array", [
@@ -140,7 +140,10 @@ class CTFDomainAdapterTests(unittest.TestCase):
             cancel_event.set()
             return "", "[CANCELLED]"
 
-        model = CTFModelAdapter(complete, lambda _text: [], read_only_tools=frozenset())
+        model = CTFModelAdapter(
+            complete, lambda _text: [], read_only_tools=frozenset(),
+            max_output_tokens=64,
+        )
 
         class EmptyTools:
             def execute(self, _call):

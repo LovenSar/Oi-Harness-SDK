@@ -14,6 +14,16 @@ from oi_core.engine import AgentRuntime
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.policy import AllowAllPolicy
 
+_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _child_env(**overrides):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+        str(_ROOT / "harness" / "src"), env.get("PYTHONPATH", ""))))
+    env.update(overrides)
+    return env
+
 
 class _Tools:
     def execute(self, call):
@@ -46,32 +56,33 @@ class _Backup:
 
 
 class FallbackConfigTests(unittest.TestCase):
-    def test_default_fallback_targets_the_local_balance_gateway(self):
-        environ = champion_agent._fallback_environ()
-        self.assertEqual(environ["LLM_BASE_URL"], "http://127.0.0.1:3425")
-        self.assertEqual(environ["LLM_MODEL"], "group/auto-balance")
-        self.assertTrue(environ["LLM_API_KEY"])
+    def test_fallback_is_optional_until_explicitly_configured(self):
+        environment = _child_env(CTF_ROUTER_MANAGED_SUBMISSION="1")
+        for name in ("LLM_FALLBACK_BASE_URL", "LLM_FALLBACK_MODEL"):
+            environment.pop(name, None)
+        output = subprocess.check_output(
+            [sys.executable, "-c",
+             "from adapters.ctf import champion_agent as a; "
+             "print(a.LLM_FALLBACK_BASE_URL); print(a.LLM_FALLBACK_MODEL)"],
+            cwd=str(_ROOT), env=environment, text=True)
+        self.assertEqual(output.splitlines(), ["", ""])
 
     def test_fallback_threshold_is_configurable_by_environment(self):
-        root = Path(__file__).resolve().parents[3]
-        environment = dict(os.environ)
-        environment["LLM_FALLBACK_THRESHOLD"] = "5"
+        environment = _child_env(LLM_FALLBACK_THRESHOLD="5")
         output = subprocess.check_output(
             [sys.executable, "-c",
              "from adapters.ctf import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
-            cwd=str(root), env=environment, text=True)
+            cwd=str(_ROOT), env=environment, text=True)
         self.assertEqual(output.strip(), "5")
 
     def test_invalid_threshold_uses_default_and_non_positive_is_clamped(self):
-        root = Path(__file__).resolve().parents[3]
         for raw_value, expected in (("invalid", "3"), ("0", "1"), ("-2", "1")):
-            environment = dict(os.environ)
-            environment["LLM_FALLBACK_THRESHOLD"] = raw_value
+            environment = _child_env(LLM_FALLBACK_THRESHOLD=raw_value)
             with self.subTest(raw_value=raw_value):
                 output = subprocess.check_output(
                     [sys.executable, "-c",
                      "from adapters.ctf import champion_agent; print(champion_agent.LLM_FALLBACK_THRESHOLD)"],
-                    cwd=str(root), env=environment, text=True)
+                    cwd=str(_ROOT), env=environment, text=True)
                 self.assertEqual(output.strip(), expected)
 
     def test_broker_entries_are_removed_from_the_fallback_overlay(self):
