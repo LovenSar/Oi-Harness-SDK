@@ -453,6 +453,29 @@ def test_openai_streaming_and_base_url_normalization(web_chat_server):
         assert deltas == [("reasoning", "step 1"), ("content", "hi"), ("content", " there")]
 
 
+def test_openai_omits_prior_reasoning_and_tool_error_from_wire(web_chat_server):
+    base, state = web_chat_server
+    messages = [
+        {"role": "user", "content": "inspect"},
+        {"role": "assistant", "content": "", "reasoning_content": "private reasoning",
+         "tool_calls": [{"id": "c1", "type": "function",
+                         "function": {"name": "list_dir", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "failed", "is_error": True},
+    ]
+    with patch("urllib.request.getproxies", return_value={}):
+        adapter = OpenAIChatAdapter(base_url=base, model="m", stream=True, api_key="k1")
+        adapter.complete(messages)
+
+    posts = [raw for method, path, _headers, raw in state["requests"]
+             if method == "POST" and path == "/v1/chat/completions"]
+    wire = loads(posts[-1])["messages"]
+    assert wire[1]["role"] == "assistant"
+    assert "reasoning_content" not in wire[1]
+    assert "is_error" not in wire[2]
+    assert messages[1]["reasoning_content"] == "private reasoning"
+    assert messages[2]["is_error"] is True
+
+
 def test_openai_missing_and_non_sequential_tool_call_indices(web_chat_server):
     base, _ = web_chat_server
     with patch("urllib.request.getproxies", return_value={}):

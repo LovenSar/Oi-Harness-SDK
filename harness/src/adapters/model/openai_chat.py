@@ -1054,12 +1054,16 @@ class OpenAIChatAdapter:
             ceiling = self.capabilities.max_output_tokens if self.capabilities else None
             if ceiling:
                 requested = min(requested, ceiling)
-            # The journal may include a failure marker for Messages. Chat
-            # Completions has no such tool field. Strip it only from the wire copy.
+            # The journal keeps is_error and prior reasoning for display, but
+            # Chat Completions has neither tool field nor need for earlier
+            # reasoning_content, and some providers reject it on input.
+            # Strip both only from the wire copy.
             wire = [dict(item) for item in messages]
             for item in wire:
                 if item.get("role") == "tool":
                     item.pop("is_error", None)
+                elif item.get("role") == "assistant":
+                    item.pop("reasoning_content", None)
             payload: dict[str, Any] = {
                 "model": self.model,
                 "messages": wire,
