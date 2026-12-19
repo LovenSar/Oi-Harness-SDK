@@ -210,7 +210,7 @@ def test_known_write_failures_do_not_open_or_register_file(tmp_path, monkeypatch
     assert result.status == "failed" and not result.side_effect_unknown
     assert fixture_failure_reason(op, result.status, result.error) == reason
     if reason == "read_required":
-        assert "Or use one run_python script that reads the file" in result.error
+        assert "Or combine the read, change, and verification in one run_python call" in result.error
     assert _run(tools, "write_file", content="blocked").status == "failed"
     assert path.read_bytes() == b"initial"
     assert _run(tools, "read_file").status == "completed"
@@ -795,29 +795,30 @@ def test_independent_reads_hint_only_when_python_is_available(continuous, recycl
     assert "Verify the saved change separately" in guide
 
 
-def test_python_guidance_allows_one_script_for_small_known_tasks():
+def test_python_guidance_is_generic_and_input_independent():
     directory = ToolSpec("list_dir", ("path",), read_only=True)
     _, _, plain = fixture_catalog(directory)
     _, schemas, guide = fixture_catalog(directory, python=True)
     run = next(s["function"] for s in schemas if s["function"]["name"] == "run_python")
-    assert run["description"].startswith("Use run_python(command) for small tasks and checks.")
-    assert "start with one run_python script that reads the inputs" in run["description"]
-    assert "do not spend separate replies on list_dir, write_file, or edit_text" in run["description"]
-    assert "start with one run_python script" not in plain
-    assert guide.count("start with one run_python script") == 1
-    assert "Call list_dir only when a path is unknown" in guide
+    assert run["description"].startswith(
+        "Use run_python(command) to execute Python for computation, file processing, and verification.")
+    assert "Choose the tool sequence from the request's goal" in run["description"]
+    assert "use other file tools when their semantics fit better" in run["description"]
+    assert "Keep only the output needed to complete or verify the result" in guide
+    assert "run_python output is truncated" in guide
+    assert "Verify against the task's stated rules and examples" in guide
+    assert "use small deterministic inputs, and avoid timing or stress loops" in guide
+    assert "preserve exact tokens and punctuation" in guide
+    assert "Call list_dir only when a path is unknown" not in guide
     assert "edit_text and write_file require a prior file-tool read" in guide
     assert "needs no separate read_file call" in guide
     assert "Verify the saved change separately after a file-tool edit" in guide
-    assert "one discovery script can list the project paths and sizes" in guide
-    assert "print full contents for small files and only matching lines for larger documents" in guide
-    assert "run_python output is truncated" in guide
-    assert "applies the change and runs the final checks in the same call" in guide
-    assert "Send plain Python source only; no markdown fences or surrounding triple quotes" in guide
-    assert "small deterministic inputs and never run timing or stress loops" in guide
-    assert "print the full matching source lines and compare the exact tokens" in guide
-    assert "a sentence regex ending at a period splits decimal numbers" in guide
-    assert "Base checks on the task's examples and stated rules" in guide
+    for forbidden in (
+        "documentation", "decimal numbers", "sentence regex", "small tasks",
+        "when the task names the files", "one discovery script",
+        "do not spend separate replies",
+    ):
+        assert forbidden not in guide.lower()
     assert "rerun one combined verification script" in run_python(
         ToolCall("check", "run_python", {"command": "python check.py"}), lambda _: (1, "AssertionError")).error
     assert "Check the failing input" in run_python(
@@ -828,11 +829,11 @@ def test_python_guidance_allows_one_script_for_small_known_tasks():
         lambda _: (1, "SyntaxError: invalid syntax")).error
     for name in ("edit_text", "write_file"):
         fn = next(s["function"] for s in schemas if s["function"]["name"] == name)
-        assert "write and verify with one run_python script instead" in fn["description"]
+        assert "Prefer one run_python call that applies and verifies the request" in fn["description"]
     _, plain_schemas, _ = fixture_catalog(directory)
     for name in ("edit_text", "write_file"):
         fn = next(s["function"] for s in plain_schemas if s["function"]["name"] == name)
-        assert "one run_python script instead" not in fn["description"]
+        assert "Prefer one run_python call" not in fn["description"]
 
 
 def test_search_scans_beyond_batch_previews_without_authorizing_full_replacement(tmp_path):

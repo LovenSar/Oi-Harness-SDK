@@ -170,28 +170,22 @@ GUIDANCE = (
     "write_file creates files or replaces small files you have read in full."
 )
 PYTHON_GUIDANCE = (
-    "Use run_python(command) for small tasks and checks. When the task names the files and the "
-    "change is small, start with one run_python script that reads the inputs, writes the result, "
-    "and verifies it in the same call; do not spend separate replies on list_dir, write_file, or "
-    "edit_text. If the target file is unknown, one discovery script can list the project paths "
-    "and sizes, then print full contents for small files and only matching lines for larger "
-    "documents; run_python output is truncated, so do not dump several large files in one call. "
-    "After discovery, the next script applies the change and runs the final checks in the same "
-    "call. Send plain Python source only; no markdown "
-    "fences or surrounding triple quotes. Base checks on the task's examples and stated rules, "
-    "not guessed extra numeric expectations; use small deterministic inputs and never run "
-    "timing or stress loops. When a script extracts values from documentation or text, print "
-    "the full matching source lines and compare the exact tokens before writing; a sentence "
-    "regex ending at a period splits decimal numbers. Call list_dir "
-    "only when a path is unknown. Commands can be python file.py, "
-    "python -c \"...\", or Python source starting with import, from, print(), open(), a variable "
-    "assignment, def, a multiline for loop with one loop variable, a multiline with open(...) "
-    "as f: block, or try/if/while/class blocks. Only Python is supported; inside a script, "
-    "discover files with Python pathlib. "
+    "Use run_python(command) to execute Python for computation, file processing, and verification. "
+    "Choose the tool sequence from the request's goal: use run_python when one Python call can "
+    "complete and verify the requested work, and use other file tools when their semantics fit better. "
+    "Keep only the output needed to complete or verify the result, because run_python output is truncated. "
+    "Send plain Python source only; no markdown fences or surrounding triple quotes. "
+    "Verify against the task's stated rules and examples, use small deterministic inputs, and avoid "
+    "timing or stress loops. When producing text that encodes values, preserve exact tokens and "
+    "punctuation rather than transforming them with assumptions. "
+    "Commands can be python file.py, python -c \"...\", or Python source starting with import, from, "
+    "print(), open(), a variable assignment, def, a multiline for loop with one loop variable, a "
+    "multiline with open(...) as f: block, or try/if/while/class blocks. Only Python is supported; "
+    "inside a script, discover files with Python pathlib. "
     "edit_text and write_file require a prior file-tool read; a run_python script that reads a file "
     "before writing it needs no separate read_file call."
 )
-_PYTHON_PREFER = " For a small self-contained task with run_python available, write and verify with one run_python script instead."
+_PYTHON_PREFER = " Prefer one run_python call that applies and verifies the request when the tool can complete it directly."
 _SOURCE_START = re.compile(
     r"(?:import\s+\w|from\s+[\w.]+\s+import\b|(?:print|open)\s*\("
     r"|with[ \t]+open[ \t]*\([^\r\n]+\)[ \t]+as[ \t]+[^\W\d]\w*[ \t]*:[ \t]*\r?\n"
@@ -203,8 +197,7 @@ _SOURCE_START = re.compile(
 )
 _EDIT_READ = "Use read_file or find_text on the current version first. A run_python read does not count."
 _WRITE_READ = "Before replacing an existing file, read it in full with read_file. A run_python read does not count."
-_RUN_PYTHON_RECOVERY = (" Or use one run_python script that reads the file, applies the change, "
-                        "and verifies it in the same call.")
+_RUN_PYTHON_RECOVERY = (" Or combine the read, change, and verification in one run_python call.")
 _EDIT_READ_RUNTIME = _EDIT_READ + _RUN_PYTHON_RECOVERY
 _WRITE_READ_RUNTIME = _WRITE_READ + _RUN_PYTHON_RECOVERY
 _EXISTS = "File already exists. Use read_file before editing. 'missing' is only for creating a new file."
@@ -231,10 +224,10 @@ def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
 
 
 BATCH_GUIDANCE = (
-    "For facts or values scattered across files, start with find_in_files(paths,text) "
-    "using a distinctive literal from the request. Check the finished result against the "
-    "original matching lines, including punctuation inside values. Use read_files(paths) "
-    "for full contents of small files. Large batches return previews. "
+    "Choose reading and search tools from the request's goal: use find_in_files(paths,text) for one "
+    "case-sensitive literal across explicit files and read_files(paths) for full contents of small "
+    "files. Large batches return previews. Check results against the request's stated conditions "
+    "and original matching lines, including punctuation inside values. "
     "Group independent work when inputs are ready. Keep dependencies and requested command order. "
     "Verify the saved result against each requested behavior. Combine independent assertions into one "
     "check where practical. Include a normal and an applicable boundary input, and state any assumption "
