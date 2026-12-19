@@ -104,6 +104,7 @@ class WindowSelectionTests(unittest.TestCase):
                         payload = post.call_args.args[0]
                 self.assertEqual("tools" in payload, flags.get("supports_tools", True))
 
+    @patch.dict(os.environ, {"OI_WEB_MAX_TOKENS": "", "LLM_MAX_TOKENS": ""})
     def test_provider_change_invalidates_old_limits_and_respects_compact_override(self):
         adapter = OpenAIChatAdapter(base_url="http://one.invalid/v1", model="a")
         default = adapter.output_token_limit
