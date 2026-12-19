@@ -749,6 +749,10 @@ def test_champion_agent_forwards_env_before_runtime_init():
 
     repo_root = str(_Path(__file__).resolve().parents[3])
     env = dict(_os.environ)
+    env["PYTHONPATH"] = _os.pathsep.join(filter(None, (
+        str(_Path(repo_root) / "harness" / "src"), env.get("PYTHONPATH", ""))))
+    # Ignore repository-local .env so it cannot pre-fill OI_* before forwarding.
+    env["CTF_ROUTER_MANAGED_SUBMISSION"] = "1"
     env.update({
         "CHAMPION_CONTEXT_WINDOW_WARNING_RATIO": "0.42",
         "CHAMPION_MICRO_COMPACT_MIN_CHARS": "1234",
@@ -762,8 +766,9 @@ def test_champion_agent_forwards_env_before_runtime_init():
     env.pop("OI_LEGACY_APP_DIR", None)
 
     code = (
-        "import json, os, champion_agent, oi_core.context._core as cc, "
-        "oi_core.engine.runtime as rt; "
+        "import json, os; "
+        "from adapters.ctf import champion_agent; "
+        "import oi_core.context._core as cc, oi_core.engine.runtime as rt; "
         "print(json.dumps({"
         "'ratio': cc.CONTEXT_WINDOW_WARNING_RATIO, "
         "'mc': list(rt._resolve_micro_compact_defaults(None, None, None)), "
