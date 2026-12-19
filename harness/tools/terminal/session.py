@@ -131,6 +131,9 @@ class _MemoryProviders:
             api_format="openai", base_url="", model="",
         )
 
+    def get(self, provider_id: str) -> Any | None:
+        return None
+
 
 class _TerminalToolExecutor(WebToolExecutor):
     def __init__(self, workspace: Path, sessions_root: Path,
