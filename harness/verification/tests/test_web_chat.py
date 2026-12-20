@@ -1122,7 +1122,7 @@ class ToolSchemaTests(unittest.TestCase):
         variants = properties["timeout"]["anyOf"]
         self.assertCountEqual([item["type"] for item in variants], ["integer", "number"])
         for item in variants:
-            self.assertIn("from 1 to 300", item["description"])
+            self.assertIn("from 1 to 600", item["description"])
         self.assertEqual(properties["command"]["type"], "string")
 
 
@@ -1157,6 +1157,14 @@ class BashToolTests(unittest.TestCase):
         # The marker must be part of the model-visible content too.
         self.assertIn("[exit 3]", result.model_content)
 
+    def test_command_text_is_not_visible_in_shell_cmdline(self):
+        if os.name == "nt" or shutil.which("bash") is None:
+            self.skipTest("POSIX bash is required for cmdline inspection")
+        result = self._run(
+            "pkill -f oi_selfkill_probe_9f3a_never_matches || true; echo alive")
+        self.assertEqual(result.status, "completed")
+        self.assertIn("alive", result.output)
+
     def test_timeout_appends_timeout_marker_after_partial_output(self):
         if os.name == "nt" and _bash_executable() is None:
             self.skipTest("no bash installed, cannot verify POSIX semantics")
@@ -1169,14 +1177,14 @@ class BashToolTests(unittest.TestCase):
         self.assertTrue(result.output.endswith("[TIMEOUT 1s]"))
         self.assertIn("[TIMEOUT 1s]", result.model_content)
 
-    def test_default_timeout_is_120_seconds(self):
+    def test_default_timeout_is_300_seconds(self):
         with TemporaryDirectory() as tmp, patch(
                 "harness.tools.web_chat.tools._run_process",
                 return_value=(b"ok", b"", 0, False, False)) as run:
             executor = WebToolExecutor(Path(tmp))
             result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
         self.assertEqual(result.status, "completed")
-        self.assertEqual(run.call_args.args[2], 120)
+        self.assertEqual(run.call_args.args[2], 300)
 
     def test_budget_note_shows_clock_and_remaining_seconds(self):
         with TemporaryDirectory() as tmp, patch.dict(

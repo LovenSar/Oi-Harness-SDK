@@ -26,7 +26,9 @@ except ImportError:
     WINDOWS_SHELL_GATE = None
     WindowsProcessJob = None
 
-DEFAULT_TIMEOUT = 120
+# Long docker pulls/builds/saves on a loaded host regularly exceed 120s; a
+# timed-out call costs a failure and a retry, so default to 300s (max 600).
+DEFAULT_TIMEOUT = 300
 OUTPUT_LIMIT = 120_000
 OUTPUT_TAIL = 30_000
 _SENSITIVE_ENV_PREFIXES = (
@@ -110,20 +112,74 @@ def _kill_process_tree(process: subprocess.Popen, process_job: Any | None = None
     return True
 
 
+def _write_command_script(command: str) -> Path:
+    """Write the shell command to a private script file and return its path.
+
+    Putting the command text in argv (``bash -lc <command>``) makes the shell
+    process cmdline match the very pattern of commands such as ``pkill -f``;
+    those commands then kill their own shell and fail with SIGTERM.  Running a
+    script file keeps the command text out of process cmdlines while preserving
+    bash semantics and cwd/env behaviour.
+    """
+    fd, raw_path = tempfile.mkstemp(prefix="oi_cmd_", suffix=".sh")
+    path = Path(raw_path)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(command)
+            if not command.endswith("\n"):
+                handle.write("\n")
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _remove_command_script(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
 def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
                  cancel: Any | None = None
                  ) -> tuple[bytes, bytes, int | None, bool, bool]:
     """Run a command, polling for cancel/timeout; return (out, err, code, timed_out, cancelled)."""
-    if os.name == "nt":
-        if not bash:
-            raise RuntimeError("bash is unavailable; Windows command was not started")
-        if WINDOWS_SHELL_GATE is None or WindowsProcessJob is None or not sys.executable:
-            raise RuntimeError("Windows process isolation is unavailable; command was not started")
-        argv, shell = [sys.executable, "-c", WINDOWS_SHELL_GATE, bash, command], False
-    elif bash:
-        argv, shell = [bash, "-lc", command], False
-    else:
-        argv, shell = command, True
+    script = _write_command_script(command)
+    try:
+        if os.name == "nt":
+            if not bash:
+                raise RuntimeError("bash is unavailable; Windows command was not started")
+            if WINDOWS_SHELL_GATE is None or WindowsProcessJob is None or not sys.executable:
+                raise RuntimeError("Windows process isolation is unavailable; command was not started")
+            script_arg = str(script).replace("\\", "/").replace('"', '\\"')
+            argv, shell = [sys.executable, "-c", WINDOWS_SHELL_GATE, bash,
+                           f'. "{script_arg}"'], False
+        elif bash:
+            argv, shell = [bash, "-l", str(script)], False
+        else:
+            argv, shell = ["/bin/sh", str(script)], False
+        return _run_process_argv(argv, shell, cwd, timeout, cancel)
+    finally:
+        _remove_command_script(script)
+
+
+def _run_process_argv(argv: list[str], shell: bool, cwd: Path, timeout: int,
+                      cancel: Any | None = None
+                      ) -> tuple[bytes, bytes, int | None, bool, bool]:
     # File-backed streams: a surviving grandchild may keep inherited pipe
     # handles open, which makes communicate() block long after the tree is dead.
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
