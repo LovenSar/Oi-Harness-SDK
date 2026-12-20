@@ -75,10 +75,10 @@ _NonBlankText = Annotated[
                description="Non-empty text containing at least one non-whitespace character.")
 ]
 _BoundedSeconds = (
-    Annotated[int, Field(ge=1, le=300,
-                         description="Timeout in seconds, from 1 to 300; 1.5 is valid.")]
-    | Annotated[float, Field(ge=1, le=300,
-                            description="Timeout in seconds, from 1 to 300; 1.5 is valid.")]
+    Annotated[int, Field(ge=1, le=600,
+                         description="Timeout in seconds, from 1 to 600; 1.5 is valid.")]
+    | Annotated[float, Field(ge=1, le=600,
+                            description="Timeout in seconds, from 1 to 600; 1.5 is valid.")]
 )
 _ReadFileMaxCharsSchema = Annotated[
     int, Field(strict=True, ge=1,
@@ -145,7 +145,12 @@ class _ReadFilesArguments(TypedDict):
 
 class _BashArguments(TypedDict):
     __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
-    command: Annotated[str, Field(description="Shell command to run.")]
+    command: Annotated[str, Field(description=(
+        "Shell command to run. For exploratory checks that may legitimately "
+        "exit non-zero (grep/test/curl probe), append || true and print a "
+        "marker; test paths exist before tail/cat/ls. Avoid pkill -f. For long "
+        "docker pulls/builds/saves run in background with log polling or set "
+        "timeout 240-600."))]
     timeout: NotRequired[_BoundedSeconds]
     label: NotRequired[Annotated[str, Field(description="Short label for the command.")]]
     description: NotRequired[Annotated[str, Field(description="Command description for the tool result.")]]
@@ -457,10 +462,10 @@ def _format_contract_error(spec: ToolSpec, arguments: Mapping[str, Any],
             if not isinstance(item.get("command"), str) or not item["command"].strip():
                 return f"Error: commands[{index}].command must be text"
             if "timeout" in item:
-                return f"Error: commands[{index}].timeout must be 1-300 seconds"
+                return f"Error: commands[{index}].timeout must be 1-600 seconds"
         if "max_parallel" in arguments:
             return "Error: max_parallel must be an integer from 1 to 8"
-        return "Error: timeout must be a finite number from 1 to 300"
+        return "Error: timeout must be a finite number from 1 to 600"
 
     if is_builtin and field == "paths":
         paths = arguments.get("paths")
@@ -474,15 +479,15 @@ def _format_contract_error(spec: ToolSpec, arguments: Mapping[str, Any],
         return "Error: max_chars must be an integer from 1 to 100000"
 
     if is_builtin and field == "timeout" and spec.name == "bash":
-        return "Error: timeout must be a finite number from 1 to 300"
+        return "Error: timeout must be a finite number from 1 to 600"
     if is_builtin and field == "timeout" and spec.name == "bash_batch":
         if error_type in ("int_type", "float_type"):
-            return "Error: timeout must be a finite number from 1 to 300"
+            return "Error: timeout must be a finite number from 1 to 600"
         commands = arguments.get("commands")
         if (isinstance(commands, list)
                 and all(isinstance(item, str) for item in commands)):
-            return "Error: timeout must be a finite number from 1 to 300"
-        return "Error: commands[0].timeout must be 1-300 seconds"
+            return "Error: timeout must be a finite number from 1 to 600"
+        return "Error: commands[0].timeout must be 1-600 seconds"
     if is_builtin and field == "max_parallel":
         return "Error: max_parallel must be an integer from 1 to 8"
     if (is_builtin and field == "expected_sha256"

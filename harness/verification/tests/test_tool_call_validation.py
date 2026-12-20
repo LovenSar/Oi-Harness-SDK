@@ -142,15 +142,15 @@ class WriteFileShaRuleTests(unittest.TestCase):
 
 class BashTimeoutRuleTests(unittest.TestCase):
     def test_accepted_timeouts(self):
-        for timeout in (1, 60, 300, 1.5):
+        for timeout in (1, 60, 300, 600, 1.5):
             with self.subTest(timeout=timeout):
                 self.assertIsNone(validate_tool_call({
                     "tool": "bash", "command": "id", "timeout": timeout}))
         self.assertIsNone(validate_tool_call({"tool": "bash", "command": "id"}))
 
     def test_rejected_timeouts(self):
-        message = "Error: timeout must be a finite number from 1 to 300"
-        for timeout in (0, 301, -1, True, None, "60", float("nan"),
+        message = "Error: timeout must be a finite number from 1 to 600"
+        for timeout in (0, 601, -1, True, None, "60", float("nan"),
                         float("inf")):
             with self.subTest(timeout=timeout):
                 self.assertEqual(validate_tool_call({
@@ -206,8 +206,8 @@ class BashBatchRuleTests(unittest.TestCase):
             "Error: commands[1].command must be text")
 
     def test_item_timeouts(self):
-        message = "Error: commands[0].timeout must be 1-300 seconds"
-        for timeout in (0, 301, True, "5"):
+        message = "Error: commands[0].timeout must be 1-600 seconds"
+        for timeout in (0, 601, True, "5"):
             with self.subTest(timeout=timeout):
                 self.assertEqual(validate_tool_call({
                     "tool": "bash_batch",
@@ -258,7 +258,7 @@ class BashBatchRuleTests(unittest.TestCase):
             "tool": "bash_batch", "commands": ["   "], "max_parallel": 4}))
         self.assertIsNotNone(validate_tool_call({"tool": "read_files", "paths": ["\t"]}))
         self.assertIsNotNone(validate_tool_call({
-            "tool": "bash_batch", "commands": ["id"], "timeout": 301}))
+            "tool": "bash_batch", "commands": ["id"], "timeout": 601}))
         self.assertIsNotNone(validate_tool_call({
             "tool": "read_files", "paths": ["a.py"], "max_chars": 100001}))
 
@@ -560,8 +560,8 @@ class ToolScopedRuleTests(unittest.TestCase):
         self.assertIsNotNone(validate_tool_call({
             "tool": "bash_batch", "commands": ["id"], "timeout": "bad"}))
         self.assertEqual(validate_tool_call({
-            "tool": "bash_batch", "commands": ["id"], "timeout": 301}),
-            "Error: timeout must be a finite number from 1 to 300")
+            "tool": "bash_batch", "commands": ["id"], "timeout": 601}),
+            "Error: timeout must be a finite number from 1 to 600")
         self.assertIsNone(validate_tool_call({
             "tool": "bash_batch", "commands": [{"command": "id"}],
             "timeout": 60}))
@@ -633,9 +633,9 @@ class ModelSchemaProjectionTests(unittest.TestCase):
         from oi_core.tools import TOOL_SPECS, validate_tool_call
 
         self.assertIsNone(validate_tool_call({
-            "tool": "bash", "command": "id", "timeout": 300}))
+            "tool": "bash", "command": "id", "timeout": 600}))
         self.assertIsNotNone(validate_tool_call({
-            "tool": "bash", "command": "id", "timeout": 301}))
+            "tool": "bash", "command": "id", "timeout": 601}))
         self.assertIsNotNone(validate_tool_call({
             "tool": "bash_batch", "commands": ["id"] * 9}))
         self.assertIsNotNone(validate_tool_call({
