@@ -692,7 +692,9 @@ def _positive_environment_int(name: str, default: int) -> int:
     return max(1, value)
 
 
-LLM_RETRIES = max(1, int(os.environ.get("LLM_RETRIES", "3")))
+# 429 限流在 10 并发副本下可能持续几十秒；默认给足 8 次尝试
+# （指数退避总计约 1-2 分钟），仍受 run deadline 硬约束。
+LLM_RETRIES = max(1, int(os.environ.get("LLM_RETRIES", "8")))
 LLM_MAX_RETRY_DELAY = 60
 # 备用模型：仅在显式配置 LLM_FALLBACK_BASE_URL / LLM_FALLBACK_MODEL 时启用，
 # 避免主后端限流时静默切到其他网关或模型。

@@ -558,10 +558,15 @@ class ModelClient:
                     or getattr(self._time, "monotonic", None) is not _REAL_MONOTONIC
                 )
                 if not time_patched:
+                    # 429 限流通常是并发窗口内的短时拥堵，1s/2s 的短退避会在
+                    # 10 并发下很快耗尽重试；对限流使用 2s 起步、30s 封顶的
+                    # 抖动退避，其他错误仍保持原有快速重试节奏。
+                    rate_limited = failure.kind == "rate_limit"
                     delay = jittered_backoff(
                         attempt,
-                        base=1.0,
-                        cap=max(8.0, float(failure.retry_after or 0.0)),
+                        base=2.0 if rate_limited else 1.0,
+                        cap=max(30.0 if rate_limited else 8.0,
+                                float(failure.retry_after or 0.0)),
                         retry_after=failure.retry_after,
                         deadline=deadline,
                     )
