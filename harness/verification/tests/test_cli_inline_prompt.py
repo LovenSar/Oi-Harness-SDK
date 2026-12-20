@@ -67,6 +67,30 @@ class InlinePromptCliTests(unittest.TestCase):
                              prompt.resolve())
             self.assertIsNone(launcher._existing_prompt_file("plain prompt"))
 
+    def test_prompt_file_stdin_runs_inline_without_argv_text(self):
+        import argparse
+        import io
+        from unittest import mock
+
+        seen: dict[str, object] = {}
+
+        def fake_inline(text, args, reasoning, system_prompt=None):
+            seen["text"] = text
+            seen["args"] = args
+            return 0
+
+        parser = launcher.build_parser()
+        args = parser.parse_args(["--prompt-file", "-", "--workdir", "work"])
+        with mock.patch.object(launcher, "_load_local_env"), \
+                mock.patch.object(launcher, "_run_inline_prompt",
+                                  side_effect=fake_inline), \
+                mock.patch.object(sys, "stdin", io.StringIO("读 stdin 的任务")), \
+                mock.patch.dict(os.environ, {"OI_WEB_REASONING": "low"}):
+            code = launcher.run(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["text"], "读 stdin 的任务")
+        self.assertEqual(getattr(seen["args"], "prompt_file"), "-")
+
     def test_inline_prompt_session_gets_direction_check_arbitrator(self):
         import argparse
         from types import SimpleNamespace

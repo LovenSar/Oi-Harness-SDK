@@ -531,6 +531,21 @@ def run(args: argparse.Namespace) -> int:
             return 2
     prompt_file = (_existing_prompt_file(args.prompt)
                    if args.prompt is not None else None)
+    inline_prompt_file = getattr(args, "prompt_file", None)
+    if inline_prompt_file is not None:
+        if args.prompt is not None:
+            print(f"{FAIL} choose either PROMPT or --prompt-file")
+            return 2
+        try:
+            if inline_prompt_file == "-":
+                inline_text = sys.stdin.read()
+            else:
+                _, inline_text = _read_prompt(inline_prompt_file)
+        except (OSError, ValueError, UnicodeError) as exc:
+            print(f"{FAIL} {exc}")
+            return 2
+        return _run_inline_prompt(inline_text, args, reasoning_effort,
+                                  system_prompt=system_prompt)
     if args.prompt is not None and not args.check and prompt_file is None:
         return _run_inline_prompt(args.prompt, args, reasoning_effort,
                                   system_prompt=system_prompt)
@@ -712,6 +727,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("prompt", nargs="?", type=str, metavar="PROMPT",
                         help="inline prompt text for a one-shot run, or a UTF-8 "
                              "prompt file path to launch the web console")
+    parser.add_argument("--prompt-file", default=None, metavar="FILE",
+                        help="read a one-shot inline prompt from FILE "
+                             "('-' reads stdin) without exposing its text in the "
+                             "process command line")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--workspace", type=Path, default=None,
