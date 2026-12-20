@@ -391,7 +391,14 @@ class WebToolExecutor:
         if not command:
             return _fail(call, "command is required")
         timeout = int(args.get("timeout") or DEFAULT_TIMEOUT)
-        timeout = max(1, min(timeout, 600))
+        min_timeout = 1
+        raw_min = os.environ.get("OI_BASH_MIN_TIMEOUT", "").strip()
+        if raw_min:
+            try:
+                min_timeout = max(1, min(int(raw_min), 600))
+            except ValueError:
+                min_timeout = 1
+        timeout = max(min_timeout, min(timeout, 600))
         stdout, stderr_bytes, code, timed_out, cancelled = _run_process(
             command, self.workspace, timeout, _bash_executable(), cancel)
         body = _decode(stdout or b"")

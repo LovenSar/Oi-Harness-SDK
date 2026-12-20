@@ -1186,6 +1186,17 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(run.call_args.args[2], 300)
 
+    def test_min_timeout_floor_overrides_short_model_timeout(self):
+        with TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"OI_BASH_MIN_TIMEOUT": "240"}), patch(
+                "harness.tools.web_chat.tools._run_process",
+                return_value=(b"ok", b"", 0, False, False)) as run:
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall(
+                "c1", "bash", {"command": "echo ok", "timeout": 30}))
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(run.call_args.args[2], 240)
+
     def test_budget_note_shows_clock_and_remaining_seconds(self):
         with TemporaryDirectory() as tmp, patch.dict(
                 os.environ, {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 900)}), patch(
