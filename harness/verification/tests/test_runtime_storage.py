@@ -299,6 +299,7 @@ class RuntimeStorageTests(unittest.TestCase):
             not wal_path.exists() or wal_path.stat().st_size == 0)
         self.store = SQLiteRuntimeStore(self.path)
         self.assertEqual(self.store._db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        self.assertEqual(self.store._db.execute("PRAGMA synchronous").fetchone()[0], 1)
         self.assertEqual(
             self.store._db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assertEqual([item["content"] for item in self.store.load_messages("s1")],

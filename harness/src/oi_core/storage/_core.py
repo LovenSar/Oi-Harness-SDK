@@ -55,7 +55,10 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 timeout=5.0,
                 busy_timeout_ms=5000,
                 wal=True,
-                synchronous="FULL",
+                # WAL 下 NORMAL 不会在一次提交里强制 fsync，避免宿主机高 IO
+                # 时每轮 tool_batch/checkpoint/事件落盘各卡 1-2 秒；进程
+                # 被杀或崩溃仍保留已提交数据，只有断电/内核崩溃可能丢最后一笔。
+                synchronous="NORMAL",
                 foreign_keys=True,
                 check_same_thread=False,
                 isolation_level=None,
