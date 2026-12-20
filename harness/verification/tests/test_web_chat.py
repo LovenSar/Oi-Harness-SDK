@@ -24,7 +24,7 @@ from oi_core.errors import ModelRequestError
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
 from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
-                                   ChatSession, EventHub, serve)
+                                   ChatSession, EventHub, build_system_prompt, serve)
 from harness.tools.web_chat.tools import WebToolExecutor, _clip, _decode, _bash_executable
 
 
@@ -1104,6 +1104,13 @@ class EventHubTests(unittest.TestCase):
 
 
 class ToolSchemaTests(unittest.TestCase):
+    def test_default_system_prompt_describes_host_shell(self):
+        self.assertIn("Git Bash", build_system_prompt(windows=True))
+        linux = build_system_prompt(windows=False)
+        self.assertIn("host system bash", linux)
+        self.assertNotIn("Git Bash", linux)
+        self.assertIn("[exit N]", linux)
+
     def test_bash_timeout_is_declared_as_integer(self):
         from oi_core.tools import TOOL_SPECS
         from harness.tools.web_chat.model import tool_schemas

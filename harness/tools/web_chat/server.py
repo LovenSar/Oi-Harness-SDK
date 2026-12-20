@@ -81,18 +81,34 @@ WEB_TOOL_SPECS = {
     "subagent_cancel": SUBAGENT_CANCEL_TOOL_SPEC,
 }
 
-SYSTEM_PROMPT = (
-    "You are a debugging assistant running on the oi_core execution kernel. "
-    "Use tools when they help. Keep answers short. "
-    "bash runs in Git Bash; pass timeout as seconds (integer, 1-300). "
-    "When a tool output starts with [full output: PATH], use bash head/tail/sed "
-    "on PATH for later sections instead of re-reading it with read_file. "
-    "The workspace is the current directory; paths outside it are rejected. "
-    "For background child work, use subagent_start, keep working, then poll "
-    "subagent_result with its child_id; use subagent_cancel to stop a child. "
-    "Poll every started child to a terminal result or cancel it before your final answer. "
-    "Handles expire at run end; unfinished children are cancelled then."
-)
+def build_system_prompt(*, windows: bool | None = None) -> str:
+    """Assemble the default prompt from the host facts instead of hardcoding an OS."""
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        shell = "bash runs in Git Bash (a POSIX shell); do not assume cmd.exe syntax. "
+    else:
+        shell = "bash runs in the host system bash. "
+    return (
+        "You are a debugging assistant running on the oi_core execution kernel. "
+        "Use tools when they help. Keep answers short. "
+        + shell
+        + "Pass timeout as seconds (integer, 1-300). "
+        "Non-zero exits, timeouts and cancellations end the output with "
+        "[exit N], [TIMEOUT Ns] or [CANCELLED]; read that marker before deciding "
+        "whether the command succeeded. "
+        "When a tool output starts with [full output: PATH], use bash head/tail/sed "
+        "on PATH for later sections instead of re-reading it with read_file. "
+        "The workspace is the current directory; read_file, write_file and list_dir "
+        "reject paths outside it, while bash may still use absolute paths. "
+        "For background child work, use subagent_start, keep working, then poll "
+        "subagent_result with its child_id; use subagent_cancel to stop a child. "
+        "Poll every started child to a terminal result or cancel it before your final answer. "
+        "Handles expire at run end; unfinished children are cancelled then."
+    )
+
+
+SYSTEM_PROMPT = build_system_prompt()
 
 # Write and shell calls need a human decision; reads are always allowed.
 # A capability listed only in approval_required is "missing but approvable":
