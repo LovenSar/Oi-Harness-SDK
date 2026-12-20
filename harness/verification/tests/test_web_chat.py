@@ -1186,7 +1186,7 @@ class BashToolTests(unittest.TestCase):
             executor = WebToolExecutor(Path(tmp))
             result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
         self.assertEqual(result.status, "completed")
-        self.assertRegex(result.output, r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
+        self.assertTrue(result.output.startswith("[clock "))
         self.assertRegex(result.model_content, r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
         self.assertNotIn("[phase:", result.output)
 

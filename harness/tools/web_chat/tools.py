@@ -249,7 +249,7 @@ def _budget_note() -> str:
         return ""
     left = int(max(0.0, deadline - time.time()))
     stamp = time.strftime("%H:%M:%S", time.localtime())
-    note = f"\n[clock {stamp}, {left}s left]"
+    note = f"[clock {stamp}, {left}s left]"
     hint = _budget_phase_hint(left)
     if hint:
         note += f" [phase: {hint}]"
@@ -340,7 +340,12 @@ class WebToolExecutor:
         stderr = _decode(stderr_bytes or b"")
         if stderr:
             body += ("\n[stderr]\n" if body else "[stderr]\n") + stderr
-        body += _budget_note()
+        budget = _budget_note()
+        if budget:
+            # Put the clock first: the kernel's spill preview keeps only the
+            # head plus the status marker, so a tail-only note disappears on
+            # long build logs exactly when budget awareness matters most.
+            body = f"{budget}\n{body}" if body else budget
         if cancelled:
             return ToolResult(call_id=call.id, name=call.name,
                               output=_clip(body + "\n[CANCELLED]" if body else "[CANCELLED]"),
