@@ -1169,6 +1169,15 @@ class BashToolTests(unittest.TestCase):
         self.assertTrue(result.output.endswith("[TIMEOUT 1s]"))
         self.assertIn("[TIMEOUT 1s]", result.model_content)
 
+    def test_default_timeout_is_120_seconds(self):
+        with TemporaryDirectory() as tmp, patch(
+                "harness.tools.web_chat.tools._run_process",
+                return_value=(b"ok", b"", 0, False, False)) as run:
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(run.call_args.args[2], 120)
+
     def test_output_clip_preserves_head_and_tail(self):
         text = "HEAD-" + ("x" * 500) + "-TAIL"
         clipped = _clip(text, limit=120, tail=40)
