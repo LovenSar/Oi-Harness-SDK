@@ -233,6 +233,25 @@ def _clip(text: str, limit: int = OUTPUT_LIMIT, tail: int = OUTPUT_TAIL) -> str:
     return text[:head] + marker + text[-tail:]
 
 
+def _budget_note() -> str:
+    """Append a wall-clock hint when the host exposes a run deadline.
+
+    Budget-aware runs set ``OI_RUN_DEADLINE_EPOCH`` to the epoch second at
+    which the whole run will be stopped.  A one-line footer on bash output
+    keeps the model aware of elapsed time without an extra tool call.
+    """
+    raw = os.environ.get("OI_RUN_DEADLINE_EPOCH", "").strip()
+    if not raw:
+        return ""
+    try:
+        deadline = float(raw)
+    except (TypeError, ValueError):
+        return ""
+    left = int(max(0.0, deadline - time.time()))
+    stamp = time.strftime("%H:%M:%S", time.localtime())
+    return f"\n[clock {stamp}, {left}s left]"
+
+
 class WebToolExecutor:
     """Dispatch bash/read_file/write_file/list_dir inside one workspace."""
 
@@ -292,6 +311,7 @@ class WebToolExecutor:
         stderr = _decode(stderr_bytes or b"")
         if stderr:
             body += ("\n[stderr]\n" if body else "[stderr]\n") + stderr
+        body += _budget_note()
         if cancelled:
             return ToolResult(call_id=call.id, name=call.name,
                               output=_clip(body + "\n[CANCELLED]" if body else "[CANCELLED]"),

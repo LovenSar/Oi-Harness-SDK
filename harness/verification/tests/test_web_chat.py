@@ -1178,6 +1178,17 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(run.call_args.args[2], 120)
 
+    def test_budget_note_shows_clock_and_remaining_seconds(self):
+        with TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 900)}), patch(
+                "harness.tools.web_chat.tools._run_process",
+                return_value=(b"ok", b"", 0, False, False)):
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
+        self.assertEqual(result.status, "completed")
+        self.assertRegex(result.output, r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
+        self.assertRegex(result.model_content, r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
+
     def test_output_clip_preserves_head_and_tail(self):
         text = "HEAD-" + ("x" * 500) + "-TAIL"
         clipped = _clip(text, limit=120, tail=40)
