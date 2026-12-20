@@ -249,7 +249,36 @@ def _budget_note() -> str:
         return ""
     left = int(max(0.0, deadline - time.time()))
     stamp = time.strftime("%H:%M:%S", time.localtime())
-    return f"\n[clock {stamp}, {left}s left]"
+    note = f"\n[clock {stamp}, {left}s left]"
+    hint = _budget_phase_hint(left)
+    if hint:
+        note += f" [phase: {hint}]"
+    return note
+
+
+def _budget_phase_hint(left: int) -> str:
+    """Map remaining budget to a one-line phase hint when total is known."""
+    raw = os.environ.get("OI_RUN_BUDGET_SECONDS", "").strip()
+    if not raw:
+        return ""
+    try:
+        total = float(raw)
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0:
+        return ""
+    ratio = max(0.0, float(left)) / total
+    if ratio > 0.85:
+        return "recon, pick lightest viable route"
+    if ratio > 0.75:
+        return "make skeleton and start minimal image build"
+    if ratio > 0.45:
+        return "build/verify vuln image; use lightest fallback if none startable"
+    if ratio > 0.30:
+        return "export image.tar.gz and pack first ZIP now"
+    if ratio > 0.10:
+        return "run foreground selfcheck then pack/verify"
+    return "stop new attempts, finalize and report now"
 
 
 class WebToolExecutor:

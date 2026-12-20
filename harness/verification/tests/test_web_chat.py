@@ -1188,6 +1188,18 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertRegex(result.output, r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
         self.assertRegex(result.model_content, r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
+        self.assertNotIn("[phase:", result.output)
+
+    def test_budget_phase_hint_appears_when_total_is_known(self):
+        env = {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 120),
+               "OI_RUN_BUDGET_SECONDS": "1800"}
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, env), patch(
+                "harness.tools.web_chat.tools._run_process",
+                return_value=(b"ok", b"", 0, False, False)):
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
+        self.assertEqual(result.status, "completed")
+        self.assertIn("[phase: stop new attempts, finalize and report now]", result.output)
 
     def test_output_clip_preserves_head_and_tail(self):
         text = "HEAD-" + ("x" * 500) + "-TAIL"
