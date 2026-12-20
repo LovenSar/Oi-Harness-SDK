@@ -23,6 +23,7 @@ import ipaddress
 import inspect
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -228,6 +229,17 @@ class ChatSession:
                  max_arbitrations: int = 1) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        # 决赛镜像通过 OI_FINAL_SUBMIT_GUARD=1 启用 adapter 层封装完整性守卫；
+        # 普通控制台会话默认不启用，避免影响非比赛工作区。
+        self.final_pack_guard = None
+        if str(os.environ.get("OI_FINAL_SUBMIT_GUARD", "")).strip().lower() in {
+                "1", "true", "yes", "on"}:
+            try:
+                from adapters.ctf.final_pack_guard import FinalPackGuard
+                self.final_pack_guard = FinalPackGuard(self.workspace)
+            except Exception as exc:  # 守卫加载失败不阻止控制台启动
+                logging.getLogger("web_chat").warning(
+                    "final_pack_guard disabled: %s", exc)
         self.hub = EventHub()
         self.session_id = session_id
         self.journal_dir = self.workspace / "journal"
@@ -914,15 +926,28 @@ class ChatSession:
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
                  start_input_id: str | None = None) -> AgentRuntime:
+        hooks = RuntimeHooks(on_event=self._on_event,
+                             on_response=self._on_response,
+                             on_stop=self._on_stop,
+                             before_model=self._splice_steers,
+                             before_compact=lambda ctx: self._on_compact("before", ctx),
+                             after_compact=lambda ctx: self._on_compact("after", ctx))
+        if self.final_pack_guard is not None:
+            hooks = RuntimeHooks(
+                on_event=self._on_event,
+                on_response=self._on_response,
+                on_stop=self._on_stop,
+                before_model=self._splice_steers,
+                before_compact=lambda ctx: self._on_compact("before", ctx),
+                after_compact=lambda ctx: self._on_compact("after", ctx),
+                before_tool=self.final_pack_guard.before_tool,
+                before_stop=self.final_pack_guard.before_stop,
+                hook_timeout_seconds=60.0,
+            )
         return AgentRuntime(
             self.adapter, self.executor, messages,
             tool_specs=self._runtime_tool_specs,
-            hooks=RuntimeHooks(on_event=self._on_event,
-                               on_response=self._on_response,
-                               on_stop=self._on_stop,
-                               before_model=self._splice_steers,
-                               before_compact=lambda ctx: self._on_compact("before", ctx),
-                               after_compact=lambda ctx: self._on_compact("after", ctx)),
+            hooks=hooks,
             session_id=self.session_id,
             max_turns=0,
             context_window_tokens=self.context_window,
