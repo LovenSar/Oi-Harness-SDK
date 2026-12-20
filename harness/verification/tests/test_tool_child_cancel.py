@@ -30,19 +30,16 @@ class _Model:
 
 
 class ChildCancelTests(unittest.TestCase):
-    def test_side_effect_failure_cancels_siblings_not_readers(self):
-        """A failed side-effecting call stops its queued siblings.
-
-        The sibling is cancelled before dispatch, so it never reaches the
-        executor. A read-only call runs on its own scope and is unaffected.
-        """
+    def test_unknown_side_effect_failure_stops_remaining_batch(self):
+        """An unknown-side-effect failure stops queued calls and needs reconciliation."""
         seen = {}
 
         class Tools:
             def execute_with_cancel(self, call, cancel_event):
                 seen[call.id] = cancel_event.is_set()
                 if call.arguments.get("command") == "fail":
-                    return ToolResult(call.id, call.name, "no", "failed", "boom")
+                    return ToolResult(call.id, call.name, "no", "failed", "boom",
+                                      side_effect_unknown=True)
                 return "ok"
 
         result = AgentRuntime(
@@ -57,14 +54,44 @@ class ChildCancelTests(unittest.TestCase):
             Tools(), [{"role": "user", "content": "task"}],
             policy=AllowAllPolicy(),
         ).run()
-        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(result.status, RunStatus.NEEDS_RECONCILIATION)
         self.assertFalse(seen["fail"])
-        # The second side-effecting call is cancelled before it runs.
+        # Queued calls after an unknown-side-effect result are not dispatched.
         self.assertNotIn("next", seen)
+        self.assertNotIn("read", seen)
         self.assertEqual(result.tool_results[1].status, "cancelled")
-        # A read-only call is not linked to the sibling scope.
-        self.assertFalse(seen["read"])
-        self.assertEqual(result.tool_results[2].output, "ok")
+        self.assertEqual(result.tool_results[2].status, "cancelled")
+
+    def test_known_nonzero_failure_does_not_cancel_following_calls(self):
+        """A command that ran and returned non-zero leaves known state.
+
+        Only side_effect_unknown failures may cancel queued siblings; an
+        ordinary exit code must not swallow the next independent command.
+        """
+        seen = []
+
+        class Tools:
+            def execute_with_cancel(self, call, cancel_event):
+                seen.append(call.id)
+                if call.id == "first":
+                    return ToolResult(call.id, call.name, "no", "failed", "exit 1",
+                                      side_effect_unknown=False)
+                return "ok"
+
+        result = AgentRuntime(
+            _Model(
+                _response(
+                    ToolCall("first", "bash", {"command": "probe"}),
+                    ToolCall("second", "bash", {"command": "next"}),
+                ),
+                _response(text="done"),
+            ),
+            Tools(), [{"role": "user", "content": "task"}],
+            policy=AllowAllPolicy(),
+        ).run()
+        self.assertEqual(seen, ["first", "second"])
+        self.assertEqual(result.tool_results[0].status, "failed")
+        self.assertEqual(result.tool_results[1].status, "completed")
 
     def test_global_cancel_reaches_the_tool_scope(self):
         cancel = threading.Event()

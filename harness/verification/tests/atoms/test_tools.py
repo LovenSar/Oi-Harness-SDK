@@ -856,14 +856,18 @@ def test_stale_authorization_is_rejected():
     assert host.tools.calls == []
 
 
-@pytest.mark.parametrize("status,expected", [
-    ("failed", True),
-    ("error", True),
-    ("completed", False),
+@pytest.mark.parametrize("status,unknown,expected", [
+    ("failed", True, True),
+    ("error", True, True),
+    ("failed", False, False),
+    ("completed", True, False),
+    ("completed", False, False),
 ])
-def test_sibling_cancel_only_on_mutating_failure(status, expected):
+def test_sibling_cancel_only_on_unknown_mutating_failure(status, unknown, expected):
     spec = ToolSpec("t", effect=ToolEffect.WRITE)
-    assert ToolExecutionMixin._cancels_siblings(spec, ToolResult("c1", "t", "", status)) is expected
+    assert ToolExecutionMixin._cancels_siblings(
+        spec, ToolResult("c1", "t", "", status, side_effect_unknown=unknown)
+    ) is expected
 
 
 def test_sibling_cancel_ignores_parallel_safe_tools():

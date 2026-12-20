@@ -500,7 +500,7 @@ class ToolExecutionMixin:
                        phase="after_tool", error=error)
 
     def _notify_sibling_failure(self, spec: ToolSpec | None, result: ToolResult) -> None:
-        """副作用工具失败时取消同批兄弟。"""
+        """副作用未知的失败才取消同批兄弟；已知的非零退出不吞后续独立调用。"""
         if not self._cancels_siblings(spec, result):
             return
         sibling = getattr(self, "_sibling_cancel", None)
@@ -515,7 +515,8 @@ class ToolExecutionMixin:
     def _cancels_siblings(spec: ToolSpec | None, result: ToolResult) -> bool:
         if spec is None or ToolExecutionMixin._can_parallelize(spec):
             return False
-        return result.status in {"failed", "error"}
+        return (result.status in {"failed", "error"}
+                and bool(getattr(result, "side_effect_unknown", False)))
 
     def _bound_tool_output(self, call: ToolCall, result: ToolResult) -> ToolResult:
         spec = self.tool_specs.get(call.name)
