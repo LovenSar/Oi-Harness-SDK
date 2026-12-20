@@ -226,9 +226,13 @@ class ChatSession:
                  approval: bool = True,
                  reasoning_effort: str | None = None,
                  intent_arbitrator: Any | None = None,
-                 max_arbitrations: int = 1) -> None:
+                 max_arbitrations: int = 1,
+                 system_prompt: str | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        # 可选的系统提示词覆盖（CLI 一次性运行等场景）；未提供时沿用控制台默认提示词。
+        override = str(system_prompt).strip() if system_prompt is not None else ""
+        self.system_prompt = override or SYSTEM_PROMPT
         # 决赛镜像通过 OI_FINAL_SUBMIT_GUARD=1 启用 adapter 层封装完整性守卫；
         # 普通控制台会话默认不启用，避免影响非比赛工作区。
         self.final_pack_guard = None
@@ -335,7 +339,7 @@ class ChatSession:
             self.store.create_session(
                 self.session_id,
                 {"kind": "web-chat", "model": getattr(self.adapter, "model", "")},
-                initial_messages=[{"role": "system", "content": SYSTEM_PROMPT}])
+                initial_messages=[{"role": "system", "content": self.system_prompt}])
             return
         if session["status"] not in {"idle", "waiting_approval"}:
             self.hub.publish("log", level="warning",
@@ -350,7 +354,7 @@ class ChatSession:
                     return loaded
             except Exception:
                 pass
-        return [{"role": "system", "content": SYSTEM_PROMPT}]
+        return [{"role": "system", "content": self.system_prompt}]
 
     def history_snapshot(self) -> dict[str, Any]:
         """Return the complete raw transcript, not the bounded state preview."""
@@ -1436,12 +1440,12 @@ class ChatSession:
                     self.store.create_session(
                         self.session_id,
                         {"kind": "web-chat", "model": getattr(self.adapter, "model", "")},
-                        initial_messages=[{"role": "system", "content": SYSTEM_PROMPT}])
+                        initial_messages=[{"role": "system", "content": self.system_prompt}])
                 except Exception:
                     pass
                 self.messages = self._load_messages()
             else:
-                self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+                self.messages = [{"role": "system", "content": self.system_prompt}]
             self.status = "idle"
             self.pending_approvals = []
             self.queue = []

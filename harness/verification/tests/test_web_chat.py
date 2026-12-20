@@ -842,6 +842,30 @@ class FullHistoryTests(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_custom_system_prompt_is_used_for_fresh_and_reopened_journal_session(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            session = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                system_prompt="custom competition system prompt",
+                session_id="custom-system-prompt")
+            try:
+                self.assertEqual(session.messages[0], {
+                    "role": "system",
+                    "content": "custom competition system prompt"})
+                self.assertEqual(session.system_prompt,
+                                 "custom competition system prompt")
+            finally:
+                session.close()
+            reopened = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="custom-system-prompt")
+            try:
+                self.assertEqual(reopened.messages[0]["content"],
+                                 "custom competition system prompt")
+            finally:
+                reopened.close()
+
     def test_history_snapshot_reports_memory_only_when_journal_is_disabled(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(

@@ -112,6 +112,57 @@ class InlinePromptCliTests(unittest.TestCase):
         self.assertIsInstance(seen.get("intent_arbitrator"),
                               ProgrammingIntentArbitrator)
 
+    def test_inline_prompt_passes_custom_system_prompt_to_session(self):
+        import argparse
+        from types import SimpleNamespace
+        from unittest import mock
+
+        seen: dict[str, object] = {}
+
+        class _StubSession:
+            def __init__(self, workspace, **kwargs):
+                seen.update(kwargs)
+                self.session_id = kwargs.get("session_id", "")
+                self.adapter = SimpleNamespace(
+                    base_url="", model="", input_tokens=0, output_tokens=0)
+                self.messages = [{"role": "assistant", "content": "done"}]
+                self.status = "completed"
+                self.last_run = {}
+                self.thread = None
+
+            def _on_event(self, event):
+                pass
+
+            def _on_response(self, response):
+                pass
+
+            def start_run(self, text):
+                return True
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch("harness.tools.web_chat.server.ChatSession",
+                           _StubSession), \
+                mock.patch("harness.tools.langfuse_trace.trace_config_from_env",
+                           return_value=None):
+            args = argparse.Namespace(
+                workspace=str(Path(temporary) / "work"), workdir=None,
+                base_url="http://127.0.0.1:1/v1", model="m",
+                context_window=None, compact_budget=None, approval=False)
+            self.assertEqual(
+                launcher._run_inline_prompt("solve it", args, "low",
+                                            system_prompt="SYS_OVERRIDE"), 0)
+        self.assertEqual(seen.get("system_prompt"), "SYS_OVERRIDE")
+
+    def test_parser_accepts_system_prompt_file(self):
+        parser = launcher.build_parser()
+        args = parser.parse_args(
+            ["hello", "--system-prompt-file", "competition/system_prompt.md"])
+        self.assertEqual(args.system_prompt_file,
+                         Path("competition/system_prompt.md"))
+
     def test_console_session_manager_passes_direction_check_arbitrator(self):
         from unittest import mock
 

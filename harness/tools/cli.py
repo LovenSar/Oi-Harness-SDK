@@ -375,7 +375,8 @@ def _default_intent_arbitrator():
 
 
 def _run_inline_prompt(prompt: str, args: argparse.Namespace,
-                       reasoning_effort: str) -> int:
+                       reasoning_effort: str,
+                       system_prompt: str | None = None) -> int:
     """Run one prompt headlessly against the local gateway and print the answer."""
     text = prompt.strip()
     if not text:
@@ -399,7 +400,8 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
         approval=args.approval,
         reasoning_effort=reasoning_effort,
         intent_arbitrator=_default_intent_arbitrator(),
-        session_id=f"cli-{uuid4().hex[:8]}")
+        session_id=f"cli-{uuid4().hex[:8]}",
+        system_prompt=system_prompt)
     # A reused --workdir may carry a providers.json; one-shot tests still use
     # the requested endpoint and model.
     session.adapter.base_url = openai_chat_base(base_url)
@@ -519,10 +521,19 @@ def run(args: argparse.Namespace) -> int:
     )
     prompt_text: str | None = None
     prompt_path: Path | None = None
+    system_prompt: str | None = None
+    system_prompt_file = getattr(args, "system_prompt_file", None)
+    if system_prompt_file is not None:
+        try:
+            _, system_prompt = _read_prompt(system_prompt_file)
+        except (OSError, ValueError) as exc:
+            print(f"{FAIL} {exc}")
+            return 2
     prompt_file = (_existing_prompt_file(args.prompt)
                    if args.prompt is not None else None)
     if args.prompt is not None and not args.check and prompt_file is None:
-        return _run_inline_prompt(args.prompt, args, reasoning_effort)
+        return _run_inline_prompt(args.prompt, args, reasoning_effort,
+                                  system_prompt=system_prompt)
     if prompt_file is not None:
         if args.workdir is not None and args.workspace is not None:
             print(f"{FAIL} choose either --workdir or --workspace with a prompt")
@@ -607,7 +618,8 @@ def run(args: argparse.Namespace) -> int:
             context_window=args.context_window,
             compact_budget=args.compact_budget, approval=args.approval,
             reasoning_effort=reasoning_effort,
-            intent_arbitrator=_default_intent_arbitrator())
+            intent_arbitrator=_default_intent_arbitrator(),
+            system_prompt=system_prompt)
         active_session = manager
         session_label = f"session={active_session.session_id}"
 
@@ -708,6 +720,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="exact tool workspace for PROMPT (inline default: "
                              "a unique _temp/cli_chat run; file default: sibling "
                              "directory)")
+    parser.add_argument("--system-prompt-file", type=Path, default=None,
+                        help="UTF-8 file overriding the session system prompt")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--reasoning", default=None,
