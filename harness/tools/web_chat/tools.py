@@ -27,7 +27,8 @@ except ImportError:
     WindowsProcessJob = None
 
 DEFAULT_TIMEOUT = 60
-OUTPUT_LIMIT = 12_000
+OUTPUT_LIMIT = 120_000
+OUTPUT_TAIL = 30_000
 _SENSITIVE_ENV_PREFIXES = (
     "LLM_", "OI_WEB_", "BENCHMARK_", "CTFY_", "CORTEX_",
     "CTF_PLATFORM_", "PLATFORM_",
@@ -218,8 +219,18 @@ def _fail(call: ToolCall, error: str, status: str = "failed") -> ToolResult:
                       status=status, error=error)
 
 
-def _clip(text: str, limit: int = OUTPUT_LIMIT) -> str:
-    return text if len(text) <= limit else text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
+def _clip(text: str, limit: int = OUTPUT_LIMIT, tail: int = OUTPUT_TAIL) -> str:
+    """Keep the start and the end of long output so build errors stay visible."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    tail = max(0, min(tail, limit // 2))
+    head = max(0, limit - tail)
+    omitted = len(text) - head - tail
+    marker = f"\n…[truncated {omitted} chars in the middle]…\n"
+    if tail == 0:
+        return text[:head] + marker.rstrip("\n")
+    return text[:head] + marker + text[-tail:]
 
 
 class WebToolExecutor:
@@ -282,15 +293,21 @@ class WebToolExecutor:
         if stderr:
             body += ("\n[stderr]\n" if body else "[stderr]\n") + stderr
         if cancelled:
-            return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
+            return ToolResult(call_id=call.id, name=call.name,
+                              output=_clip(body + "\n[CANCELLED]" if body else "[CANCELLED]"),
                               status="cancelled", error="cancelled by user")
         if timed_out:
-            return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
+            marker = f"[TIMEOUT {timeout}s]"
+            return ToolResult(call_id=call.id, name=call.name,
+                              output=_clip(body + "\n" + marker if body else marker),
                               status="failed", error=f"timeout after {timeout}s")
+        if code != 0:
+            marker = f"[exit {code}]" if type(code) is int else "[exit -1]"
+            return ToolResult(call_id=call.id, name=call.name,
+                              output=_clip(body + "\n" + marker if body else marker),
+                              status="failed", error=f"exit {code}", exit_code=code)
         return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
-                          status="completed" if code == 0 else "failed",
-                          error="" if code == 0 else f"exit {code}",
-                          exit_code=code)
+                          status="completed", error="", exit_code=code)
 
     def _read_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         path = self._resolve(args.get("path"))

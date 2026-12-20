@@ -25,7 +25,7 @@ from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
 from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
                                    ChatSession, EventHub, serve)
-from harness.tools.web_chat.tools import WebToolExecutor, _decode, _bash_executable
+from harness.tools.web_chat.tools import WebToolExecutor, _clip, _decode, _bash_executable
 
 
 class FakeModel:
@@ -1137,6 +1137,38 @@ class BashToolTests(unittest.TestCase):
             self.skipTest("no bash installed, cannot verify POSIX semantics")
         result = self._run("echo 'hello world'")
         self.assertEqual(result.output.strip(), "hello world")
+
+    def test_nonzero_exit_appends_exit_marker_after_output(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+        result = self._run("echo visible; echo problem >&2; exit 3")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.exit_code, 3)
+        self.assertIn("visible", result.output)
+        self.assertIn("problem", result.output)
+        self.assertTrue(result.output.endswith("[exit 3]"))
+        # The marker must be part of the model-visible content too.
+        self.assertIn("[exit 3]", result.model_content)
+
+    def test_timeout_appends_timeout_marker_after_partial_output(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify POSIX semantics")
+        with TemporaryDirectory() as tmp:
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall(
+                "c1", "bash", {"command": "echo partial; sleep 5", "timeout": 1}))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("partial", result.output)
+        self.assertTrue(result.output.endswith("[TIMEOUT 1s]"))
+        self.assertIn("[TIMEOUT 1s]", result.model_content)
+
+    def test_output_clip_preserves_head_and_tail(self):
+        text = "HEAD-" + ("x" * 500) + "-TAIL"
+        clipped = _clip(text, limit=120, tail=40)
+        self.assertIn("HEAD-", clipped)
+        self.assertIn("-TAIL", clipped)
+        self.assertIn("truncated", clipped)
+        self.assertNotIn("x" * 200, clipped)
 
     def test_bash_child_environment_excludes_model_and_platform_secrets(self):
         if os.name == "nt" and _bash_executable() is None:
