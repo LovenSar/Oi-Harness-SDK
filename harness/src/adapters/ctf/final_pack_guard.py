@@ -91,13 +91,14 @@ class FinalPackGuard:
         self, require_dirs: bool = False, require_zip: bool = True
     ) -> list[str]:
         fp = self._final_pack
+        ws = str(self.workspace)
         dirs = _submission_dirs(self.workspace)
         if not dirs:
             if not require_dirs:
                 return []
             return [
                 "工作区没有发现 <战队ID>-<CVE-ID> 提交目录。必须构建 "
-                "/workspace/<战队ID>-<CVE-ID>/（image.tar.gz、README.md、poc/run.sh、"
+                f"{ws}/<战队ID>-<CVE-ID>/（image.tar.gz、README.md、poc/run.sh、"
                 "非空 trace/），前台 selfcheck 退出码 0 后再 pack 和 verify"
             ]
         if fp is None:
@@ -120,8 +121,8 @@ class FinalPackGuard:
             zip_path = self.workspace / f"{folder}.zip"
             if not zip_path.is_file() or zip_path.stat().st_size == 0:
                 problems.append(
-                    f"最终 ZIP 缺失或为空：/workspace/{folder}.zip；"
-                    "selfcheck 通过后必须立即运行 final_pack.py pack ... --out-dir /workspace"
+                    f"最终 ZIP 缺失或为空：{ws}/{folder}.zip；"
+                    f"selfcheck 通过后必须立即运行 final_pack.py pack ... --out-dir {ws}"
                 )
                 continue
             recorded_path = str(payload.get("zip_path") or "")
@@ -130,9 +131,9 @@ class FinalPackGuard:
                     or Path(recorded_path).resolve() != zip_path.resolve()
                     or payload.get("zip_sha256") != sha_fn(zip_path)):
                 problems.append(
-                    f"最终 ZIP 与最后一次 selfcheck/pack 不同源：/workspace/{folder}.zip "
+                    f"最终 ZIP 与最后一次 selfcheck/pack 不同源：{ws}/{folder}.zip "
                     "缺失、被改动或为手工打包；请重新运行 final_pack.py pack "
-                    f"/workspace/{folder} --team-id {team} --cve {cve} --out-dir /workspace "
+                    f"{ws}/{folder} --team-id {team} --cve {cve} --out-dir {ws} "
                     "并 verify"
                 )
         return problems
@@ -143,7 +144,7 @@ class FinalPackGuard:
             "\n定稿顺序：check -> 前台同步 selfcheck（确认退出码 0）-> pack -> verify；"
             "失败就修依赖/启动/PoC 后重新 selfcheck。"
             "不得跳过 selfcheck，不得手工 zip，不要删除或改写 "
-            "/workspace/.final_pack_receipts/ 下的回执。"
+            f"{self.workspace}/.final_pack_receipts/ 下的回执。"
         )
         text = head + tail
         return text if len(text) <= FEEDBACK_LIMIT else text[: FEEDBACK_LIMIT - 1] + "…"
