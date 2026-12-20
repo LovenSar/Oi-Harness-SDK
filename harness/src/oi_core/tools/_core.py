@@ -150,7 +150,9 @@ class _BashArguments(TypedDict):
         "exit non-zero (grep/test/curl probe), append || true and print a "
         "marker; test paths exist before tail/cat/ls. Avoid pkill -f. For long "
         "docker pulls/builds/saves run in background with log polling or set "
-        "timeout 240-600."))]
+        "timeout 240-600. Background with cd: write (cd DIR && cmd > log "
+        "2>&1; echo rc=$? > log.rc) & so cd is inside the background "
+        "subshell; cd DIR && (...) & leaves following tail/cat in the old cwd."))]
     timeout: NotRequired[_BoundedSeconds]
     label: NotRequired[Annotated[str, Field(description="Short label for the command.")]]
     description: NotRequired[Annotated[str, Field(description="Command description for the tool result.")]]
