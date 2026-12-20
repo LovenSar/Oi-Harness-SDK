@@ -1199,7 +1199,9 @@ class BashToolTests(unittest.TestCase):
             executor = WebToolExecutor(Path(tmp))
             result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
         self.assertEqual(result.status, "completed")
-        self.assertIn("[phase: stop new attempts, finalize and report now]", result.output)
+        self.assertIn(
+            "[phase: min 24-29: finalize, verify ZIP + receipt, stop new attempts]",
+            result.output)
 
     def test_output_clip_preserves_head_and_tail(self):
         text = "HEAD-" + ("x" * 500) + "-TAIL"
