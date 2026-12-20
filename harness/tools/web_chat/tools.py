@@ -268,16 +268,18 @@ def _budget_phase_hint(left: int) -> str:
     if total <= 0:
         return ""
     ratio = max(0.0, float(left)) / total
-    if ratio > 0.85:
-        return "recon only, pick lightest viable route"
-    if ratio > 0.75:
-        return "make skeleton and start minimal image build now"
-    if ratio > 0.45:
-        return "build/verify vuln image; use lightest fallback if none startable"
-    if ratio > 0.30:
-        return "export image and pack first ZIP NOW; if none startable use minimal repro"
-    if ratio > 0.10:
-        return "foreground selfcheck then pack/verify; stop adding features"
+    if ratio > 0.90:
+        return "min 0-3: recon only, pick lightest viable route"
+    if ratio > 0.833:
+        return "min 3-5: create submission skeleton and start minimal image build"
+    if ratio > 0.533:
+        return "min 5-14: build+verify image; switch to lightest fallback at 14min if not startable"
+    if ratio > 0.467:
+        return "min 14-16: export image.tar.gz and pack first ZIP NOW"
+    if ratio > 0.20:
+        return "min 16-24: foreground selfcheck, then pack/verify; no new features"
+    if ratio > 0.033:
+        return "min 24-29: finalize, verify ZIP + receipt, stop new attempts"
     return "stop new attempts, finalize and report now"
 
 
