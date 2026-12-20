@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from oi_core.contracts import ModelResponse, ProtocolError, RunStatus, ToolCall, ToolResult
 from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.engine.loop import _model_retry_delay
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.policy import AllowAllPolicy
 
@@ -37,15 +39,32 @@ class FlakyModel:
 
 class TransientRetryTests(unittest.TestCase):
     def _run(self, model):
-        return AgentRuntime(
-            model, _Tools(), [{"role": "user", "content": "hi"}],
-            policy=AllowAllPolicy()).run()
+        with mock.patch("oi_core.engine.loop.time.sleep"):
+            return AgentRuntime(
+                model, _Tools(), [{"role": "user", "content": "hi"}],
+                policy=AllowAllPolicy()).run()
 
     def test_rate_limit_failures_are_retried_then_succeed(self):
         model = FlakyModel(failures=2)
         result = self._run(model)
         self.assertEqual(result.status, RunStatus.COMPLETED)
         self.assertEqual(model.calls, 3)
+
+    def test_rate_limit_backoff_is_exponential_and_deadline_bounded(self):
+        error = ModelRequestError(
+            "limited", kind=ModelErrorKind.RATE_LIMIT,
+            retryable=True, status_code=429)
+        self.assertEqual(_model_retry_delay(error, 1, None), 2.0)
+        self.assertEqual(_model_retry_delay(error, 3, None), 8.0)
+        self.assertEqual(_model_retry_delay(error, 8, None), 30.0)
+        with_retry_after = ModelRequestError(
+            "limited", kind=ModelErrorKind.RATE_LIMIT,
+            retryable=True, status_code=429, retry_after=5.0)
+        self.assertEqual(_model_retry_delay(with_retry_after, 1, None), 5.0)
+        self.assertEqual(_model_retry_delay(with_retry_after, 3, None), 8.0)
+        with mock.patch("oi_core.engine.loop.time.monotonic", return_value=100.0):
+            self.assertEqual(
+                _model_retry_delay(error, 8, 101.5), 1.5)
 
     def test_server_failures_stay_with_the_adapter(self):
         # 5xx 由 provider 适配器自行重试；内核不再叠加第二层重试。
@@ -58,7 +77,7 @@ class TransientRetryTests(unittest.TestCase):
         model = FlakyModel(failures=10)
         result = self._run(model)
         self.assertEqual(result.status, RunStatus.MODEL_ERROR)
-        self.assertEqual(model.calls, 3)
+        self.assertEqual(model.calls, 9)
 
 
 class BatchModel:

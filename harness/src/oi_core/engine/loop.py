@@ -59,6 +59,25 @@ from .intent import ResponseIntent, classify_response
 
 MODEL_TEXT_PREVIEW = 4000
 MODEL_REASONING_PREVIEW = 4000
+# 429 限流退避：首轮 2 秒起指数增长，单次最多睡 30 秒，总跨度约 2.5 分钟；
+# 同时尊重上游 Retry-After 作为下限，并受 run deadline 截断。
+MODEL_RETRY_BASE_SECONDS = 2.0
+MODEL_RETRY_MAX_DELAY_SECONDS = 30.0
+
+
+def _model_retry_delay(exc: ModelRequestError, streak: int,
+                       deadline: float | None) -> float:
+    """Compute bounded exponential backoff for a core-level model retry."""
+    exponent = max(0, streak - 1)
+    backoff = min(MODEL_RETRY_MAX_DELAY_SECONDS,
+                  MODEL_RETRY_BASE_SECONDS * (2 ** min(exponent, 16)))
+    retry_after = (float(exc.retry_after)
+                   if exc.retry_after is not None and exc.retry_after > 0 else 0.0)
+    delay = min(MODEL_RETRY_MAX_DELAY_SECONDS, max(backoff, retry_after))
+    if deadline is not None:
+        remaining = max(0.0, float(deadline) - time.monotonic())
+        delay = min(delay, remaining)
+    return delay
 
 # 生命周期终态：一次 run 结束后不可重入；续跑必须新建 AgentRuntime。
 _TERMINAL_LIFECYCLE_STATES = frozenset({
@@ -1167,8 +1186,8 @@ class RunLoopMixin:
         if decision.action is NextAction.RETRY:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
             self._runtime_retry_streak += 1
-            delay = (min(float(exc.retry_after), 5.0)
-                     if exc.retry_after is not None and exc.retry_after > 0 else 0.0)
+            delay = _model_retry_delay(exc, self._runtime_retry_streak,
+                                       self.deadline)
             if self._diagnostics_enabled:
                 with self._diagnostic_request_lock:
                     request_number = self._diagnostic_request_count
@@ -1178,7 +1197,7 @@ class RunLoopMixin:
                     retries_remaining=max(
                         0, self._max_transient_retries - self._runtime_retry_streak),
                     delay_seconds=delay, error_category=totals.error_kind)
-            if exc.retry_after is not None and exc.retry_after > 0:
+            if delay > 0:
                 time.sleep(delay)
             return "continue"
         # 终态归类由 control 决策表给出；loop 只传事实，不再按错误 kind

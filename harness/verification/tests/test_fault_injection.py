@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import unittest
+from unittest import mock
 
 from oi_core.contracts import (
     ModelResponse,
@@ -114,12 +115,13 @@ class FaultInjectionTests(unittest.TestCase):
         # the kernel then retries the request a bounded number of times and
         # ends with a classified model error, not an unbounded loop.
         model = ScriptedModel(error=error, internal_attempts=1)
-        result = AgentRuntime(
-            model, RecordingTools(), [],
-            policy=AllowAllPolicy()).run()
+        with mock.patch("oi_core.engine.loop.time.sleep"):
+            result = AgentRuntime(
+                model, RecordingTools(), [],
+                policy=AllowAllPolicy()).run()
         self.assertEqual(result.status, RunStatus.MODEL_ERROR)
         self.assertEqual(result.error_kind, "rate_limit")
-        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(len(model.requests), 9)
 
     def test_cancel_does_not_start_tool(self):
         cancel = threading.Event()

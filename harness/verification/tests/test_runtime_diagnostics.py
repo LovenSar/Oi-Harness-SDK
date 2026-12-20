@@ -523,13 +523,14 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             diagnostics=True, events=events, model=model,
             max_turns=2, max_request_attempts=3)
 
-        result = runtime.run()
+        with mock.patch("oi_core.engine.loop.time.sleep"):
+            result = runtime.run()
 
         self.assertEqual(result.status.value, "completed")
         retries = [event.payload for event in events if event.kind == "model_retry"]
         self.assertEqual(len(retries), 1)
         self.assertEqual(retries[0]["scope"], "kernel")
-        self.assertEqual(retries[0]["retries_remaining"], 1)
+        self.assertEqual(retries[0]["retries_remaining"], 7)
         logical = [event.payload for event in events
                    if event.kind == "model_attempt"
                    and event.payload.get("scope") == "logical"]

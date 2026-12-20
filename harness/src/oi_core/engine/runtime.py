@@ -573,8 +573,12 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._fallback_threshold = max(1, int(fallback_threshold))
         self._runtime_conn_streak = 0
         # 429 限流的统一重试预算；超时/连接仍走 fallback，5xx 由适配器重试。
+        # 并发启动时上游限流窗口常持续数十秒到数分钟，旧值 2 次（每次最多睡
+        # 5 秒）会在窗口结束前把 worker 判成 MODEL_ERROR；默认给足 8 次指数
+        # 退避，同时保留环境变量覆盖，便于受控降级或测试。
         self._runtime_retry_streak = 0
-        self._max_transient_retries = 2
+        self._max_transient_retries = max(
+            0, _env_int("OI_MAX_TRANSIENT_RETRIES", 8))
         # Injected tunables: continuation budget and micro-compact thresholds
         # are per-run so they can be ablated without editing module globals.
         self._apply_model_window(model_capabilities, context_window_tokens)
