@@ -63,6 +63,12 @@ MODEL_REASONING_PREVIEW = 4000
 # 同时尊重上游 Retry-After 作为下限，并受 run deadline 截断。
 MODEL_RETRY_BASE_SECONDS = 2.0
 MODEL_RETRY_MAX_DELAY_SECONDS = 30.0
+FINAL_ANSWER_PROMPT = (
+    "[DEADLINE FINALIZATION] The run budget is nearly exhausted. Tool calls "
+    "are disabled for this final turn. Do not start new work; write a concise "
+    "final report now with what is completed, what remains, and the paths of "
+    "any deliverable already produced."
+)
 
 
 def _model_retry_delay(exc: ModelRequestError, streak: int,
@@ -737,6 +743,15 @@ class RunLoopMixin:
         while self.max_turns == 0 or totals.turns < self.max_turns:
             if not self._begin_turn(totals):
                 break
+            if (self.deadline is not None
+                    and getattr(self, "finalize_lead_seconds", 0) > 0
+                    and not getattr(self, "_final_answer_requested", False)):
+                now = time.monotonic()
+                if (self.deadline - self.finalize_lead_seconds <= now
+                        < self.deadline):
+                    self._final_answer_requested = True
+                    self._append(({"role": "user",
+                                   "content": FINAL_ANSWER_PROMPT},))
             with timed_phase(self, "turn_prepare", turn=totals.turns + 1):
                 original_shape = message_shape(self.messages)
                 request_messages = [_clone_message(item) for item in self.messages]
@@ -1051,6 +1066,8 @@ class RunLoopMixin:
                                   if apply_context_controls else None),
                     reasoning_effort=(getattr(self, "reasoning_effort", None)
                                       if apply_context_controls else None),
+                    allow_tool_calls=not getattr(
+                        self, "_final_answer_requested", False),
                     on_observation=self._model_observation_callback(diagnostic_request)),
             )
         else:
