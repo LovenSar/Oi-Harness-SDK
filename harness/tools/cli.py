@@ -401,7 +401,8 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
         reasoning_effort=reasoning_effort,
         intent_arbitrator=_default_intent_arbitrator(),
         session_id=f"cli-{uuid4().hex[:8]}",
-        system_prompt=system_prompt)
+        system_prompt=system_prompt,
+        run_deadline_epoch=getattr(args, "deadline_epoch", None))
     # A reused --workdir may carry a providers.json; one-shot tests still use
     # the requested endpoint and model.
     session.adapter.base_url = openai_chat_base(base_url)
@@ -634,7 +635,8 @@ def run(args: argparse.Namespace) -> int:
             compact_budget=args.compact_budget, approval=args.approval,
             reasoning_effort=reasoning_effort,
             intent_arbitrator=_default_intent_arbitrator(),
-            system_prompt=system_prompt)
+            system_prompt=system_prompt,
+            run_deadline_epoch=getattr(args, "deadline_epoch", None))
         active_session = manager
         session_label = f"session={active_session.session_id}"
 
@@ -747,6 +749,9 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=["auto", "low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--context-window", type=int, default=32000)
     parser.add_argument("--compact-budget", type=int, default=16000)
+    parser.add_argument("--deadline-epoch", type=float, default=None,
+                        help="absolute Unix epoch deadline for the active run; "
+                             "the kernel cancels and reports before this time")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--worker-smoke", action=argparse.BooleanOptionalAction,
                         default=False,

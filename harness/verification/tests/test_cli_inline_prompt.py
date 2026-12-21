@@ -130,11 +130,13 @@ class InlinePromptCliTests(unittest.TestCase):
             args = argparse.Namespace(
                 workspace=str(Path(temporary) / "work"), workdir=None,
                 base_url="http://127.0.0.1:1/v1", model="m",
-                context_window=None, compact_budget=None, approval=False)
+                context_window=None, compact_budget=None, approval=False,
+                deadline_epoch=1799999999.0)
             self.assertEqual(launcher._run_inline_prompt("solve it", args, "low"), 0)
         from adapters.harnessbench import ProgrammingIntentArbitrator
         self.assertIsInstance(seen.get("intent_arbitrator"),
                               ProgrammingIntentArbitrator)
+        self.assertEqual(seen.get("run_deadline_epoch"), 1799999999.0)
 
     def test_inline_prompt_passes_custom_system_prompt_to_session(self):
         import argparse
@@ -186,6 +188,11 @@ class InlinePromptCliTests(unittest.TestCase):
             ["hello", "--system-prompt-file", "competition/system_prompt.md"])
         self.assertEqual(args.system_prompt_file,
                          Path("competition/system_prompt.md"))
+
+    def test_parser_accepts_deadline_epoch(self):
+        parser = launcher.build_parser()
+        args = parser.parse_args(["hello", "--deadline-epoch", "1799999999"])
+        self.assertEqual(args.deadline_epoch, 1799999999.0)
 
     def test_console_session_manager_passes_direction_check_arbitrator(self):
         from unittest import mock

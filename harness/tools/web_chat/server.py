@@ -243,7 +243,8 @@ class ChatSession:
                  reasoning_effort: str | None = None,
                  intent_arbitrator: Any | None = None,
                  max_arbitrations: int = 1,
-                 system_prompt: str | None = None) -> None:
+                 system_prompt: str | None = None,
+                 run_deadline_epoch: float | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         # 可选的系统提示词覆盖（CLI 一次性运行等场景）；未提供时沿用控制台默认提示词。
@@ -321,6 +322,11 @@ class ChatSession:
         # 缺省 None 表示不仲裁，保持"重复失败即终止"的旧行为。
         self.intent_arbitrator = intent_arbitrator
         self.max_arbitrations = max_arbitrations
+        # 外部墙钟预算（如单题 1800 秒评测）以 epoch 秒传入；每次 run 在构建
+        # Runtime 时换算成 monotonic deadline，交给内核在超时前主动取消并收尾，
+        # 避免外层 timeout 直接截断进程导致状态与摘要丢失。
+        self.run_deadline_epoch = (float(run_deadline_epoch)
+                                   if run_deadline_epoch is not None else None)
         self.lock = threading.Lock()
         self.busy = False
         self.status = "idle"
@@ -964,6 +970,10 @@ class ChatSession:
                 before_stop=self.final_pack_guard.before_stop,
                 hook_timeout_seconds=60.0,
             )
+        deadline = None
+        if self.run_deadline_epoch is not None:
+            deadline = time.monotonic() + max(
+                0.0, self.run_deadline_epoch - time.time())
         return AgentRuntime(
             self.adapter, self.executor, messages,
             tool_specs=self._runtime_tool_specs,
@@ -978,6 +988,7 @@ class ChatSession:
             start_messages=start_messages,
             start_input_id=start_input_id,
             cancel_event=self.cancel_event,
+            deadline=deadline,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
