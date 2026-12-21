@@ -1190,7 +1190,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         self.assertEqual(resumed.tool_results[0].status, "completed")
         self.assertEqual(resumed.status, RunStatus.DEADLINE_EXCEEDED)
 
-    def test_final_answer_window_disables_tools_and_injects_report_prompt(self):
+    def test_final_answer_window_injects_wrapup_prompt_without_disabling_tools(self):
         import os
 
         def slow_tool(_call):
@@ -1211,9 +1211,9 @@ class AgentRuntimeEngineTests(unittest.TestCase):
 
         self.assertEqual(result.status, RunStatus.COMPLETED)
         self.assertTrue(model.request_contexts[0].allow_tool_calls)
-        self.assertFalse(model.request_contexts[1].allow_tool_calls)
+        self.assertTrue(model.request_contexts[1].allow_tool_calls)
         self.assertTrue(any(
-            "[DEADLINE FINALIZATION]" in str(message.get("content", ""))
+            "[DEADLINE WRAP-UP]" in str(message.get("content", ""))
             for message in model.requests[1]
         ))
 

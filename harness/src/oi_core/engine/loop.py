@@ -64,10 +64,11 @@ MODEL_REASONING_PREVIEW = 4000
 MODEL_RETRY_BASE_SECONDS = 2.0
 MODEL_RETRY_MAX_DELAY_SECONDS = 30.0
 FINAL_ANSWER_PROMPT = (
-    "[DEADLINE FINALIZATION] The run budget is nearly exhausted. Tool calls "
-    "are disabled for this final turn. Do not start new work; write a concise "
-    "final report now with what is completed, what remains, and the paths of "
-    "any deliverable already produced."
+    "[DEADLINE WRAP-UP] The run budget is nearly exhausted. Do not start new "
+    "routes. Finish and verify the smallest complete deliverable with the time "
+    "left; if a deliverable is already complete, stop and write a concise final "
+    "report with its paths and verification results. Tool calls stay available "
+    "while you still need to repair or package artifacts."
 )
 
 
@@ -1066,8 +1067,7 @@ class RunLoopMixin:
                                   if apply_context_controls else None),
                     reasoning_effort=(getattr(self, "reasoning_effort", None)
                                       if apply_context_controls else None),
-                    allow_tool_calls=not getattr(
-                        self, "_final_answer_requested", False),
+                    allow_tool_calls=True,
                     on_observation=self._model_observation_callback(diagnostic_request)),
             )
         else:
