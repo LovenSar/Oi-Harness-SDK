@@ -620,10 +620,12 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.max_parallel_tools = max_parallel_tools
         self.cancel_event = cancel_event or threading.Event()
         self.deadline = deadline
-        # 到截止前预留一段收尾窗口：内核停止提供工具，要求模型直接给出最终答复，
-        # 避免到点硬取消正在执行的工具并丢失结论。
+        # 截止前分两段提醒：中途检查点催办最小可交付并保留工具；收尾窗口只提示
+        # 收束路线，同样不禁用工具，避免模型被禁用工具卡死而交不出产物。
         self.finalize_lead_seconds = max(0, _env_int("OI_FINAL_ANSWER_LEAD_SECONDS", 0))
         self._final_answer_requested = False
+        self.checkpoint_lead_seconds = max(0, _env_int("OI_CHECKPOINT_LEAD_SECONDS", 0))
+        self._checkpoint_requested = False
         self.journal = journal
         self.start_messages = tuple(start_messages)
         self.start_input_id = start_input_id

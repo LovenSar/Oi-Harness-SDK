@@ -70,6 +70,13 @@ FINAL_ANSWER_PROMPT = (
     "report with its paths and verification results. Tool calls stay available "
     "while you still need to repair or package artifacts."
 )
+CHECKPOINT_PROMPT = (
+    "[MID-RUN CHECKPOINT] Pause and consolidate what already works. Produce "
+    "or refresh a complete, verified deliverable package now instead of "
+    "waiting for the deadline, then continue improving it if budget remains. "
+    "Tool calls stay available; do not stop early if required work is still "
+    "unfinished."
+)
 
 
 def _model_retry_delay(exc: ModelRequestError, streak: int,
@@ -744,6 +751,17 @@ class RunLoopMixin:
         while self.max_turns == 0 or totals.turns < self.max_turns:
             if not self._begin_turn(totals):
                 break
+            if (self.deadline is not None
+                    and getattr(self, "checkpoint_lead_seconds", 0) > 0
+                    and not getattr(self, "_checkpoint_requested", False)):
+                now = time.monotonic()
+                checkpoint_at = self.deadline - self.checkpoint_lead_seconds
+                finalize_at = (self.deadline - max(
+                    getattr(self, "finalize_lead_seconds", 0), 0))
+                if checkpoint_at <= now < min(self.deadline, finalize_at):
+                    self._checkpoint_requested = True
+                    self._append(({"role": "user",
+                                   "content": CHECKPOINT_PROMPT},))
             if (self.deadline is not None
                     and getattr(self, "finalize_lead_seconds", 0) > 0
                     and not getattr(self, "_final_answer_requested", False)):

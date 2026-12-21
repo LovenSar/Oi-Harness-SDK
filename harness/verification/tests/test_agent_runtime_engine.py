@@ -1218,5 +1218,36 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         ))
 
 
+    def test_mid_run_checkpoint_injects_consolidation_prompt_once(self):
+        import os
+
+        def slow_tool(_call):
+            time.sleep(1.1)
+            return "ok"
+
+        with mock.patch.dict(os.environ, {
+            "OI_CHECKPOINT_LEAD_SECONDS": "2",
+            "OI_FINAL_ANSWER_LEAD_SECONDS": "0",
+        }):
+            model = ContextAwareModel(
+                response(call("c1", "bash", command="echo ok")),
+                response(text="consolidated"),
+            )
+            runtime = run_with_allow_all(
+                model, RecordingTools(callback=slow_tool),
+                [{"role": "user", "content": "go"}],
+                deadline=time.monotonic() + 3.0,
+            )
+            result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertTrue(all(c.allow_tool_calls for c in model.request_contexts))
+        checkpoint_msgs = [
+            message for message in model.requests[1]
+            if "[MID-RUN CHECKPOINT]" in str(message.get("content", ""))
+        ]
+        self.assertEqual(len(checkpoint_msgs), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
