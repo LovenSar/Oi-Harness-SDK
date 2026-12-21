@@ -58,6 +58,12 @@ DEFAULT_MODEL = "deepseek-v4.1-flash"
 DEFAULT_REASONING_EFFORT = "low"
 DEFAULT_OUTPUT_TOKENS = 4096
 DEFAULT_MAX_ATTEMPTS = 3
+MAX_EMPTY_RESPONSE_RETRIES = 2
+EMPTY_RESPONSE_RECOVERY = (
+    "[RUNTIME RECOVERY] The previous turn contained reasoning but no visible "
+    "assistant text and no tool call. Continue from the current state: call "
+    "the next tool, or if the work is truly finished write the final answer."
+)
 
 TOOL_DESCRIPTIONS = {
     "bash": "Run a shell command in the workspace and return stdout/stderr.",
@@ -1032,9 +1038,37 @@ class OpenAIChatAdapter:
         cancel_token = _REQUEST_CANCEL.set(cancel_event)
         observe_token = _REQUEST_OBSERVE.set(observer)
         try:
-            return self._complete(messages, limit, effort=effort,
-                                  cancel_event=cancel_event,
-                                  allow_tool_calls=allow_tool_calls)
+            working_messages = list(messages)
+            for empty_attempt in range(MAX_EMPTY_RESPONSE_RETRIES + 1):
+                response = self._complete(
+                    working_messages, limit, effort=effort,
+                    cancel_event=cancel_event,
+                    allow_tool_calls=allow_tool_calls,
+                )
+                if (response.text.strip() or response.tool_calls
+                        or response.blocked or response.incomplete):
+                    return response
+                if empty_attempt >= MAX_EMPTY_RESPONSE_RETRIES:
+                    return response
+                self._raise_if_cancelled(cancel_event,
+                                         request_attempts=empty_attempt + 1)
+                if deadline is not None and time.monotonic() >= float(deadline):
+                    return response
+                if callable(reserve) and not reserve():
+                    raise ModelRequestError(
+                        "model request attempt budget exhausted",
+                        kind=ModelErrorKind.BUDGET_EXCEEDED,
+                        retryable=False,
+                        request_attempts=empty_attempt + 1,
+                    )
+                working_messages = list(working_messages) + [{
+                    "role": "user",
+                    "content": EMPTY_RESPONSE_RECOVERY,
+                }]
+                _report_observation(
+                    "model_retry", scope="adapter",
+                    attempt=empty_attempt + 1, next_attempt=empty_attempt + 2,
+                    delay_seconds=0.0, error_category="empty_response")
         finally:
             _REQUEST_OBSERVE.reset(observe_token)
             _REQUEST_CANCEL.reset(cancel_token)

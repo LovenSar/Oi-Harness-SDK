@@ -795,3 +795,32 @@ def test_openai_sse_terminates_immediately_on_done():
             patch("urllib.request.getproxies", return_value={}):
         resp = adapter.complete([{"role": "user", "content": "x"}])
     assert resp.text == "hello"
+
+
+def test_openai_retries_empty_stream_response_with_recovery_prompt(monkeypatch):
+    from harness.tools.web_chat.model import OpenAIChatAdapter
+    from oi_core.contracts import ModelResponse
+
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m", stream=True)
+    calls = []
+
+    def fake_complete(messages, max_tokens=None, effort=None,
+                      cancel_event=None, allow_tool_calls=True):
+        calls.append(list(messages))
+        if len(calls) == 1:
+            return ModelResponse(text="", reasoning="only reasoning", finish_reason="stop")
+        return ModelResponse(text="recovered", finish_reason="stop")
+
+    monkeypatch.setattr(adapter, "_complete", fake_complete)
+    original = [{"role": "user", "content": "task"}]
+    admissions = iter([True, True])
+    ctx = ModelRequestContext(None, lambda: next(admissions))
+    resp = adapter.complete_with_context(original, ctx)
+
+    assert resp.text == "recovered"
+    assert original == [{"role": "user", "content": "task"}]
+    assert len(calls) == 2
+    assert calls[0] == original
+    assert len(calls[1]) == 2
+    assert calls[1][-1]["role"] == "user"
+    assert "[RUNTIME RECOVERY]" in calls[1][-1]["content"]
