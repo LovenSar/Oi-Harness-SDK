@@ -1,11 +1,13 @@
 """Background shell job tool: start/status/wait/stop, bounds and cleanup."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from oi_core.contracts import ToolCall
 
@@ -145,6 +147,18 @@ class ShellJobTests(unittest.TestCase):
         result = self._handle("status", job_id=job_id, wait_seconds=30, cancel=cancel)
         self.assertEqual(result.status, "cancelled")
         self._handle("stop", job_id=job_id)
+
+    def test_job_outputs_include_remaining_clock_when_deadline_exposed(self) -> None:
+        with mock.patch.dict(
+                os.environ, {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 180)}):
+            started = self._handle("start", command="echo CLOCK_JOB")
+            self.assertEqual(started.status, "completed", started.error)
+            job_id = started.output.split()[1]
+            result = self._wait(job_id)
+            self.assertIn("CLOCK_JOB", result.output)
+            self.assertRegex(
+                result.output,
+                r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
 
     def test_executor_dispatches_job_with_cancel(self) -> None:
         executor = WebToolExecutor(self.workspace)

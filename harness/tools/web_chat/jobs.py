@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from uuid import uuid4
@@ -30,6 +31,7 @@ from .tools import (
     WINDOWS_SHELL_GATE,
     WindowsProcessJob,
     _bash_executable,
+    _budget_note,
     _child_environment,
     _kill_process_tree,
 )
@@ -102,12 +104,22 @@ class ShellJobManager:
                cancel: Any | None = None) -> ToolResult:
         action = str(args.get("action") or "").strip().lower()
         if action == "start":
-            return self._start(call, args)
-        if action == "status":
-            return self._status(call, args, cancel)
-        if action == "stop":
-            return self._stop(call, args)
-        return self._fail(call, "action must be start, status or stop")
+            result = self._start(call, args)
+        elif action == "status":
+            result = self._status(call, args, cancel)
+        elif action == "stop":
+            result = self._stop(call, args)
+        else:
+            return self._fail(call, "action must be start, status or stop")
+        return self._attach_budget(result)
+
+    @staticmethod
+    def _attach_budget(result: ToolResult) -> ToolResult:
+        """job 也带剩余时间钟：避免异步等待期间模型丢失截止时间感知。"""
+        note = _budget_note()
+        if not note or not result.output:
+            return result
+        return replace(result, output=f"{result.output}\n{note}")
 
     @staticmethod
     def _fail(call: ToolCall, error: str) -> ToolResult:
