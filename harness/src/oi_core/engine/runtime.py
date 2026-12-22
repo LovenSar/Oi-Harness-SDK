@@ -660,6 +660,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         # 并发 emit 时 sequence、缓冲队列、丢弃计数和错误标记必须原子协同，
         # 仅在内存态更新时持锁；落盘与钩子回调始终在锁外执行，避免把 IO 带进临界区。
         self._event_lock = threading.RLock()
+        # 事件监听器：绕过带超时的钩子线程池，按发射顺序同步回调（RunEventStream
+        # 用它做拉式背压）；单个监听器抛错不影响运行。只在 _emit 的锁外调用。
+        self._event_listeners: list[Callable[[RuntimeEvent], None]] = []
         self._journal_error = ""
         _validate_event_batch_size(event_batch_size)
         self._event_batch_size = event_batch_size
@@ -684,6 +687,21 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._intent_arbitrator = intent_arbitrator
         self._max_arbitrations = max_arbitrations
         self._arbitration_count = 0
+
+    def add_event_listener(self, listener: Callable[[RuntimeEvent], None]) -> None:
+        """注册同步事件监听器（返回 RuntimeEvent，抛错被吞掉）。"""
+        if not callable(listener):
+            raise TypeError("event listener must be callable")
+        with self._event_lock:
+            if listener not in self._event_listeners:
+                self._event_listeners.append(listener)
+
+    def remove_event_listener(self, listener: Callable[[RuntimeEvent], None]) -> bool:
+        with self._event_lock:
+            if listener in self._event_listeners:
+                self._event_listeners.remove(listener)
+                return True
+            return False
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""
@@ -957,7 +975,14 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self.hooks.call("on_event", event)
         except Exception:
             # Event consumers are observers; their failures cannot corrupt or stop a run.
-            return
+            pass
+        with self._event_lock:
+            listeners = tuple(self._event_listeners)
+        for listener in listeners:
+            try:
+                listener(event)
+            except Exception:
+                continue
 
     def _persistence_failure(self) -> tuple[RunStatus, str]:
         return RunStatus.PERSISTENCE_ERROR, self._journal_error

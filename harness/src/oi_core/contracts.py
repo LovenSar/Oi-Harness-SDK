@@ -701,23 +701,34 @@ class Message:
 
 
 _MODEL_EVENT_KINDS = frozenset({
-    "text_delta", "block_done", "response", "usage", "incomplete",
+    "text_delta", "reasoning_delta", "tool_delta", "tool_ready",
+    "block_done", "response", "usage", "incomplete",
 })
 
 
 @dataclass(frozen=True)
 class ModelEvent:
-    """One incremental model event, distinct from a finished ModelResponse."""
+    """One incremental model event, distinct from a finished ModelResponse.
+
+    ``text`` 携带文本增量；``usage`` 携带用量或结构化载荷；``payload`` 携带
+    工具块增量等事件特有字段（index/id/name/phase/arguments_delta/error）。
+    最后追加 ``payload`` 以保持既有位置构造兼容。
+    """
 
     kind: str
     text: str = ""
     usage: Mapping[str, Any] = field(default_factory=dict)
+    payload: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.kind not in _MODEL_EVENT_KINDS:
             raise ProtocolError("unsupported model event kind")
         if not isinstance(self.text, str) or not isinstance(self.usage, Mapping):
             raise ProtocolError("model event text and usage have the wrong type")
+        if not isinstance(self.payload, Mapping):
+            raise ProtocolError("model event payload must be an object")
+        if self.payload:
+            object.__setattr__(self, "payload", MappingProxyType(dict(self.payload)))
 
 
 @dataclass(frozen=True)
