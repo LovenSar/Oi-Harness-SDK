@@ -103,6 +103,12 @@ _TASK_STATUS_ZH = {
     "cancelled": "取消", "incomplete": "未完成",
     "waiting_approval": "待审批", "needs_reconciliation": "待对账",
 }
+_LIFECYCLE_STATES = frozenset({
+    "queued", "preparing", "modelpending", "modelstreaming",
+    "responsecommitted", "toolspending", "waitingapproval",
+    "toolsrunning", "resultscommitted", "paused", "cancelling",
+    "cancelled", "failed", "needsreconciliation", "completed",
+})
 _ENUMS: dict[str, frozenset[str]] = {
     "status": _STATUS_VALUES,
     "finish_reason": frozenset({
@@ -164,6 +170,8 @@ _ENUMS: dict[str, frozenset[str]] = {
         "cancel_callback", "stale_callback",
     }),
     "model_capability_source": frozenset({"declared", "catalog", "probed", "assumed"}),
+    "previous": _LIFECYCLE_STATES,
+    "target": _LIFECYCLE_STATES,
 }
 _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "runtime_config": (
@@ -177,6 +185,7 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
         "checkpoint_leads_seconds",
     ),
     "phase_timing": ("phase", "duration_seconds", "turn", "call_count", "compacted"),
+    "lifecycle_transition": ("previous", "target"),
     "model_started": (
         "message_count", "message_chars", "tool_result_count",
         "estimated_request_tokens", "context_window_tokens", "output_token_limit",
@@ -276,7 +285,8 @@ _LEVEL_BY_KIND = {
     "model_retry": "WARN", "model_blocked": "WARN", "guard_stop": "WARN",
     "empty_response": "WARN",
     "tool_hook_blocked": "WARN", "stop_hook_reinject": "WARN",
-    "phase_timing": "DEBUG", "budget_snapshot": "DEBUG",
+    "phase_timing": "DEBUG", "lifecycle_transition": "DEBUG",
+    "budget_snapshot": "DEBUG",
     "control_decision": "DEBUG", "runtime_config": "DEBUG",
 }
 _LEVEL_NAMES = {
@@ -298,6 +308,14 @@ _STATUS_ZH = {
     "partial": "部分完成", "abandoned": "已放弃",
     "budget_exceeded": "预算耗尽", "context_window_exceeded": "上下文超限",
     "runtime_error": "运行异常", "persistence_error": "持久化异常",
+}
+_LIFECYCLE_STATE_ZH = {
+    "queued": "排队", "preparing": "准备中", "modelpending": "等待模型",
+    "modelstreaming": "模型流式输出", "responsecommitted": "响应已提交",
+    "toolspending": "等待工具", "waitingapproval": "等待审批",
+    "toolsrunning": "工具运行中", "resultscommitted": "结果已提交",
+    "paused": "已暂停", "cancelling": "取消中", "cancelled": "已取消",
+    "failed": "失败", "needsreconciliation": "待对账", "completed": "已完成",
 }
 _REASON_ZH = {
     "budget": "预算", "model_tokens": "模型 token 预算",
@@ -615,6 +633,10 @@ def _summary(kind: str, data: Mapping[str, Any]) -> str:
     if kind == "context_window_pressure":
         grade = {"warning": "警告", "danger": "危险"}.get(data.get("grade"), "未知")
         return f"上下文窗口压力 · {grade}"
+    if kind == "lifecycle_transition":
+        previous = _LIFECYCLE_STATE_ZH.get(data.get("previous"), "状态未知")
+        target = _LIFECYCLE_STATE_ZH.get(data.get("target"), "状态未知")
+        return f"生命周期转换 · {previous} → {target}"
     if kind == "tool_started":
         return f"工具调用已开始 · {data.get('name', '未知工具')}"
     if kind == "tool_completed":

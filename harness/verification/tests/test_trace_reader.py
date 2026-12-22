@@ -231,6 +231,39 @@ class TraceReaderTests(unittest.TestCase):
         self.assertNotIn("private", json.dumps(events))
         self.assertNotIn("sk-secret", json.dumps(events))
 
+    def test_lifecycle_transition_keeps_validated_states_without_free_text(self):
+        raw = [
+            self._event(1, kind="lifecycle_transition", data={
+                "previous": "ModelPending", "target": "ModelStreaming",
+                "text": "private text", "error": "private error",
+            }),
+            self._event(2, kind="lifecycle_transition", data={
+                "previous": "ResponseCommitted", "target": "Paused",
+                "reason": "private reason sk-secret",
+            }),
+            self._event(3, kind="lifecycle_transition", data={
+                "previous": "PrivateState", "target": "PrivateTarget",
+                "reason": "private reason",
+            }),
+        ]
+        reader = TraceReader(self.db_path, "s1")
+        with patch.object(diagnostics, "runtime_trace_page",
+                          return_value=self._page(raw, cursor=3)):
+            events = reader.poll()
+        self.assertEqual(events[0]["data"], {
+            "previous": "modelpending", "target": "modelstreaming",
+        })
+        self.assertEqual(events[0]["level"], "DEBUG")
+        self.assertEqual(events[0]["summary"], "生命周期转换 · 等待模型 → 模型流式输出")
+        self.assertEqual(events[1]["data"], {
+            "previous": "responsecommitted", "target": "paused",
+        })
+        self.assertEqual(events[1]["summary"], "生命周期转换 · 响应已提交 → 已暂停")
+        self.assertEqual(events[2]["data"], {})
+        self.assertEqual(events[2]["summary"], "生命周期转换 · 状态未知 → 状态未知")
+        self.assertNotIn("private", json.dumps(events))
+        self.assertNotIn("sk-secret", json.dumps(events))
+
     def test_runs_collects_all_safe_run_ids_in_session_order(self):
         raw = [self._event(1, run_id="r1"), self._event(2, run_id="r1"),
                self._event(3, run_id="r2")]
