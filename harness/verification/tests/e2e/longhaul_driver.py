@@ -1541,7 +1541,8 @@ def run_driver(args: argparse.Namespace) -> int:
         termination: dict[str, Any] = {}
         while True:
             if time.monotonic() >= runtime_deadline:
-                termination = {"reason": deadline_reason}
+                termination = {"reason": deadline_reason,
+                              "error_kind": "deadline_exceeded"}
                 break
 
             probe_due = scheduler.due(total_turns)
@@ -1581,7 +1582,8 @@ def run_driver(args: argparse.Namespace) -> int:
 
             if (result.status.value == "deadline_exceeded"
                     and time.monotonic() >= runtime_deadline):
-                termination = {"reason": deadline_reason, "run_id": result.run_id}
+                termination = {"reason": deadline_reason, "run_id": result.run_id,
+                               "error_kind": "deadline_exceeded"}
                 break
             if result.status.value not in {"completed", "max_turns"}:
                 termination = {
