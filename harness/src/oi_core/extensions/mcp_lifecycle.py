@@ -6,6 +6,7 @@ Clocks and sleep are injectable so tests never wait on a real timer.
 """
 from __future__ import annotations
 
+import dataclasses
 import enum
 import re
 import threading
@@ -13,6 +14,8 @@ import time
 from typing import Callable, TypeVar
 
 T = TypeVar("T")
+
+_ERROR_MESSAGE_LIMIT = 300
 
 _AUTH_RE = re.compile(
     r"unauthori[sz]ed|forbidden|invalid credential|invalid token|"
@@ -35,6 +38,27 @@ class ConnectionUnavailable(RuntimeError):
     """The client was disabled and must not accept a call."""
 
 
+@dataclasses.dataclass(frozen=True)
+class LifecycleSnapshot:
+    """Immutable point-in-time view of the connection state machine.
+
+    ``delays`` and ``history`` are copied into tuples; mutating the owning
+    lifecycle after taking the snapshot does not alter this record.
+    """
+
+    state: ConnectionState
+    attempts: int
+    max_attempts: int
+    cap_seconds: float
+    delays: tuple[float, ...]
+    history: tuple[ConnectionState, ...]
+    last_error_kind: str | None
+    last_error_message: str
+    next_retry_delay: float | None
+    retryable: bool
+    available: bool
+
+
 def _http_status(exc: BaseException) -> int | None:
     for attr in ("http_status", "status", "code"):
         value = getattr(exc, attr, None)
@@ -47,8 +71,17 @@ def _http_status(exc: BaseException) -> int | None:
 
 
 def classify_error(exc: BaseException) -> str:
-    """Return ``auth``, ``transient``, ``fatal``, or ``application``."""
+    """Return ``auth``, ``transient``, ``fatal``, or ``application``.
+
+    Non-exception inputs and empty / unrecognizable failures fall back to
+    ``application`` instead of raising, so a dirty observation cannot take
+    the state machine down with it.
+    """
+    if not isinstance(exc, BaseException):
+        return "application"
     text = str(exc)
+    if not text.strip():
+        return "application"
     status = _http_status(exc)
     if status in (401, 403) or _AUTH_RE.search(text):
         return "auth"
@@ -91,6 +124,8 @@ class ConnectionLifecycle:
         self._lock = threading.Lock()
         self.state = ConnectionState.PENDING
         self.history: list[ConnectionState] = [ConnectionState.PENDING]
+        self._last_error_kind: str | None = None
+        self._last_error_message = ""
 
     def _set(self, state: ConnectionState) -> None:
         self.state = state
@@ -103,17 +138,45 @@ class ConnectionLifecycle:
 
     def disable(self) -> None:
         with self._lock:
+            if self.state is ConnectionState.DISABLED:
+                return
             self._set(ConnectionState.DISABLED)
 
     def enable(self) -> None:
         with self._lock:
             self.attempts = 0
             self.delays.clear()
+            self._last_error_kind = None
+            self._last_error_message = ""
             self._set(ConnectionState.PENDING)
+
+    def reset(self) -> None:
+        """Return to a factory-fresh ``PENDING`` state and clear the trace.
+
+        Unlike :meth:`enable`, which keeps the existing transition history and
+        appends a fresh ``PENDING`` entry, ``reset`` drops the recorded history
+        and last error so the lifecycle behaves like a newly built instance.
+        """
+        with self._lock:
+            self.attempts = 0
+            self.delays.clear()
+            self._last_error_kind = None
+            self._last_error_message = ""
+            self.state = ConnectionState.PENDING
+            self.history = [ConnectionState.PENDING]
+
+    def _record_error(self, kind: str, exc: BaseException) -> None:
+        self._last_error_kind = kind
+        self._last_error_message = str(exc)[:_ERROR_MESSAGE_LIMIT]
 
     def _on_error(self, exc: BaseException, *, allow_retry: bool) -> tuple[str, float]:
         kind = classify_error(exc)
         with self._lock:
+            self._record_error(kind, exc)
+            # DISABLED is a manual shut-off gate: no automatic observation may
+            # lift it back to PENDING / CONNECTED (or any other active state).
+            if self.state is ConnectionState.DISABLED:
+                return "stop", 0.0
             if kind == "auth":
                 self._set(ConnectionState.NEEDS_AUTH)
                 return "stop", 0.0
@@ -123,8 +186,7 @@ class ConnectionLifecycle:
             if kind != "transient":
                 return "stop", 0.0
             if not allow_retry:
-                if self.state is not ConnectionState.DISABLED:
-                    self._set(ConnectionState.PENDING)
+                self._set(ConnectionState.PENDING)
                 return "stop", 0.0
             if self.attempts >= self.max_attempts:
                 self._set(ConnectionState.DISABLED)
@@ -138,11 +200,24 @@ class ConnectionLifecycle:
                 return "stop", delay
             return "retry", delay
 
-    def observe(self, exc: BaseException, *, allow_retry: bool = True) -> str:
-        action, delay = self._on_error(exc, allow_retry=allow_retry)
-        if delay > 0:
+    def _backoff_sleep(self, delay: float) -> None:
+        # State migration and retry accounting are already committed inside the
+        # lock above. A failing clock/sleep must not roll that back; the
+        # exception keeps propagating so the caller still notices, but the
+        # state machine never flips back to PENDING/CONNECTED on its own.
+        try:
             self._clock()
             self._sleep(delay)
+        except Exception:
+            raise
+
+    def observe(self, exc: BaseException, *, allow_retry: bool = True) -> str:
+        if not isinstance(exc, BaseException):
+            raise TypeError(
+                f"observe expects a BaseException, got {type(exc).__name__}")
+        action, delay = self._on_error(exc, allow_retry=allow_retry)
+        if delay > 0:
+            self._backoff_sleep(delay)
         return action
 
     def run_idempotent(self, operation: Callable[[], T]) -> T:
@@ -159,8 +234,7 @@ class ConnectionLifecycle:
             except Exception as exc:
                 action, delay = self._on_error(exc, allow_retry=True)
                 if delay > 0:
-                    self._clock()
-                    self._sleep(delay)
+                    self._backoff_sleep(delay)
                 if action == "retry":
                     continue
                 raise
@@ -178,3 +252,25 @@ class ConnectionLifecycle:
         except Exception as exc:
             self.observe(exc, allow_retry=False)
             raise
+
+    def snapshot(self) -> LifecycleSnapshot:
+        """Return an immutable, copied snapshot of the current state machine."""
+        with self._lock:
+            retryable = (self.state in (ConnectionState.PENDING,
+                                        ConnectionState.CONNECTED)
+                         and self.attempts < self.max_attempts)
+            next_delay = (min(float(2 ** self.attempts), self.cap_seconds)
+                          if retryable else None)
+            return LifecycleSnapshot(
+                state=self.state,
+                attempts=self.attempts,
+                max_attempts=self.max_attempts,
+                cap_seconds=self.cap_seconds,
+                delays=tuple(self.delays),
+                history=tuple(self.history),
+                last_error_kind=self._last_error_kind,
+                last_error_message=self._last_error_message,
+                next_retry_delay=next_delay,
+                retryable=retryable,
+                available=self.state is not ConnectionState.DISABLED,
+            )
