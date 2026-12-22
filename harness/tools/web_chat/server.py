@@ -285,6 +285,7 @@ class ChatSession:
             self, tool_specs=WEB_TOOL_SPECS, executor=self.executor,
             max_children=8)
         self.executor.subagent_bridge = self.subagent_bridge
+        self._bind_job_terminal_listener()
         self.subagent_max_turns = 6
         self.active_run_id = ""
         self.providers = providers if providers is not None else ProviderStore(
@@ -949,6 +950,37 @@ class ChatSession:
         self._cancel_jobs()
         return {"ok": True, "stopping": True, "run_id": run_id}
 
+    def _bind_job_terminal_listener(self) -> None:
+        jobs = getattr(self.executor, "jobs", None)
+        if jobs is None:
+            return
+        jobs.add_terminal_listener(self._on_job_terminal)
+
+    def _on_job_terminal(self, job: Any) -> None:
+        """后台 job 终态经 steer 通道推给模型；空闲运行不收，避免灌入下一轮。"""
+        try:
+            jobs = getattr(self.executor, "jobs", None)
+            snapshot = None if jobs is None else jobs.job_snapshot(job.id)
+            if snapshot is None:
+                return
+            with self.lock:
+                if not self.busy:
+                    return
+        except Exception:
+            return
+        text = (f"[job complete] job {snapshot['id']} "
+                f"state={snapshot['state']} rc={snapshot['rc']} "
+                "— read its log/output to continue; do not sleep-poll.")
+        self.add_steer(text)
+
+    def _job_interrupt_checker(self) -> bool:
+        """G0-3 边界打断：运行中有未投递的 job 终态 steer 时请求打断在途调用。"""
+        try:
+            with self.lock:
+                return bool(self.busy and self.steers)
+        except Exception:
+            return False
+
     def _cancel_jobs(self) -> None:
         """Background shell jobs expire with the run, like subagent handles."""
         jobs = getattr(self.executor, "jobs", None)
@@ -1059,6 +1091,7 @@ class ChatSession:
             start_messages=start_messages,
             start_input_id=start_input_id,
             cancel_event=self.cancel_event,
+            interrupt_checker=self._job_interrupt_checker,
             deadline=deadline,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),

@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from oi_core.contracts import ToolCall, ToolResult
@@ -73,6 +73,8 @@ class _Job:
         self.deadline = self.started + max_seconds
         self.state = "running"
         self.rc: int | None = None
+        # 终态回调只触发一次；终态本身也不可再被改写。
+        self.terminal_notified = False
 
     def elapsed(self) -> int:
         return int(time.monotonic() - self.started)
@@ -86,8 +88,11 @@ class ShellJobManager:
         self.workspace = Path(workspace).resolve()
         self.root = self.workspace / ".jobs"
         self.max_seconds = max(60, int(max_seconds))
-        self._lock = threading.Lock()
+        # RLock：终态通知在收割/终止路径内递归取锁；同线程可重入。
+        self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
         self._jobs: dict[str, _Job] = {}
+        self._listeners: list[Callable[[_Job], None]] = []
         self._reaper = threading.Thread(
             target=self._reap, name="shell-jobs-reaper", daemon=True)
         self._reaper.start()
@@ -226,8 +231,11 @@ class ShellJobManager:
                     call_id=call.id, name=call.name,
                     output=f"job {job_id} still running\n[CANCELLED]",
                     status="cancelled", error="cancelled by user")
-            time.sleep(min(_POLL_INTERVAL,
-                           max(0.01, wait_deadline - time.monotonic())))
+            # 终态由收割线程 _refresh 发现后经条件变量唤醒；轮询读盘仍是
+            # 崩溃/漏通知兜底。等待被终态通知或下一个轮询点唤醒，不做固定 sleep。
+            remaining = max(0.01, wait_deadline - time.monotonic())
+            with self._condition:
+                self._condition.wait(timeout=min(_POLL_INTERVAL, remaining))
         return self._ok(call, self._render(job, tail_lines))
 
     def _stop(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
@@ -240,6 +248,34 @@ class ShellJobManager:
         return self._ok(call, f"job {job_id} stopped\n{self._render(job, 10)}")
 
     # ---- state machine ---------------------------------------------------
+    def add_terminal_listener(self, callback: Callable[[_Job], None]) -> None:
+        """注册终态回调；job 转终态时在管理器锁外调用，回调异常不影响收割。"""
+        with self._lock:
+            self._listeners.append(callback)
+
+    def _fire_terminal(self, job: _Job) -> None:
+        """终态只通知一次：收集回调后在锁外触发，并唤醒等待中的 status。"""
+        with self._lock:
+            if job.terminal_notified:
+                return
+            job.terminal_notified = True
+            listeners = list(self._listeners)
+            self._condition.notify_all()
+        for callback in listeners:
+            try:
+                callback(job)
+            except Exception:
+                pass
+
+    def job_snapshot(self, job_id: str) -> dict[str, Any] | None:
+        """只读快照：id/state/rc/elapsed，避免把内部 _Job 暴露给会话层。"""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            return {"id": job.id, "state": job.state, "rc": job.rc,
+                    "elapsed": job.elapsed()}
+
     def _refresh(self, job: _Job) -> None:
         """running -> exited/timeout; terminal states are never rewritten."""
         with self._lock:
@@ -248,11 +284,13 @@ class ShellJobManager:
             rc = self._read_rc(job)
             if rc is not None:
                 job.state, job.rc = "exited", rc
+                self._fire_terminal(job)
                 return
             code = job.process.poll()
             if code is not None:
                 # Wrapper died without writing rc (killed externally).
                 job.state, job.rc = "exited", code
+                self._fire_terminal(job)
                 return
             if time.monotonic() >= job.deadline:
                 self._terminate_locked(job, "timeout")
@@ -285,6 +323,7 @@ class ShellJobManager:
         except Exception:
             pass
         job.state = state
+        self._fire_terminal(job)
 
     def _reap(self) -> None:
         while True:
