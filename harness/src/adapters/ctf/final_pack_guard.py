@@ -16,12 +16,10 @@ oi_core）在领域侧强制两条约束：
 from __future__ import annotations
 
 import functools
-import hashlib
 import importlib.util
 import os
 import re
 import sys
-import threading
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Mapping
@@ -30,8 +28,6 @@ from oi_core import ToolHookDecision
 
 FOLDER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)-(CVE-\d{4}-\d{4,})$")
 PACK_COMMAND_RE = re.compile(r"final_pack\.py\s+pack\b")
-MAX_SAME_BLOCK = 3
-MAX_TOTAL_BLOCKS = 9
 FEEDBACK_LIMIT = 950
 
 
@@ -81,9 +77,6 @@ class FinalPackGuard:
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = Path(workspace).resolve()
-        self._lock = threading.Lock()
-        self._block_counts: dict[str, int] = {}
-        self._total_blocks = 0
         self._final_pack: ModuleType | None = load_final_pack_module()
 
     # ---- 核心校验 -----------------------------------------------------
@@ -168,12 +161,7 @@ class FinalPackGuard:
         problems = self._submission_problems(require_dirs=True)
         if not problems:
             return None
-        key = hashlib.sha256("\n".join(problems).encode("utf-8")).hexdigest()
-        with self._lock:
-            same = self._block_counts.get(key, 0)
-            if same >= MAX_SAME_BLOCK or self._total_blocks >= MAX_TOTAL_BLOCKS:
-                return None
-            self._block_counts[key] = same + 1
-            self._total_blocks += 1
+        # 没有有效交付时不允许以 completed 结束，重复拦截也不放行；预算由
+        # 运行截止时间收口，避免把"多次尝试失败"伪装成正常完成。
         feedback = self._feedback(problems)
         return ToolHookDecision(False, reason=feedback, stop_reason=feedback)
