@@ -32,6 +32,8 @@ EXPECTED_OUTCOMES = {
     "incomplete": "failed",
     "empty": "failed",
     "stop_hook_prevented": "failed",
+    "aborted_streaming": "cancelled",
+    "aborted_tools": "cancelled",
 }
 
 
@@ -238,7 +240,7 @@ def test_receipt_rejects_non_canonical_outcome_and_bad_types():
 
 
 def test_every_run_status_maps_to_its_expected_outcome():
-    assert len(RunStatus) == 15
+    assert len(RunStatus) == 17
     assert {status.value for status in RunStatus} == set(EXPECTED_OUTCOMES)
     for status in RunStatus:
         expected = EXPECTED_OUTCOMES[status.value]

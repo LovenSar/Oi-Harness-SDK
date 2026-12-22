@@ -40,6 +40,8 @@ _RUN_STATUS_OUTCOMES = {
     "incomplete": "failed",
     "empty": "failed",
     "stop_hook_prevented": "failed",
+    "aborted_streaming": "cancelled",
+    "aborted_tools": "cancelled",
 }
 
 
