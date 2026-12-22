@@ -126,6 +126,12 @@ class MemoryLayerTests(unittest.TestCase):
         self.assertLessEqual(len(entry_lines), max_lines)
         self.assertLessEqual(len(rendered.encode("utf-8")), max_bytes)
 
+    def test_index_tiny_byte_caps_still_bounded(self) -> None:
+        entries = [MemoryEntry(scope="user", key="k", content="中文内容" * 10)]
+        for cap in range(1, 140):
+            rendered = render_memory_index(entries, max_lines=5, max_bytes=cap)
+            self.assertLessEqual(len(rendered.encode("utf-8")), cap)
+
 
 if __name__ == "__main__":
     unittest.main()

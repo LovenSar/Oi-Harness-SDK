@@ -135,7 +135,18 @@ def render_memory_index(entries: Iterable[MemoryEntry], *,
         warnings.append("truncated: byte limit")
         while rows and len(assemble().encode("utf-8")) > max_bytes:
             rows.pop()
-    return assemble()
+    rendered = assemble()
+    data = rendered.encode("utf-8")
+    if len(data) > max_bytes:
+        # Even the warning lines may exceed a tiny caller-supplied cap.
+        cut = max_bytes
+        while cut > 0:
+            try:
+                return data[:cut].decode("utf-8")
+            except UnicodeDecodeError:
+                cut -= 1
+        return ""
+    return rendered
 
 
 class MemoryStore:
