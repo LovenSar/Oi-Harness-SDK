@@ -18,6 +18,9 @@ from collections.abc import Mapping
 from .mcp_errors import MCPError, MCPSessionError
 from .mcp_http import MCPHttpClient
 from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from .mcp_sdk import MCPInProcessClient
+from .mcp_sse import MCPSseClient
+from .mcp_ws import MCPWebSocketClient
 
 
 SAFE_ENV_KEYS = frozenset({
@@ -389,24 +392,110 @@ class MCPClient:
         self.close()
 
 
-def open_mcp_client(config: Mapping, *, lifecycle: ConnectionLifecycle | None = None):
-    """Build a stdio or Streamable HTTP client from one config mapping.
+_KNOWN_TRANSPORTS = frozenset({"stdio", "http", "streamable", "ws", "sse", "sdk"})
 
-    ``{"command": [...]}`` selects a local process; ``{"url": "https://..."}``
-    selects remote HTTP. Setting both is a configuration error, never a silent
-    preference for one transport.
+
+def open_mcp_client(config: Mapping, *, lifecycle: ConnectionLifecycle | None = None):
+    """Build the matching MCP client from one config mapping.
+
+    Selection rules (first match wins):
+
+    - ``{"command": [...]}``: local stdio subprocess.
+    - ``{"url": "ws://..."}`` / ``"wss://..."``: WebSocket transport.
+    - ``{"transport": "sse"}`` or ``{"sse_url": "..."}``: legacy HTTP+SSE.
+    - ``{"transport": "sdk"}`` or ``{"handler": ...}``: in-process handler.
+    - ``{"url": "http://..."}`` / ``"https://..."``: Streamable HTTP.
+
+    ``token``, ``headers``, ``timeout`` and ``maximum`` are forwarded to the
+    selected client.  The transports are mutually exclusive: ``url`` with
+    ``command``, ``sse_url`` with ``handler``, ``handler`` with ``url`` /
+    ``command``, several transport fields, or an unknown ``transport`` value are
+    configuration errors, never silently resolved in favor of one transport.
     """
     if not isinstance(config, Mapping):
         raise TypeError("MCP config must be a mapping")
+
     url = str(config.get("url") or "").strip()
     command = config.get("command")
+    sse_url = str(config.get("sse_url") or "").strip()
+    handler = config.get("handler")
+    transport = str(config.get("transport") or "").strip().lower()
+
+    if transport and transport not in _KNOWN_TRANSPORTS:
+        raise ValueError(f"unknown MCP transport {transport!r}")
     if url and command:
         raise ValueError("MCP config must set exactly one of url or command")
+    if sse_url and handler:
+        raise ValueError("MCP config must not set both sse_url and handler")
+    if sse_url and url:
+        raise ValueError("MCP config must set exactly one of url or sse_url")
+    if handler and (url or command):
+        raise ValueError("MCP config must not set handler alongside url or command")
+    if handler and transport and transport != "sdk":
+        raise ValueError(f"MCP config handler is incompatible with transport {transport!r}")
+    if command and sse_url:
+        raise ValueError("MCP config must not set command alongside sse_url")
+    if command and transport and transport != "stdio":
+        raise ValueError(f"MCP command is incompatible with transport {transport!r}")
+    if sse_url and transport and transport != "sse":
+        raise ValueError(f"MCP sse_url is incompatible with transport {transport!r}")
+    if transport == "stdio" and (url or sse_url or handler):
+        raise ValueError("MCP transport 'stdio' requires only command")
+    if transport == "sdk" and (url or command or sse_url):
+        raise ValueError("MCP transport 'sdk' requires only handler")
+
+    timeout = float(config.get("timeout", 60))
+    token = str(config.get("token") or "")
+    headers = config.get("headers")
+    maximum = config.get("maximum")
+
+    def _http_kwargs() -> dict:
+        kwargs: dict = {"token": token, "timeout": timeout, "headers": headers}
+        if maximum is not None:
+            kwargs["maximum"] = maximum
+        return kwargs
+
+    if transport == "stdio":
+        if not command:
+            raise ValueError("MCP transport 'stdio' requires command")
+        return MCPClient(list(command), timeout=float(config.get("timeout", 10)),
+                         env=config.get("env"), lifecycle=lifecycle)
+
+    if transport == "sdk" or handler is not None:
+        if handler is None:
+            raise ValueError("MCP transport 'sdk' requires handler")
+        return MCPInProcessClient(handler, lifecycle=lifecycle)
+
+    if transport in ("http", "streamable"):
+        if not url:
+            raise ValueError("MCP transport 'http' requires url")
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("MCP url must be an http(s) URL")
+        return MCPHttpClient(url, lifecycle=lifecycle, **_http_kwargs())
+
+    if transport == "ws":
+        if not url:
+            raise ValueError("MCP transport 'ws' requires url")
+        if not url.startswith(("ws://", "wss://")):
+            raise ValueError("MCP url must be a ws(s) URL")
+        return MCPWebSocketClient(url, lifecycle=lifecycle, **_http_kwargs())
+
+    if transport == "sse" or sse_url:
+        target = url or sse_url
+        if not target:
+            raise ValueError("MCP SSE config requires url or sse_url")
+        if not target.startswith(("http://", "https://")):
+            raise ValueError("MCP SSE url must be an http(s) URL")
+        return MCPSseClient(target, lifecycle=lifecycle, **_http_kwargs())
+
+    # No explicit transport: derive from the URL scheme, then fall back to
+    # the legacy command-only configuration.
+    if url.startswith(("ws://", "wss://")):
+        return MCPWebSocketClient(url, lifecycle=lifecycle, **_http_kwargs())
     if url:
-        return MCPHttpClient(
-            url, token=str(config.get("token") or ""),
-            timeout=float(config.get("timeout", 60)),
-            headers=config.get("headers"), lifecycle=lifecycle)
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("MCP url must be an http(s) or ws(s) URL")
+        return MCPHttpClient(url, lifecycle=lifecycle, **_http_kwargs())
     if command:
         return MCPClient(list(command),
                          timeout=float(config.get("timeout", 10)),
