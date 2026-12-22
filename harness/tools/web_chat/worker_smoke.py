@@ -272,6 +272,12 @@ def main():
             stream.flush()
             os.fsync(stream.fileno())
 
+    # Import before announcing readiness so every worker crosses the barrier
+    # with imports done; otherwise one fast worker can finish its runtime
+    # before a slower sibling even reaches runtime_started_ns.
+    from oi_core import AgentRuntime, ModelResponse, ToolCall, ToolEffect, ToolResult, ToolSpec
+    from oi_core.policy import AllowAllPolicy
+
     try:
         with open(progress_path, "x", encoding="utf-8"):
             pass
@@ -288,9 +294,6 @@ def main():
             if time.monotonic() >= deadline:
                 raise TimeoutError("worker barrier timeout")
             time.sleep(0.005)
-
-        from oi_core import AgentRuntime, ModelResponse, ToolCall, ToolEffect, ToolResult, ToolSpec
-        from oi_core.policy import AllowAllPolicy
 
         emit("launch", "all-workers-ready")
 
