@@ -115,6 +115,14 @@ from .skills import (
     render_skill_index,
     select_skills,
 )
+from .reinjection import (
+    ReinjectionBudget,
+    SUMMARY_SECTIONS,
+    apply_reinjection_budget,
+    normalize_summary_sections,
+    render_reinjection_block,
+    summary_structure_report,
+)
 from .lazy import LazyExports, LazyModule
 from .memory import (
     MEMORY_SCOPES,

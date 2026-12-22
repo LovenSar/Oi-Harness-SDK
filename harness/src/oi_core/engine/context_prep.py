@@ -451,8 +451,13 @@ class ContextPrepMixin:
             return messages
         marker = "[PERSISTED NOTES]"
         block = marker + "\nUse these durable notes first; append only new facts.\n"
+        from ..reinjection import ReinjectionBudget, apply_reinjection_budget
+        capped = apply_reinjection_budget(
+            {"notes": summary, "world": briefing}, ReinjectionBudget.default())
+        summary = capped.get("notes", "")
+        briefing = capped.get("world", "")
         if summary:
-            block += summary[:3000]
+            block += summary
         if briefing:
             block += ("\n\n[WORLD STATE]\nRuntime-discovered artifacts (durable; "
                       "pursue leads not yet acted on):\n" + briefing)
