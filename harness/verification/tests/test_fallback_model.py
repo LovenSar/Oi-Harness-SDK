@@ -106,13 +106,14 @@ class FallbackSwitchTests(unittest.TestCase):
         self.assertEqual(primary.calls, 1)
         self.assertEqual(backup.calls, 1)
 
-    def test_without_fallback_the_run_stops_as_before(self):
+    def test_without_fallback_transient_failure_retries_then_stops(self):
         primary = _Primary()
-        result = AgentRuntime(
-            primary, _Tools(), [{"role": "user", "content": "hi"}],
-            policy=AllowAllPolicy()).run()
+        with mock.patch("oi_core.engine.loop.time.sleep"):
+            result = AgentRuntime(
+                primary, _Tools(), [{"role": "user", "content": "hi"}],
+                policy=AllowAllPolicy()).run()
         self.assertEqual(result.status, RunStatus.MODEL_ERROR)
-        self.assertEqual(primary.calls, 1)
+        self.assertEqual(primary.calls, 9)
 
 
 if __name__ == "__main__":

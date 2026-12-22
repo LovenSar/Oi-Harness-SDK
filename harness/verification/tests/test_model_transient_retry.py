@@ -1,4 +1,4 @@
-"""Unified transient model retries for 429/5xx/timeouts."""
+"""Unified transient model retries for 429/timeouts/connections."""
 from __future__ import annotations
 
 import unittest
@@ -49,6 +49,24 @@ class TransientRetryTests(unittest.TestCase):
         result = self._run(model)
         self.assertEqual(result.status, RunStatus.COMPLETED)
         self.assertEqual(model.calls, 3)
+
+    def test_connection_failures_are_retried_then_succeed(self):
+        model = FlakyModel(failures=2, kind=ModelErrorKind.CONNECTION)
+        result = self._run(model)
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(model.calls, 3)
+
+    def test_timeout_failures_are_retried_then_succeed(self):
+        model = FlakyModel(failures=2, kind=ModelErrorKind.TIMEOUT)
+        result = self._run(model)
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(model.calls, 3)
+
+    def test_connection_retry_budget_is_bounded(self):
+        model = FlakyModel(failures=10, kind=ModelErrorKind.CONNECTION)
+        result = self._run(model)
+        self.assertEqual(result.status, RunStatus.MODEL_ERROR)
+        self.assertEqual(model.calls, 9)
 
     def test_rate_limit_backoff_is_exponential_and_deadline_bounded(self):
         error = ModelRequestError(

@@ -1340,8 +1340,10 @@ class RunLoopMixin:
                                  ModelErrorKind.RATE_LIMIT)
         # D5：连续瞬态失败计数；是否切 fallback、是否重试由 control 决策表给出。
         self._runtime_conn_streak = self._runtime_conn_streak + 1 if transient else 0
-        retries_left = (exc.kind is ModelErrorKind.RATE_LIMIT
-                        and self._runtime_retry_streak < self._max_transient_retries)
+        retries_left = (
+                        self._runtime_retry_streak < self._max_transient_retries
+                        and (exc.kind is ModelErrorKind.RATE_LIMIT
+                             or (transient and self._fallback_model is None)))
         retry_permitted = retries_left or (
             self._fallback_model is not None
             and not getattr(self, "_fallback_used", False))

@@ -8,6 +8,8 @@ inline branch.
 """
 from __future__ import annotations
 
+from unittest import mock
+
 from fake_kit import FakeModel, FakeTool, MemoryJournal, assistant, tool_call
 
 from oi_core.contracts import (
@@ -181,21 +183,37 @@ def test_connection_failure_switches_fallback_at_threshold():
     assert result.status is RunStatus.COMPLETED
 
 
-def test_connection_failure_stops_without_fallback():
-    """无 fallback：首次连接失败即 MODEL_ERROR，不再无限重试；事件文案保持旧样。"""
+def test_connection_failure_stops_without_fallback_after_retry_budget():
+    """无 fallback：瞬态连接错误用满重试预算后终止，不再首错即停。"""
     journal = MemoryJournal()
     primary = FakeModel([
-        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
-        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT)
+        for _ in range(9)
     ])
 
-    result = _build(primary, journal=journal, max_turns=5).run()
+    with mock.patch("oi_core.engine.loop.time.sleep"):
+        result = _build(primary, journal=journal, max_turns=20).run()
 
     assert result.status is RunStatus.MODEL_ERROR
     model_events = [payload for kind, payload in _events(journal) if kind == "runtime_error"]
     assert model_events and model_events[0]["category"] == "model"
     assert "timeout" in model_events[0]["error"]
-    assert primary.complete_calls + primary.context_calls == 1
+    assert primary.complete_calls + primary.context_calls == 9
+
+
+def test_connection_failure_without_fallback_recovers_after_retry():
+    """无 fallback：瞬态连接错误重试后成功，不把任务直接判死。"""
+    journal = MemoryJournal()
+    primary = FakeModel([
+        ModelRequestError("timeout", kind=ModelErrorKind.TIMEOUT),
+        assistant("recovered"),
+    ])
+
+    with mock.patch("oi_core.engine.loop.time.sleep"):
+        result = _build(primary, journal=journal, max_turns=5).run()
+
+    assert result.status is RunStatus.COMPLETED
+    assert primary.complete_calls + primary.context_calls == 2
 
 
 def test_connection_fallback_stops_after_switching_once():
