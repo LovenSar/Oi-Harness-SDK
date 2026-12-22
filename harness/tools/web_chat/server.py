@@ -39,6 +39,7 @@ from uuid import uuid4
 from oi_core.capabilities import DomainCapabilities, default_capabilities
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.engine.hooks import HookRegistration
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -258,17 +259,6 @@ class ChatSession:
         # 可选的系统提示词覆盖（CLI 一次性运行等场景）；未提供时沿用控制台默认提示词。
         override = str(system_prompt).strip() if system_prompt is not None else ""
         self.system_prompt = override or SYSTEM_PROMPT
-        # 决赛镜像通过 OI_FINAL_SUBMIT_GUARD=1 启用 adapter 层封装完整性守卫；
-        # 普通控制台会话默认不启用，避免影响非比赛工作区。
-        self.final_pack_guard = None
-        if str(os.environ.get("OI_FINAL_SUBMIT_GUARD", "")).strip().lower() in {
-                "1", "true", "yes", "on"}:
-            try:
-                from adapters.ctf.final_pack_guard import FinalPackGuard
-                self.final_pack_guard = FinalPackGuard(self.workspace)
-            except Exception as exc:  # 守卫加载失败不阻止控制台启动
-                logging.getLogger("web_chat").warning(
-                    "final_pack_guard disabled: %s", exc)
         # 会话域决定装配哪套领域能力钩子；未配置/未知域回落全 None 的 Null 能力。
         self._domain = self._resolve_domain(domain)
         self.hub = EventHub()
@@ -1005,6 +995,40 @@ class ChatSession:
             )
         return default_capabilities()
 
+    def _domain_hooks(self) -> dict[str, Any] | None:
+        """按会话域取适配器提供的决策钩子；未配置/未知域返回 None。
+
+        决赛封装守卫由 datacon adapter 的钩子工厂装配；控制台本身不嗅探
+        env、也不直接构造守卫。工厂失败回落 None，不阻止控制台启动。
+        """
+        if self._domain != "datacon":
+            return None
+        try:
+            from adapters.datacon import build_final_pack_hooks
+            return build_final_pack_hooks(self.workspace)
+        except Exception as exc:  # 守卫加载失败不阻止控制台启动
+            logging.getLogger("web_chat").warning(
+                "final_pack_guard disabled: %s", exc)
+            return None
+
+    def _register_domain_hooks(self, hooks: RuntimeHooks) -> None:
+        """把域适配器提供的决策钩子合进唯一的 RuntimeHooks 责任链。
+
+        域钩子经适配器工厂装配，不再由控制台重复构造 RuntimeHooks；工厂失败
+        时 ``_domain_hooks`` 返回 None，这里不注册任何领域钩子。
+        """
+        domain_hooks = self._domain_hooks()
+        if not domain_hooks:
+            return
+        before_tool = domain_hooks.get("before_tool")
+        before_stop = domain_hooks.get("before_stop")
+        if before_tool is not None:
+            hooks.register("before_tool", HookRegistration(
+                "domain", before_tool, timeout_seconds=60.0))
+        if before_stop is not None:
+            hooks.register("before_stop", HookRegistration(
+                "domain", before_stop, timeout_seconds=60.0))
+
     @_with_model_lock
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
@@ -1015,18 +1039,7 @@ class ChatSession:
                              before_model=self._splice_steers,
                              before_compact=lambda ctx: self._on_compact("before", ctx),
                              after_compact=lambda ctx: self._on_compact("after", ctx))
-        if self.final_pack_guard is not None:
-            hooks = RuntimeHooks(
-                on_event=self._on_event,
-                on_response=self._on_response,
-                on_stop=self._on_stop,
-                before_model=self._splice_steers,
-                before_compact=lambda ctx: self._on_compact("before", ctx),
-                after_compact=lambda ctx: self._on_compact("after", ctx),
-                before_tool=self.final_pack_guard.before_tool,
-                before_stop=self.final_pack_guard.before_stop,
-                hook_timeout_seconds=60.0,
-            )
+        self._register_domain_hooks(hooks)
         deadline = None
         if self.run_deadline_epoch is not None:
             deadline = time.monotonic() + max(

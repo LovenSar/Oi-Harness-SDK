@@ -11,6 +11,8 @@ from typing import Any, Mapping, Sequence
 
 from oi_core.capabilities import DomainCapabilities
 
+from .final_pack_guard import FinalPackGuard, build_final_pack_hooks
+
 # 提交 ZIP：<战队ID>-<CVE>.zip（prompt.md：48888-<CVE>.zip）。
 ZIP_PATH_RE = re.compile(r"48888-CVE-\d{4}-\d{4,}\.zip")
 # 镜像名：48888:cve-<CVE 小写>（prompt.md README 模板）。
@@ -119,6 +121,8 @@ __all__ = [
     "SELFCHECK_FAIL_MARKER",
     "TRIGGERED_RE",
     "ZIP_PATH_RE",
+    "FinalPackGuard",
+    "build_final_pack_hooks",
     "datacon_capabilities",
     "iter_datacon_values",
 ]
