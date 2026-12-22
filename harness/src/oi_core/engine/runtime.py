@@ -40,6 +40,11 @@ from ..context import (
 )
 from ..errors import ModelErrorKind, ModelRequestError
 from ..observability.event_policy import must_flush
+from ..observability.spans import (
+    SpanHandle,
+    SpanRecorder,
+    export_spans,
+)
 from ..observability.diagnostics import (
     RuntimeDiagnostics,
     is_diagnostic_event,
@@ -661,6 +666,13 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.policy = policy if policy is not None else CapabilityPolicy(frozenset())
         self.workspace = workspace
         self._sequence = 0
+        # B14：span 全链路。根 span 覆盖整次运行，模型/工具各自开子 span；
+        # 事件默认携带当前线程栈顶 span_id，跨线程工具执行在入口显式开子 span。
+        self._span_local = threading.local()
+        self.span_recorder = SpanRecorder(self.trace_id)
+        self._root_span = self.span_recorder.start(
+            "run", "", {"run_id": self.run_id, "trace_id": self.trace_id})
+        self.root_span_id = self._root_span.span_id
         # 并发 emit 时 sequence、缓冲队列、丢弃计数和错误标记必须原子协同，
         # 仅在内存态更新时持锁；落盘与钩子回调始终在锁外执行，避免把 IO 带进临界区。
         self._event_lock = threading.RLock()
@@ -809,7 +821,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         def run_prestarted() -> ToolResult:
             started = time.monotonic()
             try:
-                return self._execute_one(call, decision)
+                return self._spanned_execute_one(call, decision)
             finally:
                 timing["seconds"] = time.monotonic() - started
 
@@ -862,6 +874,64 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._tool_timings[call.id] = seconds
         self._emit("tool_call_prestart_consumed", call_id=call.id, name=call.name)
         return result
+
+    def _span_stack(self) -> list[SpanHandle]:
+        stack = getattr(self._span_local, "stack", None)
+        if stack is None:
+            stack = []
+            self._span_local.stack = stack
+        return stack
+
+    def _push_span(self, name: str, *,
+                   parent_span_id: str | None = None,
+                   attributes: Mapping[str, Any] | None = None) -> SpanHandle:
+        """开一个子 span 并压当前线程栈；缺省父 span 为栈顶或根 span。"""
+        stack = self._span_stack()
+        parent = (parent_span_id if parent_span_id is not None
+                  else (stack[-1].span_id if stack else self.root_span_id))
+        handle = self.span_recorder.start(name, parent, attributes)
+        stack.append(handle)
+        return handle
+
+    def _pop_span(self, handle: SpanHandle, *, status: str = "ok",
+                  error: str = "") -> None:
+        stack = getattr(self._span_local, "stack", None)
+        if isinstance(stack, list):
+            for index in range(len(stack) - 1, -1, -1):
+                if stack[index].span_id == handle.span_id:
+                    del stack[index]
+                    break
+        self.span_recorder.finish(handle, status=status, error=error)
+
+    def _current_span_handle(self) -> SpanHandle | None:
+        stack = getattr(self._span_local, "stack", None)
+        if isinstance(stack, list) and stack:
+            return stack[-1]
+        return None
+
+    def _current_span_id(self) -> str:
+        handle = self._current_span_handle()
+        if handle is not None:
+            return handle.span_id
+        root = getattr(self, "root_span_id", "")
+        return str(root or "")
+
+    def _current_parent_span_id(self) -> str:
+        handle = self._current_span_handle()
+        if handle is not None:
+            return handle.parent_span_id
+        return ""
+
+    def finish_trace(self, *, status: str = "ok", error: str = "") -> None:
+        """收尾根 span（幂等）；运行结束或导出前调用。"""
+        handle = getattr(self, "_root_span", None)
+        if handle is not None:
+            self.span_recorder.finish(handle, status=status, error=error)
+
+    def export_traces(self, **kwargs: Any) -> dict[str, Any]:
+        """可选 OTLP 导出当前 span 记录（默认不联网，失败不抛异常）。"""
+        self.finish_trace()
+        return export_spans(self.span_recorder.spans(), **kwargs)
 
     def termination_for(self, result: RunResult) -> Termination:
         """按当前阶段与墓碑记录把运行结果归类成统一终止语义。"""
@@ -1058,6 +1128,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         event_id = self._uuid_factory()
         payload.setdefault("trace_id", getattr(self, "trace_id", None))
         payload.setdefault("parent_run_id", getattr(self, "parent_run_id", None))
+        current_span = getattr(self, "_current_span_id", None)
+        if callable(current_span):
+            payload.setdefault("span_id", current_span())
+            payload.setdefault("parent_span_id", self._current_parent_span_id())
         critical = must_flush(kind)
         pending_batch: list[RuntimeEvent] = []
         with self._event_lock:

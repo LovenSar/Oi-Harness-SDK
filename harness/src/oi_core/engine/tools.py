@@ -401,9 +401,24 @@ class ToolExecutionMixin:
                            expected_decision: PolicyDecision) -> ToolResult:
         started = time.monotonic()
         try:
-            return self._execute_one(call, expected_decision)
+            return self._spanned_execute_one(call, expected_decision)
         finally:
             self._tool_timings[call.id] = time.monotonic() - started
+
+    def _spanned_execute_one(self, call: ToolCall,
+                             expected_decision: PolicyDecision) -> ToolResult:
+        """B14：工具执行开子 span（父为调用时栈顶/根 span），事件自动带 span_id。"""
+        push = getattr(self, "_push_span", None)
+        if not callable(push):
+            return self._execute_one(call, expected_decision)
+        span = push(f"tool:{call.name}",
+                    attributes={"call_id": call.id, "name": call.name})
+        result = self._execute_one(call, expected_decision)
+        status = "ok" if result.status == "completed" else "error"
+        pop = getattr(self, "_pop_span", None)
+        if callable(pop):
+            pop(span, status=status, error=result.error[:300])
+        return result
 
     def _execute_one(self, call: ToolCall, expected_decision: PolicyDecision) -> ToolResult:
         call = getattr(self, "_prepared_calls", {}).get(call.id, call)

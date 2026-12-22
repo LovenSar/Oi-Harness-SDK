@@ -147,7 +147,7 @@ jobs:
       - name: Check Alloy specifications
         run: |
           set -o pipefail
-          for spec in AdapterContract LedgerIntegrity; do
+          for spec in AdapterContract LedgerIntegrity SpanTree; do
             echo "=== Alloy: ${spec}.als ==="
             java -jar /tmp/formal-tools/alloy-dist-6.2.0.jar exec \
               -o "/tmp/formal-tools/alloy-${spec}" \
@@ -157,7 +157,7 @@ jobs:
           import re
           from pathlib import Path
 
-          for spec in ("AdapterContract", "LedgerIntegrity"):
+          for spec in ("AdapterContract", "LedgerIntegrity", "SpanTree"):
               log = Path(f"/tmp/formal-tools/{spec}.log").read_text(encoding="utf-8")
               checks = [l.strip() for l in log.splitlines() if re.match(r"^\d+\.\s+check\b", l.strip())]
               assert checks, f"no check assertions found in {spec}.als output"

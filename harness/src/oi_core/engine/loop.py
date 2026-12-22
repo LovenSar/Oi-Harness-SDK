@@ -595,6 +595,12 @@ class RunLoopMixin:
         finally:
             if timer is not None:
                 timer.cancel()
+            finish_trace = getattr(self, "finish_trace", None)
+            if callable(finish_trace):
+                try:
+                    finish_trace()
+                except Exception:
+                    pass
 
     def _crash_result(self, exc: BaseException) -> RunResult:
         """把逃出循环的未预期异常收敛成 RUNTIME_ERROR 结果。
@@ -1422,15 +1428,26 @@ class RunLoopMixin:
                                 and (self.request_budget.max_attempts is not None
                                      or self.request_budget.max_tokens is not None))
         try:
-            action, response = self._invoke_model(
-                request_messages, request_output_tokens, token_reservation,
-                totals, uses_request_context, tracks_request_budget,
-                diagnostic_request=diagnostic_request,
-                apply_context_controls=apply_context_controls)
+            model_span = self._push_span(
+                "model_request",
+                attributes={"turn": getattr(totals, "turns", 0),
+                            "attempt": attempts_before + 1})
+            try:
+                action, response = self._invoke_model(
+                    request_messages, request_output_tokens, token_reservation,
+                    totals, uses_request_context, tracks_request_budget,
+                    diagnostic_request=diagnostic_request,
+                    apply_context_controls=apply_context_controls)
+            except BaseException as exc:
+                self._pop_span(model_span, status="error",
+                               error=f"{type(exc).__name__}: {exc}"[:300])
+                raise
             if action != "ok":
+                self._pop_span(model_span, status="error", error=str(action))
                 self._diagnostic_model_request_finished(
                     diagnostic_request, "rejected", "budget_exceeded")
                 return action, None, 0.0, 0
+            self._pop_span(model_span)
         except ProtocolError as exc:
             action = self._model_protocol_failure(
                 exc, attempts_before, model_started_at,
