@@ -1334,6 +1334,7 @@ class RunLoopMixin:
         if decision.action is NextAction.SWITCH_FALLBACK:
             totals.pending_terminal = (RunStatus.MODEL_ERROR, totals.error, totals.error_kind)
             self.model, self._runtime_conn_streak = self._fallback_model, 0
+            self.deps = self.deps.with_model(self.model)
             self._apply_model_window(*runtime_model_window(
                 self.model, self._explicit_context_window, None))
             self._runtime_retry_streak = 0

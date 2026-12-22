@@ -101,6 +101,21 @@ class RuntimeDeps:
     def replace(self, **changes: Any) -> "RuntimeDeps":
         return replace(self, **changes)
 
+    def with_model(self, model: Any) -> "RuntimeDeps":
+        """Return a deps view bound to a new active model.
+
+        The default call_model closes over the model passed at assembly time;
+        fallback switches must rebind it so requests actually reach the new
+        adapter. Injected call_model stubs are kept verbatim.
+        """
+        if model is self.model:
+            return self
+        if not self.uses_default_call_model:
+            return self.replace(model=model)
+        return self.replace(
+            model=model,
+            call_model=_default_call_model(model, self.cancel_event))
+
     def bind_cancel_event(self, cancel_event: Any) -> "RuntimeDeps":
         """默认 call_model 需要绑定运行时的取消事件；注入替身原样保留。"""
         if not self.uses_default_call_model or self.cancel_event is cancel_event:
