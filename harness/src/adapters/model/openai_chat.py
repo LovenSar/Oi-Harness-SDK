@@ -73,6 +73,11 @@ EMPTY_RESPONSE_RECOVERY = (
 
 TOOL_DESCRIPTIONS = {
     "bash": "Run a shell command in the workspace and return stdout/stderr.",
+    "job": "Run and manage a long-running shell command as a background job. "
+           "Use action=start with command to launch, action=status with job_id "
+           "and wait_seconds to wait for completion and read the log tail, and "
+           "action=stop to terminate. Prefer this over blocking bash or "
+           "hand-rolled shell background polling for builds, pulls and exports.",
     "read_file": "Read a UTF-8 text file inside the workspace.",
     "write_file": "Write a UTF-8 text file inside the workspace. "
                   "Pass expected_sha256 to guard an overwrite.",
@@ -82,12 +87,16 @@ TOOL_DESCRIPTIONS = {
 # The kernel validates these as numbers. Declaring them as strings makes models
 # send "120" and the call is rejected before the executor ever sees it.
 INTEGER_ARGUMENTS = frozenset({
-    "timeout", "max_chars", "max_turns",
+    "timeout", "max_chars", "max_turns", "wait_seconds", "tail_lines",
     "max_request_attempts", "max_model_tokens",
 })
 
 ARGUMENT_DESCRIPTIONS = {
     "command": "Shell command to run.",
+    "action": "Job action: start, status or stop.",
+    "job_id": "Background job id returned by action=start.",
+    "wait_seconds": "For status: seconds to wait for completion (max 600).",
+    "tail_lines": "For status: log tail lines to return (default 40).",
     "timeout": "Timeout in seconds (integer, 1-300); default 60.",
     "path": "Path inside the workspace.",
     "content": "UTF-8 text to write.",

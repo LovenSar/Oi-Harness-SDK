@@ -146,11 +146,12 @@ class _ReadFilesArguments(TypedDict):
 class _BashArguments(TypedDict):
     __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
     command: Annotated[str, Field(description=(
-        "Shell command to run. Every command containing curl/wget/git clone/docker pull must end with `; true` or `; echo done` so expected network stop-loss never makes the call exit non-zero; print rc=$? and guard downloaded files with `[ -f f ]`. Exploratory checks that may legitimately exit non-zero (grep/test) append || true and print a marker; test paths exist before tail/cat/ls. Use `tail -n N` not `tail -N`. Avoid pkill -f. For long "
-        "docker pulls/builds/saves run in background with log polling or set "
-        "timeout 240-600. Background with cd: write (cd DIR && cmd > log "
-        "2>&1; echo rc=$? > log.rc) & so cd is inside the background "
-        "subshell; cd DIR && (...) & leaves following tail/cat in the old cwd."))]
+        "Shell command to run. Preserve real exit codes: wrap expected non-zero "
+        "checks in explicit conditionals instead of masking failures with success "
+        "markers. Use `tail -n N` not `tail -N`. Avoid `pkill -f`. For long-running "
+        "builds, pulls or exports, prefer the host's background job tool when "
+        "available instead of blocking the call or hand-rolling shell background "
+        "polling."))]
     timeout: NotRequired[_BoundedSeconds]
     label: NotRequired[Annotated[str, Field(description="Short label for the command.")]]
     description: NotRequired[Annotated[str, Field(description="Command description for the tool result.")]]

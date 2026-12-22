@@ -1143,6 +1143,35 @@ class ToolSchemaTests(unittest.TestCase):
             self.assertIn("from 1 to 600", item["description"])
         self.assertEqual(properties["command"]["type"], "string")
 
+    def test_bash_command_description_does_not_teach_polling_or_masking(self):
+        from harness.tools.web_chat.model import tool_schemas
+        from harness.tools.web_chat.server import WEB_TOOL_SPECS
+
+        schema = {item["function"]["name"]: item
+                  for item in tool_schemas(WEB_TOOL_SPECS)}
+        description = schema["bash"]["function"]["parameters"][
+            "properties"]["command"]["description"]
+
+        self.assertIn("Preserve real exit codes", description)
+        self.assertNotIn("log polling", description)
+        self.assertNotIn("|| true", description)
+        self.assertNotIn("timeout 240-600", description)
+
+    def test_job_tool_schema_describes_actions_and_integer_wait_args(self):
+        from harness.tools.web_chat.model import tool_schemas
+        from harness.tools.web_chat.server import WEB_TOOL_SPECS
+
+        schema = {item["function"]["name"]: item
+                  for item in tool_schemas(WEB_TOOL_SPECS)}
+        function = schema["job"]["function"]
+        properties = function["parameters"]["properties"]
+
+        self.assertIn("background job", function["description"])
+        self.assertIn("wait_seconds", function["description"])
+        self.assertEqual(properties["wait_seconds"]["type"], "integer")
+        self.assertEqual(properties["tail_lines"]["type"], "integer")
+        self.assertIn("max 600", properties["wait_seconds"]["description"])
+
 
 class BashToolTests(unittest.TestCase):
     def _run(self, command: str):
