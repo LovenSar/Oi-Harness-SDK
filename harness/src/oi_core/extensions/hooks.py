@@ -23,6 +23,15 @@ VALID_PHASES = frozenset({"stop", "failure"})
 # 口径：僵尸钩子 = 超时判定时已在执行、future.cancel() 未能取消的任务；
 # 任务结束（正常返回、抛异常或超时后跑完）即从计数中扣除。计数只用于可观测，
 # 不阻塞调用方，也不阻止新钩子提交。
+__all__ = [
+    "CommandHookError", "CommandHookSpec", "HookRegistration", "HookSlotSpec",
+    "HookTimeoutError", "HOOK_SLOTS", "HOOK_SOURCE_RANK", "MAX_TIMED_OUT_HOOKS",
+    "LifecycleHookContext", "SessionStartHookContext", "UserPromptHookContext",
+    "CompactHookContext", "SessionEndHookContext", "TurnHookContext",
+    "CheckpointHookContext", "PermissionHookContext", "TaskCompletedHookContext",
+    "invoke_hook_with_timeout", "run_command_hook", "get_zombie_hook_count",
+]
+
 MAX_TIMED_OUT_HOOKS = 8
 
 _executor_lock = threading.Lock()
@@ -210,6 +219,23 @@ class PermissionHookContext:
             raise ValueError("required_capabilities must be a sequence of text")
 
 
+@dataclass(frozen=True)
+class TaskCompletedHookContext:
+    """一次运行正常完成时的只读上下文。"""
+
+    session_id: str
+    run_id: str
+    status: str
+    turns: int
+
+    def __post_init__(self) -> None:
+        _nonempty_text(self.session_id, "session_id")
+        _nonempty_text(self.run_id, "run_id")
+        _nonempty_text(self.status, "status")
+        if type(self.turns) is not int or self.turns < 0:
+            raise ValueError("turns must be a non-negative integer")
+
+
 _SLOT_POLICIES = frozenset({"observe", "decide", "transform"})
 _ERROR_POLICIES = frozenset({"raise", "swallow"})
 
@@ -308,6 +334,25 @@ HOOK_SLOTS: dict[str, HookSlotSpec] = {
     "subagent_stop": HookSlotSpec(
         "subagent_stop", "observe", error_policy="swallow",
         description="a child session finished"),
+    # B10：对齐 CC 钩子清单的补充事件（第 22～27 个槽位）。
+    "after_tool_failure": HookSlotSpec(
+        "after_tool_failure", "observe", error_policy="swallow",
+        description="tool call finished with a failure result"),
+    "task_completed": HookSlotSpec(
+        "task_completed", "observe", context_type=TaskCompletedHookContext,
+        error_policy="swallow", description="run completed successfully"),
+    "notification": HookSlotSpec(
+        "notification", "observe", error_policy="swallow",
+        description="runtime notification for observers"),
+    "config_change": HookSlotSpec(
+        "config_change", "observe", error_policy="swallow",
+        description="settings layers reloaded"),
+    "instructions_loaded": HookSlotSpec(
+        "instructions_loaded", "observe", error_policy="swallow",
+        description="project instructions loaded"),
+    "teammate_idle": HookSlotSpec(
+        "teammate_idle", "observe", error_policy="swallow",
+        description="a teammate session became idle"),
 }
 
 

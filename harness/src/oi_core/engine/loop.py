@@ -43,6 +43,7 @@ from .hooks import (
     LifecycleHookContext,
     SessionEndHookContext,
     SessionStartHookContext,
+    TaskCompletedHookContext,
     TurnHookContext,
     UserPromptHookContext,
 )
@@ -1712,6 +1713,12 @@ class RunLoopMixin:
                 str(totals.error or ""), totals.turns))
         except Exception:
             pass
+        if totals.status is RunStatus.COMPLETED:
+            try:
+                self.hooks.call("task_completed", TaskCompletedHookContext(
+                    self.session_id, self.run_id, "completed", totals.turns))
+            except Exception:
+                pass
         return RunResult(
             totals.status, self.messages, totals.turns, tuple(calls_seen), tuple(results_seen), totals.error,
             run_id=self.run_id, error_kind=totals.error_kind, retryable=totals.retryable,

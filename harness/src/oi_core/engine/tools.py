@@ -498,6 +498,14 @@ class ToolExecutionMixin:
             error = f"{type(exc).__name__}: {exc}"[:1000]
             self._emit("tool_hook_error", call_id=call.id, name=call.name,
                        phase="after_tool", error=error)
+        if result.status in {"failed", "error"} or result.error:
+            try:
+                self.hooks.call("after_tool_failure",
+                                self._tool_hook_context(call), result)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"[:1000]
+                self._emit("tool_hook_error", call_id=call.id, name=call.name,
+                           phase="after_tool_failure", error=error)
 
     def _notify_sibling_failure(self, spec: ToolSpec | None, result: ToolResult) -> None:
         """副作用未知的失败才取消同批兄弟；已知的非零退出不吞后续独立调用。"""

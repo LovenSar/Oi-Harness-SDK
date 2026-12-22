@@ -13,6 +13,7 @@ from ..extensions.hooks import (
     PermissionHookContext,
     SessionEndHookContext,
     SessionStartHookContext,
+    TaskCompletedHookContext,
     TurnHookContext,
     UserPromptHookContext,
     invoke_hook_with_timeout,
@@ -24,6 +25,7 @@ __all__ = [
     "CompactHookContext", "HOOK_SLOTS", "HOOK_SOURCE_RANK",
     "HookRegistration", "HookSlotSpec", "HookTimeoutError",
     "LifecycleHookContext", "PermissionHookContext",
-    "SessionEndHookContext", "SessionStartHookContext", "TurnHookContext",
+    "SessionEndHookContext", "SessionStartHookContext", "TaskCompletedHookContext",
+    "TurnHookContext",
     "UserPromptHookContext", "invoke_hook_with_timeout", "run_command_hook",
 ]

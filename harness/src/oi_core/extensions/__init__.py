@@ -14,6 +14,7 @@ from .hooks import (
     PermissionHookContext,
     SessionEndHookContext,
     SessionStartHookContext,
+    TaskCompletedHookContext,
     TurnHookContext,
     UserPromptHookContext,
     invoke_hook_with_timeout,

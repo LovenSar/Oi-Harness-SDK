@@ -235,6 +235,8 @@ class RuntimeHooks:
                                 if spec.policy == "decide"}
         self._trusted_digests = set(self.trusted_hook_digests)
         self._pending_command_hooks: list[CommandHookSpec] = []
+        # B12 批准留痕：每次激活外部命令钩子都记下摘要、槽位与来源，可回放核对。
+        self._trust_log: list[dict[str, Any]] = []
         chains: dict[str, list[HookRegistration]] = {
             name: [] for name in self._slot_specs}
         for event in self._EVENTS:
@@ -290,10 +292,26 @@ class RuntimeHooks:
         if not trusted and spec.digest not in self._trusted_digests:
             self._pending_command_hooks.append(spec)
             return spec
+        self._record_trust(spec, "explicit" if trusted else "preapproved")
         self.register(slot, HookRegistration(
             spec.source, self._command_callable(spec),
             timeout_seconds=spec.timeout_seconds + 1.0))
         return spec
+
+    def _record_trust(self, spec: CommandHookSpec, approval: str) -> None:
+        self._trust_log.append({
+            "digest": spec.digest,
+            "slot": spec.slot,
+            "argv": list(spec.argv),
+            "origin": spec.source,
+            "timeout_seconds": spec.timeout_seconds,
+            "approval": approval,
+        })
+
+    @property
+    def trust_log(self) -> tuple[dict[str, Any], ...]:
+        """外部命令钩子的批准留痕（只读副本，按批准顺序）。"""
+        return tuple(dict(entry) for entry in self._trust_log)
 
     def trust_command_hook(self, digest: str) -> None:
         """Trust one command-hook digest and activate matching pending hooks."""
@@ -304,6 +322,7 @@ class RuntimeHooks:
             if spec.digest != digest:
                 continue
             self._pending_command_hooks.remove(spec)
+            self._record_trust(spec, "digest")
             self.register(spec.slot, HookRegistration(
                 spec.source, self._command_callable(spec),
                 timeout_seconds=spec.timeout_seconds + 1.0))
