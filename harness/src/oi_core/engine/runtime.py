@@ -34,12 +34,10 @@ from ..context import (
     DEFAULT_AUTO_COMPACT_RATIO,
     CompactionError,
     OverflowRecovery,
-    compact_messages_to_fit,
-    maybe_auto_compact_messages,
-    micro_compact_messages,
 )
 from ..errors import ModelErrorKind, ModelRequestError
 from ..prefetch import ParallelPrefetcher
+from .deps import RuntimeDeps
 from ..observability.event_policy import must_flush
 from ..observability.spans import (
     SpanHandle,
@@ -443,9 +441,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
 
     def __init__(
         self,
-        model: ModelAdapter,
-        tools: ToolExecutor,
-        messages: list[dict[str, Any]],
+        model: ModelAdapter | None = None,
+        tools: ToolExecutor | None = None,
+        messages: list[dict[str, Any]] | None = None,
         *,
         tool_specs: Mapping[str, ToolSpec] = TOOL_SPECS,
         hooks: RuntimeHooks | None = None,
@@ -496,6 +494,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         intent_arbitrator: IntentArbitrator | None = None,
         max_arbitrations: int = 1,
         prefetch_tasks: Mapping[str, Callable[[], Any]] | None = None,
+        deps: RuntimeDeps | None = None,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -505,6 +504,35 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         均为本层只落地原始值：有效预算合并、过滤判定与计数消费由 context_prep
         / loop 完成，runtime 不预先算合并预算、也不复用 OverflowRecovery 熔断。
         """
+        if deps is not None:
+            if not isinstance(deps, RuntimeDeps):
+                raise TypeError("deps must be a RuntimeDeps or None")
+            if model is None:
+                model = deps.model
+            if tools is None:
+                tools = deps.tools
+            if hooks is None:
+                hooks = deps.hooks
+            if capabilities is None:
+                capabilities = deps.capabilities
+            if model_capabilities is None:
+                model_capabilities = deps.model_capabilities
+            if micro_compact is None:
+                micro_compact = deps.micro_compact
+            if auto_compact is None:
+                auto_compact = deps.auto_compact
+            if compact_to_fit is None:
+                compact_to_fit = deps.compact_to_fit
+            if uuid_factory is None:
+                uuid_factory = deps.uuid_factory
+            if prefetch_tasks is None:
+                prefetch_tasks = deps.prefetch_tasks
+        if model is None:
+            raise TypeError("model is required (pass model or deps)")
+        if tools is None:
+            raise TypeError("tools are required (pass tools or deps)")
+        if messages is None:
+            messages = []
         if not isinstance(task_id, str):
             raise TypeError("task_id must be a string")
         if type(diagnostics) is not bool:
@@ -594,17 +622,37 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         _validate_injectables(
             model_capabilities, uuid_factory, micro_compact, auto_compact, compact_to_fit)
         self._uuid_factory = uuid_factory or _default_uuid_factory
-        self._micro_compact = micro_compact or micro_compact_messages
-        # 只有默认实现接受 token 估算器；注入的自定义回调保持原调用签名。
-        self._micro_compact_is_default = micro_compact is None
-        self._auto_compact = auto_compact or maybe_auto_compact_messages
-        self._compact_to_fit = compact_to_fit or compact_messages_to_fit
+        effective_hooks = hooks or RuntimeHooks()
+        if deps is None:
+            self.deps = RuntimeDeps.from_inputs(
+                model, tools,
+                call_model=None,
+                micro_compact=micro_compact,
+                auto_compact=auto_compact,
+                compact_to_fit=compact_to_fit,
+                hooks=effective_hooks,
+                uuid_factory=uuid_factory,
+                prefetch_tasks=tasks or None,
+                capabilities=capabilities,
+                model_capabilities=model_capabilities,
+                cancel_event=cancel_event,
+            )
+        elif deps.hooks is None:
+            self.deps = deps.replace(hooks=effective_hooks)
+        else:
+            self.deps = deps
+        self.deps = self.deps.bind_cancel_event(cancel_event)
+        # 默认实现统一由 RuntimeDeps 装配；这里只读取门面结果。
+        self._micro_compact = self.deps.micro_compact
+        self._micro_compact_is_default = self.deps.micro_compact_is_default
+        self._auto_compact = self.deps.auto_compact
+        self._compact_to_fit = self.deps.compact_to_fit
         self.model = model
         self.tools = tools
         self.reasoning_effort = reasoning_effort
         self.messages = messages
         self.tool_specs = tool_specs
-        self.hooks = hooks or RuntimeHooks()
+        self.hooks = effective_hooks
         self.session_id = session_id or (run_request.session_id if run_request else self._uuid_factory())
         self.task_id = task_id
         self.run_id = self._uuid_factory()
@@ -912,6 +960,16 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.prefetch_results = batch
         self._emit("startup_prefetch", ok=True, **batch.to_event())
         return batch
+
+    @classmethod
+    def from_deps(cls, deps: RuntimeDeps, messages: list[dict[str, Any]],
+                  **kwargs: Any) -> "AgentRuntime":
+        """A4：通过统一依赖门面构造运行时，所有可替换项来自 deps。"""
+        if not isinstance(deps, RuntimeDeps):
+            raise TypeError("deps must be a RuntimeDeps")
+        if "deps" in kwargs:
+            raise TypeError("pass deps positionally or via keyword, not both")
+        return cls(deps.model, deps.tools, messages, deps=deps, **kwargs)
 
     def state_snapshot(self, **fields: Any) -> Any:
         """A3：把当前运行状态固化为一等不可变快照，供日志/恢复比对。"""

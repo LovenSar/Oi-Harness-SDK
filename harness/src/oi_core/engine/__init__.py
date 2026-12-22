@@ -7,6 +7,7 @@ from .arbitration import (
     ArbitrationTrigger,
     IntentArbitrator,
 )
+from .deps import RuntimeDeps
 from .runtime import (
     AgentRuntime,
     ContextualModelAdapter,
@@ -38,6 +39,7 @@ from .termination import (
 
 __all__ = [
     "AgentRuntime",
+    "RuntimeDeps",
     "ContextualModelAdapter",
     "RuntimeHooks",
     "BoundedEventFeed",

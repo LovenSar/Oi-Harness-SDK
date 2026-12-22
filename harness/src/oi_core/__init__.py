@@ -93,7 +93,7 @@ from .engine.arbitration import (
     ArbitrationTrigger,
     IntentArbitrator,
 )
-from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
+from .engine import AgentRuntime, ContextualModelAdapter, RuntimeDeps, RuntimeHooks
 from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
 from .settings import (
     SETTINGS_LAYER_ORDER,
@@ -148,7 +148,7 @@ __all__ = [
     "AdapterProtocol", "validate_adapter", "assert_adapter_contract",
     "ADAPTER_ENTRY_POINT_GROUP", "discover_adapters", "load_adapter",
     "validate_discovered", "AdapterDiscoveryError", "AdapterLoadError",
-    "AgentRuntime", "RuntimeHooks", "ContextualModelAdapter",
+    "AgentRuntime", "RuntimeDeps", "RuntimeHooks", "ContextualModelAdapter",
     "ArbitrationEvidence", "ArbitrationPlan", "ArbitrationTrigger",
     "IntentArbitrator",
     "ModelRequestContext", "ModelResponse", "ProtocolError", "DomainOutcome",

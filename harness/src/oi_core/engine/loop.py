@@ -1147,6 +1147,7 @@ class RunLoopMixin:
                       ) -> tuple[str, ModelResponse | None]:
         """发出一次模型请求。返回 break 表示 attempt 预算已耗尽。"""
         contextual_complete = getattr(self.model, "complete_with_context", None)
+        deps_call_model = getattr(getattr(self, "deps", None), "call_model", None)
         if uses_request_context:
             def _reserve():
                 admitted = self.request_budget.reserve_attempt(token_reservation)
@@ -1180,7 +1181,8 @@ class RunLoopMixin:
             self._current_assembler = assembler
             self._discard_prestarted_tools("next_request")
             try:
-                response = contextual_complete(
+                model_call = deps_call_model if callable(deps_call_model) else contextual_complete
+                response = model_call(
                     request_messages,
                     ModelRequestContext(
                         self.cancel_event if apply_context_controls else None,
@@ -1223,9 +1225,12 @@ class RunLoopMixin:
                 "reserved", attempt_number=self.request_budget.attempts_used,
                 token_reservation=0)
             complete_with_cancel = getattr(self.model, "complete_with_cancel", None)
-            response = (complete_with_cancel(request_messages, self.cancel_event)
-                        if callable(complete_with_cancel) else
-                        self.model.complete(request_messages))
+            if callable(deps_call_model):
+                response = deps_call_model(request_messages, None)
+            else:
+                response = (complete_with_cancel(request_messages, self.cancel_event)
+                            if callable(complete_with_cancel) else
+                            self.model.complete(request_messages))
         if not isinstance(response, ModelResponse):
             raise ProtocolError("model adapter must return ModelResponse")
         return "ok", response
