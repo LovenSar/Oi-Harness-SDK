@@ -21,7 +21,7 @@ from oi_core.note_memory import ledger_weights, read_note_summary
 from oi_core.plan_mode import apply_saved_plan_phase
 from oi_core.policy import default_deny_rules
 from oi_core.contracts import RunStatus, ToolCall, ToolResult
-from oi_core.orchestration import MailboxError, MailboxStore
+from oi_core.orchestration import MailboxError, MailboxStore, message_is_interrupt
 from oi_core.task_driver import TaskAdapter, TurnDecision
 from oi_core.tools import shell_exit_code
 from adapters.ctf import ctf_capabilities
@@ -717,6 +717,7 @@ class CTFRunAdapter(TaskAdapter):
             policy=self.policy, context_window_tokens=self.context_tokens,
             workspace=str(self.work_dir.resolve()), cancel_event=self.cancel_event,
             deadline=self.deadline, session_id=self.session_id,
+            interrupt_checker=self._mailbox_interrupt_checker,
             journal=self.journal.store, start_messages=start_messages,
             tool_specs=self.tool_specs,
             task_id=self.task_id, overflow_recovery=self.overflow_recovery,
@@ -742,6 +743,24 @@ class CTFRunAdapter(TaskAdapter):
         path = os.environ.get("CTF_MAILBOX_DB", "").strip()
         ident = os.environ.get("CTF_MAILBOX_ID", "").strip()
         return (path, ident) if path and ident else None
+
+    def _mailbox_interrupt_checker(self) -> bool:
+        """G0-3：在工具结果边界只读轮询信箱，发现打断类待投递消息即请求取消。"""
+        mailbox = self._mailbox
+        if not mailbox:
+            return False
+        path, ident = mailbox
+        try:
+            store = MailboxStore(path)
+            try:
+                page = store.poll(ident, limit=1000, unconsumed=True)
+            finally:
+                store.close()
+        except MailboxError as exc:
+            self.services.log(f"[!] router mailbox unavailable: {exc}")
+            return False
+        return any(message_is_interrupt(message)
+                   for message in page.get("messages", ()))
 
     def _inject_directives(self) -> None:
         """Consume router directives and peer messages at a work-unit boundary.

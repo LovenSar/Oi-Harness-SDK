@@ -234,6 +234,43 @@ def test_progress_updates_are_throttled(tmp_path):
         "turn=1 tools=1 status=completed reply"]
 
 
+def test_mailbox_interrupt_checker_ignores_notes_and_detects_interrupt(tmp_path):
+    db = tmp_path / "mailbox.sqlite3"
+    store = MailboxStore(db)
+    try:
+        store.post("C1", sender="router", kind="directive",
+                   payload={"action": "continue", "reason": "keep going"})
+        store.post("C1", sender="C2", kind="note",
+                   payload={"text": "just a peer note", "to": "C1"})
+    finally:
+        store.close()
+
+    adapter = make_adapter(db, "C1")
+    assert adapter._mailbox_interrupt_checker() is False
+
+    store = MailboxStore(db)
+    try:
+        store.post("C1", sender="router", kind="command",
+                   payload={"text": "stop worker"})
+    finally:
+        store.close()
+    assert adapter._mailbox_interrupt_checker() is True
+
+    # 只读轮询：检查打断不得消费待投递消息。
+    store = MailboxStore(db)
+    try:
+        page = store.poll("C1", unconsumed=True)
+    finally:
+        store.close()
+    assert len(page["messages"]) == 3
+
+
+def test_mailbox_interrupt_checker_is_false_without_mailbox():
+    adapter = object.__new__(CTFRunAdapter)
+    adapter._mailbox = None
+    assert adapter._mailbox_interrupt_checker() is False
+
+
 def test_mailbox_config_reads_both_variables(monkeypatch):
     monkeypatch.setenv("CTF_MAILBOX_DB", "/tmp/mailbox.sqlite3")
     monkeypatch.setenv("CTF_MAILBOX_ID", "C1")
