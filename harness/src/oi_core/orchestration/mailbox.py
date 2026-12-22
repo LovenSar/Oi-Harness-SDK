@@ -322,14 +322,54 @@ def send_message(path: str | Path, *, sender: Any, recipient: Any, text: Any,
         store.close()
 
 
+# 表示“打断正在运行的 worker”而非普通备注/提问的消息类型。
+_INTERRUPT_KINDS = frozenset(
+    {"command", "cancel", "abort", "interrupt", "stop"})
+_INTERRUPT_PAYLOAD_FLAGS = ("interrupt", "cancel", "abort", "stop")
+_INTERRUPT_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def message_is_interrupt(message: Mapping[str, Any]) -> bool:
+    """Classify a stored mailbox record as carrying an interrupt request.
+
+    判定来源：打断类消息类型，或 payload 中一个真值打断标志。备注/提问/回答
+    这类普通消息返回 False。纯函数，不落盘、不消费消息。
+    """
+    kind = str(message.get("kind") or "").strip().lower()
+    if kind in _INTERRUPT_KINDS:
+        return True
+    payload = message.get("payload")
+    if isinstance(payload, Mapping):
+        for flag in _INTERRUPT_PAYLOAD_FLAGS:
+            value = payload.get(flag)
+            if isinstance(value, bool):
+                if value:
+                    return True
+            elif isinstance(value, str):
+                if value.strip().lower() in _INTERRUPT_TRUTHY:
+                    return True
+    return False
+
+
 def route_worker_message(*, running: bool, instruction: str,
-                         queue: list[str]) -> dict[str, Any]:
-    """Queue work for a running worker, or resume a stopped one on this text."""
+                         queue: list[str],
+                         kind: str = "note",
+                         interrupt: bool = False,
+                         payload: Mapping[str, Any] | None = None
+                         ) -> dict[str, Any]:
+    """Queue work for a running worker, or resume a stopped one on this text.
+
+    ``interrupt`` 报告这条消息是否请求打断运行中的 worker：显式标志优先，
+    其次由打断类类型或 payload 真值标志推导。旧调用方只传 running/
+    instruction/queue 仍兼容；返回映射是旧结构的超集。
+    """
     text = str(instruction or "")
+    interrupted = bool(interrupt) or message_is_interrupt(
+        {"kind": kind, "payload": payload})
     if running:
         queue.append(text)
-        return {"action": "queue", "interrupt": False, "prompt": None}
-    return {"action": "resume", "interrupt": False, "prompt": text}
+        return {"action": "queue", "interrupt": interrupted, "prompt": None}
+    return {"action": "resume", "interrupt": interrupted, "prompt": text}
 
 
 def post_completion(store: MailboxStore, *, mailbox: Any, sender: Any,
@@ -359,6 +399,6 @@ def post_completion(store: MailboxStore, *, mailbox: Any, sender: Any,
 
 __all__ = [
     "DEFAULT_LIMIT", "MAX_LIMIT", "MAX_MESSAGE_CHARS", "MESSAGE_KINDS",
-    "MailboxError", "MailboxStore", "post_completion", "route_worker_message",
-    "send_message",
+    "MailboxError", "MailboxStore", "message_is_interrupt", "post_completion",
+    "route_worker_message", "send_message",
 ]

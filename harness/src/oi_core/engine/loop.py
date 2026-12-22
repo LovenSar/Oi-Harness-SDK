@@ -15,6 +15,7 @@ from ..budget import (
 )
 from ..context import (
     CompactionError,
+    DEFAULT_AUTO_COMPACT_RATIO,
     MICRO_COMPACT_CLEARED,
     provider_input_tokens,
 )
@@ -79,6 +80,15 @@ CHECKPOINT_PROMPT = (
     "does not pass yet, use the remaining time only for the smallest fixes "
     "needed to get a verified package. Tool calls stay available while you "
     "need them."
+)
+# 预算/上下文/轮数临近上限时的一次性收束提示；与检查点、收尾提示并列，
+# 只在本 run 内首次越线时注入，不重复灌。
+BUDGET_THRESHOLD_PROMPT = (
+    "[BUDGET NEAR LIMIT] The run is approaching its budget, context, or turn "
+    "limit. Do not start exploratory routes or nonessential tool calls. "
+    "Finish the smallest verified deliverable already reachable; if it is "
+    "complete, stop with a concise report listing its paths and verification "
+    "results."
 )
 
 
@@ -659,6 +669,96 @@ class RunLoopMixin:
         except Exception:
             return
 
+    def _inject_boundary_prompts(self) -> None:
+        """轮首与工具结果边界共用的截止提示注入。
+
+        检查点（中途催办验证打包）与收尾（收束路线）提示按截止时间窗注入：
+        每个 lead 到点只注入一次，收尾窗口只注入一次。本方法只做消息注入，
+        不做取消/打断判定。
+        """
+        checkpoint_leads = getattr(self, "checkpoint_leads_seconds", ())
+        if self.deadline is not None and checkpoint_leads:
+            now = _runtime_monotonic(self)
+            finalize_at = self.deadline - max(
+                getattr(self, "finalize_lead_seconds", 0), 0)
+            window_end = min(self.deadline, finalize_at)
+            fired = getattr(self, "_fired_checkpoint_leads", set())
+            due = [
+                lead for lead in checkpoint_leads
+                if lead not in fired and self.deadline - lead <= now < window_end
+            ]
+            if due:
+                fired.update(due)
+                self._fired_checkpoint_leads = fired
+                self._append(({"role": "user", "content": CHECKPOINT_PROMPT},))
+        if (self.deadline is not None
+                and getattr(self, "finalize_lead_seconds", 0) > 0
+                and not getattr(self, "_final_answer_requested", False)):
+            now = _runtime_monotonic(self)
+            if self.deadline - self.finalize_lead_seconds <= now < self.deadline:
+                self._final_answer_requested = True
+                self._append(({"role": "user", "content": FINAL_ANSWER_PROMPT},))
+
+    def _budget_threshold_near_limit(self, turns: int) -> bool:
+        """预算/上下文/轮数是否临近上限；只读判定，不改记账。"""
+        budget = self.request_budget
+        if budget is not None:
+            raw = getattr(self, "_budget_warn_thresholds", None)
+            try:
+                if raw is None:
+                    raw = os.environ.get("OI_BUDGET_WARN_THRESHOLDS", "50,80,95")
+                if isinstance(raw, str):
+                    thresholds = tuple(int(v) for v in raw.split(","))
+                else:
+                    thresholds = tuple(int(v) for v in raw)
+            except (TypeError, ValueError):
+                thresholds = (50, 80, 95)
+            level = budget_warn_level(budget.usage_ratio * 100, thresholds)
+            if level in {"warn", "limit", "hard_stop"}:
+                return True
+        if self.max_turns > 0 and turns >= self.max_turns - 1:
+            return True
+        window = getattr(self, "context_window_tokens", None)
+        if window is not None and window > 0:
+            try:
+                estimate = _estimate_request_tokens(self.model, self.messages, 0)
+                ratio = getattr(self, "auto_compact_ratio",
+                                DEFAULT_AUTO_COMPACT_RATIO)
+                if estimate >= window * ratio:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _maybe_inject_budget_threshold(self, turns: int) -> None:
+        """临近预算/上下文/轮数上限时注入一次收束提示，不重复灌。"""
+        if getattr(self, "_budget_threshold_prompted", False):
+            return
+        if not self._budget_threshold_near_limit(turns):
+            return
+        self._budget_threshold_prompted = True
+        self._append(({"role": "user", "content": BUDGET_THRESHOLD_PROMPT},))
+
+    def _check_tool_result_boundary(self, turns: int) -> None:
+        """工具结果边界：回填后、下一次模型请求前的统一检查点。
+
+        与轮首共用同一套判定：截止检查点/收尾提示注入、预算阈值提示、信箱
+        打断。打断经注入的 checker 读取；检测到请求后置位 cancel_event，由
+        后续停止状态判定收口为 CANCELLED。checker 异常按未打断处理，不阻断
+        主循环。
+        """
+        self._inject_boundary_prompts()
+        self._maybe_inject_budget_threshold(turns)
+        checker = getattr(self, "_interrupt_checker", None)
+        if not callable(checker):
+            return
+        try:
+            interrupted = bool(checker())
+        except Exception:
+            interrupted = False
+        if interrupted:
+            self.cancel_event.set()
+
     @staticmethod
     def _adopt_turn_context(turn_context: _TurnContext,
                             totals: _RunTotals) -> bool:
@@ -754,34 +854,7 @@ class RunLoopMixin:
         while self.max_turns == 0 or totals.turns < self.max_turns:
             if not self._begin_turn(totals):
                 break
-            checkpoint_leads = getattr(self, "checkpoint_leads_seconds", ())
-            if self.deadline is not None and checkpoint_leads:
-                now = time.monotonic()
-                finalize_at = (self.deadline - max(
-                    getattr(self, "finalize_lead_seconds", 0), 0))
-                window_end = min(self.deadline, finalize_at)
-                fired = getattr(self, "_fired_checkpoint_leads", set())
-                due = [
-                    lead for lead in checkpoint_leads
-                    if lead not in fired
-                    and self.deadline - lead <= now < window_end
-                ]
-                if due:
-                    # 到点只注入一次；若多轮延时导致多个检查点同时到期，
-                    # 合并成一次提醒并把它们都记为已触发，避免连续灌重复提示。
-                    fired.update(due)
-                    self._fired_checkpoint_leads = fired
-                    self._append(({"role": "user",
-                                   "content": CHECKPOINT_PROMPT},))
-            if (self.deadline is not None
-                    and getattr(self, "finalize_lead_seconds", 0) > 0
-                    and not getattr(self, "_final_answer_requested", False)):
-                now = time.monotonic()
-                if (self.deadline - self.finalize_lead_seconds <= now
-                        < self.deadline):
-                    self._final_answer_requested = True
-                    self._append(({"role": "user",
-                                   "content": FINAL_ANSWER_PROMPT},))
+            self._inject_boundary_prompts()
             with timed_phase(self, "turn_prepare", turn=totals.turns + 1):
                 original_shape = message_shape(self.messages)
                 request_messages = [_clone_message(item) for item in self.messages]
@@ -1783,6 +1856,9 @@ class RunLoopMixin:
         if action == "break":
             return "break", status, error, error_kind, needs_followup
         self._append(result_messages)
+        # 工具结果边界：回填后、下一次模型请求前做检查点/收尾/预算阈值/
+        # 打断判定；与轮首共用同一套检查函数。
+        self._check_tool_result_boundary(turns)
         # 触发点③：工具批完成后落盘，位置已由消息落账事务先行持久化。
         self._save_checkpoint("tool_batch", turns,
                               unfinished_calls=unfinished_ids())

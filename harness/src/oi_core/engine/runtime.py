@@ -448,6 +448,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         request_budget: RequestAttemptBudget | None = None,
         max_parallel_tools: int = 4,
         cancel_event: threading.Event | None = None,
+        interrupt_checker: Callable[[], bool] | None = None,
         deadline: float | None = None,
         journal: RuntimeJournal | None = None,
         start_messages: Sequence[Mapping[str, Any]] = (),
@@ -501,6 +502,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             raise TypeError("repair_oversized_batches must be a boolean")
         if type(max_arbitrations) is not int or max_arbitrations < 0:
             raise ValueError("max_arbitrations must be a non-negative integer")
+        if interrupt_checker is not None and not callable(interrupt_checker):
+            raise TypeError("interrupt_checker must be callable or None")
         self.repair_oversized_batches = repair_oversized_batches
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
@@ -634,11 +637,13 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.lifecycle = Lifecycle(observer=self._observe_lifecycle)
         self.max_parallel_tools = max_parallel_tools
         self.cancel_event = cancel_event or threading.Event()
+        self._interrupt_checker = interrupt_checker
         self.deadline = deadline
         # 截止前分多段提醒：中途检查点催办验证打包并允许验收即停；收尾窗口
         # 只提示收束路线，同样不禁用工具，避免模型被禁用工具卡死而交不出产物。
         self.finalize_lead_seconds = max(0, _env_int("OI_FINAL_ANSWER_LEAD_SECONDS", 0))
         self._final_answer_requested = False
+        self._budget_threshold_prompted = False
         self.checkpoint_leads_seconds = _env_checkpoint_leads()
         self.checkpoint_lead_seconds = (
             self.checkpoint_leads_seconds[0]
