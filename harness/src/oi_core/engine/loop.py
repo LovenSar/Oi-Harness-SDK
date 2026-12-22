@@ -586,6 +586,9 @@ class RunLoopMixin:
         timer = (schedule_deadline_cancellation(self.cancel_event, self.deadline)
                  if self.deadline is not None else None)
         try:
+            prefetch = getattr(self, "run_startup_prefetch", None)
+            if callable(prefetch):
+                prefetch()
             return self._run()
         except Exception as exc:
             # 最后一道防线：循环内的分类处理覆盖模型/工具/钩子异常，但注入实现

@@ -378,7 +378,11 @@ class OpenAIChatAdapter:
                     configured_limit = parsed_limit
                     break
         self._configured_output_limit = configured_limit
-        self.tool_schemas = tool_schemas(tool_specs) if tool_specs else []
+        self._tool_specs: dict[str, Any] = dict(tool_specs) if tool_specs else {}
+        # A15：schema 惰性求值。构造期只保存规格，首次真正需要请求体或
+        # 外部读取 tool_schemas 时才构建，结果缓存到规格变更。
+        self._tool_schemas_cache: list[dict[str, Any]] | None = None
+        self.tool_schema_builds = 0
         self.capabilities: ModelCapabilities | None = None
         self.endpoint = "/chat/completions"
         self.extra_headers: dict[str, str] = {}
@@ -501,6 +505,24 @@ class OpenAIChatAdapter:
     @output_token_limit.setter
     def output_token_limit(self, value: int) -> None:
         self._configured_output_limit = value
+
+    @property
+    def tool_schemas(self) -> list[dict[str, Any]]:
+        """按需构建并缓存工具 schema；规格未变时不重复构造。"""
+        if self._tool_schemas_cache is None:
+            self.tool_schema_builds += 1
+            self._tool_schemas_cache = (
+                tool_schemas(self._tool_specs) if self._tool_specs else [])
+        return self._tool_schemas_cache
+
+    @tool_schemas.setter
+    def tool_schemas(self, value: Sequence[Mapping[str, Any]] | None) -> None:
+        self._tool_schemas_cache = list(value or [])
+
+    def set_tool_specs(self, tool_specs: Mapping[str, Any] | None) -> None:
+        """替换工具规格（如延迟发现后更新），并让 schema 缓存失效。"""
+        self._tool_specs = dict(tool_specs) if tool_specs else {}
+        self._tool_schemas_cache = None
 
     def _tools_allowed(self) -> bool:
         # A catalog listing just the context length says nothing about tools.

@@ -112,12 +112,14 @@ from .skills import (
     render_skill_index,
     select_skills,
 )
+from .prefetch import ParallelPrefetcher, PrefetchBatch, PrefetchItem
 from .state import PlanStep, RuntimeState
 from .storage import RuntimeStoreError, SQLiteRuntimeStore
 from .tools import (
     TOOL_SPECS,
     ToolEffect,
     ToolInputContract,
+    ToolCatalog,
     ToolSpec,
     format_catalog,
     micro_compactable_tool_names,
@@ -150,6 +152,7 @@ __all__ = [
     "ToolHookContext", "ToolHookDecision",
     "RequestStatus", "RunRequest", "SessionSpec",
     "RequestAttemptBudget",
+    "ParallelPrefetcher", "PrefetchBatch", "PrefetchItem",
     "PlanStep", "RuntimeState", "compact_messages", "spill_output",
     "answer_error", "normalize_answer",
     "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
@@ -164,7 +167,7 @@ __all__ = [
     "DomainCapabilities", "capabilities_from_parts",
     "default_capabilities", "RetainedValuePolicy", "NullRetainedValuePolicy",
     "TOOL_SPECS",
-    "ToolEffect", "ToolInputContract", "ToolSpec", "format_catalog", "validate_tool_call",
+    "ToolEffect", "ToolInputContract", "ToolCatalog", "ToolSpec", "format_catalog", "validate_tool_call",
     "micro_compactable_tool_names", "read_only_tool_names",
     "format_skills", "select_skills", "SkillDefinition", "SkillIndexEntry",
     "parse_skill_definition", "build_skill_index", "render_skill_index",

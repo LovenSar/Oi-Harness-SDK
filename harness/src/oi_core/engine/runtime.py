@@ -39,6 +39,7 @@ from ..context import (
     micro_compact_messages,
 )
 from ..errors import ModelErrorKind, ModelRequestError
+from ..prefetch import ParallelPrefetcher
 from ..observability.event_policy import must_flush
 from ..observability.spans import (
     SpanHandle,
@@ -494,6 +495,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         repair_oversized_batches: bool = False,
         intent_arbitrator: IntentArbitrator | None = None,
         max_arbitrations: int = 1,
+        prefetch_tasks: Mapping[str, Callable[[], Any]] | None = None,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -558,6 +560,20 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         )
         if max_parallel_tools < 1:
             raise ValueError("max_parallel_tools must be positive")
+        if prefetch_tasks is None:
+            tasks: dict[str, Callable[[], Any]] = {}
+        elif isinstance(prefetch_tasks, Mapping):
+            tasks = {}
+            for name, fn in prefetch_tasks.items():
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("prefetch task name must be a non-empty string")
+                if not callable(fn):
+                    raise TypeError(f"prefetch task {name!r} must be callable")
+                tasks[name] = fn
+        else:
+            raise TypeError("prefetch_tasks must be a mapping or None")
+        self._prefetch_tasks = tasks
+        self.prefetch_results: Any = None
         # Micro-compact thresholds fall back to the same environment variables
         # the old module-level constants read; an explicit injection wins and is
         # validated below. A blank/empty env var behaves like an unset one.
@@ -874,6 +890,28 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._tool_timings[call.id] = seconds
         self._emit("tool_call_prestart_consumed", call_id=call.id, name=call.name)
         return result
+
+    def run_startup_prefetch(self) -> Any:
+        """A13：启动时并行预取互不依赖的资源，只执行一次。
+
+        返回 PrefetchBatch 或 None；单项异常记录在结果里，不抛给调用方。
+        结果保存在 ``self.prefetch_results``，供工具/适配器按需读取。
+        """
+        tasks = getattr(self, "_prefetch_tasks", None)
+        if not tasks:
+            return self.prefetch_results
+        if getattr(self, "_prefetch_ran", False):
+            return self.prefetch_results
+        self._prefetch_ran = True
+        try:
+            batch = ParallelPrefetcher(tasks).run()
+        except Exception as exc:  # noqa: BLE001 - 预取失败不得阻断主循环
+            self._emit("startup_prefetch", ok=False,
+                       error=f"{type(exc).__name__}: {exc}"[:300])
+            return self.prefetch_results
+        self.prefetch_results = batch
+        self._emit("startup_prefetch", ok=True, **batch.to_event())
+        return batch
 
     def _span_stack(self) -> list[SpanHandle]:
         stack = getattr(self._span_local, "stack", None)

@@ -760,3 +760,112 @@ def format_catalog() -> str:
             flags += ", retry-safe"
         lines.append(f"- {name}: {flags}")
     return "\n".join(lines)
+
+
+class ToolCatalog:
+    """A7 延迟发现目录：只把已发现工具暴露给模型，其余留在目录里按需检索。
+
+    目录不复制校验逻辑：暴露给模型的是完整规格表的子集，运行时校验仍用
+    全量规格。发现历史留痕，便于审计“模型何时看见了哪个工具”。
+    """
+
+    def __init__(self, specs: Mapping[str, ToolSpec], *,
+                 always_exposed: tuple[str, ...] | list[str] = (),
+                 search_limit: int = 5) -> None:
+        if not specs:
+            raise ValueError("ToolCatalog requires at least one tool spec")
+        self._specs: dict[str, ToolSpec] = dict(specs)
+        unknown = [name for name in always_exposed if name not in self._specs]
+        if unknown:
+            raise KeyError(f"unknown always_exposed tools: {', '.join(unknown)}")
+        self._exposed: dict[str, None] = {}
+        for name in always_exposed:
+            self._exposed[name] = None
+        self._search_limit = max(1, int(search_limit))
+        self._history: list[dict[str, Any]] = []
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._specs
+
+    @property
+    def exposed_names(self) -> tuple[str, ...]:
+        return tuple(self._exposed)
+
+    @property
+    def hidden_names(self) -> tuple[str, ...]:
+        return tuple(n for n in self._specs if n not in self._exposed)
+
+    @property
+    def history(self) -> tuple[dict[str, Any], ...]:
+        return tuple(dict(entry) for entry in self._history)
+
+    def all_specs(self) -> dict[str, ToolSpec]:
+        return dict(self._specs)
+
+    def exposed_specs(self) -> dict[str, ToolSpec]:
+        return {name: self._specs[name] for name in self._exposed}
+
+    def expose(self, *names: str) -> tuple[str, ...]:
+        unknown = [name for name in names if name not in self._specs]
+        if unknown:
+            raise KeyError(f"unknown tools: {', '.join(unknown)}")
+        added = [name for name in names if name not in self._exposed]
+        for name in added:
+            self._exposed[name] = None
+        self._history.append({"action": "expose", "query": "", "names": list(names)})
+        return tuple(names)
+
+    def search(self, query: str, *, limit: int | None = None) -> tuple[str, ...]:
+        tokens = [t for t in str(query or "").lower().replace("-", "_").split() if t]
+        if not tokens:
+            return ()
+        ranked: list[tuple[int, str]] = []
+        for name, spec in self._specs.items():
+            haystacks = [name.lower(), *[a.lower() for a in getattr(spec, "aliases", ())]]
+            fields = list(getattr(spec, "required", ()) or ()) + list(
+                getattr(spec, "optional", ()) or ()) + list(
+                getattr(spec, "capabilities", ()) or ())
+            field_text = " ".join(str(f).lower() for f in fields)
+            score = 0
+            matched_all = True
+            for token in tokens:
+                token_score = 0
+                for candidate in haystacks:
+                    if candidate == token:
+                        token_score = max(token_score, 100)
+                    elif candidate.startswith(token):
+                        token_score = max(token_score, 60)
+                    elif token in candidate:
+                        token_score = max(token_score, 40)
+                if any(token in h for h in haystacks):
+                    token_score = max(token_score, 30)
+                if token in field_text:
+                    token_score = max(token_score, 10)
+                if token_score == 0:
+                    matched_all = False
+                    break
+                score += token_score
+            if matched_all:
+                ranked.append((score, name))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        cap = self._search_limit if limit is None else max(1, int(limit))
+        names = tuple(name for _, name in ranked[:cap])
+        self._history.append({"action": "search", "query": query, "names": list(names)})
+        return names
+
+    def discover(self, query: str) -> tuple[str, ...]:
+        """按关键词检索并暴露命中的工具，返回本次暴露的名单。"""
+        names = self.search(query)
+        self.expose(*names)
+        return names
+
+    def reset(self) -> None:
+        self._exposed.clear()
+        self._history.append({"action": "reset", "query": "", "names": []})
+
+    def apply_to_adapter(self, adapter: Any) -> None:
+        """把当前已暴露子集推给模型适配器，未发现工具不会进入请求 schema。"""
+        setter = getattr(adapter, "set_tool_specs", None)
+        if not callable(setter):
+            raise TypeError("adapter does not support set_tool_specs")
+        setter(self.exposed_specs())

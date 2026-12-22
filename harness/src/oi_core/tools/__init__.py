@@ -5,6 +5,7 @@ from ._core import (
     TOOL_SPECS,
     ToolEffect,
     ToolInputContract,
+    ToolCatalog,
     ToolSpec,
     format_catalog,
     micro_compactable_tool_names,
@@ -26,7 +27,7 @@ from .shell_status import (
 )
 
 __all__ = [
-    "TOOL_SPECS", "ToolEffect", "ToolInputContract", "ToolSpec",
+    "TOOL_SPECS", "ToolCatalog", "ToolEffect", "ToolInputContract", "ToolSpec",
     "format_catalog", "micro_compactable_tool_names", "normalized_commands",
     "read_only_tool_names",
     "tool_input_json_schema",
