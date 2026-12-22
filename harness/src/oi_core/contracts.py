@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import math
 import time
@@ -919,6 +919,85 @@ class Lifecycle:
             cursor = parent[cursor]
         for step in reversed(path):
             self.transition(step)
+
+    def snapshot(self, **fields: Any) -> "RunStateSnapshot":
+        """A3：把当前生命周期状态固化为不可变快照，供日志/恢复/断言使用。"""
+        return RunStateSnapshot(lifecycle=self.state, **fields)
+
+
+TERMINAL_LIFECYCLE_STATES: frozenset[LifecycleState] = frozenset({
+    LifecycleState.COMPLETED, LifecycleState.FAILED, LifecycleState.CANCELLED,
+})
+
+
+def legal_lifecycle_targets(state: LifecycleState) -> frozenset[LifecycleState]:
+    """返回某生命周期状态的全部合法后继；非枚举值抛 ProtocolError。"""
+    if not isinstance(state, LifecycleState):
+        raise ProtocolError("state must be a LifecycleState")
+    return _LIFECYCLE_EDGES[state]
+
+
+@dataclass(frozen=True)
+class RunStateSnapshot:
+    """A3：主循环/会话状态快照——显式枚举 + 不可变值对象。
+
+    所有可变散状态（轮次、生命周期、挂起工具、错误）集中到这一张 frozen
+    快照；状态推进只返回新快照，旧快照保持不变，便于事件回放与并发比对。
+    """
+
+    run_id: str = ""
+    session_id: str = ""
+    turn: int = 0
+    lifecycle: LifecycleState = LifecycleState.QUEUED
+    status: RunStatus | None = None
+    pending_tool_ids: tuple[str, ...] = ()
+    active_tool_ids: tuple[str, ...] = ()
+    last_error: str = ""
+    version: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.lifecycle, LifecycleState):
+            raise ProtocolError("snapshot lifecycle must be a LifecycleState")
+        if self.status is not None and not isinstance(self.status, RunStatus):
+            raise ProtocolError("snapshot status must be a RunStatus or None")
+        if type(self.turn) is not int or self.turn < 0:
+            raise ValueError("snapshot turn must be a non-negative integer")
+        if type(self.version) is not int or self.version < 0:
+            raise ValueError("snapshot version must be a non-negative integer")
+        for field_name in ("pending_tool_ids", "active_tool_ids"):
+            raw = getattr(self, field_name)
+            if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple, set, frozenset)):
+                raise TypeError(f"{field_name} must be a sequence of tool ids")
+            values = tuple(str(item) for item in raw)
+            object.__setattr__(self, field_name, values)
+
+    @property
+    def terminal(self) -> bool:
+        return self.lifecycle in TERMINAL_LIFECYCLE_STATES
+
+    def transition(self, target: LifecycleState, **changes: Any) -> "RunStateSnapshot":
+        """按生命周期表校验并推进，返回 version+1 的新快照。"""
+        if not isinstance(target, LifecycleState):
+            raise ProtocolError("lifecycle target must be a LifecycleState")
+        if target not in _LIFECYCLE_EDGES[self.lifecycle]:
+            raise ProtocolError(
+                f"illegal lifecycle transition {self.lifecycle.value} -> {target.value}")
+        if "lifecycle" in changes or "version" in changes:
+            raise TypeError("transition() owns lifecycle and version changes")
+        return replace(self, lifecycle=target, version=self.version + 1, **changes)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "session_id": self.session_id,
+            "turn": self.turn,
+            "lifecycle": self.lifecycle.value,
+            "status": self.status.value if self.status is not None else None,
+            "pending_tool_ids": list(self.pending_tool_ids),
+            "active_tool_ids": list(self.active_tool_ids),
+            "last_error": self.last_error,
+            "version": self.version,
+        }
 
 
 def __getattr__(name: str) -> Any:

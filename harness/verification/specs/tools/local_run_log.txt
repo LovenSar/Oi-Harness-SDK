@@ -1,3 +1,4 @@
 
 [2026-12-22] EventStreamLifecycle: 34 states generated, 17 distinct, 0 error (PROPERTY liveness passed); BackpressureFeed: 343 generated, 199 distinct, 0 error; StreamingToolExecutor: 673 generated, 203 distinct, 0 error. Run with specs/tools/tla2tools-1.7.4.jar TLC 2.19.
 [2026-12-22] SpanTree (Alloy 6.2.0, JDK21, sat4j, scope 6): 5 checks UNSAT (EveryNonRootHasParent/ParentSharesTrace/NoCycles/ReachableFromRoot/UniqueRoot), run NestedSample SAT. Log: specs/tools/alloy-span-tree.log.
+[2026-12-22] LifecycleSnapshot (Alloy 6.2.0, JDK21, sat4j, scope 5 / 5 Int): 7 checks UNSAT (NonTerminalHasExit/TerminalAbsorbs/CancellingOnlyToCancelled/NextRespectsEdge/TerminalSnapshotStops/VersionStrictlyIncreases/NoSnapshotCycle), run ProgressSample SAT.

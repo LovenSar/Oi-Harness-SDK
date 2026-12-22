@@ -913,6 +913,16 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._emit("startup_prefetch", ok=True, **batch.to_event())
         return batch
 
+    def state_snapshot(self, **fields: Any) -> Any:
+        """A3：把当前运行状态固化为一等不可变快照，供日志/恢复比对。"""
+        base: dict[str, Any] = {
+            "run_id": getattr(self, "run_id", ""),
+            "session_id": getattr(self, "session_id", ""),
+            "turn": getattr(self, "_turns_seen", 0),
+        }
+        base.update(fields)
+        return self.lifecycle.snapshot(**base)
+
     def _span_stack(self) -> list[SpanHandle]:
         stack = getattr(self._span_local, "stack", None)
         if stack is None:
