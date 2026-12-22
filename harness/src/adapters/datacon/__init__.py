@@ -10,6 +10,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from oi_core.capabilities import DomainCapabilities
+from oi_core.contracts import render_values_within_budget
 
 from .final_pack_guard import FinalPackGuard, build_final_pack_hooks
 
@@ -86,6 +87,10 @@ class DataConRetainedValuePolicy:
         if not values:
             return ""
         return DATACON_VALUE_PREFIX + ", ".join(values[:MAX_DATACON_VALUES])
+
+    def render_budgeted(self, values: Sequence[str], max_chars: int) -> str:
+        return render_values_within_budget(
+            DATACON_VALUE_PREFIX, values[:MAX_DATACON_VALUES], max_chars)
 
     def reminder(self) -> str:
         return DATACON_REMINDER

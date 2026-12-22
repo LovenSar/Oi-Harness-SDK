@@ -13,6 +13,7 @@ import json
 import re
 from typing import Any, Mapping, Sequence
 
+from oi_core.contracts import render_values_within_budget
 from oi_core.verifier import (
     LocalVerifier,
     VerifierDecision,
@@ -105,6 +106,10 @@ class FlagRetainedValuePolicy:
         if not values:
             return ""
         return FLAG_CANDIDATE_PREFIX + ", ".join(values[:MAX_FLAG_CANDIDATES])
+
+    def render_budgeted(self, values: Sequence[str], max_chars: int) -> str:
+        return render_values_within_budget(
+            FLAG_CANDIDATE_PREFIX, values[:MAX_FLAG_CANDIDATES], max_chars)
 
     def reminder(self) -> str:
         return NOTES_REMINDER

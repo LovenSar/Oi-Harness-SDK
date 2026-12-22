@@ -398,9 +398,25 @@ def _collect_compactable(
     只有 name 命中白名单的结果才可清空，name 为 None（未知工具）视为不命中。
     前置条件：候选结果仍必须先过既有 ``MICRO_COMPACTABLE_TOOLS`` 门槛。
     易误解点：白名单是"可清空"的收紧条件，不替代 MICRO 门槛；openai 形态下
-    name 为 None 在旧路径可压缩，给出白名单后即被排除。
+    name 缺失时从同段历史的 assistant tool_calls 按 call_id 回查真实工具名；
+    仍查不到才视为 None，旧行为在白名单外保持原样。
     """
     allow = None if tool_allowlist is None else frozenset(tool_allowlist)
+    call_names: dict[str, str] = {}
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            name = function.get("name") if isinstance(function, dict) else None
+            call_id = call.get("id")
+            if isinstance(call_id, str) and isinstance(name, str) and name:
+                call_names[call_id] = name
     found = []
     for index, message in enumerate(messages):
         if not isinstance(message, dict):
@@ -408,6 +424,8 @@ def _collect_compactable(
         role = message.get("role")
         if role == "tool" and isinstance(message.get("tool_call_id"), str):
             name = message.get("name")
+            if not isinstance(name, str) or not name:
+                name = call_names.get(message["tool_call_id"])
             if name is None or name in MICRO_COMPACTABLE_TOOLS:
                 if allow is None or (name is not None and name in allow):
                     found.append((index, "openai", message["tool_call_id"], name))
@@ -672,11 +690,30 @@ def _old_summary_body(old_summary: str, reminder: str) -> str:
 
 def _retained_line(
     policy: RetainedValuePolicy, old_summary: str, dropped: list[dict],
+    max_chars: int,
 ) -> str:
+    if max_chars <= 0:
+        return ""
     source = ([{"role": "user", "content": old_summary}]
               if old_summary else []) + dropped
-    values = policy.extract(source)
-    return policy.render(values[:MAX_RETAINED_VALUES])
+    values = policy.extract(source)[:MAX_RETAINED_VALUES]
+    if not values:
+        return ""
+    render_budgeted = getattr(policy, "render_budgeted", None)
+    if callable(render_budgeted):
+        line = render_budgeted(values, max_chars)
+        return line if isinstance(line, str) and len(line) <= max_chars else ""
+    # 兼容只实现旧 render 的领域策略：按整值前缀逐级尝试，绝不留下半截值。
+    for count in range(len(values), 0, -1):
+        line = policy.render(values[:count])
+        if isinstance(line, str) and len(line) <= max_chars:
+            return line
+    first = policy.render(values[:1])
+    if not isinstance(first, str) or not first:
+        return ""
+    if max_chars <= 1:
+        return "…"[:max_chars]
+    return first[:max_chars - 1] + "…"
 
 
 def _summary_fixed_chars(reminder: str, retained_line: str) -> int:
@@ -696,8 +733,10 @@ def _old_body_selection(
     selected, elided = _select_weighted(
         old_lines, max(0, budget // 3), weights, extract_values,
         reserve=len(marker) + 1)
-    if elided:
+    if elided and len(marker) + 1 <= budget // 3:
         selected.insert(0, marker)
+    elif len(marker) + 1 > budget // 3:
+        selected = []
     return "\n".join(selected)
 
 
@@ -717,8 +756,10 @@ def _dropped_lines(
     reserve = len(marker_for(len(new_lines))) + 1
     selected, elided = _select_weighted(
         new_lines, budget, weights, extract_values, reserve=reserve)
-    if elided:
+    if elided and len(marker_for(elided)) + 1 <= budget:
         selected.insert(0, marker_for(elided))
+    elif len(marker_for(elided)) + 1 > budget:
+        selected = []
     return selected
 
 
@@ -735,7 +776,8 @@ def _build_compacted_summary(
     # the most recent folded lines, which describe the current working state.
     reminder = policy.reminder()
     old_body = _old_summary_body(old_summary, reminder)
-    retained_line = _retained_line(policy, old_summary, dropped)
+    retained_budget = max(0, summary_chars - len(SUMMARY_PREFIX) - 1)
+    retained_line = _retained_line(policy, old_summary, dropped, retained_budget)
 
     # 尾部是不可裁剪的硬部分：保留值行优先占位；reminder 只是提示文本，预算
     # 放不下时整行丢弃，绝不在行内切断。正文（旧摘要正文 + 新折叠行）只吃
@@ -759,9 +801,9 @@ def _build_compacted_summary(
             budget -= len(old_body_text) + 1
     lines.extend(_dropped_lines(dropped, max(0, budget), weights, extract_values))
 
-    summary = SUMMARY_PREFIX + "\n" + "\n".join(lines)
-    for part in tail_parts:
-        summary += "\n" + part
+    parts = [part for part in lines if part]
+    parts.extend(part for part in tail_parts if part)
+    summary = SUMMARY_PREFIX + "\n" + "\n".join(parts)
     # 正文已按预算选择、尾部整行保留；切片只是超界兜底，不切保留值与 reminder。
     return summary[:summary_chars]
 

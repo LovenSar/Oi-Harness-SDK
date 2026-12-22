@@ -256,6 +256,37 @@ def test_unnamed_tool_result_excluded_by_allowlist():
     assert result[2]["content"] == messages[2]["content"]
 
 
+def test_openai_tool_result_recovers_name_from_assistant_call():
+    """openai_chat 不写 tool 消息 name 时按 tool_call_id 回查，避免误清非白名单工具。"""
+    messages = [
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "w1", "type": "function",
+                         "function": {"name": "write_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "w1", "content": "w" * 400},
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "r1", "type": "function",
+                         "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "r1", "content": "r" * 400},
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "r2", "type": "function",
+                         "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "r2", "content": "s" * 400},
+    ]
+
+    result, changed, _ = micro_compact_messages(messages, keep_recent=1)
+    assert changed is True
+    assert result[1]["content"] == "w" * 400
+    assert MICRO_COMPACT_CLEARED in result[3]["content"]
+    assert result[5]["content"] == "s" * 400
+
+    filtered, changed_filtered, _ = micro_compact_messages(
+        messages, keep_recent=1, tool_allowlist=["read_file"])
+    assert changed_filtered is True
+    assert filtered[1]["content"] == "w" * 400
+    assert MICRO_COMPACT_CLEARED in filtered[3]["content"]
+    assert filtered[5]["content"] == "s" * 400
+
+
 def test_embedded_result_respects_tool_allowlist():
     messages = [
         {"role": "user",

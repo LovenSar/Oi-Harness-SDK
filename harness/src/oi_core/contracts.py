@@ -780,6 +780,46 @@ class Checkpoint:
             raise ProtocolError("checkpoint budget must be an object")
 
 
+def render_values_within_budget(
+    prefix: str, values: Sequence[str], max_chars: int,
+) -> str:
+    """Render comma-separated whole values inside one hard character budget.
+
+    Shared by built-in domain policies so tiny summaries keep as many complete
+    values as fit and never depend on a final hard slice that cuts a value in
+    half. When even one value cannot fit, keep its visible prefix with an
+    ellipsis instead of silently dropping every retained value.
+    """
+    if max_chars <= 0 or not values:
+        return ""
+    prefix = str(prefix)
+    if len(prefix) >= max_chars:
+        return prefix[:max_chars]
+    remaining = max_chars - len(prefix)
+    chosen: list[str] = []
+    for raw in values:
+        value = str(raw)
+        candidate = ", ".join([*chosen, value])
+        if len(candidate) <= remaining:
+            chosen.append(value)
+            continue
+        if not chosen:
+            room = remaining - 1
+            if room >= 1:
+                return prefix + value[:room] + "…"
+            return prefix[:max_chars]
+        break
+    if not chosen:
+        return prefix[:max_chars]
+    line = prefix + ", ".join(chosen)
+    omitted = len(values) - len(chosen)
+    if omitted:
+        suffix = f" (+{omitted} more)"
+        if len(line) + len(suffix) <= max_chars:
+            line += suffix
+    return line
+
+
 class RetainedValuePolicy(Protocol):
     """How a domain keeps one specific value alive across context compaction.
 
@@ -797,6 +837,14 @@ class RetainedValuePolicy(Protocol):
         """Render the retained values as summary lines, or "" when there are none."""
         ...
 
+    def render_budgeted(self, values: Sequence[str], max_chars: int) -> str:
+        """Render retained values inside ``max_chars`` without slicing a value.
+
+        Policies should keep complete values in priority order and disclose
+        omissions. ``max_chars <= 0`` means no room and returns "".
+        """
+        ...
+
     def reminder(self) -> str:
         """Return the trailing reminder line describing where to record findings."""
         ...
@@ -809,6 +857,9 @@ class NullRetainedValuePolicy:
         return []
 
     def render(self, values: Sequence[str]) -> str:
+        return ""
+
+    def render_budgeted(self, values: Sequence[str], max_chars: int) -> str:
         return ""
 
     def reminder(self) -> str:

@@ -114,6 +114,71 @@ def test_full_previous_summary_does_not_push_out_new_retained_value():
     _assert_summary_budget_and_reminder(summary, 1000)
 
 
+def test_tiny_summary_budget_keeps_complete_retained_values():
+    """summary_chars≤200 时按预算渲染保留值，不靠末尾切片把值切掉或丢空。"""
+    from adapters.ctf.verifier import FlagRetainedValuePolicy
+
+    policy = FlagRetainedValuePolicy()
+    short = ["flag{" + "a" * 18 + "}", "flag{" + "b" * 18 + "}"]
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "task"},
+        {"role": "user", "content": "found " + " ".join(short)},
+        {"role": "assistant", "content": "working"},
+        {"role": "user", "content": "recent request"},
+        {"role": "assistant", "content": "recent answer"},
+    ]
+    _, summary = compact_messages(
+        messages, max_messages=3, keep_recent=2,
+        summary_chars=200, retained=policy)
+    assert len(summary) <= 200
+    for value in short:
+        assert value in summary
+
+    long_flags = [
+        f"flag{{{letter * 100}{index}}}"
+        for index, letter in enumerate("abcd")
+    ]
+    long_messages = list(messages)
+    long_messages[2] = {"role": "user", "content": "found " + " ".join(long_flags)}
+    _, long_summary = compact_messages(
+        long_messages, max_messages=3, keep_recent=2,
+        summary_chars=200, retained=policy)
+    assert len(long_summary) <= 200
+    retained_lines = [
+        line for line in long_summary.splitlines()
+        if line.startswith("Flag candidates observed:")
+    ]
+    assert len(retained_lines) == 1
+    assert retained_lines[0].endswith("…") or retained_lines[0].endswith("more)")
+
+
+def test_legacy_policy_without_budget_renderer_keeps_visible_prefix():
+    """只实现旧 render 的领域策略也有整预算兜底，不会把保留行整段丢空。"""
+    class _LongPolicy(_LocalPolicy):
+        def extract(self, messages):
+            return ["KV-" + "z" * 400] if messages else []
+
+        def render(self, values):
+            return "retained: " + ", ".join(values) if values else ""
+
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "task KV-" + "z" * 400},
+        {"role": "assistant", "content": "working"},
+        {"role": "user", "content": "recent request"},
+        {"role": "assistant", "content": "recent answer"},
+    ]
+    _, summary = compact_messages(
+        messages, max_messages=3, keep_recent=2,
+        summary_chars=200, retained=_LongPolicy())
+    assert len(summary) <= 200
+    retained_lines = [line for line in summary.splitlines()
+                      if line.startswith("retained: KV-")]
+    assert len(retained_lines) == 1
+    assert retained_lines[0].endswith("…")
+
+
 @st.composite
 def _compact_case(draw):
     passes = draw(st.integers(3, 5))
