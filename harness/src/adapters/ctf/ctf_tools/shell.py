@@ -40,6 +40,15 @@ except ImportError:  # pragma: no cover - 精简安装环境
     WINDOWS_SHELL_GATE = WindowsProcessJob = None
 
 
+# Bash-native launch gate for Windows job assignment.  The parent attaches the
+# job before writing the newline; if the parent dies first, read hits EOF and
+# the gate exits 125.  Avoiding a second Python interpreter saves ~80ms per
+# short command while preserving the same child-process containment.
+_BASH_SHELL_GATE = (
+    "IFS= read -r _ || exit 125\n"
+    "exec 0</dev/null\n"
+    'eval "$1"\n'
+)
 SEARCH_TIMEOUT_SECONDS = 60
 _TOOL_HISTORY_LOCK = threading.Lock()
 _HARNESS_INFRA_PORTS = frozenset({"8765", "8766", "8767", "8780", "3425", "18080"})
@@ -386,9 +395,8 @@ def run_bash(command: Any, timeout: Any = 60, *,
     try:
         with tempfile.TemporaryFile() as output:
             gated = (os.name == "nt" and WindowsProcessJob is not None
-                     and WINDOWS_SHELL_GATE is not None
                      and not getattr(sys, "frozen", False))
-            argv = ([sys.executable, "-c", WINDOWS_SHELL_GATE, shell, command]
+            argv = ([shell, "-c", _BASH_SHELL_GATE, shell, command]
                     if gated else [shell, "-c", command])
             proc = subprocess.Popen(argv,
                 stdout=output, stderr=subprocess.STDOUT,
