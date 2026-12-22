@@ -859,7 +859,7 @@ def test_stale_authorization_is_rejected():
 @pytest.mark.parametrize("status,unknown,expected", [
     ("failed", True, True),
     ("error", True, True),
-    ("failed", False, False),
+    ("failed", False, True),  # 写类工具没有退出码的失败视为半途中断
     ("completed", True, False),
     ("completed", False, False),
 ])
@@ -868,6 +868,12 @@ def test_sibling_cancel_only_on_unknown_mutating_failure(status, unknown, expect
     assert ToolExecutionMixin._cancels_siblings(
         spec, ToolResult("c1", "t", "", status, side_effect_unknown=unknown)
     ) is expected
+
+
+def test_known_nonzero_exit_does_not_cancel_siblings():
+    spec = ToolSpec("t", effect=ToolEffect.WRITE)
+    result = ToolResult("c1", "t", "", "failed", exit_code=2)
+    assert ToolExecutionMixin._cancels_siblings(spec, result) is False
 
 
 def test_sibling_cancel_ignores_parallel_safe_tools():

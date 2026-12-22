@@ -521,10 +521,24 @@ class ToolExecutionMixin:
 
     @staticmethod
     def _cancels_siblings(spec: ToolSpec | None, result: ToolResult) -> bool:
+        """写类工具失败是否取消同批独立兄弟（A9）。
+
+        三种情况区分对待：
+        - 副作用未知：必须取消兄弟，避免在状态不明时继续做别的写入；
+        - 写类工具失败且没有明确退出码：视为半途中断，同样取消兄弟（对齐 CC
+          Bash 类失败语义）；
+        - 已知非零退出（exit_code 不为 None）：干净失败，保留失败隔离，不误杀
+          同批其他独立调用。
+        """
         if spec is None or ToolExecutionMixin._can_parallelize(spec):
             return False
-        return (result.status in {"failed", "error"}
-                and bool(getattr(result, "side_effect_unknown", False)))
+        if result.status not in {"failed", "error"}:
+            return False
+        if bool(getattr(result, "side_effect_unknown", False)):
+            return True
+        effect = getattr(spec.effect, "value", spec.effect)
+        return (effect in {"write", "irreversible", "unknown"}
+                and result.exit_code is None)
 
     def _bound_tool_output(self, call: ToolCall, result: ToolResult) -> ToolResult:
         spec = self.tool_specs.get(call.name)

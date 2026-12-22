@@ -450,7 +450,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         context_window_tokens: int | None = None,
         compact_budget_tokens: int | None = None,
         request_budget: RequestAttemptBudget | None = None,
-        max_parallel_tools: int = 4,
+        max_parallel_tools: int = 10,
         cancel_event: threading.Event | None = None,
         interrupt_checker: Callable[[], bool] | None = None,
         deadline: float | None = None,
