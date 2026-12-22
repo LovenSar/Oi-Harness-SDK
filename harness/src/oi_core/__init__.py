@@ -100,7 +100,18 @@ from .settings import (
     load_settings_file,
     resolve_settings,
 )
-from .skills import format_skills, select_skills
+from .skills import (
+    SkillDefinition,
+    SkillIndexEntry,
+    always_loaded_skills,
+    build_skill_index,
+    discover_skill_roots,
+    format_skills,
+    load_skill,
+    parse_skill_definition,
+    render_skill_index,
+    select_skills,
+)
 from .state import PlanStep, RuntimeState
 from .storage import RuntimeStoreError, SQLiteRuntimeStore
 from .tools import (
@@ -155,7 +166,9 @@ __all__ = [
     "TOOL_SPECS",
     "ToolEffect", "ToolInputContract", "ToolSpec", "format_catalog", "validate_tool_call",
     "micro_compactable_tool_names", "read_only_tool_names",
-    "format_skills", "select_skills",
+    "format_skills", "select_skills", "SkillDefinition", "SkillIndexEntry",
+    "parse_skill_definition", "build_skill_index", "render_skill_index",
+    "load_skill", "always_loaded_skills", "discover_skill_roots",
     "SETTINGS_LAYER_ORDER", "SettingsLayer", "SettingsError", "SettingsSnapshot",
     "resolve_settings", "load_settings_file",
     "RuntimeStoreError", "SQLiteRuntimeStore",
