@@ -92,6 +92,14 @@ from .engine.arbitration import (
 )
 from .engine import AgentRuntime, ContextualModelAdapter, RuntimeHooks
 from .policy import ApprovalGrant, CapabilityPolicy, PolicyAction, PolicyDecision
+from .settings import (
+    SETTINGS_LAYER_ORDER,
+    SettingsError,
+    SettingsLayer,
+    SettingsSnapshot,
+    load_settings_file,
+    resolve_settings,
+)
 from .skills import format_skills, select_skills
 from .state import PlanStep, RuntimeState
 from .storage import RuntimeStoreError, SQLiteRuntimeStore
@@ -148,6 +156,8 @@ __all__ = [
     "ToolEffect", "ToolInputContract", "ToolSpec", "format_catalog", "validate_tool_call",
     "micro_compactable_tool_names", "read_only_tool_names",
     "format_skills", "select_skills",
+    "SETTINGS_LAYER_ORDER", "SettingsLayer", "SettingsError", "SettingsSnapshot",
+    "resolve_settings", "load_settings_file",
     "RuntimeStoreError", "SQLiteRuntimeStore",
     "ApprovalGrant", "CapabilityPolicy", "PolicyAction", "PolicyDecision",
 ]
