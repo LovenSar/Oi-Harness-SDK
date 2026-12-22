@@ -115,6 +115,12 @@ from .skills import (
     render_skill_index,
     select_skills,
 )
+from .compaction_levels import (
+    CompactionFacts,
+    CompactionLevel,
+    choose_compaction_level,
+    manual_compact,
+)
 from .plan_artifact import (
     PLAN_ARTIFACT_FILE,
     PlanArtifact,
