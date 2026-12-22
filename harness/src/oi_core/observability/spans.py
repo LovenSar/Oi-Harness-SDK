@@ -16,7 +16,6 @@ import os
 import secrets
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -194,8 +193,13 @@ def otlp_payload(spans: Sequence[SpanRecord],
     return {"resourceSpans": resource_spans}
 
 
-def _default_opener(request: urllib.request.Request, timeout: float):
-    return urllib.request.urlopen(request, timeout=timeout)
+def _default_opener(target: str, headers: Mapping[str, str], body: bytes,
+                    timeout: float) -> int:
+    """POST through the shared bounded transport; returns HTTP status."""
+    from ..transport.http import request_bytes
+    status, _headers, _body = request_bytes(
+        "POST", target, headers=headers, content=body, timeout=timeout)
+    return int(status)
 
 
 def export_spans(
@@ -237,14 +241,18 @@ def export_spans(
     body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     request_headers = {"Content-Type": "application/json"}
     request_headers.update({str(k): str(v) for k, v in (headers or {}).items()})
-    request = urllib.request.Request(target, data=body,
-                                     headers=request_headers, method="POST")
     try:
-        response = (opener or _default_opener)(request, timeout=timeout)
-        status = int(getattr(response, "status", 0) or 0)
-        close = getattr(response, "close", None)
-        if callable(close):
-            close()
+        if opener is not None:
+            import urllib.request
+            request = urllib.request.Request(
+                target, data=body, headers=request_headers, method="POST")
+            response = opener(request, timeout=timeout)
+            status = int(getattr(response, "status", 0) or 0)
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+        else:
+            status = _default_opener(target, request_headers, body, timeout)
         if status and not (200 <= status < 300):
             return {"exported": 0, "skipped": False,
                     "error": f"collector returned HTTP {status}"}
