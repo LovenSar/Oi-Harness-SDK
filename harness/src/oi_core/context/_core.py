@@ -267,15 +267,20 @@ def _one_line(message: dict, limit: int = 300) -> str:
 def _select_weighted(lines: list[str], budget: int,
                      weights: Mapping[str, int] | None,
                      extract_values: Callable[[str], Sequence[str]] | None = None,
+                     reserve: int = 0,
                      ) -> tuple[list[str], int]:
-    """Select high-weight lines first, then return them in chronological order."""
+    """Select high-weight lines first, then return them in chronological order.
+
+    ``reserve`` 是已从预算中预占的字符数（例如折叠后要前置的省略标记行），
+    避免选中的正文行加上标记行后超出正文预算、把尾部保留值/提醒行挤出摘要。
+    """
     if budget <= 0 or not lines:
         return [], len(lines)
     ranked = sorted(
         enumerate(lines),
         key=lambda item: (-line_weight(item[1], weights, extract_values), -item[0]))
     chosen: dict[int, str] = {}
-    used = 0
+    used = reserve
     for index, line in ranked:
         cost = len(line) + 1
         if used + cost > budget:
@@ -676,7 +681,8 @@ def _retained_line(
 
 def _summary_fixed_chars(reminder: str, retained_line: str) -> int:
     retained_cost = len(retained_line) + 1 if retained_line else 0
-    return len(SUMMARY_PREFIX) + 1 + len(reminder) + 1 + retained_cost
+    reminder_cost = len(reminder) + 1 if reminder else 0
+    return len(SUMMARY_PREFIX) + 1 + retained_cost + reminder_cost
 
 
 def _old_body_selection(
@@ -686,10 +692,12 @@ def _old_body_selection(
     extract_values: Callable[[str], Sequence[str]] | None,
 ) -> str:
     old_lines = [line for line in old_body.splitlines() if line.strip()]
+    marker = SUMMARY_HEAD_TRUNCATED
     selected, elided = _select_weighted(
-        old_lines, max(0, budget // 3), weights, extract_values)
+        old_lines, max(0, budget // 3), weights, extract_values,
+        reserve=len(marker) + 1)
     if elided:
-        selected.insert(0, SUMMARY_HEAD_TRUNCATED)
+        selected.insert(0, marker)
     return "\n".join(selected)
 
 
@@ -701,10 +709,16 @@ def _dropped_lines(
 ) -> list[str]:
     new_lines = [line for line in (_one_line(message) for message in dropped)
                  if line]
-    selected, elided = _select_weighted(new_lines, budget, weights, extract_values)
+
+    def marker_for(count: int) -> str:
+        return f"- [... {count} earlier message line(s) elided by weight]"
+
+    # 标记文案里的裁剪条数位数未知，按最坏条数预留一行预算，避免标记超占正文空间。
+    reserve = len(marker_for(len(new_lines))) + 1
+    selected, elided = _select_weighted(
+        new_lines, budget, weights, extract_values, reserve=reserve)
     if elided:
-        selected.insert(
-            0, f"- [... {elided} earlier message line(s) elided by weight]")
+        selected.insert(0, marker_for(elided))
     return selected
 
 
@@ -722,19 +736,33 @@ def _build_compacted_summary(
     reminder = policy.reminder()
     old_body = _old_summary_body(old_summary, reminder)
     retained_line = _retained_line(policy, old_summary, dropped)
-    budget = max(0, summary_chars - _summary_fixed_chars(reminder, retained_line))
+
+    # 尾部是不可裁剪的硬部分：保留值行优先占位；reminder 只是提示文本，预算
+    # 放不下时整行丢弃，绝不在行内切断。正文（旧摘要正文 + 新折叠行）只吃
+    # 扣除尾部后的剩余预算，避免把关键值或提醒行挤出摘要。
+    reminder_kept = bool(reminder) and (
+        _summary_fixed_chars(reminder, retained_line) <= summary_chars)
+    tail_parts: list[str] = []
+    if retained_line:
+        tail_parts.append(retained_line)
+    if reminder_kept:
+        tail_parts.append(reminder)
+    fixed = _summary_fixed_chars(
+        reminder if reminder_kept else "", retained_line)
+    budget = max(0, summary_chars - fixed)
+
     lines: list[str] = []
     if old_body:
-        old_body = _old_body_selection(old_body, budget, weights, extract_values)
-        if old_body:
-            lines.append(old_body)
-            budget -= len(old_body) + 1
-    lines.extend(_dropped_lines(dropped, budget, weights, extract_values))
+        old_body_text = _old_body_selection(old_body, budget, weights, extract_values)
+        if old_body_text:
+            lines.append(old_body_text)
+            budget -= len(old_body_text) + 1
+    lines.extend(_dropped_lines(dropped, max(0, budget), weights, extract_values))
+
     summary = SUMMARY_PREFIX + "\n" + "\n".join(lines)
-    if retained_line:
-        summary += "\n" + retained_line
-    if reminder:
-        summary += "\n" + reminder
+    for part in tail_parts:
+        summary += "\n" + part
+    # 正文已按预算选择、尾部整行保留；切片只是超界兜底，不切保留值与 reminder。
     return summary[:summary_chars]
 
 
