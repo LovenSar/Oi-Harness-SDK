@@ -75,7 +75,7 @@ class ChildCancelTests(unittest.TestCase):
                 seen.append(call.id)
                 if call.id == "first":
                     return ToolResult(call.id, call.name, "no", "failed", "exit 1",
-                                      side_effect_unknown=False)
+                                      side_effect_unknown=False, exit_code=1)
                 return "ok"
 
         result = AgentRuntime(
