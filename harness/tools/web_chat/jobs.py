@@ -283,6 +283,13 @@ class ShellJobManager:
                 return
             rc = self._read_rc(job)
             if rc is not None:
+                # The wrapper writes rc just before exiting; reap it so an
+                # inherited spawn.err handle is closed before callers clean up.
+                if job.process is not None:
+                    try:
+                        job.process.wait(timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
                 job.state, job.rc = "exited", rc
                 self._fire_terminal(job)
                 return
