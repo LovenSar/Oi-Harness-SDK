@@ -1202,14 +1202,27 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 response(call("c1", "bash", command="echo ok")),
                 response(text="final report"),
             )
+            events = []
             runtime = run_with_allow_all(
                 model, RecordingTools(callback=slow_tool),
                 [{"role": "user", "content": "go"}],
                 deadline=time.monotonic() + 1.2,
+                hooks=RuntimeHooks(on_event=events.append),
             )
             result = runtime.run()
 
         self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(runtime.finalize_lead_seconds, 1)
+        boundary_events = [
+            event for event in events
+            if event.kind == "boundary_prompt_injected"
+        ]
+        self.assertEqual(
+            [event.payload.get("prompt") for event in boundary_events],
+            ["deadline_wrapup"],
+        )
+        self.assertGreaterEqual(
+            int(boundary_events[0].payload.get("seconds_left", -1)), 0)
         self.assertTrue(model.request_contexts[0].allow_tool_calls)
         self.assertTrue(model.request_contexts[1].allow_tool_calls)
         wrap_messages = [
@@ -1237,14 +1250,24 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 response(call("c1", "bash", command="echo ok")),
                 response(text="consolidated"),
             )
+            events = []
             runtime = run_with_allow_all(
                 model, RecordingTools(callback=slow_tool),
                 [{"role": "user", "content": "go"}],
                 deadline=time.monotonic() + 3.0,
+                hooks=RuntimeHooks(on_event=events.append),
             )
             result = runtime.run()
 
         self.assertEqual(result.status, RunStatus.COMPLETED)
+        boundary_events = [
+            event for event in events
+            if event.kind == "boundary_prompt_injected"
+        ]
+        self.assertEqual(
+            [event.payload.get("prompt") for event in boundary_events],
+            ["checkpoint"],
+        )
         self.assertTrue(all(c.allow_tool_calls for c in model.request_contexts))
         checkpoint_msgs = [
             message for message in model.requests[1]

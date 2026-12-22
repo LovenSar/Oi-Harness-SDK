@@ -708,6 +708,9 @@ class RunLoopMixin:
                 fired.update(due)
                 self._fired_checkpoint_leads = fired
                 self._append(({"role": "user", "content": CHECKPOINT_PROMPT},))
+                self._emit(
+                    "boundary_prompt_injected", prompt="checkpoint",
+                    seconds_left=max(0, int(round(self.deadline - now))))
         if (self.deadline is not None
                 and getattr(self, "finalize_lead_seconds", 0) > 0
                 and not getattr(self, "_final_answer_requested", False)):
@@ -720,6 +723,9 @@ class RunLoopMixin:
                     "content": FINAL_ANSWER_PROMPT.format(
                         seconds_left=seconds_left),
                 },))
+                self._emit(
+                    "boundary_prompt_injected", prompt="deadline_wrapup",
+                    seconds_left=seconds_left)
 
     def _budget_threshold_near_limit(self, turns: int) -> bool:
         """预算/上下文/轮数是否临近上限；只读判定，不改记账。"""
@@ -760,6 +766,7 @@ class RunLoopMixin:
             return
         self._budget_threshold_prompted = True
         self._append(({"role": "user", "content": BUDGET_THRESHOLD_PROMPT},))
+        self._emit("boundary_prompt_injected", prompt="budget_near_limit")
 
     def _check_tool_result_boundary(self, turns: int) -> None:
         """工具结果边界：回填后、下一次模型请求前的统一检查点。
@@ -837,6 +844,9 @@ class RunLoopMixin:
                 "compact_budget_tokens": self.compact_budget_tokens,
                 "max_parallel_tools": self.max_parallel_tools,
                 "max_output_continuations": self._max_output_continuations,
+                "finalize_lead_seconds": self.finalize_lead_seconds,
+                "checkpoint_leads_seconds": list(
+                    self.checkpoint_leads_seconds),
             }
             try:
                 runtime_config["tool_registry_count"] = len(self.tool_specs)
