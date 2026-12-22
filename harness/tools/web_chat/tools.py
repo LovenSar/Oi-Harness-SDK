@@ -317,6 +317,9 @@ class WebToolExecutor:
         self.allow_write = allow_write
         # Set by ChatSession once its bridge exists; None disables the tool.
         self.subagent_bridge = None
+        # Lazy import: jobs.py reuses this module's process helpers.
+        from .jobs import ShellJobManager
+        self.jobs = ShellJobManager(self.workspace)
 
     def _resolve(self, value: Any) -> Path:
         candidate = Path(str(value))
@@ -330,6 +333,7 @@ class WebToolExecutor:
     def execute(self, call: ToolCall) -> ToolResult:
         handler = {
             "bash": self._bash,
+            "job": self._job,
             "read_file": self._read_file,
             "write_file": self._write_file,
             "list_dir": self._list_dir,
@@ -352,7 +356,15 @@ class WebToolExecutor:
                 return self._bash(call, call.arguments, cancel=cancel)
             except Exception as exc:
                 return _fail(call, f"{type(exc).__name__}: {exc}")
+        if call.name == "job":
+            try:
+                return self.jobs.handle(call, call.arguments, cancel=cancel)
+            except Exception as exc:
+                return _fail(call, f"{type(exc).__name__}: {exc}")
         return self.execute(call)
+
+    def _job(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
+        return self.jobs.handle(call, args)
 
     def _bash(self, call: ToolCall, args: Mapping[str, Any],
               cancel: Any | None = None) -> ToolResult:

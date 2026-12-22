@@ -63,9 +63,11 @@ from .subagents import (
     WebSubagentBridge,
 )
 from .tools import WebToolExecutor
+from .jobs import JOB_TOOL_SPEC
 
 WEB_TOOL_SPECS = {
     "bash": TOOL_SPECS["bash"],
+    "job": JOB_TOOL_SPEC,
     "read_file": TOOL_SPECS["read_file"],
     # The kernel default requires expected_sha256 on every write.  The console
     # keeps it optional so a model can create a new file without a hash dance.
@@ -101,6 +103,10 @@ def build_system_prompt(*, windows: bool | None = None) -> str:
         "on PATH for later sections instead of re-reading it with read_file. "
         "The workspace is the current directory; read_file, write_file and list_dir "
         "reject paths outside it, while bash may still use absolute paths. "
+        "For long shell commands (builds, pulls, image exports), use job "
+        "action=start with the command, keep working, then job action=status "
+        "job_id=... wait_seconds=120 to wait for the result in one call; "
+        "job action=stop kills a job. Running jobs are killed at run end. "
         "For background child work, use subagent_start, keep working, then poll "
         "subagent_result with its child_id; use subagent_cancel to stop a child. "
         "Poll every started child to a terminal result or cancel it before your final answer. "
@@ -946,7 +952,18 @@ class ChatSession:
                 pass
         self.hub.publish("stop_requested", run_id=run_id)
         self.subagent_bridge.cancel_all()
+        self._cancel_jobs()
         return {"ok": True, "stopping": True, "run_id": run_id}
+
+    def _cancel_jobs(self) -> None:
+        """Background shell jobs expire with the run, like subagent handles."""
+        jobs = getattr(self.executor, "jobs", None)
+        if jobs is None:
+            return
+        try:
+            jobs.cancel_all()
+        except Exception:
+            pass
 
     @_with_model_lock
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
@@ -1020,6 +1037,7 @@ class ChatSession:
                              journal=str(self.journal_dir) if self.store else "")
             result = runtime.run()
             self.subagent_bridge.finish_run()
+            self._cancel_jobs()
             self.status = str(getattr(result.status, "value", result.status))
             self._run_input_tokens = int(result.input_tokens or 0)
             self._run_output_tokens = int(result.output_tokens or 0)
@@ -1051,6 +1069,7 @@ class ChatSession:
                 messages=len(self.messages))
         except Exception as exc:
             self.subagent_bridge.finish_run()
+            self._cancel_jobs()
             self.status = "exception"
             seconds = round(time.monotonic() - started, 3)
             self.last_run = {
@@ -1069,6 +1088,7 @@ class ChatSession:
                 self.subagent_bridge.finish_run()
             except Exception:
                 pass
+            self._cancel_jobs()
             with self.lock:
                 self.busy = False
             if input_id and self.store is not None:
