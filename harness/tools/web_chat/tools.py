@@ -276,7 +276,13 @@ def _fail(call: ToolCall, error: str, status: str = "failed") -> ToolResult:
 
 
 def _clip(text: str, limit: int = OUTPUT_LIMIT, tail: int = OUTPUT_TAIL) -> str:
-    """Keep the start and the end of long output so build errors stay visible."""
+    """Keep the start and the end of long output so build errors stay visible.
+
+    The web executor no longer calls this on tool output: pre-truncating here
+    discarded the middle before the kernel could spill it, so the artifact was
+    already incomplete.  Truncation and spill now belong solely to the kernel's
+    ``_bound_tool_output``; this helper stays only for existing imports.
+    """
     text = str(text or "")
     if len(text) <= limit:
         return text
@@ -394,19 +400,19 @@ class WebToolExecutor:
             body = f"{budget}\n{body}" if body else budget
         if cancelled:
             return ToolResult(call_id=call.id, name=call.name,
-                              output=_clip(body + "\n[CANCELLED]" if body else "[CANCELLED]"),
+                              output=body + "\n[CANCELLED]" if body else "[CANCELLED]",
                               status="cancelled", error="cancelled by user")
         if timed_out:
             marker = f"[TIMEOUT {timeout}s]"
             return ToolResult(call_id=call.id, name=call.name,
-                              output=_clip(body + "\n" + marker if body else marker),
+                              output=body + "\n" + marker if body else marker,
                               status="failed", error=f"timeout after {timeout}s")
         if code != 0:
             marker = f"[exit {code}]" if type(code) is int else "[exit -1]"
             return ToolResult(call_id=call.id, name=call.name,
-                              output=_clip(body + "\n" + marker if body else marker),
+                              output=body + "\n" + marker if body else marker,
                               status="failed", error=f"exit {code}", exit_code=code)
-        return ToolResult(call_id=call.id, name=call.name, output=_clip(body),
+        return ToolResult(call_id=call.id, name=call.name, output=body,
                           status="completed", error="", exit_code=code)
 
     def _read_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
@@ -498,7 +504,7 @@ class WebToolExecutor:
         elif receipt is not None:
             from .subagents import subagent_receipt_text
             return ToolResult(call_id=call.id, name=call.name,
-                              output=_clip(subagent_receipt_text(receipt)))
+                              output=subagent_receipt_text(receipt))
         else:
             output = {"child_id": child_id, "status": status, "error": error}
         return ToolResult(call_id=call.id, name=call.name,
