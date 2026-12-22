@@ -91,6 +91,16 @@ class RoleFactoryTests(unittest.TestCase):
         self.assertEqual(request.label, "planner")
         self.assertIsNone(request.metadata)
 
+    def test_default_factory_does_not_mutate_override_metadata(self) -> None:
+        registry = RoleRegistry()
+        registry.register("modeled", RoleProfile(
+            role="modeled", allowed_tools=None, max_turns=2, model="test-model"))
+        factory = SubagentFactory(registry)
+        metadata = {"owner": "caller"}
+        request = factory.create("modeled", "do work", metadata=metadata)
+        self.assertEqual(metadata, {"owner": "caller"})
+        self.assertEqual(request.metadata, {"owner": "caller", "model": "test-model"})
+
 
 class ForkCacheTests(unittest.TestCase):
     def test_hit_miss_reuse_and_eviction(self) -> None:

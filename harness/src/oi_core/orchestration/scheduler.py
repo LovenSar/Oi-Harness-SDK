@@ -8,7 +8,6 @@ from ..tasks.protocol import (
     SUBTASK_CONTRACT_VERSION,
     SubtaskGrant,
     SubtaskReceipt,
-    SubtaskUsage,
 )
 from .tasks import SUCCESS_OUTCOMES, TaskNode, TaskPlan, TaskRunner
 

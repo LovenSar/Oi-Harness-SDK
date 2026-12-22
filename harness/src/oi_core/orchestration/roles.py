@@ -71,6 +71,8 @@ RequestBuilder = Callable[[str, RoleProfile, str, Mapping[str, Any]], SubagentRe
 def _default_request_builder(role_name: str, profile: RoleProfile, task: str,
                              overrides: Mapping[str, Any]) -> SubagentRequest:
     payload = dict(overrides)
+    if isinstance(payload.get("metadata"), Mapping):
+        payload["metadata"] = dict(payload["metadata"])
     payload.setdefault("label", role_name)
     payload.setdefault("role", role_name)
     if not payload.get("max_turns"):
