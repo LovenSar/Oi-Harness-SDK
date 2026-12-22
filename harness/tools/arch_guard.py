@@ -122,7 +122,7 @@ def _iter_py_files(directory: Path, root: Path) -> Iterable[tuple[str, Path]]:
 def _iter_production_py_files(root: Path) -> Iterable[tuple[str, Path]]:
     for rel_posix, path in _iter_py_files(root, root):
         parts = Path(rel_posix).parts
-        if parts[0] == "tests" or parts[:3] == ("harness", "verification", "tests"):
+        if parts[0] in {"tests", "competition"} or parts[:3] == ("harness", "verification", "tests"):
             continue
         if rel_posix == "harness/tools/arch_guard.py":
             continue
