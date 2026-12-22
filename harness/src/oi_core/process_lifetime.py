@@ -17,6 +17,37 @@ WINDOWS_SHELL_GATE = (
 )
 
 
+_KERNEL32: object | None = None
+_KERNEL32_FACTORY: object | None = None
+
+
+def _windows_kernel32():
+    """Load and configure kernel32 once; tests patching WinDLL get a fresh fake."""
+    global _KERNEL32, _KERNEL32_FACTORY
+    factory = ctypes.WinDLL
+    if _KERNEL32 is not None and _KERNEL32_FACTORY is factory:
+        return _KERNEL32
+    kernel = factory("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel.TerminateJobObject.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    _KERNEL32 = kernel
+    _KERNEL32_FACTORY = factory
+    return kernel
+
+
 class _BasicLimits(ctypes.Structure):
     _fields_ = [
         ("per_process_user_time", ctypes.c_longlong),
@@ -59,23 +90,7 @@ class WindowsProcessJob:
     def attach(cls, pid: int, *, process_handle=None) -> WindowsProcessJob | None:
         if os.name != "nt":
             return None
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-        kernel.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel.SetInformationJobObject.argtypes = [
-            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-        kernel.SetInformationJobObject.restype = wintypes.BOOL
-        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
-        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel.CloseHandle.restype = wintypes.BOOL
-        kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-        kernel.TerminateJobObject.restype = wintypes.BOOL
-        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        kernel.WaitForSingleObject.restype = wintypes.DWORD
-
+        kernel = _windows_kernel32()
         job = kernel.CreateJobObjectW(None, None)
         if not job:
             return None
