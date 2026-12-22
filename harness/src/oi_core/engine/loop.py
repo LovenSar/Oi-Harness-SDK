@@ -71,11 +71,14 @@ FINAL_ANSWER_PROMPT = (
     "while you still need to repair or package artifacts."
 )
 CHECKPOINT_PROMPT = (
-    "[MID-RUN CHECKPOINT] Pause and consolidate what already works. Produce "
-    "or refresh a complete, verified deliverable package now instead of "
-    "waiting for the deadline, then continue improving it if budget remains. "
-    "Tool calls stay available; do not stop early if required work is still "
-    "unfinished."
+    "[MID-RUN CHECKPOINT] Stop expanding scope and consolidate what already "
+    "works. Immediately run the task's required verification and produce or "
+    "refresh a complete deliverable package. If a complete deliverable "
+    "already passes verification and its final package is current, stop now "
+    "and finish with a concise report instead of polishing further. If it "
+    "does not pass yet, use the remaining time only for the smallest fixes "
+    "needed to get a verified package. Tool calls stay available while you "
+    "need them."
 )
 
 
@@ -751,15 +754,23 @@ class RunLoopMixin:
         while self.max_turns == 0 or totals.turns < self.max_turns:
             if not self._begin_turn(totals):
                 break
-            if (self.deadline is not None
-                    and getattr(self, "checkpoint_lead_seconds", 0) > 0
-                    and not getattr(self, "_checkpoint_requested", False)):
+            checkpoint_leads = getattr(self, "checkpoint_leads_seconds", ())
+            if self.deadline is not None and checkpoint_leads:
                 now = time.monotonic()
-                checkpoint_at = self.deadline - self.checkpoint_lead_seconds
                 finalize_at = (self.deadline - max(
                     getattr(self, "finalize_lead_seconds", 0), 0))
-                if checkpoint_at <= now < min(self.deadline, finalize_at):
-                    self._checkpoint_requested = True
+                window_end = min(self.deadline, finalize_at)
+                fired = getattr(self, "_fired_checkpoint_leads", set())
+                due = [
+                    lead for lead in checkpoint_leads
+                    if lead not in fired
+                    and self.deadline - lead <= now < window_end
+                ]
+                if due:
+                    # 到点只注入一次；若多轮延时导致多个检查点同时到期，
+                    # 合并成一次提醒并把它们都记为已触发，避免连续灌重复提示。
+                    fired.update(due)
+                    self._fired_checkpoint_leads = fired
                     self._append(({"role": "user",
                                    "content": CHECKPOINT_PROMPT},))
             if (self.deadline is not None

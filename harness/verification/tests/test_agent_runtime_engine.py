@@ -1248,6 +1248,43 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         ]
         self.assertEqual(len(checkpoint_msgs), 1)
 
+    def test_multiple_checkpoints_fire_once_each(self):
+        import os
+
+        def slow_tool(_call):
+            time.sleep(1.2)
+            return "ok"
+
+        with mock.patch.dict(os.environ, {
+            "OI_CHECKPOINT_LEADS_SECONDS": "5,2",
+            "OI_FINAL_ANSWER_LEAD_SECONDS": "0",
+        }):
+            model = ContextAwareModel(
+                response(call("c1", "bash", command="echo 1")),
+                response(call("c2", "bash", command="echo 2")),
+                response(call("c3", "bash", command="echo 3")),
+                response(call("c4", "bash", command="echo 4")),
+                response(text="done"),
+            )
+            runtime = run_with_allow_all(
+                model, RecordingTools(callback=slow_tool),
+                [{"role": "user", "content": "go"}],
+                deadline=time.monotonic() + 6.0,
+            )
+            result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        first_turn_checkpoints = [
+            message for message in model.requests[1]
+            if "[MID-RUN CHECKPOINT]" in str(message.get("content", ""))
+        ]
+        last_turn_checkpoints = [
+            message for message in model.requests[4]
+            if "[MID-RUN CHECKPOINT]" in str(message.get("content", ""))
+        ]
+        self.assertEqual(len(first_turn_checkpoints), 1)
+        self.assertEqual(len(last_turn_checkpoints), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

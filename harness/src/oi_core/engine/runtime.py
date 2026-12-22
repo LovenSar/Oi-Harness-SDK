@@ -81,6 +81,21 @@ def _env_int(name: str, default: int) -> int:
     return int(raw)
 
 
+def _env_checkpoint_leads() -> tuple[int, ...]:
+    """Read deadline-relative checkpoint leads, sorted earliest first.
+
+    ``OI_CHECKPOINT_LEADS_SECONDS`` is a comma-separated list (for example
+    ``2380,1198`` for checkpoints 20 and 40 minutes into a 60-minute run).
+    The legacy single-value ``OI_CHECKPOINT_LEAD_SECONDS`` stays supported.
+    """
+    raw = os.environ.get("OI_CHECKPOINT_LEADS_SECONDS")
+    if raw is not None and raw.strip():
+        values = [int(part.strip()) for part in raw.split(",") if part.strip()]
+    else:
+        values = [_env_int("OI_CHECKPOINT_LEAD_SECONDS", 0)]
+    return tuple(sorted({value for value in values if value > 0}, reverse=True))
+
+
 def _check_run_request_identity(
     run_request: RunRequest,
     session_id: str | None,
@@ -620,12 +635,16 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.max_parallel_tools = max_parallel_tools
         self.cancel_event = cancel_event or threading.Event()
         self.deadline = deadline
-        # 截止前分两段提醒：中途检查点催办最小可交付并保留工具；收尾窗口只提示
-        # 收束路线，同样不禁用工具，避免模型被禁用工具卡死而交不出产物。
+        # 截止前分多段提醒：中途检查点催办验证打包并允许验收即停；收尾窗口
+        # 只提示收束路线，同样不禁用工具，避免模型被禁用工具卡死而交不出产物。
         self.finalize_lead_seconds = max(0, _env_int("OI_FINAL_ANSWER_LEAD_SECONDS", 0))
         self._final_answer_requested = False
-        self.checkpoint_lead_seconds = max(0, _env_int("OI_CHECKPOINT_LEAD_SECONDS", 0))
-        self._checkpoint_requested = False
+        self.checkpoint_leads_seconds = _env_checkpoint_leads()
+        self.checkpoint_lead_seconds = (
+            self.checkpoint_leads_seconds[0]
+            if self.checkpoint_leads_seconds else 0
+        )
+        self._fired_checkpoint_leads: set[int] = set()
         self.journal = journal
         self.start_messages = tuple(start_messages)
         self.start_input_id = start_input_id
