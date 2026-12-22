@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 import unittest
@@ -45,7 +46,7 @@ class ShellJobTests(unittest.TestCase):
     def _start(self, command: str) -> str:
         result = self._handle("start", command=command)
         self.assertEqual(result.status, "completed", result.error)
-        job_id = result.output.split()[1]
+        job_id = re.search(r"\bjob ([0-9a-f]{12}) started", result.output).group(1)
         return job_id
 
     def _wait(self, job_id: str, seconds: int = 15):
@@ -153,12 +154,16 @@ class ShellJobTests(unittest.TestCase):
                 os.environ, {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 180)}):
             started = self._handle("start", command="echo CLOCK_JOB")
             self.assertEqual(started.status, "completed", started.error)
-            job_id = started.output.split()[1]
+            self.assertRegex(
+                started.output.splitlines()[0],
+                r"^\[clock \d\d:\d\d:\d\d, \d+s left\]$")
+            job_id = re.search(
+                r"\bjob ([0-9a-f]{12}) started", started.output).group(1)
             result = self._wait(job_id)
             self.assertIn("CLOCK_JOB", result.output)
             self.assertRegex(
-                result.output,
-                r"\[clock \d\d:\d\d:\d\d, \d+s left\]")
+                result.output.splitlines()[0],
+                r"^\[clock \d\d:\d\d:\d\d, \d+s left\]$")
 
     def test_executor_dispatches_job_with_cancel(self) -> None:
         executor = WebToolExecutor(self.workspace)

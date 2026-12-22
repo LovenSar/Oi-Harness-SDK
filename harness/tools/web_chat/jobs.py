@@ -119,7 +119,9 @@ class ShellJobManager:
         note = _budget_note()
         if not note or not result.output:
             return result
-        return replace(result, output=f"{result.output}\n{note}")
+        # 与 bash 工具一致放首行：长输出 spill 预览只保留头部和状态标记，
+        # 时钟放末尾在截断时会消失。
+        return replace(result, output=f"{note}\n{result.output}")
 
     @staticmethod
     def _fail(call: ToolCall, error: str) -> ToolResult:
