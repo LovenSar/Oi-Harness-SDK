@@ -321,6 +321,20 @@ class WebToolExecutor:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.allow_write = allow_write
+        # 评测脚本会把 TMPDIR 设为本题专属临时目录，系统提示允许文件工具读写
+        # 该目录；只接受真实存在的非祖先目录，避免系统级 TMPDIR=/tmp 时把
+        # 工作区父目录整体放进来。
+        self._allowed_roots = [self.workspace]
+        raw_tmp = os.environ.get("TMPDIR", "").strip()
+        if raw_tmp:
+            try:
+                tmp_root = Path(raw_tmp).resolve()
+            except OSError:
+                tmp_root = None
+            if (tmp_root is not None and tmp_root.is_dir()
+                    and tmp_root != self.workspace
+                    and tmp_root not in self.workspace.parents):
+                self._allowed_roots.append(tmp_root)
         # Set by ChatSession once its bridge exists; None disables the tool.
         self.subagent_bridge = None
         # Lazy import: jobs.py reuses this module's process helpers.
@@ -332,7 +346,8 @@ class WebToolExecutor:
         if not candidate.is_absolute():
             candidate = self.workspace / candidate
         resolved = candidate.resolve()
-        if resolved != self.workspace and self.workspace not in resolved.parents:
+        if not any(resolved == root or root in resolved.parents
+                   for root in self._allowed_roots):
             raise ValueError(f"path escapes workspace: {value}")
         return resolved
 
