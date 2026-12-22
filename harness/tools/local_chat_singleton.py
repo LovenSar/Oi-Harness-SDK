@@ -60,13 +60,22 @@ def _processes() -> dict[int, Process]:
     return _posix_processes()
 
 
+def _windows_powershell() -> str:
+    found = shutil.which("powershell") or shutil.which("pwsh")
+    if found:
+        return found
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    bundled = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return str(bundled) if bundled.is_file() else "powershell"
+
+
 def _windows_processes() -> dict[int, Process]:
     script = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); "
               "Get-CimInstance Win32_Process | "
               "Select-Object ProcessId,ParentProcessId,Name,CommandLine,CreationDate | "
               "ConvertTo-Json -Compress")
     try:
-        run = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+        run = subprocess.run([_windows_powershell(), "-NoProfile", "-Command", script],
                              capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=20, check=True)
         data = json.loads(run.stdout or "[]")
