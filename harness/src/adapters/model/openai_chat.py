@@ -23,7 +23,13 @@ from uuid import uuid4
 
 import httpx
 
-from oi_core.contracts import ModelResponse, ToolCall, ToolResult, _decode_tool_arguments
+from oi_core.contracts import (
+    ModelEvent,
+    ModelResponse,
+    ToolCall,
+    ToolResult,
+    _decode_tool_arguments,
+)
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.gateway_headers import gateway_session_headers
 from oi_core.model_capabilities import (
@@ -122,6 +128,9 @@ _REQUEST_ATTEMPTS: ContextVar[list[int] | None] = ContextVar(
 _REQUEST_OBSERVE: ContextVar[Callable[[str, Mapping[str, Any]], None] | None] = ContextVar(
     "_web_chat_request_observe", default=None
 )
+_REQUEST_MODEL_EVENT: ContextVar[Callable[[ModelEvent], None] | None] = ContextVar(
+    "_web_chat_request_model_event", default=None
+)
 
 
 def resolve_default_config(env: Mapping[str, str] | None = None) -> tuple[str, str]:
@@ -146,6 +155,18 @@ def _report_observation(kind: str, **payload: Any) -> None:
         return
     try:
         observer(kind, payload)
+    except Exception:
+        pass
+
+
+def _emit_model_event(kind: str, *, text: str = "",
+                      payload: Mapping[str, Any] | None = None) -> None:
+    """把上游流式增量转成 ModelEvent 交给内核回调；异常不影响请求主流程。"""
+    emitter = _REQUEST_MODEL_EVENT.get()
+    if emitter is None:
+        return
+    try:
+        emitter(ModelEvent(kind, text=text, payload=dict(payload or {})))
     except Exception:
         pass
 
@@ -1032,11 +1053,15 @@ class OpenAIChatAdapter:
         observer = getattr(request_context, "on_observation", None)
         if not callable(observer):
             observer = None
+        model_event_emitter = getattr(request_context, "on_model_event", None)
+        if not callable(model_event_emitter):
+            model_event_emitter = None
         self._raise_if_cancelled(cancel_event, request_attempts=0)
         deadline_token = _REQUEST_DEADLINE.set(deadline)
         reserve_token = _REQUEST_RESERVE.set(reserve)
         cancel_token = _REQUEST_CANCEL.set(cancel_event)
         observe_token = _REQUEST_OBSERVE.set(observer)
+        event_token = _REQUEST_MODEL_EVENT.set(model_event_emitter)
         try:
             working_messages = list(messages)
             for empty_attempt in range(MAX_EMPTY_RESPONSE_RETRIES + 1):
@@ -1070,6 +1095,7 @@ class OpenAIChatAdapter:
                     attempt=empty_attempt + 1, next_attempt=empty_attempt + 2,
                     delay_seconds=0.0, error_category="empty_response")
         finally:
+            _REQUEST_MODEL_EVENT.reset(event_token)
             _REQUEST_OBSERVE.reset(observe_token)
             _REQUEST_CANCEL.reset(cancel_token)
             _REQUEST_RESERVE.reset(reserve_token)
@@ -1161,6 +1187,8 @@ class OpenAIChatAdapter:
         reasoning_parts: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
         call_id_to_index: dict[str, int] = {}
+        started_tool_blocks: set[int] = set()
+        named_tool_blocks: set[int] = set()
         last_tool_index: int | None = None
         next_tool_index = 0
         usage: dict[str, Any] = {}
@@ -1205,6 +1233,7 @@ class OpenAIChatAdapter:
                         text_parts.append(str(content))
                         emitted_partial = True
                         self._emit_delta("content", str(content))
+                        _emit_model_event("text_delta", text=str(content))
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     if reasoning:
                         if first_chunk_at is None:
@@ -1212,6 +1241,7 @@ class OpenAIChatAdapter:
                         reasoning_parts.append(str(reasoning))
                         emitted_partial = True
                         self._emit_delta("reasoning", str(reasoning))
+                        _emit_model_event("reasoning_delta", text=str(reasoning))
                     for item in delta.get("tool_calls") or []:
                         if not isinstance(item, Mapping):
                             continue
@@ -1266,6 +1296,27 @@ class OpenAIChatAdapter:
                                 if first_chunk_at is None:
                                     first_chunk_at = chunk_received_at
                                 entry["arguments"] += str(function["arguments"])
+                        # 增量事件（A11）：先通告块与名称，再逐段投递参数增量。
+                        if entry["id"] and index not in started_tool_blocks:
+                            started_tool_blocks.add(index)
+                            _emit_model_event("tool_delta", payload={
+                                "index": index, "id": entry["id"], "name": "",
+                                "phase": "start",
+                            })
+                        if entry["name"] and index not in named_tool_blocks:
+                            named_tool_blocks.add(index)
+                            _emit_model_event("tool_delta", payload={
+                                "index": index, "id": entry["id"],
+                                "name": entry["name"], "phase": "start",
+                            })
+                        args_piece = (str(function.get("arguments") or "")
+                                      if isinstance(function, Mapping) else "")
+                        if args_piece:
+                            _emit_model_event("tool_delta", payload={
+                                "index": index, "id": entry["id"],
+                                "name": entry["name"], "phase": "delta",
+                                "arguments_delta": args_piece,
+                            })
         finally:
             if reserve_token is not None:
                 _REQUEST_RESERVE.reset(reserve_token)

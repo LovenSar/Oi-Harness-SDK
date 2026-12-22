@@ -635,6 +635,17 @@ class ToolExecutionMixin:
 
         self._batch_cancel = threading.Event()
         results: list[ToolResult | None] = [result for result, _decision in preflight]
+        # A10：认领流式阶段输入已完整并提前起跑的并行安全只读工具结果。
+        # 审批暂停的批次在上一分支已直接返回，不会走到这里；未命中或指纹不符
+        # 的调用回退到常规执行路径。
+        claim = getattr(self, "_claim_prestarted_tool", None)
+        if claim is not None:
+            for index, call in enumerate(calls):
+                if results[index] is not None:
+                    continue
+                claimed = claim(call)
+                if claimed is not None:
+                    results[index] = claimed
         offset = 0
         while offset < len(calls):
             if results[offset] is not None:

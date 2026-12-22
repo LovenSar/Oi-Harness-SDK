@@ -539,6 +539,41 @@ class StreamingToolExecutor:
         if self._ready_buffer:
             self._cond.notify_all()
 
+    def take_result(self, call_id: str, timeout: float | None = None) -> ToolResult | None:
+        """按 call_id 等待已完成结果并标记产出；槽位被墓碑/不存在返回 None。
+
+        与 ``next_ready`` 的区别：不要求前序槽位先产出，供工具批次按请求顺序
+        自行收集已提前起跑的槽位。已被 ``next_ready``/``poll_ready`` 产出的槽位
+        不会再返回第二次。
+        """
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            while True:
+                slot = self._slots.get(call_id)
+                if slot is None:
+                    return None
+                if slot.emitted or slot.phase is ToolPhase.TOMBSTONED:
+                    return None
+                if slot.phase is ToolPhase.COMPLETED:
+                    if slot.result is None:
+                        return None
+                    slot.phase = ToolPhase.YIELDED
+                    slot.emitted = True
+                    result = slot.result
+                    self._cond.notify_all()
+                    break
+                if slot.phase is ToolPhase.YIELDED:
+                    return None
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    self._cond.wait(min(0.05, remaining))
+                else:
+                    self._cond.wait(0.05)
+        self._notify_transition(call_id, ToolPhase.YIELDED)
+        return result
+
     def discard(self, call_id: str, reason: str = "") -> bool:
         """把未产出的槽位标成墓碑并取消在途任务；已产出或不存在返回 False。"""
         with self._cond:

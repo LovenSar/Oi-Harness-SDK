@@ -55,6 +55,10 @@ class RunStatus(str, Enum):
     BLOCKED = "blocked"
     EMPTY = "empty"
     STOP_HOOK_PREVENTED = "stop_hook_prevented"
+    # 流式细化终态：驱动层/分类器可区分“模型流中被中断”和“工具执行中被中断”。
+    # 运行内核默认仍返回 CANCELLED，由 termination.classify_termination 结合阶段细化。
+    ABORTED_STREAMING = "aborted_streaming"
+    ABORTED_TOOLS = "aborted_tools"
 
 
 def _require_outcome_token(name: str, value: Any) -> None:
@@ -547,6 +551,10 @@ class ModelRequestContext:
     # not include request text, endpoints, paths, or credentials. Appended to
     # preserve existing positional construction.
     on_observation: Callable[[str, Mapping[str, Any]], None] | None = None
+    # 流式增量回调（A11）：适配器边收上游 token 边投递 ModelEvent
+    # （text_delta/reasoning_delta/tool_delta/tool_ready）。内核用它在主循环
+    # 内装配增量响应并提前起跑输入已完整的只读工具；不提供时行为不变。
+    on_model_event: Callable[[ModelEvent], None] | None = None
 
     def __post_init__(self) -> None:
         if self.reserve_attempt is not None and not callable(self.reserve_attempt):
@@ -568,6 +576,8 @@ class ModelRequestContext:
             raise ProtocolError("allow_tool_calls must be a boolean")
         if self.on_observation is not None and not callable(self.on_observation):
             raise ProtocolError("on_observation must be callable or None")
+        if self.on_model_event is not None and not callable(self.on_model_event):
+            raise ProtocolError("on_model_event must be callable or None")
 
 
 def _finite_timestamp(value: int | float) -> bool:

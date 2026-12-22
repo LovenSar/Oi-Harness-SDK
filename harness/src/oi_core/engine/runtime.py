@@ -13,6 +13,7 @@ from uuid import uuid4
 from ..capabilities import DomainCapabilities, default_capabilities
 from ..model_capabilities import ModelCapabilities, runtime_model_window
 from ..contracts import (
+    ModelEvent,
     ModelResponse,
     ModelRequestContext,
     ProtocolError,
@@ -45,6 +46,7 @@ from ..observability.diagnostics import (
 )
 from ..policy import (
     CapabilityPolicy,
+    PolicyAction,
     PolicyDecision,
     ToolPolicy,
 )
@@ -62,6 +64,8 @@ from .arbitration import IntentArbitrator
 from .context_prep import ContextPrepMixin
 from .hooks import CheckpointHookContext
 from .loop import RunLoopMixin, _CallFailures
+from .streaming import IncrementalResponseAssembler, StreamingToolExecutor
+from .termination import Termination, classify_termination
 from .tools import ToolExecutionMixin
 
 
@@ -687,6 +691,19 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._intent_arbitrator = intent_arbitrator
         self._max_arbitrations = max_arbitrations
         self._arbitration_count = 0
+        # 工具批执行期间才临时赋值的状态，给出默认值让流式提前起跑的只读
+        # 工具也能走同一条 _execute_one 检查链（批次入口随后会重新初始化）。
+        self._prepared_calls: dict[str, ToolCall] = {}
+        self._auth_cache: dict[Any, Any] = {}
+        self._sibling_cancel: threading.Event | None = None
+        self._batch_cancel: threading.Event | None = None
+        # E1 流式（A10/A11）：当前请求的增量装配器、输入已完整并提前起跑的
+        # 只读工具槽位，以及复用的流式工具执行器。
+        self._current_assembler: IncrementalResponseAssembler | None = None
+        self._prestarted_tools: dict[str, dict[str, Any]] = {}
+        self._stream_executor: StreamingToolExecutor | None = None
+        self._phase: str = ""
+        self._last_tombstones: list[str] = []
 
     def add_event_listener(self, listener: Callable[[RuntimeEvent], None]) -> None:
         """注册同步事件监听器（返回 RuntimeEvent，抛错被吞掉）。"""
@@ -702,6 +719,159 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 self._event_listeners.remove(listener)
                 return True
             return False
+
+    # ── E1 流式：模型增量事件 → 增量装配 → 只读工具提前起跑 ──────────────
+
+    def _stream_tool_executor(self) -> StreamingToolExecutor:
+        executor = self._stream_executor
+        if executor is None:
+            executor = StreamingToolExecutor(max_workers=max(1, self.max_parallel_tools))
+            self._stream_executor = executor
+        return executor
+
+    def _on_model_stream_event(self, event: ModelEvent) -> None:
+        """适配器流式回调入口：把原始增量喂给当前装配器。"""
+        assembler = self._current_assembler
+        if not isinstance(event, ModelEvent) or assembler is None:
+            return
+        if event.kind == "text_delta":
+            assembler.feed_text(event.text)
+        elif event.kind == "reasoning_delta":
+            assembler.feed_reasoning(event.text)
+        elif event.kind == "tool_delta":
+            payload = event.payload
+            index = payload.get("index")
+            phase = str(payload.get("phase") or "")
+            if type(index) is not int:
+                return
+            if phase == "start" and (payload.get("id") or payload.get("name")):
+                assembler.start_tool(
+                    index, call_id=str(payload.get("id") or ""),
+                    name=str(payload.get("name") or ""))
+            elif phase == "delta":
+                assembler.feed_tool_arguments(
+                    index, str(payload.get("arguments_delta") or ""))
+
+    def _on_assembler_event(self, event: ModelEvent) -> None:
+        """装配器规范化事件出口：发运行时事件，tool_ready 时尝试提前起跑。"""
+        payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
+        if event.kind == "text_delta":
+            self._emit("model_text_delta", text=event.text)
+        elif event.kind == "reasoning_delta":
+            self._emit("model_reasoning_delta", text=event.text)
+        elif event.kind == "tool_delta":
+            phase = str(payload.get("phase") or "")
+            if phase == "error":
+                self._emit("model_tool_input_error",
+                           call_id=str(payload.get("id") or ""),
+                           name=str(payload.get("name") or ""),
+                           error=str(payload.get("error") or "")[:500])
+            else:
+                self._emit("model_tool_call_delta",
+                           call_id=str(payload.get("id") or ""),
+                           name=str(payload.get("name") or ""),
+                           phase=phase,
+                           arguments_delta=str(payload.get("arguments_delta") or "")[:2000])
+        elif event.kind == "tool_ready":
+            call_id = str(payload.get("call_id") or "")
+            self._emit("tool_call_ready", call_id=call_id,
+                       name=str(payload.get("name") or ""),
+                       ordinal=payload.get("ordinal"))
+            assembler = self._current_assembler
+            if assembler is not None:
+                for call in assembler.ready_calls:
+                    if call.id == call_id:
+                        self._maybe_prestart_tool(call)
+                        break
+
+    def _maybe_prestart_tool(self, call: ToolCall) -> bool:
+        """输入已完整且预检为无条件放行的并行安全只读工具可提前起跑。
+
+        需要审批或被拒绝的调用绝不提前执行；结果只有在正常进入工具批时才会
+        被认领，响应被协议拒绝/截断/回退时由 ``_discard_prestarted_tools``
+        打墓碑废弃，过时结果不会泄漏进模型消息。
+        """
+        if not isinstance(call, ToolCall) or call.id in self._prestarted_tools:
+            return False
+        spec = self.tool_specs.get(call.name)
+        if spec is None or not self._can_parallelize(spec):
+            return False
+        try:
+            blocked, decision = self._preflight(call)
+        except Exception:
+            return False
+        if (blocked is not None or decision is None
+                or decision.action is not PolicyAction.ALLOW):
+            return False
+        executor = self._stream_tool_executor()
+        timing: dict[str, float] = {}
+
+        def run_prestarted() -> ToolResult:
+            started = time.monotonic()
+            try:
+                return self._execute_one(call, decision)
+            finally:
+                timing["seconds"] = time.monotonic() - started
+
+        try:
+            executor.enqueue(call, run_prestarted, start_immediately=True)
+        except Exception:
+            return False
+        self._prestarted_tools[call.id] = {"call": call, "timing": timing}
+        self._emit("tool_call_prestarted", call_id=call.id, name=call.name)
+        return True
+
+    def _discard_prestarted_tools(self, reason: str) -> int:
+        """废弃尚未被工具批认领的提前起跑槽位并记墓碑事件。"""
+        pending = list(self._prestarted_tools)
+        self._prestarted_tools = {}
+        executor = self._stream_executor
+        if not pending or executor is None:
+            return 0
+        discarded = 0
+        for call_id in pending:
+            if executor.discard(call_id, reason):
+                discarded += 1
+                self._last_tombstones.append(call_id)
+                self._emit("tool_tombstoned", call_id=call_id, reason=reason)
+        return discarded
+
+    def _claim_prestarted_tool(self, call: ToolCall) -> ToolResult | None:
+        """认领提前起跑结果；参数指纹不符或槽位已成墓碑返回 None。"""
+        entry = self._prestarted_tools.pop(call.id, None)
+        if entry is None:
+            return None
+        stored = entry.get("call")
+        if (not isinstance(stored, ToolCall) or stored.name != call.name
+                or dict(stored.arguments) != dict(call.arguments)):
+            if self._stream_executor is not None and self._stream_executor.discard(
+                    call.id, "argument_mismatch"):
+                self._last_tombstones.append(call.id)
+                self._emit("tool_tombstoned", call_id=call.id, reason="argument_mismatch")
+            return None
+        executor = self._stream_executor
+        if executor is None:
+            return None
+        result = executor.take_result(call.id, timeout=120.0)
+        if result is None:
+            self._last_tombstones.append(call.id)
+            self._emit("tool_tombstoned", call_id=call.id, reason="prestart_unavailable")
+            return None
+        seconds = float(entry.get("timing", {}).get("seconds", 0.0) or 0.0)
+        if seconds > 0:
+            self._tool_timings[call.id] = seconds
+        self._emit("tool_call_prestart_consumed", call_id=call.id, name=call.name)
+        return result
+
+    def termination_for(self, result: RunResult) -> Termination:
+        """按当前阶段与墓碑记录把运行结果归类成统一终止语义。"""
+        return classify_termination(
+            result.status,
+            phase=self._phase,
+            error_kind=getattr(result, "error_kind", "") or "",
+            tombstones=tuple(self._last_tombstones),
+            detail=getattr(result, "error", "") or "",
+        )
 
     def emit_event(self, kind: str, **payload: Any) -> None:
         """Append an adapter-owned probe without letting observation stop the run."""

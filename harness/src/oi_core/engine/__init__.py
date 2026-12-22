@@ -28,6 +28,13 @@ from .streaming import (
     tombstones_from,
     yieldable_results,
 )
+from .termination import (
+    Termination,
+    TerminationCategory,
+    TerminationReason,
+    classify_termination,
+    covered_statuses,
+)
 
 __all__ = [
     "AgentRuntime",
@@ -47,6 +54,11 @@ __all__ = [
     "is_critical_stream_event",
     "tombstones_from",
     "yieldable_results",
+    "Termination",
+    "TerminationCategory",
+    "TerminationReason",
+    "classify_termination",
+    "covered_statuses",
     "ArbitrationEvidence",
     "ArbitrationPlan",
     "ArbitrationTrigger",

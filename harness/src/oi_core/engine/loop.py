@@ -57,6 +57,7 @@ from .arbitration import (
 )
 from .control import ControlEvent, ControlState, ControlDecision, NextAction, decide_next
 from .intent import ResponseIntent, classify_response
+from .streaming import IncrementalResponseAssembler
 
 MODEL_TEXT_PREVIEW = 4000
 MODEL_REASONING_PREVIEW = 4000
@@ -914,12 +915,14 @@ class RunLoopMixin:
             response, duplicate_call_ids=frozenset(duplicate))
         if self._reject_response_intent(
                 intent, calls, duplicate, results_seen, totals):
+            self._discard_prestarted_tools("response_rejected")
             return "break"
         truncated = intent.truncated
         if truncated and not totals.output_escalated:
             action = self._maybe_escalate_truncation(
                 response, request_output_tokens, context_output_limit, totals)
             if action is not None:
+                self._discard_prestarted_tools("truncated")
                 return action
         will_continue = truncated and totals.continuation_count < self._max_output_continuations
         if self.journal is not None:
@@ -953,8 +956,10 @@ class RunLoopMixin:
                    reasoning=_preview(response.reasoning, MODEL_REASONING_PREVIEW),
                    metrics=safe_metrics(response.metrics))
         if self._journal_error:
+            self._discard_prestarted_tools("journal_error")
             return "break"
         if will_continue:
+            self._discard_prestarted_tools("continuation")
             totals.continuation_count += 1
             totals.pending_terminal = (
                 RunStatus.INCOMPLETE,
@@ -968,6 +973,7 @@ class RunLoopMixin:
             self.lifecycle.transition(LifecycleState.PAUSED)
             return "continue"
         if not calls:
+            self._discard_prestarted_tools("no_tool_calls")
             totals.needs_followup = False
             action, totals.status, totals.error, totals.error_kind = self._finish_text_turn(
                 intent, response, totals.status, totals.error, totals.error_kind, totals.turns)
@@ -980,6 +986,7 @@ class RunLoopMixin:
             totals.status, totals.error, totals.error_kind, totals.turns,
             lambda: _unfinished_ids(calls_seen, results_seen))
         if action == "break":
+            self._discard_prestarted_tools("tool_batch_aborted")
             return "break"
 
         return "next"
@@ -1158,21 +1165,40 @@ class RunLoopMixin:
                 self._emit_budget_snapshot(
                     "reserved", attempt_number=self.request_budget.attempts_used,
                     token_reservation=0)
-            response = contextual_complete(
-                request_messages,
-                ModelRequestContext(
-                    self.cancel_event if apply_context_controls else None,
-                    reserve_attempt if tracks_request_budget else None,
-                    self.deadline if apply_context_controls else None,
-                    request_output_tokens if apply_context_controls else None,
-                    capabilities=(getattr(self, "_model_capabilities", None)
-                                  if apply_context_controls else None),
-                    reasoning_effort=(getattr(self, "reasoning_effort", None)
+            assembler = IncrementalResponseAssembler(
+                self._on_assembler_event, tool_specs=self.tool_specs)
+            self._current_assembler = assembler
+            self._discard_prestarted_tools("next_request")
+            try:
+                response = contextual_complete(
+                    request_messages,
+                    ModelRequestContext(
+                        self.cancel_event if apply_context_controls else None,
+                        reserve_attempt if tracks_request_budget else None,
+                        self.deadline if apply_context_controls else None,
+                        request_output_tokens if apply_context_controls else None,
+                        capabilities=(getattr(self, "_model_capabilities", None)
                                       if apply_context_controls else None),
-                    allow_tool_calls=True,
-                    on_observation=self._model_observation_callback(diagnostic_request)),
-            )
+                        reasoning_effort=(getattr(self, "reasoning_effort", None)
+                                          if apply_context_controls else None),
+                        allow_tool_calls=True,
+                        on_observation=self._model_observation_callback(diagnostic_request),
+                        on_model_event=self._on_model_stream_event,
+                    ),
+                )
+            except BaseException:
+                # 请求失败（取消/断流/协议错）：本请求提前起跑的只读工具一律废弃。
+                self._discard_prestarted_tools("model_request_failed")
+                self._current_assembler = None
+                raise
+            if isinstance(response, ModelResponse):
+                try:
+                    assembler.finish(response.finish_reason or "stop")
+                except Exception:
+                    pass
+            self._current_assembler = None
         else:
+            self._current_assembler = None
             if not self.request_budget.reserve_attempt():
                 self._emit_budget_snapshot(
                     "attempt_rejected", reason=self.request_budget.exhausted_reason)
@@ -1381,6 +1407,7 @@ class RunLoopMixin:
         diagnostic_request = self._diagnostic_model_request_started("primary")
         attempts_before = self.request_budget.attempts_used
         model_started_at = time.monotonic()
+        self._phase = "model_stream"
         contextual_complete = getattr(self.model, "complete_with_context", None)
         apply_context_controls = (
             self.request_budget.max_attempts is not None
@@ -1432,6 +1459,7 @@ class RunLoopMixin:
 
         # 模型已成功返回完整响应：此前的重试残留不再代表终态。
         # 错误字段必须一并清除，否则 COMPLETED 会带着上一轮的失败文本。
+        self._phase = ""
         totals.pending_terminal = None
         totals.rejected_batch_size = 0
         totals.error = ""
@@ -1839,6 +1867,7 @@ class RunLoopMixin:
         needs_followup = False
         self.lifecycle.transition(LifecycleState.TOOLS_PENDING)
         self.lifecycle.transition(LifecycleState.TOOLS_RUNNING)
+        self._phase = "tool_batch"
         calls_seen.extend(calls)
         invocation_ids.update(call.id for call in calls)
         for call in calls:
@@ -1849,6 +1878,8 @@ class RunLoopMixin:
             return "break", status, error, error_kind, needs_followup
         action, status, error, results = self._execute_tool_batch(
             calls, results_seen, status, error)
+        self._phase = ""
+        self._discard_prestarted_tools("tool_batch_completed")
         if action == "break":
             return "break", status, error, error_kind, needs_followup
         action, status, error, result_messages = self._format_and_commit_results(
