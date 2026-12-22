@@ -36,6 +36,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
+from oi_core.capabilities import DomainCapabilities, default_capabilities
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.model_capabilities import (
@@ -250,7 +251,8 @@ class ChatSession:
                  intent_arbitrator: Any | None = None,
                  max_arbitrations: int = 1,
                  system_prompt: str | None = None,
-                 run_deadline_epoch: float | None = None) -> None:
+                 run_deadline_epoch: float | None = None,
+                 domain: str | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         # 可选的系统提示词覆盖（CLI 一次性运行等场景）；未提供时沿用控制台默认提示词。
@@ -267,6 +269,8 @@ class ChatSession:
             except Exception as exc:  # 守卫加载失败不阻止控制台启动
                 logging.getLogger("web_chat").warning(
                     "final_pack_guard disabled: %s", exc)
+        # 会话域决定装配哪套领域能力钩子；未配置/未知域回落全 None 的 Null 能力。
+        self._domain = self._resolve_domain(domain)
         self.hub = EventHub()
         self.session_id = session_id
         self.journal_dir = self.workspace / "journal"
@@ -965,6 +969,42 @@ class ChatSession:
         except Exception:
             pass
 
+    @staticmethod
+    def _resolve_domain(domain: str | None) -> str:
+        """确定会话域：显式入参优先，其次 OI_DOMAIN，守卫环境兜底 DataCon。
+
+        识别不出可用域时返回空串，由 ``_domain_capabilities`` 回落 Null 能力，
+        不抛错、不猜测平台契约。
+        """
+        raw = str(domain or os.environ.get("OI_DOMAIN") or "").strip().lower()
+        if raw:
+            return raw
+        if str(os.environ.get("OI_FINAL_SUBMIT_GUARD", "")).strip().lower() in {
+                "1", "true", "yes", "on"}:
+            return "datacon"
+        return ""
+
+    def _domain_capabilities(self) -> DomainCapabilities:
+        """按会话域装配领域能力钩子；未知/未配置域 fail-closed 回落 Null。"""
+        if self._domain == "ctf":
+            from adapters.ctf import ctf_capabilities
+            from adapters.ctf.verifier import iter_flag_candidates
+            from oi_core.note_memory import ledger_weights, read_note_summary
+            return ctf_capabilities(
+                ledger_weights=lambda workspace: ledger_weights(
+                    workspace, extract_values=iter_flag_candidates),
+                note_summary=read_note_summary,
+            )
+        if self._domain == "datacon":
+            from adapters.datacon import datacon_capabilities, iter_datacon_values
+            from oi_core.note_memory import ledger_weights, read_note_summary
+            return datacon_capabilities(
+                ledger_weights=lambda workspace: ledger_weights(
+                    workspace, extract_values=iter_datacon_values),
+                note_summary=read_note_summary,
+            )
+        return default_capabilities()
+
     @_with_model_lock
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
@@ -994,6 +1034,7 @@ class ChatSession:
         return AgentRuntime(
             self.adapter, self.executor, messages,
             tool_specs=self._runtime_tool_specs,
+            capabilities=self._domain_capabilities(),
             hooks=hooks,
             session_id=self.session_id,
             max_turns=0,
