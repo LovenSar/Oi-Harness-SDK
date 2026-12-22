@@ -34,12 +34,13 @@ def _prose_only_context() -> ModelRequestContext:
 
 
 _PROMPT_HEADER = (
-    "Compact an autonomous agent run for its future self. Preserve requests, "
-    "decisions and reasons, files/code changes, failed commands and why, "
-    "progress, open questions, constraints, permissions. Do not call tools or "
-    "add commentary. Write notes in <analysis>...</analysis>, then the final "
-    "summary in <summary>...</summary>; analysis is discarded. Use headings: "
-    "## Current Task, ## Confirmed, ## Ruled Out, ## Next Steps, ## Key Evidence."
+    "You are compacting the history of an autonomous agent run for its future "
+    "self. Preserve requests, decisions and reasons, files/code changes, "
+    "failed commands and why, progress, open questions, constraints, "
+    "permissions. Do not call tools or add commentary. Write notes in "
+    "<analysis>...</analysis>, then the final summary in <summary>...</summary>; "
+    "analysis is discarded. Use headings: ## Current Task, ## Confirmed, "
+    "## Ruled Out, ## Next Steps, ## Key Evidence."
 )
 # Two-stage output: the model reasons inside <analysis>, then writes the
 # retained summary inside <summary>.  Only the summary reaches the context
