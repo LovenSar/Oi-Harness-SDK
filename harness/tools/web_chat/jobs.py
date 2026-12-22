@@ -34,10 +34,13 @@ from .tools import (
     _kill_process_tree,
 )
 
+# 终态（exited/timeout/stopped）结果里的 rc 与状态文本是后续决策依据，
+# 丢掉结果就丢掉了状态，不属于可回捞的批量数据；job 输出短且低频，整体
+# 标记为不可微压缩，避免旧轮次的终态结果被 micro-compact 折叠清空。
 JOB_TOOL_SPEC = ToolSpec(
     "job", ("action",), ("command", "job_id", "wait_seconds", "tail_lines"),
     capabilities=("shell.exec",), concurrent_safe=True,
-    micro_compactable=True)
+    micro_compactable=False)
 
 MAX_RUNNING_JOBS = 8
 DEFAULT_MAX_SECONDS = 1800
