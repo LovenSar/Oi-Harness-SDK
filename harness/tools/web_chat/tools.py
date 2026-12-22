@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -296,22 +295,6 @@ def _clip(text: str, limit: int = OUTPUT_LIMIT, tail: int = OUTPUT_TAIL) -> str:
     return text[:head] + marker + text[-tail:]
 
 
-# A foreground `sleep N` in bash blocks the whole turn and wastes wall clock;
-# long waits should go through the job tool or a short retry loop.  Commands at
-# or above this threshold are rejected before execution (0 disables the guard).
-FOREGROUND_SLEEP_GUARD_SECONDS = 20.0
-FOREGROUND_SLEEP_GUARD_ENV = "OI_BASH_SLEEP_GUARD_SECONDS"
-_SLEEP_TOKEN_RE = re.compile(r"^(\d+(?:\.\d+)?)([smhd]?)$")
-_SHELL_VAR_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!"})
-_SHELL_SIMPLE_WRAPPERS = frozenset({"nohup", "command", "exec", "time"})
-_SHELL_WRAPPER_OPTION_ARGS = {
-    "env": frozenset({"-u", "--unset"}),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-}
-
-
 def _budget_note() -> str:
     """Append a wall-clock hint when the host exposes a run deadline.
 
@@ -329,142 +312,6 @@ def _budget_note() -> str:
     left = int(max(0.0, deadline - time.time()))
     stamp = time.strftime("%H:%M:%S", time.localtime())
     return f"[clock {stamp}, {left}s left]"
-
-
-def _foreground_sleep_limit() -> float:
-    raw = os.environ.get(FOREGROUND_SLEEP_GUARD_ENV, "").strip()
-    if not raw:
-        return FOREGROUND_SLEEP_GUARD_SECONDS
-    try:
-        value = float(raw)
-    except ValueError:
-        return FOREGROUND_SLEEP_GUARD_SECONDS
-    return max(0.0, value)
-
-
-def _strip_heredoc_bodies(command: str) -> str:
-    """Drop here-document bodies so sample text is not mistaken for shell code."""
-    lines = command.splitlines()
-    kept: list[str] = []
-    i = 0
-    heredoc_re = re.compile(
-        r"<<-?\s*(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))")
-    while i < len(lines):
-        line = lines[i]
-        kept.append(line)
-        match = heredoc_re.search(line)
-        if match:
-            delimiter = next(group for group in match.groups() if group)
-            i += 1
-            while i < len(lines):
-                if lines[i].strip() == delimiter:
-                    i += 1
-                    break
-                i += 1
-            continue
-        i += 1
-    return "\n".join(kept)
-
-
-def _strip_shell_quotes_and_comments(command: str) -> str:
-    """Remove quoted text and comments, keeping executable shell syntax."""
-    out: list[str] = []
-    quote: str | None = None
-    i = 0
-    while i < len(command):
-        char = command[i]
-        if quote is not None:
-            if char == "\\" and quote == '"':
-                i += 2
-                continue
-            if char == quote:
-                quote = None
-                out.append(" ")
-            i += 1
-            continue
-        if char in ("'", '"'):
-            quote = char
-            out.append(" ")
-            i += 1
-            continue
-        if char == "\\":
-            out.append(" ")
-            i += 2
-            continue
-        if char == "#" and (i == 0 or command[i - 1].isspace()
-                            or command[i - 1] in ";|&()"):
-            while i < len(command) and command[i] != "\n":
-                i += 1
-            continue
-        out.append(char)
-        i += 1
-    return "".join(out)
-
-
-def _parse_sleep_duration(token: str) -> float:
-    token = token.strip().lower()
-    if token in {"inf", "infinity"}:
-        return float("inf")
-    match = _SLEEP_TOKEN_RE.match(token)
-    if not match:
-        return 0.0
-    scale = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
-    return float(match.group(1)) * scale[match.group(2)]
-
-
-def _sleep_command_seconds(tokens: list[str]) -> float:
-    """Return total sleep seconds when tokens invoke ``sleep``, else 0."""
-    total = 0.0
-    for token in tokens[1:]:
-        if token.startswith("-"):
-            continue
-        total += _parse_sleep_duration(token)
-    return total
-
-
-def _foreground_sleep_seconds(command: str) -> float:
-    """Largest foreground ``sleep`` duration in a shell command, ignoring data."""
-    skeleton = _strip_shell_quotes_and_comments(_strip_heredoc_bodies(command))
-    longest = 0.0
-    for segment in re.split(r"[;&|\n(){}]+", skeleton):
-        tokens = segment.split()
-        while tokens:
-            head = tokens[0]
-            base = os.path.basename(head)
-            if head in _SHELL_KEYWORDS or _SHELL_VAR_ASSIGN_RE.match(head):
-                tokens = tokens[1:]
-                continue
-            if base in _SHELL_SIMPLE_WRAPPERS:
-                tokens = tokens[1:]
-                continue
-            if base in _SHELL_WRAPPER_OPTION_ARGS:
-                tokens = tokens[1:]
-                option_args = _SHELL_WRAPPER_OPTION_ARGS[base]
-                while tokens and tokens[0].startswith("-"):
-                    option = tokens.pop(0)
-                    if option in option_args and tokens:
-                        tokens.pop(0)
-                if base == "timeout" and tokens:
-                    tokens = tokens[1:]  # skip the timeout duration
-                continue
-            break
-        if not tokens or os.path.basename(tokens[0]) != "sleep":
-            continue
-        longest = max(longest, _sleep_command_seconds(tokens))
-    return longest
-
-
-def _sleep_guard_message(seconds: float, limit: float) -> str:
-    amount = "infinite" if seconds == float("inf") else f"{seconds:g}s"
-    return (
-        f"[BLOCKED] foreground bash sleep {amount} reached the {limit:g}s guard; "
-        "the command was not executed. Do not burn wall clock with a foreground "
-        "sleep or `cmd & sleep ...` polling. Start long work with "
-        "job action=start command=\"...\", wait with "
-        "job action=status job_id=... wait_seconds=120, or use a short retry "
-        f"loop whose individual sleep stays below {limit:g}s and checks a real "
-        "success condition."
-    )
 
 
 class WebToolExecutor:
@@ -554,18 +401,6 @@ class WebToolExecutor:
             except ValueError:
                 min_timeout = 1
         timeout = max(min_timeout, min(timeout, 600))
-        sleep_limit = _foreground_sleep_limit()
-        if sleep_limit > 0:
-            sleep_seconds = _foreground_sleep_seconds(command)
-            if sleep_seconds >= sleep_limit:
-                message = _sleep_guard_message(sleep_seconds, sleep_limit)
-                budget = _budget_note()
-                output = f"{budget}\n{message}" if budget else message
-                return ToolResult(
-                    call_id=call.id, name=call.name, output=output,
-                    status="rejected",
-                    error="foreground sleep blocked; use job or a short retry loop",
-                    exit_code=2)
         stdout, stderr_bytes, code, timed_out, cancelled = _run_process(
             command, self.workspace, timeout, _bash_executable(), cancel)
         body = _decode(stdout or b"")
