@@ -241,6 +241,7 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "tool_started": ("name",),
     "tool_completed": ("name", "status", "duration_seconds"),
+    "tool_hook_blocked": ("name",),
     "tool_authorization": ("action", "name"),
     "tool_authorization_rechecked": ("action", "name"),
     "run_started": ("status",),
@@ -274,6 +275,7 @@ _LEVEL_BY_KIND = {
     "budget_warn": "WARN", "context_window_pressure": "WARN",
     "model_retry": "WARN", "model_blocked": "WARN", "guard_stop": "WARN",
     "empty_response": "WARN",
+    "tool_hook_blocked": "WARN", "stop_hook_reinject": "WARN",
     "phase_timing": "DEBUG", "budget_snapshot": "DEBUG",
     "control_decision": "DEBUG", "runtime_config": "DEBUG",
 }
@@ -619,6 +621,10 @@ def _summary(kind: str, data: Mapping[str, Any]) -> str:
         status = data.get("status")
         return (f"工具调用已结束 · {data.get('name', '未知工具')} · "
                 f"{_STATUS_ZH.get(status, '状态未知')}")
+    if kind == "tool_hook_blocked":
+        return f"工具钩子拦截 · {data.get('name', '未知工具')}"
+    if kind == "stop_hook_reinject":
+        return "停止钩子阻止结束 · 已重新注入提示"
     if kind in {"tool_authorization", "tool_authorization_rechecked"}:
         action = data.get("action")
         return f"工具权限决策 · {_ACTION_ZH.get(action, '已记录')}"

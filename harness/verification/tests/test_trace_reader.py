@@ -206,6 +206,31 @@ class TraceReaderTests(unittest.TestCase):
         self.assertEqual(events[2]["data"], {})
         self.assertNotIn("private", json.dumps(events))
 
+    def test_hook_guard_events_keep_safe_metadata_without_reason_text(self):
+        raw = [
+            self._event(1, kind="tool_hook_blocked", data={
+                "call_id": "call_1", "name": "bash",
+                "reason": "封装完整性检查未通过 private reason sk-secret",
+                "text": "private text",
+            }),
+            self._event(2, kind="stop_hook_reinject", data={
+                "reason": "封装完整性检查未通过 private reason",
+                "content": "private content",
+            }),
+        ]
+        reader = TraceReader(self.db_path, "s1")
+        with patch.object(diagnostics, "runtime_trace_page",
+                          return_value=self._page(raw, cursor=2)):
+            events = reader.poll()
+        self.assertEqual(events[0]["data"], {"call_id": "call_1", "name": "bash"})
+        self.assertEqual(events[0]["level"], "WARN")
+        self.assertEqual(events[0]["summary"], "工具钩子拦截 · bash")
+        self.assertEqual(events[1]["data"], {})
+        self.assertEqual(events[1]["level"], "WARN")
+        self.assertEqual(events[1]["summary"], "停止钩子阻止结束 · 已重新注入提示")
+        self.assertNotIn("private", json.dumps(events))
+        self.assertNotIn("sk-secret", json.dumps(events))
+
     def test_runs_collects_all_safe_run_ids_in_session_order(self):
         raw = [self._event(1, run_id="r1"), self._event(2, run_id="r1"),
                self._event(3, run_id="r2")]
