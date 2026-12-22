@@ -234,6 +234,8 @@ def test_run_status_maps_to_canonical_outcome(status: RunStatus) -> None:
     assert outcome_for_run_status(status.value) == outcome
 
 
-def test_run_status_has_fifteen_distinct_values() -> None:
-    assert len(RunStatus) == 15
-    assert len(set(RunStatus)) == 15
+def test_run_status_has_seventeen_distinct_values() -> None:
+    assert len(RunStatus) == 17
+    assert len(set(RunStatus)) == 17
+    assert RunStatus.ABORTED_STREAMING.value == "aborted_streaming"
+    assert RunStatus.ABORTED_TOOLS.value == "aborted_tools"
