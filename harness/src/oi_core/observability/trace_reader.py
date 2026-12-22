@@ -70,7 +70,7 @@ _INT_FIELDS = frozenset({
     "max_parallel_tools", "max_output_continuations", "call_count",
     "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
     "tool_registry_count", "model_context_window_tokens", "model_max_output_tokens",
-    "retries_remaining",
+    "retries_remaining", "seconds_left",
     "generation", "checkpoint_version", "position", "pending_approvals",
     "unfinished_calls",
 })
@@ -125,6 +125,7 @@ _ENUMS: dict[str, frozenset[str]] = {
     }),
     "hint": frozenset({"suggest_compact", "defer_nonessential_tools"}),
     "trigger": frozenset({"auto", "micro", "overflow", "manual", "budget"}),
+    "prompt": frozenset({"checkpoint", "deadline_wrapup", "budget_near_limit"}),
     "grade": frozenset({"warning", "danger"}),
     "provenance": frozenset({"context_window_grade", "auto_compact", "micro_compact"}),
     "category": frozenset({
@@ -257,6 +258,7 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "guard_reflection": ("turns", "tool_calls"),
     "guard_stop": ("category", "reason_code"),
     "steer_injected": ("chars",),
+    "boundary_prompt_injected": ("prompt", "seconds_left"),
     "turn_limit": ("limit",),
 }
 _CACHE_FIELDS = frozenset({
@@ -625,6 +627,11 @@ def _summary(kind: str, data: Mapping[str, Any]) -> str:
         return "运行遇到异常 · 详情已隐藏"
     if kind == "steer_injected":
         return f"收到中途引导 · {data.get('chars', '未知')} 字符"
+    if kind == "boundary_prompt_injected":
+        label = {"checkpoint": "检查点", "deadline_wrapup": "收尾",
+                 "budget_near_limit": "预算临近"}.get(
+                     data.get("prompt"), "已记录")
+        return f"已注入边界提示 · {label}"
     if kind == "turn_limit":
         return f"达到轮次上限 · {data.get('limit', '未知')}"
     if kind == "answer":
