@@ -70,10 +70,11 @@ _INT_FIELDS = frozenset({
     "max_parallel_tools", "max_output_continuations", "call_count",
     "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
     "tool_registry_count", "model_context_window_tokens", "model_max_output_tokens",
-    "retries_remaining", "seconds_left",
+    "retries_remaining", "seconds_left", "finalize_lead_seconds",
     "generation", "checkpoint_version", "position", "pending_approvals",
     "unfinished_calls",
 })
+_INT_LIST_FIELDS = frozenset({"checkpoint_leads_seconds"})
 _FLOAT_FIELDS = frozenset({
     "duration_seconds", "ttft_seconds", "delay_seconds",
     "deadline_remaining_seconds",
@@ -172,7 +173,8 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
         "model_capability_source", "model_supports_tools", "model_parallel_tool_calls",
         "model_supports_reasoning", "model_supports_streaming",
         "model_context_window_tokens", "model_max_output_tokens",
-        "deadline_remaining_seconds",
+        "deadline_remaining_seconds", "finalize_lead_seconds",
+        "checkpoint_leads_seconds",
     ),
     "phase_timing": ("phase", "duration_seconds", "turn", "call_count", "compacted"),
     "model_started": (
@@ -472,6 +474,11 @@ def _safe_data(kind: str, payload: Any) -> dict[str, Any]:
             role_counts = _safe_role_counts(value)
             if role_counts:
                 result[field] = role_counts
+        elif field in _INT_LIST_FIELDS:
+            if isinstance(value, (list, tuple)) and len(value) <= 16:
+                items = [_number(item, integer=True) for item in value]
+                if all(item is not None for item in items):
+                    result[field] = items
         elif field in _INT_FIELDS:
             number = _number(value, integer=True)
             if number is not None:
@@ -632,6 +639,15 @@ def _summary(kind: str, data: Mapping[str, Any]) -> str:
                  "budget_near_limit": "预算临近"}.get(
                      data.get("prompt"), "已记录")
         return f"已注入边界提示 · {label}"
+    if kind == "runtime_config":
+        parts: list[str] = []
+        finalize = data.get("finalize_lead_seconds")
+        if finalize is not None:
+            parts.append(f"收尾提示 {finalize} 秒")
+        leads = data.get("checkpoint_leads_seconds")
+        if leads is not None:
+            parts.append(f"检查点 {len(leads)} 个")
+        return ("运行配置 · " + " · ".join(parts)) if parts else "运行配置 · 已记录"
     if kind == "turn_limit":
         return f"达到轮次上限 · {data.get('limit', '未知')}"
     if kind == "answer":

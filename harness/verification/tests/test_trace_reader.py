@@ -178,6 +178,34 @@ class TraceReaderTests(unittest.TestCase):
         self.assertEqual(events[1]["data"], {})
         self.assertNotIn("private", json.dumps(events))
 
+    def test_runtime_config_keeps_boundary_leads_without_free_text(self):
+        raw = [
+            self._event(1, kind="runtime_config", data={
+                "max_turns": 0, "finalize_lead_seconds": 600,
+                "checkpoint_leads_seconds": [2400, 1200],
+                "text": "private text", "error": "private error",
+            }),
+            self._event(2, kind="runtime_config", data={
+                "finalize_lead_seconds": -1, "checkpoint_leads_seconds": [],
+            }),
+            self._event(3, kind="runtime_config", data={
+                "checkpoint_leads_seconds": [2400, "1200"],
+            }),
+        ]
+        reader = TraceReader(self.db_path, "s1")
+        with patch.object(diagnostics, "runtime_trace_page",
+                          return_value=self._page(raw, cursor=3)):
+            events = reader.poll()
+        self.assertEqual(events[0]["data"], {
+            "max_turns": 0, "finalize_lead_seconds": 600,
+            "checkpoint_leads_seconds": [2400, 1200],
+        })
+        self.assertEqual(events[0]["summary"], "运行配置 · 收尾提示 600 秒 · 检查点 2 个")
+        self.assertEqual(events[1]["data"], {"checkpoint_leads_seconds": []})
+        self.assertEqual(events[1]["summary"], "运行配置 · 检查点 0 个")
+        self.assertEqual(events[2]["data"], {})
+        self.assertNotIn("private", json.dumps(events))
+
     def test_runs_collects_all_safe_run_ids_in_session_order(self):
         raw = [self._event(1, run_id="r1"), self._event(2, run_id="r1"),
                self._event(3, run_id="r2")]
