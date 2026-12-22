@@ -33,6 +33,8 @@ class SubagentRequest:
     # passes this to ``AgentRuntime(cancel_event=...)`` makes one child
     # cancellable without stopping its parent.
     cancel_event: Any = None
+    role: str = ""
+    metadata: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not str(self.task).strip():
@@ -49,6 +51,12 @@ class SubagentRequest:
         if self.cancel_event is not None and not callable(
                 getattr(self.cancel_event, "is_set", None)):
             raise ValueError("cancel_event must expose is_set() or be None")
+        if not isinstance(self.role, str):
+            raise ValueError("role must be text")
+        if self.metadata is not None and not isinstance(self.metadata, Mapping):
+            raise ValueError("metadata must be a mapping or None")
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", dict(self.metadata))
 
 
 @dataclass(frozen=True)
