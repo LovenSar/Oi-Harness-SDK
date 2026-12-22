@@ -1212,10 +1212,14 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         self.assertEqual(result.status, RunStatus.COMPLETED)
         self.assertTrue(model.request_contexts[0].allow_tool_calls)
         self.assertTrue(model.request_contexts[1].allow_tool_calls)
-        self.assertTrue(any(
-            "[DEADLINE WRAP-UP]" in str(message.get("content", ""))
-            for message in model.requests[1]
-        ))
+        wrap_messages = [
+            message for message in model.requests[1]
+            if "[DEADLINE WRAP-UP]" in str(message.get("content", ""))
+        ]
+        self.assertEqual(len(wrap_messages), 1)
+        wrap_text = str(wrap_messages[0].get("content", ""))
+        self.assertRegex(wrap_text, r"About \d+s remain before the run is cut off")
+        self.assertIn("required verification or packaging", wrap_text)
 
 
     def test_mid_run_checkpoint_injects_consolidation_prompt_once(self):

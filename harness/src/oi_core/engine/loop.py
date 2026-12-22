@@ -67,11 +67,13 @@ MODEL_REASONING_PREVIEW = 4000
 MODEL_RETRY_BASE_SECONDS = 2.0
 MODEL_RETRY_MAX_DELAY_SECONDS = 30.0
 FINAL_ANSWER_PROMPT = (
-    "[DEADLINE WRAP-UP] The run budget is nearly exhausted. Do not start new "
-    "routes. Finish and verify the smallest complete deliverable with the time "
-    "left; if a deliverable is already complete, stop and write a concise final "
-    "report with its paths and verification results. Tool calls stay available "
-    "while you still need to repair or package artifacts."
+    "[DEADLINE WRAP-UP] About {seconds_left}s remain before the run is cut "
+    "off. Do not start new routes, builds, pulls, or long blocking waits. If "
+    "the task's required verification or packaging has not yet succeeded, run "
+    "those exact steps now and finish the smallest complete deliverable; "
+    "otherwise stop and write a concise final report with its paths and "
+    "verification results. Tool calls stay available while you still need to "
+    "repair or package artifacts; report unverified items truthfully."
 )
 CHECKPOINT_PROMPT = (
     "[MID-RUN CHECKPOINT] Stop expanding scope and consolidate what already "
@@ -712,7 +714,12 @@ class RunLoopMixin:
             now = _runtime_monotonic(self)
             if self.deadline - self.finalize_lead_seconds <= now < self.deadline:
                 self._final_answer_requested = True
-                self._append(({"role": "user", "content": FINAL_ANSWER_PROMPT},))
+                seconds_left = max(0, int(round(self.deadline - now)))
+                self._append(({
+                    "role": "user",
+                    "content": FINAL_ANSWER_PROMPT.format(
+                        seconds_left=seconds_left),
+                },))
 
     def _budget_threshold_near_limit(self, turns: int) -> bool:
         """预算/上下文/轮数是否临近上限；只读判定，不改记账。"""
