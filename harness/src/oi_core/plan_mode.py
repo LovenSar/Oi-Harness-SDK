@@ -210,3 +210,20 @@ def apply_plan_approval(state, policy, call: ToolCall, decision: PolicyDecision,
     saved["approved_by"] = approved_by.strip()
     state.pre_plan_mode = saved
     return exit_plan(state, policy, auto_gate_open=auto_gate_open)
+
+
+def approval_handoff_evidence(state, call: ToolCall, decision: PolicyDecision) -> dict:
+    """Structured handoff record: seal, approver and mode fallback proved in one place."""
+    saved = dict(state.pre_plan_mode or {})
+    return {
+        "plan_sha256": str(saved.get("plan_sha256") or ""),
+        "arguments_sha256": str(decision.arguments_sha256 or ""),
+        "approval": str(saved.get("approval") or "unapproved"),
+        "approved_by": str(saved.get("approved_by") or ""),
+        "policy_version": str(decision.policy_version or ""),
+        "mode_before": str(saved.get("mode") or "default"),
+        "auto_gate_open": bool(saved.get("auto_gate_open", True)),
+        "mode_after": str((state.pre_plan_mode or {}).get("mode") or "default"),
+        "phase_after": state.phase,
+        "call_id": call.id,
+    }
