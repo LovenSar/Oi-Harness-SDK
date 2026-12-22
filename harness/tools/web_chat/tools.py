@@ -474,10 +474,25 @@ class WebToolExecutor:
         if bridge is None:
             return _fail(call, "subagent dispatch is not available in this session",
                          "rejected")
+        request = self._subagent_request(args)
+        start = getattr(bridge, "start", None)
+        if callable(start):
+            # Non-blocking submit: ``WebSubagentBridge.start`` wraps
+            # ``SubagentDispatcher.dispatch_async`` and registers the future,
+            # so the parent turn keeps running and the receipt is fetched later
+            # from that future via subagent_result(child_id).
+            future = start(request)
+            return ToolResult(
+                call_id=call.id, name=call.name,
+                output=json.dumps({"child_id": future.child_id,
+                                   "status": "running"},
+                                  ensure_ascii=False))
+        # Legacy compatibility: a bridge that only offers the synchronous
+        # dispatch keeps the old submit-and-wait behaviour.
         from .subagents import subagent_receipt_text
-        receipt = bridge.dispatch(self._subagent_request(args))
+        receipt = bridge.dispatch(request)
         return ToolResult(call_id=call.id, name=call.name,
-                          output=_clip(subagent_receipt_text(receipt)))
+                          output=subagent_receipt_text(receipt))
 
     def _subagent_start(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         bridge = self.subagent_bridge
