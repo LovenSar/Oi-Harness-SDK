@@ -112,6 +112,7 @@ from .skills import (
     render_skill_index,
     select_skills,
 )
+from .lazy import LazyExports, LazyModule
 from .prefetch import ParallelPrefetcher, PrefetchBatch, PrefetchItem
 from .state import PlanStep, RuntimeState
 from .storage import RuntimeStoreError, SQLiteRuntimeStore
@@ -153,6 +154,7 @@ __all__ = [
     "RequestStatus", "RunRequest", "SessionSpec",
     "RequestAttemptBudget",
     "ParallelPrefetcher", "PrefetchBatch", "PrefetchItem",
+    "LazyModule", "LazyExports",
     "PlanStep", "RuntimeState", "compact_messages", "spill_output",
     "answer_error", "normalize_answer",
     "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",

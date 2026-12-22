@@ -29,7 +29,6 @@ from .tasks.protocol import (
     SubtaskUsage,
     outcome_for_run_status,
 )
-from .tasks.subagent import answer_text
 
 TASK_FILE_CONTRACT_VERSION = 1
 RESULT_FILE_NAME = "result.json"
@@ -280,6 +279,12 @@ def _status_text(status: Any) -> str:
     return value if isinstance(value, str) else str(value)
 
 
+def _answer_text(result: Any) -> str:
+    """A14：仅在真正需要摘要文本时导入子代理运行时，避免拉高内核启动成本。"""
+    from .tasks.subagent import answer_text
+    return answer_text(result)
+
+
 def _accepts_keyword(function: Any, name: str) -> bool:
     try:
         parameters = inspect.signature(function).parameters
@@ -514,7 +519,7 @@ def run_worker(task_path: str | Path, adapter: Any, *,
 
     status = _status_text(outcome.get("status") or "failed")
     result = wrapper.last_result
-    summary = answer_text(result) or error or str(outcome.get("reason") or "")
+    summary = _answer_text(result) or error or str(outcome.get("reason") or "")
     receipt = synthesize_receipt(
         task,
         status=status,
