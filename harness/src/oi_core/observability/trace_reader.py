@@ -66,7 +66,7 @@ _INT_FIELDS = frozenset({
     "settled_tokens", "max_tokens",
     "max_request_attempts", "max_model_tokens", "accounted_model_tokens",
     "attempts_used", "tokens_used", "tokens_remaining", "model_calls",
-    "compactions", "turns", "estimated_input_tokens", "max_turns",
+    "compactions", "turns", "estimated_input_tokens", "max_turns", "turn",
     "max_parallel_tools", "max_output_continuations", "call_count",
     "dropped_events", "diagnostic_dropped_events", "journal_dropped_events",
     "tool_registry_count", "model_context_window_tokens", "model_max_output_tokens",
@@ -317,6 +317,10 @@ _LIFECYCLE_STATE_ZH = {
     "paused": "已暂停", "cancelling": "取消中", "cancelled": "已取消",
     "failed": "失败", "needsreconciliation": "待对账", "completed": "已完成",
 }
+_PHASE_TIMING_ZH = {
+    "turn_prepare": "轮次准备", "context_prepare": "上下文准备",
+    "context_window": "上下文窗口", "tool_execute": "工具执行",
+}
 _REASON_ZH = {
     "budget": "预算", "model_tokens": "模型 token 预算",
     "request_attempts": "请求次数预算", "deadline": "截止时间",
@@ -527,6 +531,9 @@ def _safe_data(kind: str, payload: Any) -> dict[str, Any]:
             identifier = _safe_id(value)
             if identifier:
                 result[field] = identifier
+        elif kind == "phase_timing" and field == "phase":
+            if isinstance(value, str) and value.lower() in _PHASE_TIMING_ZH:
+                result[field] = value.lower()
         elif field in _ENUMS:
             if isinstance(value, str):
                 normalized = value.lower()
@@ -637,6 +644,12 @@ def _summary(kind: str, data: Mapping[str, Any]) -> str:
         previous = _LIFECYCLE_STATE_ZH.get(data.get("previous"), "状态未知")
         target = _LIFECYCLE_STATE_ZH.get(data.get("target"), "状态未知")
         return f"生命周期转换 · {previous} → {target}"
+    if kind == "phase_timing":
+        phase = _PHASE_TIMING_ZH.get(data.get("phase"), "阶段未知")
+        duration = data.get("duration_seconds")
+        duration_label = (f"{duration:.3f} 秒"
+                          if type(duration) in {int, float} else "耗时未知")
+        return f"阶段耗时 · {phase} · {duration_label}"
     if kind == "tool_started":
         return f"工具调用已开始 · {data.get('name', '未知工具')}"
     if kind == "tool_completed":

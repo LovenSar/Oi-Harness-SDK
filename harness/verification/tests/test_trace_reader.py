@@ -264,6 +264,43 @@ class TraceReaderTests(unittest.TestCase):
         self.assertNotIn("private", json.dumps(events))
         self.assertNotIn("sk-secret", json.dumps(events))
 
+    def test_phase_timing_keeps_validated_phase_and_duration_without_free_text(self):
+        raw = [
+            self._event(1, kind="phase_timing", data={
+                "phase": "tool_execute", "duration_seconds": 1.2345,
+                "turn": 2, "call_count": 3, "compacted": True,
+                "text": "private text", "error": "private error sk-secret",
+            }),
+            self._event(2, kind="phase_timing", data={
+                "phase": "private phase", "duration_seconds": -1,
+            }),
+            self._event(3, kind="phase_timing", data={
+                "phase": "settled", "duration_seconds": 0.5,
+                "reason": "private reason",
+            }),
+            self._event(4, kind="phase_timing", data={
+                "phase": "tool_execute", "duration_seconds": "fast",
+            }),
+        ]
+        reader = TraceReader(self.db_path, "s1")
+        with patch.object(diagnostics, "runtime_trace_page",
+                          return_value=self._page(raw, cursor=4)):
+            events = reader.poll()
+        self.assertEqual(events[0]["data"], {
+            "phase": "tool_execute", "duration_seconds": 1.2345,
+            "turn": 2, "call_count": 3, "compacted": True,
+        })
+        self.assertEqual(events[0]["level"], "DEBUG")
+        self.assertEqual(events[0]["summary"], "阶段耗时 · 工具执行 · 1.234 秒")
+        self.assertEqual(events[1]["data"], {})
+        self.assertEqual(events[1]["summary"], "阶段耗时 · 阶段未知 · 耗时未知")
+        self.assertEqual(events[2]["data"], {"duration_seconds": 0.5})
+        self.assertEqual(events[2]["summary"], "阶段耗时 · 阶段未知 · 0.500 秒")
+        self.assertEqual(events[3]["data"], {"phase": "tool_execute"})
+        self.assertEqual(events[3]["summary"], "阶段耗时 · 工具执行 · 耗时未知")
+        self.assertNotIn("private", json.dumps(events))
+        self.assertNotIn("sk-secret", json.dumps(events))
+
     def test_runs_collects_all_safe_run_ids_in_session_order(self):
         raw = [self._event(1, run_id="r1"), self._event(2, run_id="r1"),
                self._event(3, run_id="r2")]
