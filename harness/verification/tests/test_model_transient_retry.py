@@ -62,6 +62,10 @@ class TransientRetryTests(unittest.TestCase):
             retryable=True, status_code=429, retry_after=5.0)
         self.assertEqual(_model_retry_delay(with_retry_after, 1, None), 5.0)
         self.assertEqual(_model_retry_delay(with_retry_after, 3, None), 8.0)
+        immediate = ModelRequestError(
+            "limited", kind=ModelErrorKind.RATE_LIMIT,
+            retryable=True, status_code=429, retry_after=0.0)
+        self.assertEqual(_model_retry_delay(immediate, 1, None), 0.0)
         with mock.patch("oi_core.engine.loop.time.monotonic", return_value=100.0):
             self.assertEqual(
                 _model_retry_delay(error, 8, 101.5), 1.5)

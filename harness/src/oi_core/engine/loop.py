@@ -101,8 +101,12 @@ def _model_retry_delay(exc: ModelRequestError, streak: int,
     backoff = min(MODEL_RETRY_MAX_DELAY_SECONDS,
                   MODEL_RETRY_BASE_SECONDS * (2 ** min(exponent, 16)))
     retry_after = (float(exc.retry_after)
-                   if exc.retry_after is not None and exc.retry_after > 0 else 0.0)
-    delay = min(MODEL_RETRY_MAX_DELAY_SECONDS, max(backoff, retry_after))
+                   if exc.retry_after is not None and exc.retry_after >= 0 else None)
+    if retry_after == 0.0:
+        # Explicit zero means retry immediately; do not add a backoff floor.
+        return 0.0
+    delay = min(MODEL_RETRY_MAX_DELAY_SECONDS,
+                max(backoff, retry_after or 0.0))
     if deadline is not None:
         remaining = max(0.0, float(deadline) - time.monotonic())
         delay = min(delay, remaining)
