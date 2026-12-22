@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -26,6 +27,23 @@ from harness.tools.web_chat.page import PAGE
 from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
                                    ChatSession, EventHub, build_system_prompt, serve)
 from harness.tools.web_chat.tools import WebToolExecutor, _clip, _decode, _bash_executable
+
+
+@contextmanager
+def _temp_dir():
+    """TemporaryDirectory with a short cleanup retry for Windows deletion lag."""
+    holder = TemporaryDirectory()
+    try:
+        yield holder.name
+    finally:
+        for attempt in range(20):
+            try:
+                holder.cleanup()
+                break
+            except OSError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
 
 
 class FakeModel:
@@ -308,7 +326,7 @@ def _run_page_actions(actions: str) -> subprocess.CompletedProcess[str]:
         raise AssertionError("page script is missing")
     script = re.sub(r"\ninit\(\);\s*$", "\n", match.group(1))
     source = PAGE_JS_HARNESS + script + "\n" + actions + "\n" + PAGE_JS_RUNNER
-    with TemporaryDirectory() as tmp:
+    with _temp_dir() as tmp:
         path = Path(tmp) / "page_behavior.js"
         path.write_text(source, encoding="utf-8")
         return subprocess.run(
@@ -356,7 +374,7 @@ class PageScriptTests(unittest.TestCase):
             self.skipTest("node is not installed")
         match = re.search(r"<script>(.*?)</script>", PAGE, re.S)
         self.assertIsNotNone(match)
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             path = Path(tmp) / "page.js"
             path.write_text(match.group(1), encoding="utf-8")
             result = subprocess.run([node, "--check", str(path)],
@@ -676,7 +694,7 @@ class PageTests(unittest.TestCase):
 
 class SessionTests(unittest.TestCase):
     def test_one_turn_appends_assistant_and_emits_events(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             model = FakeModel()
             session = ChatSession(Path(tmp), adapter=model, executor=FakeExecutor())
             try:
@@ -699,7 +717,7 @@ class SessionTests(unittest.TestCase):
                 session.close()
 
     def test_subagent_cancel_without_a_dispatch_returns_false(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
             try:
                 self.assertFalse(session.cancel_subagent("ghost"))
@@ -712,7 +730,7 @@ class SessionTests(unittest.TestCase):
             def arbitrate(self, evidence):
                 return None
 
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             judge = Judge()
             session = ChatSession(
                 Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
@@ -725,7 +743,7 @@ class SessionTests(unittest.TestCase):
                 session.close()
 
     def test_second_message_is_rejected_while_busy(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
             try:
                 session.busy = True
@@ -736,7 +754,7 @@ class SessionTests(unittest.TestCase):
 
 class HistoryPreviewTests(unittest.TestCase):
     def test_preview_starts_at_a_user_turn_and_trims_tool_text(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
             try:
                 session.messages = [
@@ -770,7 +788,7 @@ class HistoryPreviewTests(unittest.TestCase):
 
 class FullHistoryTests(unittest.TestCase):
     def test_history_snapshot_returns_complete_transcript_after_reopen(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             workspace = Path(tmp)
             first_prompt = "FIRST_PROMPT_SENTINEL\n" + "p" * 1600
             reasoning = "REASONING_SENTINEL\n" + "r" * 5000
@@ -843,7 +861,7 @@ class FullHistoryTests(unittest.TestCase):
                 reopened.close()
 
     def test_custom_system_prompt_is_used_for_fresh_and_reopened_journal_session(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             workspace = Path(tmp)
             session = ChatSession(
                 workspace, adapter=FakeModel(), executor=FakeExecutor(),
@@ -867,7 +885,7 @@ class FullHistoryTests(unittest.TestCase):
                 reopened.close()
 
     def test_history_snapshot_reports_memory_only_when_journal_is_disabled(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(
                 Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
                 use_journal=False)
@@ -888,7 +906,7 @@ class FullHistoryTests(unittest.TestCase):
 
 class StateSnapshotTests(unittest.TestCase):
     def test_state_snapshot_serializes_session_switch_and_message_counts(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             first = ChatSession(
                 Path(tmp) / "first", adapter=FakeModel(), executor=FakeExecutor(),
                 use_journal=False, session_id="session-first")
@@ -1031,7 +1049,7 @@ class EventHubTests(unittest.TestCase):
         self.assertEqual(restarted.resolve_cursor(restarted.cursor()), 1)
 
     def test_sse_replays_snapshot_window_and_restart_cursor(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(
                 Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
                 use_journal=False)
@@ -1128,7 +1146,7 @@ class ToolSchemaTests(unittest.TestCase):
 
 class BashToolTests(unittest.TestCase):
     def _run(self, command: str):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             executor = WebToolExecutor(Path(tmp))
             return executor.execute(ToolCall("c1", "bash", {"command": command}))
 
@@ -1168,7 +1186,7 @@ class BashToolTests(unittest.TestCase):
     def test_timeout_appends_timeout_marker_after_partial_output(self):
         if os.name == "nt" and _bash_executable() is None:
             self.skipTest("no bash installed, cannot verify POSIX semantics")
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             executor = WebToolExecutor(Path(tmp))
             result = executor.execute(ToolCall(
                 "c1", "bash", {"command": "echo partial; sleep 5", "timeout": 1}))
@@ -1178,7 +1196,7 @@ class BashToolTests(unittest.TestCase):
         self.assertIn("[TIMEOUT 1s]", result.model_content)
 
     def test_default_timeout_is_300_seconds(self):
-        with TemporaryDirectory() as tmp, patch(
+        with _temp_dir() as tmp, patch(
                 "harness.tools.web_chat.tools._run_process",
                 return_value=(b"ok", b"", 0, False, False)) as run:
             executor = WebToolExecutor(Path(tmp))
@@ -1187,7 +1205,7 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[2], 300)
 
     def test_min_timeout_floor_overrides_short_model_timeout(self):
-        with TemporaryDirectory() as tmp, patch.dict(
+        with _temp_dir() as tmp, patch.dict(
                 os.environ, {"OI_BASH_MIN_TIMEOUT": "240"}), patch(
                 "harness.tools.web_chat.tools._run_process",
                 return_value=(b"ok", b"", 0, False, False)) as run:
@@ -1198,7 +1216,7 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[2], 240)
 
     def test_budget_note_shows_clock_and_remaining_seconds(self):
-        with TemporaryDirectory() as tmp, patch.dict(
+        with _temp_dir() as tmp, patch.dict(
                 os.environ, {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 900)}), patch(
                 "harness.tools.web_chat.tools._run_process",
                 return_value=(b"ok", b"", 0, False, False)):
@@ -1212,7 +1230,7 @@ class BashToolTests(unittest.TestCase):
     def test_budget_note_does_not_embed_domain_phase_schedule(self):
         env = {"OI_RUN_DEADLINE_EPOCH": str(time.time() + 120),
                "OI_RUN_BUDGET_SECONDS": "1800"}
-        with TemporaryDirectory() as tmp, patch.dict(os.environ, env), patch(
+        with _temp_dir() as tmp, patch.dict(os.environ, env), patch(
                 "harness.tools.web_chat.tools._run_process",
                 return_value=(b"ok", b"", 0, False, False)):
             executor = WebToolExecutor(Path(tmp))
@@ -1239,7 +1257,7 @@ class BashToolTests(unittest.TestCase):
             "SAFE_VISIBLE_VAR": "visible",
         }
         with patch.dict(os.environ, injected, clear=False), \
-                TemporaryDirectory() as tmp:
+                _temp_dir() as tmp:
             executor = WebToolExecutor(Path(tmp))
             result = executor.execute(ToolCall("c1", "bash", {
                 "command": 'printf "%s|%s|%s|%s" "${LLM_API_KEY-}" '
@@ -1255,7 +1273,7 @@ class BashToolTests(unittest.TestCase):
     def test_timeout_kills_child_processes(self):
         if os.name == "nt" and _bash_executable() is None:
             self.skipTest("no bash installed, cannot verify POSIX semantics")
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             executor = WebToolExecutor(Path(tmp))
             existing_sleep_pids = _tasklist_pids("sleep.exe") if os.name == "nt" else set()
             result = executor.execute(ToolCall("c1", "bash", {
@@ -1275,7 +1293,7 @@ class BashToolTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
     def test_bash_fails_closed_when_windows_job_attach_fails(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             executor = WebToolExecutor(Path(tmp))
             with patch("harness.tools.web_chat.tools.WindowsProcessJob.attach", return_value=None):
                 result = executor.execute(ToolCall("c1", "bash", {
@@ -1289,7 +1307,7 @@ class BashToolTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
     def test_bash_closes_windows_job_after_normal_shell_exit(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             existing_sleep_pids = _tasklist_pids("sleep.exe")
             executor = WebToolExecutor(Path(tmp))
             result = executor.execute(ToolCall("c1", "bash", {
@@ -1308,7 +1326,7 @@ class BashToolTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows process jobs only")
     def test_bash_exception_closes_windows_job(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             started_path = Path(tmp) / "started.txt"
             existing_sleep_pids = _tasklist_pids("sleep.exe")
             executor = WebToolExecutor(Path(tmp))
@@ -1345,7 +1363,7 @@ class BashToolTests(unittest.TestCase):
             def is_set(self):
                 return time.monotonic() >= self.deadline
 
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             existing_sleep_pids = _tasklist_pids("sleep.exe") if os.name == "nt" else set()
             executor = WebToolExecutor(Path(tmp))
             started = time.monotonic()
@@ -1367,7 +1385,7 @@ class BashToolTests(unittest.TestCase):
 
 class ToolEventTests(unittest.TestCase):
     def test_tool_started_creates_a_card_event(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeToolModel(),
                                   executor=FakeExecutor(), approval=False)
             try:
@@ -1399,7 +1417,7 @@ class StopTests(unittest.TestCase):
                 time.sleep(0.3)
                 return self._response()
 
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=SlowModel(),
                                   executor=FakeExecutor())
             try:
@@ -1431,7 +1449,7 @@ class StopTests(unittest.TestCase):
                 self.release.set()
                 return True
 
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             model = BlockingModel()
             session = ChatSession(Path(tmp), adapter=model,
                                   executor=FakeExecutor())
@@ -1446,7 +1464,7 @@ class StopTests(unittest.TestCase):
                 session.close()
 
     def test_stop_without_a_run_is_rejected(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             try:
@@ -1591,7 +1609,7 @@ class StreamingTests(unittest.TestCase):
 
 class JournalTests(unittest.TestCase):
     def test_last_run_survives_a_new_session_object(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             first = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
             try:
                 first.start_run("hello")
@@ -1609,7 +1627,7 @@ class JournalTests(unittest.TestCase):
                 second.close()
 
     def test_messages_survive_a_new_session_object(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             first = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
             try:
                 first.start_run("hello")
@@ -1628,7 +1646,7 @@ class JournalTests(unittest.TestCase):
 
 class ApprovalTests(unittest.TestCase):
     def test_bash_stops_for_approval_and_approve_executes_once(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeToolModel(),
                                   executor=FakeExecutor())
             try:
@@ -1649,7 +1667,7 @@ class ApprovalTests(unittest.TestCase):
                 session.close()
 
     def test_settings_change_reasoning_effort(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
             try:
                 self.assertEqual(session.set_settings({"reasoning_effort": "high"}),
@@ -1662,7 +1680,7 @@ class ApprovalTests(unittest.TestCase):
 
 class QueueTests(unittest.TestCase):
     def test_queue_edit_take_and_remove(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             try:
@@ -1679,7 +1697,7 @@ class QueueTests(unittest.TestCase):
                 session.close()
 
     def test_steers_are_spliced_before_the_next_model_request(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             try:
@@ -1695,7 +1713,7 @@ class QueueTests(unittest.TestCase):
                 session.close()
 
     def test_queued_message_starts_after_the_current_run(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
                                   executor=FakeExecutor())
             try:
@@ -1719,7 +1737,7 @@ class QueueTests(unittest.TestCase):
                 session.close()
 
     def test_queue_state_reflects_busy_and_ready(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
                                   executor=FakeExecutor())
             try:
@@ -1750,7 +1768,7 @@ class QueueTests(unittest.TestCase):
                 session.close()
 
     def test_recover_session_resets_interrupted_and_releases_queue(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             try:
@@ -1775,7 +1793,7 @@ class QueueTests(unittest.TestCase):
                 session.close()
 
     def test_reconcile_session_resolves_unknown_call(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             try:
@@ -1805,7 +1823,7 @@ class QueueTests(unittest.TestCase):
                 session.close()
 
     def test_queue_and_steer_survive_a_new_session_instance(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             first = ChatSession(Path(tmp), adapter=FakeModel(),
                                 executor=FakeExecutor())
             try:
@@ -1842,7 +1860,7 @@ class QueueTests(unittest.TestCase):
 
 class HttpTests(unittest.TestCase):
     def test_chat_round_trip_over_http(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             model = FakeModel("pong")
             session = ChatSession(Path(tmp), adapter=model, executor=FakeExecutor())
             server = serve(session, "127.0.0.1", 0)
@@ -1878,7 +1896,7 @@ class HttpTests(unittest.TestCase):
                 session.close()
 
     def test_trajectory_endpoint_serves_runs_turns_and_tools(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeToolModel(),
                                   executor=FakeExecutor())
             server = serve(session, "127.0.0.1", 0)
@@ -1908,7 +1926,7 @@ class HttpTests(unittest.TestCase):
                 session.close()
 
     def test_queue_endpoint_lists_and_takes_items(self):
-        with TemporaryDirectory() as tmp:
+        with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
                                   executor=FakeExecutor())
             server = serve(session, "127.0.0.1", 0)
