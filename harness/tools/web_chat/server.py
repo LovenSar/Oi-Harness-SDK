@@ -741,13 +741,17 @@ class ChatSession:
         self.hub.publish("queue_updated", **self.queue_snapshot())
         return {"ok": True, "item": dict(item)}
 
-    def add_steer(self, text: str) -> dict[str, Any]:
+    def add_steer(self, text: str, *, interrupt: bool = False) -> dict[str, Any]:
         item = {"id": uuid4().hex, "text": text}
+        if interrupt:
+            item["interrupt"] = True
         if self.store is not None:
             try:
+                state = {"kind": "steer_added", "text": text}
+                if interrupt:
+                    state["interrupt"] = True
                 self.store.append_session_input(
-                    self.session_id, item["id"], "steer", text,
-                    {"kind": "steer_added", "text": text})
+                    self.session_id, item["id"], "steer", text, state)
             except Exception as exc:
                 return {"ok": False, "item": None,
                         "error": f"{type(exc).__name__}: {exc}"}
@@ -974,10 +978,16 @@ class ChatSession:
         self.add_steer(text)
 
     def _job_interrupt_checker(self) -> bool:
-        """G0-3 边界打断：运行中有未投递的 job 终态 steer 时请求打断在途调用。"""
+        """G0-3 边界打断：只有显式 interrupt steer 才取消在途运行。
+
+        普通 steer（含 job 终态通知）只等下一次模型请求前注入，不能借
+        interrupt_checker 误触 cancel_event 把整个 run 终止。
+        """
         try:
             with self.lock:
-                return bool(self.busy and self.steers)
+                return bool(self.busy and any(
+                    isinstance(item, dict) and item.get("interrupt") is True
+                    for item in self.steers))
         except Exception:
             return False
 

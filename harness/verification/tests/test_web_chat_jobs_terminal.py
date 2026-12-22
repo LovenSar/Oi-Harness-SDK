@@ -155,12 +155,28 @@ class JobTerminalNotificationTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertTrue(session.steers, "terminal job pushed no steer")
             text = session.steers[-1]["text"]
+            self.assertEqual(session.steers[-1]["text"], text)
             self.assertIn(job_id, text)
             self.assertIn("state=exited", text)
             self.assertIn("rc=7", text)
+            # 终态通知只是普通 steer，绝不能被边界 checker 当成取消指令。
+            self.assertFalse(session._job_interrupt_checker())
         finally:
             session.close()
             executor.jobs.cancel_all()
+
+    def test_only_explicit_interrupt_steer_requests_boundary_cancel(self) -> None:
+        session = ChatSession(
+            self.workspace, adapter=_FakeModel(), use_journal=False)
+        session.busy = True
+        try:
+            self.assertTrue(session.add_steer("normal guidance")["ok"])
+            self.assertFalse(session._job_interrupt_checker())
+            self.assertTrue(session.add_steer(
+                "stop after this boundary", interrupt=True)["ok"])
+            self.assertTrue(session._job_interrupt_checker())
+        finally:
+            session.close()
 
     @given(state=st.sampled_from(("exited", "timeout", "stopped")),
            rc=st.integers(min_value=0, max_value=127))
