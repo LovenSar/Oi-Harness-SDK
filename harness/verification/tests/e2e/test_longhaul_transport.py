@@ -122,7 +122,13 @@ def test_unavailable_endpoint_writes_rate_limit_exit_record(monkeypatch, tmp_pat
 def test_formal_run_with_model_rate_limit_exits_nonzero(monkeypatch, tmp_path):
     # The kernel retries a transient failure a bounded number of times, so the
     # endpoint sees more than one POST. The rate-limit classification must
-    # survive every attempt.
+    # survive every attempt. Pin the retry budget so the response sequence is
+    # independent of the production default, and skip backoff sleeps to keep
+    # the classification check fast and deterministic.
+    import oi_core.engine.loop as loop_module
+
+    monkeypatch.setenv("OI_MAX_TRANSIENT_RETRIES", "2")
+    monkeypatch.setattr(loop_module, "_model_retry_delay", lambda *_: 0.0)
     requests = _install_responses(monkeypatch, [
         {"data": [{"id": driver.DEFAULT_MODEL}]},
         _rate_limit("300"), _rate_limit("300"), _rate_limit("300"),
@@ -135,10 +141,10 @@ def test_formal_run_with_model_rate_limit_exits_nonzero(monkeypatch, tmp_path):
     termination = json.loads((tmp_path / "termination.json").read_text(encoding="utf-8"))
     assert termination["reason"] == "runtime_model_error"
     assert termination["error_kind"] == "rate_limit"
-    assert termination["request_attempts"] >= 1
+    assert termination["request_attempts"] == 3
     methods = [method for method, _, _ in requests]
     assert methods[0] == "GET"
-    assert methods.count("POST") >= 1
+    assert methods.count("POST") == 3
 
 
 def test_explicit_run_deadline_also_bounds_model_retry(monkeypatch, tmp_path):
