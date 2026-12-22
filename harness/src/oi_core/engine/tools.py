@@ -505,6 +505,66 @@ class ToolExecutionMixin:
         return ToolResult(call.id, call.name, "Error: tool execution failed",
                           "failed", safe, unknown)
 
+    def render_tool_call(self, call: ToolCall) -> str:
+        """A5：按工具注册的渲染方法生成调用预览。"""
+        presentation = getattr(self, "tool_presentation", None)
+        if presentation is None:
+            from ..tools.presentation import ToolPresentation
+            return ToolPresentation._default_call(call)
+        return presentation.render_call(call)
+
+    def render_tool_result(self, call: ToolCall, result: ToolResult) -> str:
+        """A5：按工具注册的渲染方法生成结果摘要。"""
+        presentation = getattr(self, "tool_presentation", None)
+        if presentation is None:
+            from ..tools.presentation import ToolPresentation
+            return ToolPresentation._default_result(call, result)
+        return presentation.render_result(call, result)
+
+    def _apply_tool_context_modifiers(self, calls: Sequence[ToolCall],
+                                      results: Sequence[ToolResult]
+                                      ) -> list[dict[str, Any]]:
+        """A5：工具执行后的上下文修正（contextModifier 等价物）。
+
+        返回需要追加到消息列表的附加消息；modifier 的状态更新累积在
+        ``self.tool_context_state``，失败只发事件不阻断主循环。
+        """
+        presentation = getattr(self, "tool_presentation", None)
+        if presentation is None or not presentation.has_context_modifiers():
+            return []
+        call_by_id = {call.id: call for call in calls}
+        state = getattr(self, "tool_context_state", None)
+        if not isinstance(state, dict):
+            state = {}
+            self.tool_context_state = state
+        appended: list[dict[str, Any]] = []
+        for result in results:
+            call = call_by_id.get(result.call_id) or ToolCall(
+                result.call_id, result.name, {})
+            view = {
+                "session_id": getattr(self, "session_id", ""),
+                "run_id": getattr(self, "run_id", ""),
+                "workspace": getattr(self, "workspace", ""),
+                "turn": getattr(self, "_turns_seen", 0),
+                "messages_count": len(getattr(self, "messages", []) or []),
+            }
+            view.update(state)
+            outcome = presentation.apply_context_modifiers(view, call, result)
+            for error in outcome.errors:
+                self._emit("tool_context_modifier_error", call_id=result.call_id,
+                           name=result.name, error=error)
+            patch = outcome.patch
+            if patch.state:
+                state.update(patch.state)
+            for message in patch.append_messages:
+                appended.append(dict(message))
+            if outcome.applied or patch.state or patch.append_messages:
+                self._emit("tool_context_modified", call_id=result.call_id,
+                           name=result.name, applied=outcome.applied,
+                           appended=len(patch.append_messages),
+                           state_keys=sorted(str(key) for key in patch.state))
+        return appended
+
     def _run_after_tool_hook(self, call: ToolCall, result: ToolResult) -> None:
         """观察类 after_tool 钩子的错误被吞掉，只记录事件。"""
         try:

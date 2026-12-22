@@ -495,6 +495,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         max_arbitrations: int = 1,
         prefetch_tasks: Mapping[str, Callable[[], Any]] | None = None,
         deps: RuntimeDeps | None = None,
+        tool_presentation: Any = None,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -652,6 +653,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.reasoning_effort = reasoning_effort
         self.messages = messages
         self.tool_specs = tool_specs
+        if tool_presentation is None:
+            from ..tools.presentation import default_presentation
+            tool_presentation = default_presentation()
+        self.tool_presentation = tool_presentation
+        self.tool_context_state: dict[str, Any] = {}
         self.hooks = effective_hooks
         self.session_id = session_id or (run_request.session_id if run_request else self._uuid_factory())
         self.task_id = task_id

@@ -19,6 +19,12 @@ from .model_schema import (
     model_schema_limit_keys,
     strip_model_limits,
 )
+from .presentation import (
+    ModifierOutcome,
+    ToolContextPatch,
+    ToolPresentation,
+    default_presentation,
+)
 from .shell_status import (
     is_abnormal_termination,
     parse_exit_code,
@@ -28,6 +34,8 @@ from .shell_status import (
 
 __all__ = [
     "TOOL_SPECS", "ToolCatalog", "ToolEffect", "ToolInputContract", "ToolSpec",
+    "ToolPresentation", "ToolContextPatch", "ModifierOutcome",
+    "default_presentation",
     "format_catalog", "micro_compactable_tool_names", "normalized_commands",
     "read_only_tool_names",
     "tool_input_json_schema",

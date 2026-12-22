@@ -1919,6 +1919,11 @@ class RunLoopMixin:
         if action == "break":
             return "break", status, error, error_kind, needs_followup
         self._append(result_messages)
+        apply_modifiers = getattr(self, "_apply_tool_context_modifiers", None)
+        if callable(apply_modifiers):
+            modifier_messages = apply_modifiers(calls, results)
+            if modifier_messages:
+                self._append(modifier_messages)
         # 工具结果边界：回填后、下一次模型请求前做检查点/收尾/预算阈值/
         # 打断判定；与轮首共用同一套检查函数。
         self._check_tool_result_boundary(turns)
