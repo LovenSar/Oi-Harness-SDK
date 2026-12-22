@@ -22,6 +22,7 @@ _EVENT_FIELDS = {
         "model_parallel_tool_calls", "model_supports_reasoning",
         "model_supports_streaming", "model_context_window_tokens",
         "model_max_output_tokens", "deadline_remaining_seconds",
+        "finalize_lead_seconds", "checkpoint_leads_seconds",
     }),
     "phase_timing": frozenset({
         "phase", "duration_seconds", "turn", "call_count", "compacted",
@@ -179,6 +180,7 @@ _INTEGER_FIELDS = {
         "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
         "max_output_continuations", "tool_registry_count",
         "model_context_window_tokens", "model_max_output_tokens",
+        "finalize_lead_seconds",
     }),
     "phase_timing": frozenset({"turn", "call_count"}),
     "budget_snapshot": frozenset({
@@ -318,6 +320,11 @@ def _safe_field(kind: str, key: str, value: Any) -> Any:
         return value if type(value) is bool else _DROP
     if kind == "runtime_config" and key == "deadline_remaining_seconds":
         return _safe_seconds(value, maximum=_MAX_RUNTIME_DEADLINE_SECONDS)
+    if kind == "runtime_config" and key == "checkpoint_leads_seconds":
+        if type(value) not in (list, tuple) or len(value) > 16:
+            return _DROP
+        leads = [_safe_integer(item) for item in value]
+        return _DROP if any(item is _DROP for item in leads) else leads
     if kind == "model_retry" and key == "delay_seconds":
         return _safe_seconds(value)
     if kind == "phase_timing" and key == "duration_seconds":

@@ -1,12 +1,17 @@
 """终态诊断事件与 SQLite 运行状态回归测试。"""
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
+from oi_core.contracts import ToolCall
 from oi_core.policy import AllowAllPolicy
 from oi_core import (
     AgentRuntime,
@@ -105,6 +110,87 @@ class DiagnosticPersistenceTests(unittest.TestCase):
                 self.assertEqual(result.status.value, "completed")
             finally:
                 self._close_store(store)
+
+    def test_boundary_prompt_event_and_leads_persist_in_sqlite(self):
+        class _ToolThenDoneModel:
+            output_token_limit = 80
+
+            def __init__(self):
+                self.calls = 0
+
+            def complete(self, messages):
+                return self.complete_with_context(messages, None)
+
+            def complete_with_context(self, _messages, _request_context):
+                self.calls += 1
+                if self.calls == 1:
+                    return ModelResponse(
+                        text="",
+                        tool_calls=(ToolCall("c1", "bash", {"command": "echo ok"}),),
+                        history_items=({"role": "assistant", "content": ""},),
+                    )
+                return ModelResponse(
+                    text="done", tool_calls=(),
+                    history_items=({"role": "assistant", "content": "done"},),
+                )
+
+            @staticmethod
+            def estimate_request_tokens(messages, max_output_tokens=0):
+                raw = json.dumps(list(messages), ensure_ascii=False,
+                                 separators=(",", ":")).encode("utf-8")
+                return len(raw) + 16 + max_output_tokens
+
+            @staticmethod
+            def format_tool_results(_results):
+                return ({"role": "user", "content": "ok"},)
+
+        class _SlowTools:
+            @staticmethod
+            def execute(_call):
+                time.sleep(0.4)
+                return "ok"
+
+        with tempfile.TemporaryDirectory() as directory:
+            store, path = self._store(directory)
+            try:
+                store.create_session(
+                    "s", {}, initial_messages=[{"role": "user", "content": "test"}]
+                )
+                with mock.patch.dict(os.environ, {
+                    "OI_FINAL_ANSWER_LEAD_SECONDS": "1",
+                    "OI_CHECKPOINT_LEADS_SECONDS": "",
+                    "OI_CHECKPOINT_LEAD_SECONDS": "0",
+                }):
+                    runtime = AgentRuntime(
+                        _ToolThenDoneModel(), _SlowTools(),
+                        [{"role": "user", "content": "test"}],
+                        policy=AllowAllPolicy(), journal=store, session_id="s",
+                        deadline=time.monotonic() + 1.2, diagnostics=True,
+                    )
+                    result = runtime.run()
+                with closing(sqlite3.connect(path)) as db:
+                    rows = list(db.execute(
+                        "SELECT kind, payload_json FROM events "
+                        "WHERE run_id=? ORDER BY sequence", (runtime.run_id,),
+                    ))
+            finally:
+                self._close_store(store)
+
+        self.assertEqual(result.status.value, "completed")
+        boundary = [
+            json.loads(payload) for kind, payload in rows
+            if kind == "boundary_prompt_injected"
+        ]
+        self.assertEqual(
+            [item.get("prompt") for item in boundary], ["deadline_wrapup"])
+        self.assertGreaterEqual(int(boundary[0].get("seconds_left", -1)), 0)
+        configs = [
+            json.loads(payload) for kind, payload in rows
+            if kind == "runtime_config"
+        ]
+        self.assertEqual(len(configs), 1)
+        self.assertEqual(configs[0].get("finalize_lead_seconds"), 1)
+        self.assertEqual(configs[0].get("checkpoint_leads_seconds"), [])
 
     def test_lifecycle_hook_still_runs_without_journal(self):
         observed = []
