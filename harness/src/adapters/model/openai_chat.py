@@ -330,8 +330,30 @@ def _stream_error_from_payload(
     )
 
 
+def _chunk_has_final_output(chunk: Mapping[str, Any]) -> bool:
+    """Whether a streamed chunk contains answer text or tool-call data.
+
+    Reasoning deltas are shown to the UI but never committed to assistant
+    history.  A transient stream error after reasoning-only output can
+    therefore be replayed safely; content or tool-call deltas cannot.
+    """
+    for choice in chunk.get("choices") or []:
+        if not isinstance(choice, Mapping):
+            continue
+        delta = choice.get("delta") or {}
+        if not isinstance(delta, Mapping):
+            continue
+        if delta.get("content") or delta.get("tool_calls"):
+            return True
+    return False
+
+
 class OpenAIChatAdapter:
     """One request per call; streams deltas while assembling a ModelResponse."""
+
+    # Mid-stream SSE errors are replayed here when no final output was emitted.
+    # Subclasses with a different event schema must opt out.
+    supports_midstream_replay = True
 
     def __init__(self, *, base_url: str | None = None, model: str | None = None,
                  api_key: str | None = None, timeout: float | None = None,
@@ -849,6 +871,8 @@ class OpenAIChatAdapter:
                 timing["request_bytes"] = len(body_bytes)
 
             started_yielding = False
+            emitted_output = False
+            retry_requested = False
             response: Any = None
             try:
                 _report_observation(
@@ -940,34 +964,74 @@ class OpenAIChatAdapter:
                                 chunk = loads(data)
                             except ValueError:
                                 if event_type == "error":
-                                    raise _stream_error_from_payload(
+                                    if not self.supports_midstream_replay:
+                                        raise _stream_error_from_payload(
+                                            stripped,
+                                            emitted_partial=started_yielding,
+                                            request_attempts=attempt,
+                                        )
+                                    err = _stream_error_from_payload(
                                         stripped,
-                                        emitted_partial=started_yielding,
+                                        emitted_partial=emitted_output,
                                         request_attempts=attempt,
                                     )
+                                    self._handle_retry_or_raise(
+                                        err,
+                                        attempt_index=attempt_index,
+                                        cancel_event=effective_cancel,
+                                        deadline=deadline,
+                                        reserve=reserve,
+                                    )
+                                    retry_requested = True
+                                    break
                                 continue
                             if event_type == "error" and isinstance(chunk, Mapping):
                                 if "error" not in chunk and chunk.get("type") != "error":
                                     chunk = {"type": "error", "error": chunk}
+                            if (
+                                self.supports_midstream_replay
+                                and isinstance(chunk, Mapping)
+                                and chunk.get("error") is not None
+                            ):
+                                err = _stream_error_from_payload(
+                                    chunk["error"],
+                                    emitted_partial=emitted_output,
+                                    request_attempts=attempt,
+                                )
+                                self._handle_retry_or_raise(
+                                    err,
+                                    attempt_index=attempt_index,
+                                    cancel_event=effective_cancel,
+                                    deadline=deadline,
+                                    reserve=reserve,
+                                )
+                                retry_requested = True
+                                break
                             if isinstance(chunk, Mapping):
+                                if _chunk_has_final_output(chunk):
+                                    emitted_output = True
                                 started_yielding = True
                                 yield chunk
 
-                        if self._was_interrupted(response):
-                            raise ModelRequestError(
-                                "request cancelled by user",
-                                kind=ModelErrorKind.UNKNOWN,
-                                retryable=False,
-                                request_attempts=attempt,
-                            )
-                        if timing is not None:
-                            if "first_byte_at" not in timing:
-                                timing["first_byte_at"] = time.monotonic()
-                            timing["ended_at"] = time.monotonic()
-                        return
+                        if not retry_requested:
+                            if self._was_interrupted(response):
+                                raise ModelRequestError(
+                                    "request cancelled by user",
+                                    kind=ModelErrorKind.UNKNOWN,
+                                    retryable=False,
+                                    request_attempts=attempt,
+                                )
+                            if timing is not None:
+                                if "first_byte_at" not in timing:
+                                    timing["first_byte_at"] = time.monotonic()
+                                timing["ended_at"] = time.monotonic()
+                            return
                     finally:
                         self._untrack_response(response)
                         self._consume_interrupted(response)
+                if retry_requested:
+                    yield {"__retry_reset__": True}
+                    continue
             except ModelRequestError:
                 if timing is not None and "error" not in timing:
                     timing["error_at"] = time.monotonic()
@@ -1236,6 +1300,22 @@ class OpenAIChatAdapter:
             for chunk in self._stream_chunks(stream_payload, cancel_event=cancel_event):
                 chunk_received_at = time.monotonic()
                 self._raise_if_cancelled(cancel_event, request_attempts=self._current_attempts())
+                if chunk.get("__retry_reset__"):
+                    # 适配器在流中途瞬态失败后重放请求：丢弃上一尝试的
+                    # 临时推理/文本/工具片段，只保留重试后的完整回复。
+                    text_parts.clear()
+                    reasoning_parts.clear()
+                    calls.clear()
+                    call_id_to_index.clear()
+                    started_tool_blocks.clear()
+                    named_tool_blocks.clear()
+                    last_tool_index = None
+                    next_tool_index = 0
+                    usage.clear()
+                    finish_reason = ""
+                    first_chunk_at = None
+                    emitted_partial = False
+                    continue
                 if "__blocking__" in chunk:
                     elapsed = time.monotonic() - started
                     self.last_payload = chunk["__blocking__"]

@@ -219,6 +219,8 @@ class _BufferedResponse:
 class AnthropicMessagesAdapter(OpenAIChatAdapter):
     """Kernel adapter for the Anthropic Messages protocol."""
 
+    supports_midstream_replay = False
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.endpoint = "/messages"

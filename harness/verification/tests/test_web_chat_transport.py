@@ -165,6 +165,22 @@ def web_chat_server():
                            b'{"error":{"message":"maximum context length is 8192 tokens"}}')
                 return
 
+            if self.path == "/sse-error-after-reasoning/v1/chat/completions":
+                n = self._bump(self.path)
+                if n == 1:
+                    self._send(200, "text/event-stream", (
+                        b'data: {"choices":[{"delta":{"reasoning_content":"first thought"}}]}\n\n'
+                        b'data: {"error":{"type":"server_error","message":"Endpoint is unavailable"}}\n\n'
+                    ))
+                    return
+                self._send(200, "text/event-stream", (
+                    b'data: {"choices":[{"delta":{"reasoning_content":"second thought"}}]}\n\n'
+                    b'data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\n'
+                    b'data: {"usage":{"prompt_tokens":11,"completion_tokens":4}}\n\n'
+                    b'data: [DONE]\n\n'
+                ))
+                return
+
             if self.path == "/sse-error-after-partial/v1/chat/completions":
                 self._bump(self.path)
                 self._send(200, "text/event-stream", (
@@ -573,6 +589,24 @@ def test_openai_midstream_sse_error_and_partial_drop(web_chat_server):
         assert exc_info.value.kind is ModelErrorKind.SERVER
         assert exc_info.value.retryable is False
         assert state["attempts"]["/sse-error-after-partial/v1/chat/completions"] == 1
+
+        # Reasoning-only output is not committed; a transient server error
+        # mid-stream must be replayed without keeping the failed attempt's text.
+        retry_deltas: list[tuple[str, str]] = []
+        retry_adapter = OpenAIChatAdapter(
+            base_url=base + "/sse-error-after-reasoning/v1",
+            model="m",
+            stream=True,
+            max_attempts=3,
+            on_delta=lambda s, t: retry_deltas.append((s, t)),
+        )
+        retry_resp = retry_adapter.complete([{"role": "user", "content": "x"}])
+        assert retry_resp.text == "recovered"
+        assert retry_resp.reasoning == "second thought"
+        assert retry_resp.request_attempts == 2
+        assert state["attempts"]["/sse-error-after-reasoning/v1/chat/completions"] == 2
+        assert retry_deltas[-2:] == [("reasoning", "second thought"),
+                                     ("content", "recovered")]
 
         # Context-limit error inside SSE frame maps to CONTEXT_LIMIT.
         ctx_adapter = OpenAIChatAdapter(
