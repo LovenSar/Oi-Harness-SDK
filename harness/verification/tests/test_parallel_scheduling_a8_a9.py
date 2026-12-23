@@ -1,15 +1,20 @@
 """A8 并发调度（默认并行度≥10）与 A9 兄弟失败取消语义。"""
 from __future__ import annotations
 
+import os
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.contracts import ModelResponse, RunStatus, ToolCall, ToolResult
 from oi_core.engine import AgentRuntime
 from oi_core.engine import tools as tools_module
 from oi_core.policy import AllowAllPolicy
-from oi_core.tools import ToolEffect, ToolSpec
+from oi_core.tools import TOOL_SPECS, ToolEffect, ToolSpec
 
 
 PROBE = ToolSpec("probe", required=("q",), read_only=True, parallel_safe=True,
@@ -134,6 +139,24 @@ class SiblingCancelSemanticsTests(unittest.TestCase):
         spec = PROBE
         result = ToolResult("c1", "probe", "", "failed", "timeout")
         self.assertFalse(tools_module.ToolExecutionMixin._cancels_siblings(spec, result))
+
+    def test_write_file_path_escape_has_clean_exit_and_keeps_siblings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"TMPDIR": ""}):
+            root = Path(tmp) / "ws"
+            root.mkdir()
+            executor = WebToolExecutor(root)
+            result = executor.execute(ToolCall(
+                "c1", "write_file",
+                {"path": "../escape.txt", "content": "must not be written"}))
+            self.assertFalse((root.parent / "escape.txt").exists())
+        self.assertEqual(result.status, "failed")
+        self.assertIn("path escapes workspace", result.error)
+        self.assertEqual(result.exit_code, 2)
+        self.assertFalse(result.side_effect_unknown)
+        # 路径越界是写入前的确定性拒绝，不得按“副作用未知”取消同批兄弟调用。
+        self.assertFalse(tools_module.ToolExecutionMixin._cancels_siblings(
+            TOOL_SPECS["write_file"], result))
 
 
 if __name__ == "__main__":

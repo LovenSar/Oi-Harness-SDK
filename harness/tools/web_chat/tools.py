@@ -272,9 +272,10 @@ def _run_process_argv(argv: list[str], shell: bool, cwd: Path, timeout: int,
                 timed_out, cancelled)
 
 
-def _fail(call: ToolCall, error: str, status: str = "failed") -> ToolResult:
+def _fail(call: ToolCall, error: str, status: str = "failed",
+          *, exit_code: int | None = None) -> ToolResult:
     return ToolResult(call_id=call.id, name=call.name, output="",
-                      status=status, error=error)
+                      status=status, error=error, exit_code=exit_code)
 
 
 def _clip(text: str, limit: int = OUTPUT_LIMIT, tail: int = OUTPUT_TAIL) -> str:
@@ -453,7 +454,12 @@ class WebToolExecutor:
     def _write_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
         if not self.allow_write:
             return _fail(call, "writes are disabled", "rejected")
-        path = self._resolve(args.get("path"))
+        try:
+            path = self._resolve(args.get("path"))
+        except ValueError as exc:
+            # 路径越界在写入前就被拒绝，种子数据没碰过；给确定性退出码，
+            # 避免被 A9 当成副作用未知的写失败去取消同批其他 write_file。
+            return _fail(call, f"ValueError: {exc}", exit_code=2)
         content = args.get("content")
         if not isinstance(content, str):
             return _fail(call, "content must be a string")
