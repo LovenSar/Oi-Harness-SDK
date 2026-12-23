@@ -20,6 +20,7 @@ import functools
 import importlib.util
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -28,8 +29,130 @@ from typing import Any, Callable, Mapping
 from oi_core import ToolHookDecision
 
 FOLDER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)-(CVE-\d{4}-\d{4,})$")
-PACK_COMMAND_RE = re.compile(r"final_pack\.py\s+pack\b")
 FEEDBACK_LIMIT = 950
+_SHELL_CONTROL_CHARS = ";&|()"
+_SHELL_WRAPPERS = {"bash", "sh", "zsh", "dash"}
+
+
+def _heredoc_delimiters(line: str) -> list[tuple[str, bool]]:
+    """提取一行中未处于引号内的 heredoc 结束符，返回（结束符，是否剥制表符）。"""
+    try:
+        tokens = shlex.split(line, posix=True)
+    except ValueError:
+        return []
+    specs: list[tuple[str, bool]] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token.startswith("<<") or token.startswith("<<<"):
+            i += 1
+            continue
+        if token in {"<<", "<<-"}:
+            if i + 1 >= len(tokens):
+                break
+            delimiter = tokens[i + 1]
+            strip_tabs = token == "<<-"
+            i += 2
+        else:
+            raw = token[2:]
+            strip_tabs = raw.startswith("-")
+            delimiter = raw[1:] if strip_tabs else raw
+            i += 1
+        if delimiter:
+            specs.append((delimiter, strip_tabs))
+    return specs
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """移除 heredoc 正文，避免文档里的 ``final_pack.py pack`` 字样被误判为执行。"""
+    lines = command.splitlines(keepends=True)
+    kept: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        idx += 1
+        kept.append(line)
+        for delimiter, strip_tabs in _heredoc_delimiters(line):
+            while idx < len(lines):
+                candidate = lines[idx].rstrip("\r\n")
+                idx += 1
+                if strip_tabs:
+                    candidate = candidate.lstrip("\t")
+                if candidate == delimiter:
+                    break
+    return "".join(kept)
+
+
+def _strip_shell_comment(line: str) -> str:
+    """截断未加引号且位于词首的 ``#`` 注释，保留 URL 中的 ``#``。"""
+    quote: str | None = None
+    escaped = False
+    for idx, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote is not None:
+            if char == quote:
+                quote = None
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            continue
+        if char == "#" and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx]
+    return line
+
+
+def _shell_tokens(line: str) -> list[str]:
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=_SHELL_CONTROL_CHARS)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return line.split()
+
+
+def _segment_invokes_pack(tokens: list[str]) -> bool:
+    """判断单个简单命令是否真的把 ``pack`` 传给 final_pack.py。"""
+    if not tokens:
+        return False
+    command_name = os.path.basename(tokens[0]).lstrip("`")
+    if command_name in _SHELL_WRAPPERS:
+        for idx, token in enumerate(tokens[1:], 1):
+            if (token.startswith("-") and not token.startswith("--")
+                    and "c" in token and idx + 1 < len(tokens)):
+                if _has_pack_invocation(tokens[idx + 1]):
+                    return True
+    for idx, token in enumerate(tokens):
+        if os.path.basename(token) != "final_pack.py":
+            continue
+        if idx + 1 >= len(tokens) or tokens[idx + 1] != "pack":
+            continue
+        if idx == 0 or any(
+                os.path.basename(prev).lstrip("`(").startswith("python")
+                for prev in tokens[:idx]):
+            return True
+    return False
+
+
+def _has_pack_invocation(command: str) -> bool:
+    """只在命令的真实执行位置识别 pack，忽略 heredoc、注释和普通参数文本。"""
+    cleaned = _strip_heredoc_bodies(command)
+    cleaned = cleaned.replace("\\\r\n", " ").replace("\\\n", " ")
+    for raw_line in cleaned.splitlines():
+        line = _strip_shell_comment(raw_line)
+        segment: list[str] = []
+        for token in _shell_tokens(line) + [";"]:
+            if token and all(char in _SHELL_CONTROL_CHARS for char in token):
+                if _segment_invokes_pack(segment):
+                    return True
+                segment = []
+            else:
+                segment.append(token)
+    return False
 
 
 @functools.lru_cache(maxsize=1)
@@ -149,7 +272,7 @@ class FinalPackGuard:
             return ToolHookDecision(True)
         arguments: Mapping[str, Any] = getattr(context, "arguments", {}) or {}
         command = str(arguments.get("command") or "")
-        if not PACK_COMMAND_RE.search(command):
+        if not _has_pack_invocation(command):
             return ToolHookDecision(True)
         problems = self._submission_problems(require_dirs=True, require_zip=False)
         if problems:
