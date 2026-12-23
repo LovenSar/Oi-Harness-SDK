@@ -177,6 +177,19 @@ class ShellJobTests(unittest.TestCase):
         finally:
             executor.jobs.cancel_all()
 
+    def test_job_preserves_custom_path_marker(self) -> None:
+        marker = "oi_path_probe_job_7c1f"
+        bin_dir = self.workspace / marker
+        bin_dir.mkdir()
+        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            job_id = self._start(
+                'case "$PATH" in *oi_path_probe_job_7c1f*) '
+                'echo PATH_HAS_MARKER;; *) echo PATH_MISSING;; esac')
+            result = self._wait(job_id)
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertIn("PATH_HAS_MARKER", result.output)
+
 
 if __name__ == "__main__":
     unittest.main()

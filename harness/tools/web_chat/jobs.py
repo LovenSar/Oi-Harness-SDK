@@ -183,7 +183,8 @@ class ShellJobManager:
                 options["stdin"] = subprocess.PIPE
                 options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             else:
-                argv = [bash or "/bin/sh", "-l", str(wrapper_path)]
+                # 不用 -l：登录 shell 会覆盖调用方 PATH，使自定义工具目录前缀失效。
+                argv = [bash or "/bin/sh", str(wrapper_path)]
                 options["start_new_session"] = True
             process = subprocess.Popen(argv, **options)
         except Exception as exc:

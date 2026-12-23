@@ -1212,6 +1212,35 @@ class BashToolTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertIn("alive", result.output)
 
+    @unittest.skipIf(os.name == "nt", "POSIX bash argv only")
+    def test_bash_uses_non_login_shell_to_preserve_path(self):
+        with _temp_dir() as tmp, patch(
+                "harness.tools.web_chat.tools._run_process_argv",
+                return_value=(b"ok", b"", 0, False, False)) as run:
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall("c1", "bash", {"command": "echo ok"}))
+        self.assertEqual(result.status, "completed")
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[0], _bash_executable())
+        self.assertNotIn("-l", argv)
+
+    def test_bash_preserves_custom_path_marker(self):
+        if os.name == "nt" and _bash_executable() is None:
+            self.skipTest("no bash installed, cannot verify PATH semantics")
+        marker = "oi_path_probe_7c1f"
+        with _temp_dir() as tmp:
+            bin_dir = Path(tmp) / marker
+            bin_dir.mkdir()
+            env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+            with patch.dict(os.environ, env, clear=False):
+                executor = WebToolExecutor(Path(tmp))
+                result = executor.execute(ToolCall(
+                    "c1", "bash", {"command":
+                        'case "$PATH" in *oi_path_probe_7c1f*) '
+                        'echo PATH_HAS_MARKER;; *) echo PATH_MISSING;; esac'}))
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertIn("PATH_HAS_MARKER", result.output)
+
     def test_timeout_appends_timeout_marker_after_partial_output(self):
         if os.name == "nt" and _bash_executable() is None:
             self.skipTest("no bash installed, cannot verify POSIX semantics")

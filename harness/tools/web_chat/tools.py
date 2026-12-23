@@ -169,7 +169,9 @@ def _run_process(command: str, cwd: Path, timeout: int, bash: str | None,
             argv, shell = [sys.executable, "-c", WINDOWS_SHELL_GATE, bash,
                            f'. "{script_arg}"'], False
         elif bash:
-            argv, shell = [bash, "-l", str(script)], False
+            # 登录 shell 会重新读取 /etc/profile 并覆盖调用方 PATH，导致预先注入的
+            # 自定义工具目录（如题目 docker 包装）失效；直接运行脚本以保留子进程环境。
+            argv, shell = [bash, str(script)], False
         else:
             argv, shell = ["/bin/sh", str(script)], False
         return _run_process_argv(argv, shell, cwd, timeout, cancel)
