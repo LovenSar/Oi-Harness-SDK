@@ -422,9 +422,12 @@ class WebToolExecutor:
                               status="cancelled", error="cancelled by user")
         if timed_out:
             marker = f"[TIMEOUT {timeout}s]"
+            # 进程树已被确认终止；用 GNU timeout 的 124 给出确定性退出码，
+            # 避免 A9 把“超时被杀”当作副作用未知而取消同批独立兄弟调用。
             return ToolResult(call_id=call.id, name=call.name,
                               output=body + "\n" + marker if body else marker,
-                              status="failed", error=f"timeout after {timeout}s")
+                              status="failed", error=f"timeout after {timeout}s",
+                              exit_code=124)
         if code != 0:
             marker = f"[exit {code}]" if type(code) is int else "[exit -1]"
             return ToolResult(call_id=call.id, name=call.name,

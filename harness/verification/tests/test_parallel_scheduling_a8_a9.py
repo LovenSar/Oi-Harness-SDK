@@ -158,6 +158,22 @@ class SiblingCancelSemanticsTests(unittest.TestCase):
         self.assertFalse(tools_module.ToolExecutionMixin._cancels_siblings(
             TOOL_SPECS["write_file"], result))
 
+    def test_bash_timeout_has_deterministic_exit_code_and_keeps_siblings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "harness.tools.web_chat.tools._run_process",
+                return_value=(b"partial", b"", -9, True, False)):
+            executor = WebToolExecutor(Path(tmp))
+            result = executor.execute(ToolCall(
+                "c1", "bash", {"command": "sleep 5", "timeout": 1}))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("[TIMEOUT 1s]", result.output)
+        self.assertEqual(result.error, "timeout after 1s")
+        self.assertEqual(result.exit_code, 124)
+        self.assertFalse(result.side_effect_unknown)
+        # 超时进程树已确认终止，确定性退出码不得触发 A9 同批兄弟取消。
+        self.assertFalse(tools_module.ToolExecutionMixin._cancels_siblings(
+            TOOL_SPECS["bash"], result))
+
 
 if __name__ == "__main__":
     unittest.main()
