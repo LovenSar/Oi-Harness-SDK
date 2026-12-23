@@ -268,9 +268,12 @@ class FinalPackGuard:
 
     # ---- 内核钩子 -----------------------------------------------------
     def before_tool(self, context: Any) -> ToolHookDecision:
-        if getattr(context, "tool_name", "") != "bash":
+        tool_name = getattr(context, "tool_name", "")
+        if tool_name not in {"bash", "job"}:
             return ToolHookDecision(True)
         arguments: Mapping[str, Any] = getattr(context, "arguments", {}) or {}
+        if tool_name == "job" and str(arguments.get("action") or "") != "start":
+            return ToolHookDecision(True)
         command = str(arguments.get("command") or "")
         if not _has_pack_invocation(command):
             return ToolHookDecision(True)
