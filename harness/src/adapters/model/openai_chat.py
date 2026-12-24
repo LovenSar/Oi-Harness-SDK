@@ -330,28 +330,11 @@ def _stream_error_from_payload(
     )
 
 
-def _chunk_has_final_output(chunk: Mapping[str, Any]) -> bool:
-    """Whether a streamed chunk contains answer text or tool-call data.
-
-    Reasoning deltas are shown to the UI but never committed to assistant
-    history.  A transient stream error after reasoning-only output can
-    therefore be replayed safely; content or tool-call deltas cannot.
-    """
-    for choice in chunk.get("choices") or []:
-        if not isinstance(choice, Mapping):
-            continue
-        delta = choice.get("delta") or {}
-        if not isinstance(delta, Mapping):
-            continue
-        if delta.get("content") or delta.get("tool_calls"):
-            return True
-    return False
-
-
 class OpenAIChatAdapter:
     """One request per call; streams deltas while assembling a ModelResponse."""
 
-    # Mid-stream SSE errors are replayed here when no final output was emitted.
+    # Mid-stream transient SSE errors are replayed here; the kernel resets its
+    # assembler and discards prestarted read-only tools on stream_reset.
     # Subclasses with a different event schema must opt out.
     supports_midstream_replay = True
 
@@ -871,7 +854,6 @@ class OpenAIChatAdapter:
                 timing["request_bytes"] = len(body_bytes)
 
             started_yielding = False
-            emitted_output = False
             retry_requested = False
             response: Any = None
             try:
@@ -995,7 +977,7 @@ class OpenAIChatAdapter:
                             ):
                                 err = _stream_error_from_payload(
                                     chunk["error"],
-                                    emitted_partial=emitted_output,
+                                    emitted_partial=False,
                                     request_attempts=attempt,
                                 )
                                 self._handle_retry_or_raise(
@@ -1008,8 +990,6 @@ class OpenAIChatAdapter:
                                 retry_requested = True
                                 break
                             if isinstance(chunk, Mapping):
-                                if _chunk_has_final_output(chunk):
-                                    emitted_output = True
                                 started_yielding = True
                                 yield chunk
 
@@ -1030,6 +1010,9 @@ class OpenAIChatAdapter:
                         self._untrack_response(response)
                         self._consume_interrupted(response)
                 if retry_requested:
+                    # 已输出的文本/工具片段可能已进入内核装配器或提前起跑只读
+                    # 工具；重放前先通知内核清空装配状态并废弃这些槽位。
+                    _emit_model_event("stream_reset")
                     yield {"__retry_reset__": True}
                     continue
             except ModelRequestError:

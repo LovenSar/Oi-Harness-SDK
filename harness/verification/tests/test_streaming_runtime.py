@@ -321,8 +321,30 @@ class OpenAIStreamingEventTests(unittest.TestCase):
         self.assertEqual(assembler.text, "hello")
         self.assertEqual(assembler.reasoning, "想")
 
+        # reset 丢弃失败尝试的文本/推理/工具块，重放后可重新装配。
+        assembler.reset()
+        self.assertEqual(assembler.text, "")
+        self.assertEqual(assembler.reasoning, "")
+        self.assertEqual(assembler.ready_calls, ())
+        self.assertEqual(assembler.tool_blocks(), ())
+        assembler.feed_text("retry")
+        self.assertEqual(assembler.text, "retry")
+
 
 class RuntimeStreamingIntegrationTests(unittest.TestCase):
+    def test_stream_reset_clears_assembler_and_emits_event(self) -> None:
+        runtime = _runtime(StreamingFakeModel(), StreamingTools())
+        assembler = IncrementalResponseAssembler(tool_specs=SPECS)
+        assembler.feed_text("stale-partial")
+        runtime._current_assembler = assembler
+        events: list[RuntimeEvent] = []
+        runtime.add_event_listener(events.append)
+
+        runtime._on_model_stream_event(ModelEvent("stream_reset"))
+
+        self.assertEqual(assembler.text, "")
+        self.assertIn("model_stream_reset", [event.kind for event in events])
+
     def test_readonly_tool_starts_before_model_response_returns(self) -> None:
         gate = threading.Event()
         model = StreamingFakeModel(gate=gate, midstream_wait=True)

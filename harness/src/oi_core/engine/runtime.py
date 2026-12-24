@@ -814,8 +814,17 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
 
     def _on_model_stream_event(self, event: ModelEvent) -> None:
         """适配器流式回调入口：把原始增量喂给当前装配器。"""
+        if not isinstance(event, ModelEvent):
+            return
+        if event.kind == "stream_reset":
+            assembler = self._current_assembler
+            if assembler is not None:
+                assembler.reset()
+            self._discard_prestarted_tools("stream_reset")
+            self._emit("model_stream_reset")
+            return
         assembler = self._current_assembler
-        if not isinstance(event, ModelEvent) or assembler is None:
+        if assembler is None:
             return
         if event.kind == "text_delta":
             assembler.feed_text(event.text)

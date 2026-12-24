@@ -712,7 +712,7 @@ class Message:
 
 _MODEL_EVENT_KINDS = frozenset({
     "text_delta", "reasoning_delta", "tool_delta", "tool_ready",
-    "block_done", "response", "usage", "incomplete",
+    "block_done", "response", "usage", "incomplete", "stream_reset",
 })
 
 

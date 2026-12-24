@@ -739,6 +739,16 @@ class IncrementalResponseAssembler:
             except Exception:
                 pass
 
+    def reset(self) -> None:
+        """丢弃流中途失败尝试已装配的增量，供适配器重放前调用。"""
+        self._text.clear()
+        self._reasoning.clear()
+        self._blocks.clear()
+        self._ready.clear()
+        self._usage.clear()
+        self._finish_reason = ""
+        self._finished = False
+
     def feed_text(self, delta: str) -> None:
         if not isinstance(delta, str) or not delta:
             return

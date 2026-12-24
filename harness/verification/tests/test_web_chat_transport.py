@@ -182,10 +182,19 @@ def web_chat_server():
                 return
 
             if self.path == "/sse-error-after-partial/v1/chat/completions":
-                self._bump(self.path)
+                n = self._bump(self.path)
+                if n == 1:
+                    self._send(200, "text/event-stream", (
+                        b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+                        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",'
+                        b'"function":{"name":"read_file","arguments":"{\\"path\\":\\"a\\"}"}}]}}]}\n\n'
+                        b'data: {"error":{"type":"server_error","message":"upstream reset","code":500}}\n\n'
+                    ))
+                    return
                 self._send(200, "text/event-stream", (
-                    b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
-                    b'data: {"error":{"type":"server_error","message":"upstream reset","code":500}}\n\n'
+                    b'data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\n'
+                    b'data: {"usage":{"prompt_tokens":11,"completion_tokens":4}}\n\n'
+                    b'data: [DONE]\n\n'
                 ))
                 return
 
@@ -574,7 +583,8 @@ def test_openai_413_and_context_limit_not_retried(web_chat_server):
 def test_openai_midstream_sse_error_and_partial_drop(web_chat_server):
     base, state = web_chat_server
     with patch("urllib.request.getproxies", return_value={}):
-        # Mid-stream {"error": ...} after partial output is wrapped and not retried.
+        # Mid-stream transient {"error": ...} after partial content/tool deltas
+        # is replayed; only the recovered attempt is committed.
         deltas: list[tuple[str, str]] = []
         adapter = OpenAIChatAdapter(
             base_url=base + "/sse-error-after-partial/v1",
@@ -583,12 +593,11 @@ def test_openai_midstream_sse_error_and_partial_drop(web_chat_server):
             max_attempts=3,
             on_delta=lambda s, t: deltas.append((s, t)),
         )
-        with pytest.raises(ModelRequestError) as exc_info:
-            adapter.complete([{"role": "user", "content": "x"}])
-        assert deltas == [("content", "partial")]
-        assert exc_info.value.kind is ModelErrorKind.SERVER
-        assert exc_info.value.retryable is False
-        assert state["attempts"]["/sse-error-after-partial/v1/chat/completions"] == 1
+        resp = adapter.complete([{"role": "user", "content": "x"}])
+        assert resp.text == "recovered"
+        assert resp.request_attempts == 2
+        assert deltas[-1] == ("content", "recovered")
+        assert state["attempts"]["/sse-error-after-partial/v1/chat/completions"] == 2
 
         # Reasoning-only output is not committed; a transient server error
         # mid-stream must be replayed without keeping the failed attempt's text.
