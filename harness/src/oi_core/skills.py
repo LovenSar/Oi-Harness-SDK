@@ -273,7 +273,7 @@ def _unique_roots(root: Path, roots: list[Path] | None) -> list[Path]:
     return unique
 
 
-def _skill_files(roots: list[Path]) -> list[Path]:
+def _skill_files(roots: list[Path], *, confined: bool = False) -> list[Path]:
     found: list[Path] = []
     seen: set[str] = set()
     for root in roots:
@@ -281,8 +281,12 @@ def _skill_files(roots: list[Path]) -> list[Path]:
             continue
         for path in sorted(root.glob("*/" + _SKILL_FILE)):
             try:
-                key = str(path.resolve())
-            except OSError:
+                resolved = path.resolve()
+                if confined and (resolved != path or not resolved.is_file()
+                                 or resolved.stat().st_size > 1024 * 1024):
+                    continue
+                key = str(resolved)
+            except (OSError, RuntimeError):
                 continue
             if key in seen:
                 continue
@@ -540,15 +544,18 @@ def _card(meta, name, rendered, source):
 
 def select_skill_cards(task: dict, root: Path, limit: int = 2, *,
                        roots: list[Path] | None = None, arguments: str | None = None,
-                       names: tuple[str, ...] = (), fallback: bool = True) -> list[SkillCard]:
+                       names: tuple[str, ...] = (), fallback: bool = True,
+                       confined: bool = False) -> list[SkillCard]:
     """Keep full rendered bodies until request assembly so clipping is measurable."""
     text = _task_text(task)
     scored = []
     explicit = {}
-    for path in _skill_files(_unique_roots(root, roots)):
+    for path in _skill_files(_unique_roots(root, roots), confined=confined):
+        if names and path.parent.name not in names:
+            continue
         try:
             raw = path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeError):
             continue
         meta, body = parse_frontmatter(raw)
         name = meta.get("name") or path.parent.name
@@ -561,8 +568,6 @@ def select_skill_cards(task: dict, root: Path, limit: int = 2, *,
             if phrase and phrase in text:
                 score += 1
         if names:
-            if path.parent.name not in names:
-                continue
             score = 1
         if score:
             rendered = substitute_arguments(
@@ -577,7 +582,7 @@ def select_skill_cards(task: dict, root: Path, limit: int = 2, *,
                 scored.append((score, name, _card(meta, name, rendered, "auto")))
     if names:
         return [explicit[key] for key in names if key in explicit][:max(0, limit)]
-    if not scored and fallback:
+    if not scored and fallback and not confined:
         fallback_root = _unique_roots(root, roots)[:1]
         fallback = (fallback_root[0] / FALLBACK / _SKILL_FILE) if fallback_root else Path(root) / FALLBACK / _SKILL_FILE
         if fallback.is_file():

@@ -56,6 +56,7 @@ from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
+from .skill_loader import SkillSelectionError, resolve_skills
 from .worker_slots import read_worker_slots
 from .subagents import (
     SUBAGENT_CANCEL_TOOL_SPEC,
@@ -555,6 +556,13 @@ class ChatSession:
                                      message="a tool call is waiting for approval; "
                                              "approve or reject it before sending another message")
                     return False
+            try:
+                cards = resolve_skills(self.workspace, user_text)
+            except SkillSelectionError as exc:
+                if not input_id:
+                    raise
+                self.hub.publish("log", level="warning", message=str(exc))
+                return False
             self.busy = True
             self.status = "running"
             self.cancel_event = threading.Event()
@@ -566,7 +574,7 @@ class ChatSession:
         self.messages.append({"role": "user", "content": user_text})
         self.hub.publish("user_message", text=user_text)
         self.thread = threading.Thread(target=self._run_once,
-                                       args=(user_text, input_id), daemon=True)
+                                       args=(user_text, input_id, cards), daemon=True)
         self.thread.start()
         return True
 
@@ -1074,7 +1082,7 @@ class ChatSession:
     @_with_model_lock
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
-                 start_input_id: str | None = None) -> AgentRuntime:
+                 start_input_id: str | None = None, skills=()) -> AgentRuntime:
         hooks = RuntimeHooks(on_event=self._on_event,
                              on_response=self._on_response,
                              on_stop=self._on_stop,
@@ -1088,7 +1096,7 @@ class ChatSession:
                 0.0, self.run_deadline_epoch - time.time())
         return AgentRuntime(
             self.adapter, self.executor, messages,
-            tool_specs=self._runtime_tool_specs,
+            tool_specs=self._runtime_tool_specs, skills=skills,
             capabilities=self._domain_capabilities(),
             hooks=hooks,
             session_id=self.session_id,
@@ -1113,7 +1121,7 @@ class ChatSession:
                 complete_with_context=self.adapter.complete_with_context),
         )
 
-    def _run_once(self, user_text: str, input_id: str = "") -> None:
+    def _run_once(self, user_text: str, input_id: str = "", skills=()) -> None:
         self._run_count += 1
         run_id = ""
         started = time.monotonic()
@@ -1122,9 +1130,9 @@ class ChatSession:
                 runtime = self._runtime(
                     self.messages, journal=self.store,
                     start_messages=({"role": "user", "content": user_text},),
-                    start_input_id=input_id or None)
+                    start_input_id=input_id or None, skills=skills)
             else:
-                runtime = self._runtime(self.messages)
+                runtime = self._runtime(self.messages, skills=skills)
             run_id = runtime.run_id
             self.active_run_id = run_id
             self.subagent_bridge.bind(runtime.request_budget, run_id)
@@ -1885,7 +1893,11 @@ class ChatHandler(BaseHTTPRequestHandler):
                                 "item": result["item"]})
                 self._json(payload, 202)
                 return
-            accepted = self.session.start_run(text)
+            try:
+                accepted = self.session.start_run(text)
+            except SkillSelectionError as exc:
+                self._json({"accepted": False, "error": str(exc)}, 400)
+                return
             self._json({"accepted": accepted, "busy": self.session.busy,
                         "mode": "send"}, 202 if accepted else 409)
             return

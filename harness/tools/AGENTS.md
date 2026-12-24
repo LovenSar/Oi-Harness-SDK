@@ -21,6 +21,7 @@
 
 ## 超长文件清单
 
+- `web_chat/server.py`（约 2,000 行）集中管理 Web 会话锁、队列、审批和服务生命周期。保留现有的线程交接与错误处理，避免多个模块直接修改同一会话状态。技能选择在 `web_chat/skill_loader.py`，轨迹投影和渲染各自独立。
 - `local_chat.py`（当前约 1,190 行）：暂留本地聊天的输入队列、审批/核对入口、运行驱动适配器和会话生命周期。这些流程共享 `Chat` 的锁、取消事件、事件队列和 SQLite 账本；在输入通道与适配器边界稳定前拆文件，会让同一状态由多个模块直接改写。可独立的部分已移至 `local_chat_cli.py`、`local_chat_events.py`、`local_chat_trace.py` 和 `local_chat_web.py`。
 - `local_chat_page_traj_js.py`（当前约 1,180 行）：暂留轨迹页的单一渲染状态机，包括运行摘要、时间条、轮次徽章、诊断投影、工具展开和原始事件表。这些视图共享当前会话、当前运行、选中诊断和原始事件索引；拆成多个脚本会引入跨文件全局状态，且当前页面仍以单脚本顺序加载。CSS、页面骨架、会话侧栏和主页脚本已分别在 `local_chat_page.py`、`local_chat_page_nav_js.py`、`local_chat_page_js.py` 中维护。
 
