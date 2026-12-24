@@ -496,6 +496,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         repair_oversized_batches: bool = False,
         intent_arbitrator: IntentArbitrator | None = None,
         max_arbitrations: int = 1,
+        max_stop_reinjections: int = 3,
         prefetch_tasks: Mapping[str, Callable[[], Any]] | None = None,
         deps: RuntimeDeps | None = None,
         tool_presentation: Any = None,
@@ -539,6 +540,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.answer_text = ""
         self._continuing_text = False
         self.evidence_errors: list[str] = []
+        if type(max_stop_reinjections) is not int or max_stop_reinjections < 0:
+            raise ValueError("max_stop_reinjections must be a non-negative integer")
+        self._max_stop_reinjections = max_stop_reinjections
         self._evidence = None
         if sources is not None:
             from ..evidence import GUIDE, SPECS, SourceReview

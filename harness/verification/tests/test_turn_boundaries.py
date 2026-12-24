@@ -17,6 +17,20 @@ def runtime(**options):
     return AgentRuntime(Model(), object(), [{"role": "user", "content": "task"}], **options)
 
 
+def test_identical_review_stops_before_turn_limit():
+    hooks = RuntimeHooks(before_stop=lambda _: ToolHookDecision(False, reason="verify"))
+    result = runtime(hooks=hooks, max_turns=6).run()
+    assert result.status is RunStatus.STOP_HOOK_PREVENTED
+    assert result.request_attempts == 2
+
+
+def test_changing_review_is_bounded():
+    hooks = RuntimeHooks(before_stop=lambda c: ToolHookDecision(False, reason=str(c.turns)))
+    result = runtime(hooks=hooks, max_stop_reinjections=2).run()
+    assert result.status is RunStatus.STOP_HOOK_PREVENTED
+    assert result.turns == 3
+
+
 def test_close_before_start_never_waits_or_cancels():
     a = runtime()
     stream = RunEventStream(a)
@@ -53,6 +67,21 @@ def test_pause_timeout_preserves_pending_event():
         stream.close()
 
 
+def test_progress_guard_distinguishes_evidence_from_call_ids():
+    from oi_core.contracts import ToolResult
+    from oi_core.engine.loop import _RunTotals
+
+    totals = _RunTotals()
+    results = [ToolResult("1", "read", "first")]
+    assert totals.allow_review("verify", "draft", results, 3)
+    results.append(ToolResult("2", "read", "first"))
+    assert not totals.allow_review("verify", "draft", results, 3)
+    results.append(ToolResult("3", "read", "new"))
+    assert totals.allow_review("verify", "draft", results, 3)
+    assert totals.allow_review("verify", "changed", results, 3)
+    assert not totals.allow_review("verify", "another", results, 3)
+
+
 def test_nonblocking_read_skips_signals_already_queued():
     from oi_core.engine.streaming import FeedSignal
 
@@ -83,3 +112,19 @@ def test_cancel_without_optional_event():
         gate.set()
         stream.close()
     assert stream.result(1).status is RunStatus.COMPLETED
+
+
+def test_cancel_during_review_wins_over_answer_and_feedback():
+    cancel = threading.Event()
+
+    def review(_):
+        cancel.set()
+        return ToolHookDecision(False, reason="verify")
+
+    a = runtime(cancel_event=cancel, hooks=RuntimeHooks(before_stop=review))
+    events = []
+    a.add_event_listener(events.append)
+    result = a.run()
+    assert result.status is RunStatus.CANCELLED
+    assert not any(e.kind in {"answer", "stop_hook_reinject"} for e in events)
+    assert result.turns == 1

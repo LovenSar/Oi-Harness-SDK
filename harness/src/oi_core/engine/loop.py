@@ -243,9 +243,28 @@ class _RunTotals:
     # 用它替代初值 COMPLETED，避免把失败谎报为正常完成。
     pending_terminal: tuple[RunStatus, str, str] | None = None
     needs_followup: bool = False
+    reviews: set[tuple[str, bytes, int]] = field(default_factory=set)
+    reviewed_results: int = 0
+    evidence_keys: set[bytes] = field(default_factory=set)
+
     # Deterministic failures keyed by normalized failure-name bucket and args.
     # Unknown-tool names share a bucket; other tools keep their registered name.
     failing_calls: dict[tuple[tuple[str, str], str], str] = field(default_factory=dict)
+
+    def allow_review(self, feedback: str, answer: str, results: list[ToolResult],
+                     limit: int) -> bool:
+        # 只在停止被拦截时检查增量结果。重复读取、仅调用 ID 改变不算新证据。
+        if len(self.reviews) >= limit:
+            return False
+        for result in results[self.reviewed_results:]:
+            if result.status == "completed":
+                self.evidence_keys.add(sha256(dumps([result.name, result.output]).encode()).digest())
+        self.reviewed_results = len(results)
+        key = (feedback, sha256(answer.strip().encode()).digest(), len(self.evidence_keys))
+        if key in self.reviews:
+            return False
+        self.reviews.add(key)
+        return True
 
     def finish_model_call(self, started_at: float,
                           response: ModelResponse | None = None) -> float:
@@ -916,17 +935,18 @@ class RunLoopMixin:
                 continue
             if action == "break":
                 break
+            if action != "reply" or response is None:
+                raise RuntimeError("invalid model transition")
 
-            action = self._handle_model_response(
+            outcome = self._handle_model_response(
                 response, model_elapsed, attempts, request_messages,
                 request_output_tokens, context_output_limit,
                 calls_seen, results_seen, invocation_ids, totals)
-            if action in {"continue", "next"}:
-                self._call_turn_hook("end", totals)
-            if action == "continue":
-                continue
-            if action == "break":
+            if outcome is NextAction.STOP:
                 break
+            if outcome is not NextAction.CONTINUE:
+                raise RuntimeError("invalid response transition")
+            self._call_turn_hook("end", totals)
 
         return self._finish_run(totals, calls_seen, results_seen,
                                 run_started_at, journal_started)
@@ -940,11 +960,10 @@ class RunLoopMixin:
                               calls_seen: list[ToolCall],
                               results_seen: list[ToolResult],
                               invocation_ids: set[str],
-                              totals: _RunTotals) -> str:
+                              totals: _RunTotals) -> NextAction:
         """模型成功响应后的分支：协议拒绝、截断升级、journal、文本或工具批。
 
-        返回 continue 表示显式进入下一轮，break 表示以当前 totals 终态退出，
-        next 表示本轮正常收束后由调用方继续循环。
+        仅 CONTINUE 允许推进，STOP 的终态原因由 totals 保留。
         """
         calls = response.tool_calls
         duplicate = invocation_ids.intersection(call.id for call in calls)
@@ -954,7 +973,7 @@ class RunLoopMixin:
         if self._reject_response_intent(
                 intent, calls, duplicate, results_seen, totals):
             self._discard_prestarted_tools("response_rejected")
-            return "break"
+            return NextAction.STOP
         truncated = intent.truncated
         if truncated and not totals.output_escalated:
             action = self._maybe_escalate_truncation(
@@ -970,8 +989,12 @@ class RunLoopMixin:
             except Exception as exc:
                 self._journal_error = (f"runtime journal failed: {type(exc).__name__}: {exc}")[:1000]
                 totals.status, totals.error = self._persistence_override(totals.status, totals.error)
-                return "break"
-        self._append(response.history_items)
+                return NextAction.STOP
+        # 纯文本适配器可省略历史。回注和续聊都需要看到这一轮的原答。
+        history = response.history_items
+        if not history and response.text and not calls and not response.blocked:
+            history = ({"role": "assistant", "content": response.text},)
+        self._append(history)
         prefix = self.answer_text if self._continuing_text and not calls else ""
         self.answer_text = prefix + (response.text or "") if not calls else ""
         self._continuing_text = will_continue and not calls
@@ -981,7 +1004,7 @@ class RunLoopMixin:
             totals.status, totals.error = RunStatus.RUNTIME_ERROR, f"response hook failed: {exc}"[:1000]
             self._emit("runtime_error", category="hook", error=totals.error)
             totals.status, totals.error = self._persistence_override(totals.status, totals.error)
-            return "break"
+            return NextAction.STOP
         self._emit("model_completed", turn=totals.turns, tool_calls=len(calls),
                    request_attempts=attempts,
                    input_tokens=response.input_tokens, output_tokens=response.output_tokens,
@@ -998,7 +1021,7 @@ class RunLoopMixin:
                    metrics=safe_metrics(response.metrics))
         if self._journal_error:
             self._discard_prestarted_tools("journal_error")
-            return "break"
+            return NextAction.STOP
         if will_continue:
             self._discard_prestarted_tools("continuation")
             totals.continuation_count += 1
@@ -1012,25 +1035,22 @@ class RunLoopMixin:
                        finish_reason=response.finish_reason,
                        continuation=totals.continuation_count)
             self.lifecycle.transition(LifecycleState.PAUSED)
-            return "continue"
+            return NextAction.CONTINUE
         if not calls:
             self._discard_prestarted_tools("no_tool_calls")
             totals.needs_followup = False
             action, totals.status, totals.error, totals.error_kind = self._finish_text_turn(
-                intent, response, totals.status, totals.error, totals.error_kind, totals.turns)
-            if action == "continue":
-                return "continue"
-            return "break"
+                intent, response, totals.status, totals.error, totals.error_kind,
+                totals, results_seen)
+            return action
 
         action, totals.status, totals.error, totals.error_kind, totals.needs_followup = self._run_tool_batch(
             calls, calls_seen, results_seen, invocation_ids,
             totals.status, totals.error, totals.error_kind, totals.turns,
             lambda: _unfinished_ids(calls_seen, results_seen))
-        if action == "break":
+        if action is NextAction.STOP:
             self._discard_prestarted_tools("tool_batch_aborted")
-            return "break"
-
-        return "next"
+        return action
 
     def _reject_response_intent(self, intent: ResponseIntent,
                                 calls: Sequence[ToolCall],
@@ -1071,7 +1091,7 @@ class RunLoopMixin:
     def _maybe_escalate_truncation(self, response: ModelResponse,
                                    request_output_tokens: int | None,
                                    context_output_limit: int | None,
-                                   totals: _RunTotals) -> str | None:
+                                   totals: _RunTotals) -> NextAction | None:
         """截断时尝试抬高输出上限；抬高成功返回 continue 让释放后重试。"""
         raised = _raised_output_limit(
             self.model,
@@ -1094,7 +1114,7 @@ class RunLoopMixin:
                    finish_reason=response.finish_reason,
                    output_limit=raised)
         self.lifecycle.transition(LifecycleState.PAUSED)
-        return "continue"
+        return NextAction.CONTINUE
 
     def _settle_model_tokens(self, input_count: int | None,
                              output_count: int | None) -> None:
@@ -1880,15 +1900,17 @@ class RunLoopMixin:
             return False
 
     def _finish_text_turn(self, intent, response, status, error, error_kind,
-                          turns: int) -> tuple[str, RunStatus, str, str]:
+                          totals: _RunTotals, results: list[ToolResult]
+                          ) -> tuple[NextAction, RunStatus, str, str]:
         """无工具调用响应的归因与收尾。
 
         职责：BLOCKED / INCOMPLETE / TEXT / EMPTY 四态判定、before_stop 询问与
         回注、after_response 观察钩子、journal 收口。
         返回：(action, status, error, error_kind)；action 为 "continue" 时调用方
-        必须进入下一轮，"break" 时结束本次 run。
+        必须进入下一轮，STOP 时结束本次 run。
         易误解点：本方法不改 needs_followup，也不发 run_summary；那些由 _run 负责。
         """
+        turns = totals.turns
         if intent.kind is ResponseIntent.BLOCKED:
             status, error = RunStatus.BLOCKED, intent.reason
             self._emit("model_blocked", text=response.text[:1000],
@@ -1909,13 +1931,19 @@ class RunLoopMixin:
                         status = RunStatus.STOP_HOOK_PREVENTED
                         error = "unverified evidence: " + ", ".join(self.evidence_errors[:6])
                         error_kind = "stop_hook_prevented"
-                if _stop_hook_blocks(decision):
+                # 钩子和审查可能耗时。发布答案或回注之前再检查取消与截止时间。
+                stopped = self._stop_status()
+                if stopped is not None:
+                    status, error, error_kind = stopped, "run stopped during review", ""
+                elif _stop_hook_blocks(decision):
                     feedback = _stop_hook_feedback(decision)
-                    if self.max_turns == 0 or turns < self.max_turns:
+                    if ((self.max_turns == 0 or turns < self.max_turns)
+                            and totals.allow_review(feedback, self.answer_text, results,
+                                                    self._max_stop_reinjections)):
                         self._append(({"role": "user", "content": feedback},))
                         self._emit("stop_hook_reinject", reason=feedback)
                         self.lifecycle.transition(LifecycleState.PAUSED)
-                        return "continue", status, error, error_kind
+                        return NextAction.CONTINUE, status, error, error_kind
                     status = RunStatus.STOP_HOOK_PREVENTED
                     error = feedback
                     error_kind = "stop_hook_prevented"
@@ -1933,17 +1961,17 @@ class RunLoopMixin:
             status, error = RunStatus.RUNTIME_ERROR, f"after-response hook failed: {exc}"[:1000]
             self._emit("runtime_error", category="hook", error=error)
             status, error = self._persistence_override(status, error)
-        return "break", status, error, error_kind
+        return NextAction.STOP, status, error, error_kind
 
     def _run_tool_batch(self, calls, calls_seen, results_seen,
                          invocation_ids, status, error, error_kind, turns,
                          unfinished_ids
-                         ) -> tuple[str, RunStatus, str, str, bool]:
+                         ) -> tuple[NextAction, RunStatus, str, str, bool]:
         """执行一批工具调用并收口，返回 (action, status, error, error_kind, needs_followup)。
 
         职责：生命周期推进、工具执行、journal 落账、结果格式化、checkpoint、
         after_results 钩子、对账/审批终态判定。
-        返回：action 为 "continue" 时调用方进入下一轮，"break" 时结束本次 run。
+        返回：action 为 CONTINUE 时调用方进入下一轮，STOP 时结束本次 run。
         易误解点：本方法会原地扩展 calls_seen/results_seen/invocation_ids；
         unfinished_ids 是 _run 的局部闭包，必须在调用时传入。
         """
@@ -1959,17 +1987,17 @@ class RunLoopMixin:
                        ordinal=call.ordinal,
                        arguments=_preview_arguments(call.arguments))
         if self._journal_error:
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         action, status, error, results = self._execute_tool_batch(
             calls, results_seen, status, error)
         self._phase = ""
         self._discard_prestarted_tools("tool_batch_completed")
         if action == "break":
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         action, status, error, result_messages = self._format_and_commit_results(
             results, status, error)
         if action == "break":
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         self._append(result_messages)
         apply_modifiers = getattr(self, "_apply_tool_context_modifiers", None)
         if callable(apply_modifiers):
@@ -1984,7 +2012,7 @@ class RunLoopMixin:
                               unfinished_calls=unfinished_ids())
         action, status, error = self._after_results_hook(status, error)
         if action == "break":
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         needs_followup = True
         return self._tool_batch_terminal(
             calls, results, turns, unfinished_ids, status, error, error_kind,
@@ -2072,7 +2100,7 @@ class RunLoopMixin:
                              results: list[ToolResult], turns: int,
                              unfinished_ids, status: RunStatus, error: str,
                              error_kind: str, needs_followup: bool
-                             ) -> tuple[str, RunStatus, str, str, bool]:
+                             ) -> tuple[NextAction, RunStatus, str, str, bool]:
         """工具批完成后的终态判定：对账、审批持久化失败、等待审批、停止。"""
         unknown_ids = [r.call_id for r in results if r.side_effect_unknown]
         approval_ids = [r.call_id for r in results if r.status == "approval_required"]
@@ -2096,7 +2124,7 @@ class RunLoopMixin:
             status, error = RunStatus.NEEDS_RECONCILIATION, "one or more tool side effects have an unknown outcome"
             self._emit("needs_reconciliation", calls=unknown_ids)
             status, error = self._persistence_override(status, error)
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         if decision.status is RunStatus.PERSISTENCE_ERROR:
             if failed_approval_records:
                 status, error = (RunStatus.PERSISTENCE_ERROR,
@@ -2105,7 +2133,7 @@ class RunLoopMixin:
             else:
                 status, error = RunStatus.PERSISTENCE_ERROR, decision.reason or error
             status, error = self._persistence_override(status, error)
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         if decision.status is RunStatus.WAITING_APPROVAL:
             status, error = RunStatus.WAITING_APPROVAL, "one or more tool calls require explicit authorization"
             # 触发点②：进入审批等待前落盘，待审批 id 一并记入 checkpoint。
@@ -2114,14 +2142,14 @@ class RunLoopMixin:
                                   pending_approvals=approval_ids)
             self._emit("run_waiting_approval", calls=approval_ids)
             status, error = self._persistence_override(status, error)
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         # Global rules (journal failure, deadline, cancellation, request budget)
         # outrank every tool-specific outcome, including the repeat guard.
         if decision.status is not None and decision.status is not RunStatus.RUNTIME_ERROR:
             status = decision.status
             error = decision.reason or error
             status, error = self._persistence_override(status, error)
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         # Only a repeat that survived every higher-priority table rule may call
         # the domain judge. A judge that declines or raises then falls through
         # to the original repeat terminal below.
@@ -2134,11 +2162,11 @@ class RunLoopMixin:
             status, error = RunStatus.RUNTIME_ERROR, _repeated_failure_message(repeated)
             self._emit("runtime_error", category="tool", error=error)
             status, error = self._persistence_override(status, error)
-            return "break", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
         status = self._stop_status() or RunStatus.COMPLETED
         if status != RunStatus.COMPLETED:
-            return "break", status, error, error_kind, needs_followup
-        return "continue", status, error, error_kind, needs_followup
+            return NextAction.STOP, status, error, error_kind, needs_followup
+        return NextAction.CONTINUE, status, error, error_kind, needs_followup
 
     def _prepare_arbitration(self, failure: ArbitrationEvidence | None
                              ) -> ArbitrationPlan | None:
@@ -2156,7 +2184,7 @@ class RunLoopMixin:
 
     def _ask_direction(self, plan: ArbitrationPlan, status: RunStatus, error: str,
                        error_kind: str, needs_followup: bool
-                       ) -> tuple[str, RunStatus, str, str, bool]:
+                       ) -> tuple[NextAction, RunStatus, str, str, bool]:
         """Put the domain's question back to the model and keep the run going."""
         self._arbitration_count += 1
         self._append(({"role": "user", "content": plan.message},))
@@ -2166,7 +2194,7 @@ class RunLoopMixin:
                    attempts_allowed=plan.attempts_allowed,
                    error=plan.evidence.error[:500])
         self.lifecycle.transition(LifecycleState.PAUSED)
-        return "continue", status, error, error_kind, needs_followup
+        return NextAction.CONTINUE, status, error, error_kind, needs_followup
 
     def _repeated_failing_call(self, calls: Sequence[ToolCall],
                                results: list[ToolResult]

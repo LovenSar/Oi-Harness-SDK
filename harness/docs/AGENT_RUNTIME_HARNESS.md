@@ -47,10 +47,13 @@
 | `micro_compact_min_saved_tokens` | `256` |
 | `auto_compact_max_consecutive_failures` | `3` |
 | `max_arbitrations` | `1` |
+| `max_stop_reinjections` | 每次运行最多回注 3 次，0 表示禁止回注 |
 | `diagnostics` | `True` |
 | `repair_oversized_batches` | `False` |
 
 `run()` 驱动一轮或多轮模型与工具交互并返回 `RunResult`。运行时生命周期对象进入终态后不可重入。继续同一会话时应保留消息并构造新的运行实例。异常、模型协议错误、持久化失败、预算耗尽、取消和等待审批分别归入对应的 `RunStatus`。运行结束后只能通过新的实例继续会话。
+
+模型响应只通过 `NextAction.CONTINUE` 进入下一轮，或通过 `NextAction.STOP` 收尾。停止检查被拦截时，同一反馈和原答没有新增成功工具输出就停止，达到回注上限也返回 `STOP_HOOK_PREVENTED`。取消和截止时间优先。此上限独立于工具轮数和模型请求预算。工具名和输出相同视为重复，未进行语义等价推断。
 
 `RuntimeHooks` 提供 `before_model`、`on_event`、`on_response`、`after_response`、`after_results`、`before_tool`、`after_tool`、`before_stop`、`on_stop`、`on_failure`、`on_session_start`、`on_user_submit`、`before_compact` 和 `after_compact` 回调。`before_tool` 与 `before_stop` 返回决策，其余回调记录观察或修改上下文。`hook_timeout_seconds` 默认 `2.0`。
 
