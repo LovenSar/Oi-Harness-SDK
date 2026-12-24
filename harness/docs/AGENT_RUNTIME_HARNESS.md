@@ -54,6 +54,8 @@
 
 `RuntimeHooks` 提供 `before_model`、`on_event`、`on_response`、`after_response`、`after_results`、`before_tool`、`after_tool`、`before_stop`、`on_stop`、`on_failure`、`on_session_start`、`on_user_submit`、`before_compact` 和 `after_compact` 回调。`before_tool` 与 `before_stop` 返回决策，其余回调记录观察或修改上下文。`hook_timeout_seconds` 默认 `2.0`。
 
+`RunEventStream.pause()` 暂停消费，不中断在途工具。暂停时 `next(timeout)` 也遵守超时，超时不取走待消费事件。消费恢复后继续按顺序读取。调用方应持续消费以释放背压，再取 `result()`。未启动就关闭的流调用 `result()` 会立即报错。关闭已结束的流不会设置共享取消标志。
+
 ## 工具、策略与压缩
 
 `TOOL_SPECS` 定义内核识别的九类工具：`bash`、`bash_batch`、`read_file`、`read_files`、`write_file`、`browser`、`oob`、`mcp` 和 `send_message`。规格对象 `ToolSpec` 声明输入契约、输出上限、只读或可并行属性、网络属性、副作用类型、能力标签和微压缩属性。`validate_tool_call()` 在调度前检查参数和调用数量，单个模型响应超过安全调用数时拒绝整批调用。

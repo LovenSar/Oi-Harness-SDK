@@ -140,6 +140,7 @@ class BoundedEventFeed:
         self._items: deque[_FeedEntry] = deque()
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
+        self._paused = False
         self._credits = credit_window
         self._pending_gap = 0
         self._closed_reason: str | None = None
@@ -288,11 +289,17 @@ class BoundedEventFeed:
 
     # ── 消费端 ────────────────────────────────────────────────────────────
 
+    def _pause_reads(self, paused: bool) -> None:
+        # 与出队在同一把锁下，暂停超时不移除消息也不归还信用。
+        with self._cond:
+            self._paused = paused
+            self._cond.notify_all()
+
     def take(self, timeout: float | None = None) -> Any | None:
         """取一帧；超时或关闭且耗尽返回 None。数据帧归还一个信用额度。"""
         deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
         with self._cond:
-            while not self._items:
+            while not self._items or (self._paused and self._closed_reason is None):
                 if self._closed_reason is not None:
                     return None
                 if deadline is not None:
@@ -930,19 +937,19 @@ class RunEventStream:
         if not hasattr(runtime, "run") or not hasattr(runtime, "add_event_listener"):
             raise TypeError("runtime must provide run() and add_event_listener()")
         self._runtime = runtime
+        self._cancel_event = getattr(runtime, "cancel_event", None)
         self._include_signals = bool(include_signals)
         self._feed = BoundedEventFeed(
             capacity=capacity, hard_limit=hard_limit,
             credit_window=credit_window,
             critical=is_critical_stream_event,
-            abort_check=lambda: bool(getattr(runtime, "cancel_event").is_set()))
+            abort_check=self._cancel_event.is_set if self._cancel_event is not None else None)
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._state = EventStreamState.CREATED
         self._thread: threading.Thread | None = None
         self._result: RunResult | None = None
         self._error: BaseException | None = None
-        self._listener_attached = False
         self._state_log: list[EventStreamState] = [EventStreamState.CREATED]
 
     # ── 状态与生命周期 ────────────────────────────────────────────────────
@@ -979,15 +986,12 @@ class RunEventStream:
             self._state_log.append(EventStreamState.RUNNING)
             self._thread = threading.Thread(target=self._run, name="agent-event-stream",
                                             daemon=True)
-            thread = self._thread
-        if not self._listener_attached:
-            self._runtime.add_event_listener(self._on_event)
-            self._listener_attached = True
-        thread.start()
+            self._thread.start()
         return self
 
     def _run(self) -> None:
         try:
+            self._runtime.add_event_listener(self._on_event)
             result = self._runtime.run()
         except BaseException as exc:  # 运行线程异常留给 result() 重抛
             with self._cond:
@@ -1003,6 +1007,9 @@ class RunEventStream:
                     self._state = EventStreamState.FINISHED
                     self._state_log.append(EventStreamState.FINISHED)
                 self._cond.notify_all()
+            detach = getattr(self._runtime, "remove_event_listener", None)
+            if callable(detach):
+                detach(self._on_event)
 
     def _on_event(self, event: RuntimeEvent) -> None:
         # 运行线程在此调用；block=True 让慢消费者/暂停真正反压生产端。
@@ -1012,6 +1019,7 @@ class RunEventStream:
         with self._cond:
             if self._state is not EventStreamState.RUNNING:
                 return False
+            self._feed._pause_reads(True)
             self._set_state_locked(EventStreamState.PAUSED)
             return True
 
@@ -1019,36 +1027,35 @@ class RunEventStream:
         with self._cond:
             if self._state is not EventStreamState.PAUSED:
                 return False
+            self._feed._pause_reads(False)
             self._set_state_locked(EventStreamState.RUNNING)
             return True
 
     def cancel(self) -> bool:
         """请求取消运行：置位运行时取消事件并关闭投递通道。"""
-        runtime_cancel = getattr(self._runtime, "cancel_event", None)
-        changed = False
-        if runtime_cancel is not None and not runtime_cancel.is_set():
-            runtime_cancel.set()
-            changed = True
-        self._feed.close("cancelled")
         with self._cond:
-            if self._state is not EventStreamState.CLOSED:
-                self._set_state_locked(EventStreamState.CLOSED)
-                changed = True
-            self._cond.notify_all()
-        return changed
+            if self._state is EventStreamState.CLOSED:
+                return False
+            if (self._state in {EventStreamState.RUNNING, EventStreamState.PAUSED}
+                    and self._result is None and self._error is None
+                    and self._cancel_event is not None):
+                self._cancel_event.set()
+            self._set_state_locked(EventStreamState.CLOSED)
+            self._feed.close("cancelled")
+            return True
 
     def close(self) -> None:
         """关闭流：取消运行（若未结束）、关闭投递、短等运行线程收尾。"""
         self.cancel()
         thread = self._thread
-        if thread is not None and thread.is_alive():
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
             thread.join(timeout=2.0)
 
     def result(self, timeout: float | None = None) -> RunResult:
         with self._cond:
             deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
             while self._result is None and self._error is None:
-                if self._state is EventStreamState.CREATED:
+                if self._thread is None:
                     raise RuntimeError("stream has not been started")
                 if deadline is not None:
                     remaining = deadline - time.monotonic()
@@ -1067,17 +1074,13 @@ class RunEventStream:
     def next(self, timeout: float | None = None,
              ) -> RuntimeEvent | FeedSignal | None:
         """取下一个事件；流关闭且耗尽返回 None。暂停期间阻塞等待恢复。"""
-        if self._state is EventStreamState.CREATED:
-            self.start()
-        item = self._feed.take(timeout=timeout)
-        if item is None:
-            return None
-        with self._cond:
-            while self._state is EventStreamState.PAUSED:
-                self._cond.wait(0.05)
-        if isinstance(item, FeedSignal) and not self._include_signals:
-            return self.next(timeout=timeout)
-        return item
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        self.start()
+        while True:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            item = self._feed.take(timeout=remaining)
+            if self._include_signals or not isinstance(item, FeedSignal):
+                return item
 
     def __iter__(self) -> Iterator[RuntimeEvent | FeedSignal]:
         return self
