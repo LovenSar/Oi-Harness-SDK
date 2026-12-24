@@ -9,9 +9,9 @@
 - 不把单题成功写成普遍规律；写清适用条件和证据。
 
 ## 子目录
-- `cases/`：按题目/来源归档的完整案例。id 建议 `solve/cases/<source>-<challenge>`，例如 `solve/cases/ctfarena-052`。
-- `playbooks/`：跨题打法，例如入口侦察、枚举、越权验证、止损、提交纪律。
-- `methods/`：更小的技术动作或检查表，例如 source map 检查、隐藏字段检查、双 payload 复现。
+- `cases/`：按题目/来源归档的完整案例。id 建议 `solve/cases/<source>-<challenge>`，例如 `solve/cases/ctfarena-052`。当前仅保留 `.gitkeep` 占位。
+- `methods/`：更小的技术动作或检查表，例如 source map 检查、隐藏字段检查、双 payload 复现。当前仅保留 `.gitkeep` 占位。
+- 跨题打法位于 `harness/knowledge/ctf_playbook.md`，由构建器索引为 `solve/playbooks/ctf_playbook`。
 
 ## 文档要点
 - 题目身份：来源、题号、题面摘要、目标服务、问题列表。
@@ -23,4 +23,4 @@
 
 ## 当前内容
 - `knowledge_local/corpus/solve/` 由 `SlowDatabase_AB`、ctfswarm skills、method cards 生成。
-- `knowledge/ctf_cases/` 是面向镜像的薄卡片；完整案例在生成 corpus 和本目录的未来 `cases/`。
+- `harness/knowledge/ctf_cases/` 是面向镜像的薄卡片；完整案例在生成 corpus 和本目录的 `cases/` 中。

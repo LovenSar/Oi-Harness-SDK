@@ -1,26 +1,28 @@
 # Oi-CTF-Harness 知识库组织架构
 
-这张图描述 Oi-CTF-Harness 当前的四类知识库：来源、组织、构建、生成物和消费层。原则是“原始材料在仓库内，四类文档是事实源，索引是生成物，agent 只消费生成物”。Oi-CTF-Harness 在单题循环中如何调用检索工具见 [`AGENT_ARCHITECTURE.md`](AGENT_ARCHITECTURE.md)。
+这张图描述 Oi-CTF-Harness 当前的四类知识库：来源、组织、构建、生成物和消费层。原则是“原始材料在受控目录，四类文档是事实源，索引是生成物，agent 只消费生成物”。Oi-CTF-Harness 在单题循环中如何调用检索工具见 [`AGENT_ARCHITECTURE.md`](AGENT_ARCHITECTURE.md)。
+
+本图覆盖 `harness/tools/kb/` 的四类语料管线。`harness/knowledge/knowledge_engine/` 另建节点与边图谱，输入、输出与命令见 [`harness/knowledge/README.md`](../knowledge/README.md)。
 
 ## 总览
 
 ```mermaid
 flowchart TB
   subgraph SRC["来源层"]
-    S1["knowledge/knowledge_base/_source/0xCCAgent_CTFCase<br/>SlowDatabase_AB / QuickDatabase / _tools"]
-    S2["knowledge/ 共享卡<br/>ctf_cases / vulnerabilities / protocols / cloud / ..."]
+    S1["harness/knowledge/knowledge_base/_source/0xCCAgent_CTFCase<br/>SlowDatabase_AB / QuickDatabase / _tools"]
+    S2["harness/knowledge 共享卡<br/>ctf_cases / ctf_playbook.md / vulnerabilities / protocols / cloud / ..."]
     S3["公开数据<br/>MITRE ATT&CK STIX / OSV / NVD / CWE / CAPEC"]
   end
 
-  subgraph KB["知识组织层 knowledge/knowledge_base/（提交）"]
+  subgraph KB["知识组织层 harness/knowledge/knowledge_base/（提交）"]
     K0["_incoming<br/>原始材料 + TEMPLATE.md"]
-    K1["01-solve<br/>cases / playbooks / methods"]
+    K1["01-solve<br/>cases / methods"]
     K2["02-authoring<br/>patterns / real-world / cves / checklists"]
     K3["03-awd<br/>playbooks / attck / web / lateral / persistence / detection / scenarios"]
     K4["04-binary<br/>patterns / crypto / reversing / pwn / forensics / cves / cwe-capec"]
   end
 
-  subgraph BUILD["构建层 tools/"]
+  subgraph BUILD["构建层 harness/tools/kb/"]
     B1["kb_fetch_cve.py<br/>OSV / NVD 公开 CVE"]
     B2["kb_sources.py<br/>四类抽取 + 脱敏"]
     B3["kb_build.py<br/>corpus + manifest"]
@@ -32,12 +34,12 @@ flowchart TB
     O1["knowledge_local/corpus<br/>solve / authoring / awd / binary"]
     O2["knowledge_local/manifest.json"]
     O3["knowledge_local/index/knowledge.sqlite"]
-    O4["knowledge/ctf_cases<br/>115 张薄卡片"]
+    O4["harness/knowledge/ctf_cases<br/>132 张薄卡片"]
   end
 
   subgraph USE["消费层"]
-    U1["champion_agent.py<br/>kb_search / read_case_dossier"]
-    U2["Docker 镜像<br/>/app/knowledge"]
+    U1["ctf_tools/knowledge.py<br/>kb_search / read_case_dossier / load_relevant_knowledge / load_case_card"]
+    U2["champion_agent.py 包装与 Docker 镜像<br/>/app/knowledge + /app/knowledge_local"]
     U3["CTF Arena 评测"]
   end
 
@@ -99,7 +101,7 @@ flowchart LR
   R --> E["证据核对"]
   E -->|"有可复现证据"| V["status: verified"]
   E -->|"推导或未复核"| N["status: inferred / raw"]
-  V --> W["写入 knowledge/knowledge_base/&lt;category&gt;/&lt;subcategory&gt;/"]
+  V --> W["写入 harness/knowledge/knowledge_base/&lt;category&gt;/&lt;subcategory&gt;/"]
   N --> W
   W --> X["kb_build.py 重建 corpus + FTS5"]
   X --> A["agent: kb_search / read_case_dossier"]
@@ -108,42 +110,45 @@ flowchart LR
 ## 目录
 
 ```text
-C:\work\Oi-CTF-Harness\
-├── knowledge_base\                    # 人维护的四类框架（提交）
-│   ├── README.md / taxonomy.json
-│   ├── 01-solve\
-│   │   ├── cases\                     # 具体题目/engagement
-│   │   ├── playbooks\                 # 端到端打法
-│   │   └── methods\                   # 入口/验证/止损方法
-│   ├── 02-authoring\
-│   │   ├── patterns\                  # 出题模式（当前 12 篇）
-│   │   ├── real-world\                # 现实案例
-│   │   ├── cves\                      # 现实 CVE 的设计理解
-│   │   └── checklists\                # 出题审阅清单
-│   ├── 03-awd\
-│   │   ├── playbooks\                 # 攻防/检测/响应（当前 6 篇）
-│   │   ├── attck\  web\  lateral\     # ATT&CK / Web / 横向
-│   │   ├── persistence\  detection\   # 驻留 / 检测
-│   │   └── scenarios\                 # AWD 场景
-│   ├── 04-binary\
-│   │   ├── patterns\                  # 方法卡（当前 6 篇）
-│   │   ├── crypto\  reversing\  pwn\  # 密码学 / 逆向 / Pwn
-│   │   ├── forensics\  cves\          # 取证 / 公开 CVE
-│   │   └── cwe-capec\                 # CWE / CAPEC
-│   ├── _incoming\                     # 新案例入口 + TEMPLATE.md
-│   └── _source\0xCCAgent_CTFCase\     # 原始题库副本（gitignore）
-├── knowledge\                         # 共享卡与镜像用产物（提交）
-│   ├── ctf_cases\                     # 115 张薄卡片
+Oi-CTF-Harness/
+├── harness/knowledge/
+│   ├── README.md
+│   ├── knowledge_base/                # 人维护的四类框架（提交）
+│   │   ├── README.md / taxonomy.json
+│   │   ├── 01-solve/
+│   │   │   ├── cases/                 # 具体题目/engagement（当前占位）
+│   │   │   └── methods/               # 入口/验证/止损方法（当前占位）
+│   │   ├── 02-authoring/
+│   │   │   ├── patterns/              # 出题模式（当前 8 篇）
+│   │   │   ├── real-world/            # 现实案例
+│   │   │   ├── cves/                  # 现实 CVE 的设计理解
+│   │   │   └── checklists/            # 出题审阅清单
+│   │   ├── 03-awd/
+│   │   │   ├── playbooks/             # 攻防/检测/响应（当前 6 篇）
+│   │   │   ├── attck/  web/  lateral/ # ATT&CK / Web / 横向
+│   │   │   ├── persistence/  detection/ # 驻留 / 检测
+│   │   │   └── scenarios/             # AWD 场景
+│   │   ├── 04-binary/
+│   │   │   ├── patterns/              # 方法卡（当前 6 篇）
+│   │   │   ├── crypto/  reversing/  pwn/ # 密码学 / 逆向 / Pwn
+│   │   │   ├── forensics/  cves/      # 取证 / 公开 CVE
+│   │   │   └── cwe-capec/             # CWE / CAPEC
+│   │   ├── _incoming/                 # 新案例入口 + TEMPLATE.md
+│   │   └── _source/0xCCAgent_CTFCase/ # 原始题库副本（gitignore）
+│   ├── ctf_cases/                     # 132 张薄卡片（115 CTFARENA + 17 SAMPLE）
 │   ├── ctf_playbook.md
-│   ├── vulnerabilities\  protocols\  cloud\  frameworks\
-│   ├── technologies\  tooling\  reconnaissance\  analysis\
-│   ├── taxonomy\                      # ATT&CK / CWE / CAPEC 快照
-│   └── corpora\                       # 外部数据 manifest
-├── knowledge_local\                   # 生成物（gitignore）
-│   ├── corpus\                        # 四类脱敏文档
+│   ├── vulnerabilities/  protocols/  cloud/  frameworks/
+│   ├── technologies/  tooling/  reconnaissance/  analysis/
+│   ├── skills/  method_cards/
+│   ├── taxonomy/                      # ATT&CK / CWE / CAPEC 快照
+│   ├── corpora/                       # 外部数据 manifest
+│   ├── schemas/                       # edge / node / query JSON Schema
+│   └── knowledge_engine/              # 节点与边图谱引擎
+├── knowledge_local/                   # 生成物（gitignore）
+│   ├── corpus/                        # 四类脱敏文档
 │   ├── manifest.json
-│   ├── index\knowledge.sqlite         # FTS5 索引
-│   └── sources\                       # 可选原始 STIX / CVE JSON
+│   ├── index/knowledge.sqlite         # FTS5 索引
+│   └── sources/                       # ATT&CK STIX / cve/*.json（构建输入）
 └── harness/tools/kb/
     ├── kb_fetch_cve.py                # OSV / NVD
     ├── kb_sources.py                  # 四类抽取 + 脱敏 + process_all
@@ -159,17 +164,17 @@ C:\work\Oi-CTF-Harness\
 
 | 位置 | 是否提交 | 谁写 | 谁读 |
 | --- | --- | --- | --- |
-| `knowledge/knowledge_base/_source/` | 否（gitignore） | 人工复制原始题库 | 构建器 |
-| `knowledge/knowledge_base/01..04/` | 是 | 人工（按 `_incoming` 流程） | 构建器、人 |
-| `knowledge/knowledge_base/_incoming/` | 仅 README/模板 | 人工投放新案例 | 人工分类 |
-| `knowledge/` | 是 | 人工/生成薄卡片 | 构建器、镜像 |
+| `harness/knowledge/knowledge_base/_source/` | 否（gitignore） | 人工复制原始题库 | 构建器 |
+| `harness/knowledge/knowledge_base/01..04/` | 是 | 人工（按 `_incoming` 流程） | 构建器、人 |
+| `harness/knowledge/knowledge_base/_incoming/` | 仅 README/模板 | 人工投放新案例 | 人工分类 |
+| `harness/knowledge/` | 是 | 人工/生成薄卡片 | 构建器、图谱引擎、镜像 |
 | `knowledge_local/corpus` | 否 | `kb_build.py` | `kb_query.py`、agent |
 | `knowledge_local/index` | 否 | `kb_index.py` | `kb_query.py`、agent |
-| `champion_agent.py` 的 KB 工具 | 是 | 代码 | 本地/镜像 agent |
+| `harness/src/adapters/ctf/ctf_tools/knowledge.py` | 是 | 代码 | 本地/镜像 agent |
 
 ## 当前基线
 
-- 生成物：1257 篇文档（`solve` 320、`awd` 822、`binary` 89、`authoring` 26）、2844 个 chunk、约 16MB 索引。
-- 检索：65 条跨四类查询，`hit@5 = 65/65`，`MRR = 0.927`；查询以编号和术语为主，症状型中文查询仍需补强。
-- 运行：本地 agent 用 `CTFY_KB_INDEX` / `CTFY_KB_ROOT` 指向 `knowledge_local`；Dockerfile 已把 `corpus/` 和 `index/knowledge.sqlite` 复制到 `/app/knowledge_local`，并设置同名环境变量。
-- 还未实际重建发布镜像；构建前需生成 `knowledge_local`，并处理平台 harness 存储配额。
+- 生成物：1257 篇文档（`solve` 320、`awd` 822、`binary` 89、`authoring` 26）、2835 个 chunk、约 16MB 索引；该基线包含 `harness/knowledge/knowledge_base/_source/0xCCAgent_CTFCase` 题库副本，重建结果随当前输入变化。
+- 检索：65 条跨四类查询，`hit@5 = 65/65`，`MRR = 0.927`，`category_top1 = 65/65`；查询以编号和术语为主。`harness/tools/kb/kb_index.py` 的 `normalize_query` 已对中文查询生成 2/3-gram，并用 `SYNONYM_GROUPS` 做 16 组双语同义词扩展。
+- 运行：`ctf_tools/knowledge.py` 读取 `CTFY_KB_DIR`（默认 `/app/knowledge`）、`CTFY_KB_ROOT` 与 `CTFY_KB_INDEX`；Dockerfile 将 `harness/knowledge/` 复制到 `/app/knowledge/`，并将 `knowledge_local/corpus/`、`index/knowledge.sqlite`、`manifest.json` 复制到 `/app/knowledge_local/`。
+- 构建：`knowledge_local/` 不提交，构建镜像前需先生成；仓库内的 standalone 构建在缺少 `_source` 时跳过题库副本，`--strict` 要求该归档存在。

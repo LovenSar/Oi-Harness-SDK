@@ -34,7 +34,7 @@ harness/
   tools/              # 维护、知识构建和待拆分的旧会话/部署工具
 ```
 
-根目录仅保留仓库入口、构建与版本管理文件，以及供 CTF 工具镜像独立构建的 Docker/Compose 配置。旧 AOVS 工作台和网关部署已退出当前源码树。
+根目录保留仓库入口（`main.py`）、构建与版本管理文件，以及供 CTF 工具镜像独立构建的 Docker/Compose 配置。
 
 ## 启动 Web 控制台
 
@@ -58,9 +58,9 @@ python main.py "用一句话说明这个仓库是做什么的"
 python main.py "列出当前目录文件" --workdir _temp/my_test
 ```
 
-默认连接本机网关 `http://127.0.0.1:3425/v1`，模型为 `opencode-go/deepseek-v4.1-flash`（网关 `/v1/models` 中的实际 ID）。工具调用轨迹和 `[config]`/`[done]` 汇总写入标准错误，最终回答写入标准输出；运行成功退出码为 0，否则为 1。
+默认模型端点为 `http://127.0.0.1:3425/v1`，模型为 `opencode-go/deepseek-v4.1-flash`。工具调用轨迹、`[config]` 与 `[done]` 汇总写入标准错误，最终回答写入标准输出；运行成功退出码为 0，运行失败为 1，参数、依赖或路径校验失败返回 2。
 
-可用 `--base-url`、`--model`、`--workdir`、`--workspace` 覆盖默认值。不指定工作目录时，每次在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。参数若是已存在的文件路径，仍按原方式读取提示词文件并启动 Web 控制台。HarnessBench 三方对比评测仍由 `_temp/hbench_all_*/loop/trio_driver.py` 驱动，本命令用于 OI 单次复现与快速验证。
+可用 `--base-url`、`--model`、`--workdir`、`--prompt-file`、`--reasoning`、`--context-window`、`--compact-budget`、`--deadline-epoch` 覆盖默认值。不指定工作目录时，每次在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。参数若是已存在的文件路径，仍按原方式读取提示词文件并启动 Web 控制台。
 
 ### 用 Promptfoo 与 Langfuse 调试
 
@@ -88,7 +88,7 @@ python harness/tools/arch_guard.py
 python harness/tools/verify_package.py
 ```
 
-模型协议实现在 `harness/src/adapters/model/`。实际 provider、模型及密钥通过本地配置或环境变量选择，密钥不入库。需要调用大模型的 CLI、Promptfoo 和端到端测试使用默认本机网关 `http://127.0.0.1:3425/v1` 与模型 `opencode-go/deepseek-v4.1-flash`；纯内核、传输层和界面契约测试使用模拟模型，保持离线运行。
+模型协议实现在 `harness/src/adapters/model/`。单次 CLI、Promptfoo 与端到端测试使用本机模型端点 `http://127.0.0.1:3425/v1` 与模型 `opencode-go/deepseek-v4.1-flash`；Web 控制台在没有显式参数或环境变量时读取 `openai_chat.py` 的默认配置。纯内核、传输层和界面契约测试使用模拟模型，保持离线运行。密钥不入库。
 
 知识库构建与检索入口：
 
@@ -103,11 +103,10 @@ python harness/verification/bench/kb_benchmark.py --index knowledge_local/index/
 
 - [设计与验证索引](harness/docs/README.md)
 - [通用运行时契约](harness/docs/AGENT_RUNTIME_HARNESS.md)
+- [CTF Router 指南](harness/docs/CTF_ROUTER_GUIDE.md)
+- [可观测性与轨迹](harness/docs/OBSERVABILITY.md)
 - [知识架构](harness/docs/KNOWLEDGE_ARCHITECTURE.md)
-- [Web 控制台 Worker 五槽只读观察](harness/tools/web_chat/README.md)
+- [Web 控制台说明](harness/tools/web_chat/README.md)
 - [最小 SDK 示例](harness/examples/minimal_adapter/README.md)
-- [旧部署说明（历史参考，非当前通用 SDK 快速开始）](harness/docs/LEGACY_DEPLOYMENT_OVERVIEW.md)
 
-现代 Web 控制台的 Worker 页签提供本机 Router 五槽只读状态；旧单会话状态视图无法呈现五个 Worker 槽。
-
-旧 AOVS 工作台、配套网关部署与旧运行时兼容包均已退役。通用执行能力直接由 oi_core 提供，CTF 与 Programming 的真实领域实现位于 adapters。旧包导入路径不再受支持；真实外部模型和 Docker 发布尚未验证。
+Web 控制台的页签为对话、轨迹、日志和状态。轨迹页展示单次运行的诊断与时间线，并在连接本机 Router 时展示 Worker 分组、题板和 Worker 详情。通用执行能力由 `oi_core` 提供，CTF 与其他领域的实现位于 `harness/src/adapters/`。

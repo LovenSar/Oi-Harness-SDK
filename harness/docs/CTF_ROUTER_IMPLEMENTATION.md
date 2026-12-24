@@ -1,258 +1,211 @@
-# Oi-CTF-Harness CTF Router + Worker 实现契约
+# Oi-CTF-Harness CTF Router 实现契约
 
-本文是 Oi-CTF-Harness 的实现契约，不是最终用户文档。所有子代理按这里的接口和文件边界工作，避免并行修改互相覆盖。
+本文记录 `harness/src/adapters/ctf/ctf_router/` 的模块职责、数据结构、题板模式、运行时状态机和验收范围。运行命令和本机控制台接口见同目录的 `CTF_ROUTER_GUIDE.md`。
 
-现代本机只读 Worker 池观察入口见 [Web 控制台说明](../tools/web_chat/README.md)。该面板只呈现 Router 状态快照，不替代本文所述的既有 Router 工具；旧单会话状态视图无法呈现可配置的 Worker 池。
+Router 不依赖 `oi_core` 的通用轮次循环。它拥有自己的 Supervisor、Scheduler、题板、提交协调器和 Worker 管理协议，并通过 `adapters/ctf/` 接入全局能力装配和本地控制台。`harness/tools/web_chat/` 的 Oi 内核 Web 控制台只读取 `/api/router/status` 的只读槽位投影，不执行 Router 控制面操作。
 
-## 目标
+## 模块边界
 
-把当前“单会话串行解题”改为“Router 管全局、本地 Worker 池管单题”的 CTF 模式：
+`harness/src/adapters/ctf/ctf_router/` 当前包含 22 个 Python 模块。每个模块承担一项运行时职责，不按照交付阶段或人工所有者拆分。
 
-- Router 是唯一编排面：题目队列、可配置的活跃容器租约、按硬件容量配置的本地 Worker 池（1–64，CLI 默认自动探测）、预算、停滞裁决、换人和容器生命周期。
-- Worker 是执行面：每题独立上下文，通过 `record_answer` 上报有证据支持的候选并写结构化报告；提交由 Router 统一协调。
-- 题板和证据账本是唯一事实源，聊天记录不是。
-- Router 只在提交适配器明确接受（含 duplicate）后记录正确 Flag；Worker 的 `DONE`、本地发现和候选数量都不代表平台接受。
-- 远程活跃租约与本地 Worker 数解耦：`1 <= active_slots <= 3`，`1 <= max_workers <= 64`，前者不再从后者减去预留数推导。CLI 与本地启动默认 `--workers 0`，按逻辑 CPU 与可用内存自动定容且不超过 64；程序化构造可显式配置该范围。每 Worker 默认预留 256MB，可用 `CTF_ROUTER_WORKER_MEMORY_MB` 配置 64–65,536MB。探测失败时自动模式安全回退为 1 个 Worker。未占用远程租约的本地 Worker 仍可用于离线分析、侦察、换人、复盘或验证。
+| 模块 | 职责 |
+|---|---|
+| `__init__.py` | 包导出面，暴露路由器组件和插件入口 |
+| `__main__.py` | CLI 参数、平台和适配器构造、dry-run、list-remote、信号处理和运行结果 |
+| `board.py` | SQLite 题板、事务、租约与 intent 唯一约束、事实/报告/提交账本、事件和只读投影 |
+| `capacity.py` | 本地 CPU 与可用内存探测、每 Worker 预留、容量上限决策 |
+| `champion_bridge.py` | Worker 侧的挑战元数据、工具兼容适配、候选发布与平台边界衔接 |
+| `commander.py` | Commander 配置、提示、响应解析、规则所有权检查和动作建议 |
+| `context.py` | 确定性题板上下文压缩，按事实、路线、命令、开放问题和 flag 分桶 |
+| `contracts.py` | 数据类、动作和状态常量、默认预算与难度先验 |
+| `ctfy.py` | ctfy.io 平台客户端、题目元数据、容量错误、实例租约与回执归一化 |
+| `handoff.py` | `HandoffDossier` 构建、摘要、避免重复清单和换人 intent 派生 |
+| `import_session.py` | 已结束会话的结构化文件导入，生成幂等事实和初始解题状态 |
+| `platform.py` | legacy/ctfy 平台协议选择、数据归一化和通用平台客户端接口 |
+| `reviewer.py` | Reviewer 配置、有限摘要、建议解析和执行边界 |
+| `scheduler.py` | 优先级、开局分组、多 flag 租约限制、租约分配与预算延长 |
+| `stagnation.py` | 停滞信号和动作规则 `evaluate()` |
+| `strategy.py` | 本地/远程决策和策略辅助函数 |
+| `submission.py` | 统一提交协议、结果状态、问题基线、重试退避、claim 和回执归一化 |
+| `supervisor.py` | 单 tick 状态机、Worker 池、恢复、提交/预算/换人/关闭、指标和状态快照 |
+| `supervisor_support.py` | 状态结构、终止检查、信号辅助和进程级工具 |
+| `verifier.py` | 候选前置检查、managed submission 路由和验证结果落账 |
+| `watchdog.py` | Router 进程心跳监管、过期重启、Worker 进程树清理和退避 |
+| `worker.py` | `CommandWorker` 子进程契约、工作目录、存档、轮询、日志和退出报告 |
 
-## 非目标
-
-第一阶段不重写 `champion_agent.py` 的单题循环。现有 `run_agent` / `CTFRunAdapter` 作为 Worker 执行引擎复用，Router 只负责调度和边界。
-
-## 文件边界
-
-新增包 `harness/src/adapters/ctf/ctf_router/`：
-
-| 文件 | 所有者 | 职责 |
-|---|---|---|
-| `contracts.py` | Router 核心代理 | 数据类、协议、错误类型 |
-| `capacity.py` | Router 核心代理 | 基于逻辑 CPU、可用内存、单 Worker 预留与 64 安全上限的容量决策和探测回退 |
-| `board.py` | Router 核心代理 | SQLite 题板、intent、fact、lease、budget、event |
-| `scheduler.py` | Router 核心代理 | easy-first 队列、active_slots 租约、Worker 槽、预算分配 |
-| `stagnation.py` | Router 核心代理 | 多信号停滞判定、动作建议 |
-| `context.py` | Router 核心代理 | 题板/dossier 的确定性有界上下文压缩 |
-| `handoff.py` | Router 核心代理 | case dossier、换人约束 |
-| `platform.py` | 运行时接入代理 | legacy 平台题目列表与容器 list/start/close、错误分类 |
-| `ctfy.py` | 运行时接入代理 | ctfy.io 题目/实例生命周期、历史中位数/附件下载 |
-| `submission.py` | Router 核心代理 | 提交结果标准化、原子 claim、持久化重试/核对与受控外部命令 |
-| `verifier.py` | 运行时接入代理 | 候选证据检查与题目状态同步 |
-| `worker.py` | 运行时接入代理 | Worker 进程/执行器包装、上下文隔离 |
-| `supervisor.py` | 运行时接入代理 | Router 主循环，串起 board/scheduler/stagnation/handoff/platform/worker |
-| `__init__.py` | Router 核心代理 | 只做导出，不写业务逻辑 |
-| `__main__.py` | 运行时接入代理 | 本地模拟/真实运行 CLI |
-
-测试文件互不重叠：
-
-- `harness/verification/tests/test_ctf_router_core.py`：board、scheduler、stagnation、handoff。
-- `harness/verification/tests/test_ctf_router_runtime.py`：platform、verifier、worker、supervisor（用假平台和假 Worker）。
-- `harness/verification/tests/test_ctf_router_context.py`：Router 上下文压缩器与有界 dossier。
-- `harness/verification/tests/test_ctf_router_slots.py`：独立活跃租约上限、1–64 Worker 池与自动容量。
-- `harness/verification/tests/test_ctf_router_integration.py`：63 题调度、换人、平台列表完成状态同步与恢复。
-- `harness/verification/tests/test_ctf_worker_main.py`：champion Worker 入口与证据文件。
-- `harness/verification/tests/test_ctf_router_ctfy.py`：ctfy.io 客户端；所有请求注入，不访问网络。
-- `harness/verification/tests/test_ctf_router_submission.py`：标准化提交、持久化 claim、核对恢复、脱敏与外部命令协议。
-- `harness/verification/tests/test_ctf_router_ctfy_cli.py`：API 模式选择、token 环境变量、`--list-remote`、median target、`median_result` 和附件下载降级。
-- `harness/verification/tests/test_ctf_router_integration.py`：63 题模拟，验证默认 3 槽上限、easy-first、换人、无重复租约。
-- `harness/verification/tests/test_ctf_router_slots.py`：可配置活跃槽，board/scheduler/supervisor/CLI 的独立上下限与自动容量。
-
-## ctfy.io 接入契约
-
-- CLI 的 `--api-style {auto,legacy,ctfy}` 默认 `auto`。auto 在 `--platform-base` 主机为 `ctfy.io` 或其子域，或提供 `--competition-id` 时选 `ctfy`；否则选 `legacy`。显式值优先。
-- ctfy 模式必须提供 `--competition-id` 或 `CTFY_COMPETITION_ID`，缺失时退出码为 2。token 默认 ctfy 用 `CTFY_TOKEN`、legacy 用 `BENCHMARK_TOKEN`；`--token-env` 显式指定时优先。
-- `CTF_PLATFORM_DOC` 仅可供 Router 侧 `--submission-command` 适配器兼容使用；Router 管理的 Worker 不接收该路径、平台 token 或平台地址。
-- `_build_platform(args, token)` 返回 `PlatformClient` 或 `CtfyPlatformClient`。两者都不把 token 放入 URL、日志、`repr` 或异常消息；CLI 的错误输出也经显式 token 脱敏。
-- `--list-remote` 只调用一次 `list_challenges`，输出每题的 id、difficulty、flag_count、solved、container_status 后退出；不调用 `start` 或 `close`。缺少平台地址或 token 时退出码为 2。
-- `--dry-run` 只读本地题板，不构造平台客户端。
-- ctfy 新 API 不返回分值，客户端按难度映射分数（easy 100、medium 250、hard 500），以保持调度器排序。
-- Router 在首次分配题目、构造 Worker 任务前调用 `median_solve_seconds(code)`。有数据时记录 `self._target_seconds[code] = max(30, int(median * 0.8))`；无数据时不设置目标。
-- `WorkerTask.budget_seconds = min(默认预算, target_seconds)`，target 不低于 30 秒。`budgets` 表仍由调度器维护，只有下发给 Worker 的任务预算被压低。`--worker-timeout` 另外设置 `WorkerTask.timeout_seconds`，该值优先于 median target 和难度预算，适合 hard 题使用 1800 秒这一类角色级超时。
-- Router 是唯一提交协调方。`CtfyPlatformClient` 等原生适配器或 `--submission-command` 必须提供统一提交结果；duplicate 归一化为已接受。通用协调器不解析平台私有回执，Worker 不自行提交。
-- `fill_slots` 启动 Worker 前，若平台提供 `download_attachments(code, work_dir, instance_id=...)`，Router 先创建 `work_root / safe_challenge_dir_name(code)`，把附件下载到其 `attachments/` 子目录。成功发 `attachments_downloaded`（带文件数），失败只发 `attachment_download_failed`，Worker 仍启动。
-- 生命周期错误分类复用 `platform.py` 的类别；提交协议只包含统一状态，不包含平台私有字段。
-
-## 统一 Flag 提交协调
-
-- `shutdown(close_containers=True)` 关闭提交实例前核对持久化owner。当前owner持有的租约可关闭，其他owner须被证实已退出；存活状态未知或仍存活时保留。没有owner记录时，仅当前进程已有待关闭记录的实例可重试关闭。
-
-- `FlagVerifier` 先校验候选形状、题目/问题标识、证据和重复值，再交给 `SubmissionCoordinator`。没有传输适配器时只记录候选，不写入 `flag_correct`、不增加 `correct_flags`，也不把题目标记为已解。
-- 标准提交状态为 `accepted`、`duplicate`、`wrong`、`invalid`、`retryable`、`unknown`、`auth_error`、`task_finished`、`protocol_error` 和 `configuration_error`。duplicate 按已接受处理；限流/繁忙使用有界退避；超时和断连进入 `unknown`，不得直接重发。
-- 外部命令以 JSON argv 配置，使用 `shell=False`；CLI 与外部适配器共用 argv 校验，拒绝凭据参数、URL userinfo 和无效 URI。Router 把协议版本、action、challenge_code、question_id、flag 及三态 qid 基线通过 stdin 发送。`action=baseline` 的 stdout 必须是包含 `protocol_version`（非布尔整数 `1`）、`question_state`（`present`/`absent`/`unknown`）和非布尔非负整数 `correct_flags` 的 JSON 对象；缺字段、类型/版本错误、启动或执行失败均收敛为 `unknown`。Callback 适配器的 baseline 回调可选，未提供或返回非法值时同样为 `unknown`。stdin 写入、stdout 排空和子进程等待共用一个 30 秒默认总时限；超时后 kill 并 wait 回收进程。stdout 最多保留 64KiB，stderr 直接丢弃。
-- SQLite 的 `flag_submissions` 与 `flag_submission_attempts` 按请求指纹和租约协调。`in_flight`/`unknown` 唯一约束按 `(challenge_code, question_id)` 生效；打开旧题目级索引时先移除旧索引，再迁移到 qid 级索引。submit 和 reconcile 都有单调递增的 `attempt_number`；`attempt_count` 只统计真实发送。准备失败不消耗发送预算。
-- 单 Flag 题（`flag_count <= 1`）以 challenge 作为提交互斥域：并发 claim 只能成功一个，稳定 `flag_correct` 事实使用规范 `question_id="flag"`，拒绝预算和尝试状态按题汇总，并兼容读取旧账本中的任意 qid。多 Flag 题的 claim、事实和拒绝预算继续按 qid 隔离，不能把不同问题的尝试混为同一预算。
-- 每次 submit claim 后、发送前刷新并持久化 qid 基线：`present` 时不发送并记录为 `unattributed`，`absent` 才能用于后续精确核对，缺字段为 `unknown`。题目总正确数只允许单 Flag 且基线明确缺席时辅助归因；多 Flag 的聚合计数变化永远不能归因到单个 qid。
-- 权威 qid 仍缺席时，至少等待 10 秒并完成至少 2 次核对，才允许进入重试退避。submit 或 reconcile claim 过期后，将旧 attempt 关闭为 `unknown` 并重新 claim；恢复按行隔离，存储错误保留原状态，不改写为可重发结果。
-- `backoff` 映射为 retryable，题目内另一个 qid 请求处于 unknown 时映射为 `challenge_uncertain` 并阻止该 qid 重发。终态题 verifier/recover 不再提交，Board claim 也以 `BoardError` 拒绝。收到 `task_finished` 后当前及后续 verify 停止。
-- 当前 tick 收到 `task_finished` 或进入 halted 后立即收尾为 `tick_done`，跳过后续 Commander、Reviewer、决策、启动、侦察和 Worker work flush；`fill_slots`、`_recover`、`_reap_orphans`、`close_finished` 的当前循环也立即短路。非 `keep_alive` halt 会停止现有 Worker 并释放租约；`keep_alive` 只有在后续平台同步成功且仍有未 park 的可处理题目时才恢复，触发终止的同一轮同步不用于恢复。
-- CTFy 缺实例时，Router 只在获得真实 submit claim 后才申请临时实例租约。租约持久化 Router owner、PID 和进程出生标识；只有能证明 owner 进程已退出时才能由新进程回收。只有 close 错误同时满足 `ERROR_INVALID_STATE` 和 `not running` 语义时才视为实例已关闭；网络错误、超时或其他错误保留并续租该租约，记录待重试。`shutdown(close_containers=True)` 会通过同一关闭 helper 重试活跃的临时提交租约及待重试项；仅成功关闭或上述 `not running` 情形才释放租约并标记 stopped，失败继续保留 pending 与续租租约。`close_containers=False` 不执行该关闭重试。
-- 每次真实尝试及状态转换写入 `events` 和 attempt 历史，回执只保留安全白名单字段与标量。题板入库与 `event_sink` 使用同一递归脱敏，覆盖环境登记与显式秘密的标准/URL-safe/无 padding Base64、Basic 凭据、Base64 URL userinfo，以及嵌套 mapping、list、tuple 和字符串中的查询 token、环境变量赋值、API key 与私钥块；保留布尔、整数、普通结构及 `receipt.status`、`correct_flags` 等安全标量。
-- 接受后通过稳定 fact ID 幂等写入 `flag_correct`，并更新题板计数/完成状态及 `flag_attempts` 兼容账本。
-- Router 管理的 Worker 使用白名单模式，只收到 `CTF_ROUTER_MANAGED_SUBMISSION=1`，以及值为非秘密变量名的 `CTF_PLATFORM_TOKEN_ENV`、`CTF_PLATFORM_BASE_ENV`，供 Worker 防御性清除环境中的平台值；实际平台 token、地址和文档都不会传入。托管 Worker 只调用 `record_answer`；`submit_flag` 明确拒绝，且属于无副作用失败。Router 统一协调提交，并只接受原生适配器或 `--submission-command` 返回的统一结果。Router 管理模式中的 `DONE`、本地 `fully_solved` 和完整候选集都只映射为 `progress`/`no_progress`。管理模式不提供 `fleet_status` 工具，也拦截同名 shell 命令。独立本地 Worker 保留既有本地语义。
-
-上下文/成本修复由单独代理负责，不碰 `ctf_router/`：
-
-- `harness/tools/local_chat.py`
-- `champion_agent.py`
-- `harness/src/adapters/ctf/probes.py`
-- `harness/verification/tests/test_local_chat_resume_context.py`
-- `harness/verification/tests/test_usage_cache_tokens.py`
+核心入口在 `supervisor.py` 的 `RouterSupervisor`。`ctfy.py` 和 `platform.py` 负责平台差异；`submission.py` 不直接发起 HTTP。`worker.py` 不持有平台凭据。`board.py` 是运行状态的唯一持久事实源，`RouterSupervisor` 是唯一写入控制面状态的组件。
 
 ## 数据契约
 
-`contracts.py` 至少定义以下 dataclass 或等价的不可变结构：
+`contracts.py` 中的主要对象和默认值如下。
 
-```python
-Challenge(code, difficulty, points, flag_count, correct_flags,
-          container_status, container_addr, description)
+| 对象 | 字段 |
+|---|---|
+| `Challenge` | `code`、`difficulty='easy'`、`points=0`、`flag_count=1`、`correct_flags=0`、`container_status='stopped'`、`container_addr=None`、`description=''`、`status='open'`、`assigned_worker=None`、`lease_id=None`、`instance_id=''`、`epoch=0` |
+| `Intent` | `intent_id`、`challenge_code`、`worker_id`、`hypothesis`、`technique`、`signature`、`status='active'`、`started_at=0.0`、`last_progress_at=0.0`、`evidence_refs=()`、`epoch=0` |
+| `Fact` | `fact_id`、`challenge_code`、`kind`、`statement`、`evidence_ref=''`、`source_worker=''`、`confidence=1.0`、`created_at=0.0`、`epoch=0`、`status='active'` |
+| `FlagCandidate` | `value`、`question_id=''`、`evidence_ref=''`、`source_call_id=''` |
+| `WorkerReport` | `worker_id`、`challenge_code`、`intent_id`、`status`、`facts=()`、`flags=()`、`commands=()`、`output_summary=''`、`context_tokens=0`、`elapsed_seconds=0.0`、`next_hypothesis=''`、`artifacts=()`、`receipt=None` |
+| `HandoffDossier` | `challenge_code=''`、`difficulty='medium'`、`points=0`、`container_addr=None`、`confirmed_facts=()`、`ruled_out=()`、`commands_tried=()`、`open_questions=()`、`current_hypothesis=''`、`remaining_budget={}`、`avoid_repeating=()`、`context_summary=''`、`context_dropped={}` |
+| `RouterDecision` | `action`、`challenge_code=''`、`worker_id=''`、`reason=''`、`budget_seconds=None`、`handoff_to=None`、`lens=None` |
 
-Intent(intent_id, challenge_code, worker_id, hypothesis, technique,
-       signature, status, started_at, last_progress_at, evidence_refs)
+运行时动作有 8 种：`assign`、`continue`、`extend`、`handoff`、`park`、`close`、`escalate`、`verify`。Worker 报告状态有 6 种：`progress`、`no_progress`、`stuck`、`solved`、`blocked`、`error`。intent 状态为 `active`、`released`、`superseded`、`completed`、`failed`、`parked`；租约状态为 `active`、`released`、`expired`、`completed`；题目状态为 `open`、`leased`、`solved`、`closed`、`parked`；事实状态为 `active`、`stale`、`reverify`。
 
-Fact(fact_id, challenge_code, kind, statement, evidence_ref,
-     source_worker, confidence, created_at)
+常量：`MAX_WORKER_SLOTS=64`、`DEFAULT_WORKER_SLOTS=5`、`MAX_ACTIVE_LEASES=3`、`DEFAULT_TOOL_CALL_BUDGET=60`、`DEFAULT_INPUT_TOKEN_BUDGET=200_000`、`DEFAULT_LEASE_TTL_SECONDS=900`、`MAX_BUDGET_EXTENSIONS=1`、`EXTENSION_RATIO=0.5`、`GLOBAL_RESERVE_RATIO=0.10`、`DIFFICULTY_SECONDS={'easy':300,'medium':600,'hard':900}`、`MULTI_FLAG_SECONDS=1200`。`RULED_OUT_KINDS` 为 `ruled_out`、`dead_end`、`excluded`、`negative`；`OPEN_QUESTION_KINDS` 为 `open_question`、`question`、`unknown`；平台权威事实类型目前只有 `flag_correct`。
 
-WorkerReport(worker_id, challenge_code, intent_id, status,
-             facts, flags, commands, output_summary,
-             context_tokens, elapsed_seconds, next_hypothesis, artifacts)
+## 题板模式
 
-FlagCandidate(value, question_id, evidence_ref, source_call_id)
+`RouterBoard` 使用 SQLite WAL 模式，并在构造时执行可重复的列迁移和索引迁移。当前 schema 有 13 张业务表和 8 个显式索引。题板表内容如下，省略 SQLite 类型修饰：
 
-HandoffDossier(challenge_code, difficulty, points, container_addr,
-               confirmed_facts, ruled_out, commands_tried, open_questions,
-               current_hypothesis, remaining_budget, avoid_repeating)
+| 表 | 列与约束 |
+|---|---|
+| `challenges` | `code` 主键；`difficulty`、`points`、`flag_count`、`correct_flags`、`status`、`container_status`、`container_addr_json`、`assigned_worker`、`lease_id`、`updated_at`、`description DEFAULT ''`、`instance_id DEFAULT ''`、`epoch DEFAULT 0` |
+| `intents` | `intent_id` 主键；`challenge_code`、`worker_id`、`hypothesis`、`technique`、`signature`、`status`、`started_at`、`last_progress_at`、`evidence_refs_json`、`epoch DEFAULT 0` |
+| `facts` | `fact_id` 主键；`challenge_code`、`kind`、`statement`、`evidence_ref`、`source_worker`、`confidence`、`created_at`、`epoch DEFAULT 0`、`status DEFAULT 'active'` |
+| `leases` | `lease_id` 主键；`challenge_code`、`worker_id`、`acquired_at`、`expires_at`、`status` |
+| `budgets` | `challenge_code` 主键；`max_seconds`、`max_tool_calls`、`max_input_tokens`、`used_seconds`、`used_tool_calls`、`used_input_tokens`、`extensions` |
+| `workers` | `worker_id` 主键；`slot`、`status`、`current_challenge`、`last_heartbeat`、`context_tokens`；当前控制面不在该表写运行时状态 |
+| `events` | `seq` 自增主键；`kind`、`payload_json`、`created_at` |
+| `worker_time` | `worker_id` 主键；`work_seconds`、`updated_at` |
+| `flag_attempts` | 联合主键 `(challenge_code, question_id, value)`；`status`、`created_at` |
+| `flag_submissions` | `submission_id` 主键；`challenge_code`、`question_id`、`value`、`request_fingerprint UNIQUE`、`evidence_ref`、`source_worker`、`status`、`result_status`、`error_category`、`receipt_json`、`claim_token`、`claim_owner`、`claim_at`、`lease_expires_at`、`attempt_count`、`baseline_correct_flags`、`baseline_question_state`、`reconcile_checks`、`last_reconcile_question_state`、`reconcile_started_at`、`last_reconcile_at`、`created_at`、`updated_at`、`last_attempt_at`、`next_retry_at`、`finished_at` |
+| `flag_submission_attempts` | `attempt_id` 主键；`submission_id`、`attempt_number`、`action`、`request_fingerprint`、`status`、`baseline_correct_flags`、`baseline_question_state`、`error_category`、`receipt_json`、`started_at`、`finished_at`、`retry_after`、`next_retry_at` |
+| `router_process_leases` | `lease_key` 主键；`owner_id`、`pid`、`process_token`、`heartbeat_at`、`expires_at` |
+| `submission_instance_owners` | `lease_id` 主键；`owner_id`、`pid`、`process_token` |
 
-RouterDecision(action, challenge_code, worker_id, reason,
-               budget_seconds=None, handoff_to=None, lens=None)
-```
+索引为 `flag_submissions_due(status,next_retry_at,created_at)`、`flag_submissions_by_challenge(challenge_code,status)`、`flag_submission_attempts_by_submission(submission_id,attempt_number,started_at)`、`flag_attempts_by_challenge(challenge_code,status)`、`facts_by_challenge(challenge_code,created_at)`、`events_by_kind(kind,seq)`，以及两个唯一部分索引 `one_active_lease_per_challenge ON leases(challenge_code) WHERE status='active'` 和 `one_active_intent_per_signature ON intents(challenge_code,signature) WHERE status='active'`。
 
-`action` 只允许：`assign`、`continue`、`extend`、`handoff`、`park`、`close`、`escalate`、`verify`。
+租约、intent 和提交 claim 的更新在 `BEGIN IMMEDIATE` 事务中执行。违反 active 租约或 active intent 唯一约束时抛出 `BoardError`。事件与事实写入前经过递归脱敏。`read_board` 通过 `file:...?mode=ro` 只读 URI 打开数据库，不写线程会修改持久状态；读取事件时先按 `seq DESC LIMIT` 取最近记录，再反转为时间顺序。提交账本和事件中的旧字段通过 `_ensure_columns` 与索引迁移补齐，不删除已有记录。
 
-`WorkerReport.status` 只允许：`progress`、`no_progress`、`stuck`、`solved`、`blocked`、`error`。
+## 生命周期与 tick
 
-## 题板 schema
+`RouterSupervisor` 在入口注册 SIGINT/SIGTERM 停止信号，构造 `RouterBoard`、`Scheduler`、`FlagVerifier`、`SubmissionCoordinator`、`CommandWorker` 和可选的 commander、reviewer、mailbox。主循环每次执行 `tick()` 后等待 `tick_seconds`，遇到 `spontaneous_stop` 或终止标志后进入 `shutdown()`。
 
-SQLite WAL，表名固定：
+`tick()` 依次执行：续期进程租约、推进 tick 计数和隧道预算、检查 halt、同步平台列表、从 `task_finished` 恢复、停止保持期的 Worker、收取后台实例启动结果、恢复题板租约、回收失效 Worker、收取 Worker 报告、验证候选、执行 `decide()`、运行 Reviewer、关闭终态容器、完成已死句柄、补位解题 Worker、补位侦察 Worker、按条件空闲复盘、写工作记录和状态快照。每个主要阶段之后调用 `_finish_halted_tick()`，命中时立即写 `tick_done`；`task_finished` 在本 tick 中也会触发这条短路路径。
 
-- `challenges(code PK, difficulty, points, flag_count, correct_flags, status, container_status, container_addr_json, assigned_worker, lease_id, updated_at)`
-- `intents(intent_id PK, challenge_code, worker_id, hypothesis, technique, signature, status, started_at, last_progress_at, evidence_refs_json)`
-- `facts(fact_id PK, challenge_code, kind, statement, evidence_ref, source_worker, confidence, created_at)`
-- `leases(lease_id PK, challenge_code, worker_id, acquired_at, expires_at, status)`
-- `budgets(challenge_code PK, max_seconds, max_tool_calls, max_input_tokens, used_seconds, used_tool_calls, used_input_tokens, extensions)`
-- `workers(worker_id PK, slot, status, current_challenge, last_heartbeat, context_tokens)`
-- `events(seq PK AUTOINCREMENT, kind, payload_json, created_at)`
-- `flag_submissions(submission_id PK, challenge_code, question_id, value, request_fingerprint, claim_token, claim_owner, claim_at, lease_expires_at, status, attempt_count, created_at, updated_at, last_attempt_at, next_retry_at, finished_at, result_status, error_category, receipt_json, baseline_correct_flags, baseline_question_state, reconcile_checks, last_reconcile_question_state, reconcile_started_at, last_reconcile_at, source_worker)`
-- `flag_submission_attempts(attempt_id PK, submission_id, attempt_number, action, request_fingerprint, status, baseline_correct_flags, baseline_question_state, error_category, receipt_json, started_at, finished_at, retry_after, next_retry_at)`
-- `router_process_leases(lease_key PK, owner_id, pid, process_token, heartbeat_at, expires_at)` 与 `submission_instance_owners(lease_id PK, owner_id, pid, process_token)` 用于 Router 和临时实例 lease 的进程归属恢复。
+状态快照由 `_write_status()` 先写临时文件再原子替换，字段包含 schema 版本、pid、启动和更新时间、tick、halted 与 task_finished 标志、keep_alive、stopped、phase 及耗时、provisioning、槽位与 Worker 计数、活跃租约、超时、数据库和状态路径、metrics、counts、queue、workers、leases、challenges 和 dependencies。Worker 项包含身份、状态、模式、存活、pid、题号、intent、工作目录、已用时间、工作时间、上下文 token 和摘要。控制台通过环境变量或默认路径找到该文件与题板。
 
-约束：
+`stop()` 置停止标志并取消等待。`shutdown(close_containers=...)` 停止所有专家和侦察句柄、释放句柄租约、按设置关闭活跃实例和隧道、关闭提交协调器的待处理项，最后写 `router_shutdown`。`close_containers=False` 不重试关闭操作。
 
-- 同一 `challenge_code` 同时最多一个 `active` 租约。
-- 全局同时最多 `lease_limit` 个 `active` 租约。`MAX_ACTIVE_LEASES = 3` 是远程平台活跃上限，实际取值 1 到 3；本地 Worker 槽由 `MAX_WORKER_SLOTS = 64` 与自动或显式容量决策独立限制，不再由租约数扣除预留 Worker 推导。
-- 同一 `(challenge_code, signature)` 同时最多一个 `active` intent；第二个 Worker 想试同一假设必须显式 fork，并记录原因。
-- 所有状态变化写 `events`，事件是唯一审计来源。
+## 调度、预算与超时
 
-## Scheduler 规则
+`Scheduler.priority_score()` 计算 `points / expected_seconds`，`expected_seconds_for()` 对单 flag 题使用 easy 300、medium 600、hard 900，对多 flag 使用 1200。`next_candidates()` 只返回 open、未被租用且符合 `--only` 的题；`include_multiflag=True` 用于侦察枚举，普通补位受 `max_multiflag_leases` 限制，计算该限制时只统计仍活跃且未完成的多 flag 租约。
 
-- 优先级分数：`points / expected_seconds`，`expected_seconds` 按难度先验：easy 300、medium 600、hard 900、多 flag 1200。
-- 未开始题优先；同分时 easy 优先，其次 medium，最后 hard。
-- 开局先填满 `active_slots` 个活跃租约，优先 easy/medium。
-- 解出或关闭一题后立即补位，不等当前所有 Worker 结束。
-- 只有 Router 能调用 `start` / `close`；Worker 不能直接操作容器。
-- 每题预算：easy 300 秒、medium 600 秒、hard 900 秒、多 flag 1200 秒；允许一次 50% 延长，条件是进展率大于零。
-- 全局预算：总时长、总工具调用、总输入 token 三个上限；Router 保留 10% 余量给收尾和验证。
+`automatic_opening=True` 且活跃租约数小于 `lease_limit` 时开启开局分组：单 flag 的 easy/medium 组为 0，其他单 flag 为 1，多 flag 为 2。组内依次按 `-priority_score`、未开始优先（`status != 'open'` 视为已开始）、`difficulty_rank`、`code` 排序。非开局模式以及 `--priority-fill` 开启时，直接按 `-priority_score`、未开始优先、难度和题号排序。
 
-## 停滞判定
+`assign()` 对已有租约的 Worker 返回当前租约；租约满或指定多 flag 题达到限制时返回 `None`。新租约 TTL 为 `max(DEFAULT_ASSIGN_LEASE_SECONDS=900, seconds + LEASE_SECONDS_MARGIN=300)`，首次分配写预算并发 `challenge_assigned`。`budget_for()` 返回 `max(1, round(base * budget_scale))`。`can_extend()` 要求进展率为正且 `extensions < 1`。`extend_budget()` 把上限更新为 `round(base * 1.5)` 并发 `budget_extended`。预算读取使用全局剩余量保留 `GLOBAL_RESERVE_RATIO=0.10`。
 
-Router 每个 tick 计算以下信号：
+解题 Worker 的 `WorkerTask.budget_seconds` 为 0，仅使用 `SubtaskLimits()`；`WorkerTask.timeout_seconds` 来自 `--worker-timeout`。侦察任务和本地模式任务使用正预算；侦察预算为 `min(300, scheduler.budget_for(...))`。`CommandWorker.start(timeout=None)` 优先使用大于 0 的 `task.timeout_seconds`，否则当 `budget_seconds > 0` 时使用 `max(60, budget_seconds * 1.5)`，否则不设墙钟超时。
 
-- `seconds_since_progress`：距上次新事实/新 flag/新证据的时间。
-- `consecutive_no_progress_calls`：连续没有新事实的工具调用数。
-- `repeated_signature_count`：同一假设签名重复次数。
-- `duplicate_intent`：是否有另一个 Worker 持有同题同签名 intent。
-- `context_ratio`：Worker 上下文占预算比例。
-- `score_delta`：本题得分变化。
+median 评分与预算、超时解耦。`_target_for()` 每题最多查询一次平台 median，正数结果才写 `median_target` 并缓存 `target_seconds=max(30, int(median * 0.8))`，不回写 `budgets` 或 `WorkerTask.budget_seconds`。`_record_median_result()` 只在目标存在、尚未记录且平台元数据含正数解决时间时写一次 `median_result`；取值键依次为 `solve_time_s`、`my_solve_time_s`、`my_team_solve_time_s`、`solve_time_seconds`，判定 `beat = solve_time <= target` 并累加 `beat_median` 或 `missed_median`。该记录在本地接受结果（含 duplicate accepted）和平台列表已解同步路径调用。
 
-判定顺序：
+## 侦察
 
-1. 平台已确认完成 → `close`。
-2. 有新的 flag 候选 → 做本地证据检查，提交由 Router 协调；只有统一适配器明确接受才记正确事实。
-3. 同题同签名重复 → `handoff` 或拒绝新 intent。
-4. 无进展且超过难度阈值 → `handoff`；已经换过一次则 `park`。
-5. 进展率为正且接近阈值 → `extend`，最多一次。
-6. 上下文超过 80% → 用 `RouterContextCompressor` 生成有界题板/dossier 上下文并记录 `context_compressed`；超过 95% 或压缩失败则 `handoff`。
-7. 否则 `continue`。
+`_scout_targets()` 生成三类目标：`scheduler.next_candidates(include_multiflag=True)` 中未租用的 open 题、parked 题、活跃租约且 `flag_count > 1` 的题。终态题、已满足 `correct_flags >= flag_count` 的题、已有 solver 句柄的非租用题、未租用的单 flag 题不加入。平台容量暂停期内 `prefer_local=True`，排序等级依次为本地可解题、未完成且已租用的多 flag、处于 pending 提交/恢复/换人的题、其他题。
 
-Worker 可以上报 `stuck`，但最终动作由 Router 决定。Router 的判定是代码规则加证据，不是自由发挥的模型调用；需要模型建议时只允许返回结构化 `RouterDecision`，且不能直接执行工具。
+侦察不调用租约分配，不接收邮箱。工作目录为 `work_root/scouts/<safe_challenge>/<worker_id>`，intent id 为 `scout:<worker_id>:<code>`，签名形如 `scout:<code>:<worker>`。同一 `(code, worker)` 的同一角度有 `SCOUT_RETRY_SECONDS=60` 秒冷却。`SCOUT_ANGLES` 共 5 个角度；每个目标先执行一次 `uncovered_only=True`。非 parked 且非多 flag 的目标允许 `1 + min(2, _scout_output_credits)` 次未租用尝试，其中输出增益按新增事实和 flag 计数，最多为 2。未完成的多 flag 题每阶段最多允许 `min(remaining_flags, 3)` 个进行中或尝试中的侦察，最大后续角度为 2。启动时累加 `scouts_started`。
 
-## 换人交接
+solver 接管同题时 `fill_slots()` 以 `solver_took_over` 停止侦察句柄并保留租约；换人或活跃槽补位需要本地 Worker 时也会优先收回侦察 Worker。侦察不启动容器，候选仍进入统一提交路径。
 
-`HandoffDossier` 必须包含：
+## 停滞与上下文
 
-- 题目信息和容器地址。
-- 已确认事实（带 evidence_ref）。
-- 已排除路线（带原因）。
-- 试过的命令和结果摘要。
-- 当前假设和未回答问题。
-- 剩余预算。
-- `avoid_repeating` 清单。
+`stagnation.evaluate()` 根据信号返回一个 `RouterDecision`。顺序固定为：已解关闭；存在 pending flag 时验证；重复 intent 时换人或 park；当前 generation 的 command_state 请求 handoff 时换人或 park；达到正值的 `no_progress_call_limit` 时换人或 park；接近预算阈值且存在正进展并可延长时延长；上下文达到 0.8 时继续并压缩或换人；否则继续。
 
-新 Worker 必须先声明一个与旧 `signature` 不同的假设，Router 才分配租约。旧 Worker 停止并释放租约；旧对话不传给新 Worker。
+默认 `NO_PROGRESS_CALL_LIMIT=0`，所以连续无进展调用和 Worker 的 `stuck` 报告本身不会触发时间阈值式换人；`stuck` 只作为原因后缀。`threshold_seconds` 来自题板 `budgets.max_seconds`，无预算时取难度先验。`near_threshold` 的判断为 `seconds_since_progress >= threshold * 0.80`、`(progress_rate > 0 or score_delta > 0)` 且 `budget_extensions < 1`，延长目标为 `round(threshold * 1.5)`。`CONTEXT_PRESSURE_RATIO=0.80`；Supervisor 把 `compression_failed` 定义为 `context_ratio >= 0.95`，这是比例判断，不是压缩器运行结果。
 
-## 验证与完成
+Supervisor 的 `_signals()` 从题板 `_progress_at` 或 `_progress_base` 计算经过时间，按 `progress_units / max(1, now - progress_base)` 计算进展率，按 `context_tokens / max_input_tokens` 计算上下文占比，默认输入上限为 200,000。duplicate intent 通过同题同签名但 intent_id 不同的 active intent 检测；command_state 必须匹配当前 Worker generation、题号和 Worker。规则动作 `context_pressure_compress` 调用 `RouterContextCompressor.compress_challenge()`，累加 `context_compressed` 并发 `context_compressed` 事件。压缩器按事实、已排除路线、命令尝试、开放问题和 flag 去重并按槽位预算裁剪，无模型调用。触发 action 为 `handoff` 且原因含 `stagnat` 时累加 `stagnated`；本地模式跳过 handoff 并写 `handoff_skipped`，原因 `local_mode`。只要 `decide()` 中 `signals.duplicate_intent` 为真就累加 `duplicate_intent`，不只在首次事件计数。
 
-- Router 是唯一平台提交协调方。原生适配器或 `--submission-command` 把平台回执映射为统一提交结果；Worker 不接触平台凭据、地址或文档，不得以 bash/curl 绕过协调器。`record_answer` 只上报候选和证据，不代表平台接受；托管模式的 `submit_flag` 无副作用拒绝。
-- Router 管理模式中，`DONE`、本地 `fully_solved`、候选齐全或答案在本地出现都不能让 Worker 报告 solved；它们只归为 `progress`/`no_progress`。独立本地模式保留原语义。
-- Router 收到明确接受或 duplicate 结果后幂等写入正确事实和计数；unknown 必须先核对。Router 仍可通过平台题目列表同步整体完成状态，再关闭容器。
+## Commander 与 Reviewer
 
-## Worker 隔离
+Commander 的 `CommanderConfig.from_env()` 读取前缀 `CTF_COMMANDER`，并回退到 `LLM_PRIMARY`、`LLM_FALLBACK`、`LLM`、`OPENAI` 的 `BASE_URL`、`MODEL`、`API_KEY`。`--commander` 在配置不完整时抛出 `ValueError("commander requires LLM_BASE_URL, LLM_MODEL, and LLM_API_KEY")`；`--commander-interval` 默认 60 秒。间隔到达或存在待处理操作员指令时，写入 `commander_requested` 并在调用前刷新状态；请求包含题板、队列、信号、预算、最近报告、最近 10 条 Worker 消息和最近 3 条操作员指令。失败累加 `commander_failures` 并写 `router_commander_failed`；成功累加 `commander_calls` 并写 `router_commander`，包含模型、thought、最多 8 条决策、reasoning/content、耗时和用量。
 
-第一阶段用子进程或独立工作目录隔离，最省事：
+`_merge_commander_advice()` 只接受 `continue`、`extend`、`handoff`、`park`。未知题号记 `unknown_challenge`；规则关闭、验证、分配和升级记 `rule_owned`；`command_stalled` 的题也记 `rule_owned`；未知动作记 `unknown_action`；`extend` 未通过 `scheduler.can_extend()` 记 `extend_not_allowed`。接受后累加 `commander_decisions`，写 `router_commander_merge`，两类列表各最多保留 8 条，并返回来源为 `model` 的决策。规则动作 `RULE_OWNED_ACTIONS` 为 `close`、`verify`、`assign`、`escalate`。
 
-- 每个 Worker 一个 `work/<challenge_code>/`，独立 `task.json`、`notes.md`、`result.json`。
-- Router 管理的 Worker 子进程显式传递 `CTF_ROUTER_MANAGED_SUBMISSION=1`，以及 `CTF_PLATFORM_TOKEN_ENV`、`CTF_PLATFORM_BASE_ENV` 两个非秘密环境变量名，用于防御性清除平台值；实际平台环境变量、凭据、地址和文档路径不会传入。除该 Router 标记外，子进程清除全部 `CTF_ROUTER_*` 私有配置。每个 Worker 还生成不同于父进程及其他 Worker 的 `LLM_SESSION_ID`。
-- Worker 只通过 `record_answer` 上报候选；平台凭据留在 Router 进程或其受控外部提交命令环境中，不写入 Worker 的任务、状态、日志、结果或证据文件。
-- Worker 进程退出后，Router 读结构化报告，不读完整 stdout。
+Reviewer 的 `ReviewerConfig.from_env()` 读取 `CTF_REVIEWER` 并回退到同一组 LLM 变量。`--reviewer` 在缺少配置时抛出 `ValueError("reviewer requires CTF_REVIEWER_* or LLM_BASE_URL, LLM_MODEL, and LLM_API_KEY")`；`--reviewer-interval` 默认 600 秒，客户端超时上限为 30 秒。`_reviewer_brief()` 跳过平台权威事实类型，事实按 active 和 epoch 顺序排列，最多 40 条，挑战最多 20 条。动作有 `reverify_fact`、`reprioritize`、`handoff_suggest`、`park_suggest`、`noop`，其中只有 `reverify_fact` 可执行。`_apply_reviewer_advice()` 对 `reverify_fact` 调用 `board.mark_fact_reverify(target, reason=..., actor="reviewer")`；题板拒绝时累加 `reviewer_rejected`，发生变更时累加 `reviewer_reverified`。其余操作累加 `reviewer_suggestions`，只保留最近 8 条。每次运行写 `reviewer_requested`，成功写 `router_reviewer`，合并写 `router_reviewer_merge`，失败累加 `reviewer_failures` 并写 `router_reviewer_failed`。
 
-如果暂不接子进程，`worker.py` 先提供 `WorkerExecutor` 协议和假实现，测试用假执行器跑完整 Router 循环；生产接线下一阶段再做。
+## 换人与工作目录
 
-## 控制面干预
+换人前 `_clear_worker_failures(code)` 清空失败计数和重启阻断。`build_dossier()` 使用题板事实、intent、报告和压缩器构建 `HandoffDossier`，写 `handoff_built`。`avoid_repeating` 只包含当前 epoch 的 intent 签名和非 active 的 technique，避免新 Worker 重复已验证失败路线。
 
-以下策略由 Router 代码执行，不依赖模型自评或人工提示：
+Supervisor 用 `_next_free_worker(exclude={old_worker})` 选择新 Worker，新序号为 `len(board.intents(code)) + 1`，调用 `handoff_intent_fields(dossier, number)` 生成假设和签名，technique 为 `alternate-<number>`，再用 `validate_new_intent()` 确保未与 active intent 冲突。校验成功后才停止旧句柄（`release_lease=False`），把所有 active intent 标为 `INTENT_SUPERSEDED`，释放旧租约，创建新 intent 和设备新租约，写 `challenge_reassigned`，调用 `_start_handle(_worker_task(..., fresh=True, resume=False, dossier=dossier.to_dict()))`，最后累加 `handoff` 并写 `handoff` 事件。
 
-- **容量探测**：`start` 返回容量错误时，`capacity_limit()` 从平台消息中解析真实并发上限（例如 `max active challenge instances reached (2)`），把 `active_slots`、`Scheduler.lease_limit` 和 `RouterBoard.lease_limit` 一起下调，并记录 `capacity_probed`。平台没有报告上限时只做退避，不改配置。
-- **候选及时回收**：Worker 在运行中调用 `record_answer` 或从工具输出发现候选时，立即写入候选记录和 `worker_evidence.jsonl`。`CommandWorkerHandle.poll()` 在进程存活时读取候选；Router 验证证据并调用统一提交协调器，只有平台确认结果可推进正确计数与完成态。
-- **孤儿容器回收**：`sync_challenges()` 比较平台运行中的实例与 active lease/Worker handle；没有归属的容器直接 `close`，记录 `orphan_reaped`，避免白占活跃槽位。
-- **命令边界**：Worker 模式拦截明显破坏容器的命令（根目录递归删除、格式化、关机、kill init、fork bomb）和超过 5000 次的循环枚举；服务停止/重启默认拦截，需显式设置 `CTFY_WORKER_ALLOW_SERVICE_CONTROL=1`。命中的命令记录为未执行错误，不进入目标容器。
-- **队列与超时**：开局先单 Flag easy/medium，其次其余单 Flag，再考虑多 Flag；同时活跃的多 Flag 租约最多 1 道，同难度按 `points / expected_seconds` 排序。每题预算可被 median target 压低，但 `--worker-timeout` 可设置独立的硬墙钟，避免把性能目标误当成正确性预算。
-- **终止与恢复**：当前 tick 收到 `task_finished` 或进入 halted 后立即收尾为 `tick_done`，跳过后续 Commander、Reviewer、决策、启动、侦察和 Worker work flush。非 `keep_alive` halt 会停止现有 Worker 并释放租约；`keep_alive` 只有在下一次平台同步成功且仍有未 park 的可处理题目时才恢复，parked 题目不触发恢复。
+新 Worker 的工作目录仍是 `work_root/<challenge_code>/`。`worker.py` 在每次启动时写 `task.json` 和 `challenge.json`；存在 dossier 时写 `dossier.json`。`fresh=True` 调用 `_archive_worker_state()`，把 `runtime_state`、`blackboard`、`runtime.sqlite3` 以及旁路的 `-wal`、`-shm`、`-journal` 和 lease 文件移入 `history/<intent_id>/`，并删除旧 `flags.json` 和 `result.json`。因此新 Worker 重新开始对话，但复用同一题目目录。
 
-这些事件都写入题板 `events`，指标增加 `capacity_probes`、`orphans_reaped`。
+## 统一提交与验证
 
-## 接入点
+`submission.py` 的结果状态共有 11 种：`ACCEPTED`、`DUPLICATE`、`WRONG`、`INVALID`、`RETRYABLE`、`UNKNOWN`、`AUTH_ERROR`、`TASK_FINISHED`、`PROTOCOL_ERROR`、`CONFIGURATION_ERROR`、`UNATTRIBUTED`。`SubmissionStatus.accepted` 同时覆盖 `ACCEPTED` 和 `DUPLICATE`。验证器只有在结果接受且状态不是 `DUPLICATE` 时累加 `metrics["submits"]`，所以该指标不是平台返回的接受总数。`DUPLICATE` 仍走接受落账和事实幂等写入。
 
-- 平台 API：Router 管理题目列表、容器生命周期、附件和唯一的 Flag 提交协调；平台私有提交端点、字段与响应由平台适配器/外部命令按平台文档映射。
-- 单题执行：`champion_agent.run_agent` / `build_ctf_run_adapter`；不要改它们的语义。
-- 存储：可以复用 `harness/src/oi_core/storage/_core.py` 的 SQLite 连接习惯，但题板单独一个 `ctf_router.sqlite3`，避免和运行 journal 耦合。
-- 可观测性：事件写题板 `events`；指标至少包含 `started`、`closed`、`solved`、`handoff`、`stagnated`、`duplicate_intent`、`calls`、`input_tokens`、`cache_read_tokens`、`beat_median`、`missed_median`、`capacity_probes`、`orphans_reaped`。
+候选先由 `FlagVerifier` 检查形状、题号、问题标识、证据和重复值。`flag_count <= 1` 的题以整道题为互斥域，规范 `question_id` 为 `flag`；多 flag 题按 `question_id` 隔离，不同问题的提交互不阻塞。每次真实 submit claim 前刷新平台问题基线并写回提交记录。基线状态为 `present` 时不发送请求，直接记录 `unattributed`；字段缺失记为 `unknown`；只有明确 `absent` 才能用于精确归因。多 flag 题总正确数上升不能证明某个问题命中。权威问题持续缺席时，必须同时满足经过至少 10 秒并完成至少 2 次核对，才允许进入下一轮重试退避。claim 租约为 90 秒；过期时旧 attempt 被关闭为 `unknown`，随后可由新的 claim 重新执行。
 
-## 验收
+重试参数：`PROTOCOL_VERSION=1`、`MAX_ATTEMPTS=4`、`RETRY_BASE_SECONDS=5.0`、`MAX_BACKOFF_SECONDS=300.0`、`MAX_RETRY_AFTER_SECONDS=3600.0`、`UNKNOWN_RECONCILE_SECONDS=30.0`、`AUTHORITATIVE_QID_RECONCILE_GRACE_SECONDS=10.0`、`MIN_AUTHORITATIVE_QID_RECONCILE_CHECKS=2`、`CLAIM_LEASE_SECONDS=90.0`、`EXTERNAL_COMMAND_TIMEOUT_SECONDS=30.0`、`EXTERNAL_OUTPUT_LIMIT_BYTES=64*1024`。`_backoff()` 计算 `exponent = clamp(attempt_count - 1, 0, 16)`，`delay = min(300.0, 5.0 * 2**exponent)`；存在 `Retry-After` 时取 `max(delay, min(retry_after, 3600.0))`，结果不小于 0。`backoff` 映射为 `retryable`；同题另一问题处于 `unknown` 时，本题问题写为 `challenge_uncertain` 并阻止当前问题继续发送。终态题的 verifier 和恢复路径不提交，题板 claim 以 `BoardError` 拒绝；收到平台 `task_finished` 后当前和后续 verify 停止。
 
-核心测试必须覆盖：
+外部提交命令以 JSON argv 数组配置，`shell=False` 调用，拒绝凭据参数、URL userinfo 和无效 URI。stdin 发送 `version`、`action`、`challenge_code`、`question_id`、`flag` 和问题基线三态。`baseline` 的 stdout 必须提供非布尔整数 `protocol_version=1`、`question_state` 为 `present`/`absent`/`unknown`，以及非布尔非负整数 `correct_flags`，任一不满足就按 `unknown` 处理。总时限默认 30 秒，超时后 kill 并 wait；stdout 最多保留 64 KiB，stderr 丢弃。回调式平台适配器的 baseline 返回非法值时同样归一化为 `unknown`。
 
-- 配置的活跃租约上限生效，超出上限的 start 被拒绝；默认上限为 3。
-- 同一题不能被两个 Worker 同时持有租约。
-- 同一题同一假设只能有一个 active intent。
-- easy-first：在 63 题模拟中，easy/medium 先于 hard 被 start。
-- 停滞：无进展超过阈值触发 handoff；换人后旧租约释放。
-- 换人 dossier 包含 confirmed/ruled_out/avoid_repeating，新 Worker 必须换假设。
-- 完成：只有 Router 收到明确接受或 duplicate 回执后才确认候选；Router 从平台题目列表同步整体完成状态。
-- 终止与恢复：sync/verify 触发 `task_finished` 时当前 tick 不再调用 Commander/Reviewer、调度或 flush，现有 Worker 停止且租约释放；`keep_alive` 只在同步成功且存在可处理开放题时恢复。
-- 提交隔离：单 Flag 题旋转 qid 不能绕过 claim 互斥、稳定事实唯一性或三次拒绝预算；多 Flag 题仍按 qid 隔离。close 的网络错误不得被误判为已关闭，租约保留并可重试。
-- 授权边界：Router 管理 Worker 环境的 `CTF_ROUTER_*` 键仅含 `CTF_ROUTER_MANAGED_SUBMISSION=1`，`CTF_PLATFORM_*` 键仅含 token/base 环境变量名；不含实际平台凭据、地址或文档。实时与最终候选及证据都不含当前平台 token；Worker 本地结果不会报告 `solved`。
-- 恢复：重启后从题板恢复，不重复 start/close；提交 unknown 先核对，到期 retryable 才按有界退避重发。
-- ctfy：`--list-remote` 只调用 `list_challenges`；median 100 秒对应 target 80 秒，任务预算被压低。
-- 附件：下载失败只记录事件，Worker 仍启动。
+ctfy 模式在真实 submit claim 后才发现实例缺失时，申请独立的临时实例租约，TTL 为 `TEMP_SUBMISSION_LEASE_TTL_SECONDS=120.0`。租约 owner、PID 和进程标识持久化到提交实例所有者表；回收前必须证明旧 owner 已退出。实例关闭仅在返回 `ERROR_INVALID_STATE` 且文本包含 `not running` 时视为已关闭，其他错误保留租约并等待重试或续租。`shutdown(close_containers=True)` 会重试活跃临时租约和待关闭项，`close_containers=False` 不重试。ctfy 实例确认关闭后写平台回执并释放租约。
 
-## 提交纪律
+平台适配器和提交账本共用递归脱敏函数，处理标准、URL-safe、无 padding 的 Base64 secret，Basic 凭据，Base64 URL userinfo，嵌套 mapping/list/tuple/字符串中的 query token、环境变量赋值、API key 和私钥块，同时保留布尔、整数、普通结构以及 `receipt.status`、`correct_flags` 等安全标量。脱敏应用于事件 payload、事实文本和平台错误记录，不改变业务状态字段。
 
-- 子代理不执行 `git commit`；主代理审查后按功能提交。
-- 不修改 `.env`、凭据、`logs/`、`_temp/`、样本内容。
-- 新文件尽量保持在 200 到 500 行；超过 500 行先检查职责拆分。
+## Worker 与进程协议
+
+`CommandWorker`（别名 `SubprocessWorker`）以配置的 `--command` 模板启动子进程，文本替换只支持 `{work_dir}`、`{challenge_code}`、`{worker_id}`、`{intent_id}`、`{task_json}`，不调用 Python 格式化解析。工作目录在创建时建立，POSIX 使用新会话，Windows 使用 `CREATE_NO_WINDOW`。stdout 和 stderr 追加到工作目录的 `worker.log`。停止时 POSIX 结束进程组，Windows 使用 `taskkill /T /F`。
+
+轮询阶段 `poll()` 读取 `result.json` 和 `flags.json` 的增量上下文与候选，转换为进度报告。进程退出时 `_final_report()` 合并 `flags.json`、`result.json` 的候选并去重，汇总 facts、commands、artifacts、规范化状态、超时标志、退出码、错误和 receipt；结构化文件读取上限为 4 MiB。运行期间 `_checkpoint_runtime()` 维护 `runtime.sqlite3`。`fresh=True` 时执行前述归档和清理，然后写 `task.json`、`challenge.json` 和可选 `dossier.json`。
+
+Worker 通过 `CTF_ROUTER_MANAGED_SUBMISSION=1` 得知提交由 Router 管理。该模式下 `ctf_run_adapter.py` 把 `record_answer` 候选写入报告，`submit_flag` 返回无副作用的托管拒绝结果。Router 只向 Worker 传入 `CTF_ROUTER_MANAGED_SUBMISSION`、`CTF_PLATFORM_TOKEN_ENV` 和 `CTF_PLATFORM_BASE_ENV`，不传实际 token、base URL 或平台文档。`CommandWorker` 清理平台敏感环境变量，设置 Python 编码变量，并生成由 `worker_id`、题号、intent 和 generation 散列得到的 `LLM_SESSION_ID`；设置 `CTF_WORKER_GENERATION` 时一并传入。
+
+`champion_agent.py` 在 Worker 侧负责题目元数据、工具兼容和候选发布。`ctf_worker_main.py` 是默认命令入口，写 `flags.json`、`result.json` 和 `evidence/`。上下文窗口来自模型列表返回的 context limit，回退值为 262,144 token。工具兼容层支持 `CTFY_BASH`、最多 8 条并发 `bash_batch`、最多 20 个文件的 `read_files`，拦截超过 5000 次的循环枚举，按 UTF-8、系统代码页和 GB18030 解码输出，并为 `.bat`、`.cmd`、`.ps1`、`.vbs`、`.reg` 写入 CRLF。服务停止或重启需要 `CTFY_WORKER_ALLOW_SERVICE_CONTROL=1`。命令 guard 不是操作系统沙箱。
+
+## 邮箱与操作员指令
+
+CLI 在非 `:memory:` 题板下打开 `MailboxStore(Path(board.path).with_name("mailbox.sqlite3"))`，与题板 DB 同目录。Router 侧邮箱名为 `router`，题目邮箱名为挑战码；`_mailbox_descriptor` 包含解析后的路径和邮箱 id。侦察 Worker 的 `mailbox=None`。
+
+Worker 侧由 `CTF_MAILBOX_DB` 和 `CTF_MAILBOX_ID` 配置，每个工作单元边界调用 `take(ident, limit=4)`。Router 指令转成 `[ROUTER DIRECTIVE]`，对端消息转成 `AGENT QUESTION` 或 `AGENT MESSAGE`。Worker 按 `CTF_MAILBOX_UPDATE_SECONDS=45` 向 `router` 投递 `worker_update`。Worker 运行共享独立的 `MessageBudget`，最多成功调用 `MAX_AGENT_MESSAGES=40` 次 `send_message`，预算随运行状态重置。`send_message` 接收 `to`、`text` 和非空 `kind`，空白折叠后的文本最多 800 字符，`kind` 只能是 `note`、`question`、`answer`；`commander` 和 `main` 归一化为 `router`，不能发送到自身邮箱，其他收件人按邮箱名投递。`extra` 字段只接受截断后的短文本，不触发平台操作。
+
+Router 的 `_drain_worker_messages()` 每 tick 从 `router` 邮箱取最多 25 条。`payload["operator_directive"]` 非空或 sender 为 `OPERATOR_SENDER` 的消息写入最多 `MAX_OPERATOR_DIRECTIVES=5` 条的指令列表，指令文本截断到 `MAX_OPERATOR_DIRECTIVE_CHARS=600`；它触发 Commander 到期、累加 `operator_directives` 并写 `router_operator_directive`。`command_state` 经过动作、题号、Worker 身份、sender、32 位十六进制 generation、序号范围和新鲜度检查后写入 `_command_state_history`。其他 Worker 消息保留最近 40 条并写 `router_worker_message`。Commander 简报只读取最近 10 条 Worker 消息和最近 3 条操作员指令。
+
+## 恢复、空闲复盘与平台状态
+
+`RouterSupervisor` 构造时申请 30 秒 TTL 的进程租约，`_renew_router_process_lease()` 在每个 tick 续期并在退出时释放。`_recover()` 先处理未完成的提交协调项，容量退避期内跳过新的恢复启动。提交临时租约只有其 owner PID 和进程标识可证明已退出时才回收，未知 owner 只记录 `submission_lease_owner_unknown`。终态或 parked 题的租约直接释放。
+
+非提交 active 租约若有现存句柄则跳过；容器已就绪且启动记录为完成时直接接管；容器未就绪时调用 `_ensure_container()` 重新发起启动，平台错误则释放租约并写 `recovery_released`。VPN 未就绪的租约暂时等待。新进程内的租约按新建 intent 计划，已有持久租约按 `resume` 计划，假设为 `resume work from the board state`，technique 为 `resume`，签名为 `resume:<code>`，并替代过期 intent。`_start_handle()` 成功后累加 `recovered` 并写 `recovered_lease`。恢复不接管旧 Worker 进程，Worker 由配置的命令重新启动。
+
+`_reaudit_if_idle()` 的调用条件包括任务终止保持期、题板全部终态、没有可处理题或活跃租约少于 `active_slots`。每次调用间隔 `REAUDIT_TICK_INTERVAL=10` 个 tick，累加 `reaudits` 并发 `board_reaudit`。它最多恢复 `MAX_PARKED_RESUMES_PER_AUDIT=3` 个未解完且未终态的 parked 题，`start_failed:` 原因冷却 `START_FAILED_RETRY_SECONDS=180.0` 秒，其余冷却 `PARKED_RETRY_SECONDS=90.0` 秒。恢复时写入 `open`、原因 `reaudit_resume`，清空 Worker failures、restart_blocked、start_failures、start_retry_at 和本地标记，写 `challenge_resumed` 并累加 `resumed`。
+
+Worker 失败和启动失败分开计数。一般报告失败、无事实的 solved 以及平台拒绝的 flag 值累计 `_worker_failures[code]`；达到 `MAX_WORKER_RESTARTS=3` 时设置 `_restart_blocked`、累加 `restart_limits`、写 `worker_restart_limit`，随后补位后 park。拒绝值的停止原因为 `flag_attempts_exhausted`，限额原因为 `worker_restart_limit`，事件可附 `rejected_flag_values`。接受和 duplicate 接受会清空失败计数；`unconfirmed`、`retryable`、`unknown` 也清空；`retry_exhausted`、`protocol_error`、`platform_error` 不增加失败限制；handoff 清空失败和阻断。启动失败只在 `_start_failures` 和 `_start_retry_at` 中计数，可重试错误最多 6 次、其他启动错误最多 3 次后 park 为 `start_failed:<category>`；`ERROR_AUTH` 在同步成功时 3 次后 park 为 `start_forbidden`；`ERROR_CAPACITY` 和 `ERROR_RATE_LIMIT` 触发全队指数退避；`ERROR_PAUSED` 按 `COMPETITION_PAUSED_RETRY_SECONDS=60` 重试且不 park。
+
+`_fill_local_solvers()` 负责没有远程租约的本地解题，使用 `mode='local'` 的正预算；这些 Worker 不启动容器，不占活跃远程槽，但占用本地 Worker 池。`fill_slots()` 为新远程租约启动 `mode='solve'` 的 Worker，回收失效或空闲侦察 Worker 后补位，累加 `started`。`reap()` 检查 Worker 存活、失权、过期和容量错误，回收无归属运行容器并累加 `orphans_reaped`；从平台响应获知容量上限时下调后续槽位并累加 `capacity_probes`。
+
+watchdog 由 `local_chat_router.launch()` 以独立进程启动，读取 `router_watchdog_spec.json`。默认参数为 `stale_seconds=180.0`、`poll_seconds=5.0`、`startup_grace_seconds=45.0`、`CHILD_START_GRACE_SECONDS=300.0`、`restart_backoff_seconds=5.0`、`max_backoff_seconds=300.0`、`shutdown_grace_seconds=30.0`、`max_restarts=0`。`max_restarts=0` 表示不设固定重启次数上限，保留该字段兼容旧 spec。状态心跳过期后，watchdog 先终止旧 Router 的 Worker 进程树，再按指数退避重启 Router。停止文件为 `router_watchdog.stop`，`stop()` 可发送信号并强制回收残留 Router 和 Worker。
+
+容量由 `capacity.py` 决定。`--workers 0` 或未指定时调用 `process_cpu_count()`，再回退 `os.cpu_count()`、psutil 和 1；可用内存分别从 Windows `GlobalMemoryStatusEx` 或 Linux `/proc/meminfo` 读取；每 Worker 预留默认 256 MB，环境变量 `CTF_ROUTER_WORKER_MEMORY_MB` 合法范围为 64–65,536 MB；安全上限固定为 64。`effective = max(1, min(cpu_limit, memory_limit, safety_limit))`。`CapacityDecision` 记录请求值、有效值、CPU、可用内存、每 Worker 预留、各项限制、限制来源、探测来源和配置来源。CPU 探测失败时回退 1，内存探测失败时不施加内存限制。
+
+## 控制台调用与入口
+
+`__main__.py` 的 `prog` 为 `python -m adapters.ctf.ctf_router`。参数解析完成后先解析 API 风格、token 环境变量和比赛 id，校验外部提交命令 JSON。`--list-remote` 且非 dry-run 时直接调用 `_run_list_remote()` 并返回；否则构造 `RouterBoard(args.db, lease_limit=args.active_slots, redaction_secrets=(token,))`。缺少平台地址、token 任一或显式 `--dry-run` 时打印摘要并返回 0，不构造平台客户端。真实模式缺少 Worker 命令时退出码 2。
+
+`_build_platform()` 对 ctfy 构造 `CtfyPlatformClient`，CLI 传入 `timeout=15.0, retry_attempts=2`；类默认值为 `timeout=30.0, retry_attempts=5, backoff_seconds=2.0, max_backoff_seconds=30.0`。只有 `error.retryable` 错误会重试，延迟优先用服务端 `retry_after`，否则为 `backoff_seconds * 2**(attempt - 1)` 并夹在 0 到 30 秒；404、duplicate、task_finished 和认证错误不重试。平台支持 `submit_normalized` 时直接走原生统一提交；否则若提供 `--submission-command`，构造 `ExternalCommandSubmissionAdapter`，并只传白名单系统变量、平台配置变量、`CTF_PLATFORM_API_STYLE`、`CTF_PLATFORM_BASE_ENV`、`CTF_PLATFORM_TOKEN_ENV`、`CTF_PLATFORM_COMPETITION_ID` 和 `CTF_PLATFORM_DOC`。
+
+`_run_router()` 先导入 `--seed-session` 指定的会话，再构造 `Scheduler(automatic_opening=not args.priority_fill)`、平台客户端、验证器、`CommandWorker`、状态路径、可选 Commander/Reviewer 和非内存题板邮箱。Supervisor 使用 `keep_alive=True`、`tick_seconds=args.tick`、有效 Worker 数、`active_slots`、超时、容量和脱敏项运行；信号处理调用 `supervisor.stop()`，`finally` 调用 `shutdown(close_containers=not args.keep_containers)`。运行结果追加 DB、平台、API 风格、Worker 槽位和自动定容决策、活跃槽、多 flag 上限、优先级模式、状态路径、导入会话数和提交传输信息。
+
+`import_session.py` 读取会话目录的 `task.json`、`result.json`、`blackboard.json`、`runtime_state.json`，至少存在一个才导入。挑战标识依次取 `task.challenge.id`、`task.challenge_code`、`task.challenge_id` 或目录名，难度、分数、flag 数和描述取任务元数据。`answers` 中已出现在 `result.solved` 的题写 `flag_correct`（置信度 1.0），其余写 `flag_candidate`（0.5）；`blackboard.findings` 写 `confirmed`（0.7，文本截断 1000）；`failed_paths` 写 `ruled_out`（0.8）；`hints` 含 flag 时写 `flag_candidate`，否则写 `open_question`（0.5）；最近 12 条 `runtime_state.observations` 写 `confirmed`（0.6）。fact id 由会话、类型、序号和文本的 SHA-256 前 16 位生成；重复导入遇到已存在事实时跳过。源的 `fully_solved` 为真或已解数量达到 flag_count 时把题设为 solved，原因为 `legacy_session_import`，并写 `legacy_session_imported`。原始对话不进入题板或 Worker。
+
+## 指标与接入点
+
+`RouterSupervisor.metrics` 有 35 个键：`started`、`closed`、`solved`、`handoff`、`stagnated`、`duplicate_intent`、`calls`、`input_tokens`、`cache_read_tokens`、`recovered`、`extends`、`submits`、`context_compressed`、`beat_median`、`missed_median`、`restart_limits`、`capacity_probes`、`orphans_reaped`、`scouts_started`、`scout_facts`、`reaudits`、`start_failures`、`resumed`、`preempted_for_submission`、`submission_starts`、`commander_calls`、`commander_failures`、`commander_decisions`、`directives`、`reviewer_calls`、`reviewer_failures`、`reviewer_reverified`、`reviewer_suggestions`、`reviewer_rejected`、`operator_directives`。其中 `cache_read_tokens`、`preempted_for_submission` 和 `submission_starts` 目前只初始化为 0，未发现递增写入；`started` 只统计 `fill_slots()` 和本地解题的新启动，不含侦察、恢复和换人；`submits` 只统计非 duplicate accepted；`duplicate_intent` 按每次 `decide()` 的信号出现次数累加。其余键的触发条件见 `supervisor.py` 中各自的累加点。
+
+Router 的主要接入点：
+
+- 平台入口：`platform.py` 和 `ctfy.py` 提供 `list_challenges`、实例启动/关闭/查询、实例大小、容量探测、问题基线、提交和题目元数据；`--api-style auto` 在提供比赛 id 或主机为 `ctfy.io` 及子域时选 ctfy，否则 legacy。
+- 提交入口：`verifier.py` 和 `submission.py` 通过平台回调或 `ExternalCommandSubmissionAdapter` 获取统一结果；外部命令协议版本为 1。
+- Worker 入口：默认 `harness/tools/ctf_worker_main.py`，从 `--work-dir` 读取 `task.json` 和 `challenge.json`，向 `flags.json`、`result.json` 和 `evidence/` 写结果；`CommandWorker` 负责启动、JSON 轮询、退出合并和日志。
+- 存储入口：`RouterBoard` 是 SQLite 事实源，事件通过 `events` 表和可选 sink 投影；`MailboxStore` 是独立 SQLite 邮箱。
+- 状态入口：`router_status.json` 由原子替换写入，`local_chat_router.py` 读取状态快照、题板和事件，`local_chat_web.py` 暴露 `/api/router/*` 接口；Oi 内核 Web 控制台只读 `/api/router/status` 的槽位投影。
+- 控制台入口：`local_chat_router.launch()` 组合 watchdog、Router 参数、Worker 命令、邮箱路径和预算缩放；`local_chat_platform.py` 负责平台配置保存、token 探测和启动/重启。
+
+## 测试与验收
+
+路由器测试已去重，当前共 19 个：
+
+当前文件为 `test_ctf_router_champion_bridge.py`、`test_ctf_router_commander.py`、`test_ctf_router_context.py`、`test_ctf_router_core.py`、`test_ctf_router_ctfy.py`、`test_ctf_router_ctfy_cli.py`、`test_ctf_router_directive.py`、`test_ctf_router_entrypoint.py`、`test_ctf_router_epoch.py`、`test_ctf_router_import.py`、`test_ctf_router_integration.py`、`test_ctf_router_reviewer.py`、`test_ctf_router_runtime.py`、`test_ctf_router_slots.py`、`test_ctf_router_strategy.py`、`test_ctf_router_submission.py`、`test_ctf_router_watchdog.py`、`test_ctf_worker_main.py` 和 `test_worker_command_boundary.py`。其中核心、槽位、提交、恢复和调度集成覆盖分布在 `core`、`slots`、`submission`、`runtime` 和 `integration` 文件中。
+
+验收以源码当前行为为准：题板唯一约束和迁移、租约恢复与唯一提交、单 flag/多 flag 问题隔离、问题基线三态和 `unattributed`、重试退避与 claim 过期、临时实例租约回收、外部命令协议和脱敏、预算延长与全局预留、median 评分不解算预算、侦察覆盖全部难度和多 flag、开局分组与 `--priority-fill`、换人复用目录和归档状态、Commander/Reviewer 动作边界、操作员指令、空闲复盘 10 tick 间隔及恢复上限、容量自动定容和 watchdog 重启。测试使用假平台、假 Worker 或注入请求，不访问网络，不读取真实凭据。

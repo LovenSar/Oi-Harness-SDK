@@ -7,7 +7,7 @@
 2. 填 `TEMPLATE.md`：来源、题号、候选类别、标签、状态、证据、脱敏检查。
 3. 判断唯一主类；其他类别用 `related` 链接。
 4. 脱敏：flag、JWT、token、口令、私钥、实例地址、内部主机名。
-5. 写正式文档到 `knowledge_base/<category>/<subcategory>/<slug>.md`，保留来源和证据。
+5. 写正式文档到 `harness/knowledge/knowledge_base/<category>/<subcategory>/<slug>.md`，保留来源和证据。
 6. 重建索引并复核；状态从 `raw`/`inferred` 升到 `verified` 需要可复现证据。
 
 ## 边界

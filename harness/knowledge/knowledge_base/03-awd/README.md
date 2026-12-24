@@ -26,5 +26,6 @@ MITRE ATT&CK 框架、Web 攻防、横向移动、驻留、检测与响应、AWD
 
 ## 当前内容
 - 完整 MITRE ATT&CK v20.0 STIX 描述/检测/平台由 `harness/tools/kb/kb_build.py` 生成到 `awd/attack/`。
-- `playbooks/` 有 ATT&CK 战术地图、Web 攻防、横向移动、驻留、应急响应、检测工程。
-- `knowledge/vulnerabilities/`、`protocols/`、`cloud/`、`technologies/` 等共享卡由构建器索引到 `awd/`。
+- `playbooks/` 有 ATT&CK 战术地图、Web 攻防、横向移动、驻留、应急响应、检测工程，当前共 6 篇。
+- `harness/knowledge/vulnerabilities/`、`protocols/`、`cloud/`、`frameworks/`、`technologies/`、`tooling/`、`reconnaissance/`、`analysis/` 等共享卡由构建器索引到 `awd/`。
+- CAPEC 名称由 `harness/knowledge/taxonomy/capec.json` 生成到 `awd/capec/`；ATT&CK 生成到 `awd/attack/`。

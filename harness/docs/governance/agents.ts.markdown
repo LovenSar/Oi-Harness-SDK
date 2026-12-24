@@ -2,7 +2,7 @@
 
 > **设计集版本：** `0.3.0`<br />
 > **源码配对：** 以包含本版文档的 Git 提交为准；源码不另设文档版本号。<br />
-> **权威设计文档：** [`harness/docs/AGENT_RUNTIME_HARNESS.md`](harness/docs/AGENT_RUNTIME_HARNESS.md)
+> **权威设计文档：** [`AGENT_RUNTIME_HARNESS.md`](../AGENT_RUNTIME_HARNESS.md)
 
 ## 强制原则
 
@@ -17,7 +17,7 @@
 | 文件 | 职责 | 规则 |
 |---|---|---|
 | `harness/docs/AGENT_RUNTIME_HARNESS.md` | 统一运行时目标、当前分层、请求生命周期、契约、缺口和 Binary Grading | 通用 Harness 设计的唯一主文档；目标和已实现状态必须分开标注。 |
-| `harness/docs/ARCHITECTURE.md` | 部署拓扑、网关和操作系统信任边界 | 描述隔离与部署事实；权限判断不能代替隔离证据。 |
+| `harness/docs/ARCHITECTURE.md` | 当前分层、执行路径与信任边界 | 描述依赖方向、进程边界与凭据归属；权限判断不能代替隔离证据。 |
 | `harness/docs/OBSERVABILITY.md` | 事件、诊断、指标和轨迹投影口径 | 原始事件账本、投影和 UI 责任不能混写。 |
 | `harness/docs/KNOWLEDGE_ARCHITECTURE.md` | 知识来源、构建物、索引和消费路径 | 索引指标只对记录的数据集/版本有效。 |
 | `harness/docs/README.md` | 文档导航 | 指向唯一的现行文档，不复制架构正文。 |

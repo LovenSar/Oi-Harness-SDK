@@ -1,24 +1,34 @@
 # Oi-CTF-Harness 第三方资源与构建依赖
 
-`harness/tools/vendor/` 中保留 Dockerfile 实际使用的资源，以保证源码交付可构建。未用的 radare2 源码压缩包不进入干净交付，保留对应 deb。资源清单与哈希在交付 MANIFEST.json 中。
+## Python 包
+
+根目录 `pyproject.toml` 定义可独立安装的 `oi-sdk`（版本 `0.2.0`），要求 Python 3.11 及以上，运行时依赖为 `httpx>=0.27`、`orjson>=3.10`、`pydantic>=2.9,<3`。开发依赖在 `harness/verification/requirements-dev.txt`，当前为 `pytest>=8` 与 `hypothesis>=6`。
+
+## CTF 工具镜像
+
+根目录 `compose.yaml` 只有一个 `build` profile 服务 `champion-image`，调用根目录 `Dockerfile` 构建镜像 `${REGISTRY:-local}/lovensar-agent:${VERSION:-1.0.0-rc2}`，入口仅打印提示，不启动服务。`Dockerfile` 以 `ubuntu:22.04` 为基础，安装 apt 工具（网络、逆向、取证、隐写、密码、编译、SQL/Web 扫描与 Ruby 等）、 pip 包（pwntools、python 依赖与 `playwright==1.56.0` 等）以及 gem `zsteg`，再写入离线知识库与源码。
+
+`Dockerfile` 从 `harness/tools/vendor/` 复制以下构建资源，大体积归档在 Git 中被忽略，由交付打包脚本 `harness/tools/deployment/build_source_package.py` 随包提供：
 
 | 文件 | 上游项目 |
 | --- | --- |
-| checksec.sh | checksec shell 工具，许可证在文件头 |
-| radare2.deb | radare2，预编译 amd64 Debian 包 |
-| rsactftool.tgz | RsaCtfTool |
-| nuclei.zip / nuclei-templates.tgz | ProjectDiscovery nuclei 与模板 |
-| interactsh-client.zip | ProjectDiscovery interactsh |
-| SecLists.tgz | danielmiessler/SecLists |
-| PayloadsAllTheThings.tgz | swisskyrepo/PayloadsAllTheThings |
-| vulhub.tgz | vulhub/vulhub |
+| `checksec.sh` | checksec shell 工具，许可证在文件头（已入库） |
+| `radare2.deb` | radare2，预编译 amd64 Debian 包 |
+| `rsactftool.tgz` | RsaCtfTool |
+| `nuclei.zip`、`nuclei-templates.tgz` | ProjectDiscovery nuclei 与模板 |
+| `interactsh-client.zip` | ProjectDiscovery interactsh |
+| `SecLists.tgz` | danielmiessler/SecLists |
+| `PayloadsAllTheThings.tgz` | swisskyrepo/PayloadsAllTheThings |
+| `vulhub.tgz` | vulhub/vulhub |
 
-这些资源继承各自许可证与用途限制；应用自己的许可不覆盖第三方素材。本轮没有对所有归档的来源、历史提交或许可证兼容性作外部认证。镜像中保留上游文本许可证；nuclei 和 interactsh 的许可证分别安装，避免同名文件覆盖。
+这些资源继承各自许可证与用途限制，应用自己的许可不覆盖第三方素材。镜像为 nuclei 与 interactsh 分别安装许可证文本，避免同名文件覆盖。镜像在 `/opt/build-info/` 记录实际安装的 Python、Debian 与 Ruby 包清单。`harness/tools/vendor/CTF_Agents_Tools/` 是另一份工具清单与离线制品目录，其 `packages/`、`wordlists/` 等大文件同样不入库，见该目录 README。
 
-构建仍依赖 Ubuntu/Python 基础镜像、apt、PyPI/Ruby 依赖及 Playwright 浏览器下载，并非完全离线构建。当前 champion 的部分 Python/Ruby/apt 依赖没有锁定全部传递版本，因此相同源码在不同时间重建可能不同。正式发布应保存已验收的镜像 digest，后续按 digest/不可覆盖标签部署；需要可复现供应链时，再经 Linux 构建验证生成完整锁定和内部镜像源。
+构建还依赖 Ubuntu 基础镜像、apt 源（Dockerfile 中 pip 使用 `mirrors.aliyun.com` 镜像）和 Playwright 浏览器下载，并非完全离线构建；Python 与 apt 的传递版本未全部锁定，同一源码在不同时间重建可能得到不同镜像。
 
-三个自有发布镜像为 binshao-workbench、binshao-gateway、lovensar-agent。沙箱基底固定为 python:3.12-slim，部署脚本显式拉取，执行时使用 --pull=never。必须对该基底也执行宿主镜像更新/扫描策略；它目前未锁定跨架构 digest。
+## 交付校验
 
-工作台和 champion 镜像在 `/opt/build-info/` 保存实际安装的依赖清单。release-lock.json 保存已构建/拉取镜像的身份；它不证明镜像安全或已完成验收。
+根目录 `MANIFEST.json` 记录 `harness/tools/verify_package.py` 遍历到的文件 SHA-256。修改或删除已登记文件后需同步更新该清单，并用 `python harness/tools/verify_package.py` 复核。`MANIFEST.json` 只校验内容完整性，不证明来源或镜像安全。
 
-`LICENSE` 为仓库根目录各组件的 MIT 许可证；旧工作台的 MIT 许可声明保留于退役前 Git 历史；`THIRD_PARTY_NOTICES.md` 汇总第三方素材的归属与许可。发布镜像前按实际权属和第三方许可处理。
+## 许可证
+
+根目录 `LICENSE` 为仓库自有代码的 MIT 许可证。第三方素材的归属与许可汇总在根目录 `THIRD_PARTY_NOTICES.md`。

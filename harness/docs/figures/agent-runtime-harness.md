@@ -1,59 +1,28 @@
-# 当前智能体 Runtime Harness 架构
+# 智能体 Runtime Harness 结构
 
-按当前仓库源码整理。默认运行 `CHAMPION_RUNTIME=core`，由 `harness/src/oi_core/` 共享内核承接状态、规划、校验和上下文辅助模块。`v1`/`v2` 模式均已裁撤，入口明确拒绝。
+按当前源码整理。两条入口共用 `harness/src/oi_core/` 执行内核：本机 Web 控制台与单次命令行直接创建内核运行循环；CTF 求解由 `champion_agent.py` 组装领域适配器，经 `TaskDriver` 驱动内核。Router 只做控制平面，持有平台令牌并调度 Worker 进程，Worker 不接触平台凭据。
 
 ```mermaid
 flowchart TB
-  subgraph startup["启动"]
-    direction LR
-    controller["评测平台 / gateway.py"] --> entry["Docker ENTRYPOINT<br/>python3 /app/agent.py"]
-    volume["任务卷<br/>task.json · context_seed.json · 附件"]
+  subgraph entry["入口"]
+    cli["harness/tools/cli.py<br/>Web 控制台 / 单次命令行"]
+    router["adapters.ctf.ctf_router<br/>控制平面：题目、实例、调度、提交"]
   end
+  worker["Worker 进程<br/>--command 配置"]
+  champion["champion_agent.py<br/>CTF TaskAdapter"]
+  driver["oi_core TaskDriver<br/>任务状态 · 循环 · 取消 · 恢复"]
+  runtime["oi_core AgentRuntime<br/>轮次 · 工具契约 · 上下文压缩 · 权限"]
+  model["adapters/model/openai_chat.py<br/>或 adapters/ctf/ctf_model_client.py"]
+  store["SQLite<br/>会话状态 · Router 看板"]
+  platform["平台 API<br/>benchmark 平台 / ctfy.io"]
 
-  main["champion_agent.main()<br/>读取任务、补全实例信息<br/>管理 Browser / OOB 生命周期"]
-  mode{"CHAMPION_RUNTIME<br/>默认 core"}
-  retired["v1 / v2：已裁撤<br/>入口明确拒绝 · 残留检查点给迁移提示"]
-  corePrepare["core 初始化<br/>恢复状态 · 生成可选计划"]
-  prompt["组装运行上下文<br/>task · seed · blackboard · 知识库"]
-  runAgent["champion_agent.run_agent()<br/>模型决策与工具循环"]
-  llm["llm()<br/>请求、重试、解码"]
-  modelApi["Cortex broker 或直连模型 API"]
-  parse["解析与校验<br/>core registry"]
-  tools["工具执行<br/>bash · 文件 · browser · OOB<br/>MCP · KB · 答案提交"]
-  boundary["工具访问范围<br/>工作卷 · 授权目标 · 知识库<br/>MCP/OOB · CTF 平台"]
-  feedback["脱敏并回填工具结果"]
-  artifacts["result.json · blackboard.json<br/>runtime_state.json · artifacts/"]
-  evaluator["平台评分 / gateway 回执"]
-
-  subgraph runtimeModules["oi_core 共享内核（core）"]
-    direction LR
-    toolMeta["tools.py<br/>schema 与只读并发约束"]
-    context["context.py / artifacts.py<br/>上下文压缩与长输出落盘"]
-  end
-
-  entry --> main
-  volume --> main
-  main --> mode
-  mode -->|"v1 / v2（已裁撤）"| retired
-  mode -->|"core（默认）"| corePrepare --> prompt
-  prompt --> runAgent --> llm --> modelApi --> parse --> tools --> boundary --> feedback --> runAgent
-  runAgent --> artifacts --> evaluator
-  toolMeta -.-> parse
-  context -.-> feedback
-  runAgent -.->|"续跑 checkpoint"| artifacts
-
-  classDef entryStyle fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e
-  classDef coreStyle fill:#eff6ff,stroke:#2563eb,color:#1e3a8a
-  classDef policyStyle fill:#fef3c7,stroke:#d97706,color:#78350f
-  classDef toolStyle fill:#dcfce7,stroke:#16a34a,color:#14532d
-  classDef stateStyle fill:#f3e8ff,stroke:#9333ea,color:#581c87
-  classDef externalStyle fill:#f8fafc,stroke:#64748b,color:#0f172a
-
-  class controller,entry,volume entryStyle
-  class main,prompt,runAgent,llm,parse coreStyle
-  class mode policyStyle
-  class tools,boundary,feedback toolStyle
-  class retired policyStyle
-  class corePrepare,toolMeta,context,artifacts stateStyle
-  class modelApi,evaluator externalStyle
+  cli --> runtime
+  router -->|启动| worker --> champion --> driver --> runtime
+  runtime --> model --> modelApi["模型端点"]
+  runtime --> store
+  router --> store
+  router -->|启停实例| platform
+  router -->|ctfy 模式提交与回执| platform
 ```
+
+接口与字段以源码为准；分层与信任边界见 [ARCHITECTURE.md](../ARCHITECTURE.md)。

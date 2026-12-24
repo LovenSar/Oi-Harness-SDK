@@ -1,42 +1,42 @@
 # Oi-CTF-Harness 架构和边界
 
-> **退役说明：** 本文描述旧工作台与网关部署的架构；该部署现已退役，历史信任边界不代表现行服务拓扑。
+本文描述当前源码的分层、执行路径和信任边界。接口与字段以源码为准，不在本文重复展开。
 
-## 数据与执行
+## 分层
 
-```mermaid
-flowchart LR
-    U[本地管理页面] --> W[工作台\n项目/证据/预算/托管]
-    W -->|内部认证 HTTP| G[可信网关\n单任务队列/恢复/图谱]
-    G -->|Docker socket| D[Docker Engine]
-    D --> C[临时解题容器\n网络/固定任务卷/短期令牌]
-    D --> S[临时计算容器\n无网络/只读快照]
-    C -->|限题目、限时、限调用| G
-    G --> L[模型 API]
-    G --> P[平台 API]
-    G --> R[可信平台回执]
-```
+仓库源码位于 `harness/`，依赖方向只有一个：外层依赖内核，内核不依赖外层。
 
-工作台保持非 root，不挂载 Docker socket。网关是具有 Docker 管理权的可信控制平面：Docker socket 等价于主机级管理能力，cap_drop 和只读根目录不改变这一事实。部署使用独立主机、单管理员信任域；当前不是多租户平台。
+- **`harness/src/oi_core/`**：领域无关的执行内核。提供轮次循环（`engine/`）、模型与工具契约（`contracts.py`、`tools/`）、上下文压缩（`context/`）、权限策略（`policy/`）、持久化（`storage/`）、任务驱动（`task_driver.py`）、领域能力门（`capabilities.py`）、技能、记忆与验证器。
+- **`harness/src/adapters/`**：领域与模型适配。`model/` 实现模型协议；`ctf/` 提供 CTF 求解入口 `champion_agent.py`、运行适配 `ctf_run_adapter.py`、提示词、探针、平台回执与 `ctf_router/`；`awd/`、`datacon/`、`harnessbench/`、`runtime/` 是其他领域或运行适配。
+- **`harness/tools/`**：命令行入口 `cli.py`、Web 控制台 `web_chat/`、知识构建 `kb/`、离线验收 `offline_acceptance/`、部署与校验脚本。
+- **`harness/knowledge/`**：知识数据、技能卡与知识引擎。
+- **`harness/verification/`**：测试、基准、TLA+ / Alloy 规格与开发依赖。
+- **`harness/examples/`**：最小适配器示例。
 
-模型生成的计算代码没有服务密钥挂载，不能自由选择执行镜像、主机挂载和网络。解题容器可访问授权目标网络，但只持有本任务的临时能力令牌。它可以使用该任务授予的模型调用和答案提交能力，不能因此访问管理端点或其他实例；故意消耗已授予预算仍是残余风险。生成的 shell 环境额外剥离密钥，但安全边界依赖容器、固定协议和有限授权，而不是字符串过滤。
+领域通过两个门进入内核：`TaskAdapter` 构建一次运行并解释每轮结果，`DomainCapabilities` 回答内核准备请求时的问题。内核禁止 import 领域模块，由 `harness/tools/arch_guard.py` 检查。
 
-## 可信结果
+## 执行路径
 
-解题程序的 result/blackboard 是非可信产物。平台提交由网关执行，并立即把成功回执写入解题容器不可见的 `.verified/`。最终结果合并只使用这些已记录答案，求解器的 `fully_solved` 声明不能制造成功。多问题题目只有所有已知问题获得确认才完成。
+**本地 Web 控制台与单次命令行**：`python main.py`（根目录入口，指向 `harness/tools/cli.py`）启动本机 Web 服务，默认监听 `127.0.0.1:8767`，工作区为 `_temp/web_chat`；直接传入提示词时以无头模式运行一次并打印回答。两条路径共用 `web_chat/server.py` 的会话与内核运行循环，模型协议由 `adapters/model/openai_chat.py` 提供，工具权限审批默认关闭（全部允许），可用 `--approval` 开启。
 
-事实记录标注 platform/tool/model 来源；只有平台可确认答案。工具观察和技术经验仍可能有误，标注来源不等于其语义可靠。经验采样以独立来源/题目去重，不将同一个结果的重复导入算作新证据。图谱写入和收割使用事务，收割按 intent 幂等。
+**CTF 求解**：`champion_agent.py` 在任务容器内创建 CTF `TaskAdapter`，交给 `oi_core` 的 `TaskDriver` 驱动运行，组装题目上下文、工具与知识库，写出 `result.json`、`blackboard.json`、`runtime_state.json` 与工件。根目录 `Dockerfile` 与 `compose.yaml` 只负责构建和定义这个工具镜像，不启动常驻服务。
 
-## 故障和一致性
+**CTF Router**：`python -m adapters.ctf.ctf_router` 是控制平面进程。它持有平台令牌，负责同步题目列表、启动与关闭题目实例、按槽位调度 Worker 进程、维护 SQLite 看板，并在 `ctfy` 模式下提交候选答案与记录平台回执。Worker 由 `--command` 配置的进程命令启动，不接触平台凭据。
 
-任务状态与图谱采用持久文件 + SQLite；跨两者不存在单一数据库事务，恢复流程负责收敛孤立 intent、排队和中断状态。运行目录按每次 job 隔离，避免旧 result 混入新尝试。实例创建记录、取消、超时、低磁盘和 SIGTERM 都进入资源回收流程。
+## 信任边界
 
-API 网络超时可能发生在远端操作已生效之后，不能证明“没有执行”。此时保留日志并停止自动假定成功；平台 TTL 和后续人工核对仍是最终兜底。能力令牌随进程重启失效，模型调用计数先落盘再发请求，宁可少用一次额度，也不因重启重复花费。
+- **内核与凭据**：执行内核不持有平台令牌。Router 是唯一持有平台令牌的进程，Worker 只拿到运行所需的题目信息与环境变量，不继承令牌。
+- **两条提交路径**：设置 `CTF_ROUTER_MANAGED_SUBMISSION=1` 时，Worker 通过 `record_answer` 上报候选，由 Router 统一提交并记录回执；未启用时，模型按平台文档用 `bash(curl)` 等方式自行调用平台接口，代码不代替模型提交。
+- **平台适配**：`ctf_router/platform.py` 适配 benchmark 平台，Router 只列题、启停实例，不提交答案；`ctf_router/ctfy.py` 适配 ctfy.io 选手 API，Router 同时负责提交与回执解析；`platform_receipts.py` 归一化平台回执。通用模块不硬编码平台提交端点。
+- **证据归属**：模型输出与运行结束不等于解题成功。提交回执、答案记录与判题结果分开保存，结果汇总以平台确认的回执为准；模型生成的候选和工具观察标注来源，但不因此视为可信。
+- **容器**：`lovensar-agent` 镜像以非 root 用户 `agent` 运行，工作目录 `/ctfy/work`，知识库与索引放在 `/app/knowledge/` 与 `/app/knowledge_local/`。
 
-研究源码保留资料版本、引用位置、审批、独立审查和任务预算，但这些机制只证明工作流条件；不证明报告结论正确，也不证明模型有特定研究能力。受保护测试与被测代码处在同一个执行容器中，适合回归验收，不能作为对抗恶意候选的可信评分系统。
+## 故障与恢复
+
+- 本地会话、Router 看板与运行状态使用 SQLite 持久化；Router 周期巡检 Worker 进程与租约，回收失联 Worker 的槽位。
+- 平台实例的启停与释放由 Router 记录，失败时保留记录供后续对账。
+- 关键契约与状态模型的形式化规格位于 `harness/verification/specs/`，与源码的对应关系见该目录 README。
 
 ## 规模与取舍
 
-当前目标是单主机、单管理员、串行解题与有限并发研究。SQLite、内存任务索引和 HTTP 服务符合这个规模。多租户、分布式多副本、高可用控制平面、严格美元硬封顶、敌对代码强隔离属于不同设计要求，尚未实现。
-
-Docker 镜像负责封装环境，长期可靠性还需要完整的构建验收、备份恢复、宿主监控和升级纪律。不能仅因为“部署在 Docker 中”就认为同容器生成代码和服务密钥隔离。
+当前设计面向单机：本机 Web 控制台、单进程 Router 加有限并发 Worker、本地 SQLite。多租户、分布式副本、高可用控制平面与美元硬封顶均未实现，也不是现有代码的承诺。

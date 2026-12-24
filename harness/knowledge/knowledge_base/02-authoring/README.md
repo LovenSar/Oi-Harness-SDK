@@ -24,5 +24,5 @@
 - 证据：干净实例上的版本指纹、利用请求、flag、提交回执。
 
 ## 当前内容
-- `patterns/` 有 12 篇种子文档：历史 CVE、框架数据泄露、agentic AI、多网络 pivot、SSRF/云元数据、JWT/会话、上传解析、缓存/代理走私等。
+- `patterns/` 有 8 篇种子文档：`agentic-ai-challenges.md`、`cache-proxy-smuggling.md`、`framework-data-leaks.md`、`historical-cve.md`、`jwt-session-and-auth.md`、`multi-network-pivot.md`、`ssrf-and-cloud.md`、`upload-parser-bypasses.md`。
 - 公开 CVE 的 authoring 视图由 `harness/tools/kb/kb_fetch_cve.py` 拉取后生成，位于 `knowledge_local/corpus/authoring/cve-public/`。

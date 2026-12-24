@@ -6,27 +6,33 @@
 ## 分层
 
 ```
-knowledge/
-├── vulnerabilities/   漏洞类型速查卡（scope="technique"）
-├── skills/            实战技能、复盘与配方（scope="technique"；含 case 级记录）
-├── technologies/      常见中间件与平台技术栈参考（scope="reference"）
-├── tooling/           安全工具用法与探测模式参考（scope="reference"）
+harness/knowledge/
 ├── analysis/          审计方法与反证/严重度校准参考（scope="reference"）
 ├── cloud/             云环境（AWS/Azure/GCP/K8s）参考（scope="reference"）
-├── ctf_cases/         CTF 题解与历史案卷（scope="case"，自动推断 case_id）
-├── knowledge_engine/  知识图谱构建、检索与校验引擎
-├── taxonomy/          冻结的分类快照（ATT&CK / CWE / CAPEC）
 ├── corpora/           原始数据集的来源清单与 SHA256（不存放大文件）
-├── records/           原子知识节点与边（唯一事实源）
-├── mappings/          跨分类、跨来源的映射
-├── views/             派生视图（可重建，不是事实源）
-├── index/             检索索引（生成物，已 gitignore）
-└── schemas/           JSON Schema 契约
+├── ctf_cases/         CTF 题解与历史案卷薄卡片（scope="case"，132 篇）
+├── ctf_playbook.md    跨题打法（四类构建器索引为 solve/playbooks/ctf_playbook）
+├── frameworks/        框架与组件参考（scope="technique"）
+├── knowledge_base/    四类人工维护文档（solve / authoring / awd / binary）
+├── knowledge_engine/  知识图谱构建、检索、覆盖与审计引擎
+├── mappings/          跨分类、跨来源的映射（当前含 skills.jsonl）
+├── method_cards/      方法卡（scope="technique"）
+├── protocols/         协议参考（scope="technique"）
+├── reconnaissance/    侦察方法参考（scope="reference"）
+├── schemas/           edge / node / query 的 JSON Schema 契约
+├── skills/            实战技能、复盘与配方（scope="technique"；含 case 级记录）
+├── taxonomy/          冻结的分类快照（ATT&CK / CWE / CAPEC）
+├── technologies/      常见中间件与平台技术栈参考（scope="reference"）
+├── tooling/           安全工具用法与探测模式参考（scope="reference"）
+└── vulnerabilities/   漏洞类型速查卡（scope="technique"）
 ```
+
+`harness/knowledge/index/knowledge.sqlite3` 由 `knowledge_engine build` 生成，已由
+`.gitignore` 忽略。`harness/tools/kb/` 的四类构建器输出到仓库根的 `knowledge_local/`，不写入本目录。
 
 ## Frontmatter 元数据契约
 
-`knowledge/**/*.md` 支持可选 YAML frontmatter，构建器（`harness/tools/kb/kb_sources.py`）与运行时检索（`harness/src/adapters/ctf/ctf_tools/knowledge.py`）会解析以下字段并注入检索标签与正文索引：
+`harness/knowledge/**/*.md` 支持可选 YAML frontmatter，四类构建器（`harness/tools/kb/kb_sources.py`）会解析以下字段并注入检索标签与正文索引：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -43,28 +49,25 @@ knowledge/
 
 - `ctf_cases/` 与含 `CTFARENA-*` 编号的实战案卷默认标记 `scope="case"` 并绑定 `case_id`。
 - 技术卡片（`vulnerabilities/`、`skills/`、`frameworks/`、`protocols/`、`knowledge_base/`）与参考文档（`tooling/`、`technologies/`、`analysis/`、`cloud/`）分别标记为 `scope="technique"` 与 `scope="reference"`。
-- 检索入口 `harness/tools/kb/kb_index.py:search(...)` 与 `harness/src/adapters/ctf/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
+- 检索入口 `harness/tools/kb/kb_index.py` 的 `search(...)` 与 `harness/src/adapters/ctf/ctf_tools/knowledge.py`（`kb_search` / `read_case_dossier` / `load_relevant_knowledge` / `load_case_card`）均支持 `exclude_case_ids` 参数及环境变量 `OI_KB_EXCLUDE_CASE_IDS`，同时过滤匹配 `case_id` 或 `doc_id`/`path` 包含被排除编号的文档。
 
 ## 独立构建工作流（`harness/tools/kb/kb_build.py`）
 
-即使外部 `0xCCAgent_CTFCase/SlowDatabase_AB` 归档不存在，也可直接基于仓库内 `knowledge/` 构建完整语料与 SQLite FTS5 混合双语索引：
+即使 `harness/knowledge/knowledge_base/_source/0xCCAgent_CTFCase/SlowDatabase_AB` 归档不存在，也可直接基于仓库内 `harness/knowledge/` 构建完整语料与 SQLite FTS5 混合双语索引：
 
 ```bash
-# 独立构建（外部 SlowDatabase_AB 不存在时自动跳过 case_docs，使用仓库内 knowledge/）
+# 独立构建（_source 归档不存在时自动跳过 case_docs，使用仓库内 harness/knowledge/）
 python harness/tools/kb/kb_build.py --out /tmp/kb_out
 
-# 严格模式（要求外部 SlowDatabase_AB 存在，否则退出报错）
+# 严格模式（要求 _source 归档存在，否则退出报错）
 python harness/tools/kb/kb_build.py --out /tmp/kb_out --strict
 ```
 
-数据只向下游流动：`corpora` 与 `taxonomy` 提供外部依据，`records` 保存证据化结论，
-`mappings` 建立编号之间的对应，`views` 与 `index` 从 `records` 重建。任何 `views/`
-或 `index/` 的内容都可以删除后重建；`records/` 丢失则不可恢复。
+当前四类语料的数据流为：`corpora/` 与 `taxonomy/` 提供外部依据，`harness/tools/kb/kb_sources.py` 合并 `knowledge_base/`、`skills/`、`method_cards/`、`ctf_cases/` 与 `ctf_playbook.md`，由 `kb_build.py` 写入 `knowledge_local/`。四类生成物可删除后重建。
 
-`build` 还会按固定规则读取仓库内既有资产：`skills/*/SKILL.md` 及其
-`recipes/*.md`、`knowledge/method_cards/*.md`、`PLAYBOOK.md`。
-这些是**适配器视图**，不是新的手工事实源；它们和 `records/` 一起进入索引，
-`records/` 中的同 id 记录优先。`taxonomy/` 中的 ATT&CK/CWE/CAPEC 会在构建时生成
+图谱引擎的输入与输出独立于上述管线：`knowledge_engine build` 读取 `mappings/`、`skills/`、`method_cards/` 与适配器源（含 OSS-Fuzz 归一化 JSONL），写 `harness/knowledge/index/knowledge.sqlite3`。`ctf_playbook.md` 由 `harness/tools/kb/kb_build.py` 消费，不是 `knowledge_engine` 的当前输入。
+
+`taxonomy/` 中的 ATT&CK/CWE/CAPEC 会在构建时生成
 只读分类节点（`K-TECHNIQUE-*` / `K-WEAKNESS-*`），供检索与映射引用。
 构建前所有文本统一经过脱敏；`runs-native/`、`logs/`、私钥文件不会进入索引。
 
@@ -74,11 +77,10 @@ python harness/tools/kb/kb_build.py --out /tmp/kb_out --strict
 |------|------|------------|--------|
 | `taxonomy/` | 外部分类体系的冻结快照，供记录引用 | 分类事实源 | 是，按版本新增文件 |
 | `corpora/` | 原始语料的 URL、版本、许可证、SHA256、大小；OSS-Fuzz 额外提交归一化 JSONL | 溯源依据 | 是，原始大文件不进 Git |
-| `records/` | 知识节点（Node）与关系（Edge），一条记录一个文件 | 是 | 是 |
-| `mappings/` | ATT&CK、CWE、CAPEC、OSV 等编号之间的映射 | 是 | 是 |
-| `views/` | 面向人或报告的聚合视图 | 否，可重建 | 可选 |
-| `index/` | 全文/向量检索索引 | 否，可重建 | 否，gitignore |
-| `schemas/` | 节点、边、taxonomy 的 JSON Schema | 契约 | 是 |
+| `mappings/` | 技能、配方与案例到 CWE/ATT&CK 的映射（当前为 `skills.jsonl` 52 条） | 是 | 是 |
+| `skills/`、`method_cards/`、`knowledge_base/` | 人工维护的技能、方法卡与四类文档 | 是 | 是 |
+| `schemas/` | 边、节点与查询的 JSON Schema | 契约 | 是 |
+| `index/` | 图谱检索索引，构建时生成 | 否，可重建 | 否，gitignore |
 
 ## 事件类型
 
@@ -183,15 +185,20 @@ HTTP 请求走私是 `CAPEC-33`，HTTP 响应拆分是 `CAPEC-34`，会话凭据
 
 ## 常用命令
 
-以下命令只约定子命令名，具体旗标以 `--help` 为准：
+从仓库根目录运行：
 
 ```bash
-python -m knowledge_engine build      # 从 records/taxonomy/mappings 构建索引
-python -m knowledge_engine search "SQL 注入 报错"
-python -m knowledge_engine read K-TECHNIQUE-T1190
-python -m knowledge_engine coverage   # 查看分类覆盖与缺口
-python -m knowledge_engine audit      # 校验引用、状态与证据完整性
+PYTHONPATH=harness/knowledge python -m knowledge_engine build --root .
+PYTHONPATH=harness/knowledge python -m knowledge_engine search "SQL 注入 报错"
+PYTHONPATH=harness/knowledge python -m knowledge_engine read K-TECHNIQUE-T1190
+PYTHONPATH=harness/knowledge python -m knowledge_engine coverage --axis attack
+PYTHONPATH=harness/knowledge python -m knowledge_engine audit --root .
 ```
 
-`index/` 是生成物，不提交；修改 `records/`、`taxonomy/` 或 `mappings/` 后重新执行
-`build`。提交前至少执行一次 `audit`。
+`build` 的默认输出索引为 `harness/knowledge/index/knowledge.sqlite3`（已 gitignore）。
+在 `harness/knowledge/` 内运行时，需要把根目录指向仓库根，例如
+`PYTHONPATH=. python -m knowledge_engine build --root ../..`；默认 `--root .` 会把仓库根
+解析到当前目录，从而找不到 `harness/knowledge/`。
+
+修改 `mappings/`、`skills/`、`method_cards/`、`taxonomy/` 或 `corpora/oss-fuzz/normalized/`
+后重新执行 `build`。提交前至少执行一次 `audit`。

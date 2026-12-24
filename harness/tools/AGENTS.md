@@ -21,9 +21,13 @@
 
 ## 超长文件清单
 
-- `web_chat/server.py`（约 2,000 行）集中管理 Web 会话锁、队列、审批和服务生命周期。保留现有的线程交接与错误处理，避免多个模块直接修改同一会话状态。技能选择在 `web_chat/skill_loader.py`，轨迹投影和渲染各自独立。
-- `local_chat.py`（当前约 1,190 行）：暂留本地聊天的输入队列、审批/核对入口、运行驱动适配器和会话生命周期。这些流程共享 `Chat` 的锁、取消事件、事件队列和 SQLite 账本；在输入通道与适配器边界稳定前拆文件，会让同一状态由多个模块直接改写。可独立的部分已移至 `local_chat_cli.py`、`local_chat_events.py`、`local_chat_trace.py` 和 `local_chat_web.py`。
-- `local_chat_page_traj_js.py`（当前约 1,180 行）：暂留轨迹页的单一渲染状态机，包括运行摘要、时间条、轮次徽章、诊断投影、工具展开和原始事件表。这些视图共享当前会话、当前运行、选中诊断和原始事件索引；拆成多个脚本会引入跨文件全局状态，且当前页面仍以单脚本顺序加载。CSS、页面骨架、会话侧栏和主页脚本已分别在 `local_chat_page.py`、`local_chat_page_nav_js.py`、`local_chat_page_js.py` 中维护。
+以下文件当前超过 1000 行，暂不继续拆分。
+
+- `web_chat/server.py`（2,243 行）：保留 HTTP 与 SSE 路由、`ChatSession`、会话锁、队列、审批、恢复和 Worker 生命周期入口。这些路径共享同一会话锁、取消事件、事件队列和 SQLite 账本，拆开会让多个模块直接改写同一会话状态。页面、供应商、作业、会话存储、技能选择、进程视图和 Worker 槽位已在 `web_chat/` 的其他模块中维护。
+- `web_chat/page.py`（2,215 行）：保留单页控制台的页面骨架、样式和脚本挂载顺序。页面文本包含一个大的 HTML/CSS/JS 模板，并按固定占位符注入 `page_theme.py`、`page_md.py`、`page_traj.py` 和 `page_worker.py` 的片段。拆成多个模板文件会破坏单页替换顺序并增加构建步骤。
+- `local_chat.py`（1,621 行）：保留本地聊天的 `Chat` 核心，包括输入队列、批准与核对入口、运行驱动适配器和会话生命周期。这些流程共享锁、取消事件、事件队列和 SQLite 账本。审批、事件、输入、平台、进程、对账、运行、会话、单例、子代理、工具、轨迹和 Router 访问已分拆到 `local_chat_*.py`。
+- `local_chat_router.py`（1,565 行）：保留本地控制台对 Router 的状态和看板投影、Worker 详情、轨迹与思考回放、平台配置以及 Router 与 watchdog 的启动和停止。所有投影共用状态与数据库 schema、字段截断上限和进程归属逻辑；拆分会重复这些边界，并让多个模块处理同一组子进程。
+- `local_chat_page_traj_js.py`（1,118 行）：保留轨迹页的单一渲染状态机，包括运行摘要、时间条、轮次徽章、诊断投影、工具展开和原始事件表。这些视图共享当前会话、当前运行、选中诊断和原始事件索引；拆成多个脚本会引入跨文件全局状态，且页面仍按单脚本顺序加载。页面骨架、导航脚本、主页脚本和 CTF 轨迹脚本已在 `local_chat_page.py`、`local_chat_page_nav_js.py`、`local_chat_page_js.py` 和 `local_chat_page_ctf_trace_js.py` 中维护。
 
 ## 按功能自动提交
 

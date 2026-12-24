@@ -25,11 +25,11 @@ node _temp/oi-promptfoo/node_modules/promptfoo/dist/src/main.js \
 npx --yes promptfoo@0.128.0 eval -c harness/tools/promptfoo/promptfooconfig.yaml --no-cache
 ```
 
-默认使用 `python main.py` 的默认网关 `http://127.0.0.1:3425/v1` 与
+默认使用 `python main.py` 的默认模型端点 `http://127.0.0.1:3425/v1` 与
 `opencode-go/deepseek-v4.1-flash`。需要临时改目标时，设置环境变量
 `OI_PROMPTFOO_BASE_URL`、`OI_PROMPTFOO_MODEL`，或在 provider config 中写
 `baseUrl`、`model`、`workdir`。不指定 `workdir` 时，每次运行都由 CLI 新建独立目录，
-彼此不会串上下文。只要测试需要调用大模型，就保持默认本机网关与模型，不切换到测试内假服务。
+彼此不会串上下文。只要测试需要调用大模型，就保持默认本机模型端点与模型，不切换到测试内假服务。
 
 修改 `promptfooconfig.yaml` 的 `tests` 即可增加调试用例和断言。
 

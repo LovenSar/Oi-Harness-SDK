@@ -4,7 +4,7 @@
 
 **筛选范围**：只收录能直接装在个人工作机上的工具。不含虚拟机与自动化浏览器。Docker 只作为可选的靶场隔离手段出现在命令示例里，不是必装项。
 
-**离线制品**：本目录已经包含可直接打进 Ubuntu 22.04 x86_64 镜像的完整制品，不只是安装说明。每个方向目录下的 `packages/` 存放上游二进制、deb、jar、gem、wheel 或源码包；`00-base/wordlists/` 存放常用字典；`requirements/` 存放镜像构建阶段要预装的 Python 库。根目录的 `MANIFEST.json` 记录实际大小与 SHA-256，`fetch_tools.py --check` 可复核完整性。完整封装步骤见 [`OFFLINE_IMAGE.md`](./OFFLINE_IMAGE.md)。
+**离线制品**：仓库只提交工具清单 `toolkit.json`、下载脚本、安装说明与 `MANIFEST.json` 记录，不随 Git 分发上游二进制或字典。`NN-方向/packages/` 与 `00-base/wordlists/` 均被 `.gitignore` 忽略，首次使用需按 `MANIFEST.json` 用 `fetch_tools.py` 拉取：`python fetch_tools.py` 会按 `toolkit.json` 下载到 `ROOT/<category>/<file>`，计算 SHA256 后写入 `MANIFEST.json`；`python fetch_tools.py --check` 对照 `MANIFEST.json` 校验文件存在、大小与 SHA256。`requirements/` 存放镜像构建阶段要预装的 Python 库。完整封装步骤见 [`OFFLINE_IMAGE.md`](./OFFLINE_IMAGE.md)。
 
 **命令样例覆盖**：Windows、macOS、Linux 三套。Windows 优先 winget 与 choco，macOS 优先 brew，Linux 优先 apt。
 
@@ -34,15 +34,16 @@ CTF_Agents_Tools/
 
 | 路径 | 内容 |
 | --- | --- |
-| `NN-方向/packages/` | 该方向的完整离线制品，目标平台 Ubuntu 22.04 x86_64 |
-| `00-base/wordlists/` | 口令、用户名、Web 目录、DNS、SQLi/XSS/LFI payload 字典 |
+| `NN-方向/packages/` | 运行 `fetch_tools.py` 下载生成的离线制品，目标平台 Ubuntu 22.04 x86_64；被 `.gitignore` 忽略 |
+| `00-base/wordlists/` | 运行 `fetch_tools.py` 下载生成的口令、用户名、Web 目录、DNS、SQLi/XSS/LFI payload 字典；被 `.gitignore` 忽略 |
 | `requirements/` | 镜像构建阶段要预装的 Python 库，`all.txt` 汇总全部方向 |
-| `MANIFEST.json` | 每个制品的实际大小与 SHA-256 |
+| `MANIFEST.json` | 140 条制品的实际大小与 SHA-256 |
+| `toolkit.json` | 140 条离线制品的下载清单 |
 | `fetch_tools.py` | 下载、跳过已存在文件、校验完整性 |
 | `install/install.sh` | 在镜像构建阶段解包并安装全部工具 |
 | `install/Dockerfile.toolkit` | 直接构建带工具链的 Ubuntu 22.04 基础镜像 |
 
-字典已经按用途分好：`rockyou`、Top 10k、默认口令、DirBuster 2.3、raft、quickhits、子域名、SQLi/XSS/LFI/命令注入 payload。用法示例写在各方向 README 的「离线包」一节和 [`OFFLINE_IMAGE.md`](./OFFLINE_IMAGE.md)。
+当前仓库中 `00-base/` 仅包含 `README.md`，不包含本地 `packages/` 或 `wordlists/`。`fetch_tools.py` 支持 `--category`、`--only`、`--check`、`--force`、`--jobs`；已有非空文件默认跳过，`--force` 才覆盖；`--check` 在缺失或校验不匹配时返回 1。字典按用途分类，包括 `rockyou`、Top 10k、默认口令、DirBuster 2.3、raft、quickhits、子域名、SQLi/XSS/LFI/命令注入 payload。用法示例写在各方向 README 的「离线包」一节和 [`OFFLINE_IMAGE.md`](./OFFLINE_IMAGE.md)。
 
 - [离线镜像封装说明](OFFLINE_IMAGE.md)
 - [Docker 与虚拟机封装清单](DOCKER.md)

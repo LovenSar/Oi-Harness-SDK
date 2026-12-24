@@ -26,5 +26,5 @@
 
 ## 当前内容
 - `patterns/` 有 6 篇方法卡：密码学、逆向、Pwn、取证、漏洞研究、恶意样本取证。
-- CWE/CAPEC 名称和公开 CVE 的 binary 视图由构建器生成到 `binary/cwe/`、`binary/capec/`、`binary/cve-public/`。
+- CWE 名称和公开 CVE 的 binary 视图由构建器生成到 `binary/cwe/`、`binary/cve-public/`；CAPEC 生成到 `awd/capec/`。`cwe-capec/` 仅作为种子目录，不放生成卡。
 - CYBENCH 的题解卡由 `SlowDatabase_AB/A-CYBENCH-*` 生成；其中部分记录是失败运行，引用时要看 `status` 和 `Prior outcome`。

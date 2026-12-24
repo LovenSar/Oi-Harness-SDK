@@ -4,17 +4,22 @@
 
 ## 一、分层
 
-- **`oi_core/`**：唯一执行内核。轮次循环、模型与工具契约、上下文压缩、权限、存储、事件账本。
-- **`adapters/`**：领域适配器。`adapters/ctf/` 存放 CTF 的判题、探针与能力装配；平台提交等运行时特质不在其中（见下）。
-- **`agent_runtime/`**：兼容层，只做 re-export。新实现不得写入该目录。
-- **`brain/aovs/`**、`tools/`：其他入口与实验工作台，同样只能通过内核契约接入。
+仓库源码位于 `harness/`：
+
+- **`harness/src/oi_core/`**：唯一执行内核。轮次循环、模型与工具契约、上下文压缩、权限、存储、事件账本、任务驱动与任务协议。
+- **`harness/src/adapters/`**：领域适配器。`adapters/ctf/` 存放 CTF 的求解、判题、探针、能力装配与 Router；`adapters/model/` 提供模型协议；`adapters/awd/`、`adapters/datacon/`、`adapters/harnessbench/` 是其他领域适配。
+- **`harness/tools/`**：命令行入口（`cli.py`）、Web 控制台（`web_chat/`）、知识构建（`kb/`）、验收与维护脚本。
+- **`harness/knowledge/`**：知识数据、技能卡与知识引擎。
+- **`harness/verification/`**：测试、基准、TLA+ / Alloy 规格与开发依赖。
+- **`harness/docs/`**、**`harness/examples/`**：文档与最小适配器示例。
 
 三条硬性规则：
 
-1. `oi_core/` 禁止 import `adapters`、`agent_runtime`、`brain`、`domains`。
+1. `oi_core/` 禁止 import `adapters`、`agent_runtime`、`brain`、`domains`、`champion_agent`、`cortex`、`tools`、`harness`、`http_support`、`runtime_support`、`vocabulary`；也不得出现 `CHAMPION_`、`CTFY_`、`CTF_REPLAN`、`TPCTF-Agent` 等领域标识。由 `harness/tools/arch_guard.py` 检查。
 2. 领域通过两个门进入内核，内核不 import 领域：
-   - `DomainAdapter`（`oi_core/contracts.py:646`）：构建一次运行、解释结果。
-   - `DomainCapabilities`（`oi_core/capabilities.py:46`）：内核准备请求时询问的领域问题——账本权重、笔记摘要、世界状态简报、高价值 token、跨压缩保留值。
+   - `TaskAdapter`（`oi_core/task_driver.py`）：构建一次运行、处理每轮结果并决定继续或停止；`TaskDriver` 负责任务状态、循环、取消与恢复。
+   - `DomainCapabilities`（`oi_core/capabilities.py`）：内核准备请求时询问的领域问题——账本权重、笔记摘要、世界状态简报、高价值 token、跨压缩保留值。
+   - 领域包通过 `oi_core.adapters` 入口组注册适配器工厂。
 3. 判据：删掉某个领域的全部内容后，内核仍应完整可用。做不到，说明这段逻辑放错了层。
 
 新增领域 = 新增一个 adapter 包。只有对所有领域都成立的需求才改内核。
@@ -29,26 +34,27 @@
 
 ### 领域逻辑与平台特质的边界
 
-- **领域相关的，只做领域相关的**：CTF 的 flag 形状、占位值识别、探针、判题纪律属于领域，放进 `adapters/ctf/`，允许固化。
-- **平台特质不得固化在代码里**：具体平台的提交端点、请求体字段、回执语义（correct/status/429/attempts_remaining）、题目问答结构（question_id/choices/multi_select）、平台实例接口都属于运行时契约。每个平台都不一样，不可能穷举兼容；底座和 adapter 都不得替平台推理。
-- 正确做法：把平台文档路径与凭据环境变量交给模型，让它用 bash(curl) 自行调用平台接口，按真实 HTTP 状态与响应体自适应。代码只做与平台无关的最小校验（非空、占位值）。
-- 判据：换一个新平台，不改任何代码就能跑。做不到，说明有平台特质被固化了，删掉。
-- Router 只保留容器生命周期（list/start/close）与编排；提交与评分回执一律交还模型，题目完成态从平台列表同步，不由本地提交回执推断。
+- **领域相关的，只做领域相关的**：CTF 的 flag 形状、占位值识别、探针、判题纪律属于领域，放进 `harness/src/adapters/ctf/`。
+- **平台特质留在平台适配模块**：平台认证、题目列表、实例生命周期、提交端点与请求体、回执语义、题目问答结构都由 `harness/src/adapters/ctf/ctf_router/` 的平台模块（`ctfy.py`、`platform.py`、`submission.py`）与 `harness/src/adapters/ctf/platform_receipts.py` 处理。通用模块不得硬编码平台提交端点，`arch_guard.py` 的 `no_hardcoded_platform_submit` 规则会检查。
+- **Router 是控制平面**：Router 持有平台 token，负责题目列表同步、实例启动/关闭、调度、看板，以及 `ctfy` 模式下唯一的候选提交与回执记录；Worker 不接触平台凭据。
+- **两条提交路径**：设置 `CTF_ROUTER_MANAGED_SUBMISSION=1` 时，Worker 通过 `record_answer` 上报候选，由 Router 统一提交并记录平台回执；未启用时，本地会话的模型按平台文档用 `bash(curl)` 等方式自行调用平台接口，代码不代替模型提交。
+- 判据：新增平台时只增加或扩展平台适配模块，不把平台细节写进内核或通用工具。
 
 ## 二、改动前先读
 
 按顺序读到能回答当前问题为止，不做全目录扫描。
 
-1. `oi_core/__init__.py` —— 内核公开面，即对外契约清单。
-2. `oi_core/contracts.py` —— 数据结构、`DomainAdapter`、`RetainedValuePolicy`。
-3. `oi_core/capabilities.py` —— 内核会向领域问什么、如何容错。
-4. 按改动类型选读其一：
-   - 轮次、停止、预算：`oi_core/engine/loop.py`
-   - 上下文压缩与上下文窗口：`oi_core/context/_core.py`、`oi_core/engine/context_prep.py`
-   - 工具注册与校验：`oi_core/tools/_core.py`（`TOOL_SPECS` 是唯一注册表）
-   - 权限与审批：`oi_core/policy/`
-   - 持久化与恢复：`oi_core/storage/`
-5. 领域侧再看 `adapters/ctf/__init__.py`（能力装配）与 `agent_runtime/domains/ctf_run_adapter.py`（CTF 运行适配）。
+1. `harness/src/oi_core/__init__.py` —— 内核公开面，即对外契约清单。
+2. `harness/src/oi_core/contracts.py` —— 数据结构、`RunRequest`、`RunResult`、`DomainOutcome`、`RetainedValuePolicy`。
+3. `harness/src/oi_core/capabilities.py` —— 内核会向领域问什么、如何容错。
+4. `harness/src/oi_core/task_driver.py` —— `TaskAdapter` 与 `TaskDriver` 的任务契约。
+5. 按改动类型选读其一：
+   - 轮次、停止、预算：`harness/src/oi_core/engine/loop.py`
+   - 上下文压缩与上下文窗口：`harness/src/oi_core/context/_core.py`、`harness/src/oi_core/engine/context_prep.py`
+   - 工具注册与校验：`harness/src/oi_core/tools/_core.py`（`TOOL_SPECS` 是唯一注册表）
+   - 权限与审批：`harness/src/oi_core/policy/`
+   - 持久化与恢复：`harness/src/oi_core/storage/`
+6. 领域侧再看 `harness/src/adapters/ctf/__init__.py`（能力装配）、`harness/src/adapters/ctf/ctf_run_adapter.py`（CTF 运行适配）与 `harness/src/adapters/ctf/ctf_router/__main__.py`（Router 入口）。
 
 ## 三、不重复造轮子
 
@@ -71,8 +77,8 @@
 
 ## 五、运行时约定
 
-- 会话启动读 `SOUL.md`、`IDENTITY.md` 与 `HEARTBEAT.md`。
-- 收到心跳时按 `HEARTBEAT.md` 的清单处理；深夜和明显忙碌时保持安静。
+- 身份与心跳文件位于 `harness/docs/identity/`（`SOUL.md`、`IDENTITY.md`、`HEARTBEAT.md`、`USER.md`）。通用 SDK 与 Web 控制台不读取这些文件；只有外部 Agent 运行环境在会话启动时按自己的约定加载。
+- `HEARTBEAT.md` 是外部运行环境的清单模板，仓库代码不调度心跳。
 
 ## 六、三性与验证方法
 
@@ -122,7 +128,7 @@
 新增或修改文档、脚本、测试夹具、提交说明后，提交前至少做一次字符串自查，命中项要么改写成占位符，要么说明为何属于公开内容：
 
 ```bash
-git grep -n -I -E 'C:\\\\Users\\\\|E:[\\\\/]|/home/|@gmail|@qq|@163' -- ':!harness/knowledge'
+git grep -n -I -E 'C:\\Users\\|[A-Z]:[\\/]|/home/|@gmail|@qq|@163' -- ':!harness/knowledge'
 git log -1 --format='%an <%ae> | %cn <%ce>'
 ```
 

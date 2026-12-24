@@ -1,19 +1,21 @@
 # 原始语料清单
 
 本目录只保存外部数据集的来源清单、版本、许可证与校验信息，不保存知识记录。
-可检索的知识节点在 `../records/`，冻结的分类快照在 `../taxonomy/`。
+本目录不存知识节点；冻结的分类快照在 `../taxonomy/`，四类语料由
+`harness/tools/kb/` 生成到仓库根的 `knowledge_local/`，`harness/knowledge/knowledge_engine/`
+把节点与边写入索引。
 
 ## 目录布局
 
 | 目录 | 内容 | 当前状态 |
 |------|------|----------|
 | `attack/` | MITRE ATT&CK Enterprise STIX 2.1 bundle | v20.0，55,271,014 字节，原始文件不提交 |
-| `cwe/` | MITRE CWE XML 快照，用于核对 `../taxonomy/cwe.json` | v5.0，2,119,263 字节 |
+| `cwe/` | MITRE CWE XML 快照 `cwe-latest.zip`，用于核对 `../taxonomy/cwe.json` | v5.0，2,119,263 字节 |
 | `capec/` | MITRE CAPEC XML 快照，用于核对 `../taxonomy/capec.json` | v3.9，3,849,998 字节 |
 | `oss-fuzz/` | OSS-Fuzz / OSV 归一化漏洞记录与来源清单 | 已导入，4,286 个唯一 ID |
 
-每个数据集一个目录，目录内至少有一个 `manifest.json`。未来的 `osv/`、`oss-fuzz/`
-沿用相同布局，不另设格式。
+每个数据集一个目录，目录内至少有一个 `manifest.json`。`oss-fuzz/` 已按同一布局保存
+归一化记录，不另设格式。
 
 ## manifest.json 字段
 
@@ -41,7 +43,7 @@
   `enterprise-attack.json`；版本库只保留 `manifest.json` 与 `taxonomy/attack-v20.0.json`。
 - CWE 与 CAPEC 的 XML 快照小于 10 MB，但仍只是校验用快照，不是知识记录；是否提交
   由仓库策略决定，当前未提交。
-- 原始文件只用于核对与重建，不得直接替代 `records/` 中的证据化知识。
+- 原始文件只用于核对与重建，不得直接替代正式知识文档。
 
 ## 下载与校验
 
@@ -49,7 +51,7 @@
 
 ```bash
 curl -L --fail --max-time 60 \
-  -o knowledge/corpora/attack/enterprise-attack.json \
+  -o harness/knowledge/corpora/attack/enterprise-attack.json \
   https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json
 ```
 
@@ -57,7 +59,7 @@ curl -L --fail --max-time 60 \
 
 ```bash
 curl -L --fail --max-time 60 \
-  -o knowledge/corpora/attack/enterprise-attack.json \
+  -o harness/knowledge/corpora/attack/enterprise-attack.json \
   https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-20.0.json
 ```
 
@@ -65,13 +67,13 @@ curl -L --fail --max-time 60 \
 
 ```bash
 # Linux / macOS
-sha256sum knowledge/corpora/attack/enterprise-attack.json
+sha256sum harness/knowledge/corpora/attack/enterprise-attack.json
 
 # Windows cmd
-certutil -hashfile knowledge\corpora\attack\enterprise-attack.json SHA256
+certutil -hashfile harness/knowledge/corpora/attack/enterprise-attack.json SHA256
 
 # 仅用 Python 标准库，跨平台
-python -c "import hashlib;print(hashlib.sha256(open('knowledge/corpora/attack/enterprise-attack.json','rb').read()).hexdigest())"
+python -c "import hashlib;print(hashlib.sha256(open('harness/knowledge/corpora/attack/enterprise-attack.json','rb').read()).hexdigest())"
 ```
 
 结果必须与 `attack/manifest.json` 的 `sha256` 一致。不一致时停止使用该文件，
@@ -84,7 +86,7 @@ python -c "import hashlib;print(hashlib.sha256(open('knowledge/corpora/attack/en
 | MITRE ATT&CK Enterprise | 20.0 | 2026-11-04T10:03:03Z | `enterprise-attack.json` | 55,271,014 | 本地保留，不提交 |
 | MITRE CWE | 5.0 | 2026-11-04T10:04:02Z | `cwe-latest.zip` | 2,119,263 | 本地保留，不提交 |
 | MITRE CAPEC | 3.9 | 2026-11-04T10:03:50Z | `capec-latest.xml` | 3,849,998 | 本地保留，不提交 |
-| Google OSS-Fuzz / OSV | git `208dc43` | 2026-11-02T21:44:01+08:00 | `oss-fuzz-vulns` + `osv-oss-fuzz-json` | 24,386,284 | 原始文件在慢库受控目录；归一化 JSONL 提交 |
+| Google OSS-Fuzz / OSV | git `208dc43` | 2026-11-02T21:44:01+08:00 | `oss-fuzz-vulns` + `osv-oss-fuzz-json` | 24,386,284 | 原始文件在受控慢库目录；归一化 JSONL 提交 |
 
 完整哈希见各目录的 `manifest.json`。
 
@@ -97,10 +99,10 @@ python -c "import hashlib;print(hashlib.sha256(open('knowledge/corpora/attack/en
 - `normalized/id-crosswalk.json`：JSON/YAML 编号交叉表、独有 ID 与 5 个重复 YAML 组。
 - `manifest.json`：原始文件计数、字节数、manifest SHA256、归一化文件 SHA256。
 
-`knowledge_engine/adapters/oss.py` 在构建时读取这些文件，生成
+`../knowledge_engine/adapters/oss.py` 在构建时读取这些文件，生成
 `K-VULNERABILITY-<OSV-ID>` 节点；`inferred_cwe` 只是从 crash type 推断的候选，
-状态是 `inferred`，不能当成已确认的 CWE 归类。原始文件在
-`SlowDatabase_AB/知识与进化/外部数据集/OSS-Fuzz/原件/`，只在受控目录保存。
+状态是 `inferred`，不能当成已确认的 CWE 归类。原始文件只在受控慢库目录保存，
+不进入 Git。
 
 ## 许可证与引用
 

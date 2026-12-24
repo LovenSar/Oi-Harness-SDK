@@ -1,13 +1,13 @@
-> 当前源码路径为 `harness/verification/specs/`。下文历史执行证据的原始路径和结果保持不变；复现时请使用当前目录。
-> 2026-12-15：旧 Runtime 兼容包已退役，原冻结门禁升级为禁止旧源码与旧静态导入（规则名保持兼容）；本次仅更新模型对应源码位置，不代表重新执行形式化验证。
+> 当前源码路径为 `harness/verification/specs/`。下文历史执行结果保持不变，路径按当前目录登记；复现时请使用当前目录。
+> 2026-12-15：旧 Runtime 兼容包已退役，原冻结门禁升级为禁止旧源码与旧静态导入（规则名保持兼容）；该记录仅更新模型对应源码位置，不代表重新执行形式化验证。
 
 > **PR 1–7 对齐核查记录（2026-12-01）**：
 > - 运行时形式化模型现状：`RunRecovery.tla`、`TurnTermination.tla`、`LedgerIntegrity.als`（2026-11-26 / 11-29 实跑通过）与后续补充的 `SubtaskLifecycle.tla`（2026-11-30，`subtask-lifecycle-run.log`，30,577 states / 10,192 distinct states）、`AdapterContract.als`（2026-11-30，`alloy-adapter-contract.log`，8 项 check `UNSAT` / 2 项 witness `SAT`）继续对应 `oi_core/` 内核契约；PR 1–7 未更改上述状态机与账本不变量。
-> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`.github/workflows/verify.yml` 同时提供 `workflow_dispatch` 触发的 `formal-specs` 作业（校验 SHA256 后使用 `tla2tools-1.7.4.jar` 运行 `RunRecovery` / `SubtaskLifecycle` / `SubagentBudgetLifecycle` / `SubagentBudgetRpcLifecycle` / `AsyncSubagentBridgeLifecycle` / `SubagentProcessLifecycle` / `TurnTermination` 的 TLC 检验，并使用 `alloy-dist-6.2.0.jar` 运行 `AdapterContract` / `LedgerIntegrity` 的 Alloy `check` 断言并要求全部 `UNSAT`），本地仍可通过 `specs/tools/*.jar` 手工复现。
+> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`formal-specs` 作业仅在 `workflow_dispatch` 触发，使用 Java 21，校验 SHA256 后以 `tla2tools-1.7.4.jar` 运行 14 个 TLC 模型（`RunRecovery`、`SubtaskLifecycle`、`SubagentBudgetLifecycle`、`SubagentBudgetRpcLifecycle`、`AsyncSubagentBridgeLifecycle`、`SubagentProcessLifecycle`、`TurnTermination`、`BoundaryCheckpoint`、`EventStreamLifecycle`、`BackpressureFeed`、`StreamingToolExecutor`、`PlanLifecycle`、`CompactionTiers`、`RecursiveGuard`），并以 `alloy-dist-6.2.0.jar` 运行 4 个 Alloy 模型（`AdapterContract`、`LedgerIntegrity`、`SpanTree`、`LifecycleSnapshot`），要求所有 `check` 输出以 `UNSAT` 结尾。`ToolFailureTermination`、`CompactionRequestLifecycle`、`EpochLifecycle`、`ReviewerPass` 四个 TLA 模型和 `EpochFacts`、`SkillCardProvenance`、`TargetRegistry` 三个 Alloy 模型未登记到该作业，可在本地通过 `harness/verification/specs/tools/*.jar` 手工复现。
 
 # specs 形式化模型说明
 
-本目录登记 Oi-CTF-Harness 的运行时契约模型：十一个 TLA+ 状态模型与五个 Alloy 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
+本目录登记 Oi-CTF-Harness 的运行时契约模型：18 个 `.tla` 状态模型与 7 个顶层正式 `.als` 关系模型。`tools/probe2.als` 是 Alloy 阴性对照，不计为正式模型，共 8 个 `.als` 文件。模型检查只对给定有限状态与假设负责，不证明性能，也不自动证明模型与实现完全等价。
 
 当前模型索引：
 
@@ -20,6 +20,13 @@
 - **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
 - **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`oi_core/budget.py`（有界撤销与保留 quota）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
 - **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `oi_core/tasks/process_worker.py`。
+- **TLA+ 有界事件流背压**：`BackpressureFeed.tla/.cfg`，对应 `oi_core/engine/streaming.py` 的 `BoundedEventFeed`；常量为 `Capacity=2`、`HardLimit=3`、`CreditWindow=1`、`MaxItems=3`，检查 `TypeOK`、`CriticalNeverDropped`、`TakenNotQueued`、`OverflowImpliesClosed`、`QueueBound` 与 `ClosedSticky`、`OverflowSticky`、`NoPublishAfterClose`，`CHECK_DEADLOCK FALSE`。
+- **TLA+ 边界检查点**：`BoundaryCheckpoint.tla/.cfg`，对应 `oi_core/engine/loop.py` 的 `_run`、`_check_tool_result_boundary`、`_inject_boundary_prompts`、`_run_tool_batch` 与 `oi_core/orchestration/mailbox.py` 的路由；常量 `MaxTurns=3`，检查 `InvCheckpointAtMostOnce`、`InvStatusAllowed`、`InvCancelledOnlyAfterInterrupt`、`InvCompletedOnlyWithoutInterrupt` 与 `LivenessInterruptTakesEffect`，`CHECK_DEADLOCK TRUE`。
+- **TLA+ 压缩层级与熔断**：`CompactionTiers.tla/.cfg`，对应 `oi_core/context/_core.py`、`plan_mode` 与 compaction levels 的 C7/C8 触发矩阵和 auto circuit breaker；常量 `MaxFailures=3`，检查 `TypeOK`、`AutoNotOpen`、`BreakerThreshold`、`FailuresBounded`、`TierExclusive`。
+- **TLA+ 事件流生命周期**：`EventStreamLifecycle.tla/.cfg`，对应 `oi_core/engine/streaming.py` 的 `RunEventStream`；常量 `MaxEmit=3`，检查 `TypeOK` 与 `PausedStable`、`NoEventsAfterTerminal`、`ConsumeOnlyRunning`、`ClosedAbsorbing`、`FinishedEventuallyCloses`，`CHECK_DEADLOCK FALSE`。
+- **TLA+ plan 生命周期**：`PlanLifecycle.tla/.cfg`，对应 C13/C17 plan gate、replan 与 stagnation exit；常量 `MaxReplan=2`、`MinGap=2`、`Stagnation=2`、`Failures=2`、`MaxFailures=3`、`TurnCap=8`，检查 `TypeOK`、`NoPlanWrite`、`ApprovalGate`、`ReplanCap`、`ReplanGap`、`StagnationStops`。
+- **TLA+ 递归子代理准入**：`RecursiveGuard.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的 `MAX_NESTING_DEPTH`、`MAX_CONCURRENT_CHILDREN` 与 `reserve_child` 限额拒绝；常量 `MaxDepth=2`、`MaxConcurrent=2`、`MaxRejected=4`，检查 `TypeOK`、`DepthBounded`、`ActiveBounded`、`NoNegative`、`RejectStutters`。
+- **TLA+ 流式工具执行**：`StreamingToolExecutor.tla/.cfg`，对应 `oi_core/engine/streaming.py` 的四阶段执行与 tombstone；常量 `N=3`，检查 `TypeOK`、`ExclusiveOutput`、`ResultOnlyFromCompleted`、`NotReadyNotEmitted` 与 `PrefixOrder`、`EmittedFrozen`，`CHECK_DEADLOCK FALSE`。
 - **TLA+ 环境 epoch 与结论失效**：`EpochLifecycle.tla/.cfg`，检查重置/实例变更后 epoch 单调、旧结论不再 active、旧签名不进 avoid 集、平台 flag 回执不被降级，对应 `harness/src/adapters/ctf/ctf_router/board.py`（`_bump_epoch`、`reset_challenge_progress`、`add_fact`）与 `handoff.py`（`build_dossier`）。
 - **TLA+ 周期审查员与平台回执**：`ReviewerPass.tla/.cfg`，检查 reviewer 只能降级结论、不能创建或撤销平台 solved、epoch 不回退，对应 `board.py`（`mark_fact_reverify`、`add_fact`）与 `supervisor.py`（`_reviewer_pass`、`_apply_reviewer_advice`）。
 - **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
@@ -27,6 +34,8 @@
 - **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `harness/src/adapters/ctf/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
 - **Alloy 经验卡来源**：`SkillCardProvenance.als`，对应 `tools/trace2skill.py` 的 `cluster`/`gate`/`rule_validate`/`write_incoming`。
 - **Alloy 靶机寻址契约**：`TargetRegistry.als`，对应 `adapters/awd/targets.py` 与 `adapters/awd/primitives.py` 的 I5a 契约。
+- **Alloy 生命周期快照**：`LifecycleSnapshot.als`，对应 `harness/src/oi_core/contracts.py` 的 `LifecycleState` 15 个状态、`_LIFECYCLE_EDGES` 与 `RunStateSnapshot`；断言 `NonTerminalHasExit`、`TerminalAbsorbs`、`CancellingOnlyToCancelled`、`NextRespectsEdge`、`TerminalSnapshotStops`、`VersionStrictlyIncreases`、`NoSnapshotCycle`，均为 `for 5 but 5 Int`，run 为 `ProgressSample`（`Queued->Preparing->ModelPending->ModelStreaming` 示例）。
+- **Alloy span 树完整性**：`SpanTree.als`，对应 `harness/src/oi_core/observability/spans.py` 与 `engine/runtime.py`；断言 `EveryNonRootHasParent`、`ParentSharesTrace`、`NoCycles`、`ReachableFromRoot`、`UniqueRoot`，scope 6，run 为 `NestedSample`。
 
 ## 近期内核改动不变量登记
 
@@ -176,13 +185,13 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 | EPO-05 | `InvNoStaleTechniqueForbidden` | 旧 epoch 的非活跃 intent 技术同样不进 avoid 集。 |
 | EPO-06 | `InvForbiddenIsCurrent` | avoid 集里的每个签名都能被当前 epoch 的尝试解释（不凭空多出）。 |
 
-检查边界：`FactIds={"f1","f2"}`、`IntentIds={"i1","i2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`，`CHECK_DEADLOCK FALSE` 不计入通过。实测 TLC 2.19（`tools\tlc-epoch-lifecycle.log`）为 132,369 generated / 36,848 distinct / depth 10，退出码 0，6 条不变量无反例。模型把"结论类"抽象为 `kind ∉ {flag_correct}` 两个取值，不覆盖 `stale` 与 `reverify` 的文案呈现差异，也不覆盖并发写入与 SQLite 事务边界。
+检查边界：`FactIds={"f1","f2"}`、`IntentIds={"i1","i2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`，`CHECK_DEADLOCK FALSE` 不计入通过。实测 TLC 2.19（`tools/tlc-epoch-lifecycle.log`）为 132,369 generated / 36,848 distinct / depth 10，退出码 0，6 条不变量无反例。模型把"结论类"抽象为 `kind ∉ {flag_correct}` 两个取值，不覆盖 `stale` 与 `reverify` 的文案呈现差异，也不覆盖并发写入与 SQLite 事务边界。
 
 阴性对照：仓库外临时副本把 avoid 集的 epoch 过滤去掉，TLC 在第 4 个状态报 `InvNoStaleSignatureForbidden` 违反（`epoch=1`、`forbidden={"sig-1"}`、`i1.at=0`），退出码 12。对照只在临时副本进行，仓库内模型未改。
 
-关系完整性由 `EpochFacts.als` 覆盖（`tools\alloy-epoch-facts.log`，solver sat4j，scope 5）：`ConclusionHasResolvableEvidence`、`NoStaleActiveConclusion`、`AvoidHoldsNoOldEpochRoute` 三条 check 全部 `UNSAT`；`SomeConclusionExists` 为 `SAT`（1/1），确认模型非空、不是靠空集放水。两条阴性对照分别去掉"结论必须带证据"与"avoid 由当前 epoch 派生"规则，对应 check 各变 `SAT`（1/1），其余断言不受影响。
+关系完整性由 `EpochFacts.als` 覆盖（`tools/alloy-epoch-facts.log`，solver sat4j，scope 5）：`ConclusionHasResolvableEvidence`、`NoStaleActiveConclusion`、`AvoidHoldsNoOldEpochRoute` 三条 check 全部 `UNSAT`；`SomeConclusionExists` 为 `SAT`（1/1），确认模型非空、不是靠空集放水。两条阴性对照分别去掉"结论必须带证据"与"avoid 由当前 epoch 派生"规则，对应 check 各变 `SAT`（1/1），其余断言不受影响。
 
-未接入 CI：`.github/workflows/verify.yml` 的 `formal-specs` 作业尚未登记这两个模型，本轮只在本地以 `specs\tools\*` 手工复现。接入需同步 SHA256 校验清单与作业模型列表。
+未接入 CI：`.github/workflows/verify.yml` 的 `formal-specs` 作业当前登记 14 个 TLC 模型与 4 个 Alloy 模型；`EpochLifecycle`、`ReviewerPass` 与 `EpochFacts` 不在该作业中，只在本地通过 `harness/verification/specs/tools/*` 手工复现。接入需同步 SHA256 校验清单与作业模型列表。
 
 ### REV：周期审查员与平台回执（D2）
 
@@ -196,7 +205,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 | REV-04 | `InvSolvedComesFromPlatform` | 不存在没有平台事件支撑的 solved。 |
 | REV-05 | `PropEpochNeverDecreases` | epoch 在包含 stuttering 步的任意步上都不回退。 |
 
-检查边界：`FactIds={"f1","f2"}`、`ChallengeIds={"c1","c2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`；实测 TLC 2.19（`tools\tlc-reviewer-pass.log`）为 37 generated / 18 distinct / depth 5，退出码 0，四条不变量与一条时序性质无反例。模型只表达"动作能改什么"，不覆盖响应解析、超时与 token 预算——这些由 `harness/verification/tests/test_ctf_router_reviewer.py` 的 13 条定向测试覆盖。
+检查边界：`FactIds={"f1","f2"}`、`ChallengeIds={"c1","c2"}`、`ConclusionKinds={"ruled_out","confirmed"}`、`MaxEpoch=2`；实测 TLC 2.19（`tools/tlc-reviewer-pass.log`）为 37 generated / 18 distinct / depth 5，退出码 0，四条不变量与一条时序性质无反例。模型只表达"动作能改什么"，不覆盖响应解析、超时与 token 预算——这些由 `harness/verification/tests/test_ctf_router_reviewer.py` 的 13 条定向测试覆盖。
 
 阴性对照（均在仓库外临时副本）：
 1. 给 reviewer 增加一个撤销 solved 的动作 `ReviewerUnsolve`，TLC 在第 3 个状态报 `InvSolvedStaysSolved` 违反（`c1` 由 `ever_solved` 成员被改回 FALSE），退出码 12。
@@ -214,7 +223,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 | I4b | `NoCardWithoutApplicability` | 每张卡必须写适用条件。 |
 | I4c | `NoDanglingSource` | 卡的每个来源必须指向存在的观察。 |
 
-检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-skill-card-provenance.log`）：三条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1），确认模型非空。两条仓库外阴性对照分别去掉 `GatedCards` 与 `CardDeclaresApplicability` 规则，对应 check 各变 `SAT`（1/1）。模型不覆盖文本解析与错误归类——那部分由 `harness/verification/tests/test_trace2skill.py` 的 Hypothesis 属性测试覆盖（签名归一化、门槛单调、聚类不刷量、脱敏拒绝）。
+检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools/alloy-skill-card-provenance.log`）：三条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1），确认模型非空。两条仓库外阴性对照分别去掉 `GatedCards` 与 `CardDeclaresApplicability` 规则，对应 check 各变 `SAT`（1/1）。模型不覆盖文本解析与错误归类——那部分由 `harness/verification/tests/test_trace2skill.py` 的 Hypothesis 属性测试覆盖（签名归一化、门槛单调、聚类不刷量、脱敏拒绝）。
 
 A3（消融显示目标题型成功率不降）需要靶场基准，未执行，不在本模型承诺内。
 
@@ -229,7 +238,7 @@ A3（消融显示目标题型成功率不降）需要靶场基准，未执行，
 | I5a-3 | `NoUnresolvedCall` | 每个调用都解析到已注册靶机，未命中即拒绝。 |
 | I5a-4 | `TargetIdsResolveUniquely` | 同一 id 只解析到一台靶机，重复注册失败。 |
 
-检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools\alloy-target-registry.log`）：四条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1）。四条仓库外阴性对照逐条去掉对应规则，相应 check 各变 `SAT`（1/1），其余不受影响。
+检查边界：Alloy 6.2.0（sat4j，scope 5）。实测（`tools/alloy-target-registry.log`）：四条 check 全部 `UNSAT`，`CompliantSample` 为 `SAT`（1/1）。四条仓库外阴性对照逐条去掉对应规则，相应 check 各变 `SAT`（1/1），其余不受影响。
 
 随机输入与恶意 host 串的拒绝率由 `harness/verification/tests/test_awd_primitives.py` 的 Hypothesis 覆盖（任意字符串、host 形状串、任意 path、argv 元素）。I5b（通用 shell 出网）明确不由代码层承诺，靠部署层 docker network / iptables 兜底，不在本模型与 A 项内。A2（首轮四阶段）与 A3（换平台文档）需要真实赛事靶机，未执行。
 
@@ -260,26 +269,26 @@ Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使
 
 - 默认 PATH：`java 1.8.0_503`（`C:\Program Files\Java\jre1.8.0_503`）。
 - 另有 JDK 21：`C:\Users\user\jdk21\bin\java.exe`（Temurin 21.0.10）。
-- PATH 里没有 `tla` / `tlc` / `alloy` 命令，仓库内也没有现成的 TLC / Alloy jar，以下载方式获取，放在 `specs\tools\`。
+- PATH 里没有 `tla` / `tlc` / `alloy` 命令，仓库内也没有现成的 TLC / Alloy jar，以下载方式获取，放在 `harness/verification/specs/tools/`。
 
 ### 下载的 jar（本地工具，不入库）
 
-两个 jar 均放在 `specs\tools\`，由 `.gitignore` 第 85 行 `/specs/tools/*.jar` 忽略，不提交 git。下表 SHA256 为本机 `Get-FileHash -Algorithm SHA256` 实测值。
+两个 jar 均放在 `harness/verification/specs/tools/`，由 `.gitignore` 的 `/harness/verification/specs/tools/*.jar` 规则忽略（历史 `/specs/tools/*.jar` 规则仍在），不提交 git。下表 SHA256 为本机 `Get-FileHash -Algorithm SHA256` 实测值。
 
 #### TLC：`tla2tools-1.7.4.jar`
 
 - 版本：v1.7.4（实测启动标识 `TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)`）。
-- 本地路径：`C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar`
+- 本地路径：`harness/verification/specs/tools/tla2tools-1.7.4.jar`
 - 大小：2,274,532 B（约 2.17 MiB）。
 - SHA256（实测）：`936A262061C914694DFD669A543BE24573C45D5AA0FF20A8B96B23D01E050E88`
-- 来源（本次实际下载地址）：
+- 来源（实际下载地址）：
   - Release 页：`https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4`
   - 资产直链：`https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar`
   - 资产名：`tla2tools.jar`，落地后改名为 `tla2tools-1.7.4.jar`。
 - 运行：Java 8+ 即可，默认 PATH 的 `java 1.8.0_503` 实测可跑：
 
   ```powershell
-  java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg RunRecovery.tla
+  java -cp "tools/tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg RunRecovery.tla
   ```
 
 - 校验说明：GitHub release 未随资产提供官方校验和，上表哈希为本地实物实测；换机器重新下载后用 `Get-FileHash` 比对同值，即可确认未损坏、未被替换。
@@ -287,16 +296,16 @@ Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使
 #### Alloy：`alloy-dist-6.2.0.jar`
 
 - 版本：6.2.0。
-- 本地路径：`C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar`
+- 本地路径：`harness/verification/specs/tools/alloy-dist-6.2.0.jar`
 - 大小：21,064,917 B（约 20.1 MiB，>10MB 二进制）。
 - SHA256（实测）：`6037CBEEE0E8423C1C468447ED10F5FCF2F2743A2FFC39CB1C81F2905C0FDB9D`
-- 来源（本次实际下载地址）：
+- 来源（实际下载地址）：
   - Maven 坐标：`org.alloytools:org.alloytools.alloy.dist:6.2.0`
   - 直链：`https://repo1.maven.org/maven2/org/alloytools/org.alloytools.alloy.dist/6.2.0/org.alloytools.alloy.dist-6.2.0.jar`
 - 运行：bundle 清单声明 `osgi.ee = JavaSE 17`，Java 1.8 加载不了；本机用 JDK 21（`C:\Users\user\jdk21\bin\java.exe`，Temurin 21.0.10）：
 
   ```powershell
-  & "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
+  & "C:\Users\user\jdk21\bin\java.exe" -jar "tools/alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
   ```
 
 - 校验说明：Maven Central 该制品未取到 `.sha256` 侧车文件（请求 `.jar.sha256` 返回 404），上表哈希为本地实物实测；可按坐标重新下载后比对同值。
@@ -304,24 +313,24 @@ Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使
 补充事实：
 
 - TLC 不在 Maven Central（`org.tlaplus` 无制品），只从 GitHub releases 取得。
-- 入库策略：`.gitignore` 已含 `/specs/tools/*.jar`（第 85 行），jar 不进 git；本次未修改 `.gitignore`，也未执行 `git add` / `git commit`。
+- 入库策略：`.gitignore` 已含 `/harness/verification/specs/tools/*.jar`（并保留历史 `/specs/tools/*.jar` 规则），jar 不进 git。
 
 ### 换机器复现步骤
 
 1. 准备运行时：TLC 需要 Java 8+；Alloy 需要 JDK 17+（本机用 JDK 21，路径 `C:\Users\user\jdk21`）。
-2. 按上节地址下载两个 jar 到 `specs\tools\`，文件名与大小同上表。
+2. 按上节地址下载两个 jar 到 `harness/verification/specs/tools/`，文件名与大小同上表。
 3. 校验 SHA256（PowerShell 7，在仓库根目录）：
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 specs\tools\tla2tools-1.7.4.jar
-   Get-FileHash -Algorithm SHA256 specs\tools\alloy-dist-6.2.0.jar
+   Get-FileHash -Algorithm SHA256 harness/verification/specs/tools/tla2tools-1.7.4.jar
+   Get-FileHash -Algorithm SHA256 harness/verification/specs/tools/alloy-dist-6.2.0.jar
    ```
 
    `Hash` 字段应分别等于上节两个实测值；不一致说明下载损坏或版本被替换。
-4. 在 `specs\` 目录下跑 TLC：
+4. 在 `harness/verification/specs/` 目录下跑 TLC：
 
    ```powershell
-   java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg RunRecovery.tla
+   java -cp "tools/tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg RunRecovery.tla
    ```
 
    预期：`1976 states generated, 631 distinct states found, 0 states left on queue`，`Model checking completed. No error has been found.`
@@ -329,21 +338,21 @@ Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使
    再跑轮次终态模型：
 
    ```powershell
-   java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config TurnTermination.cfg TurnTermination.tla
+   java -cp "tools/tla2tools-1.7.4.jar" tlc2.TLC -config TurnTermination.cfg TurnTermination.tla
    ```
 
    预期：`127 states generated, 63 distinct states found, 0 states left on queue`，`Model checking completed. No error has been found.`
 5. 跑 Alloy（JDK 21）：
 
    ```powershell
-   & "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
+   & "C:\Users\user\jdk21\bin\java.exe" -jar "tools/alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
    ```
 
    预期：7 条 check 全部 `UNSAT`。
 6. （可选）阴性对照，确认求解器能报反例：
 
    ```powershell
-   & "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec tools\probe2.als
+   & "C:\Users\user\jdk21\bin\java.exe" -jar "tools/alloy-dist-6.2.0.jar" exec tools/probe2.als
    ```
 
    预期：`allAboveFive ... SAT`（`1/1`）。
@@ -352,8 +361,8 @@ Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使
 
 ### 文件
 
-- `C:\work\Oi-CTF-Harness\specs\RunRecovery.tla`
-- `C:\work\Oi-CTF-Harness\specs\RunRecovery.cfg`
+- `harness/verification/specs/RunRecovery.tla`
+- `harness/verification/specs/RunRecovery.cfg`
 
 ### 验证的命题
 
@@ -382,18 +391,18 @@ Hypothesis 的缩减输入/reproduction blob 填入 `seed` 与 `trace`；TLC 使
 | Inv 4 | `InvRecoveredUnknownNotReplayed` | 仍在 `recoveredUnknown` 中的调用不得被当成已完成重放 |
 | 时序 | `PositionMonotonic` | `messagePosition` 单调不降 |
 
-### 运行命令（PowerShell 7，在 `specs\` 目录下）
+### 运行命令（PowerShell 7，在 `harness/verification/specs/` 目录下）
 
 ```powershell
-cd C:\work\Oi-CTF-Harness\specs
-java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg -nowarning RunRecovery.tla
+cd harness/verification/specs
+java -cp "tools/tla2tools-1.7.4.jar" tlc2.TLC -config RunRecovery.cfg -nowarning RunRecovery.tla
 ```
 
 TLC 用默认 PATH 的 Java 1.8 即可运行。
 
 ### 实跑结论：机器验证（TLC 实跑通过）
 
-已用 TLC 实跑，原始日志：`C:\work\Oi-CTF-Harness\specs\tools\tlc-run.log`。关键输出：
+已用 TLC 实跑，原始日志：`harness/verification/specs/tools/tlc-run.log`。关键输出：
 
 ```
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
@@ -428,8 +437,8 @@ Finished in 01s at (2026-11-26 14:56:58)
 
 ### 文件
 
-- `C:\work\Oi-CTF-Harness\specs\TurnTermination.tla`
-- `C:\work\Oi-CTF-Harness\specs\TurnTermination.cfg`
+- `harness/verification/specs/TurnTermination.tla`
+- `harness/verification/specs/TurnTermination.cfg`
 
 ### 验证的命题
 
@@ -455,18 +464,18 @@ Finished in 01s at (2026-11-26 14:56:58)
 | Inv 2 | `InvNoPendingAtCompleted` | `completed` ⇒ `lastAction ∈ {none, success}` |
 | Inv 3 | `InvStatusAllowed` | 任何可达状态下 `status` 都在 `{running, completed, model_error, incomplete, max_turns}` 内 |
 
-### 运行命令（PowerShell 7，在 `specs\` 目录下）
+### 运行命令（PowerShell 7，在 `harness/verification/specs/` 目录下）
 
 ```powershell
-cd C:\work\Oi-CTF-Harness\specs
-java -cp "tools\tla2tools-1.7.4.jar" tlc2.TLC -config TurnTermination.cfg TurnTermination.tla
+cd harness/verification/specs
+java -cp "tools/tla2tools-1.7.4.jar" tlc2.TLC -config TurnTermination.cfg TurnTermination.tla
 ```
 
-默认 PATH 的 Java 1.8 可运行；本次实测使用 JDK 21（`C:\Users\user\jdk21\bin\java.exe`）。
+默认 PATH 的 Java 1.8 可运行；实测使用 JDK 21（`C:\Users\user\jdk21\bin\java.exe`）。
 
 ### 实跑结论：机器验证（TLC 实跑通过）
 
-原始日志：`C:\work\Oi-CTF-Harness\specs\tools\tlc-turn-termination.log`。关键输出：
+原始日志：`harness/verification/specs/tools/tlc-turn-termination.log`。关键输出：
 
 ```
 Finished computing initial states: 1 distinct state generated at 2026-11-29 19:48:40.
@@ -514,7 +523,7 @@ TLC 退出码 12。对照结论：丢弃 pending、直接报 `completed` 时，�
 
 ### 文件
 
-- `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als`
+- `harness/verification/specs/LedgerIntegrity.als`
 
 ### 验证的命题
 
@@ -525,18 +534,18 @@ TLC 退出码 12。对照结论：丢弃 pending、直接报 `completed` 时，�
 - `tool_invocations` ↔ `tool_invocations_archive`：主键（`run_id, call_id`）不重复共享；未完成调用只存在于热表。
 - `checkpoints`：`message_position` ≤ 热表已落盘条数；只存调用 id 引用，且该 id 在调用账（热表或归档冷副本）中可解析。
 
-### 运行命令（PowerShell 7，在 `specs\` 目录下）
+### 运行命令（PowerShell 7，在 `harness/verification/specs/` 目录下）
 
 ```powershell
-cd C:\work\Oi-CTF-Harness\specs
-& "C:\Users\user\jdk21\bin\java.exe" -jar "tools\alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
+cd harness/verification/specs
+& "C:\Users\user\jdk21\bin\java.exe" -jar "tools/alloy-dist-6.2.0.jar" exec LedgerIntegrity.als
 ```
 
 必须用 JDK 21；默认 Java 1.8 加载不了该 jar。
 
 ### 实跑结论：机器验证（Alloy 实跑，7 条 check 全部 UNSAT）
 
-原始日志：`C:\work\Oi-CTF-Harness\specs\tools\alloy-run.log`；结构化回执：`C:\work\Oi-CTF-Harness\specs\tools\alloy-ledger-receipt.json`（solver `sat4j`，scope 5，int bitwidth 4）。
+原始日志：`harness/verification/specs/tools/alloy-run.log`；结构化回执：`harness/verification/specs/tools/alloy-ledger-receipt.json`（solver `sat4j`，scope 5，int bitwidth 4）。
 
 ```
 00. check messageOneCopy           0       UNSAT
@@ -553,13 +562,13 @@ cd C:\work\Oi-CTF-Harness\specs
 
 ### 阴性对照（验证求解器确实能报反例）
 
-为排除“求解器静默通过”的可能，另写了一条没有事实支撑、显然可被违反的断言：`tools\probe2.als`（“所有 A 的 f 都大于 5”）。运行结果：
+为排除“求解器静默通过”的可能，另写了一条没有事实支撑、显然可被违反的断言：`tools/probe2.als`（“所有 A 的 f 都大于 5”）。运行结果：
 
 ```
 00. check allAboveFive             0    1/1     SAT
 ```
 
-- 求解器找到反例：`A$2`（`f` 未约束到 >5），明细见 `tools\probe2-solution.md` 与 `tools\probe2-receipt.json`，日志见 `tools\alloy-probe2.log`。
+- 求解器找到反例：`A$2`（`f` 未约束到 >5），明细见 `tools/probe2-solution.md` 与 `tools/probe2-receipt.json`，日志见 `tools/alloy-probe2.log`。
 - 对照结论：工具链在存在反例时会报 SAT，真实模型的 7 条 UNSAT 不是工具失效造成的。
 
 ### 结论来源与边界
@@ -575,50 +584,107 @@ cd C:\work\Oi-CTF-Harness\specs
 3. **非 running 状态下崩溃**：`recovery.py` 只捞 `status='running'` 的陈旧 run；模型里 `Crash` 可在任意点发生，但 `Recover` 入口要求 run 仍为 `running`，`waiting_approval` / `needs_reconciliation` 状态下进程死亡的路径未单独建模。
 4. **领域与平台特质**：flag 形状、平台提交端点、回执语义等刻意不进模型；模型保持领域无关。
 5. **轮次终态的内部关联**：`TurnTermination` 把 `needs_followup` 抽象为同一个 `success` 动作，因此不区分“最终文本完成”与“工具批后需再走一轮”；`MaxTurns = 0` 的无上限语义也未建模。
-6. **其他形式化手段**：本次只使用 TLC（时序错）与 Alloy（关系错）；未引入 Hypothesis / TLA+ 之外的模型检验器，也未做 Dafny 算法正确性证明。
+6. **其他形式化手段**：本目录使用 TLA+/TLC 检查并发与崩溃交错，使用 Alloy 检查关系约束；Hypothesis 属性测试位于 `harness/verification/tests/`。当前仓库没有 Dafny 模型或算法正确性证明，也没有为未登记 CI 的 TLA+ 与 Alloy 模型补写其他形式化对照。
 
 ## 六、目录与文件清单
 
-| 路径 | 职责 | 结论来源 |
-|---|---|---|
-| `C:\work\Oi-CTF-Harness\specs\RunRecovery.tla` | TLA+ 生命周期 / 崩溃 / 恢复模型 | TLC 实跑通过 |
-| `C:\work\Oi-CTF-Harness\specs\RunRecovery.cfg` | TLC 常量赋值、不变量与时序性质清单 | 随模型实跑 |
-| `C:\work\Oi-CTF-Harness\specs\TurnTermination.tla` | TLA+ 轮次内终态归集模型 | TLC 实跑通过 |
-| `C:\work\Oi-CTF-Harness\specs\TurnTermination.cfg` | TLC 常量赋值与不变量清单 | 随模型实跑 |
-| `C:\work\Oi-CTF-Harness\specs\SubtaskLifecycle.tla` | TLA+ 子任务账目与终态模型 | TLC 历史结果见模型日志/验收档案 |
-| `C:\work\Oi-CTF-Harness\specs\SubtaskLifecycle.cfg` | 子任务不变量与终止性质清单 | 随模型实跑 |
-| `C:\work\Oi-CTF-Harness\specs\ToolFailureTermination.tla` | TLA+ 工具失败闸门模型 | 本轮 TLC：12,886 generated / 6,388 distinct，无反例 |
-| `C:\work\Oi-CTF-Harness\specs\ToolFailureTermination.cfg` | 工具失败闸门不变量清单 | 本轮 TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.tla` | TLA+ 压缩请求/预算生命周期模型 | 本轮 TLC：4,707 generated / 3,453 distinct，无反例 |
-| `C:\work\Oi-CTF-Harness\specs\CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 本轮 TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期与有界 journal 封口模型 | 2026-12-02 TLC：10,003 generated / 2,389 distinct / depth 14，无反例；包含已封口但在途写入的 unknown 状态 |
-| `C:\work\Oi-CTF-Harness\specs\AsyncSubagentBridgeLifecycle.cfg` | 异步桥资源封口、未知副作用及 quota 保留不变量 | 2026-12-02 TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\EpochLifecycle.tla` | TLA+ 环境 epoch 与结论失效模型 | 2026-12-08 TLC：132,369 generated / 36,848 distinct / depth 10，无反例 |
-| `C:\work\Oi-CTF-Harness\specs\EpochLifecycle.cfg` | D1 六条不变量清单（EPO-01 – EPO-06） | TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\EpochFacts.als` | Alloy fact/intent/epoch/evidence 引用完整性模型 | 2026-12-08：3 check UNSAT，非空 run SAT |
-| `C:\work\Oi-CTF-Harness\specs\ReviewerPass.tla` | TLA+ 周期审查员与平台回执模型 | 2026-12-08 TLC：37 generated / 18 distinct / depth 5，无反例 |
-| `C:\work\Oi-CTF-Harness\specs\ReviewerPass.cfg` | D2 四条不变量 + 一条时序性质（REV-01 – REV-05） | TLC 退出码 0 |
-| `C:\work\Oi-CTF-Harness\specs\SkillCardProvenance.als` | Alloy 经验卡来源与适用条件模型 | 2026-12-08：3 check UNSAT，非空 run SAT |
-| `C:\work\Oi-CTF-Harness\specs\TargetRegistry.als` | Alloy 靶机寻址契约模型（I5a） | 2026-12-08：4 check UNSAT，非空 run SAT |
-| `C:\work\Oi-CTF-Harness\specs\LedgerIntegrity.als` | Alloy 表间引用完整性模型 | Alloy 历史实跑，7 check UNSAT |
-| `C:\work\Oi-CTF-Harness\specs\AdapterContract.als` | Alloy adapter/能力/工具/授权引用模型 | 2026-11-30：8 check UNSAT，非空实例与阴性 witness 均 SAT |
-| `C:\work\Oi-CTF-Harness\specs\README.md` | 本说明文件 | — |
-| `C:\work\Oi-CTF-Harness\specs\tools\tla2tools-1.7.4.jar` | TLC 工具包（本地，不入 git） | — |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-dist-6.2.0.jar` | Alloy 发行包（本地，不入 git，>10MB） | — |
-| `C:\work\Oi-CTF-Harness\specs\tools\tlc-run.log` | RunRecovery 的 TLC 实跑原始输出 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\tlc-turn-termination.log` | TurnTermination 的 TLC 实跑原始输出 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-run.log` | Alloy 实跑原始输出 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-ledger-receipt.json` | Alloy 结构化回执（sat4j / scope 5 / bitwidth 4） | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\probe2.als` | Alloy 阴性对照模型 | 工具链自检 |
-| `C:\work\Oi-CTF-Harness\specs\tools\probe2-receipt.json` | 阴性对照结构化回执（SAT） | 工具链自检证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\probe2-solution.md` | 阴性对照反例明细 | 工具链自检证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-probe2.log` | 阴性对照原始输出 | 工具链自检证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\tlc-epoch-lifecycle.log` | EpochLifecycle 的 TLC 实跑原始输出 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-epoch-facts.log` | EpochFacts 的 Alloy 实跑原始输出 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-receipt.json` | EpochFacts 结构化回执（sat4j / scope 5） | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\epoch-facts-solution.md` | EpochFacts 非空实例（`SomeConclusionExists` SAT）明细 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\tlc-reviewer-pass.log` | ReviewerPass 的 TLC 实跑原始输出 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-skill-card-provenance.log` | SkillCardProvenance 主模型与两条阴性对照 | 机器验证证据 |
-| `C:\work\Oi-CTF-Harness\specs\tools\alloy-target-registry.log` | TargetRegistry 主模型与四条阴性对照 | 机器验证证据 |
+当前目录保存 18 个顶层 TLA+ 模型（每个配一个同名 `.cfg`）、7 个顶层 Alloy 模型、`tools/probe2.als` 阴性对照、模型运行日志与 Alloy 回执目录。`states/` 是 TLC 临时状态目录，由 `.gitignore` 忽略；`tools/*.jar` 与 `backups/` 同样不入库。
 
-备注：Alloy CLI 每次运行会在 spec 旁边生成以模块名命名的回执目录（如 `LedgerIntegrity\`、`probe2\`）；本次已把其中证据文件归拢到 `tools\`，可再生的状态缓存与空目录未保留。
+### 6.1 TLA+ 模型
+
+| 路径 | 职责 | 接入与证据 |
+|---|---|---|
+| `harness/verification/specs/RunRecovery.tla` | TLA+ 生命周期 / 崩溃 / 恢复模型 | CI `formal-specs` 登记；本地日志 `tools/tlc-run.log` |
+| `harness/verification/specs/RunRecovery.cfg` | TLC 常量赋值、不变量与时序性质清单 | 随模型运行 |
+| `harness/verification/specs/TurnTermination.tla` | TLA+ 轮次内终态归集模型 | CI 登记；本地日志 `tools/tlc-turn-termination.log` |
+| `harness/verification/specs/TurnTermination.cfg` | TLC 常量赋值与不变量清单 | 随模型运行 |
+| `harness/verification/specs/SubtaskLifecycle.tla` | TLA+ 子任务账目与终态模型 | CI 登记；本地日志 `subtask-lifecycle-run.log` |
+| `harness/verification/specs/SubtaskLifecycle.cfg` | 子任务不变量与终止性质清单 | 随模型运行 |
+| `harness/verification/specs/SubagentBudgetLifecycle.tla` | TLA+ 子代理预算生命周期模型 | CI 登记 |
+| `harness/verification/specs/SubagentBudgetLifecycle.cfg` | 子代理预算不变量与终止性质清单 | 随模型运行 |
+| `harness/verification/specs/SubagentBudgetRpcLifecycle.tla` | TLA+ 子代理预算 RPC 生命周期模型 | CI 登记 |
+| `harness/verification/specs/SubagentBudgetRpcLifecycle.cfg` | 子代理预算 RPC 不变量与终止性质清单 | 随模型运行 |
+| `harness/verification/specs/AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期与有界 journal 封口模型 | CI 登记 |
+| `harness/verification/specs/AsyncSubagentBridgeLifecycle.cfg` | 异步桥资源封口、未知副作用及 quota 保留不变量 | 随模型运行 |
+| `harness/verification/specs/SubagentProcessLifecycle.tla` | TLA+ 子代理进程生命周期模型 | CI 登记 |
+| `harness/verification/specs/SubagentProcessLifecycle.cfg` | 子代理进程生命周期不变量与终止性质清单 | 随模型运行 |
+| `harness/verification/specs/BoundaryCheckpoint.tla` | TLA+ 边界检查点模型 | CI 登记 |
+| `harness/verification/specs/BoundaryCheckpoint.cfg` | 边界检查点不变量与活性性质清单 | 随模型运行 |
+| `harness/verification/specs/EventStreamLifecycle.tla` | TLA+ 事件流生命周期模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/EventStreamLifecycle.cfg` | 事件流不变量与时序性质清单 | 随模型运行 |
+| `harness/verification/specs/BackpressureFeed.tla` | TLA+ 有界事件流背压模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/BackpressureFeed.cfg` | 背压不变量与稳定性性质清单 | 随模型运行 |
+| `harness/verification/specs/StreamingToolExecutor.tla` | TLA+ 流式工具执行模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/StreamingToolExecutor.cfg` | 流式工具执行不变量与顺序性质清单 | 随模型运行 |
+| `harness/verification/specs/PlanLifecycle.tla` | TLA+ plan 生命周期模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/PlanLifecycle.cfg` | plan 生命周期不变量清单 | 随模型运行 |
+| `harness/verification/specs/CompactionTiers.tla` | TLA+ 压缩层级与熔断模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/CompactionTiers.cfg` | 压缩层级不变量清单 | 随模型运行 |
+| `harness/verification/specs/RecursiveGuard.tla` | TLA+ 递归子代理准入模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/RecursiveGuard.cfg` | 递归子代理准入不变量清单 | 随模型运行 |
+| `harness/verification/specs/ToolFailureTermination.tla` | TLA+ 工具失败闸门模型 | 未登记 CI；本地 TLC 历史结果见前文 |
+| `harness/verification/specs/ToolFailureTermination.cfg` | 工具失败闸门不变量清单 | 随模型运行 |
+| `harness/verification/specs/CompactionRequestLifecycle.tla` | TLA+ 压缩请求 / 预算生命周期模型 | 未登记 CI；本地 TLC 历史结果见前文 |
+| `harness/verification/specs/CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 随模型运行 |
+| `harness/verification/specs/EpochLifecycle.tla` | TLA+ 环境 epoch 与结论失效模型 | 未登记 CI；本地日志 `tools/tlc-epoch-lifecycle.log` |
+| `harness/verification/specs/EpochLifecycle.cfg` | D1 六条不变量清单（EPO-01 – EPO-06） | 随模型运行 |
+| `harness/verification/specs/ReviewerPass.tla` | TLA+ 周期审查员与平台回执模型 | 未登记 CI；本地日志 `tools/tlc-reviewer-pass.log` |
+| `harness/verification/specs/ReviewerPass.cfg` | D2 四条不变量与一条时序性质（REV-01 – REV-05） | 随模型运行 |
+
+### 6.2 Alloy 模型
+
+| 路径 | 职责 | 接入与证据 |
+|---|---|---|
+| `harness/verification/specs/AdapterContract.als` | Alloy adapter / 能力 / 工具 / 授权引用模型 | CI 登记；本地日志 `alloy-adapter-contract.log` |
+| `harness/verification/specs/LedgerIntegrity.als` | Alloy 表间引用完整性模型 | CI 登记；本地日志 `tools/alloy-run.log` 与回执 `tools/alloy-ledger-receipt.json` |
+| `harness/verification/specs/LifecycleSnapshot.als` | Alloy 生命周期快照与状态转移模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/SpanTree.als` | Alloy span 树完整性模型 | CI 登记；本地日志 `tools/alloy-span-tree.log` 与 `tools/local_run_log.txt` |
+| `harness/verification/specs/EpochFacts.als` | Alloy fact / intent / epoch / evidence 引用完整性模型 | 未登记 CI；本地日志 `tools/alloy-epoch-facts.log`、回执 `tools/epoch-facts-receipt.json` 与反例 `tools/epoch-facts-solution.md` |
+| `harness/verification/specs/SkillCardProvenance.als` | Alloy 经验卡来源与适用条件模型 | 未登记 CI；本地日志 `tools/alloy-skill-card-provenance.log` 与对应回执目录 |
+| `harness/verification/specs/TargetRegistry.als` | Alloy 靶机寻址契约模型（I5a） | 未登记 CI；本地日志 `tools/alloy-target-registry.log` 与对应回执目录 |
+| `harness/verification/specs/tools/probe2.als` | Alloy 阴性对照模型 | 本地日志 `tools/alloy-probe2.log`、回执 `tools/probe2-receipt.json` 与反例 `tools/probe2-solution.md` |
+
+### 6.3 Alloy 回执目录
+
+Alloy CLI 会在模型旁生成以检查项命名的回执目录。当前顶层保留以下目录，目录中的 `receipt.json` 记录结构化结果：
+
+| 目录 | 内容 |
+|---|---|
+| `harness/verification/specs/EpochFacts/` | `SomeConclusionExists-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/SkillCardProvenance/` | `CompliantSample-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/SkillCardProvenance-neg1/` | `CompliantSample-solution-0.md`、`NoUndersourcedCard-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/SkillCardProvenance-neg2/` | `CompliantSample-solution-0.md`、`NoCardWithoutApplicability-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/TargetRegistry/` | `CompliantSample-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/TargetRegistry-neg-EveryCallResolves/` | `CompliantSample-solution-0.md`、`NoUnresolvedCall-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/TargetRegistry-neg-NoRawHostArgument/` | `CompliantSample-solution-0.md`、`NoCallCarriesHost-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/TargetRegistry-neg-NoRawShellString/` | `CompliantSample-solution-0.md`、`NoCallCarriesShellString-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/TargetRegistry-neg-TargetIdsUnique/` | `CompliantSample-solution-0.md`、`receipt.json` |
+| `harness/verification/specs/TargetRegistry-neg-unique/` | `CompliantSample-solution-0.md`、`TargetIdsResolveUniquely-solution-0.md`、`receipt.json` |
+
+### 6.4 日志、工具与临时目录
+
+| 路径 | 职责 |
+|---|---|
+| `harness/verification/specs/tools/tlc-run.log` | `RunRecovery` 的 TLC 原始输出 |
+| `harness/verification/specs/tools/tlc-turn-termination.log` | `TurnTermination` 的 TLC 原始输出 |
+| `harness/verification/specs/tools/tlc-epoch-lifecycle.log` | `EpochLifecycle` 的 TLC 原始输出 |
+| `harness/verification/specs/tools/tlc-reviewer-pass.log` | `ReviewerPass` 的 TLC 原始输出 |
+| `harness/verification/specs/tools/alloy-run.log` | `LedgerIntegrity` 的 Alloy 原始输出 |
+| `harness/verification/specs/tools/alloy-ledger-receipt.json` | `LedgerIntegrity` 结构化回执 |
+| `harness/verification/specs/tools/alloy-epoch-facts.log` | `EpochFacts` 的 Alloy 原始输出 |
+| `harness/verification/specs/tools/epoch-facts-receipt.json` | `EpochFacts` 结构化回执 |
+| `harness/verification/specs/tools/epoch-facts-solution.md` | `EpochFacts` 非空实例（`SomeConclusionExists` SAT）明细 |
+| `harness/verification/specs/tools/alloy-skill-card-provenance.log` | `SkillCardProvenance` 主模型与两条阴性对照的原始输出 |
+| `harness/verification/specs/tools/alloy-target-registry.log` | `TargetRegistry` 主模型与四条阴性对照的原始输出 |
+| `harness/verification/specs/tools/alloy-span-tree.log` | `SpanTree` 的 Alloy 原始输出 |
+| `harness/verification/specs/tools/local_run_log.txt` | 2026-12-22 新增 TLA+ 与 Alloy 模型的本地运行摘要 |
+| `harness/verification/specs/tools/alloy-probe2.log` | 阴性对照 `probe2.als` 的 Alloy 原始输出 |
+| `harness/verification/specs/tools/probe2-receipt.json` | 阴性对照结构化回执（SAT） |
+| `harness/verification/specs/tools/probe2-solution.md` | 阴性对照反例明细 |
+| `harness/verification/specs/alloy-adapter-contract.log` | `AdapterContract` 的 Alloy 原始输出 |
+| `harness/verification/specs/subtask-lifecycle-run.log` | `SubtaskLifecycle` 的 TLC 原始输出 |
+| `harness/verification/specs/states/` | TLC 临时状态目录，gitignored |
+| `harness/verification/specs/tools/tla2tools-1.7.4.jar` | TLC 工具包，本地按需下载，不入库 |
+| `harness/verification/specs/tools/alloy-dist-6.2.0.jar` | Alloy 发行包，本地按需下载，不入库 |
+
+备注：顶层 `EpochFacts/`、`SkillCardProvenance*/` 与 `TargetRegistry*/` 是 Alloy CLI 生成并保留的回执目录，与模型文件位于同一层。`tools/` 保存早期归拢的日志、回执与 `probe2.als`。TLC 的可再生状态缓存位于 gitignored 的 `states/`；本地 JAR 由上方下载命令放入 `tools/`，不进入 Git。

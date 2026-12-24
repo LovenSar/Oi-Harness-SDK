@@ -22,29 +22,29 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
         └────────► /api/sessions/{id}/trajectory ──► 轨迹页
 ```
 
-读取接口为 `GET /api/sessions/{id}/trajectory`，实现位于 `harness/tools/local_chat_trace.py:440`。接口返回 `runs`、`diagnostics` 和 `metrics`。旧的会话没有新探针时仍可读取，缺失字段按空值处理。
+读取接口为 `GET /api/sessions/{id}/trajectory`，`harness/tools/local_chat_trace.py` 中的 `session_trajectory()` 负责生成该视图。接口返回 `runs`、`diagnostics` 和 `metrics`。旧的会话没有新探针时仍可读取，缺失字段按空值处理。
 
 ## 2. 事件分类
 
-探针载荷统一使用 JSON 安全值。`harness/src/oi_core/observability/probes.py` 提供三个公共约束：
+探针载荷统一使用 JSON 安全值。`harness/src/oi_core/observability/probes.py` 提供通用约束，CTF 专有探针位于 `harness/src/adapters/ctf/probes.py`：
 
-- `safe_metrics` 删除 NaN、无穷值和非 JSON 类型，字符串截断到 500 字符，列表最多保留 20 项。
+- `safe_metrics` 删除 NaN、无穷值和非 JSON 类型，键最多保留 40 个、键名截断到 64 字符，字符串截断到 500 字符，列表最多保留 20 项。
 - `message_shape` 只统计消息数量、字符数、角色分布、工具结果数量与系统提示词摘要。
-- `ctf_action_probe` 从命令和输出中提取平台动作，不推断未出现的结果。
+- `ctf_action_probe` 由 CTF 适配器实现，从命令和输出中提取平台动作，不推断未出现的结果。
 
 | 事件 | 生产者 | 主要字段 | 主要消费者 |
 |---|---|---|---|
 | `model_started` | `harness/src/oi_core/engine/loop.py` | `turn`、`message_count`、`message_chars`、`role_counts`、`tool_result_count`、`system_sha256`、`estimated_request_tokens`、`context_window_tokens`、`output_token_limit`、`micro_compacted`、`compacted` | 轮次头、上下文峰值、系统提示词漂移诊断 |
 | `model_completed` | `harness/src/oi_core/engine/loop.py` | `duration_seconds`、`ttft_seconds`、`finish_reason`、`incomplete`、`request_attempts`、`input_tokens`、`output_tokens`、`tool_calls`、`tool_names`、`metrics` | 模型耗时、TTFT、重试与截断诊断、解析诊断 |
-| `context_compacted` | `harness/src/oi_core/engine/loop.py`、`harness/tools/local_chat.py:633` | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
+| `context_compacted` | `harness/src/oi_core/engine/loop.py`、`harness/tools/local_chat.py`（`LocalChatTaskAdapter`） | `trigger`、原始/压缩后的消息数与字符数、`cleared_tool_results`、`context_window_tokens` | 压缩徽章、上下文诊断 |
 | `tool_started` | `harness/src/oi_core/engine/loop.py` | `call_id`、`name`、`ordinal` | 工具行起止时间 |
 | `tool_completed` | `harness/src/oi_core/engine/loop.py` | `call_id`、`name`、`status`、`error`、`duration_seconds`、`output_chars`、`artifact_uri`、`side_effect_unknown` | 工具行、失败/未知副作用/落盘诊断 |
 | `run_summary` | `harness/src/oi_core/engine/loop.py` | 状态、停止原因、轮数、工具数、请求次数、token、总耗时、模型耗时、工具耗时、压缩次数、TTFT 均值 | 运行摘要、时间条、运行级指标 |
-| `guard_observation` | `harness/tools/local_chat.py:612` | `reason`、`no_progress`、`count`、`new_flags`、`notes_changed`、`benchmark_action`、`file_written` | 停滞诊断、轮次证据 |
-| `guard_reflection` | `harness/tools/local_chat.py:506` | `reason`、`no_progress` | 停滞诊断 |
-| `guard_stop` | `harness/tools/local_chat.py:502` | `reason` | 运行终止诊断 |
-| `ctf_action` | `harness/tools/local_chat.py:496` | `action`、`challenge`、`ok`、`response_code`、`message`、`duplicate`、`invalid_state`、`flag_candidates`、`submitted_flag`、`score` | CTF 诊断、FLAG 计数、CTF 过滤 |
-| `steer_injected` | `harness/tools/local_chat.py:554` | `chars`、`preview` | 原始事件、转向上下文 |
+| `guard_observation` | `harness/tools/local_chat.py`（`RunProgressGuard` 与 `LocalChatTaskAdapter`） | `reason`、`no_progress`、`count`、`new_flags`、`notes_changed`、`benchmark_action`、`file_written` | 停滞诊断、轮次证据 |
+| `guard_reflection` | `harness/tools/local_chat.py`（`LocalChatTaskAdapter`） | `reason`、`no_progress` | 停滞诊断 |
+| `guard_stop` | `harness/tools/local_chat.py`（`LocalChatTaskAdapter`） | `reason` | 运行终止诊断 |
+| `ctf_action` | `harness/tools/local_chat.py`（`LocalChatTaskAdapter`） | `action`、`challenge`、`ok`、`response_code`、`message`、`duplicate`、`invalid_state`、`flag_candidates`、`submitted_flag`、`score` | CTF 诊断、FLAG 计数、CTF 过滤 |
+| `steer_injected` | `harness/tools/local_chat.py`（`LocalChatTaskAdapter`） | `chars`、`preview` | 原始事件、转向上下文 |
 
 既有事件仍进入同一视图，并参与诊断：
 
@@ -72,22 +72,21 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 
 ## 4. 诊断规则
 
-诊断由 `harness/tools/local_chat_trace.py:256` 的 `_event_diagnostics` 生成。当前规则：
+诊断由 `harness/tools/local_chat_trace.py` 的 `_event_diagnostics` 生成。当前规则：
 
 | 类别 | 触发条件 |
 |---|---|
 | `parse` | `metrics.parse.repaired` 为真，或模型回复未解析出工具调用 |
 | `model` | `request_attempts > 1`，`finish_reason == "length"`，或模型被阻止/返回空响应 |
-| `tool` | 工具状态为 `failed` / `unknown`，副作用未知，或输出已落盘且模型只看到预览 |
+| `tool` | 工具状态为 `failed` / `unknown`，副作用未知，输出已落盘且模型只看到预览，或事件为 `needs_reconciliation` 需要人工核对 |
 | `ctf` | 重复提交、非法状态、成功提交 |
 | `context` | 自动压缩或微压缩接近上下文窗口，压缩后字符数低于一半，或单轮消息数大幅增长；系统提示词在同一运行内变化 |
 | `guard` | 停滞观察、退一步提醒、停滞终止 |
 | `run` | 非 `completed` 运行结束、轮数上限、截止时间停止 |
 | `budget` | token 或请求预算耗尽 |
 | `policy` | 工具调用被拒绝或需要人工批准 |
-| `reconciliation` | 工具副作用需要人工核对 |
 
-诊断列表最多保留 1000 条，超出时保留最近的记录。每条诊断带有 `sequence`，前端据此定位到原始事件。
+诊断列表最多保留 1000 条，超出时保留最近的记录。诊断按 `sequence` 升序保存，前端按 `sequence` 或时间升序呈现，不按严重级别重排。每条诊断带有 `sequence`，前端据此定位到原始事件。
 
 ## 5. 指标口径
 
@@ -97,7 +96,7 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 - `model_seconds`：模型请求耗时之和。
 - `tool_seconds`：工具执行耗时之和。串行和并行批次都按单次调用计时。
 - `ttft_seconds_avg`：`model_completed.ttft_seconds` 的算术平均。
-- `ttft_seconds_p50`：TTFT 样本的中位数；样本为空时为 `null`。
+- `ttft_seconds_p50`：TTFT 样本的中位数；样本为空但存在 `ttft_seconds_avg` 或回退平均值时使用该平均值，两者都不存在时为 `null`。
 - `model_seconds_p50` / `model_seconds_p95`：单次模型调用耗时分布。
 - `tool_seconds_p50` / `tool_seconds_p95`：单次工具调用耗时分布。
 - `input_tokens` / `output_tokens`：提供方报告的 token；缺失时保留 `null`，不使用字符数冒充。
@@ -106,7 +105,7 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 - `errors`：该范围内 `error` 级诊断数量。
 - `diagnostics`：该范围内诊断总数。
 
-`ttft_seconds` 记录的是 HTTP 首字节时间。当前提供方为非流式响应，因此首字节时间接近完整响应等待时间，不能当作流式生成的首 token 延迟。文档和界面均使用“TTFT”这一历史名称，但解释时必须保留这个限制。
+模型适配器默认使用流式响应（`OI_WEB_STREAM=1`）。`ttft_seconds` 记录从请求开始到收到首个含内容、推理或工具调用的解析块的时间；非流式响应将 `ttft_seconds` 记为 `null`，不把完整响应等待时间记作 TTFT。文档和界面保留“TTFT”这一名称。
 
 token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少一侧的 token 统计不完整。
 
@@ -116,16 +115,14 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 
 1. 运行摘要卡。显示状态、停止原因、轮数、工具数、模型/工具耗时、TTFT、token、压缩次数、错误数和 FLAG 数。
 2. 运行时间条。按模型、工具和其他时间分段，快速判断时间花在请求还是执行上。
-3. 诊断面板。默认按严重级别排序，可只看警告和错误；点击诊断会定位到对应原始事件。
+3. 诊断面板。默认按事件序号或时间排序，可只看警告和错误；点击诊断会定位到对应原始事件。
 4. 轮次时间线。每轮显示 TTFT、上下文占用/窗口、输入输出 token、重试、压缩和工具数量。失败或截断的轮次直接标红。
 5. 工具行。显示命令预览、耗时、状态、输出大小、是否落盘和失败原因。
 6. 原始事件表。保留序号、类型、级别、轮次、时间、耗时和完整 JSON；可按模型、工具、错误、FLAG、CTF、上下文过滤。
 
 诊断点击的导航顺序为：诊断 → 对应运行 → 对应原始事件 → JSON 详情。工具调用诊断还会尝试展开对应工具行。
 
-## 7. 与 DSH 的关系
-
-借鉴的是组织方式，不是界面：
+## 7. 账本设计约束
 
 - 单一事件账本，避免指标、日志、UI 各自维护时间线。
 - 事件在产生位置携带足够上下文，读取端不补猜。
@@ -134,7 +131,7 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 - 投影负责诊断与聚合，前端只负责展示和导航。
 - 保留原始事件入口，任何聚合结论都能回溯到证据。
 
-没有照搬的部分：
+当前实现不包含以下机制：
 
 - 不引入独立追踪后端或采样器。
 - 不设置前端自定义规则引擎。
@@ -174,4 +171,4 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 
 语义行（`rows`）把 `model_started/model_completed` 与 `tool_started/tool_completed` 各折叠成一行；完成事件到达前 `timeSeconds` 保持 `null`，不虚构耗时。CTF Mode 面板支持 Router/Worker 切换、语义/原始切换、三轨时间条和 JSON 详情；点击 Worker 卡片会直接打开该 Worker 的轨迹。
 
-测试：`harness/verification/tests/test_trace_stream.py`（投影与分页）、`harness/verification/tests/test_local_chat_ctf_trace.py`（前端合并与渲染）、`harness/verification/tests/test_local_chat_web.py`（HTTP 契约）。
+测试：`harness/verification/tests/atoms/test_trace_stream.py`（投影与分页）、`harness/verification/tests/test_local_chat_ctf_trace.py`（前端合并与渲染）、`harness/verification/tests/test_local_chat_web.py`（HTTP 契约）。

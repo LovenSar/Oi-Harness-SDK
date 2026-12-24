@@ -4,7 +4,7 @@ Oi 按一次运行记录选择、请求、工具调度和步骤证据。所有�
 
 ## 在 Web 控制台试用
 
-在会话列表复制当前会话的 workspace 路径。在该目录创建 `skills/verify-label/SKILL.md`，将下面的内容写入文件。再创建 `demo.txt` 和 `extra.txt`，分别写入 `cedar` 和 `confirmed`。
+在会话列表打开当前会话的信息复制入口，界面按钮提示为“复制 session id / workspace / journal”。实际复制内容包含 `session`、`name`、`workspace`、`journal`、`status` 和 `messages` 六行；按其中的 `workspace` 路径进入工作区，在该目录创建 `skills/verify-label/SKILL.md`，将下面的内容写入文件。再创建 `demo.txt` 和 `extra.txt`，分别写入 `cedar` 和 `confirmed`。
 
 ```markdown
 ---

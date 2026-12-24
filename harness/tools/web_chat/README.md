@@ -243,7 +243,7 @@ OI 内核无需安装外部引擎。这里仅接入 Cherry 的 Claude 运行时�
 ### 两端与三端对比
 
 [配对判定](../../src/adapters/harnessbench/comparison.py) 仅比较同批次、同题面和初始文件摘要、
-同网关、同模型标识与预算、同判题和参考校验版本的两次运行。将启动清单、运行摘要、
+同模型服务地址、同模型标识与预算、同判题和参考校验版本的两次运行。将启动清单、运行摘要、
 判题结果和独立校验结果组装为 <code>Trial</code>，通过 <code>Pair.exclusion</code> 查看排除原因。
 两边都只有旧摘要时，可单独形成历史组，不得补造事件或混入带回执的重复试验。
 
@@ -378,7 +378,7 @@ python harness/tools/cli.py --stop          # 停止实例并释放端口
   会先停掉旧实例再启动新实例（`--force` 默认开启），`--no-force` 则拒绝启动；
 - 服务跑在启动器进程里，关闭启动器即关闭服务、释放端口、删除锁；
 - 依赖检查覆盖 Python 版本、标准库、`oi_core` / `tools.web_chat`、工作区写权限、
-  端口占用与网关连通性（网关不可达只警告，不阻止启动）。
+  端口占用与模型服务连通性（模型服务不可达只警告，不阻止启动）。
 
 ## 直接启动（不经启动器）
 
@@ -391,20 +391,21 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `OI_WEB_BASE_URL` | `http://127.0.0.1:3425/v1` | OpenAI 兼容网关 |
-| `OI_WEB_MODEL` | `group/auto-balance` | 模型名 |
-| `OI_WEB_API_KEY` | 空 | 本地网关不需要 |
-| `OI_WEB_TIMEOUT` | `180` | 单次请求超时（秒） |
-| `OI_WEB_REASONING` | `auto` | 思考强度：`low` / `medium` / `high` / `auto` |
+| `OI_WEB_BASE_URL` | `https://opencode.ai/inference/go/openai/v1` | OpenAI 兼容接口默认地址；未设置时回退 `LLM_BASE_URL` |
+| `OI_WEB_MODEL` | `deepseek-v4.1-flash` | 模型名；未设置时回退 `LLM_MODEL` |
+| `OI_WEB_API_KEY` | 空 | 未设置时回退 `LLM_API_KEY` |
+| `OI_WEB_TIMEOUT` | `180` | 单次请求超时（秒）；未设置时回退 `LLM_TIMEOUT` |
+| `OI_WEB_RETRIES` | `3` | 请求尝试次数上限；未设置时回退 `LLM_RETRIES` |
+| `OI_WEB_REASONING` | `low` | 适配器默认思考强度，可取 `auto/low/medium/high/xhigh/max`；未设置时回退 `LLM_REASONING_EFFORT` |
 | `OI_WEB_STREAM` | `1` | 设为 `0` 关闭流式 |
 
 ## 流式与统计
 
-- 网关返回 `text/event-stream` 时逐 delta 解析 `reasoning_content` 与 `content`，
+- 模型服务返回 `text/event-stream` 时逐 delta 解析 `reasoning_content` 与 `content`，
   前端实时追加到思考块和回答气泡。
-- 网关不支持流式时自动退回一次完整响应，行为与原来一致。
+- 模型服务不支持流式时自动退回一次完整响应，行为与原来一致。
 - 右下角固定浮层显示：实时 `tok/s`（2 秒滑动窗口）、本任务累计估算 token
-  （字符数 / 4）、上次运行的真实 `input/output`（网关 usage）。
+  （字符数 / 4）、上次运行的真实 `input/output`（模型服务返回的 usage）。
 
 ## 会话与工作区
 
@@ -414,12 +415,13 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
   - 该会话里 `bash` / `read_file` / `write_file` 产生的所有文件
 - 切换会话时，对话、事件流、工具沙箱一起切换；旧会话的 journal 不受影响。
 - 索引在 `<workspace>/sessions/index.json`，重启后恢复。
-- 会话项右侧的 ⧉ 按钮复制 `session id`、`workspace`、`journal` 三行；
-  页头也显示当前会话的 id 与路径，点击即可复制，便于把现场发给排查方。
+- 会话项右侧的 ⧉ 按钮复制当前会话信息，按钮提示为“复制 session id / workspace / journal”。
+  实际复制内容包含 `session`、`name`、`workspace`、`journal`、`status` 和 `messages` 六行；
+  页头会话信息入口点击后复制同一内容，便于把现场发给排查方。
 
 ## 供应商与模型
 
-页头 ⚙ 打开配置面板：
+页头 ⚙ 打开配置面板。首次启动默认供应商为 `OpenCode Go`，其地址与模型取适配器默认配置：
 
 - 左栏：供应商列表，可添加、切换、删除（默认供应商不可删）。
 - 添加供应商时可选**API 格式**：
@@ -433,7 +435,7 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 - 右栏：检测连接、同步模型、按 provider 分组搜索。
 - 模型行显示能力标签：👁 多模态、🧠 思考、🔧 工具；点击即切换当前模型。
 - 切换模型会重新读取 `/v1/models`，同步上下文上限、输出上限、思考档位；
-  当前档位不被新模型支持时自动退回「自动」。
+  当前档位不被新模型支持时保留当前值，并在切换结果中返回警告。
 
 ### 上下文窗口
 
@@ -454,8 +456,8 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 控制台对应参数为 `--context-window` 和 `--compact-budget`，
 只设置压缩预算即可保留自动匹配。预算最多取生效窗口大小。
 
-API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址与当前模型；
-重启后需要重新输入 Key（或通过 `OI_WEB_API_KEY` 提供）。
+API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址、当前模型与 `api_format`
+（`openai` 或 `anthropic`）；重启后需要重新输入 Key（或通过 `OI_WEB_API_KEY`、`LLM_API_KEY` 提供）。
 
 ## 思考强度
 
@@ -463,6 +465,12 @@ API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址�
 思考强度支持 `auto/low/medium/high/xhigh/max`，通过 `POST /api/settings` 写入
 适配器，下一轮请求体带 `reasoning_effort`。`auto` 表示不发送该字段。模型图标走
 `POST /api/models/select` 切换当前模型。
+
+`python harness/tools/cli.py` 启动时按 `--reasoning`、`OI_WEB_REASONING`、
+`LLM_REASONING_EFFORT`、`max` 的顺序取值，并把结果写入当前会话；因此该入口完全未指定
+思考强度时使用 `max`。直接运行 `python -m harness.tools.web_chat` 且未传 `--reasoning`
+时保留适配器默认 `low`。`cli.py --prompt` 的一次性对话另用内联默认地址
+`http://127.0.0.1:3425/v1` 和模型 `opencode-go/deepseek-v4.1-flash`，与 Web 服务默认值不同。
 
 ## 审批
 
