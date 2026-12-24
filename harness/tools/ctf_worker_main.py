@@ -11,8 +11,11 @@ no platform credentials or platform documentation.
 A flag is reported only when a recorded tool output or an on-disk artifact
 contains the value. The excerpt is written to
 ``<work_dir>/evidence/<question_id>.txt`` and referenced from both structured
-files. The agent submits through the platform documentation; the router only
-records candidates, synchronizes platform state, and manages containers.
+files. Submission depends on ``CTF_ROUTER_MANAGED_SUBMISSION``: when it is
+``1``, the agent records candidates through ``record_answer`` and the router
+submits them and keeps platform receipts; otherwise the agent uses the
+platform documentation through available tools, while the router only records
+candidates, synchronizes platform state, and manages containers.
 """
 from __future__ import annotations
 

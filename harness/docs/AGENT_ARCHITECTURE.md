@@ -54,7 +54,7 @@ flowchart LR
 
 `oi_core.task_driver` 定义 `TaskAdapter`、`TaskDriver` 和 `TurnDecision`。适配器声明 `session_id`、`task_id`、`request_id`，提供 `task_budget()`、`task_deadline()`、`build_runtime()`、`handle_result()` 和 `handle_skip()`。`on_cancelled()`、`on_stale_generation()` 与 `subtask_refs` 提供可选回调和子任务引用。
 
-`TaskDriver(store, adapter, cancel_event=None)` 负责持久任务记录、代次所有权、检查点与恢复计划、取消、审批或对账等待、陈旧代次处理和诊断事件。`run(resume=False, allow_finished=False)` 返回任务 ID、代次、状态、检查点引用、原因和恢复计划。适配器返回 `TurnDecision` 决定停止、任务状态和原因。`build_runtime()` 返回的运行时未运行，驱动在一次工作单元中调用它；返回 `None` 时走 `handle_skip()`，用于只推进领域状态的轮次。
+`TaskDriver(store, adapter, *, cancel_event=None, diagnostics=True)` 负责持久任务记录、代次所有权、检查点与恢复计划、取消、审批或对账等待、陈旧代次处理和诊断事件。`run(*, resume=False, allow_finished=False)` 返回任务 ID、代次、状态、检查点引用、原因和恢复计划。适配器返回 `TurnDecision` 决定停止、任务状态和原因。`build_runtime()` 返回的运行时未运行，驱动在一次工作单元中调用它；返回 `None` 时走 `handle_skip()`，用于只推进领域状态的轮次。
 
 ### AgentRuntime
 
@@ -72,7 +72,7 @@ flowchart LR
 
 `champion_agent.py` 的工作目录由 `CTFY_WORK_DIR` 指定，默认 `/ctfy/work`。输入包括 `task.json`、`context_seed.json` 和附件，输出包括 `result.json`（`schema_version: 3`）和 `blackboard.json`。`read_task()` 优先读取当前运行上下文中的任务，其次读取工作目录的 `task.json`。`enrich_task()` 保留为直通接口，平台题目字段由模型按平台文档自行获取。
 
-`run_agent(task, cancel_event=None, workspace_lease=None)` 管理浏览器状态、工作区租约和任务上下文，调用 `_run_agent` 进入当前内核路径。运行模式由 `CHAMPION_RUNTIME` 控制，唯一支持值为 `core`，也是默认值。启动后创建 `CTFRunAdapter` 和运行存储，由 `TaskDriver` 运行任务；同一任务已有未终止记录时使用恢复路径。
+`run_agent(task, cancel_event=None, *, workspace_lease=None)` 管理浏览器状态、工作区租约和任务上下文，调用 `_run_agent` 进入当前内核路径。运行模式由 `CHAMPION_RUNTIME` 控制，唯一支持值为 `core`，也是默认值。启动后创建 `CTFRunAdapter` 和运行存储，由 `TaskDriver` 运行任务；同一任务已有未终止记录时使用恢复路径。
 
 `build_ctf_run_adapter()` 完成 CTF 域装配。它读取种子数据、题目轮次限制和运行时限，加载 `blackboard.json`，构造 `RunLimits`、`DomainServices`、`CTFToolContext` 和工具注册表，再把运行级适配器交给 `TaskDriver`。CTF 工具在 `adapters/ctf/ctf_tools/registry.py` 中绑定，`kb_search` 和 `read_case_dossier` 使用知识检索，`submit_flag` 和 `record_answer` 绑定到 CTF 提交处理。依赖平台通道的 `send_message` 和 `fleet_status` 只在平台环境可用时注册。
 
@@ -84,7 +84,7 @@ Router 入口是 `PYTHONPATH=harness/src python -m adapters.ctf.ctf_router`，�
 
 Router 为每个 Worker 创建工作目录并启动 `harness/tools/ctf_worker_main.py`。Worker 收到不含平台凭据和平台文档的环境，只接收题目文件、工作目录和运行参数。`ctf_worker_main.py` 读取 `task.json`，以及存在时的 `challenge.json` 和 `dossier.json`，调用 `champion_agent.run_agent`，并整理 `result.json`、`flags.json` 和 `evidence/<question_id>.txt`。Router 只读取这些结构化文件和平台状态，不解析 Worker 的控制台文本。
 
-启用 `CTF_ROUTER_MANAGED_SUBMISSION=1` 时，Worker 通过 `record_answer` 或 `submit_flag` 记录候选答案及证据引用。`publish_worker_candidate()` 只把脱敏后的候选写入 Worker 的 `flags.json`，不直接接受候选。Router 的 `ctf_router/verifier.py` 校验题型、flag 形状、问题标识、证据引用和尝试次数，再交给 `ctf_router/submission.py` 的 `SubmissionCoordinator` 进行去重、提交、重试、恢复和对账。提交适配器位于平台模块，当前平台请求体和端点只在 `ctf_router/ctfy.py`、`platform.py` 和 `submission.py` 中定义。平台回执保存在 Router 数据库，Worker 不持有回执。
+启用 `CTF_ROUTER_MANAGED_SUBMISSION=1` 时，Worker 只能通过 `record_answer` 记录候选答案及证据引用；`submit_flag` 在受管模式返回错误并要求改用 `record_answer`，在非受管模式同样拒绝 Worker 侧提交。`publish_worker_candidate()` 只把脱敏后的候选写入 Worker 的 `flags.json`，不直接接受候选。Router 的 `ctf_router/verifier.py` 校验题型、flag 形状、问题标识、证据引用和尝试次数，再交给 `ctf_router/submission.py` 的 `SubmissionCoordinator` 进行去重、提交、重试、恢复和对账。平台提交请求体和端点集中在 `ctf_router/ctfy.py`；`platform.py` 只负责题目列表与容器生命周期，不提交答案，`submission.py` 定义提交协议、去重和协调器。平台回执保存在 Router 数据库，Worker 不持有回执。
 
 未启用 `CTF_ROUTER_MANAGED_SUBMISSION` 时，本地会话按平台文档使用可用工具调用平台接口。Router 仍可只读展示看板，但不在该路径中代替会话提交候选。`ctf_router/worker.py` 是 Worker 进程边界，`ctf_worker_main.py` 是 CTF Worker 的具体启动脚本。
 

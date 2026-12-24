@@ -57,8 +57,8 @@ class TaskAdapter:
         """Return a configured, not-yet-run AgentRuntime for one work unit.
 
         ``resume_plan`` 为 E2 续跑计划（见 ``CheckpointMixin.build_resume_plan``）；
-        首次运行或无快照时为 None。领域装配可从中取 turn/position/预算提示；旧适配器
-        不声明该形参时，驱动按旧两参形式调用，行为不变。
+        首次运行或无快照时为 None。领域装配可从中取 turn/position/预算提示；适配器
+        未声明该形参时，驱动只传入 ``cancel_event``。
         """
         raise NotImplementedError
 
@@ -467,8 +467,8 @@ class TaskDriver:
 
         职责：向后兼容地分发 build_runtime 调用。输入适配器与续跑计划（None 表示
         首次运行或无快照）；输出 runtime 或 None（领域只推进状态的轮次）。前置：
-        适配器实现了 build_runtime。易误解点：未声明 resume_plan 形参的旧适配器仍按
-        旧两参形式调用，避免批量改动无关领域适配器；计划只在 resume 且可续跑时非空。
+        适配器实现了 build_runtime。易误解点：只有声明 resume_plan 形参的适配器才接收
+        两个关键字参数，其他适配器只接收 cancel_event；计划只在 resume 且可续跑时非空。
         """
         if resume_plan is not None and self._accepts_resume_plan(adapter):
             return adapter.build_runtime(cancel_event=self.cancel_event,
