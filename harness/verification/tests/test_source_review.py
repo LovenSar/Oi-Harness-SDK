@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 from pydantic import TypeAdapter, ValidationError
@@ -111,6 +112,39 @@ class ReviewTests(unittest.TestCase):
 
         self.review.last = "`a.ts:1`（start）、\n`:2`"
         self.assertEqual(list(self.review._refs()), [("a.ts", "1", "1")])
+
+    def test_audit_reuses_refs_per_call_without_crossing_anchor_groups(self):
+        review = SourceReview({
+            "a.ts": "cacheA.clear()\ncacheA.delete(x)",
+            "b.ts": "cacheB.clear()\ncacheB.delete(x)",
+        })
+        review.seen = {"a.ts": {1, 2}, "b.ts": {1, 2}}
+        cases = (
+            ("a.ts:1-2 b.ts:1-2 cacheA cacheB", []),
+            ("a.ts:1-2 b.ts:999 cacheA cacheB", [
+                "b.ts:999-999",
+                "核对 cacheB 的 clear 所在函数及条件 b.ts:1",
+                "核对 cacheB 的 delete 所在函数及条件 b.ts:2",
+            ]),
+        )
+        with patch.object(review, "_refs", wraps=review._refs) as refs_spy:
+            for review_text, expected in cases:
+                with self.subTest(review=review_text):
+                    refs_spy.reset_mock()
+                    review.last = review_text
+                    self.assertEqual(review.audit(), expected)
+                    self.assertEqual(refs_spy.call_count, 2)
+
+    def test_audit_review_with_no_effective_anchor_group_does_not_rescan_refs(self):
+        review = SourceReview({"a.ts": "first"})
+        review.seen = {"a.ts": {1}}
+        review.last = "a.ts:1"
+        self.assertEqual(review.audit(), [])
+        with patch.object(review, "_refs", wraps=review._refs) as refs_spy, \
+                patch.object(review, "citation_errors", wraps=review.citation_errors) as citation_spy:
+            self.assertEqual(review.audit(), [])
+            citation_spy.assert_called_once_with()
+            self.assertEqual(refs_spy.call_count, 1)
 
     def test_refs_skip_long_unnumbered_text_and_keep_adjacent_paths(self):
         self.review.last = "中" * 4096 + "。见 a.py:1-2 a.py:1b.py:2"

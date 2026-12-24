@@ -375,6 +375,7 @@ class SourceReview:
         errors = self.citation_errors()
         # 复核仅追踪首答明确引用的分支，不从补读的相邻变量递归扩展。
         initial = self._focus is None
+        refs = None
         if initial:
             self._focus = set()
             counts = Counter(c.parameter for c in self.chains)
@@ -400,12 +401,14 @@ class SourceReview:
         for (path, key), entries in self.anchors().items():
             if len(entries) > 10 or len({name for _, name in entries}) < 2:
                 continue
-            refs = [(int(a), int(b)) for label, a, b in self._refs()
-                    if label == path and len(a) <= 10 and len(b) <= 10]
+            if refs is None:
+                refs = list(self._refs())
+            path_refs = [(int(a), int(b)) for label, a, b in refs
+                         if label == path and len(a) <= 10 and len(b) <= 10]
             if initial:
                 predicate = any(name.startswith(("prefers", "supports")) for _, name in entries)
                 targeted = any(a <= n <= b and b - a <= 6
-                               for n, _ in entries for a, b in refs)
+                               for n, _ in entries for a, b in path_refs)
                 if (predicate and key in self.last) or (targeted and key in self.last):
                     self._focus.add((path, key))
             if (path, key) not in self._focus:
@@ -415,7 +418,7 @@ class SourceReview:
             for n, name in entries:
                 if name.startswith(("prefers", "supports")):
                     errors.extend(self._condition_gaps(path, n, name))
-                if not any(a <= n <= b for a, b in refs):
+                if not any(a <= n <= b for a, b in path_refs):
                     errors.append(f"核对 {key} 的 {name} 所在函数及条件 {path}:{n}")
         return errors
 
