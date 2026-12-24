@@ -45,7 +45,6 @@ RUNTIME_TYPE = {
     "guard_observation": "guard/observation",
     "guard_reflection": "guard/reflection",
     "guard_stop": "guard/stop",
-    "ctf_action": "ctf/action",
     "subagent_started": "subagent/start",
     "subagent_note": "subagent/note",
     "subagent_completed": "subagent/end",
@@ -59,7 +58,7 @@ RUNTIME_LANE = {
     "context/compacted": 0, "run/start": 0, "run/end": 0, "run/reset": 0,
     "run/summary": 0,
     "runtime/error": 0, "guard/observation": 0, "guard/reflection": 0,
-    "guard/stop": 0, "ctf/action": 0,
+    "guard/stop": 0,
     "subagent/start": 0, "subagent/note": 0, "subagent/end": 0,
 }
 
@@ -218,7 +217,7 @@ def _summary_answer(_kind: str, payload: Mapping[str, Any]) -> str:
     return _preview(payload.get("text"), 160)
 
 
-def _summary_ctf_action(_kind: str, payload: Mapping[str, Any]) -> str:
+def _summary_domain_action(_kind: str, payload: Mapping[str, Any]) -> str:
     return (f"{payload.get('action') or 'action'} "
             f"{payload.get('challenge') or ''}").strip()
 
@@ -265,7 +264,6 @@ _SUMMARY_BUILDERS = {
     "run_summary": _summary_run_summary,
     "run_stopped": _summary_run_stopped,
     "answer": _summary_answer,
-    "ctf_action": _summary_ctf_action,
     "guard_observation": _summary_guard,
     "guard_reflection": _summary_guard,
     "steer_injected": _summary_steer,
@@ -281,12 +279,16 @@ def _runtime_summary(kind: str, payload: Mapping[str, Any]) -> str:
     builder = _SUMMARY_BUILDERS.get(kind)
     if builder is not None:
         return builder(kind, payload)
+    if kind.endswith("_action"):
+        return _summary_domain_action(kind, payload)
     if kind in ERROR_KINDS:
         return _summary_error(kind, payload)
     return kind
 
 
 def _runtime_type(kind: str) -> str:
+    if kind.endswith("_action"):
+        return kind[:-7] + "/action"
     return RUNTIME_TYPE.get(kind, kind)
 
 
@@ -336,7 +338,7 @@ def _runtime_event(row: sqlite3.Row,
         "turn": turn,
         "step": 1 if turn is not None else None,
         "turnId": turn_id,
-        "lane": RUNTIME_LANE.get(event_type, 0),
+        "lane": RUNTIME_LANE.get(event_type, 0) if not event_type.endswith("/action") else 0,
         "summary": _runtime_summary(kind, payload if isinstance(payload, Mapping) else {}),
         "data": payload,
     }
@@ -514,6 +516,8 @@ class _RuntimeRowFolder:
         handler = _EVENT_FOLDERS.get(kind)
         if handler is not None:
             handler(self, context)
+        elif kind.endswith("_action"):
+            self._fold_domain_action(context)
         elif kind in CONTEXT_KINDS:
             self._fold_context(context)
         elif kind in ERROR_KINDS:
@@ -606,7 +610,7 @@ class _RuntimeRowFolder:
     def _fold_answer(self, context: _EventContext) -> None:
         self.add(self._event_row(context, "message"))
 
-    def _fold_ctf_action(self, context: _EventContext) -> None:
+    def _fold_domain_action(self, context: _EventContext) -> None:
         self.add(self._event_row(context, "context"))
 
     def _fold_run_started(self, context: _EventContext) -> None:
@@ -640,7 +644,6 @@ _EVENT_FOLDERS = {
     "tool_completed": _RuntimeRowFolder._fold_tool_completed,
     "context_compacted": _RuntimeRowFolder._fold_compacted,
     "answer": _RuntimeRowFolder._fold_answer,
-    "ctf_action": _RuntimeRowFolder._fold_ctf_action,
     "run_started": _RuntimeRowFolder._fold_run_started,
     "run_finished": _RuntimeRowFolder._fold_run_finished,
     "session_reset": _RuntimeRowFolder._fold_session_reset,

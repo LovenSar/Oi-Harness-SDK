@@ -287,7 +287,7 @@ class MCPClient:
         result = self.request("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "tpctf-agent", "version": "1.0"},
+            "clientInfo": {"name": "oi-agent", "version": "1.0"},
         })
         self.notify("notifications/initialized")
         return result

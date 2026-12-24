@@ -52,7 +52,7 @@ class FileVersionManager:
         if lock_root is None:
             home_key = hashlib.sha256(os.path.normcase(str(Path.home().resolve())).encode(
                 "utf-8", "surrogatepass")).hexdigest()[:20]
-            lock_root = Path(tempfile.gettempdir()) / "tpctf-agent-file-locks" / home_key
+            lock_root = Path(tempfile.gettempdir()) / "oi-agent-file-locks" / home_key
         self.lock_root = Path(lock_root).resolve()
 
     @staticmethod

@@ -211,8 +211,8 @@ def test_pure_decide_idempotent_replay_and_conflict_rejection() -> None:
             "invalid platform receipt fields",
         ),
         (
-            {"platform_receipt": _valid_receipt(source="other_api")},
-            "unsupported platform receipt source",
+            {"platform_receipt": _valid_receipt(source="   ")},
+            "platform receipt source must be non-empty text",
         ),
         (
             {"platform_receipt": _valid_receipt(record_id="")},

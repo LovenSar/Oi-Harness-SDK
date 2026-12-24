@@ -93,8 +93,6 @@ def _validate_reconciliation_options(ui_state: Any, continuation_message: Any) -
 def _validate_platform_receipt(receipt: dict[str, Any], outcome: str) -> None:
     if outcome != "completed" or not isinstance(receipt, dict) or set(receipt) != set(_PLATFORM_RECEIPT_FIELDS):
         raise RuntimeStoreError("invalid platform receipt fields")
-    if receipt.get("source") != "ctfy_submissions_api":
-        raise RuntimeStoreError("unsupported platform receipt source")
     for name in _PLATFORM_RECEIPT_FIELDS[:-1]:
         value = receipt.get(name)
         if not isinstance(value, str) or not value.strip() or len(value) > 512:
@@ -176,9 +174,9 @@ def _load_uncertain_call(
 
 def _reconciliation_output(receipt_correct: bool | None, outcome: str) -> str:
     if receipt_correct is True:
-        return "✅ CORRECT — CTF platform submission history confirms this answer"
+        return "✅ CORRECT — platform submission history confirms this answer"
     if receipt_correct is False:
-        return "❌ WRONG — CTF platform submission history confirms rejection"
+        return "❌ WRONG — platform submission history confirms rejection"
     return (
         "Human reported operation completed"
         if outcome == "completed"

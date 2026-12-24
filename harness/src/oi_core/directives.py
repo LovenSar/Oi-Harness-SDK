@@ -5,7 +5,6 @@ the null source returns an empty list instead of raising.
 """
 from __future__ import annotations
 
-import os
 from typing import Any, Mapping, Protocol
 
 
@@ -76,11 +75,12 @@ class LocalFileDirectiveSource:
 
 
 def select_directive_source(store_factory: Any, *,
-                            environ: Mapping[str, str] | None = None,
+                            db_path: str = "",
+                            mailbox_id: str = "",
                             cursor: dict[str, int] | None = None) -> DirectiveSource:
-    env = os.environ if environ is None else environ
-    db_path = str(env.get("CTF_MAILBOX_DB", "")).strip()
-    mailbox_id = str(env.get("CTF_MAILBOX_ID", "")).strip()
+    """Build a mailbox source from explicit adapter-supplied settings."""
+    db_path = str(db_path or "").strip()
+    mailbox_id = str(mailbox_id or "").strip()
     if not db_path or not mailbox_id or mailbox_id == "commander" or store_factory is None:
         return NullDirectiveSource()
     return MailboxDirectiveSource(store_factory, db_path, mailbox_id,

@@ -22,14 +22,13 @@ class FakeStore:
 
 class DirectiveSourceTests(unittest.TestCase):
     def test_local_run_returns_empty_without_platform(self):
-        source = select_directive_source(FakeStore, environ={})
+        source = select_directive_source(FakeStore)
         self.assertIsInstance(source, NullDirectiveSource)
         self.assertEqual(source.read(), [])
 
     def test_commander_mailbox_is_not_a_worker_directive_source(self):
         source = select_directive_source(
-            FakeStore, environ={"CTF_MAILBOX_DB": "mail.sqlite3",
-                                "CTF_MAILBOX_ID": "commander"})
+            FakeStore, db_path="mail.sqlite3", mailbox_id="commander")
         self.assertEqual(source.read(), [])
 
     def test_only_operator_directive_payloads_are_returned_once(self):
