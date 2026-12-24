@@ -870,8 +870,8 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "Verify against the task's stated rules and examples, use small deterministic inputs" in guide
     assert "avoid timing or stress loops" in guide
     assert "Call list_dir only when a path is unknown" not in guide
-    assert "edit_text and write_file require a prior read_file or find_text call" in guide
-    assert "a run_python read does not authorize them" in guide
+    assert "edit_text and write_file require a prior read_file or find_text call" not in guide
+    assert "A run_python read does not authorize edit_text or write_file" in guide
     assert "A single run_python script that reads, changes, and verifies a file needs no separate read_file call" in guide
     assert "reads a file before writing it needs no separate" not in guide
     assert "Verify the saved change separately after a file-tool edit" in guide

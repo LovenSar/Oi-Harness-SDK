@@ -182,8 +182,8 @@ PYTHON_GUIDANCE = (
     "print(), open(), a variable assignment, def, a multiline for loop with one loop variable, a "
     "multiline with open(...) as f: block, or try/if/while/class blocks. Only Python is supported; "
     "inside a script, discover files with Python pathlib. "
-    "edit_text and write_file require a prior read_file or find_text call on the current version; "
-    "a run_python read does not authorize them. A single run_python script that reads, changes, "
+    "A run_python read does not authorize edit_text or write_file. "
+    "A single run_python script that reads, changes, "
     "and verifies a file needs no separate read_file call."
 )
 _PYTHON_PREFER = " Prefer one run_python call that applies and verifies the request when the tool can complete it directly."
