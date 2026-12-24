@@ -64,6 +64,24 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("x:21 ", review._search(dict(query="HIT", page=2)))
         self.assertIn("next start=131", review._read(dict(path="x", start=1, end=200)))
 
+    def test_search_pages_count_all_hits_and_deduplicate_terms(self):
+        class UnformattablePath(str):
+            def __format__(self, spec):
+                raise AssertionError("formatted a result outside the requested page")
+
+        review = SourceReview({
+            UnformattablePath("a"): "needle\n" * 20,
+            "middle": "needle\n" * 9 + "needle other\n" + "other\n" * 10,
+            UnformattablePath("z"): "other",
+        }, index_allowed=False)
+        expected = "41 matches, showing 20; 20/page\n" + "\n".join([
+            *(f"middle:{i} needle" for i in range(1, 10)),
+            "middle:10 needle other",
+            *(f"middle:{i} other" for i in range(11, 21)),
+        ])
+        self.assertEqual(review._search(dict(query="needle|other", page=2)), expected)
+        self.assertEqual(review._search(dict(query="needle|other", page=4)), "41 matches, showing 0; 20/page\n")
+
     def test_continuations_keep_previous_citations(self):
         replies = iter([ModelResponse(text="part ", finish_reason="length"),
                         ModelResponse(text="two")])

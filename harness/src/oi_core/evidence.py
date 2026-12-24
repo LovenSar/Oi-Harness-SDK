@@ -122,15 +122,17 @@ class SourceReview:
         if not terms:
             raise ValueError("provide at least one literal keyword")
         paths = [args["path"]] if "path" in args else self.files
-        hits = []
+        offset = (args.get("page", 1) - 1) * 20
+        total = 0
+        page = []
         for path in paths:
             for n, line in enumerate(self.files[path], 1):
                 folded = line.casefold()
                 if any(t in folded for t in terms):
-                    hits.append(f"{path}:{n} {line.strip()[:128]}")
-        offset = (args.get("page", 1) - 1) * 20
-        page = hits[offset:offset + 20]
-        return f"{len(hits)} matches, showing {len(page)}; 20/page\n" + "\n".join(page)
+                    total += 1
+                    if offset < total <= offset + 20:
+                        page.append(f"{path}:{n} {line.strip()[:128]}")
+        return f"{total} matches, showing {len(page)}; 20/page\n" + "\n".join(page)
 
     def _read(self, args):
         path = args["path"]
