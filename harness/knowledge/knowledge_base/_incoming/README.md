@@ -5,7 +5,7 @@
 ## 流程
 1. 建 `_incoming/<slug>/`，放入原始题面、writeup、脚本、流量、截图等。
 2. 填 `TEMPLATE.md`：来源、题号、候选类别、标签、状态、证据、脱敏检查。
-3. 判断唯一主类；其他类别用 `related` 链接。
+3. 判断唯一主类；跨类引用写在正文中。
 4. 脱敏：flag、JWT、token、口令、私钥、实例地址、内部主机名。
 5. 写正式文档到 `harness/knowledge/knowledge_base/<category>/<subcategory>/<slug>.md`，保留来源和证据。
 6. 重建索引并复核；状态从 `raw`/`inferred` 升到 `verified` 需要可复现证据。

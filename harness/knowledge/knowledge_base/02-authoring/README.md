@@ -25,4 +25,4 @@
 
 ## 当前内容
 - `patterns/` 有 8 篇种子文档：`agentic-ai-challenges.md`、`cache-proxy-smuggling.md`、`framework-data-leaks.md`、`historical-cve.md`、`jwt-session-and-auth.md`、`multi-network-pivot.md`、`ssrf-and-cloud.md`、`upload-parser-bypasses.md`。
-- 公开 CVE 的 authoring 视图由 `harness/tools/kb/kb_fetch_cve.py` 拉取后生成，位于 `knowledge_local/corpus/authoring/cve-public/`。
+- 公开 CVE 的原始记录由 `harness/tools/kb/kb_fetch_cve.py` 拉取到 `knowledge_local/sources/cve/`，再由 `harness/tools/kb/kb_sources.py` 生成 authoring 视图到 `knowledge_local/corpus/authoring/cve-public/`。

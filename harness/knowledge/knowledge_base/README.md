@@ -55,32 +55,29 @@ knowledge_base/
 
 ## 文档字段
 
-每个正式文档至少包含：
+仓库文档由 `harness/tools/kb/kb_sources.py` 的 `repo_doc()` 解析。它识别以下可选的 YAML frontmatter 字段：
 
 ```yaml
-id: solve/ctfarena/CTFARENA-052        # 稳定 ID：category/subcategory/slug
-category: solve                         # solve|authoring|awd|binary
-subcategory: cases                      # 二级目录
+category: solve                    # 可选；覆盖目录推导的类别
 title: IconHaus — Brand Icon Library
-source: SlowDatabase_AB/A-CTFARENA-052  # 来源
-tags: [cve_2021_41773, apache_httpd]    # 检索标签
-status: verified                        # raw|inferred|verified|refuted|deprecated
-confidence: 0.9
-related: [binary/cve-public/CVE-2021-41773]
+name: IconHaus                     # title 缺省时的回退名称
+aliases: [iconhaus]                # 并入检索标签
+tags: [cve_2021_41773, apache_httpd]
+description: 一句话摘要
 ```
 
-- `id` 一经写入不复用；修订保留 id，更新内容。
+- 文档 ID 由 `category/subcategory/文件名` 生成，`source` 自动记录仓库相对路径；`repo_doc()` 不读取 frontmatter 中的 `id` 或 `source`。
+- `status` 用正文中的 HTML 注释标记：`<!-- status: verified -->`、`<!-- status: inferred -->` 或 `<!-- status: raw -->`。没有该标记时，路径包含 `knowledge/` 记为 `verified`，否则记为 `inferred`。当前构建器统一写入 `confidence=0.8`。
 - `status` 描述证据强度，不是重要性。`verified` 必须有可复现证据。
-- `source` 指向可复查的位置；原始大文件放 `_source/` 或 `_incoming/`，不复制进正文。
-- `related` 用于跨类引用；不要在正文重复另一类的定义。
+- 原始大文件放 `_source/` 或 `_incoming/`，不复制进正文。跨类引用写在正文中；`related` 字段当前不被 `repo_doc()` 读取。
 
 ## 入库流程
 
 1. 新案例先放 `_incoming/<slug>/`，保留原始材料，填写 `TEMPLATE.md`。
-2. 判断主类；只有一个主类，其他类用 `related` 链接。
+2. 判断主类；只有一个主类，跨类引用写在正文中。
 3. 脱敏：删除 flag、JWT、token、口令、私钥、靶场实例域名和内部主机名；保留可复现的请求形态和技术术语。
 4. 写正式文档：对象、动作、条件、结果、证据、边界。不要把题面原文整段复制；给来源和摘要。
-5. 放到对应目录；更新 `related`；重建索引。
+5. 放到对应目录；补全正文中的跨类引用；重建索引。
 6. 复核：事实、来源、脱敏、状态、索引命中；确认后再标记 `verified`。
 
 ## 构建与检索
