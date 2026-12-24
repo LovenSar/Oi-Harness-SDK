@@ -15,6 +15,7 @@
   "usage": "Used to verify attack-pattern IDs and names for knowledge/taxonomy/capec.json (curated subset, 30 of 1342 patterns).",
   "storage": {
     "committed": false,
-    "reason": "Retained locally as a verification snapshot; if committed, it is below the 10 MB corpus threshold."
+    "reason": "Not shipped with the repository; only manifest and ignore rule are versioned. The raw file is a verification snapshot below the 10 MB threshold and can be downloaded from url and verified against sha256.",
+    "raw_file_present_locally": false
   }
 }
