@@ -49,7 +49,7 @@
 | 根启动器 | `main.py` | 转发到 `harness.tools.cli.main` |
 | 命令行与 Web 启动 | `harness/tools/cli.py` | 无位置参数或文件路径时启动 Web 控制台，位置提示词走单次运行 |
 | Web 控制台 | `harness/tools/web_chat/` | HTTP 与 SSE 服务、会话、作业、模型提供方、页面和轨迹视图 |
-| 本地会话 | `harness/tools/local_chat.py` 及 `local_chat_*.py` | 本地终端与 Web 会话、输入队列、审批、运行记录、Router 看板投影及进程控制 |
+| 本地会话核心 | `harness/tools/local_chat.py` 及 `local_chat_*.py` | 本地会话、输入队列、审批、运行记录、回环 Web 界面库、Router 看板投影及进程控制 |
 | CTF Worker | `harness/tools/ctf_worker_main.py` | Router 启动的单题 Worker 入口 |
 | 知识工具 | `harness/tools/kb/` | `kb_build.py`、来源、索引、查询、评测和技能卡构建 |
 | 验收与维护 | `harness/tools/offline_acceptance/`、`deployment/`、`arch_guard.py`、`verify_package.py`、`agent_metrics.py` | 离线验收、部署验证、崩溃演练、架构守卫、清单校验和指标汇总 |

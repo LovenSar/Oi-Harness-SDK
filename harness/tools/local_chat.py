@@ -1,46 +1,8 @@
-#!/usr/bin/env python3
-"""Interactive terminal chat for champion_agent.py.
+"""Local chat core backed by ``Chat`` and ``LocalChatTaskAdapter``.
 
-This is the local equivalent of a chat harness: type a message, the agent
-replies in text or calls a tool, and the tool result goes back into the
-conversation.  No Docker and no platform are required.
-
-The command line needs prompt_toolkit so Enter, Shift+Enter and Ctrl+Enter
-stay distinct.  Install it with: pip install prompt_toolkit
-
-Usage:
-  python harness/tools/local_chat.py                       # free chat, work dir _temp/chat
-  python harness/tools/local_chat.py --resume SESSION_ID   # restore an idle conversation
-  python harness/tools/local_chat.py --resume-approval SESSION_ID # handle pending approvals
-  python harness/tools/local_chat.py --resume-reconciliation SESSION_ID # inspect uncertain tool effects
-  python harness/tools/local_chat.py --web                 # browser UI on http://127.0.0.1:8766/
-  python harness/tools/local_chat.py --work _temp/localrun # load task.json from that dir
-  python harness/tools/local_chat.py --task _temp/localrun/task.json
-
-Keys, in the terminal and in the browser:
-  Enter            send. Starts a turn, or queues while one is running.
-  Shift+Enter      insert a newline
-  Ctrl+Enter       steer into the next model call. An empty input steers the
-                   newest queued message instead.
-
-Commands:
-  :quit              leave
-  :reset             clear the conversation, keep the system prompt
-  :task <path>       load another task.json and rebuild the prompt
-  :tools             list the tools the model can call
-  :result            show answers recorded in chat mode
-  :work              show the working directory
-  :approvals         list durable approval requests
-  :reconciliations   list tool calls with uncertain external effects
-  :approve RUN CALL  approve and execute one exact saved tool call
-  :reject RUN CALL   reject one saved tool call without executing it
-  :reconcile RUN CALL completed|not_executed --confirm EVIDENCE
-                     record a human report; the original call is never replayed
-
-Anything else is sent to the model.  A message may cause several tool calls
-before the model answers.  Each model step prints [think] from
-reasoning_content, then either the answer or a [tool] block.  Thinking is
-shown only; it is not written back into the next request.
+This module has no command line entry point. The current browser console is
+started through ``main.py`` and ``harness.tools.cli``. ``local_chat_web``
+exposes the loopback UI library used by tests and local embedding.
 """
 from __future__ import annotations
 
