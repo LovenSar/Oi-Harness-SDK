@@ -901,6 +901,7 @@ class RunLoopMixin:
                     break
                 request_messages = turn_context.request_messages
                 if self._evidence is not None:
+                    request_messages = self._evidence.repair_context(request_messages, results_seen)
                     self._evidence.committed(request_messages, results_seen)
                 context_output_limit = turn_context.context_output_limit
                 if self._journal_error:

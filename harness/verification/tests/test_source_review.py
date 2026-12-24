@@ -84,12 +84,40 @@ class ReviewTests(unittest.TestCase):
         self.review.last = "a.ts:1，429 请求"
         self.assertFalse(self.review.citation_errors())
 
+    def test_inline_citation_list(self):
+        self.review.seen = {"a.ts": {1, 2}}
+        self.review.last = "`a.ts:1`（start）、`:2`（next）、`:3`"
+        self.assertEqual(self.review.citation_errors(), ["a.ts:3-3"])
+        self.review.last = "`a.ts:1`（start）、`:2`"
+        self.assertFalse(self.review.citation_errors())
+
+        self.review.last = "`a.ts:1`（start）、\n`:2`"
+        self.assertEqual(list(self.review._refs()), [("a.ts", "1", "1")])
+
+    def test_only_missing_ranges_requested_once(self):
+        self.review.seen = {"a.ts": {2}}
+        self.review.last = "a.ts:1-3 a.ts:3 a.ts:999"
+        self.assertEqual(self.review._missing_reads(), ["a.ts:1-1", "a.ts:3-3"])
+
+    def test_function_label_in_single_source_list(self):
+        self.review.last = "a.ts:1、`check` 2、`flush` 循环 3（关闭）"
+        self.review.seen = {"a.ts": {1, 2}}
+        self.assertEqual(self.review.citation_errors(), ["a.ts:3-3"])
+        self.review.last = "a.ts:1、2 秒后再试、`check` 3ms"
+        self.assertEqual(list(self.review._refs()), [("a.ts", "1", "1")])
+
+    def test_values_are_not_paths(self):
+        self.review.seen = {"a.ts": {1}}
+        self.review.last = "deadline:10_000 retries:0 a.ts:1"
+        self.assertFalse(self.review.citation_errors())
+        self.review.last += " missing.ts:2"
+        self.assertTrue(self.review.citation_errors())
+
     def test_index_and_bounded_repair(self):
         review = SourceReview({"a.ts": "// x\nexport function launch() {}"})
         self.assertIn("2:launch", review.index())
         review.last = "other.ts:2"
-        for _ in range(2):
-            self.assertIsNotNone(review.check_answer(review.audit()))
+        self.assertIsNotNone(review.check_answer(review.audit()))
         self.assertIsNone(review.check_answer(review.audit()))
         self.assertTrue(review.citation_errors())
 
@@ -135,7 +163,7 @@ function supportsLogin(s) {
         runtime = AgentRuntime(Model(), sources={"a.ts": "one"})
         result = runtime.run()
         self.assertEqual(result.status.value, "stop_hook_prevented")
-        self.assertEqual(result.turns, 3)
+        self.assertEqual(result.turns, 2)
         self.assertTrue(runtime.evidence_errors)
 
     def test_custom_policy_no_implicit_index(self):
@@ -173,3 +201,88 @@ function supportsLogin(s) {
         self.assertEqual(result.tool_results[0].status, "completed")
         self.assertEqual(answer, "a.ts:1-2")
         self.assertFalse(errors)
+
+
+class FlowTests(unittest.TestCase):
+    SOURCE = """for (const item of items) {
+  try { send(item) } catch (failure) {
+    // throw fake
+    if (item.next && isBusy(failure)) { log("throw fake"); continue }
+    if (fatal || locked(failure)) throw failure
+    throw original
+  }
+}"""
+
+    def test_order_and_operator(self):
+        review = SourceReview({"queue.ts": self.SOURCE})
+        chain, = review.chains
+        self.assertEqual((chain.start, chain.end), (2, 7))
+        self.assertTrue(chain.covered(chain.hint()))
+        for wrong in ("continue", "item.next &&", "throw original"):
+            self.assertFalse(chain.covered(chain.hint().replace(wrong, "")))
+        self.assertFalse(chain.covered(chain.hint().replace("||", "&&")))
+        self.assertFalse(chain.covered(chain.hint().replace("throw failure", "throw failure2")))
+        self.assertFalse(chain.covered(chain.hint().replace("throw failure", "throw original")
+                                      .replace("else ⇒ throw original", "else ⇒ throw failure")))
+
+    def test_guard_boundaries_and_scope(self):
+        review = SourceReview({"queue.ts": self.SOURCE.replace("failure", "e")
+                               .replace("item.next && isBusy(e)", "ready")})
+        chain, = review.chains
+        self.assertFalse(chain.covered(chain.hint().replace("(ready)", "(!ready)")))
+        self.assertFalse(chain.covered(chain.hint().replace("throw e", "throw e.code")))
+        review.seen = {"queue.ts": set(range(1, 9))}
+        review.last = "example queue.ts:1"
+        self.assertFalse(review.audit())
+        review.last = "queue.ts:1、8"
+        self.assertFalse(review.citation_errors())
+
+    def test_same_parameter_does_not_cross_files(self):
+        review = SourceReview({"a.ts": self.SOURCE, "b.ts": self.SOURCE})
+        review.seen = {"a.ts": set(range(1, 9))}
+        review.last = review.chains[0].hint()
+        self.assertFalse(review.audit())
+        self.assertEqual([c.path for c in review._required], ["a.ts"])
+
+    def test_nested_handler_does_not_leak_exits(self):
+        review = SourceReview({"queue.js": "try {} catch (outer) { " + self.SOURCE + " }"})
+        self.assertEqual([c.parameter for c in review.chains], ["failure"])
+        self.assertFalse(SourceReview({"queue.ts": self.SOURCE}, index_allowed=False).chains)
+
+    def test_omitted_branch_requires_repair(self):
+        review = SourceReview({"queue.ts": self.SOURCE})
+        review.seen = {"queue.ts": set(range(1, 9))}
+        review.last = "queue.ts:2-7 throw failure then throw original"
+        self.assertTrue(review.audit())
+        review.last = review.chains[0].hint()
+        self.assertFalse(review.audit())
+
+    def test_repair_copy_and_new_results(self):
+        review = SourceReview({"a.ts": "hello\n" * 100})
+        def read(i):
+            return review.execute(ToolCall(str(i), "read_lines", dict(path="a.ts", start=i, end=i)))
+        results = [read(i) for i in (1, 10, 99)]
+        messages = [dict(role="tool", tool_call_id=r.call_id, content=r.output) for r in results]
+        review.committed(messages, results)
+        review.last = "a.ts:1 a.ts:11"
+        review.check_answer(review.audit())
+        compact = review.repair_context(messages, results)
+        self.assertEqual(compact[:2], messages[:2])
+        self.assertNotEqual(compact[-1], messages[-1])
+        self.assertEqual(messages[-1]["content"], results[-1].output)
+        new = read(80)
+        messages.append(dict(role="tool", tool_call_id=new.call_id, content=new.output))
+        self.assertEqual(review.repair_context(messages, results + [new])[-1], messages[-1])
+
+    def test_progress_uses_visible_lines_and_never_blocks(self):
+        review = SourceReview({"a.ts": "line\n" * 500})
+        results = [review.execute(ToolCall(str(i), "read_lines", dict(
+            path="a.ts", start=i, end=i+99))) for i in (1, 101, 201, 301)]
+        messages = [dict(role="tool", tool_call_id=r.call_id, content=r.output) for r in results]
+        review.committed(messages, results)
+        call = ToolCall("next", "read_lines", dict(path="a.ts", start=401, end=402))
+        output = review.execute(call).output
+        self.assertIn("400 行", output)
+        self.assertIn("402 line", output)
+        review.committed([], results)
+        self.assertNotIn("400 行", review.execute(call).output)
