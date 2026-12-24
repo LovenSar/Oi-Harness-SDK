@@ -447,6 +447,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         tools: ToolExecutor | None = None,
         messages: list[dict[str, Any]] | None = None,
         *,
+        sources: Mapping[str, str] | None = None,
         tool_specs: Mapping[str, ToolSpec] = TOOL_SPECS,
         hooks: RuntimeHooks | None = None,
         session_id: str | None = None,
@@ -502,6 +503,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
+        sources 接受已授权发给模型的文本快照，独占工具集及模型适配器。
+        运行后从 answer_text 获取合并答复，evidence_errors 反映引用覆盖问题。
         输入各适配器与配置，无返回；前置为模型/工具满足对应协议。易误解点：
         ``capabilities`` 是领域能力钩子，``model_capabilities`` 才是上游模型能力契约。
         尾部保留 token 两值、micro 白名单/净省门槛、auto 熔断阈值与失败 streak
@@ -533,6 +536,23 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 prefetch_tasks = deps.prefetch_tasks
         if model is None:
             raise TypeError("model is required (pass model or deps)")
+        self.answer_text = ""
+        self._continuing_text = False
+        self.evidence_errors: list[str] = []
+        self._evidence = None
+        if sources is not None:
+            from ..evidence import GUIDE, SPECS, SourceReview
+            if tools is not None or tool_specs is not TOOL_SPECS:
+                raise ValueError("sources requires an exclusive snapshot tool set")
+            tools = self._evidence = SourceReview(sources, index_allowed=policy is None)
+            tool_specs = dict(SPECS)
+            if policy is None:
+                policy = CapabilityPolicy({"filesystem.read"}, read_only=True)
+            guide = GUIDE + ", ".join(tools.files) + "\n" + tools.index()
+            messages = [{"role": "system", "content": guide}, *(messages or ())]
+            for adapter in (model, fallback_model):
+                if adapter is not None and hasattr(adapter, "set_tool_specs"):
+                    adapter.set_tool_specs(tool_specs)
         if tools is None:
             raise TypeError("tools are required (pass tools or deps)")
         if messages is None:

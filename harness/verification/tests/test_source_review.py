@@ -3,7 +3,8 @@ import unittest
 from hypothesis import given, strategies as st
 from pydantic import TypeAdapter, ValidationError
 
-from harness.examples.source_review import Read, SPECS, SourceReview, review_sources
+from oi_core import AgentRuntime, CapabilityPolicy
+from oi_core.evidence import Read, SPECS, SourceReview
 from oi_core.contracts import ModelResponse, ToolCall
 from oi_core.tools import tool_input_json_schema
 
@@ -39,12 +40,23 @@ class ReviewTests(unittest.TestCase):
         args = dict(path="a.ts", start=1, end=2)
         first = self.review.execute(ToolCall("x", "read_lines", args))
         self.assertFalse(self.review.seen)
-        self.review.committed([dict(role="tool", content=first.output)])
+        msg = dict(role="tool", tool_call_id="x", content=first.output)
+        self.review.committed([msg], [])
+        self.assertFalse(self.review.seen)
+        self.review.committed([dict(msg, tool_call_id="other")], [first])
+        self.assertFalse(self.review.seen)
+        self.review.committed([dict(msg, content=first.output + " altered")], [first])
+        self.assertFalse(self.review.seen)
+        block = dict(type="tool_result", tool_use_id="x",
+                     content=[dict(type="text", text=first.output)])
+        self.review.committed([dict(role="user", content=[block])], [first])
+        self.assertEqual(self.review.seen["a.ts"], {1, 2})
+        self.review.committed([msg], [first])
         args.update(start=2, end=3)
         second = self.review.execute(ToolCall("y", "read_lines", args))
         self.assertNotIn("second", second.output)
         self.assertIn("third", second.output)
-        self.review.committed([])
+        self.review.committed([], [first])
         self.assertIn("second", self.review._read(args))
 
     def test_page_and_limits(self):
@@ -53,25 +65,87 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("next start=131", review._read(dict(path="x", start=1, end=200)))
 
     def test_continuations_keep_previous_citations(self):
-        from types import SimpleNamespace
+        replies = iter([ModelResponse(text="part ", finish_reason="length"),
+                        ModelResponse(text="two")])
+
+        class Model:
+            def complete(self, messages):
+                return next(replies)
+
+        rt = AgentRuntime(Model(), tools=object())
+        self.assertEqual(rt.run().status.value, "completed")
+        self.assertEqual(rt.answer_text, "part two")
         self.review.seen = {"a.ts": {1, 2}}
-        self.review.response(ModelResponse(text="a.ts:3"))
-        self.review.event(SimpleNamespace(kind="output_truncated", payload={"stage": "continuation"}))
-        self.review.response(ModelResponse(text=" and a.ts:2"))
+        self.review.last = "a.ts:3 and a.ts:2"
         self.assertTrue(self.review.citation_errors())
-        for invalid in ("a.ts:1-2,999", "a.ts:1,999", "a.ts:1、999-1000", "a.ts:1-100000000000"):
-            self.review.response(ModelResponse(text=invalid))
+        for invalid in ("a.ts:1 - 999", "a.ts:1-2,999", "a.ts:1,999", "a.ts:1、999-1000", "a.ts:1-100000000000"):
+            self.review.last = invalid
             self.assertTrue(self.review.citation_errors())
-        self.review.response(ModelResponse(text="a.ts:1，429 请求"))
+        self.review.last = "a.ts:1，429 请求"
         self.assertFalse(self.review.citation_errors())
 
     def test_index_and_bounded_repair(self):
         review = SourceReview({"a.ts": "// x\nexport function launch() {}"})
         self.assertIn("2:launch", review.index())
-        review.response(ModelResponse(text="other.ts:2"))
-        self.assertIsNotNone(review.check_answer(None))
-        self.assertIsNone(review.check_answer(None))
+        review.last = "other.ts:2"
+        for _ in range(2):
+            self.assertIsNotNone(review.check_answer(review.audit()))
+        self.assertIsNone(review.check_answer(review.audit()))
         self.assertTrue(review.citation_errors())
+
+    def test_missing_cleanup_and_predicate(self):
+        review = SourceReview({"a.ts": "cache.clear()\ncache.delete(k)\n"
+                               "function prefersLogin() {}\nfunction supportsLogin() {}"})
+        review.seen = {"a.ts": {1, 2, 3, 4}}
+        review.last = "cache Login a.ts:2-3"
+        self.assertEqual(len(review.audit()), 2)
+        review.last += " a.ts:1 a.ts:4"
+        self.assertFalse(review.audit())
+
+    def test_citing_predicates_alone_does_not_explain_them(self):
+        review = SourceReview({"a.ts": """function prefersLogin(s) {
+  if (s.origin === 'system' && s.name === Builtins.primary) return true
+  return s.mode !== 'guest'
+}
+function supportsLogin(s) {
+  return Boolean(s.endpoint) && prefersLogin(s)
+}"""})
+        review.seen = {"a.ts": set(range(1, 8))}
+        review.last = "prefersLogin supportsLogin a.ts:1-7"
+        self.assertEqual(len(review.audit()), 3)
+        review.last += " system primary guest endpoint"
+        self.assertFalse(review.audit())
+
+    def test_repair_does_not_expand_to_adjacent_maps(self):
+        review = SourceReview({"a.ts": "cache.clear()\ncache.delete(k)\n"
+                               "other.clear()\nother.delete(k)"})
+        review.seen = {"a.ts": set(range(1, 5))}
+        review.last = "cache a.ts:2"
+        self.assertTrue(review.audit())
+        review.last = "cache a.ts:1-2 other a.ts:3"
+        self.assertFalse(review.audit())
+        review.last = "other a.ts:3"
+        self.assertTrue(review.audit())
+
+    def test_unverified_answer_cannot_complete(self):
+        class Model:
+            def complete(self, messages):
+                return ModelResponse(text="a.ts:2")
+
+        runtime = AgentRuntime(Model(), sources={"a.ts": "one"})
+        result = runtime.run()
+        self.assertEqual(result.status.value, "stop_hook_prevented")
+        self.assertEqual(result.turns, 3)
+        self.assertTrue(runtime.evidence_errors)
+
+    def test_custom_policy_no_implicit_index(self):
+        policy = CapabilityPolicy(set())
+        rt = AgentRuntime(object(), sources={"a.ts": "function privateName() {}"},
+                          policy=policy)
+        self.assertIs(rt.policy, policy)
+        self.assertNotIn("privateName", str(rt.messages))
+        with self.assertRaises(ValueError):
+            AgentRuntime(object(), tools=object(), sources={"a.ts": "text"})
 
     def test_runtime_citation_repair(self):
         class Model:
@@ -90,7 +164,10 @@ class ReviewTests(unittest.TestCase):
                          history_items=(dict(role="assistant", content="", tool_calls=[
                              dict(id=call.id, name=call.name, arguments=dict(call.arguments))]),)), ModelResponse(text="a.ts:3"),
                         ModelResponse(text="a.ts:1-2")])
-        result, answer, errors = review_sources(Model(), {"a.ts": "one\ntwo\nthree"}, "check")
+        rt = AgentRuntime(Model(), sources={"a.ts": "one\ntwo\nthree"},
+                          messages=[dict(role="user", content="check")])
+        result = rt.run()
+        answer, errors = rt.answer_text, rt.evidence_errors
         self.assertEqual(result.status.value, "completed", result.error)
         self.assertEqual(result.turns, 3)
         self.assertEqual(result.tool_results[0].status, "completed")
