@@ -215,9 +215,9 @@ class _TerminalChatSession(ChatSession):
     def _on_response(self, response) -> None:
         self._owner._on_response(response)
 
-    def _run_once(self, user_text: str, input_id: str = "") -> None:
+    def _run_once(self, user_text: str, input_id: str = "", skills=()) -> None:
         try:
-            super()._run_once(user_text, input_id)
+            super()._run_once(user_text, input_id, skills)
         finally:
             self._owner._run_finished()
 
