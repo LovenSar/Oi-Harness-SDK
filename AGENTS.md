@@ -90,3 +90,49 @@
 判据：时序错走 TLA+，关系错走 Alloy，算法错走 Dafny，其余走 Hypothesis。
 
 形式化不替代需求评审：规范漏一条约束，证明照样通过，还会放大错误信心。
+
+## 七、开源卫生与敏感信息
+
+本仓库计划开源。以下内容不得进入工作区文件、提交说明、分支名、标签或任何历史对象；2026-12-24 已对全部历史 blob、tree、commit 做过一次全量清理与复核，此后的新增内容同样受此约束。
+
+### 禁止入库的内容类别
+
+1. **个人设备与路径**：本机 Windows 用户名、个人电脑主机名、个人工作区根路径（如个人盘符目录、桌面、用户目录下的临时路径）。文档和示例统一写成 `C:\Users\user`、`C:\work\<项目名>` 等占位路径。
+2. **个人身份与提交身份**：个人邮箱不得出现在作者、提交者、文档或配置中。提交统一使用 `LovenSar <LovenSar@users.noreply.github.com>`；在本机仓库设置 `user.name`/`user.email` 时也要使用该身份，避免带个人邮箱的提交再次进入历史。
+3. **服务器与基础设施**：远程主机 SSH 别名、公网 IP 与端口、跳板机地址、平台生产实例的内部 IP（容器网段）、容器与代理名、证书与私钥、部署账户名。示例统一用 `build-host`、`<internal-ip>`、`platform-proxy` 等占位符。
+4. **平台与竞赛私有封装**：第三方平台或竞赛的封装目录、提示词、评测脚本、打包回执实现（如 `competition/` 下的私有目录）不进入开源历史。开源版只保留通用 adapter 与守卫代码，外部文件缺失时按既有降级路径处理。
+5. **凭据与令牌**：`.env`、API Key、平台 token、cookie、私钥、口令一律不得提交，也不得写入文档示例、测试夹具、提交说明或 issue。文档只引用环境变量名。
+6. **知识库资料**：可以保留公开题目知识与公开平台地址，但不得写入本机实例拓扑、平台生产拓扑、个人部署细节；历史战报只保留解题内容，删除实例网络拓扑与生产服务信息。
+7. **本地产物与工作档案**：`backups/`、`docs/work/`、`_temp/`、`logs/`、`knowledge_local/`、本地数据库、构建镜像与缓存产物均不入库（已在 `.gitignore` 中忽略）。
+
+### 占位符约定
+
+| 类别 | 统一写法 |
+| --- | --- |
+| Windows 用户目录 | `C:\Users\user` |
+| 本机工作区路径 | `C:\work\<项目名>` |
+| 远程构建主机 | `build-host`（端口 `build-host:22`） |
+| 本机主机名 | `local machine` |
+| 平台内部地址 | `<internal-ip>` |
+| 代理/容器名 | `platform-proxy`、`platform-traefik` |
+| 提交身份 | `LovenSar <LovenSar@users.noreply.github.com>` |
+
+### 提交前检查
+
+新增或修改文档、脚本、测试夹具、提交说明后，提交前至少做一次字符串自查，命中项要么改写成占位符，要么说明为何属于公开内容：
+
+```bash
+git grep -n -I -E 'C:\\\\Users\\\\|E:[\\\\/]|/home/|@gmail|@qq|@163' -- ':!harness/knowledge'
+git log -1 --format='%an <%ae> | %cn <%ce>'
+```
+
+上面命令会命中占位符（如 `C:\Users\user`、`/home/agent`）和公开的第三方路径，需要逐条确认；出现真实用户名、真实主机名或真实个人邮箱就改掉再提交。
+
+发布或推送前额外做全历史对象复核，确保旧提交与游离对象中没有残留：
+
+```bash
+git rev-list --objects --all | cut -d' ' -f1 | git cat-file --batch-check='%(objecttype) %(objectname)'
+git log --all --format='%an <%ae> | %cn <%ce> | %B'
+```
+
+发现敏感内容已经进入历史（哪怕只有一次提交）时，不用新提交遮盖，走全量历史重写：先备份到 `backups/`（镜像克隆或 bundle），再用 `git filter-repo` 同时处理 commit 身份、提交说明和 blob 内容，最后用 `git gc --prune=now` 确认对象库只剩可达对象；重写会改写提交哈希并移除 `origin`，完成后需要按原地址恢复 `origin`，未经明确授权不得强制推送。
