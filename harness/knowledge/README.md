@@ -202,5 +202,5 @@ PYTHONPATH=harness/knowledge python -m knowledge_engine audit --root .
 `PYTHONPATH=. python -m knowledge_engine build --root ../..`；默认 `--root .` 会把仓库根
 解析到当前目录，从而找不到 `harness/knowledge/`。
 
-修改 `mappings/`、`skills/`、`method_cards/`、`taxonomy/` 或 `corpora/oss-fuzz/normalized/`
-后重新执行 `build`。提交前至少执行一次 `audit`。
+修改 `mappings/`、`records/`、`skills/`、`method_cards/`、`taxonomy/`、`corpora/oss-fuzz/normalized/`
+或根 `PLAYBOOK.md` 后重新执行 `build`。提交前至少执行一次 `audit`。
