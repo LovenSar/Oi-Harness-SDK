@@ -657,6 +657,40 @@ def _has_unsupported_shell_syntax(command: str) -> bool:
     return any(token in _SHELL_OPERATOR or _SHELL_REDIRECT.match(token) for token in tokens[1:])
 
 
+def _python_diagnostic(body: str) -> tuple[str | None, str]:
+    lines = body.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("Python sandbox limit:"):
+            return None, lines[i]
+        if lines[i] == "Traceback (most recent call last):":
+            error = next(
+                (line for line in lines[i + 1:] if line and not line[0].isspace()),
+                None,
+            )
+            return (error.partition(":")[0], error) if error is not None else (None, "")
+
+    tail = body[-512:]
+    long_single = len(lines) == 1 and len(body) > 512
+    types = (
+        r"(PermissionError|FileNotFoundError|OSError|RuntimeError|"
+        r"ModuleNotFoundError|SyntaxError|IndentationError|TabError|"
+        r"AssertionError|ValueError|TypeError|AttributeError)"
+    )
+    if long_single:
+        if "Python sandbox limit:" in tail:
+            return None, tail
+        searched = tail
+        match = re.search(types + r"(?::|$)", searched)
+    else:
+        searched = body
+        match = re.search(r"(?m)^([A-Za-z_][A-Za-z0-9_]*Error)(?=[:\r\n]|$)", searched)
+
+    if match:
+        error = searched[match.start():].splitlines()[0]
+        return match.group(1), error
+    return None, tail
+
+
 def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> ToolResult:
     """Only pass a Python request to the runner's isolated interpreter, never a host shell."""
     command = call.arguments.get("command")
@@ -694,37 +728,42 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
         preview = body[:_PYTHON_PAGE - len(_TRUNCATED)] + _TRUNCATED
     if rc:
         # These hints affect feedback only. A failed check is never a pass.
-        tail = body[-512:]
-        if "Python sandbox limit:" in tail:
+        exception_type, diagnostic = _python_diagnostic(body)
+        if exception_type is None and "Python sandbox limit:" in diagnostic:
             hint = ("The script exceeded the interpreter fuel limit, usually from large inputs, "
                     "brute-force loops, or exhaustive mutation suites. Performance remains unverified. "
                     "Reduce input sizes and iteration counts and test only a few small representative "
                     "cases; do not rerun the same workload.")
-        elif ("PermissionError:" in tail or "No usable temporary directory" in tail
-              or "Operation not supported" in tail):
+        elif (
+            exception_type == "PermissionError"
+            and "This operation is not supported in this benchmark environment" in diagnostic
+        ) or (
+            exception_type == "FileNotFoundError"
+            and re.search(r"\[Errno [0-9]+\] No usable temporary directory found in", diagnostic)
+        ):
             hint = ("This sandbox does not support file removal, rename, or temporary directories. "
                     "Check the sandbox capabilities, use a fresh workspace-relative file and leave "
                     "it in place, then rerun one supported in-process check.")
-        elif "does not support processes" in tail:
+        elif exception_type == "OSError" and "does not support processes" in diagnostic:
             hint = ("This sandbox has no subprocesses, and retrying process creation cannot succeed. "
                     "Import the target module and call its functions in-process, then rerun one "
                     "combined verification script.")
-        elif "can't start new thread" in tail:
+        elif exception_type == "RuntimeError" and "can't start new thread" in diagnostic:
             hint = ("This sandbox cannot start threads. Verify the logic sequentially with small "
                     "deterministic inputs; do not retry thread creation.")
-        elif "ModuleNotFoundError:" in tail and "Standard library module" in tail:
+        elif exception_type == "ModuleNotFoundError" and "Standard library module" in diagnostic:
             hint = ("Native extension modules such as sqlite3 are unavailable in this interpreter, "
                     "and retrying the import cannot succeed. Check behavior with a pure-Python test "
                     "or a minimal stub for the missing module, then rerun one in-process check.")
-        elif "ModuleNotFoundError:" in tail:
+        elif exception_type == "ModuleNotFoundError":
             hint = ("Check the sandbox capabilities. If a script imports sibling modules, add its "
                     "directory to sys.path before importing. Use a supported in-process check or "
                     "report what could not be verified.")
-        elif any(name in tail for name in ("SyntaxError:", "IndentationError:", "TabError:")):
+        elif exception_type in ("SyntaxError", "IndentationError", "TabError"):
             hint = ("Syntax error in the submitted script. Send plain Python source without "
                     "markdown fences or surrounding triple quotes, fix the shown line, then "
                     "rerun one combined script.")
-        elif "AssertionError" in tail:
+        elif exception_type == "AssertionError":
             hint = ("Check the failing input against the task's examples and stated rules. "
                     "Remove any guessed extra expectation or correct the saved result, then "
                     "rerun one combined verification script.")
