@@ -29,7 +29,9 @@ FORBIDDEN_OI_CORE_IMPORTS: frozenset[str] = frozenset({
     "vocabulary",
 })
 
-OI_CORE_DOMAIN_LEAK_RE = re.compile(r"\b(?:CHAMPION_|CTFY_|CTF_REPLAN|TPCTF-Agent)")
+OI_CORE_DOMAIN_LEAK_RE = re.compile(
+    r"\b(?:CHAMPION_|CTFY_|CTF_MAILBOX_|CTF_REPLAN|CTF_ACTION|ctf_action|"
+    r"ctfy_submissions_api|TPCTF-Agent|tpctf-agent)")
 PLATFORM_SUBMIT_RE = re.compile(r"/api/v1/(?:qa/)?submissions\b")
 
 SKIP_DIRS: frozenset[str] = frozenset({
@@ -371,11 +373,9 @@ def check_ci_and_doc_refs(root: Path) -> list[Violation]:
 
     verify_rel = ".github/workflows/verify.yml"
     verify_path = root / verify_rel
-    if not verify_path.is_file():
-        findings.append(
-            Violation("ci_and_doc_refs", verify_rel, 1, "missing CI workflow file")
-        )
-    else:
+    # The repository no longer ships a CI workflow. Check it only when present
+    # so local validation remains meaningful without forcing CI back in.
+    if verify_path.is_file():
         for lineno, ref in _extract_verify_yml_test_dirs(_read_text(verify_path)):
             if not (root / ref).exists():
                 findings.append(

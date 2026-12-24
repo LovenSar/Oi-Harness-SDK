@@ -132,18 +132,17 @@ class ArchGuardTests(unittest.TestCase):
                 "ENV_B = 'CTFY_BASE_URL'\n"
                 "ENV_C = 'CTF_REPLAN_MAX'\n"
                 "PATH_D = 'TPCTF-Agent'\n"
+                "ENV_E = 'CTF_MAILBOX_DB'\n"
+                "SRC_F = 'ctfy_submissions_api'\n"
+                "EVENT_G = 'ctf_action'\n"
+                "NAME_H = 'tpctf-agent'\n"
             ),
         )
         report = arch_guard.evaluate_repo(root, ratchet={}, rules=["oi_core_domain_leak"])
         self.assertFalse(report["passed"])
         self.assertEqual(
             [v["location"] for v in report["violations"]],
-            [
-                "harness/src/oi_core/leaks.py:2",
-                "harness/src/oi_core/leaks.py:3",
-                "harness/src/oi_core/leaks.py:4",
-                "harness/src/oi_core/leaks.py:5",
-            ],
+            [f"harness/src/oi_core/leaks.py:{line}" for line in range(2, 10)],
         )
 
     def test_agent_runtime_retirement_rejects_shims_and_imports(self) -> None:
@@ -271,6 +270,12 @@ class ArchGuardTests(unittest.TestCase):
         self.assertIn(".github/workflows/verify.yml:4", locs)
         self.assertIn("missing_suite/tests", locs[".github/workflows/verify.yml:4"])
         self.assertIn("harness/missing/tests", "\n".join(locs.values()))
+
+    def test_ci_and_doc_refs_allows_absent_ci_workflow(self) -> None:
+        root = self.make_repo()
+        (root / ".github" / "workflows" / "verify.yml").unlink()
+        report = arch_guard.evaluate_repo(root, ratchet={}, rules=["ci_and_doc_refs"])
+        self.assertTrue(report["passed"], msg=report)
 
     def test_ratchet_allows_shrinking_but_rejects_growth_and_new_files(self) -> None:
         root = self.make_repo()
