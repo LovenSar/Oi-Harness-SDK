@@ -99,6 +99,7 @@ class ManifestParseTests(unittest.TestCase):
 
     def test_rejects_absolute_and_traversal_skill_paths(self):
         cases = ["../evil", "/etc/passwd", "a/../../b", "..\\escape"]
+        cases.extend([r"nested\..\other", "X:/outside", "X:relative"])
         for bad in cases:
             with tempfile.TemporaryDirectory() as temporary:
                 source = _build_plugin(
