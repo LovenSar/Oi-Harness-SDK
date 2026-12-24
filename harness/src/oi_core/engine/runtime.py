@@ -543,6 +543,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if type(max_stop_reinjections) is not int or max_stop_reinjections < 0:
             raise ValueError("max_stop_reinjections must be a non-negative integer")
         self._max_stop_reinjections = max_stop_reinjections
+        self._source_guide = None
         self._evidence = None
         if sources is not None:
             from ..evidence import GUIDE, SPECS, SourceReview
@@ -557,7 +558,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             if policy is None:
                 policy = CapabilityPolicy({"filesystem.read"}, read_only=True)
             guide = GUIDE + ", ".join(tools.files) + "\n" + tools.index()
-            messages = [{"role": "system", "content": guide}, *(messages or ())]
+            self._source_guide = {"role": "system", "content": guide}
+            if messages and messages[0] == self._source_guide:
+                messages = messages[1:]
+            messages = [self._source_guide.copy(), *(messages or ())]
             for adapter in (model, fallback_model):
                 if adapter is not None and hasattr(adapter, "set_tool_specs"):
                     adapter.set_tool_specs(tool_specs)
@@ -819,6 +823,45 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._stream_executor: StreamingToolExecutor | None = None
         self._phase: str = ""
         self._last_tombstones: list[str] = []
+
+    def followup(self, prompt: str, *, sources: Mapping[str, str] | None = None,
+                 **options: Any) -> AgentRuntime:
+        """同一信任范围内续聊。复用模型、工具与权限，显式传入新运行预算和相同快照。"""
+        if self.lifecycle.state is not LifecycleState.COMPLETED:
+            raise RuntimeError("followup requires a completed run")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("followup requires a non-empty prompt")
+        if any(k in options for k in ("model", "tools", "policy", "deps", "fallback_model",
+                                      "hooks", "capabilities", "tool_specs")):
+            raise ValueError("followup cannot change execution bindings")
+        # 历史含工具原文。换快照时必须另起会话，不把旧证据带进新授权范围。
+        policy = self.policy
+        if self._evidence is not None:
+            if sources is None or self._evidence.files != {
+                    name: tuple(text.splitlines()) for name, text in sources.items()}:
+                raise ValueError("followup requires the same source snapshot")
+            if self._evidence.index_allowed:
+                policy = None  # 重新装配内置只读策略与索引
+        elif sources is not None:
+            raise ValueError("cannot switch to snapshot tools in followup")
+        history = deepcopy(self.messages)
+        if history and self._source_guide is not None and history[0] == self._source_guide:
+            history.pop(0)
+        history.append({"role": "user", "content": prompt})
+        options.setdefault("max_stop_reinjections", self._max_stop_reinjections)
+        options.setdefault("max_turns", self.max_turns)
+        if "request_budget" not in options and "run_request" not in options:
+            options.setdefault("max_request_attempts", self.request_budget.max_attempts)
+            options.setdefault("max_model_tokens", self.request_budget.max_tokens)
+        options.setdefault("workspace", self.workspace)
+        child = AgentRuntime(self.model, None if sources is not None else self.tools,
+                            history, sources=sources, hooks=self.hooks, policy=policy,
+                            tool_specs=TOOL_SPECS if sources is not None else self.tool_specs,
+                            capabilities=self._capabilities, session_id=self.session_id,
+                            trace_id=self.trace_id, parent_run_id=self.run_id, **options)
+        if self._evidence is not None:
+            child._evidence.inherit_reads(self._evidence)
+        return child
 
     def add_event_listener(self, listener: Callable[[RuntimeEvent], None]) -> None:
         """注册同步事件监听器（返回 RuntimeEvent，抛错被吞掉）。"""

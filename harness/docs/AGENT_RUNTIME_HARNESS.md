@@ -57,6 +57,8 @@
 
 `RuntimeHooks` 提供 `before_model`、`on_event`、`on_response`、`after_response`、`after_results`、`before_tool`、`after_tool`、`before_stop`、`on_stop`、`on_failure`、`on_session_start`、`on_user_submit`、`before_compact` 和 `after_compact` 回调。`before_tool` 与 `before_stop` 返回决策，其余回调记录观察或修改上下文。`hook_timeout_seconds` 默认 `2.0`。
 
+成功完成后可用 `child = runtime.followup("继续核对", sources=snapshot)` 构造下一次运行，再调用 `child.run()`。普通工具模式省略 `sources`。仅用于同一信任范围内顺序续聊，历史深拷贝，复用适配器、工具、钩子和权限，保留会话和追踪标识。快照模式要求再次提供相同文件和行内容，可见且有成功回执的原文才可复用。改变权限、模型或源码请开新会话。默认沿用轮数、请求与 Token 上限，计数重新开始。截止时间、持久化和其他运行参数按需重新传入。
+
 `RunEventStream.pause()` 暂停消费，不中断在途工具。暂停时 `next(timeout)` 也遵守超时，超时不取走待消费事件。消费恢复后继续按顺序读取。调用方应持续消费以释放背压，再取 `result()`。未启动就关闭的流调用 `result()` 会立即报错。关闭已结束的流不会设置共享取消标志。
 
 ## 工具、策略与压缩

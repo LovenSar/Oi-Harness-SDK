@@ -64,7 +64,7 @@ read_lines(path,start,end) 按整数行号读闭区间，每段最多 130 行，
 已返回的行，确需重看用 repeat=true。每轮一次并行发起必要的 read_lines，只读函数相关区间，不要逐页通读。
 首批并行读取各小问对应的核心函数，按需合并相邻区间，第二批只补缺口，避免逐函数串行调用；对未知外部行为直接注明不确定，不反复搜索；读到关键证据后停止调用，禁止无目的扩展。
 多个输入与条件组合时用互斥的紧凑表格，每个组合只写一次结果，逐格复查条件是否命中；不同变量独立判断。提前返回需保留外层全部条件，并说明未提前返回时的后续路径。异步接口将直接抛出、回调错误和无回调情况分开。
-每个问题找到直接依据后立即作答，缺证据明确标为未知。不重复探索同一问题。
+只回答最新问题，沿用已有证据，缺口一次补读。条件赋值先核实实际分支，不能确定则列出两侧条件，不把备选路径写成必然。
 对异常必须按源码顺序追踪抛出点、外层 catch 和每个提前 continue/return/throw。
 工具标注的多出口顺序若与问题相关，必须在同一段逐字复制工具的「多出口顺序」整行（含 ⇒ 与 →，不改写为 if 代码），并用中文解释优先级，保留整段行号。
 不得把同一 catch 后面的判断当成能捕获前面再次抛出的错误。
@@ -72,7 +72,7 @@ read_lines(path,start,end) 按整数行号读闭区间，每段最多 130 行，
 对布尔条件原样保留比较常量、枚举值和显式转换的字段名，展开全部合取项、例外及优先顺序，区分前置条件和实际执行。
 涉及状态恢复时写出容器名，逐个列出删除、清空位置与生命周期。只列举有证据的路径，未穷举时不得声称“只有”“唯一”。
 区分本层与外部依赖。每项写函数名和精确引用 文件名:起始行-结束行，
-只引用用 read_lines 真正读到的行，不用大段行号概括。每项用一个短段，直接写条件、结论和引用。全文控制在 1000 个汉字内，避免重复、长表格和源码摘录。
+只引用用 read_lines 真正读到的行，不用大段行号概括。每项用一个短段，直接写条件、结论和引用。优先遵守用户字数；默认每个小问一两句，省略无关字段、重复总结和源码摘录。
 引用必须原样复制文件名，使用英文冒号，多个行段分别写完整文件名。可用文件："""
 
 
@@ -85,6 +85,8 @@ class SourceReview:
             raise ValueError("provide nonempty, whitespace-free source labels")
         self.files = {k: tuple(v.splitlines()) for k, v in sources.items()}
         self.seen = {}
+        self._prior_reads = {}
+        self._visible_reads = {}
         self.last = ""
         self.repairs = 0
         self._focus = None
@@ -234,10 +236,18 @@ class SourceReview:
                 trimmed.append(dict(msg, content="[复核省略未引用的工具输出，可按需重读]"))
         return trimmed
 
+    def inherit_reads(self, previous):
+        """只继承同一快照可追溯的读取回执，不复用上一问的判断和复核次数。"""
+        if previous.files != self.files:
+            raise ValueError("followup requires the same source snapshot")
+        self._prior_reads = previous._visible_reads.copy()
+
     def committed(self, messages, results):
-        # 必须同时有本轮成功回执和压缩后可见的完整正文。
+        # 只有成功回执与当前上下文完整正文同时存在才可引用。新调用覆盖同 ID 旧回执。
         outputs = {r.call_id: r.output for r in results
                    if r.name == "read_lines" and r.status == "completed" and not r.side_effect_unknown}
+        outputs = self._prior_reads | outputs
+        self._visible_reads = {}
         seen = defaultdict(set)
         for call_id, content in self._blocks(messages):
             if isinstance(content, (list, tuple)):
@@ -249,6 +259,7 @@ class SourceReview:
             path = header.removeprefix("Source ")
             if not header.startswith("Source ") or path not in self.files:
                 continue
+            self._visible_reads[call_id] = content
             lines = self.files[path]
             for row in body.splitlines():
                 key, sep, value = row.partition(" ")
@@ -270,19 +281,21 @@ class SourceReview:
         # 同一行的 Markdown 列表允许 `a.ts:10`（说明）、`:20`。
         # 换行、句号或另一个文件名都会切断继承。
         shorthand = re.compile(r"`?(?:[（(][^()（）\r\n。]{0,80}[）)])?[,、][ \t]*`:" + number + r"`")
-        for ref in re.finditer(r"([\w./-]+):" + number, self.last):
+        # URL 的 authority 可包含端口，不能将其解释为文件行号。
+        text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://[\w.-]+:[0-9]+", " ", self.last)
+        for ref in re.finditer(r"([\w./-]+):" + number, text):
             # 裸字段值和时间不是路径。保留显式提供的无扩展名文件。
             if ref[1] not in self.files and "." not in ref[1] and "/" not in ref[1]:
                 continue
             yield ref[1], ref[2], ref[3] or ref[2]
             end = ref.end()
-            while following := extra.match(self.last, end) or shorthand.match(self.last, end):
+            while following := extra.match(text, end) or shorthand.match(text, end):
                 yield ref[1], following[1], following[2] or following[1]
                 end = following.end()
 
         # 同一行只有一个显式来源时，识别列表中带函数标签的行号。
         # 无函数名的普通数值（时长、次数、状态码）不继承路径。
-        for line in self.last.splitlines():
+        for line in text.splitlines():
             labels = set(re.findall(r"([\w./-]+):L?[0-9]", line))
             if len(labels) != 1:
                 continue
@@ -415,7 +428,7 @@ class SourceReview:
             if not missing and all(reason.startswith("展开 ") for reason in errors):
                 instruction = "所有缺失标识均已读取，直接修订措辞，不再调用工具。"
             return ToolHookDecision(False, stop_reason=(instruction +
-                "只复核一次，已有证据直接沿用，未补读不得新增或扩大行号，缺行仅一次并行补读。必须重新回答最初用户问题的全部小问，保留已有结论，不要单独回答反馈。只修正：" + "、".join(list(dict.fromkeys(errors))[:12]) +
+                "只复核一次，已有证据直接沿用，未补读不得新增或扩大行号，缺行仅一次并行补读。必须重新回答本次复核前用户最新问题的全部小问，不重答更早的历史任务，保留已有结论，不要单独回答反馈。只修正：" + "、".join(list(dict.fromkeys(errors))[:12]) +
                 "。不要扩展到无关问题。重新给出完整简洁结论。" +
                 ("保留这些顺序和引用：" + reminder if reminder else "")))
         return None
