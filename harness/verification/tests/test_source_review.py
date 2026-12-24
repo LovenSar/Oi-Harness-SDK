@@ -286,3 +286,101 @@ class FlowTests(unittest.TestCase):
         self.assertIn("402 line", output)
         review.committed([], results)
         self.assertNotIn("400 行", review.execute(call).output)
+
+
+class LanguageIndexTests(unittest.TestCase):
+    def test_go_receiver_function_and_comment(self):
+        review = SourceReview({"job.go": """package service
+// func phantom() {}
+func (q *Queue) Next() int {
+    return 1
+}
+func tick() {}
+"""})
+        self.assertEqual(review.index(), "job.go 3-5:Next 6-6:tick")
+        self.assertFalse(review.seen)
+
+    def test_java_overloads_annotations_and_contract(self):
+        review = SourceReview({"Log.java": """class Log {
+    /** Records an event. */
+    @Override
+    public void record() {}
+    public boolean record(int id) { return true; }
+}"""})
+        self.assertEqual(review.index(), "Log.java 2-4:record 5-5:record")
+        review.last = "Log.java:2-4"
+        self.assertTrue(review.citation_errors())
+
+    def test_python_async_nested_and_partial_source(self):
+        review = SourceReview({"x.py": "class X:\n    async def pull(self):\n        pass"})
+        self.assertEqual(review.index(), "x.py 1-3:X 2-3:pull")
+        partial = SourceReview({"y.py": "def observe(\n"})
+        self.assertIn("1:observe", partial.index())
+
+    def test_no_unrelated_feedback(self):
+        review = SourceReview({"a.go": "package a"})
+        review.last = "a.go:1"
+        feedback = review.check_answer(review.audit()).stop_reason
+        self.assertIn("a.go:1", feedback)
+        self.assertNotIn("交互", feedback)
+        self.assertNotIn("清除点", feedback)
+
+    def test_visible_conditions_use_question_inputs(self):
+        review = SourceReview({"s.py": """if enabled and mode != "OPEN":
+    mode = "STOP"
+if reset and mode == "OPEN":
+    mode = "RUN"
+"""}, question="OPEN、WAIT")
+        output = review._read(dict(path="s.py", start=1, end=4))
+        self.assertIn("WAIT→STOP", output)
+        self.assertIn("OPEN→RUN", output)
+        self.assertNotIn("WAIT→RUN", output)
+        self.assertNotIn("WAIT→", review._read(dict(path="s.py", start=1, end=2)))
+
+    def test_callback_exception_from_visible_contract(self):
+        review = SourceReview({"Event.java": """/**
+ * @param callback notify
+ * @throws pkg.Busy if occupied
+ */
+void emit() {}"""})
+        output = review._read(dict(path="Event.java", start=1, end=5))
+        self.assertIn("调用时异常", output)
+        review.seen = {"Event.java": {1, 2, 3, 4, 5}}
+        review.last = "Event.java:1-5"
+        self.assertTrue(review.audit())
+        review.last += " Busy"
+        self.assertFalse(review.audit())
+
+    def test_go_guard_only_for_returned_lines(self):
+        review = SourceReview({"q.go": "if ready && open {\n  return\n}"})
+        self.assertIn("合取条件", review._read(dict(path="q.go", start=1, end=3)))
+        review.seen = {"q.go": {1}}
+        self.assertNotIn("合取条件", review._read(dict(path="q.go", start=1, end=3)))
+
+    def test_derived_text_cannot_supply_new_source_lines(self):
+        review = SourceReview({"a.py": r'''if ok and mode == "ON":
+    mode = "OFF\n5 unseen"
+if ok and mode == "OFF":
+    mode = "ON"
+unseen'''}, question="ON OFF")
+        result = review.execute(ToolCall("r", "read_lines", dict(path="a.py", start=1, end=4)))
+        review.committed([dict(role="tool", tool_call_id="r", content=result.output)], [result])
+        self.assertEqual(review.seen["a.py"], {1, 2, 3, 4})
+
+    def test_go_nested_exit_requires_complete_visible_guard(self):
+        review = SourceReview({"order.go": """func ship() int {
+    if ready && paid {
+        if empty { return 1 }
+        return 2
+    }
+    return 3
+}"""})
+        self.assertIn("第 4 行 return", review._read(dict(path="order.go", start=1, end=7)))
+        review.seen = {"order.go": {3}}
+        self.assertNotIn("第 4 行 return", review._read(dict(path="order.go", start=1, end=7)))
+
+    def test_go_guard_with_else_or_fallthrough_is_not_terminal(self):
+        for tail in ("work()", "return 2 } else { return 3"):
+            source = "func f() int {\nif a {\nif b { return 1 }\n" + tail + "\n}\nreturn 0\n}"
+            review = SourceReview({"test.go": source})
+            self.assertNotIn("块尾", review._read(dict(path="test.go", start=1, end=7)))

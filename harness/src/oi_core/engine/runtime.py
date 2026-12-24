@@ -544,7 +544,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             from ..evidence import GUIDE, SPECS, SourceReview
             if tools is not None or tool_specs is not TOOL_SPECS:
                 raise ValueError("sources requires an exclusive snapshot tool set")
-            tools = self._evidence = SourceReview(sources, index_allowed=policy is None)
+            question = next((m.get("content") for m in reversed(messages or ())
+                             if m.get("role") == "user"), "")
+            tools = self._evidence = SourceReview(
+                sources, index_allowed=policy is None,
+                question=question if isinstance(question, str) else "")
             tool_specs = dict(SPECS)
             if policy is None:
                 policy = CapabilityPolicy({"filesystem.read"}, read_only=True)
