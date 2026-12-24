@@ -19,18 +19,24 @@ def _scope(calls):
     """Count distinct targets across operations. Failed attempts have no proven effect."""
     successful = [c for c in calls if c["outcome"] == "completed"]
     targets = {}
+    exceptions = {}
+    for call in calls:
+        if call["outcome"] != "completed":
+            exceptions.setdefault(call["outcome"], {key: call[key] for key in (
+                "turn_id", "call_id", "name")})
     for call in successful:
         if not call.get("object_id"):
             continue
         t = targets.setdefault(call["object_id"], {
-            "name": call["object"], "ops": [], "count": 0, "turn_id": call["turn_id"]})
+            "name": call["object"], "ops": [], "count": 0,
+            "turn_id": call["turn_id"], "call_id": call["call_id"]})
         t["count"] += 1
         if call["op"] not in t["ops"]:
             t["ops"].append(call["op"])
     return {
         "requested": sum(c["requested"] for c in calls),
         "dispatched": sum(c["dispatched"] for c in calls),
-        "succeeded": len(successful),
+        "succeeded": len(successful), "first_exception": exceptions,
         **{kind: sum(c["outcome"] == kind for c in calls)
            for kind in ("rejected", "failed", "unknown", "pending", "unconfirmed")},
         "tool_types": sorted({c["name"] for c in successful}),
@@ -59,7 +65,7 @@ def _observe(card, proof, hits):
 
 def _call(calls, tid, p, kind, active):
     key = (tid, p.get("call_id"))
-    c = calls.setdefault(key, {"turn_id": tid, "name": p.get("name", ""),
+    c = calls.setdefault(key, {"turn_id": tid, "call_id": key[1], "name": p.get("name", ""),
                                "owners": tuple(active), "requested": False,
                                "dispatched": False, "outcome": "pending"})
     if kind == "tool_started":
@@ -99,6 +105,8 @@ def _replay(run, events):
             _call(calls, tid, p, kind, active)
         elif kind == "answer":
             answered.add(tid)
+            # Same bounded public preview already in the journal, no private model trace.
+            turns[tid]["model_text"] = str(p.get("text") or "")[:1200]
         elif kind == "skill_evaluated" and sid in active:
             cid, via = p.get("call_id"), p.get("evidence")
             valid = ((via == "answer" and tid in answered and not cid)
@@ -136,6 +144,8 @@ def _replay(run, events):
     shared = [c for c in calls.values() if len(c["owners"]) > 1]
     if shared:
         run["shared_scope"] = _scope(shared)
+    else:
+        run.pop("shared_scope", None)
 
 
 def attach_skills(runs, events):

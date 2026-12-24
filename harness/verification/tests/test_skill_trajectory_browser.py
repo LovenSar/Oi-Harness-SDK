@@ -1,0 +1,70 @@
+"""Optional Chromium smoke test. Set OI_TEST_CHROMIUM to an executable browser."""
+import os
+import threading
+
+import pytest
+from oi_core.contracts import ToolCall, ToolResult
+from harness.tools.web_chat.server import ChatSession, serve
+from test_skill_events import Script
+
+
+class Files:
+    def execute(self, call):
+        if call.arguments["path"] == "b.txt":
+            return ToolResult(call.id, call.name, "", "failed", "missing file")
+        return "demo"
+
+
+@pytest.mark.parametrize("width", [390, 1460])
+def test_evidence_jump_and_refresh(tmp_path, monkeypatch, width):
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    monkeypatch.delenv("OI_SKILL_ROOT", raising=False)
+    skill = tmp_path / "skills" / "fixture"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        '---\nname: <em>sample</em>\noi_steps: [{"id":"first","read":"a.txt"},'
+        '{"id":"check","read":"b.txt"},{"id":"output","answer":"OK"}]\n---\nExample',
+        encoding="utf-8")
+    model = Script((ToolCall("a", "read_file", {"path":"a.txt"}),),
+                   (ToolCall("b", "read_file", {"path":"b.txt"}),))
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        assert session.start_run("/skill fixture test")
+        session.thread.join(5)
+        assert session.status == "completed"
+        with pw.sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=binary, args=["--disable-gpu"])
+            page = browser.new_page(viewport={"width":width, "height":844})
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/", wait_until="domcontentloaded")
+            page.locator('#view-tabs [data-view="trajectory"]').click()
+            card = page.locator(".traj-skill")
+            card.wait_for()
+            assert card.locator(".skill-metric strong").all_inner_texts() == [
+                "1", "2 / 2 / 1", "1 / 3", "2 / 3"]
+            assert card.locator(".skill-title strong").inner_text() == "<em>sample</em>"
+            assert not card.locator("em").count()
+            card.locator(".skill-target").click()
+            assert page.locator(".traj-tool details[open]").count() == 1
+            with page.expect_response("**/api/trajectory*"):
+                page.locator(".traj-refresh").click()
+            card.locator(".skill-exception").click()
+            assert page.locator(".traj-tool details[open]").count() == 2
+            card.locator(".skill-step.late").click()
+            assert page.locator(".traj-answer[open] pre").inner_text() == "OK"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()

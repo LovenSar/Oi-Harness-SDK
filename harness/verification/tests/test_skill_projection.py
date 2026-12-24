@@ -41,7 +41,9 @@ def test_missing_middle_does_not_inflate_depth(tmp_path):
     s = view(tmp_path, read("1", "a.txt"), read("2", "b.txt"), hooks=hook)["skills"][0]
     assert s["depth"] == 1 and s["coverage"] == 2/3
     assert s["steps"][-1]["status"] == "out_of_order"
-    assert [s["scope"][k] for k in ("requested", "dispatched", "succeeded", "rejected")] == [2,1,1,1]
+    assert s["scope"]["first_exception"]["rejected"]["call_id"] == "2"
+    assert s["scope"]["objects"][0]["call_id"] == "1"
+    assert [s["scope"][k] for k in ("requested", "dispatched", "succeeded", "rejected")] == [2, 1, 1, 1]
 
 
 def test_wrong_order_requires_new_evidence(tmp_path):
