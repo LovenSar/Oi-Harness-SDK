@@ -27,7 +27,7 @@
 
 - **内核与凭据**：执行内核不持有平台令牌。在 Router 受管 Worker 路径下，Router 是唯一向 Worker 分发题目与运行环境的控制平面进程，Worker 不继承平台令牌。本地控制台可通过 `local_chat_platform.py` 读取 `CTFY_TOKEN` 做平台探活，`local_harness.py --live` 也可在本地进程读取该令牌。
 - **两条提交路径**：设置 `CTF_ROUTER_MANAGED_SUBMISSION=1` 时，Worker 通过 `record_answer` 上报候选，由 Router 统一提交并记录回执；未启用时，模型按平台文档用 `bash(curl)` 等方式自行调用平台接口，代码不代替模型提交。
-- **平台适配**：`ctf_router/platform.py` 适配 benchmark 平台，Router 只列题、启停实例，不提交答案；`ctf_router/ctfy.py` 适配 ctfy.io 选手 API，Router 同时负责提交与回执解析；`platform_receipts.py` 归一化平台回执。通用模块不硬编码平台提交端点。
+- **平台适配**：`ctf_router/platform.py` 适配 benchmark 平台，Router 只列题、启停实例，不提交答案；`ctf_router/ctfy.py` 适配 ctfy.io 选手 API，Router 同时负责提交与回执解析；`platform_receipts.py` 归一化平台回执。通用模块不硬编码平台提交端点；`arch_guard.py` 禁止新增，现有存量按 `RATCHET` 豁免（`ctf_router/ctfy.py` 3 处、`tools/local_chat_platform.py` 1 处、`tools/local_harness.py` 2 处）。
 - **证据归属**：模型输出与运行结束不等于解题成功。提交回执、答案记录与判题结果分开保存，结果汇总以平台确认的回执为准；模型生成的候选和工具观察标注来源，但不因此视为可信。
 - **容器**：`lovensar-agent` 镜像以非 root 用户 `agent` 运行，工作目录 `/ctfy/work`，知识库与索引放在 `/app/knowledge/` 与 `/app/knowledge_local/`。
 
