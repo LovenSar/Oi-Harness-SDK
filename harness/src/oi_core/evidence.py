@@ -278,6 +278,7 @@ class SourceReview:
                 "若有缺口，下一轮一次并行补齐所有缺行，不要连续小批试读。")
 
     def _refs(self):
+        path_pattern = r"[\w./-]+"
         number = r"L?([0-9]+)(?:[ \t]*[-–—][ \t]*L?([0-9]+))?"
         extra = re.compile(r"[,、][ \t]*" + number + r"(?=[ \t]*(?:[,、，。；）)`]|$|\n))")
         # 同一行的 Markdown 列表允许 `a.ts:10`（说明）、`:20`。
@@ -285,7 +286,9 @@ class SourceReview:
         shorthand = re.compile(r"`?(?:[（(][^()（）\r\n。]{0,80}[）)])?[,、][ \t]*`:" + number + r"`")
         # URL 的 authority 可包含端口，不能将其解释为文件行号。
         text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://[\w.-]+:[0-9]+", " ", self.last)
-        for ref in re.finditer(r"([\w./-]+):" + number, text):
+        for ref in re.finditer(r"(" + path_pattern + r")(?::" + number + r")?", text):
+            if ref[2] is None:
+                continue
             # 裸字段值和时间不是路径。保留显式提供的无扩展名文件。
             if ref[1] not in self.files and "." not in ref[1] and "/" not in ref[1]:
                 continue
@@ -298,7 +301,8 @@ class SourceReview:
         # 同一行只有一个显式来源时，识别列表中带函数标签的行号。
         # 无函数名的普通数值（时长、次数、状态码）不继承路径。
         for line in text.splitlines():
-            labels = set(re.findall(r"([\w./-]+):L?[0-9]", line))
+            labels = {match[1] for match in re.finditer(
+                r"(" + path_pattern + r")(?::L?([0-9]))?", line) if match[2] is not None}
             if len(labels) != 1:
                 continue
             path = labels.pop()

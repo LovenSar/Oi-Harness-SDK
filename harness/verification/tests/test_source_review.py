@@ -112,6 +112,12 @@ class ReviewTests(unittest.TestCase):
         self.review.last = "`a.ts:1`（start）、\n`:2`"
         self.assertEqual(list(self.review._refs()), [("a.ts", "1", "1")])
 
+    def test_refs_skip_long_unnumbered_text_and_keep_adjacent_paths(self):
+        self.review.last = "中" * 4096 + "。见 a.py:1-2 a.py:1b.py:2"
+        self.assertEqual(list(self.review._refs()), [
+            ("a.py", "1", "2"), ("a.py", "1", "1"), ("b.py", "2", "2")
+        ])
+
     def test_only_missing_ranges_requested_once(self):
         self.review.seen = {"a.ts": {2}}
         self.review.last = "a.ts:1-3 a.ts:3 a.ts:999"
