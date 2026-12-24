@@ -14,8 +14,8 @@ python main.py
 
 - `--host`、`--port`：监听地址与端口；同一端口由 `_temp/web_chat-<端口>.lock` 防止重复实例。
 - `--workspace`：工作区目录；`--approval` 开启写文件与 shell 工具的审批，默认关闭即全部允许。
-- `--model`、`--base-url`、`--reasoning`、`--context-window`（默认 32000）、`--compact-budget`（默认 16000）：模型与上下文参数；未指定时由 `adapters/model/openai_chat.py` 的默认值决定。
-- `--check`：只做依赖检查；`--status`：查看当前端口实例；`--stop`：停止实例并释放端口（`--force` 强制）。
+- `--model`、`--base-url`、`--reasoning`、`--context-window`（默认 32000）、`--compact-budget`（默认 16000）：模型与上下文参数。未指定 `--model`/`--base-url` 时由适配器的 `resolve_default_config()` 决定；推理强度按 `--reasoning`、`OI_WEB_REASONING`、`LLM_REASONING_EFFORT`、`"max"` 依次回退；上下文与压缩预算默认值定义在 `harness/tools/cli.py` 的参数定义中。
+- `--check`：只做依赖检查；`--status`：查看当前端口实例；`--stop`：停止实例并释放端口，固定强制释放锁。`--force/--no-force` 只控制启动前是否停掉旧实例，默认停掉，`--stop` 分支不读取该参数。
 - `--worker-smoke`：启动五进程的 Worker 合成测试夹具。
 
 Web 控制台包含对话、轨迹、日志和状态四个页签，不绑定平台令牌，不读取 `harness/docs/identity/` 下的文件。
