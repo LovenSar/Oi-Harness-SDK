@@ -1214,7 +1214,7 @@ class OpenAIChatAdapter:
                 "max_tokens": requested,
             }
             self.last_request_messages = payload["messages"]
-            if self.tool_schemas and self._tools_allowed() and allow_tool_calls:
+            if allow_tool_calls and self._tools_allowed() and self.tool_schemas:
                 payload["tools"] = self.tool_schemas
                 payload["tool_choice"] = "auto"
             selected_effort = effort if effort is not None else self.reasoning_effort

@@ -324,7 +324,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         }
         if system:
             payload["system"] = "\n\n".join(system)
-        if self.tool_schemas and self._tools_allowed() and allow_tool_calls:
+        if allow_tool_calls and self._tools_allowed() and self.tool_schemas:
             payload["tools"] = self._anthropic_tools()
         selected = effort if effort is not None else self.reasoning_effort
         budget = THINKING_BUDGETS.get(selected or "")

@@ -147,6 +147,34 @@ class LazyToolSchemaTests(unittest.TestCase):
             self.assertEqual(builder.call_count, 1)
 
 
+    def test_disabled_tool_requests_skip_schema_build_for_both_protocols(self) -> None:
+        messages = [{"role": "user", "content": "hi"}]
+        for protocol in ("openai", "anthropic"):
+            adapter = (_CaptureAdapter(tool_specs=SPECS) if protocol == "openai" else
+                       AnthropicMessagesAdapter(base_url="http://127.0.0.1:9",
+                                                model="claude", api_key="",
+                                                tool_specs=SPECS))
+            for allow_calls, supports_tools, builds in (
+                    (False, True, 0), (True, False, 0),
+                    (True, True, 1), (True, True, 1)):
+                with self.subTest(protocol=protocol, allow_calls=allow_calls,
+                                  supports_tools=supports_tools):
+                    with mock.patch.object(adapter, "_tools_allowed",
+                                           return_value=supports_tools):
+                        if protocol == "openai":
+                            adapter._complete(messages, None, allow_tool_calls=allow_calls)
+                            payload = adapter.payloads[-1]
+                        else:
+                            payload = adapter._payload(messages, None, None,
+                                                       allow_tool_calls=allow_calls)
+                    self.assertEqual("tools" in payload, bool(builds))
+                    self.assertEqual(adapter.tool_schema_builds, builds)
+                    if protocol == "openai":
+                        if builds:
+                            self.assertEqual(payload["tool_choice"], "auto")
+                        else:
+                            self.assertNotIn("tool_choice", payload)
+
 class ToolCatalogTests(unittest.TestCase):
     def test_hidden_tools_are_not_in_schema_until_discovered_and_then_usable(self) -> None:
         catalog = ToolCatalog(TOOL_SPECS, always_exposed=("bash",))
