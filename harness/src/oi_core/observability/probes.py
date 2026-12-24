@@ -84,7 +84,7 @@ def message_shape(messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     counts: dict[str, int] = {}
     chars = 0
     tool_results = 0
-    system_digest = ""
+    systems = []
     for message in messages:
         if not isinstance(message, Mapping):
             continue
@@ -93,9 +93,13 @@ def message_shape(messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         chars += text_chars(message.get("content"))
         if message.get("tool_call_id") or message.get("type") == "function_call_output":
             tool_results += 1
-        if role == "system" and not system_digest:
-            system_digest = hashlib.sha256(
-                str(message.get("content") or "").encode("utf-8", "replace")).hexdigest()
+        if role == "system":
+            systems.append(str(message.get("content") or ""))
+    system_digest = ""
+    if systems:
+        # Preserve existing single-message hashes. Frame multiple system messages.
+        raw = systems[0] if len(systems) == 1 else repr(systems)
+        system_digest = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
     return {
         "message_count": len(messages),
         "message_chars": chars,

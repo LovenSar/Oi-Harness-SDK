@@ -475,6 +475,8 @@ class ToolExecutionMixin:
             execute_with_cancel = getattr(self.tools, "execute_with_cancel", None)
             if self._scope_cancelled(scope, batch_cancel):
                 return None, spec
+            if getattr(self, "_skills", None):
+                self._skills.dispatch(call, self._emit)
             result = (execute_with_cancel(call, scope)
                       if callable(execute_with_cancel) else self.tools.execute(call))
             return self._classify_tool_result(call, result, batch_cancel), spec

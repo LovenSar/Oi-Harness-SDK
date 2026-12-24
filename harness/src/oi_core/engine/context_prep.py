@@ -59,10 +59,16 @@ class ContextPrepMixin:
                 ))
         # 记录本趟 auto 结果，供下一轮护栏判定；overflow 与 micro 不算 auto。
         self._auto_compacted_last_turn = bool(auto_compacted)
+        # Reserve the transient instruction block when fitting the window. Never
+        # compact these instructions into persistent chat history.
+        skills = getattr(self, "_skills", None)
+        def fits(candidate, minimum):
+            view = skills.with_skills(candidate) if skills else candidate
+            return _estimate_request_tokens(self.model, view, minimum) <= self.compact_budget_tokens
+
         history_messages, compacted, compact_provenance = self._compact_to_fit(
             request_messages,
-            lambda candidate, minimum: _estimate_request_tokens(
-                self.model, candidate, minimum) <= self.compact_budget_tokens,
+            fits,
             summary_chars=summary_chars,
             weights=weights,
             retained=retained,
@@ -70,6 +76,8 @@ class ContextPrepMixin:
             should_cancel=cancelled,
         )
         request_messages = self._inject_note_summary(history_messages)
+        if skills:
+            request_messages = skills.with_skills(request_messages)
         compacted = compacted or auto_compacted or micro_compacted
         compact_provenance = self._merge_compact_provenance(
             auto_provenance, compact_provenance, request_messages)

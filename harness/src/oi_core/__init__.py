@@ -104,8 +104,10 @@ from .settings import (
     resolve_settings,
 )
 from .skills import (
+    SkillCard,
     SkillDefinition,
     SkillIndexEntry,
+    SkillStep,
     always_loaded_skills,
     build_skill_index,
     discover_skill_roots,
@@ -113,6 +115,7 @@ from .skills import (
     load_skill,
     parse_skill_definition,
     render_skill_index,
+    select_skill_cards,
     select_skills,
 )
 from .compaction_levels import (
@@ -212,7 +215,8 @@ __all__ = [
     "ToolPresentation", "ToolContextPatch", "default_presentation",
     "format_catalog", "validate_tool_call",
     "micro_compactable_tool_names", "read_only_tool_names",
-    "format_skills", "select_skills", "SkillDefinition", "SkillIndexEntry",
+    "format_skills", "select_skills", "SkillCard", "SkillStep",
+    "select_skill_cards", "SkillDefinition", "SkillIndexEntry",
     "parse_skill_definition", "build_skill_index", "render_skill_index",
     "load_skill", "always_loaded_skills", "discover_skill_roots",
     "SETTINGS_LAYER_ORDER", "SettingsLayer", "SettingsError", "SettingsSnapshot",

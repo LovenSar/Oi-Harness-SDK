@@ -501,6 +501,8 @@ def _raised_output_limit(model: Any, *, current: int | None,
 
 
 class RunLoopMixin:
+    _skills = None
+
     def _has_active_hook(self, event: str) -> bool:
         """Return False when *event* only has no-op builtin registrations."""
         hooks = getattr(self, "hooks", None)
@@ -866,6 +868,8 @@ class RunLoopMixin:
                 runtime_config["deadline_remaining_seconds"] = deadline_remaining
             self._emit_diagnostic("runtime_config", **runtime_config)
         self._emit_budget_snapshot("initial")
+        if self._skills:
+            self._skills.selected(self._emit)
 
         self._observe_hook("on_session_start", SessionStartHookContext(
             session_id=self.session_id, run_id=self.run_id, source="startup",
@@ -1201,6 +1205,8 @@ class RunLoopMixin:
                 self._on_assembler_event, tool_specs=self.tool_specs)
             self._current_assembler = assembler
             self._discard_prestarted_tools("next_request")
+            if self._skills:
+                self._skills.request(request_messages, self._emit)
             try:
                 model_call = deps_call_model if callable(deps_call_model) else contextual_complete
                 response = model_call(
@@ -1245,6 +1251,8 @@ class RunLoopMixin:
             self._emit_budget_snapshot(
                 "reserved", attempt_number=self.request_budget.attempts_used,
                 token_reservation=0)
+            if self._skills:
+                self._skills.request(request_messages, self._emit)
             complete_with_cancel = getattr(self.model, "complete_with_cancel", None)
             if callable(deps_call_model):
                 response = deps_call_model(request_messages, None)
@@ -1585,6 +1593,8 @@ class RunLoopMixin:
                               micro_compacted: bool) -> _TurnContext:
         """上下文窗口适配。返回 stopped 时调用方直接采用其中终态。"""
         if self.context_window_tokens is None:
+            if self._skills:
+                request_messages = self._skills.with_skills(request_messages)
             return _TurnContext(request_messages=request_messages,
                                 compacted=micro_compacted)
         prepared = self._prepare_context_window(request_messages, micro_compacted)
@@ -1656,6 +1666,8 @@ class RunLoopMixin:
                                         status=RunStatus.BUDGET_EXCEEDED,
                                         error="batch feedback exceeds the model context window",
                                         error_kind="context_window")
+        if self._skills:
+            self._skills.compacted = bool(compacted or micro_compacted)
         request_shape = message_shape(request_messages)
         try:
             request_estimate = _estimate_request_tokens(
@@ -1895,6 +1907,8 @@ class RunLoopMixin:
                     error_kind = "stop_hook_prevented"
             if status == RunStatus.COMPLETED:
                 self._emit("answer", text=_preview(response.text, ANSWER_PREVIEW))
+                if self._skills:
+                    self._skills.evaluate(self._emit, answer=response.text or "")
         else:
             status = RunStatus.EMPTY
             self._emit("empty_response")
@@ -1999,6 +2013,8 @@ class RunLoopMixin:
                                                TOOL_OUTPUT_PREVIEW),
                        error=(result.error or "")[:500],
                        artifact_uri=result.artifact_uri or "")
+            if self._skills:
+                self._skills.tool_result(result, self._emit)
         if self._journal_error:
             return "break", status, error, results
         return "continue", status, error, results

@@ -27,6 +27,9 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import hashlib
+import json
+from dataclasses import dataclass
 import re
 from pathlib import Path
 
@@ -468,6 +471,130 @@ def discover_skill_roots(start: Path, *, marker: str = ".claude/skills",
             break
         current = parent
     return roots
+
+
+@dataclass(frozen=True)
+class SkillStep:
+    """One externally verifiable condition. Values are never copied to events."""
+    id: str
+    kind: str
+    value: str
+
+    def __post_init__(self):
+        if not isinstance(self.id, str) or not re.fullmatch(r"[\w.-]{1,48}", self.id):
+            raise ValueError("invalid step id")
+        if self.kind not in ("read", "write", "list", "tool", "answer", "contains"):
+            raise ValueError("unknown step predicate")
+        if not isinstance(self.value, str) or not self.value.strip() or len(self.value) > 512:
+            raise ValueError("invalid step value")
+
+
+@dataclass(frozen=True)
+class SkillCard:
+    """Pass to AgentRuntime(skills=...). Embedded cards are observed, never added."""
+    name: str
+    body: str
+    steps: tuple[SkillStep, ...] = ()
+    version: str = ""
+    source: str = "sdk"
+    embedded: bool = False
+    invalid_steps: bool = False
+
+    def __post_init__(self):
+        if not isinstance(self.body, str) or not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("invalid skill card")
+        if self.source not in ("sdk", "explicit", "auto", "fallback"):
+            raise ValueError("unknown skill source")
+        steps = tuple(self.steps)
+        if (len(steps) > 32 or not all(isinstance(x, SkillStep) for x in steps)
+                or len({x.id for x in steps}) != len(steps)):
+            raise ValueError("invalid or duplicate skill steps")
+        object.__setattr__(self, "steps", steps)
+
+    @property
+    def digest(self):
+        return hashlib.sha256(self.body.encode("utf-8", "replace")).hexdigest()
+
+
+def _card(meta, name, rendered, source):
+    # A single JSON frontmatter line is optional. No guessing from markdown prose.
+    raw = meta.get("oi_steps", "[]")
+    args = dict(name=name, body=rendered, version=meta.get("version", "")[:64],
+                source=source)
+    try:
+        if len(raw) > 16384:
+            raise ValueError("oversized step declaration")
+        items = json.loads(raw)
+        if not isinstance(items, list) or len(items) > 32:
+            raise ValueError("expected step array")
+        steps = []
+        for item in items:
+            if not isinstance(item, dict) or "id" not in item or len(item) != 2:
+                raise ValueError("each step must have id and one predicate")
+            key = next(k for k in item if k != "id")
+            steps.append(SkillStep(item["id"], key, item[key]))
+        return SkillCard(**args, steps=tuple(steps))
+    except (ValueError, TypeError, RecursionError):
+        return SkillCard(**args, invalid_steps=True)
+
+
+def select_skill_cards(task: dict, root: Path, limit: int = 2, *,
+                       roots: list[Path] | None = None, arguments: str | None = None,
+                       names: tuple[str, ...] = (), fallback: bool = True) -> list[SkillCard]:
+    """Keep full rendered bodies until request assembly so clipping is measurable."""
+    text = _task_text(task)
+    scored = []
+    explicit = {}
+    for path in _skill_files(_unique_roots(root, roots)):
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        meta, body = parse_frontmatter(raw)
+        name = meta.get("name") or path.parent.name
+        keywords = SKILL_KEYWORDS.get(path.parent.name, (path.parent.name.replace("-", " "),))
+        if meta.get("name") and meta["name"] != path.parent.name:
+            keywords = keywords + SKILL_KEYWORDS.get(meta["name"], ())
+        score = sum(1 for keyword in keywords if keyword in text)
+        for field in ("description", "when_to_use"):
+            phrase = str(meta.get(field) or "").strip().lower()
+            if phrase and phrase in text:
+                score += 1
+        if names:
+            if path.parent.name not in names:
+                continue
+            score = 1
+        if score:
+            rendered = substitute_arguments(
+                body if meta else raw,
+                arguments,
+                argument_names=meta.get("arguments", ""),
+                skill_dir=path.parent,
+            )
+            if names:
+                explicit.setdefault(path.parent.name, _card(meta, name, rendered, "explicit"))
+            else:
+                scored.append((score, name, _card(meta, name, rendered, "auto")))
+    if names:
+        return [explicit[key] for key in names if key in explicit][:max(0, limit)]
+    if not scored and fallback:
+        fallback_root = _unique_roots(root, roots)[:1]
+        fallback = (fallback_root[0] / FALLBACK / _SKILL_FILE) if fallback_root else Path(root) / FALLBACK / _SKILL_FILE
+        if fallback.is_file():
+            try:
+                raw = fallback.read_text(encoding="utf-8")
+            except OSError:
+                raw = ""
+            meta, body = parse_frontmatter(raw)
+            rendered = substitute_arguments(
+                body if meta else raw, arguments,
+                argument_names=meta.get("arguments", ""),
+                skill_dir=fallback.parent,
+            )
+            name = meta.get("name") or FALLBACK
+            scored.append((0, name, _card(meta, name, rendered, "fallback")))
+    return [card for _, _, card in
+            sorted(scored, key=lambda item: (-item[0], item[1]))[:max(0, limit)]]
 
 
 def _entry_score(entry: SkillIndexEntry, text: str) -> int:

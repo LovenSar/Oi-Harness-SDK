@@ -44,6 +44,8 @@ from ..observability.spans import (
     SpanRecorder,
     export_spans,
 )
+from ..observability.skill_trace import SkillTrace
+from ..skills import SkillCard
 from ..observability.diagnostics import (
     RuntimeDiagnostics,
     is_diagnostic_event,
@@ -496,6 +498,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         prefetch_tasks: Mapping[str, Callable[[], Any]] | None = None,
         deps: RuntimeDeps | None = None,
         tool_presentation: Any = None,
+        skills: Sequence[SkillCard] = (),
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -659,6 +662,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.tool_presentation = tool_presentation
         self.tool_context_state: dict[str, Any] = {}
         self.hooks = effective_hooks
+        self._skills = SkillTrace(skills) if skills else None
         self.session_id = session_id or (run_request.session_id if run_request else self._uuid_factory())
         self.task_id = task_id
         self.run_id = self._uuid_factory()
