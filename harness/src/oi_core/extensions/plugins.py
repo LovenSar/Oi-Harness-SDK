@@ -18,7 +18,7 @@ import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import MappingProxyType
 from typing import Any
 
@@ -51,12 +51,12 @@ def _safe_relative(rel: str, *, field_name: str) -> Path:
     if not isinstance(rel, str) or not rel.strip():
         raise PluginError(f"{field_name} must be a non-empty relative path")
     raw = rel.replace("\\", "/")
-    if raw.startswith("/"):
+    if raw.startswith("/") or PureWindowsPath(raw).drive:
         raise PluginError(f"{field_name} must not be absolute: {rel!r}")
     candidate = Path(rel)
     if candidate.is_absolute() or candidate.drive:
         raise PluginError(f"{field_name} must not be absolute: {rel!r}")
-    if any(part == ".." for part in candidate.parts):
+    if ".." in raw.split("/"):
         raise PluginError(f"{field_name} must not escape the plugin root: {rel!r}")
     return candidate
 

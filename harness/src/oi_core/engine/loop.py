@@ -900,6 +900,9 @@ class RunLoopMixin:
                 if not self._adopt_turn_context(turn_context, totals):
                     break
                 request_messages = turn_context.request_messages
+                if self._evidence is not None:
+                    request_messages = self._evidence.repair_context(request_messages, results_seen)
+                    self._evidence.committed(request_messages, results_seen)
                 context_output_limit = turn_context.context_output_limit
                 if self._journal_error:
                     break
@@ -969,6 +972,9 @@ class RunLoopMixin:
                 totals.status, totals.error = self._persistence_override(totals.status, totals.error)
                 return "break"
         self._append(response.history_items)
+        prefix = self.answer_text if self._continuing_text and not calls else ""
+        self.answer_text = prefix + (response.text or "") if not calls else ""
+        self._continuing_text = will_continue and not calls
         try:
             self.hooks.call("on_response", response)
         except Exception as exc:
@@ -1895,6 +1901,14 @@ class RunLoopMixin:
                 error = "run cancelled after the model response completed"
             else:
                 decision = self._ask_stop_hook(status, error, error_kind, turns)
+                if self._evidence is not None and not _stop_hook_blocks(decision):
+                    self._evidence.last = self.answer_text
+                    self.evidence_errors = self._evidence.audit()
+                    decision = self._evidence.check_answer(self.evidence_errors)
+                    if self.evidence_errors and decision is None:
+                        status = RunStatus.STOP_HOOK_PREVENTED
+                        error = "unverified evidence: " + ", ".join(self.evidence_errors[:6])
+                        error_kind = "stop_hook_prevented"
                 if _stop_hook_blocks(decision):
                     feedback = _stop_hook_feedback(decision)
                     if self.max_turns == 0 or turns < self.max_turns:
@@ -1906,9 +1920,9 @@ class RunLoopMixin:
                     error = feedback
                     error_kind = "stop_hook_prevented"
             if status == RunStatus.COMPLETED:
-                self._emit("answer", text=_preview(response.text, ANSWER_PREVIEW))
+                self._emit("answer", text=_preview(self.answer_text, ANSWER_PREVIEW))
                 if self._skills:
-                    self._skills.evaluate(self._emit, answer=response.text or "")
+                    self._skills.evaluate(self._emit, answer=self.answer_text)
         else:
             status = RunStatus.EMPTY
             self._emit("empty_response")
