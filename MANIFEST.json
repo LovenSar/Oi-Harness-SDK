@@ -44,7 +44,7 @@
     "harness/examples/minimal_adapter/README.md": "3befe9f3443893fe5dc4236bd7fb1411a71294600962d3404c3407af83aa4145",
     "harness/examples/minimal_adapter/__init__.py": "44b1d228bacf1fe22cc3850059bc6bae42e3ae47fe271928928df683a6a1437e",
     "harness/examples/minimal_adapter/__main__.py": "b9bb7a5f266f707c1d8c243dd01fd4e0c78ffb760976ecf9196502f723a092b8",
-    "harness/knowledge/README.md": "052870b98ec633aef8d8f6caa5af5a93d957ec693ae82dabcadedb04df759dba",
+    "harness/knowledge/README.md": "be92d5ef6b51b46f939fa9185f58a41845e20462a71f2d0c4aa849cc3fe22f96",
     "harness/knowledge/analysis/counterevidence.md": "9e5debc4a1a08dc3c2e08eaf9d0d0a7c4a4e0a11c337adf776b19f11170cbcdd",
     "harness/knowledge/analysis/fix_verification.md": "e6d35ca5df14df03e6e632c34d1083398835ab7436a897b2494bc46601c07869",
     "harness/knowledge/analysis/severity_calibration.md": "ba14f6a9bdeeeb8171092c6c7e9b2befab5845ddffcc38345facd2a6f60a0c19",
