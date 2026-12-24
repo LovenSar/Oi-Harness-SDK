@@ -71,6 +71,14 @@ def cache_path(relative):
 
 def ignored_verification_path(relative, path=None):
     if cache_path(relative): return True
+    # Secrets and local runtime artifacts never belong in a verified manifest.
+    name = relative.name.casefold()
+    if name == '.env' or (name.startswith('.env.') and name != '.env.example'): return True
+    if relative.suffix.casefold() in {'.log', '.db', '.sqlite', '.sqlite3'}:
+        return True
+    if any(name.endswith(suffix) for suffix in (
+            '.db-wal', '.db-shm', '.sqlite-wal', '.sqlite-shm', '.sqlite3-wal', '.sqlite3-shm')):
+        return True
     if relative.parts[:3] == ('harness', 'src', 'oi_sdk.egg-info'): return True
     if relative.parts[:2] in (('docs', 'work'), ('docs', 'archive')): return True
     if relative.parts[:3] in (('harness', 'docs', 'work'), ('harness', 'docs', 'archive')): return True

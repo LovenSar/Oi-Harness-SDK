@@ -150,6 +150,14 @@ class PackageBoundaryTests(unittest.TestCase):
             self.assertTrue(packaging.omit(Path(prefix + '/note.md')))
         self.assertFalse(verify_package.ignored_verification_path(Path('harness/docs/README.md')))
 
+    def test_nested_env_log_and_database_files_are_excluded_from_verification(self) -> None:
+        for name in ('competition/run/.env', 'harness/tools/run/.env.local',
+                     'harness/verification/specs/run.log', 'state.db', 'nested/state.sqlite3',
+                     'harness/src/oi_core/state.db-wal'):
+            self.assertTrue(verify_package.ignored_verification_path(Path(name)), name)
+        for name in ('.env.example', 'harness/src/oi_core/logging.py', 'docs/README.md'):
+            self.assertFalse(verify_package.ignored_verification_path(Path(name)), name)
+
     def test_required_directory_or_file_with_wrong_type_fails_preflight(self):
         target = self.source / 'pyproject.toml'
         target.unlink()
