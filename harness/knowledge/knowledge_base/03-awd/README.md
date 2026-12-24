@@ -22,10 +22,9 @@ MITRE ATT&CK 框架、Web 攻防、横向移动、驻留、检测与响应、AWD
 - 攻击动作：前置条件、命令/请求形态、结果、失败条件。
 - 防守动作：修入口、清驻留、轮换、监控；写清先后顺序。
 - 证据：日志行、文件路径、进程/网络信号；不写实例地址和凭据。
-- `related`：链接到 `01-solve` 的案例、`04-binary` 的漏洞实现、`02-authoring` 的出题模式。
 
 ## 当前内容
-- 完整 MITRE ATT&CK v20.0 STIX 描述/检测/平台由 `harness/tools/kb/kb_build.py` 生成到 `awd/attack/`。
+- `awd/attack/` 默认由 taxonomy 生成基础技术卡。传入 `--attack-full` 或提供 `knowledge_local/sources/enterprise-attack.json` 时，构建器再补充 MITRE ATT&CK v20.0 STIX 的描述、检测和平台信息；完整 STIX 属于可选输入。
 - `playbooks/` 有 ATT&CK 战术地图、Web 攻防、横向移动、驻留、应急响应、检测工程，当前共 6 篇。
 - `harness/knowledge/vulnerabilities/`、`protocols/`、`cloud/`、`frameworks/`、`technologies/`、`tooling/`、`reconnaissance/`、`analysis/` 等共享卡由构建器索引到 `awd/`。
 - CAPEC 名称由 `harness/knowledge/taxonomy/capec.json` 生成到 `awd/capec/`；ATT&CK 生成到 `awd/attack/`。

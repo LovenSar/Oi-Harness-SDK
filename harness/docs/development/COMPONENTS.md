@@ -23,7 +23,7 @@
 | 运行时引擎 | `engine/runtime.py`、`engine/loop.py`、`engine/context_prep.py`、`engine/deps.py`、`engine/hooks.py`、`engine/control.py`、`engine/arbitration.py`、`engine/termination.py`、`engine/tools.py` | 运行装配、轮次循环、上下文准备、依赖注入、钩子、控制与终止 |
 | 上下文压缩 | `context/_core.py`、`context/llm_compact.py`、`compaction_levels.py` | 微压缩、自动压缩、窗口适配、LLM 压缩和上下文级别 |
 | 工具与策略 | `tools/_core.py`、`tools/model_schema.py`、`policy/_core.py`、`policy/deny_rules.py` | `TOOL_SPECS` 注册表、工具校验、策略决策和审批拒绝规则 |
-| 持久化与恢复 | `storage/_core.py`、`storage/checkpoints.py`、`storage/archive.py`、`storage/recovery.py`、`storage/atomic.py`、`storage/reset.py`、`message_ledger.py` | `SQLiteRuntimeStore`、WAL 连接、检查点、归档、恢复、原子写入和重置 |
+| 持久化与恢复 | `storage/_core.py`、`storage/checkpoints.py`、`storage/archive.py`、`storage/recovery.py`、`storage/atomic.py`、`storage/reset.py`、`storage/message_ledger.py` | `SQLiteRuntimeStore`、WAL 连接、检查点、归档、恢复、原子写入和重置 |
 | 审批、对账与任务存储 | `approval_resume.py`、`approval_storage.py`、`domain_*_storage.py`、`reconciliation_storage.py`、`task_storage.py` | 审批恢复、领域审批、领域事件与回执、对账记录和任务状态 |
 | 扩展 | `extensions/` | MCP 客户端与传输、生命周期、注解、命名、插件和信任检查 |
 | 编排与子任务 | `orchestration/`、`tasks/`、`subtask.py`、`worker.py` | 命令者、邮箱、调度、工作区、任务协议、子任务内核和子进程接口 |
@@ -49,7 +49,7 @@
 | 根启动器 | `main.py` | 转发到 `harness.tools.cli.main` |
 | 命令行与 Web 启动 | `harness/tools/cli.py` | 无位置参数或文件路径时启动 Web 控制台，位置提示词走单次运行 |
 | Web 控制台 | `harness/tools/web_chat/` | HTTP 与 SSE 服务、会话、作业、模型提供方、页面和轨迹视图 |
-| 本地会话 | `harness/tools/local_chat.py` 及 `local_chat_*.py` | 本地终端与 Web 会话、输入队列、审批、运行记录、Router 看板投影及进程控制 |
+| 本地会话核心 | `harness/tools/local_chat.py` 及 `local_chat_*.py` | 本地会话、输入队列、审批、运行记录、回环 Web 界面库、Router 看板投影及进程控制 |
 | CTF Worker | `harness/tools/ctf_worker_main.py` | Router 启动的单题 Worker 入口 |
 | 知识工具 | `harness/tools/kb/` | `kb_build.py`、来源、索引、查询、评测和技能卡构建 |
 | 验收与维护 | `harness/tools/offline_acceptance/`、`deployment/`、`arch_guard.py`、`verify_package.py`、`agent_metrics.py` | 离线验收、部署验证、崩溃演练、架构守卫、清单校验和指标汇总 |
@@ -62,7 +62,7 @@
 
 ## 当前开发规则文件
 
-仓库当前只有根 `AGENTS.md` 和 `harness/tools/AGENTS.md` 两份目录规则文件。`harness/tools/deployment/`、`harness/verification/tests/`、`harness/knowledge/knowledge_engine/` 和 `docs/` 下没有自动发现的 `AGENTS.md`。新建目录规则文件时应写明职责、主要文件、验证入口，并完整包含根目录要求的“文件规模”和“按功能自动提交”两节。
+仓库追踪的目录规则文件有根 `AGENTS.md`、`harness/tools/AGENTS.md` 和第三方离线工具包 `harness/tools/vendor/CTF_Agents_Tools/AGENTS.md`。`harness/tools/deployment/`、`harness/verification/tests/`、`harness/knowledge/knowledge_engine/` 和 `docs/` 下没有自动发现的 `AGENTS.md`。新建目录规则文件时应写明职责、主要文件、验证入口，并完整包含根目录要求的“文件组织”（含文件规模阈值）和“按功能自动提交”两节。
 
 `harness/docs/` 和开发规则文件不属于运行输入。不要把开发说明写入 `harness/knowledge/` 中会进入知识索引或技能上下文的数据文件。
 

@@ -17,9 +17,9 @@
   },
   "citation": "MITRE ATT&CK. Enterprise ATT&CK v20.0. Retrieved 2026-11-04 from https://github.com/mitre-attack/attack-stix-data.",
   "storage": {
-    "raw_file_present_locally": true,
+    "raw_file_present_locally": false,
     "committed": false,
-    "reason": "Raw STIX bundle exceeds the 10 MB corpus threshold; only this manifest and its SHA256 are versioned. The local copy can be re-downloaded from url and verified against sha256."
+    "reason": "Raw STIX bundle exceeds the 10 MB corpus threshold and is not shipped with the repository; only this manifest and its SHA256 are versioned. The raw file can be downloaded from url and verified against sha256."
   },
   "derived": {
     "taxonomy_file": "knowledge/taxonomy/attack-v20.0.json",

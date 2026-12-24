@@ -8,7 +8,7 @@
 | --- | --- |
 | `NN-方向/packages/` | 上游 release 的完整二进制、deb、jar、gem、wheel 或源码包 |
 | `00-base/wordlists/` | 常用口令、用户名、Web 目录、DNS、注入/XSS/LFI payload 字典 |
-| `requirements/` | 各方向的 Python 预装依赖；`all.txt` 汇总除 PyTorch 外的全部依赖 |
+| `requirements/` | 各方向的 Python 预装依赖；`all.txt` 汇总主环境依赖，不含 PyTorch 与区块链分析独立环境 `10-blockchain-analysis.txt` |
 | `toolkit.json` | 制品清单：版本、URL、文件名、安装位置 |
 | `MANIFEST.json` | 实际下载结果：大小与 SHA-256 |
 | `fetch_tools.py` | 下载、断点跳过与校验脚本 |
@@ -131,7 +131,7 @@ bash install/verify_offline.sh
 1. 所有命令在 PATH 中可见。
 2. `/opt/ctf-tools/jdk-25`、`/opt/ctf-tools/ghidra`、`/opt/wordlists`、Frida server 存在。
 3. `pwn`、`Crypto`、`sympy`、`z3`、`capstone`、`unicorn`、`lief`、`frida`、`androguard`、`web3`、`pymodbus` 等模块可导入。
-4. `docker images` 中题目需要的镜像已经存在，运行时不触发 `docker pull`。
+4. `docker images` 中题目需要的镜像已经存在，运行时不触发 `docker pull`。该项不在 `verify_offline.sh` 中检查，需要人工确认。
 
 ## 7 体积
 

@@ -35,8 +35,7 @@ function renderSessions(list) {
     const note = document.createElement("div");
     note.className = "session-summary-note";
     note.textContent = "上次会话 " + session.session_id.slice(0, 8)
-      + " 被中断，接管命令：python harness/tools/local_chat.py --web --resume "
-      + session.session_id;
+      + " 被中断，请重启进程后恢复该会话。";
     sessionsBox.append(note);
   }
 }

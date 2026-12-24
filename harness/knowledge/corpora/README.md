@@ -1,6 +1,6 @@
 # 原始语料清单
 
-本目录只保存外部数据集的来源清单、版本、许可证与校验信息，不保存知识记录。
+除 `oss-fuzz/` 的归一化记录外，本目录只保存外部数据集的来源清单、版本、许可证与校验信息，不保存知识记录。
 本目录不存知识节点；冻结的分类快照在 `../taxonomy/`，四类语料由
 `harness/tools/kb/` 生成到仓库根的 `knowledge_local/`，`harness/knowledge/knowledge_engine/`
 把节点与边写入索引。
@@ -9,9 +9,9 @@
 
 | 目录 | 内容 | 当前状态 |
 |------|------|----------|
-| `attack/` | MITRE ATT&CK Enterprise STIX 2.1 bundle | v20.0，55,271,014 字节，原始文件不提交 |
-| `cwe/` | MITRE CWE XML 快照 `cwe-latest.zip`，用于核对 `../taxonomy/cwe.json` | v5.0，2,119,263 字节 |
-| `capec/` | MITRE CAPEC XML 快照，用于核对 `../taxonomy/capec.json` | v3.9，3,849,998 字节 |
+| `attack/` | MITRE ATT&CK Enterprise STIX 2.1 bundle | v20.0，55,271,014 字节，原始文件未随仓库提供，仅保留 manifest 与忽略规则 |
+| `cwe/` | MITRE CWE XML 快照 `cwe-latest.zip`，用于核对 `../taxonomy/cwe.json` | v5.0，2,119,263 字节，原始文件未随仓库提供，仅保留 manifest 与忽略规则 |
+| `capec/` | MITRE CAPEC XML 快照，用于核对 `../taxonomy/capec.json` | v3.9，3,849,998 字节，原始文件未随仓库提供，仅保留 manifest 与忽略规则 |
 | `oss-fuzz/` | OSS-Fuzz / OSV 归一化漏洞记录与来源清单 | 已导入，4,286 个唯一 ID |
 
 每个数据集一个目录，目录内至少有一个 `manifest.json`。`oss-fuzz/` 已按同一布局保存
@@ -41,8 +41,9 @@
   `sha256`，任何人可以重新下载并校验。
 - ATT&CK bundle 当前为 55,271,014 字节，超过阈值。`attack/.gitignore` 已忽略
   `enterprise-attack.json`；版本库只保留 `manifest.json` 与 `taxonomy/attack-v20.0.json`。
-- CWE 与 CAPEC 的 XML 快照小于 10 MB，但仍只是校验用快照，不是知识记录；是否提交
-  由仓库策略决定，当前未提交。
+- CWE 与 CAPEC 的 XML 快照小于 10 MB，但仍只是校验用快照，不是知识记录；当前未
+  随仓库提供，`cwe/.gitignore` 与 `capec/.gitignore` 分别忽略 `cwe-latest.zip` 与
+  `capec-latest.xml`。
 - 原始文件只用于核对与重建，不得直接替代正式知识文档。
 
 ## 下载与校验
@@ -83,9 +84,9 @@ python -c "import hashlib;print(hashlib.sha256(open('harness/knowledge/corpora/a
 
 | 数据集 | 版本 | 获取时间（UTC） | 文件 | 大小 | 存储 |
 |--------|------|-----------------|------|------|------|
-| MITRE ATT&CK Enterprise | 20.0 | 2026-11-04T10:03:03Z | `enterprise-attack.json` | 55,271,014 | 本地保留，不提交 |
-| MITRE CWE | 5.0 | 2026-11-04T10:04:02Z | `cwe-latest.zip` | 2,119,263 | 本地保留，不提交 |
-| MITRE CAPEC | 3.9 | 2026-11-04T10:03:50Z | `capec-latest.xml` | 3,849,998 | 本地保留，不提交 |
+| MITRE ATT&CK Enterprise | 20.0 | 2026-11-04T10:03:03Z | `enterprise-attack.json` | 55,271,014 | 原始文件未随仓库提供，由忽略规则排除 |
+| MITRE CWE | 5.0 | 2026-11-04T10:04:02Z | `cwe-latest.zip` | 2,119,263 | 原始文件未随仓库提供，由忽略规则排除 |
+| MITRE CAPEC | 3.9 | 2026-11-04T10:03:50Z | `capec-latest.xml` | 3,849,998 | 原始文件未随仓库提供，由忽略规则排除 |
 | Google OSS-Fuzz / OSV | git `208dc43` | 2026-11-02T21:44:01+08:00 | `oss-fuzz-vulns` + `osv-oss-fuzz-json` | 24,386,284 | 原始文件在受控慢库目录；归一化 JSONL 提交 |
 
 完整哈希见各目录的 `manifest.json`。

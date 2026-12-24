@@ -70,7 +70,7 @@ PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
 | `--token-env` | `ctfy` 默认 `CTFY_TOKEN`，`legacy` 默认 `BENCHMARK_TOKEN` |
 | `--only` | 环境变量 `CTF_ROUTER_ONLY`，逗号分隔题号；列表同步和调度都按其过滤 |
 | `--workers` | `0` 为自动，显式 1–64 |
-| `--active-slots` | 3，范围 1–3 |
+| `--active-slots` | 3，CLI/Scheduler 接受 1–3，越界报错；控制台启动时静默钳制到 1–3 |
 | `--tick` | 2.0 秒 |
 | `--worker-timeout` | 未设置；设置后写入 `WorkerTask.timeout_seconds` |
 | `--budget-scale` | CLI 默认 1.0；控制台启动默认通过环境传 6 |
@@ -81,7 +81,7 @@ PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
 | `--duration` | 未设置，持续运行到信号或终止条件 |
 | `--keep-containers` | 默认关闭；未设置时退出流程关闭活跃容器 |
 | `--dry-run` | 只读本地状态，不构造平台客户端，忽略 `--list-remote` |
-| `--work-root` | `work` |
+| `--work-root` | CLI 默认 `work`；控制台启动未显式传参时取 `CTF_ROUTER_WORK_ROOT`，否则 `_temp/live/work` |
 | `--command` | 环境变量 `CTF_ROUTER_WORKER_COMMAND`；真实模式缺失时退出码 2 |
 | `--submission-command` | 环境变量 `CTF_ROUTER_SUBMISSION_COMMAND`，JSON argv 数组 |
 | `--seed-session` | 可重复，首个 tick 前导入已结束会话的结构化状态 |
@@ -105,10 +105,10 @@ PYTHONPATH=harness/src python -m adapters.ctf.ctf_router \
 - `GET /api/router/worker?worker_id=&challenge=&limit=` 返回一个 Worker 的详情和结构化输出，limit 范围为 1–400，默认 120。
 - `GET /api/router/trace`、`/api/router/worker/trace`、`/api/router/think`、`/api/router/worker/think` 返回 Router 或 Worker 轨迹页，`after` 与 `limit` 控制分页。
 - `GET /api/router/external` 返回外部上下文片段；`GET /api/env` 返回脱敏的 `.env` 条目。
-- `POST /api/router/platform` 保存平台设置，探测平台与 token 后启动或重启 Router；探测失败返回 409。
+- `POST /api/router/platform` 保存平台设置，调用 `probe_token()` 探测平台与 token，再启动或重启 Router。探测结果只随响应返回，不阻止启动；只有启动或重启失败才返回 409，并在响应中附带 `probe`。
 - `POST /api/env` 写入或删除 `.env` 条目；`POST /api/router/directive` 向 `router` 投递操作员指令；`POST /api/router/start` 在平台配置完整时启动 Router。
 
-平台配置从 `BENCHMARK_BASE_URL` 与 `BENCHMARK_TOKEN`，或 `CTFY_PLATFORM_URL`（或 `CTFY_BASE_URL`）、`CTFY_TOKEN` 与 `CTFY_COMPETITION_ID` 读取。`save_settings()` 写入三个 `CTFY_*` 键；`probe_token()` 用公开的 `/api/v1/competitions` 检查平台可达性，用受保护的 `/api/v1/submissions?limit=1` 检查 token。`CTF_PLATFORM_DOC` 只接受指向可读文件的路径，仅传给 Router 侧提交命令。
+平台配置从 `BENCHMARK_BASE_URL` 与 `BENCHMARK_TOKEN`，或 `CTFY_PLATFORM_URL`（或别名 `CTFY_BASE_URL`）、`CTFY_TOKEN` 与 `CTFY_COMPETITION_ID` 读取。两套凭据同时完整配置时，控制台状态和 Router 启动配置都优先 `legacy`。`save_settings()` 总是写入 `CTFY_PLATFORM_URL` 和 `CTFY_COMPETITION_ID`，提交新 token 时再写入 `CTFY_TOKEN`；未提交 token 但环境中已有 `CTFY_TOKEN` 时保留旧值，两者都没有则报错。`probe_token()` 用公开的 `/api/v1/competitions` 检查平台可达性，用受保护的 `/api/v1/submissions?limit=1` 检查 token。控制台启动 Router 前要求 `CTF_PLATFORM_DOC` 指向存在的可读文件，否则返回 `platform_document_not_configured`；该路径随环境传给 Router，并由 Router 传给提交命令环境。
 
 `local_chat_router.launch()` 在配置完整后用当前解释器启动 watchdog，参数包括 `--api-style`、平台地址、token 环境变量、Worker 数、活跃槽、`--budget-scale`、`--work-root`、`--db`、`--status` 和 `worker_command()`。`worker_command()` 指向 `harness/tools/ctf_worker_main.py`，传入 `--work-dir`、`--challenge`、`--worker-id`、`--intent-id` 和 `--task-json`。控制台把 `CTF_ROUTER_BUDGET_SCALE` 原样传入，未设置时默认 6；存在 `LLM_API_KEY` 或 `OPENAI_API_KEY` 且 `CTF_ROUTER_COMMANDER` 不为 `0` 时自动附加 `--commander`，间隔取 `CTF_ROUTER_COMMANDER_INTERVAL` 或 60 秒。watchdog 默认每 5 秒检查一次，状态超过 180 秒未更新即重启 Router，启动宽限 45 秒，对尚未发布心跳的子进程保留更长的启动等待，重启退避指数增长并封顶 300 秒。
 

@@ -22,7 +22,7 @@
 harness/
   src/
     oi_core/          # 可独立安装的通用执行内核
-    adapters/         # 模型协议、CTF 与 AWD 领域适配器
+    adapters/         # 领域与平台适配器（CTF、DataCon、AWD、HarnessBench、编程）、模型与运行适配器、能力路由
   knowledge/          # 知识数据、技能卡、知识引擎
   verification/
     tests/            # 回归与属性测试
@@ -31,7 +31,7 @@ harness/
     lean/             # Lean 验证工件
   docs/               # 设计、开发、验证与历史记录
   examples/           # 最小适配器示例
-  tools/              # 维护、知识构建和待拆分的旧会话/部署工具
+  tools/              # CLI、Web 控制台、本地会话、知识构建、验收与维护工具
 ```
 
 根目录保留仓库入口（`main.py`）、构建与版本管理文件，以及供 CTF 工具镜像独立构建的 Docker/Compose 配置。
@@ -109,4 +109,4 @@ python harness/verification/bench/kb_benchmark.py --index knowledge_local/index/
 - [Web 控制台说明](harness/tools/web_chat/README.md)
 - [最小 SDK 示例](harness/examples/minimal_adapter/README.md)
 
-Web 控制台的页签为对话、轨迹、日志和状态。轨迹页展示单次运行的诊断与时间线，并在连接本机 Router 时展示 Worker 分组、题板和 Worker 详情。通用执行能力由 `oi_core` 提供，CTF 与其他领域的实现位于 `harness/src/adapters/`。
+Web 控制台的页签为对话、轨迹、日志和状态。轨迹页展示单次运行的诊断与时间线，并在连接本机 Router 时按 Worker 槽位分组展示槽位与 Worker 详情；主 Web 控制台不展示 Router 题板，题板接口属于本地控制台 `local_chat_web.py`。通用执行能力由 `oi_core` 提供，CTF 与其他领域的实现位于 `harness/src/adapters/`。

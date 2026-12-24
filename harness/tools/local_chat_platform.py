@@ -69,14 +69,24 @@ def _value(key: str) -> str:
     return str(os.environ.get(key, "") or "").strip()
 
 
+def _ctfy_base() -> str:
+    return _value("CTFY_PLATFORM_URL") or _value("CTFY_BASE_URL")
+
+
+def _configured_base(style: str) -> str:
+    return _ctfy_base() if style == "ctfy" else _value("BENCHMARK_BASE_URL")
+
+
 def platform_status() -> dict[str, Any]:
     """Describe the platform settings the router needs and does not have."""
     ctfy = {key: bool(_value(key)) for key in CTFY_KEYS}
+    ctfy["CTFY_PLATFORM_URL"] = bool(_ctfy_base())
     legacy = {key: bool(_value(key)) for key in LEGACY_KEYS}
-    if all(ctfy.values()):
-        style, missing = "ctfy", []
-    elif all(legacy.values()):
+    # Match platform_config(): a complete legacy pair wins over ctfy settings.
+    if all(legacy.values()):
         style, missing = "legacy", []
+    elif all(ctfy.values()):
+        style, missing = "ctfy", []
     elif any(legacy.values()):
         style = "legacy"
         missing = [key for key in LEGACY_KEYS if not legacy[key]]
@@ -87,7 +97,7 @@ def platform_status() -> dict[str, Any]:
         "configured": not missing,
         "style": style,
         "missing": missing,
-        "base_url": _value("CTFY_PLATFORM_URL") or _value("BENCHMARK_BASE_URL"),
+        "base_url": _configured_base(style),
         "competition_id": _value("CTFY_COMPETITION_ID"),
     }
 
@@ -183,7 +193,7 @@ def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
     token = str(payload.get("token") or "").strip()
     competition = str(payload.get("competition_id") or "").strip() or parsed["competition_id"]
     base = (str(payload.get("platform_url") or "").strip()
-            or parsed["platform_url"] or _value("CTFY_PLATFORM_URL"))
+            or parsed["platform_url"] or _ctfy_base())
     if not competition:
         raise ValueError("请填写比赛链接或赛事 ID")
     if not base:
@@ -263,7 +273,8 @@ def platform_health(max_age: float = 30.0) -> dict[str, Any]:
     cached = _HEALTH_CACHE.get("value") or {}
     if cached and now - float(_HEALTH_CACHE.get("at") or 0.0) < max_age:
         return cached
-    base = (_value("CTFY_PLATFORM_URL") or _value("BENCHMARK_BASE_URL")).rstrip("/")
+    style = platform_status()["style"]
+    base = _configured_base(style).rstrip("/")
     if not base:
         value = {"ok": False, "reason": "未配置平台地址"}
     else:

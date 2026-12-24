@@ -36,7 +36,7 @@ CTF_Agents_Tools/
 | --- | --- |
 | `NN-方向/packages/` | 运行 `fetch_tools.py` 下载生成的离线制品，目标平台 Ubuntu 22.04 x86_64；被 `.gitignore` 忽略 |
 | `00-base/wordlists/` | 运行 `fetch_tools.py` 下载生成的口令、用户名、Web 目录、DNS、SQLi/XSS/LFI payload 字典；被 `.gitignore` 忽略 |
-| `requirements/` | 镜像构建阶段要预装的 Python 库，`all.txt` 汇总全部方向 |
+| `requirements/` | 镜像构建阶段要预装的 Python 库，`all.txt` 汇总主环境全部方向（不含 `08-ai-torch.txt` 与独立环境的 `10-blockchain-analysis.txt`） |
 | `MANIFEST.json` | 140 条制品的实际大小与 SHA-256 |
 | `toolkit.json` | 140 条离线制品的下载清单 |
 | `fetch_tools.py` | 下载、跳过已存在文件、校验完整性 |
@@ -48,7 +48,7 @@ CTF_Agents_Tools/
 - [离线镜像封装说明](OFFLINE_IMAGE.md)
 - [Docker 与虚拟机封装清单](DOCKER.md)
 - [Python 预装依赖](PYTHON.md)
-- [180 主机实测结果](TEST_RESULTS.md)
+- [build-host 实测结果](TEST_RESULTS.md)
 
 ## 方向索引
 
@@ -77,11 +77,11 @@ CTF_Agents_Tools/
 | # | 工具 | 版本 | 用途 |
 |---|---|---|---|
 | 1 | Python | `3.15.2` | 几乎所有方向的脚本宿主。Crypto 用 sympy，Pwn 用 pwntools，AI 用 transformers，全靠它。 |
-| 2 | uv | `0.9.7` | 极速 Python 包与环境管理器。装依赖比 pip 快一个量级，还能统一锁版本，智能体反复重建环境时省时间。 |
+| 2 | uv | `0.13.7` | 极速 Python 包与环境管理器。装依赖比 pip 快一个量级，还能统一锁版本，智能体反复重建环境时省时间。 |
 | 3 | Git | `2.53.0` | 拉工具源码、提交解题记录。离线打包时用 git bundle 做镜像。 |
 | 4 | 7-Zip | `26.06` | 通用解压。Misc 方向处理各种归档的首选，官方还提供 Linux 编译版。 |
 | 5 | jq / yq | `jq 1.8.2 / yq 4.54.3` | 命令行处理 JSON 和 YAML。Web 题解析响应、ICS 解析配置、链上读事件都用它。 |
-| 6 | ripgrep / fd / fzf | `rg 14.1 / fd 10.5.2 / fzf 0.75.0` | 极速搜索三件套。在大堆文件里找 flag、找关键字、找可疑函数，比 grep 快一个数量级。 |
+| 6 | ripgrep / fd / fzf | `rg 15.2.0 / fd 10.5.2 / fzf 0.75.0` | 极速搜索三件套。在大堆文件里找 flag、找关键字、找可疑函数，比 grep 快一个数量级。 |
 | 7 | OpenSSL | `4.1.0` | 证书、TLS、编码转换。Web 题握手分析、Pwn 的 RSA 验证、ICS 设备通信调试都靠它。 |
 | 8 | Wireshark / tshark | `4.6.9` | 抓包与协议解析。Web、ICS、Pwn 网络题都靠它，tsark 无界面更适合批处理和智能体调用。 |
 | 9 | Nmap | `7.992` | 端口与服务扫描。Web 方向开局摸面、ICS 方向识别工控协议，都靠它和 NSE 脚本。 |

@@ -20,11 +20,11 @@
 
 ## TaskAdapter 与 TaskDriver
 
-`TaskAdapter` 是领域任务接口。适配器提供三个标识 `session_id`、`task_id` 和 `request_id`，并实现 `task_budget()`、`task_deadline()`、`build_runtime(cancel_event=None, resume_plan=None)`、`handle_result(result)` 和 `handle_skip()`。可选回调包括 `on_cancelled()` 和 `on_stale_generation()`，可选属性 `subtask_refs` 返回该任务派发的子运行引用。适配器可以实现接口而不继承基类。
+`TaskAdapter` 是领域任务接口。适配器提供三个标识 `session_id`、`task_id` 和 `request_id`，并实现 `task_budget()`、`task_deadline()`、`build_runtime(*, cancel_event=None, resume_plan=None)`、`handle_result(result)` 和 `handle_skip()`。可选回调包括 `on_cancelled()` 和 `on_stale_generation()`，可选属性 `subtask_refs` 返回该任务派发的子运行引用。适配器可以实现接口而不继承基类。
 
-`TaskDriver(store, adapter, cancel_event=None, diagnostics=True)` 负责持久任务状态和一次工作单元的生命周期。驱动按 `session_id` 和 `request_id` 查找任务，新建任务时写入预算快照和期限，`resume=True` 时请求新代次并读取恢复计划。驱动调用 `build_runtime()` 取得尚未运行的内核实例，调用其 `run()`，再把 `RunResult` 交给 `handle_result()`。适配器返回 `TurnDecision(stop, task_status, reason, checkpoint_ref)` 决定是否继续、任务状态和证据位置。`build_runtime()` 返回 `None` 时，驱动跳过内核调用并调用 `handle_skip()`。
+`TaskDriver(store, adapter, *, cancel_event=None, diagnostics=True)` 负责持久任务状态和一次工作单元的生命周期。驱动按 `session_id` 和 `request_id` 查找任务，新建任务时写入预算快照和期限，`resume=True` 时请求新代次并读取恢复计划。驱动调用 `build_runtime()` 取得尚未运行的内核实例，调用其 `run()`，再把 `RunResult` 交给 `handle_result()`。适配器返回 `TurnDecision(stop, task_status, reason, checkpoint_ref)` 决定是否继续、任务状态和证据位置。`build_runtime()` 返回 `None` 时，驱动跳过内核调用并调用 `handle_skip()`。
 
-驱动只在当前代次仍持有任务所有权时写入结果。任务被取消、被新代次取代或需要等待审批与对账时，驱动停止当前工作单元并写入对应状态和诊断事件。`resume=True` 不绕过条件写入。`allow_finished=True` 允许已完成任务进入新代次，仍不允许旧代次结果覆盖新状态。适配器未实现 `resume_plan` 参数时，驱动按旧调用形式传入两个参数。
+驱动只在当前代次仍持有任务所有权时写入结果。任务被取消、被新代次取代或需要等待审批与对账时，驱动停止当前工作单元并写入对应状态和诊断事件。`resume=True` 不绕过条件写入。`allow_finished=True` 允许已完成任务进入新代次，仍不允许旧代次结果覆盖新状态。适配器声明 `resume_plan` 形参时，驱动传入 `cancel_event` 和 `resume_plan` 两个关键字参数；未声明时只传入 `cancel_event`。
 
 ## AgentRuntime
 

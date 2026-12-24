@@ -11,31 +11,31 @@
 
 当前模型索引：
 
-- **TLA+ run 恢复**：`RunRecovery.tla/.cfg`，对应 `oi_core/storage/recovery.py`、run 消息落账与 checkpoint。
-- **TLA+ 轮次终态**：`TurnTermination.tla/.cfg`，对应 `oi_core/engine/loop.py` 的终态归集。
-- **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的回执和终态。
+- **TLA+ run 恢复**：`RunRecovery.tla/.cfg`，对应 `harness/src/oi_core/storage/recovery.py`、run 消息落账与 checkpoint。
+- **TLA+ 轮次终态**：`TurnTermination.tla/.cfg`，对应 `harness/src/oi_core/engine/loop.py` 的终态归集。
+- **TLA+ 子任务账本**：`SubtaskLifecycle.tla/.cfg`，对应 `harness/src/oi_core/tasks/kernel.py` 的回执和终态。
 - **TLA+ 父子预算**：`SubagentBudgetLifecycle.tla/.cfg`，检查父请求与并发子任务共享 attempt/token reservation、已结算/未知终态账目，以及 `needs_reconciliation` 时保留未决 quota。
-- **TLA+ 子代理预算 RPC**：`SubagentBudgetRpcLifecycle.tla/.cfg`，检查单调 request ID、attempt admission、有效/过期 settlement、fence 后撤销及未知 token 保守扣账，对应 `oi_core/tasks/process_worker.py` 与 `oi_core/budget.py`。
-- **TLA+ 工具失败闸门**：`ToolFailureTermination.tla/.cfg`，对应 `oi_core/engine/loop.py`、`control.py` 与 `runtime.py`。
-- **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `oi_core/engine/context_prep.py`、`oi_core/context/llm_compact.py` 与 `oi_core/budget.py`。
-- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`oi_core/budget.py`（有界撤销与保留 quota）、`tools/local_chat_subagent.py` 与 `tools/web_chat/subagents.py`。
-- **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `oi_core/tasks/process_worker.py`。
-- **TLA+ 有界事件流背压**：`BackpressureFeed.tla/.cfg`，对应 `oi_core/engine/streaming.py` 的 `BoundedEventFeed`；常量为 `Capacity=2`、`HardLimit=3`、`CreditWindow=1`、`MaxItems=3`，检查 `TypeOK`、`CriticalNeverDropped`、`TakenNotQueued`、`OverflowImpliesClosed`、`QueueBound` 与 `ClosedSticky`、`OverflowSticky`、`NoPublishAfterClose`，`CHECK_DEADLOCK FALSE`。
-- **TLA+ 边界检查点**：`BoundaryCheckpoint.tla/.cfg`，对应 `oi_core/engine/loop.py` 的 `_run`、`_check_tool_result_boundary`、`_inject_boundary_prompts`、`_run_tool_batch` 与 `oi_core/orchestration/mailbox.py` 的路由；常量 `MaxTurns=3`，检查 `InvCheckpointAtMostOnce`、`InvStatusAllowed`、`InvCancelledOnlyAfterInterrupt`、`InvCompletedOnlyWithoutInterrupt` 与 `LivenessInterruptTakesEffect`，`CHECK_DEADLOCK TRUE`。
-- **TLA+ 压缩层级与熔断**：`CompactionTiers.tla/.cfg`，对应 `oi_core/context/_core.py`、`plan_mode` 与 compaction levels 的 C7/C8 触发矩阵和 auto circuit breaker；常量 `MaxFailures=3`，检查 `TypeOK`、`AutoNotOpen`、`BreakerThreshold`、`FailuresBounded`、`TierExclusive`。
-- **TLA+ 事件流生命周期**：`EventStreamLifecycle.tla/.cfg`，对应 `oi_core/engine/streaming.py` 的 `RunEventStream`；常量 `MaxEmit=3`，检查 `TypeOK` 与 `PausedStable`、`NoEventsAfterTerminal`、`ConsumeOnlyRunning`、`ClosedAbsorbing`、`FinishedEventuallyCloses`，`CHECK_DEADLOCK FALSE`。
+- **TLA+ 子代理预算 RPC**：`SubagentBudgetRpcLifecycle.tla/.cfg`，检查单调 request ID、attempt admission、有效/过期 settlement、fence 后撤销及未知 token 保守扣账，对应 `harness/src/oi_core/tasks/process_worker.py` 与 `harness/src/oi_core/budget.py`。
+- **TLA+ 工具失败闸门**：`ToolFailureTermination.tla/.cfg`，对应 `harness/src/oi_core/engine/loop.py`、`control.py` 与 `runtime.py`。
+- **TLA+ 压缩请求生命周期**：`CompactionRequestLifecycle.tla/.cfg`，对应 `harness/src/oi_core/engine/context_prep.py`、`harness/src/oi_core/context/llm_compact.py` 与 `harness/src/oi_core/budget.py`。
+- **TLA+ 异步子代理桥**：`AsyncSubagentBridgeLifecycle.tla/.cfg`，对应 `harness/src/oi_core/tasks/subagent.py`（`SubagentFuture.abandon`、`SubagentDispatcher.close_children`、`ParentResources`/`SealedJournal` 的有界封口与未知写入）、`harness/src/oi_core/budget.py`（有界撤销与保留 quota）、`harness/tools/local_chat_subagent.py` 与 `harness/tools/web_chat/subagents.py`。
+- **TLA+ 子代理进程生命周期**：`SubagentProcessLifecycle.tla/.cfg`，检查 worker 启动闸门、OS containment、父侧 fencing、worker/后代回收与关闭进展，对应 `harness/src/oi_core/tasks/process_worker.py`。
+- **TLA+ 有界事件流背压**：`BackpressureFeed.tla/.cfg`，对应 `harness/src/oi_core/engine/streaming.py` 的 `BoundedEventFeed`；常量为 `Capacity=2`、`HardLimit=3`、`CreditWindow=1`、`MaxItems=3`，检查 `TypeOK`、`CriticalNeverDropped`、`TakenNotQueued`、`OverflowImpliesClosed`、`QueueBound` 与 `ClosedSticky`、`OverflowSticky`、`NoPublishAfterClose`，`CHECK_DEADLOCK FALSE`。
+- **TLA+ 边界检查点**：`BoundaryCheckpoint.tla/.cfg`，对应 `harness/src/oi_core/engine/loop.py` 的 `_run`、`_check_tool_result_boundary`、`_inject_boundary_prompts`、`_run_tool_batch` 与 `harness/src/oi_core/orchestration/mailbox.py` 的路由；常量 `MaxTurns=3`，检查 `InvCheckpointAtMostOnce`、`InvStatusAllowed`、`InvCancelledOnlyAfterInterrupt`、`InvCompletedOnlyWithoutInterrupt` 与 `LivenessInterruptTakesEffect`，`CHECK_DEADLOCK TRUE`。
+- **TLA+ 压缩层级与熔断**：`CompactionTiers.tla/.cfg`，对应 `harness/src/oi_core/context/_core.py`、`plan_mode` 与 compaction levels 的 C7/C8 触发矩阵和 auto circuit breaker；常量 `MaxFailures=3`，检查 `TypeOK`、`AutoNotOpen`、`BreakerThreshold`、`FailuresBounded`、`TierExclusive`。
+- **TLA+ 事件流生命周期**：`EventStreamLifecycle.tla/.cfg`，对应 `harness/src/oi_core/engine/streaming.py` 的 `RunEventStream`；常量 `MaxEmit=3`，检查 `TypeOK` 与 `PausedStable`、`NoEventsAfterTerminal`、`ConsumeOnlyRunning`、`ClosedAbsorbing`、`FinishedEventuallyCloses`，`CHECK_DEADLOCK FALSE`。
 - **TLA+ plan 生命周期**：`PlanLifecycle.tla/.cfg`，对应 C13/C17 plan gate、replan 与 stagnation exit；常量 `MaxReplan=2`、`MinGap=2`、`Stagnation=2`、`Failures=2`、`MaxFailures=3`、`TurnCap=8`，检查 `TypeOK`、`NoPlanWrite`、`ApprovalGate`、`ReplanCap`、`ReplanGap`、`StagnationStops`。
-- **TLA+ 递归子代理准入**：`RecursiveGuard.tla/.cfg`，对应 `oi_core/tasks/kernel.py` 的 `MAX_NESTING_DEPTH`、`MAX_CONCURRENT_CHILDREN` 与 `reserve_child` 限额拒绝；常量 `MaxDepth=2`、`MaxConcurrent=2`、`MaxRejected=4`，检查 `TypeOK`、`DepthBounded`、`ActiveBounded`、`NoNegative`、`RejectStutters`。
-- **TLA+ 流式工具执行**：`StreamingToolExecutor.tla/.cfg`，对应 `oi_core/engine/streaming.py` 的四阶段执行与 tombstone；常量 `N=3`，检查 `TypeOK`、`ExclusiveOutput`、`ResultOnlyFromCompleted`、`NotReadyNotEmitted` 与 `PrefixOrder`、`EmittedFrozen`，`CHECK_DEADLOCK FALSE`。
+- **TLA+ 递归子代理准入**：`RecursiveGuard.tla/.cfg`，对应 `harness/src/oi_core/tasks/kernel.py` 的 `MAX_NESTING_DEPTH`、`MAX_CONCURRENT_CHILDREN` 与 `reserve_child` 限额拒绝；常量 `MaxDepth=2`、`MaxConcurrent=2`、`MaxRejected=4`，检查 `TypeOK`、`DepthBounded`、`ActiveBounded`、`NoNegative`、`RejectStutters`。
+- **TLA+ 流式工具执行**：`StreamingToolExecutor.tla/.cfg`，对应 `harness/src/oi_core/engine/streaming.py` 的四阶段执行与 tombstone；常量 `N=3`，检查 `TypeOK`、`ExclusiveOutput`、`ResultOnlyFromCompleted`、`NotReadyNotEmitted` 与 `PrefixOrder`、`EmittedFrozen`，`CHECK_DEADLOCK FALSE`。
 - **TLA+ 环境 epoch 与结论失效**：`EpochLifecycle.tla/.cfg`，检查重置/实例变更后 epoch 单调、旧结论不再 active、旧签名不进 avoid 集、平台 flag 回执不被降级，对应 `harness/src/adapters/ctf/ctf_router/board.py`（`_bump_epoch`、`reset_challenge_progress`、`add_fact`）与 `handoff.py`（`build_dossier`）。
 - **TLA+ 周期审查员与平台回执**：`ReviewerPass.tla/.cfg`，检查 reviewer 只能降级结论、不能创建或撤销平台 solved、epoch 不回退，对应 `board.py`（`mark_fact_reverify`、`add_fact`）与 `supervisor.py`（`_reviewer_pass`、`_apply_reviewer_advice`）。
-- **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `oi_core/storage/_core.py` 与 `oi_core/storage/archive.py`。
-- **Alloy adapter 引用**：`AdapterContract.als`，对应 `oi_core/adapter_registry.py`、`oi_core/adapter_contract.py`、`oi_core/capabilities.py`、`oi_core/tools/_core.py`、`oi_core/policy/_core.py` 与 `oi_core/tasks/protocol.py`。
+- **Alloy 账本引用**：`LedgerIntegrity.als`，对应 `harness/src/oi_core/storage/_core.py` 与 `harness/src/oi_core/storage/archive.py`。
+- **Alloy adapter 引用**：`AdapterContract.als`，对应 `harness/src/oi_core/adapter_registry.py`、`harness/src/oi_core/adapter_contract.py`、`harness/src/oi_core/capabilities.py`、`harness/src/oi_core/tools/_core.py`、`harness/src/oi_core/policy/_core.py` 与 `harness/src/oi_core/tasks/protocol.py`。
 - **Alloy epoch 事实引用**：`EpochFacts.als`，对应 `harness/src/adapters/ctf/ctf_router/contracts.py` 的 `Fact`/`Intent` 字段与 `board.add_fact` 的证据校验、`handoff.build_dossier` 的 avoid 过滤。
-- **Alloy 经验卡来源**：`SkillCardProvenance.als`，对应 `tools/trace2skill.py` 的 `cluster`/`gate`/`rule_validate`/`write_incoming`。
-- **Alloy 靶机寻址契约**：`TargetRegistry.als`，对应 `adapters/awd/targets.py` 与 `adapters/awd/primitives.py` 的 I5a 契约。
+- **Alloy 经验卡来源**：`SkillCardProvenance.als`，对应 `harness/tools/trace2skill.py` 的 `cluster`/`gate`/`rule_validate`/`write_incoming`。
+- **Alloy 靶机寻址契约**：`TargetRegistry.als`，对应 `harness/src/adapters/awd/targets.py` 与 `harness/src/adapters/awd/primitives.py` 的 I5a 契约。
 - **Alloy 生命周期快照**：`LifecycleSnapshot.als`，对应 `harness/src/oi_core/contracts.py` 的 `LifecycleState` 15 个状态、`_LIFECYCLE_EDGES` 与 `RunStateSnapshot`；断言 `NonTerminalHasExit`、`TerminalAbsorbs`、`CancellingOnlyToCancelled`、`NextRespectsEdge`、`TerminalSnapshotStops`、`VersionStrictlyIncreases`、`NoSnapshotCycle`，均为 `for 5 but 5 Int`，run 为 `ProgressSample`（`Queued->Preparing->ModelPending->ModelStreaming` 示例）。
-- **Alloy span 树完整性**：`SpanTree.als`，对应 `harness/src/oi_core/observability/spans.py` 与 `engine/runtime.py`；断言 `EveryNonRootHasParent`、`ParentSharesTrace`、`NoCycles`、`ReachableFromRoot`、`UniqueRoot`，scope 6，run 为 `NestedSample`。
+- **Alloy span 树完整性**：`SpanTree.als`，对应 `harness/src/oi_core/observability/spans.py` 与 `harness/src/oi_core/engine/runtime.py`；断言 `EveryNonRootHasParent`、`ParentSharesTrace`、`NoCycles`、`ReachableFromRoot`、`UniqueRoot`，scope 6，run 为 `NestedSample`。
 
 ## 近期内核改动不变量登记
 

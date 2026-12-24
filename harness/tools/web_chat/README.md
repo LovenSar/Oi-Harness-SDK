@@ -330,16 +330,18 @@ Cherry 另将 `onError` 交给运行时，在 `await access.close()` 之后再�
 ## 本机 Router Worker 池只读观察
 
 `GET /api/router/status` 读取本机 `local_chat_router.read_status()` 的只读快照，
-按快照的 `max_workers` 投影 `worker-1` 起的 1–64 个槽位，接口仅在服务绑定回环
+按快照实际 `workers` 条目投影槽位，`max_workers` 等于条目数；接口仅在服务绑定回环
 地址时开放，不启动或控制 Router。投影只保留状态、角色、题号、intent、安全 ID、
 alive/PID、耗时、context tokens 与数值型 `summary.attempts/tool_calls`；原始命令、
-地址、聊天文本、路径、异常和未知字段会被省略。缺失槽、无快照和陈旧快照按安全
-默认五槽明确呈现。显式启用合成模式时，来源会显示为「本机合成夹具」。
+地址、聊天文本、路径、异常和未知字段会被省略。无快照、快照不可用或陈旧时返回空的
+槽位视图，不合成默认槽位。只有显式启用 `--worker-smoke` 合成夹具时，才固定投影
+五个槽位，且 `source` 为 `worker_smoke`。
 
-界面不再为它保留独立页签：顶栏目标选择器展开后，槽位以「Router 槽位（只读）」
-分组列出（状态 + 耗时）；接口返回 404 时整个分组不出现，不留空面板。这一组
-槽位属于 CTF Router，与 `subagent` 派生的 worker 进程不是同一回事，只有后者
-可以点进去看对话、轨迹、日志与状态。
+界面不保留独立页签：顶栏目标选择器展开后，普通 Router 槽位以「Router Worker」
+分组列出（状态、题号与耗时），`reserve` 和 `not_started` 槽位不列出；接口返回
+404 时整个分组不出现，不留空面板。普通 Router 槽位可选择，选中后以只读模式查看
+对话、轨迹、日志与状态。这一组槽位属于 CTF Router，与 `subagent` 派生的 worker
+进程不是同一回事。
 
 ## 显式本地合成模式
 

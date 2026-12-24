@@ -1,15 +1,8 @@
+<!-- status: raw -->
+
 # <案例标题>
 
-- id: <category>/<subcategory>/<slug>
-- category: solve | authoring | awd | binary
-- subcategory: <二级目录>
-- title: <短标题>
-- source: <相对路径/URL/CVE/ATT&CK/CWE 编号>
-- tags: <CVE/CWE/ATT&CK/产品/框架/漏洞类>
-- status: raw | inferred | verified | refuted | deprecated
-- confidence: 0.0-1.0
-- related: <跨类稳定 id>
-- captured_at: <采集时间>
+可选的 YAML frontmatter 可写 `category`、`title`、`name`、`aliases`、`tags` 和 `description`。文档 ID 和来源路径由构建器生成；`status` 取上面的 `raw`、`inferred` 或 `verified` HTML 注释。
 
 ## 对象
 这道题/这个案例/这个漏洞是什么；目标服务、组件、版本、问题列表。

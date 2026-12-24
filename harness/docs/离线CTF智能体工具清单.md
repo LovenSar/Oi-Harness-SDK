@@ -2,6 +2,8 @@
 
 用于把 Oi-CTF-Harness 打包成可在断网状态下完成 CTF 题目的镜像。
 
+> 口径说明：本文是离线环境的规划盘点与选型参考，不是当前可执行制品清单。当前打包产物、版本和校验值以 `harness/tools/vendor/CTF_Agents_Tools/toolkit.json`、`MANIFEST.json` 与各方向 README 为准。现行 toolkit 按 `00-base` 加 `01-misc` 至 `10-blockchain` 组织，不单列 Executable 方向；默认形态是 Ubuntu 22.04 x86_64 工具目录加可选的 Windows 逆向虚拟机；Docker 目标镜像单独预拉，不随工具目录分发；JDK、Python、SageMath、Ghidra、IDA 等版本以 vendor 文档为准。
+
 ## 0 这份清单怎么用
 
 - 方向划分沿用 ctf-wiki 现行的 11 个技术方向（Misc、Crypto、Web、Assembly、Executable、Reverse、Pwn、AI、Android、ICS、Blockchain），另加 L0 系统底座与 L1 智能体运行时两层。

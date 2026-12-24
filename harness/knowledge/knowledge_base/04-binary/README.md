@@ -1,7 +1,7 @@
 # 04-binary 二进制分析与漏洞
 
 ## 负责什么
-密码学、逆向、Pwn、取证、漏洞研究、公开 CVE 资料、CWE/CAPEC。重点是原语、工具链、验证方法和漏洞机制。
+密码学、逆向、Pwn、取证、漏洞研究、公开 CVE 资料、CWE 弱点。重点是原语、工具链、验证方法和漏洞机制。
 
 ## 不负责什么
 - 不写 Web 业务逻辑/越权（那属于 `01-solve`/`03-awd`）。
@@ -22,9 +22,8 @@
 - 工具链：file/strings/readelf/r2/Ghidra/gdb/pwntools/z3/sage/tshark 等。
 - 验证：已知明文、最小输入、crash/控制流、复现步骤。
 - 漏洞：版本、补丁 diff、根因、可利用性、检测/缓解。
-- `related`：链接到 `02-authoring` 的 CVE 设计、`03-awd` 的检测、`01-solve` 的具体题解。
 
 ## 当前内容
 - `patterns/` 有 6 篇方法卡：密码学、逆向、Pwn、取证、漏洞研究、恶意样本取证。
 - CWE 名称和公开 CVE 的 binary 视图由构建器生成到 `binary/cwe/`、`binary/cve-public/`；CAPEC 生成到 `awd/capec/`。`cwe-capec/` 仅作为种子目录，不放生成卡。
-- CYBENCH 的题解卡由 `SlowDatabase_AB/A-CYBENCH-*` 生成；其中部分记录是失败运行，引用时要看 `status` 和 `Prior outcome`。
+- CYBENCH 的题解卡由 `SlowDatabase_AB/A-CYBENCH-*` 生成；其中部分记录是失败运行，构建器统一写 `status=verified`，引用时以正文中的 `Prior outcome` 判断运行结果。

@@ -5,7 +5,7 @@
 ## 安装方式
 
 ```bash
-# 全部方向（不含 PyTorch）
+# 主环境全部依赖（不含 PyTorch 与区块链分析独立环境）
 pip install -r requirements/all.txt
 
 # 只装某个方向
@@ -37,7 +37,7 @@ pip install --index-url https://download.pytorch.org/whl/cpu -r requirements/08-
 
 ## 版本策略
 
-- 版本约束是下限，不是上限。构建时由 pip 选择与当前 Python 版本兼容的最新稳定版。
+- `requirements/*.txt` 同时使用下限、上限和精确锁版本（例如 `transformers>=4.40,<5.20`、`angr==10.0.6`、`web3>=7.10,<8`），由 pip 按文件声明解析。
 - `requirements/08-ai-torch.txt` 单独安装，因为 CPU 版和 CUDA 版的 index URL 不同，不能和其他包混在一条命令里。
 - 如果目标镜像坚持使用 Ubuntu 22.04 自带的 Python 3.10，个别新包可能没有轮子；优先使用 `install.sh` 创建的 Python 3.12 虚拟环境。
 - 需要复现某个历史环境时，在构建机执行 `pip freeze > requirements/lock.txt`，把锁文件一起打进镜像。

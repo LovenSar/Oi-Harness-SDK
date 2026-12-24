@@ -7,7 +7,6 @@ providers:
   - id: python:provider.py
     label: oi-cli
     config:
-      pythonExecutable: python
       timeoutSeconds: 300
 
 tests:
