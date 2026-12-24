@@ -123,3 +123,33 @@ def test_legacy_selection_and_bad_steps(tmp_path):
         assert select_skills(task, tmp_path) == [("label", "t"*3000)]
         card = select_skill_cards(task, tmp_path)[0]
         assert len(card.body) == 3500 and card.invalid_steps is invalid
+
+
+def test_micro_compaction_preserves_card_in_one_request_only():
+    history = [{"role":"system", "content":"base"}, {"role":"user", "content":"test"}]
+    for i in range(6):
+        history.extend([{"role":"assistant", "content":"step"},
+                        {"role":"tool", "tool_call_id":str(i), "content":"x" * 200}])
+    events = []
+    adapter = Script()
+    run = AgentRuntime(adapter, Executor(), history, policy=AllowAllPolicy(), max_turns=2,
+                       skills=[SkillCard("report", "transient-label")],
+                       hooks=RuntimeHooks(on_event=events.append),
+                       micro_compact_min_chars=1, micro_compact_keep_recent=4)
+    result = run.run()
+    proof = next(e.payload for e in events if e.kind == "skill_injected")
+    assert proof["compacted"] and proof["present"]
+    assert str(adapter.views).count("transient-label") == 1
+    assert "transient-label" not in str(result.messages)
+
+
+def test_no_injected_event_when_window_blocks_request():
+    adapter, events = Script(), []
+    run = AgentRuntime(adapter, Executor(), [{"role":"user", "content":"task"}],
+                       policy=AllowAllPolicy(), max_turns=1, context_window_tokens=1024,
+                       skills=[SkillCard("report", "x" * 2500)],
+                       hooks=RuntimeHooks(on_event=events.append))
+    run.run()
+    assert not adapter.views
+    assert any(e.kind == "skill_selected" for e in events)
+    assert not any(e.kind == "skill_injected" for e in events)

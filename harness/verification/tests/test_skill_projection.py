@@ -87,3 +87,21 @@ def test_unconfirmed_call_excluded(tmp_path):
 def test_legacy_runs(tmp_path):
     run = view(tmp_path, cards=[])
     assert run["skills"] == run["turns"][0]["skills"] == []
+
+
+def test_read_and_write_same_path_count_once(tmp_path):
+    from harness.tools.web_chat.server import WEB_TOOL_SPECS
+    s = view(tmp_path, read("1", "a.txt"),
+             ToolCall("2", "write_file", {"path": "a.txt", "content": "demo"}),
+             ToolCall("3", "list_dir", {"path": "folder"}),
+             tool_specs=WEB_TOOL_SPECS)["skills"][0]
+    scope = s["scope"]
+    assert scope["object_count"] == 2 and scope["succeeded"] == 3
+    assert scope["read"] == scope["write"] == scope["list"] == 1
+
+
+def test_replaced_target_counts_only_actual_arguments(tmp_path):
+    hook = RuntimeHooks(before_tool=lambda ctx: ToolHookDecision(True, arguments={"path":"b.txt"}))
+    s = view(tmp_path, read("1", "a.txt"), hooks=hook)["skills"][0]
+    assert s["scope"]["objects"][0]["name"] == "b.txt"
+    assert s["depth"] == 0 and s["covered"] == 2
