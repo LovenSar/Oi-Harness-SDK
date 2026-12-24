@@ -83,6 +83,19 @@ from .hooks import (
     run_command_hook,
 )
 
+# Both hook workers and synchronous listeners may publish a child probe.
+_observer = threading.local()
+
+
+def _notify_observer(callback, event: RuntimeEvent):
+    previous = getattr(_observer, "event", None)
+    _observer.event = event
+    try:
+        return callback(event)
+    finally:
+        _observer.event = previous
+
+
 class ModelAdapter(Protocol):
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse: ...
 
@@ -388,7 +401,8 @@ class RuntimeHooks:
                    or self.hook_timeout_seconds)
         try:
             result = invoke_hook_with_timeout(
-                lambda: hook(*args), timeout_seconds=timeout)
+                lambda: _notify_observer(hook, args[0]) if event == "on_event" else hook(*args),
+                timeout_seconds=timeout)
         except Exception as exc:
             return False, None, exc
         if event not in self._decision_slots:

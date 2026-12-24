@@ -47,6 +47,7 @@ from ..tools._core import ToolSpec, validate_spec_call
 # 先看 observability.event_policy 的关键清单，再兜底运行结束标记。
 _EXTRA_CRITICAL_KINDS: frozenset[str] = frozenset({
     "run_summary", "model_blocked", "run_stopped",
+    "message_tombstoned", "message_committed", "tool_batch_summary",
 })
 
 

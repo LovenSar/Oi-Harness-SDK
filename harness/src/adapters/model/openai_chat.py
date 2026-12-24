@@ -1060,7 +1060,12 @@ class OpenAIChatAdapter:
                 raise
 
     def _emit_delta(self, stream: str, text: str) -> None:
-        if self.on_delta is None or not text:
+        if not text:
+            return
+        # Both Chat and Messages adapters use this path. Standalone users
+        # retain their optional callback, SDK clients subscribe once.
+        _emit_model_event("text_delta" if stream == "content" else "reasoning_delta", text=text)
+        if self.on_delta is None:
             return
         try:
             self.on_delta(stream, text)
@@ -1164,6 +1169,7 @@ class OpenAIChatAdapter:
                         retryable=False,
                         request_attempts=empty_attempt + 1,
                     )
+                _emit_model_event("stream_reset")
                 working_messages = list(working_messages) + [{
                     "role": "user",
                     "content": EMPTY_RESPONSE_RECOVERY,
@@ -1327,7 +1333,6 @@ class OpenAIChatAdapter:
                         text_parts.append(str(content))
                         emitted_partial = True
                         self._emit_delta("content", str(content))
-                        _emit_model_event("text_delta", text=str(content))
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     if reasoning:
                         if first_chunk_at is None:
@@ -1335,7 +1340,6 @@ class OpenAIChatAdapter:
                         reasoning_parts.append(str(reasoning))
                         emitted_partial = True
                         self._emit_delta("reasoning", str(reasoning))
-                        _emit_model_event("reasoning_delta", text=str(reasoning))
                     for item in delta.get("tool_calls") or []:
                         if not isinstance(item, Mapping):
                             continue

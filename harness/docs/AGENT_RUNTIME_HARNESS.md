@@ -89,6 +89,14 @@
 
 检查点记录轮次、消息位置、预算、待审批和未完成工具调用。`SQLiteRuntimeStore` 提供恢复计划查询，`TaskDriver` 在 `resume=True` 时先检查未完成调用和待审批状态，再决定是否装配运行时。存储层保证条件写入、代次切换、工具调用状态迁移和审批记录在一个事务边界内完成。存储实现本身不执行领域动作，领域影响由适配器和工具执行器负责。
 
+## SDK 展示事件
+
+对 RunEventStream 中的 RuntimeEvent 调用 `oi_core.presentation.present(event)`。按返回的类型分派，未知或格式错误的事件返回 None。诊断及扩展仍可使用原始事件。只消费一路增量，避免同时订阅适配器回调和 SDK 增量产生重复文本。
+
+按 MessageDelta.message_id 暂存正文和推理，MessageCommitted 确认该草稿，MessageTombstone 仅撤销同 ID 草稿。工具调用按 call_id 关联。BatchSummary 在一批工具结果写入历史后生成，只汇总名称、数量与状态，不包含工具正文，不进入模型上下文。它不能替代工具结果或审批。
+
+实时展示按事件 sequence 排序。控制事件写日志失败时可收到 persisted=false，日志游标与实时序号不同时查看 journal_sequence。RunSummary 用于展示，最终运行结果仍从 stream.result() 获取。
+
 ## 测试入口
 
 运行时契约的回归和属性测试位于 `harness/verification/tests/`，主要文件包括 `test_agent_runtime.py`、`test_agent_runtime_engine.py`、`test_task_driver.py`、`test_package_boundaries.py` 和 `test_arch_guard.py`。在仓库根目录执行 `python -m pytest harness/verification/tests -q`。离线验收使用 `python -B -m harness.tools.offline_acceptance`，它使用合成模型和工具覆盖运行时、工具执行、检索、规划、合作、验证、证据链和长期状态八个等级。真实模型与平台验证不包含在这两个入口中。

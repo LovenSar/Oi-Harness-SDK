@@ -21,6 +21,7 @@ from ..context import (
 )
 from ..context._core import payload_utf8_bytes
 from ..transport.json_codec import dumps
+from ..presentation import batch_payload
 from ..tools import ToolEffect
 from ..contracts import (
     MAX_CALLS_PER_RESPONSE,
@@ -621,6 +622,7 @@ class RunLoopMixin:
             # 最后一道防线：循环内的分类处理覆盖模型/工具/钩子异常，但注入实现
             # 抛错或内核自身协议错误仍可能穿透。run() 的契约是返回 RunResult，
             # 不能把异常直接甩给调用方。
+            self._finish_draft("runtime_error")
             return self._crash_result(exc)
         finally:
             if timer is not None:
@@ -931,9 +933,10 @@ class RunLoopMixin:
                     break
             action, response, model_elapsed, attempts = self._request_model_turn(
                 request_messages, request_output_tokens, token_reservation, totals)
-            if action == "continue":
-                continue
-            if action == "break":
+            if action in {"continue", "break"}:
+                self._finish_draft("request_abandoned")
+                if action == "continue":
+                    continue
                 break
             if action != "reply" or response is None:
                 raise RuntimeError("invalid model transition")
@@ -942,6 +945,8 @@ class RunLoopMixin:
                 response, model_elapsed, attempts, request_messages,
                 request_output_tokens, context_output_limit,
                 calls_seen, results_seen, invocation_ids, totals)
+            # Only a response committed to history may retain its draft.
+            self._finish_draft("response_rejected")
             if outcome is NextAction.STOP:
                 break
             if outcome is not NextAction.CONTINUE:
@@ -995,6 +1000,10 @@ class RunLoopMixin:
         if not history and response.text and not calls and not response.blocked:
             history = ({"role": "assistant", "content": response.text},)
         self._append(history)
+        if response.blocked or (not history and not calls):
+            self._finish_draft("response_unavailable")
+        else:
+            self._finish_draft()
         prefix = self.answer_text if self._continuing_text and not calls else ""
         self.answer_text = prefix + (response.text or "") if not calls else ""
         self._continuing_text = will_continue and not calls
@@ -1253,6 +1262,7 @@ class RunLoopMixin:
                 )
             except BaseException:
                 # 请求失败（取消/断流/协议错）：本请求提前起跑的只读工具一律废弃。
+                self._finish_draft("model_request_failed")
                 self._discard_prestarted_tools("model_request_failed")
                 self._current_assembler = None
                 raise
@@ -1487,9 +1497,8 @@ class RunLoopMixin:
             or self.request_budget.max_tokens is not None
             or self.context_window_tokens is not None
             or self.deadline is not None)
-        uses_request_context = (
-            callable(contextual_complete)
-            and (apply_context_controls or self._diagnostics_enabled))
+        # Stream delivery is independent of diagnostic telemetry.
+        uses_request_context = callable(contextual_complete)
         tracks_request_budget = (uses_request_context
                                 and (self.request_budget.max_attempts is not None
                                      or self.request_budget.max_tokens is not None))
@@ -1999,6 +2008,7 @@ class RunLoopMixin:
         if action == "break":
             return NextAction.STOP, status, error, error_kind, needs_followup
         self._append(result_messages)
+        self._emit("tool_batch_summary", **batch_payload(results))
         apply_modifiers = getattr(self, "_apply_tool_context_modifiers", None)
         if callable(apply_modifiers):
             modifier_messages = apply_modifiers(calls, results)

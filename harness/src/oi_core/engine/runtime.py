@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 import threading
@@ -63,6 +63,8 @@ from .adapters import (
     RuntimeHooks,
     RuntimeJournal,
     ToolExecutor,
+    _notify_observer,
+    _observer,
     _context_output_limit,
     _estimate_request_tokens,
 )
@@ -773,6 +775,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self.policy = policy if policy is not None else CapabilityPolicy(frozenset())
         self.workspace = workspace
         self._sequence = 0
+        self._last_live_sequence = 0
         # B14：span 全链路。根 span 覆盖整次运行，模型/工具各自开子 span；
         # 事件默认携带当前线程栈顶 span_id，跨线程工具执行在入口显式开子 span。
         self._span_local = threading.local()
@@ -783,6 +786,11 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         # 并发 emit 时 sequence、缓冲队列、丢弃计数和错误标记必须原子协同，
         # 仅在内存态更新时持锁；落盘与钩子回调始终在锁外执行，避免把 IO 带进临界区。
         self._event_lock = threading.RLock()
+        self._publish_gate = threading.Condition(self._event_lock)
+        self._publishing = False
+        self._observed_event: RuntimeEvent | None = None
+        self._observer_probes: list[tuple[str, dict[str, Any]]] = []
+        self._draining_probes = False
         # 事件监听器：绕过带超时的钩子线程池，按发射顺序同步回调（RunEventStream
         # 用它做拉式背压）；单个监听器抛错不影响运行。只在 _emit 的锁外调用。
         self._event_listeners: list[Callable[[RuntimeEvent], None]] = []
@@ -818,6 +826,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         self._batch_cancel: threading.Event | None = None
         # E1 流式（A10/A11）：当前请求的增量装配器、输入已完整并提前起跑的
         # 只读工具槽位，以及复用的流式工具执行器。
+        self._draft_id: str | None = None
+        self._draft_number = 0
         self._current_assembler: IncrementalResponseAssembler | None = None
         self._prestarted_tools: dict[str, dict[str, Any]] = {}
         self._stream_executor: StreamingToolExecutor | None = None
@@ -887,6 +897,24 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             self._stream_executor = executor
         return executor
 
+    def _draft(self) -> str:
+        # A provider can replay several attempts inside a single turn.
+        if self._draft_id is None:
+            self._draft_number += 1
+            self._draft_id = f"{self.run_id}:{self._draft_number}"
+        return self._draft_id
+
+    def _finish_draft(self, reason: str | None = None) -> None:
+        message_id, self._draft_id = self._draft_id, None
+        if message_id is None:
+            return
+        if reason is None:
+            self._emit("message_committed", message_id=message_id)
+        else:
+            self._emit("message_tombstoned", message_id=message_id, reason=reason)
+        # Deliver buffered deltas before the response hook renders the final text.
+        self._flush_event_buffer()
+
     def _on_model_stream_event(self, event: ModelEvent) -> None:
         """适配器流式回调入口：把原始增量喂给当前装配器。"""
         if not isinstance(event, ModelEvent):
@@ -895,6 +923,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             assembler = self._current_assembler
             if assembler is not None:
                 assembler.reset()
+            self._finish_draft("stream_reset")
             self._discard_prestarted_tools("stream_reset")
             self._emit("model_stream_reset")
             return
@@ -923,9 +952,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         """装配器规范化事件出口：发运行时事件，tool_ready 时尝试提前起跑。"""
         payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
         if event.kind == "text_delta":
-            self._emit("model_text_delta", text=event.text)
+            self._emit("model_text_delta", message_id=self._draft(), text=event.text)
         elif event.kind == "reasoning_delta":
-            self._emit("model_reasoning_delta", text=event.text)
+            self._emit("model_reasoning_delta", message_id=self._draft(), text=event.text)
         elif event.kind == "tool_delta":
             phase = str(payload.get("phase") or "")
             if phase == "error":
@@ -934,7 +963,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                            name=str(payload.get("name") or ""),
                            error=str(payload.get("error") or "")[:500])
             else:
-                self._emit("model_tool_call_delta",
+                self._emit("model_tool_call_delta", message_id=self._draft(),
                            call_id=str(payload.get("id") or ""),
                            name=str(payload.get("name") or ""),
                            phase=phase,
@@ -1313,6 +1342,45 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             pass
 
     def _emit(self, kind: str, **payload: Any) -> None:
+        parent = getattr(_observer, "event", None)
+        if parent is not None and parent.run_id == self.run_id:
+            # One generation only. A timed-out observer must not inject a
+            # stale probe into a subsequent delivery or wait on its caller.
+            with self._event_lock:
+                if self._draining_probes or parent is not self._observed_event:
+                    self._dropped_events += 1
+                else:
+                    self._observer_probes.append((kind, payload))
+            return
+        self._publish(kind, payload)
+
+    def _flush_event_buffer(self) -> None:
+        self._publish(None, {})
+
+    def _publish(self, kind: str | None, payload: dict[str, Any]) -> None:
+        # Serialize assignment through delivery, not just sequence allocation.
+        # Producers backpressure here. No mutex is held during IO or callbacks.
+        with self._publish_gate:
+            self._publish_gate.wait_for(lambda: not self._publishing)
+            self._publishing = True
+        try:
+            if kind is None:
+                self._flush_pending()
+            else:
+                self._record_event(kind, **payload)
+            if self._observer_probes:
+                self._draining_probes = True
+                for probe, fields in self._observer_probes:
+                    self._record_event(probe, **fields)
+                self._flush_pending()
+        finally:
+            with self._publish_gate:
+                self._observer_probes.clear()
+                self._draining_probes = False
+                self._publishing = False
+                self._publish_gate.notify_all()
+
+    def _record_event(self, kind: str, **payload: Any) -> None:
         """Emit a runtime event; persistence follows the critical/non-critical policy.
 
         职责：构造事件并按事件级别决定落盘时机。前置：journal 满足 RuntimeJournal
@@ -1354,7 +1422,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             return
         if critical:
             # 关键事件：先刷出已缓冲的非关键事件，再直写；失败 fail-closed。
-            self._flush_event_buffer()
+            self._flush_pending()
             try:
                 event = self.journal.append_event(event)
             except Exception as exc:
@@ -1376,12 +1444,13 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 self._dropped_events += 1
                 if is_diagnostic_event(kind):
                     self._diagnostic_journal_drops += 1
+            self._deliver_unpersisted_control(event)
             return
         with self._event_lock:
             self._sequence = max(self._sequence, event.sequence)
         self._deliver_hook(event)
 
-    def _flush_event_buffer(self) -> None:
+    def _flush_pending(self) -> None:
         """Persist buffered non-critical events in one batch; failures degrade by count.
 
         职责：把缓冲的非关键事件一次性批量落库。无缓冲则直接返回。前置：journal 已
@@ -1404,6 +1473,8 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
                 self._dropped_events += len(pending)
                 self._diagnostic_journal_drops += sum(
                     is_diagnostic_event(event.kind) for event in pending)
+            for item in pending:
+                self._deliver_unpersisted_control(item)
             return
         if persisted:
             with self._event_lock:
@@ -1411,7 +1482,27 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         for event in persisted:
             self._deliver_hook(event)
 
+    def _deliver_unpersisted_control(self, event: RuntimeEvent) -> None:
+        # Losing the journal copy must not leave an invalid live draft visible.
+        if event.kind in {"message_tombstoned", "message_committed", "tool_batch_summary"}:
+            self._deliver_hook(replace(event, payload={**event.payload, "persisted": False}))
+
     def _deliver_hook(self, event: RuntimeEvent) -> None:
+        # A failed append did not reserve a database position. Keep live order
+        # monotone and retain the durable cursor when the two diverge.
+        if event.sequence <= self._last_live_sequence:
+            event = replace(event, sequence=self._last_live_sequence + 1,
+                            payload={**event.payload, "journal_sequence": event.sequence})
+        self._last_live_sequence = event.sequence
+        with self._event_lock:
+            self._observed_event = event
+        try:
+            self._notify_consumers(event)
+        finally:
+            with self._event_lock:
+                self._observed_event = None
+
+    def _notify_consumers(self, event: RuntimeEvent) -> None:
         try:
             self.hooks.call("on_event", event)
         except Exception:
@@ -1421,7 +1512,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
             listeners = tuple(self._event_listeners)
         for listener in listeners:
             try:
-                listener(event)
+                _notify_observer(listener, event)
             except Exception:
                 continue
 
