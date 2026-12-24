@@ -82,17 +82,7 @@ docker compose --profile build build --pull
 
 ## 5. CI 边界
 
-`.github/workflows/verify.yml` 包含以下任务。
-
-| 任务 | 触发器 | 内容 |
-| --- | --- | --- |
-| `offline` | push、pull request、手动 | 校验清单、安装依赖、运行 `arch_guard`、构建知识库并运行基准和消融、运行 `validate.py`、上传 `verification/` |
-| `oi-sdk-smoke` | push、pull request、手动 | 在仓库外安装并导入全部 `oi_core` 模块 |
-| `test` | push、pull request、手动 | 在 Ubuntu、macOS、Windows 上用 Python 3.11 运行两套 pytest |
-| `docker` | 手动且勾选 `docker_acceptance` | 校验清单后执行 `docker compose --profile build build --pull` |
-| `formal-specs` | 手动 | 下载校验后的 TLC 和 Alloy，检查 `harness/verification/specs/` 下的规格 |
-
-CI 不运行真实模型、真实平台或长时间负载。`docker` 任务只构建镜像，不启动容器，不生成运行验收报告。形式规格检查结果也不替代功能、恢复和负载验收。
+仓库当前不配置 CI 工作流，`.github/workflows/verify.yml` 已退役并从版本库删除。第 1 节命令需要在本地手动执行，仓库不提供自动触发、镜像构建或形式规格作业。需要持续集成时由部署环境自行编排，检查内容与本地一致。CI 不运行真实模型、真实平台或长时间负载，形式规格检查结果也不替代功能、恢复和负载验收。
 
 ## 6. 发布记录
 

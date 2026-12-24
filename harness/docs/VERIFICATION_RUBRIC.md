@@ -5,7 +5,7 @@
 ## 通用前提
 
 - 真模型端点默认是 `http://127.0.0.1:3425/v1`，模型默认是 `opencode-go/deepseek-v4.1-flash`。端点不可用时脚本记录原文并中止，不使用假模型替代。
-- 三项验证均不进入 `.github/workflows/verify.yml` 的默认离线任务，需要手动执行。
+- 三项验证均为手动执行，不进入自动离线任务；仓库当前不配置 CI 工作流。
 - 当前 `SQLiteRuntimeStore` 使用 WAL 和 `synchronous=NORMAL`，由 `harness/src/oi_core/storage/_core.py` 构造连接时设置。验证脚本不修改该设置。
 - 验证证据写入 `_temp/` 或命令行指定的运行目录。`_temp/` 不入库。历史报告不作为当前版本的验收结论。
 

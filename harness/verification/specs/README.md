@@ -3,7 +3,7 @@
 
 > **PR 1–7 对齐核查记录（2026-12-01）**：
 > - 运行时形式化模型现状：`RunRecovery.tla`、`TurnTermination.tla`、`LedgerIntegrity.als`（2026-11-26 / 11-29 实跑通过）与后续补充的 `SubtaskLifecycle.tla`（2026-11-30，`subtask-lifecycle-run.log`，30,577 states / 10,192 distinct states）、`AdapterContract.als`（2026-11-30，`alloy-adapter-contract.log`，8 项 check `UNSAT` / 2 项 witness `SAT`）继续对应 `oi_core/` 内核契约；PR 1–7 未更改上述状态机与账本不变量。
-> - 架构静态门禁与 CI 形式化作业：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与 CI 引用校验由 `tools/arch_guard.py` 在 `.github/workflows/verify.yml` 的 `offline` 作业中持续门禁；`formal-specs` 作业仅在 `workflow_dispatch` 触发，使用 Java 21，校验 SHA256 后以 `tla2tools-1.7.4.jar` 运行 14 个 TLC 模型（`RunRecovery`、`SubtaskLifecycle`、`SubagentBudgetLifecycle`、`SubagentBudgetRpcLifecycle`、`AsyncSubagentBridgeLifecycle`、`SubagentProcessLifecycle`、`TurnTermination`、`BoundaryCheckpoint`、`EventStreamLifecycle`、`BackpressureFeed`、`StreamingToolExecutor`、`PlanLifecycle`、`CompactionTiers`、`RecursiveGuard`），并以 `alloy-dist-6.2.0.jar` 运行 4 个 Alloy 模型（`AdapterContract`、`LedgerIntegrity`、`SpanTree`、`LifecycleSnapshot`），要求所有 `check` 输出以 `UNSAT` 结尾。`ToolFailureTermination`、`CompactionRequestLifecycle`、`EpochLifecycle`、`ReviewerPass` 四个 TLA 模型和 `EpochFacts`、`SkillCardProvenance`、`TargetRegistry` 三个 Alloy 模型未登记到该作业，可在本地通过 `harness/verification/specs/tools/*.jar` 手工复现。
+> - 架构静态门禁与形式化模型：PR 1–7 的内核隔离、零领域泄漏（`oi_core_isolation=0`、`oi_core_domain_leak=0`）、统一 `httpx`+`orjson` 传输（`raw_urlopen_ban=0`）、`agent_runtime` 冻结棘轮与引用校验由 `tools/arch_guard.py` 检查；仓库当前不配置 CI 工作流，模型统一在本地使用 Java 21 和 `harness/verification/specs/tools/*.jar` 手工复现，全部 18 个 TLA+ 与 8 个 Alloy 文件均可按本目录清单运行，要求所有 `check` 输出以 `UNSAT` 结尾。
 
 # specs 形式化模型说明
 
@@ -191,7 +191,7 @@ worker 崩溃后，剩余 child ceiling 全额计为未知用量并释放 reserv
 
 关系完整性由 `EpochFacts.als` 覆盖（`tools/alloy-epoch-facts.log`，solver sat4j，scope 5）：`ConclusionHasResolvableEvidence`、`NoStaleActiveConclusion`、`AvoidHoldsNoOldEpochRoute` 三条 check 全部 `UNSAT`；`SomeConclusionExists` 为 `SAT`（1/1），确认模型非空、不是靠空集放水。两条阴性对照分别去掉"结论必须带证据"与"avoid 由当前 epoch 派生"规则，对应 check 各变 `SAT`（1/1），其余断言不受影响。
 
-未接入 CI：`.github/workflows/verify.yml` 的 `formal-specs` 作业当前登记 14 个 TLC 模型与 4 个 Alloy 模型；`EpochLifecycle`、`ReviewerPass` 与 `EpochFacts` 不在该作业中，只在本地通过 `harness/verification/specs/tools/*` 手工复现。接入需同步 SHA256 校验清单与作业模型列表。
+未接入自动作业：仓库当前不配置 CI 工作流，全部 TLA+ 与 Alloy 模型均通过 `harness/verification/specs/tools/*` 在本地手工复现。
 
 ### REV：周期审查员与平台回执（D2）
 
@@ -584,7 +584,7 @@ cd harness/verification/specs
 3. **非 running 状态下崩溃**：`recovery.py` 只捞 `status='running'` 的陈旧 run；模型里 `Crash` 可在任意点发生，但 `Recover` 入口要求 run 仍为 `running`，`waiting_approval` / `needs_reconciliation` 状态下进程死亡的路径未单独建模。
 4. **领域与平台特质**：flag 形状、平台提交端点、回执语义等刻意不进模型；模型保持领域无关。
 5. **轮次终态的内部关联**：`TurnTermination` 把 `needs_followup` 抽象为同一个 `success` 动作，因此不区分“最终文本完成”与“工具批后需再走一轮”；`MaxTurns = 0` 的无上限语义也未建模。
-6. **其他形式化手段**：本目录使用 TLA+/TLC 检查并发与崩溃交错，使用 Alloy 检查关系约束；Hypothesis 属性测试位于 `harness/verification/tests/`。当前仓库没有 Dafny 模型或算法正确性证明，也没有为未登记 CI 的 TLA+ 与 Alloy 模型补写其他形式化对照。
+6. **其他形式化手段**：本目录使用 TLA+/TLC 检查并发与崩溃交错，使用 Alloy 检查关系约束；Hypothesis 属性测试位于 `harness/verification/tests/`。当前仓库没有 Dafny 模型或算法正确性证明，也没有为未纳入自动作业的 TLA+ 与 Alloy 模型补写其他形式化对照。
 
 ## 六、目录与文件清单
 
@@ -594,54 +594,54 @@ cd harness/verification/specs
 
 | 路径 | 职责 | 接入与证据 |
 |---|---|---|
-| `harness/verification/specs/RunRecovery.tla` | TLA+ 生命周期 / 崩溃 / 恢复模型 | CI `formal-specs` 登记；本地日志 `tools/tlc-run.log` |
+| `harness/verification/specs/RunRecovery.tla` | TLA+ 生命周期 / 崩溃 / 恢复模型 | 手工复现；本地日志 `tools/tlc-run.log` |
 | `harness/verification/specs/RunRecovery.cfg` | TLC 常量赋值、不变量与时序性质清单 | 随模型运行 |
-| `harness/verification/specs/TurnTermination.tla` | TLA+ 轮次内终态归集模型 | CI 登记；本地日志 `tools/tlc-turn-termination.log` |
+| `harness/verification/specs/TurnTermination.tla` | TLA+ 轮次内终态归集模型 | 手工复现；本地日志 `tools/tlc-turn-termination.log` |
 | `harness/verification/specs/TurnTermination.cfg` | TLC 常量赋值与不变量清单 | 随模型运行 |
-| `harness/verification/specs/SubtaskLifecycle.tla` | TLA+ 子任务账目与终态模型 | CI 登记；本地日志 `subtask-lifecycle-run.log` |
+| `harness/verification/specs/SubtaskLifecycle.tla` | TLA+ 子任务账目与终态模型 | 手工复现；本地日志 `subtask-lifecycle-run.log` |
 | `harness/verification/specs/SubtaskLifecycle.cfg` | 子任务不变量与终止性质清单 | 随模型运行 |
-| `harness/verification/specs/SubagentBudgetLifecycle.tla` | TLA+ 子代理预算生命周期模型 | CI 登记 |
+| `harness/verification/specs/SubagentBudgetLifecycle.tla` | TLA+ 子代理预算生命周期模型 | 手工复现 |
 | `harness/verification/specs/SubagentBudgetLifecycle.cfg` | 子代理预算不变量与终止性质清单 | 随模型运行 |
-| `harness/verification/specs/SubagentBudgetRpcLifecycle.tla` | TLA+ 子代理预算 RPC 生命周期模型 | CI 登记 |
+| `harness/verification/specs/SubagentBudgetRpcLifecycle.tla` | TLA+ 子代理预算 RPC 生命周期模型 | 手工复现 |
 | `harness/verification/specs/SubagentBudgetRpcLifecycle.cfg` | 子代理预算 RPC 不变量与终止性质清单 | 随模型运行 |
-| `harness/verification/specs/AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期与有界 journal 封口模型 | CI 登记 |
+| `harness/verification/specs/AsyncSubagentBridgeLifecycle.tla` | TLA+ 异步子代理桥生命周期与有界 journal 封口模型 | 手工复现 |
 | `harness/verification/specs/AsyncSubagentBridgeLifecycle.cfg` | 异步桥资源封口、未知副作用及 quota 保留不变量 | 随模型运行 |
-| `harness/verification/specs/SubagentProcessLifecycle.tla` | TLA+ 子代理进程生命周期模型 | CI 登记 |
+| `harness/verification/specs/SubagentProcessLifecycle.tla` | TLA+ 子代理进程生命周期模型 | 手工复现 |
 | `harness/verification/specs/SubagentProcessLifecycle.cfg` | 子代理进程生命周期不变量与终止性质清单 | 随模型运行 |
-| `harness/verification/specs/BoundaryCheckpoint.tla` | TLA+ 边界检查点模型 | CI 登记 |
+| `harness/verification/specs/BoundaryCheckpoint.tla` | TLA+ 边界检查点模型 | 手工复现 |
 | `harness/verification/specs/BoundaryCheckpoint.cfg` | 边界检查点不变量与活性性质清单 | 随模型运行 |
-| `harness/verification/specs/EventStreamLifecycle.tla` | TLA+ 事件流生命周期模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/EventStreamLifecycle.tla` | TLA+ 事件流生命周期模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
 | `harness/verification/specs/EventStreamLifecycle.cfg` | 事件流不变量与时序性质清单 | 随模型运行 |
-| `harness/verification/specs/BackpressureFeed.tla` | TLA+ 有界事件流背压模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/BackpressureFeed.tla` | TLA+ 有界事件流背压模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
 | `harness/verification/specs/BackpressureFeed.cfg` | 背压不变量与稳定性性质清单 | 随模型运行 |
-| `harness/verification/specs/StreamingToolExecutor.tla` | TLA+ 流式工具执行模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/StreamingToolExecutor.tla` | TLA+ 流式工具执行模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
 | `harness/verification/specs/StreamingToolExecutor.cfg` | 流式工具执行不变量与顺序性质清单 | 随模型运行 |
-| `harness/verification/specs/PlanLifecycle.tla` | TLA+ plan 生命周期模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/PlanLifecycle.tla` | TLA+ plan 生命周期模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
 | `harness/verification/specs/PlanLifecycle.cfg` | plan 生命周期不变量清单 | 随模型运行 |
-| `harness/verification/specs/CompactionTiers.tla` | TLA+ 压缩层级与熔断模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/CompactionTiers.tla` | TLA+ 压缩层级与熔断模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
 | `harness/verification/specs/CompactionTiers.cfg` | 压缩层级不变量清单 | 随模型运行 |
-| `harness/verification/specs/RecursiveGuard.tla` | TLA+ 递归子代理准入模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/RecursiveGuard.tla` | TLA+ 递归子代理准入模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
 | `harness/verification/specs/RecursiveGuard.cfg` | 递归子代理准入不变量清单 | 随模型运行 |
-| `harness/verification/specs/ToolFailureTermination.tla` | TLA+ 工具失败闸门模型 | 未登记 CI；本地 TLC 历史结果见前文 |
+| `harness/verification/specs/ToolFailureTermination.tla` | TLA+ 工具失败闸门模型 | 手工复现；本地 TLC 历史结果见前文 |
 | `harness/verification/specs/ToolFailureTermination.cfg` | 工具失败闸门不变量清单 | 随模型运行 |
-| `harness/verification/specs/CompactionRequestLifecycle.tla` | TLA+ 压缩请求 / 预算生命周期模型 | 未登记 CI；本地 TLC 历史结果见前文 |
+| `harness/verification/specs/CompactionRequestLifecycle.tla` | TLA+ 压缩请求 / 预算生命周期模型 | 手工复现；本地 TLC 历史结果见前文 |
 | `harness/verification/specs/CompactionRequestLifecycle.cfg` | 压缩预算不变量清单 | 随模型运行 |
-| `harness/verification/specs/EpochLifecycle.tla` | TLA+ 环境 epoch 与结论失效模型 | 未登记 CI；本地日志 `tools/tlc-epoch-lifecycle.log` |
+| `harness/verification/specs/EpochLifecycle.tla` | TLA+ 环境 epoch 与结论失效模型 | 手工复现；本地日志 `tools/tlc-epoch-lifecycle.log` |
 | `harness/verification/specs/EpochLifecycle.cfg` | D1 六条不变量清单（EPO-01 – EPO-06） | 随模型运行 |
-| `harness/verification/specs/ReviewerPass.tla` | TLA+ 周期审查员与平台回执模型 | 未登记 CI；本地日志 `tools/tlc-reviewer-pass.log` |
+| `harness/verification/specs/ReviewerPass.tla` | TLA+ 周期审查员与平台回执模型 | 手工复现；本地日志 `tools/tlc-reviewer-pass.log` |
 | `harness/verification/specs/ReviewerPass.cfg` | D2 四条不变量与一条时序性质（REV-01 – REV-05） | 随模型运行 |
 
 ### 6.2 Alloy 模型
 
 | 路径 | 职责 | 接入与证据 |
 |---|---|---|
-| `harness/verification/specs/AdapterContract.als` | Alloy adapter / 能力 / 工具 / 授权引用模型 | CI 登记；本地日志 `alloy-adapter-contract.log` |
-| `harness/verification/specs/LedgerIntegrity.als` | Alloy 表间引用完整性模型 | CI 登记；本地日志 `tools/alloy-run.log` 与回执 `tools/alloy-ledger-receipt.json` |
-| `harness/verification/specs/LifecycleSnapshot.als` | Alloy 生命周期快照与状态转移模型 | CI 登记；本地记录见 `tools/local_run_log.txt` |
-| `harness/verification/specs/SpanTree.als` | Alloy span 树完整性模型 | CI 登记；本地日志 `tools/alloy-span-tree.log` 与 `tools/local_run_log.txt` |
-| `harness/verification/specs/EpochFacts.als` | Alloy fact / intent / epoch / evidence 引用完整性模型 | 未登记 CI；本地日志 `tools/alloy-epoch-facts.log`、回执 `tools/epoch-facts-receipt.json` 与反例 `tools/epoch-facts-solution.md` |
-| `harness/verification/specs/SkillCardProvenance.als` | Alloy 经验卡来源与适用条件模型 | 未登记 CI；本地日志 `tools/alloy-skill-card-provenance.log` 与对应回执目录 |
-| `harness/verification/specs/TargetRegistry.als` | Alloy 靶机寻址契约模型（I5a） | 未登记 CI；本地日志 `tools/alloy-target-registry.log` 与对应回执目录 |
+| `harness/verification/specs/AdapterContract.als` | Alloy adapter / 能力 / 工具 / 授权引用模型 | 手工复现；本地日志 `alloy-adapter-contract.log` |
+| `harness/verification/specs/LedgerIntegrity.als` | Alloy 表间引用完整性模型 | 手工复现；本地日志 `tools/alloy-run.log` 与回执 `tools/alloy-ledger-receipt.json` |
+| `harness/verification/specs/LifecycleSnapshot.als` | Alloy 生命周期快照与状态转移模型 | 手工复现；本地记录见 `tools/local_run_log.txt` |
+| `harness/verification/specs/SpanTree.als` | Alloy span 树完整性模型 | 手工复现；本地日志 `tools/alloy-span-tree.log` 与 `tools/local_run_log.txt` |
+| `harness/verification/specs/EpochFacts.als` | Alloy fact / intent / epoch / evidence 引用完整性模型 | 手工复现；本地日志 `tools/alloy-epoch-facts.log`、回执 `tools/epoch-facts-receipt.json` 与反例 `tools/epoch-facts-solution.md` |
+| `harness/verification/specs/SkillCardProvenance.als` | Alloy 经验卡来源与适用条件模型 | 手工复现；本地日志 `tools/alloy-skill-card-provenance.log` 与对应回执目录 |
+| `harness/verification/specs/TargetRegistry.als` | Alloy 靶机寻址契约模型（I5a） | 手工复现；本地日志 `tools/alloy-target-registry.log` 与对应回执目录 |
 | `harness/verification/specs/tools/probe2.als` | Alloy 阴性对照模型 | 本地日志 `tools/alloy-probe2.log`、回执 `tools/probe2-receipt.json` 与反例 `tools/probe2-solution.md` |
 
 ### 6.3 Alloy 回执目录
