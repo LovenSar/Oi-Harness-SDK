@@ -1,11 +1,12 @@
 # LONGHAUL 第三次规格 执行记录与原始取数（E1—E21）
 
+> 本文件是 2026-11-27 执行时的历史记录，基线 HEAD `d37792b` 与下方取数不代表当前仓库状态。
 > 本文件只落执行过程、原始取数与台账路径。E1—E21 的 1/0 判定由只读考察代理另行出具，本报告不代写、不预置结论。
 
 ## 0. 运行元信息
 
-- 仓库：`C:\work\Oi-CTF-Harness`；基线 HEAD：`d37792b`
-- 判据来源：`harness/docs/VERIFICATION_RUBRIC.md` 第 5 节（E1—E21，阈值写死未改）
+- 仓库：`C:\work\Oi-CTF-Harness`；执行时基线 HEAD：`d37792b`
+- 判据来源：`harness/docs/VERIFICATION_RUBRIC.md` 第 3 节“真模型长程”（E1—E21，阈值写死未改）
 - 端点：`http://127.0.0.1:3425/v1`；模型：`group/auto-balance`；`GET /models` 实测 200，模型在列
 - 标定会话：`longhaul-calib-session`；标定轨迹目录：`_temp/longhaul-calib-20261127-090423/`
 - 取数快照：`_temp/longhaul-toolstate-preflight-20261127/calib_raw_metrics.json`
