@@ -159,6 +159,20 @@ def test_model_evidence_keeps_only_bounded_transport_and_cache_counters(tmp_path
         assert not ({"attempt_headers_seconds", "attempt_request_bytes", "cache_read_tokens"} & r.keys())
 
 
+def test_evidence_records_only_valid_model_started_tool_result_chars(tmp_path):
+    path = tmp_path / "evidence.jsonl"
+    trace = Evidence(path, "oi", START)
+    values = (0, 7, True, -1, 2**63, 1.5, PRIVATE)
+    for seq, value in enumerate(values, 1):
+        trace.on_event(event("model_started", seq, tool_result_chars=value, content=PRIVATE))
+    trace.on_event(event("model_started", 8, content=PRIVATE))
+    trace.on_event(event("model_completed", 9, tool_result_chars=5))
+    trace.finish()
+    rows = read(path)
+    assert [row.get("tool_result_chars") for row in rows[:2]] == [0, 7]
+    assert len(rows) == 9 and all("tool_result_chars" not in row for row in rows[2:])
+
+
 def test_stream_intervals_are_bounded_by_their_message_and_call(tmp_path):
     path = tmp_path / "trace"
     trace = Evidence(path, "oi", START)

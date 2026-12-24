@@ -84,15 +84,21 @@ def message_shape(messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     counts: dict[str, int] = {}
     chars = 0
     tool_results = 0
+    tool_result_chars = 0
     systems = []
     for message in messages:
         if not isinstance(message, Mapping):
             continue
         role = str(message.get("role") or "?")
         counts[role] = counts.get(role, 0) + 1
-        chars += text_chars(message.get("content"))
+        content_chars = text_chars(message.get("content"))
+        chars += content_chars
         if message.get("tool_call_id") or message.get("type") == "function_call_output":
             tool_results += 1
+            if message.get("type") == "function_call_output" and "content" not in message:
+                tool_result_chars += text_chars(message.get("output"))
+            else:
+                tool_result_chars += content_chars
         if role == "system":
             systems.append(str(message.get("content") or ""))
     system_digest = ""
@@ -105,6 +111,7 @@ def message_shape(messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "message_chars": chars,
         "role_counts": dict(sorted(counts.items())),
         "tool_result_count": tool_results,
+        "tool_result_chars": tool_result_chars,
         "system_sha256": system_digest,
     }
 

@@ -23,6 +23,23 @@ def test_message_shape_counts_roles_chars_and_tool_results():
     assert len(shape["system_sha256"]) == 64
 
 
+def test_message_shape_counts_tool_result_text_once():
+    messages = [
+        {"role": "user", "content": "用户A"},
+        {"role": "assistant", "content": "调用参数"},
+        {"role": "tool", "tool_call_id": "call-1", "content": {"text": "A中英", "parts": ["B", {"nested": "结果"}]}},
+        {"role": "tool", "type": "function_call_output", "output": "缺失"},
+        {"role": "tool", "type": "function_call_output", "content": {"text": "中文"}, "output": "忽略"},
+        {"role": "assistant", "content": "答复"},
+    ]
+    shape = message_shape(messages)
+    assert shape["tool_result_chars"] == 10
+    assert shape["message_chars"] == 17
+    assert shape["tool_result_count"] == 3
+    assert message_shape([])["tool_result_chars"] == 0
+    assert message_shape([{"role": "tool", "tool_call_id": "missing"}])["tool_result_chars"] == 0
+
+
 def test_message_shape_ignores_malformed_entries():
     shape = message_shape([None, 42, {"role": "user", "content": None}])
     assert shape["message_count"] == 3

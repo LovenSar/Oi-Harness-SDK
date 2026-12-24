@@ -197,6 +197,10 @@ class Evidence:
             return
         data = event.payload
         extra = _metrics(data)
+        if event.kind == "model_started":
+            tool_result_chars = _number(data.get("tool_result_chars"))
+            if type(tool_result_chars) is int:
+                extra["tool_result_chars"] = tool_result_chars
         metrics = data.get("metrics")
         if event.kind == "model_completed" and isinstance(metrics, Mapping):
             extra.update(_stream_metrics(metrics))

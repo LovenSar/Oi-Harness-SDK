@@ -172,6 +172,7 @@ class RuntimeProbeEmissionTests(unittest.TestCase):
             messages.append({"role": "tool", "tool_call_id": f"c{index}",
                              "content": f"result-{index}-" + ("x" * 100)})
         expected_count = len(messages)
+        expected_tool_chars = sum(len(m["content"]) for m in messages if m["role"] == "tool")
         events = []
         # 默认阈值(200000/keep8)下小消息不触发 micro；注入极小字符阈值与保留数以行使探针路径。
         AgentRuntime(
@@ -188,6 +189,9 @@ class RuntimeProbeEmissionTests(unittest.TestCase):
         self.assertEqual(event.payload["original_message_count"], expected_count)
         self.assertLess(event.payload["compacted_chars"],
                         event.payload["original_chars"])
+        started = next(item for item in events if item.kind == "model_started")
+        removed_chars = event.payload["original_chars"] - event.payload["compacted_chars"]
+        self.assertEqual(started.payload["tool_result_chars"], expected_tool_chars - removed_chars)
 
 
 if __name__ == "__main__":

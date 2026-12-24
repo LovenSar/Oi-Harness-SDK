@@ -1729,6 +1729,7 @@ class RunLoopMixin:
             message_chars=request_shape["message_chars"],
             role_counts=request_shape["role_counts"],
             tool_result_count=request_shape["tool_result_count"],
+            tool_result_chars=request_shape["tool_result_chars"],
             system_sha256=request_shape["system_sha256"],
             estimated_request_tokens=request_estimate,
             context_window_tokens=self.context_window_tokens,
