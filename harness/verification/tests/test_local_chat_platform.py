@@ -15,8 +15,8 @@ sys.path.insert(0, str(ROOT / "harness" / "tools"))
 
 import local_chat_platform as platform  # noqa: E402
 
-PLATFORM_KEYS = ("CTFY_PLATFORM_URL", "CTFY_TOKEN", "CTFY_COMPETITION_ID",
-                 "BENCHMARK_BASE_URL", "BENCHMARK_TOKEN")
+PLATFORM_KEYS = ("CTFY_PLATFORM_URL", "CTFY_BASE_URL", "CTFY_TOKEN",
+                 "CTFY_COMPETITION_ID", "BENCHMARK_BASE_URL", "BENCHMARK_TOKEN")
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +45,27 @@ def test_status_is_configured_once_every_setting_is_present(monkeypatch):
     assert status["missing"] == []
     assert status["base_url"] == "https://ctfy.example"
     assert status["competition_id"] == "comp-1"
+
+
+def test_status_accepts_the_ctfy_base_url_alias(monkeypatch):
+    monkeypatch.setenv("CTFY_BASE_URL", "https://alias.example")
+    monkeypatch.setenv("CTFY_TOKEN", "token")
+    monkeypatch.setenv("CTFY_COMPETITION_ID", "comp-1")
+    status = platform.platform_status()
+    assert status["configured"] is True
+    assert status["style"] == "ctfy"
+    assert status["base_url"] == "https://alias.example"
+
+
+def test_status_prefers_complete_legacy_settings_like_router_launch(monkeypatch):
+    monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
+    monkeypatch.setenv("CTFY_TOKEN", "ctfy-token")
+    monkeypatch.setenv("CTFY_COMPETITION_ID", "comp-1")
+    monkeypatch.setenv("BENCHMARK_BASE_URL", "https://legacy.example")
+    monkeypatch.setenv("BENCHMARK_TOKEN", "legacy-token")
+    status = platform.platform_status()
+    assert status["style"] == "legacy"
+    assert status["base_url"] == "https://legacy.example"
 
 
 def test_save_settings_writes_the_env_file_and_applies_it(tmp_path):
@@ -273,6 +294,24 @@ def test_platform_health_reports_a_reachable_platform(monkeypatch):
     health = platform.platform_health()
     assert health["ok"] is True
     assert health["reason"] == "平台可达"
+
+
+def test_platform_health_uses_the_selected_platform_base(monkeypatch):
+    monkeypatch.setenv("CTFY_PLATFORM_URL", "https://ctfy.example")
+    monkeypatch.setenv("CTFY_TOKEN", "ctfy-token")
+    monkeypatch.setenv("CTFY_COMPETITION_ID", "comp-1")
+    monkeypatch.setenv("BENCHMARK_BASE_URL", "https://legacy.example")
+    monkeypatch.setenv("BENCHMARK_TOKEN", "legacy-token")
+    seen = []
+
+    @contextmanager
+    def fake_stream(method, url, **_kwargs):
+        seen.append(url)
+        yield _Response(200)
+
+    monkeypatch.setattr(platform, "stream_request", fake_stream)
+    assert platform.platform_health()["ok"] is True
+    assert seen == ["https://legacy.example/api/v1/competitions"]
 
 
 def test_platform_health_reports_an_unreachable_platform(monkeypatch):
