@@ -126,12 +126,28 @@ class DomainCapabilitiesWiringTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             session = _make_session(Path(tmp), domain="research")
             try:
+                self.assertEqual(session._domain, "")
                 runtime = session._runtime([])
                 caps = runtime._capabilities
                 self.assertIsInstance(caps.retained(), NullRetainedValuePolicy)
                 self.assertEqual(caps.values("48888-CVE-2025-15208.zip"), [])
             finally:
                 session.close()
+
+    def test_guard_env_fallback_is_resolved_by_datacon_adapter(self):
+        env = {"OI_DOMAIN": "", "OI_FINAL_SUBMIT_GUARD": "1"}
+        with patch.dict(os.environ, env, clear=False):
+            with TemporaryDirectory() as tmp:
+                session = _make_session(Path(tmp), domain=None)
+                try:
+                    self.assertEqual(session._domain, "datacon")
+                finally:
+                    session.close()
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(
+                ChatSession._resolve_domain("unknown"), "")
+            self.assertEqual(
+                ChatSession._resolve_domain(" CTF "), "ctf")
 
     def test_env_domain_resolves_before_guard_fallback(self):
         env = {"OI_DOMAIN": "datacon", "OI_FINAL_SUBMIT_GUARD": ""}

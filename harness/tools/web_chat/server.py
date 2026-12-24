@@ -1018,9 +1018,9 @@ class ChatSession:
         """
         raw = str(domain or os.environ.get("OI_DOMAIN") or "").strip().lower()
         if raw:
-            return raw
-        if str(os.environ.get("OI_FINAL_SUBMIT_GUARD", "")).strip().lower() in {
-                "1", "true", "yes", "on"}:
+            return raw if raw in {"ctf", "datacon"} else ""
+        from adapters.datacon import final_pack_guard_enabled
+        if final_pack_guard_enabled(os.environ):
             return "datacon"
         return ""
 
@@ -1048,8 +1048,8 @@ class ChatSession:
     def _domain_hooks(self) -> dict[str, Any] | None:
         """按会话域取适配器提供的决策钩子；未配置/未知域返回 None。
 
-        决赛封装守卫由 datacon adapter 的钩子工厂装配；控制台本身不嗅探
-        env、也不直接构造守卫。工厂失败回落 None，不阻止控制台启动。
+        决赛封装守卫由 datacon adapter 的钩子工厂装配；控制台本身不直接
+        构造守卫。工厂失败回落 None，不阻止控制台启动。
         """
         if self._domain != "datacon":
             return None

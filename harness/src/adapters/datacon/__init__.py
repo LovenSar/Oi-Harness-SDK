@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Mapping, Sequence
 
@@ -96,6 +97,13 @@ class DataConRetainedValuePolicy:
         return DATACON_REMINDER
 
 
+def final_pack_guard_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Report whether the DataCon final-pack guard is enabled in the environment."""
+    env = os.environ if environ is None else environ
+    return str(env.get("OI_FINAL_SUBMIT_GUARD", "")).strip().lower() in {
+        "1", "true", "yes", "on"}
+
+
 def datacon_capabilities(
     *,
     ledger_weights=None,
@@ -129,5 +137,6 @@ __all__ = [
     "FinalPackGuard",
     "build_final_pack_hooks",
     "datacon_capabilities",
+    "final_pack_guard_enabled",
     "iter_datacon_values",
 ]
