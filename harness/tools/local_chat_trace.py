@@ -18,6 +18,8 @@ import json
 import math
 import time
 
+from oi_core.observability.skill_projection import attach_skills
+
 MAX_TRANSCRIPT_EVENTS = 4000
 TRANSCRIPT_PAGE = 500
 OUTPUT_PREVIEW = 400
@@ -657,6 +659,7 @@ def session_trajectory(store, session_id: str) -> dict:
             diagnostics_by_run.get(run_id, []), samples,
             run_tool_completed.get(run_id, 0))
         run_metrics.append(bucket["metrics"])
+    attach_skills(ordered, events)
     return {"session_id": session_id, "generated_at": time.time(),
             "runs": ordered, "reserved_agent_event_kinds": sorted(SUBAGENT_EVENTS),
             "diagnostics": diagnostics,
