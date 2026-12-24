@@ -37,6 +37,8 @@ harness/knowledge/
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `title` | `string` | 文档标题（缺省时取首个 `# ` 标题或 `name`/文件名） |
+| `name` | `string` | 文档标题的次选字段，`title`、首个 `# ` 标题均缺失时使用 |
+| `description` | `string` | 文档摘要，正文未包含时拼入检索文本 |
 | `aliases` | `list[string]` | 中英文别名/同义探针词（同时参与 FTS5 索引与卡片别名打分） |
 | `tags` | `list[string]` | 检索标签（与 `aliases` 合并去重写入 `docs.tags`） |
 | `scope` | `string` | 作用域：`case`、`technique`、`reference` 或 `general` |
@@ -65,7 +67,7 @@ python harness/tools/kb/kb_build.py --out /tmp/kb_out --strict
 
 当前四类语料的数据流为：`corpora/` 与 `taxonomy/` 提供外部依据，`harness/tools/kb/kb_sources.py` 合并 `knowledge_base/`、`skills/`、`method_cards/`、`ctf_cases/` 与 `ctf_playbook.md`，由 `kb_build.py` 写入 `knowledge_local/`。四类生成物可删除后重建。
 
-图谱引擎的输入与输出独立于上述管线：`knowledge_engine build` 读取 `mappings/`、`skills/`、`method_cards/` 与适配器源（含 OSS-Fuzz 归一化 JSONL），写 `harness/knowledge/index/knowledge.sqlite3`。`ctf_playbook.md` 由 `harness/tools/kb/kb_build.py` 消费，不是 `knowledge_engine` 的当前输入。
+图谱引擎的输入与输出独立于上述管线：`knowledge_engine build` 读取 `mappings/`、`records/`、`skills/`、`method_cards/`、根目录 `PLAYBOOK.md` 与适配器源（含 OSS-Fuzz 归一化 JSONL），写 `harness/knowledge/index/knowledge.sqlite3`。`records/` 接受单节点、节点数组或 `{"nodes": [], "edges": []}` 的 JSON，`--no-adapters` 时只读 `records/` 与 `mappings/`；当前仓库未创建 `harness/knowledge/records/` 与根 `PLAYBOOK.md`，缺失时按空输入处理。`ctf_playbook.md` 由 `harness/tools/kb/kb_build.py` 消费，不是 `knowledge_engine` 的当前输入。
 
 `taxonomy/` 中的 ATT&CK/CWE/CAPEC 会在构建时生成
 只读分类节点（`K-TECHNIQUE-*` / `K-WEAKNESS-*`），供检索与映射引用。
