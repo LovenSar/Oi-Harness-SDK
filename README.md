@@ -109,4 +109,4 @@ python harness/verification/bench/kb_benchmark.py --index knowledge_local/index/
 - [Web 控制台说明](harness/tools/web_chat/README.md)
 - [最小 SDK 示例](harness/examples/minimal_adapter/README.md)
 
-Web 控制台的页签为对话、轨迹、日志和状态。轨迹页展示单次运行的诊断与时间线，并在连接本机 Router 时展示 Worker 分组、题板和 Worker 详情。通用执行能力由 `oi_core` 提供，CTF 与其他领域的实现位于 `harness/src/adapters/`。
+Web 控制台的页签为对话、轨迹、日志和状态。轨迹页展示单次运行的诊断与时间线，并在连接本机 Router 时按 Worker 槽位分组展示槽位与 Worker 详情；主 Web 控制台不展示 Router 题板，题板接口属于本地控制台 `local_chat_web.py`。通用执行能力由 `oi_core` 提供，CTF 与其他领域的实现位于 `harness/src/adapters/`。
