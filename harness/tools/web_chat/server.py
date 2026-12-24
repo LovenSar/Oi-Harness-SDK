@@ -45,6 +45,7 @@ from oi_core.model_capabilities import (
     catalog_entry, resolve_model_capabilities,
 )
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
+from oi_core.presentation import MessageDelta, ToolStarted, present
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
 from harness.tools.local_chat_trace import session_trajectory
@@ -278,7 +279,7 @@ class ChatSession:
         else:
             self.adapter = OpenAIChatAdapter(
                 base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
-                reasoning_effort=reasoning_effort, on_delta=self._on_delta)
+                reasoning_effort=reasoning_effort)
             self.reasoning_effort = str(
                 getattr(self.adapter, "reasoning_effort", "") or "")
         self.executor = executor if executor is not None else WebToolExecutor(self.workspace)
@@ -465,7 +466,13 @@ class ChatSession:
         payload = dict(getattr(event, "payload", {}) or {})
         kind = str(getattr(event, "kind", ""))
         self._write_event_jsonl(event)
-        if kind == "tool_started":
+        view = present(event)
+        if view is None and kind in {"message_committed", "message_tombstoned", "tool_batch_summary"}:
+            return
+        if isinstance(view, MessageDelta):
+            self._on_delta(view.channel, view.text, view.message_id)
+            return
+        if isinstance(view, ToolStarted):
             # The event panel only relays ``kernel_event``; a dedicated event
             # lets the page create the tool card with its name and arguments.
             self.hub.publish(
@@ -481,7 +488,7 @@ class ChatSession:
             turn_id=str(getattr(event, "turn_id", "") or ""),
             payload=payload)
 
-    def _on_delta(self, stream: str, text: str) -> None:
+    def _on_delta(self, stream: str, text: str, message_id: str) -> None:
         now = time.monotonic()
         self._delta_chars += len(text)
         self._delta_events.append((now, len(text)))
@@ -491,7 +498,7 @@ class ChatSession:
         window_chars = sum(size for _, size in self._delta_events)
         window_seconds = max(0.2, now - self._delta_events[0][0])
         self.hub.publish(
-            "token", stream=stream, text=text,
+            "token", stream=stream, text=text, message_id=message_id,
             chars=self._delta_chars,
             est_tokens=round(self._delta_chars / 4, 1),
             tok_per_s=round(window_chars / 4 / window_seconds, 1))
@@ -510,7 +517,7 @@ class ChatSession:
         citations = list(metrics.get("citations") or [])
         self.hub.publish(
             "model_response",
-            text=str(getattr(response, "text", "") or ""),
+            text="" if getattr(response, "blocked", False) else str(getattr(response, "text", "") or ""),
             finish_reason=str(getattr(response, "finish_reason", "") or ""),
             tool_calls=len(getattr(response, "tool_calls", ()) or ()),
             input_tokens=getattr(response, "input_tokens", None),
@@ -1262,8 +1269,7 @@ class ChatSession:
             timeout=getattr(self.adapter, "timeout", None),
             stream=getattr(self.adapter, "stream", True),
             reasoning_effort=getattr(self, "reasoning_effort", "") or "",
-            tool_specs=WEB_TOOL_SPECS,
-            on_delta=self._on_delta)
+            tool_specs=WEB_TOOL_SPECS)
 
     @_with_model_lock
     def apply_provider(self, provider_id: str) -> dict[str, Any]:

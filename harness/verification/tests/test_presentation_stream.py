@@ -11,7 +11,8 @@ from oi_core.presentation import (
     BatchSummary, MessageCommitted, MessageDelta, MessageTombstone,
     batch_payload, present,
 )
-from harness.verification.tests.test_web_chat import ScriptedStream
+from harness.tools.web_chat.server import ChatSession, EventHub
+from harness.verification.tests.test_web_chat import _run_page_actions, ScriptedStream
 from harness.verification.tests.test_web_chat_anthropic import make_adapter
 
 
@@ -177,6 +178,36 @@ def test_both_adapters_deliver_each_fragment_once(native):
                    and v.channel == "content") == "hello"
 
 
+def test_web_retract_and_fold():
+    result = _run_page_actions("""__pageTest(async () => {
+      function send(data) { onEvent({data: JSON.stringify(data)}); }
+      function kernel(event_kind, payload) { send({kind:'kernel_event', event_kind, payload}); }
+      send({kind:'token', stream:'content', text:'old', message_id:'m1'});
+      const old = currentAnswerWrap.wrap;
+      kernel('message_tombstoned', {message_id:'m1'});
+      if (old.parentNode || currentAnswerWrap) throw Error('stale draft');
+      send({kind:'token', stream:'content', text:'new', message_id:'m2'});
+      kernel('message_tombstoned', {message_id:'m1'});
+      if (currentAnswerWrap.raw !== 'new') throw Error('stale tombstone');
+      send({kind:'model_response', text:'new', tool_calls:0});
+      send({kind:'tool_call', name:'read', call_id:'x'});
+      kernel('tool_batch_summary', {summary:'one', items:[{call_id:'x'}]});
+      if (toolCards.x.parentNode.tagName !== 'DETAILS') throw Error('batch not folded');
+    });""")
+    assert result.returncode == 0, result.stderr[:1000]
+
+
+def test_web_suppresses_invalid_batch_and_blocked_text():
+    session = object.__new__(ChatSession)
+    session.store = None
+    session.adapter = object()
+    session.hub = EventHub()
+    session._on_event(event("tool_batch_summary", items=[None], summary="bad"))
+    assert not session.hub.snapshot()
+    session._on_response(ModelResponse(text="blocked text", blocked=True))
+    assert "blocked text" not in str(session.hub.snapshot())
+
+
 def test_journal_sequence_reuse_after_lost_control_is_visible():
     from dataclasses import replace
 
@@ -195,3 +226,20 @@ def test_journal_sequence_reuse_after_lost_control_is_visible():
     assert [e.sequence for e in events] == [1, 2]
     assert events[0].payload["persisted"] is False
     assert events[1].payload["journal_sequence"] == 1
+
+
+def test_web_bridge_uses_one_render_channel():
+    from collections import deque
+
+    session = object.__new__(ChatSession)
+    session.store = None
+    session.hub = EventHub()
+    session._delta_chars = 0
+    session._delta_events = deque()
+    _, views = run_stream(ScriptedStream(), hooks=RuntimeHooks(on_event=session._on_event))
+    frames = session.hub.snapshot()
+    tokens = [e for e in frames if e["kind"] == "token"]
+    assert "".join(e["text"] for e in tokens if e["stream"] == "content") == "hello"
+    assert not any(e.get("event_kind") == "model_text_delta" for e in frames)
+    assert {e["message_id"] for e in tokens} == {
+        v.message_id for v in views if isinstance(v, MessageCommitted)}

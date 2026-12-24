@@ -389,6 +389,7 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
         return 2
 
     from harness.tools.web_chat.server import ChatSession
+    from oi_core.presentation import BatchSummary, ToolFinished, ToolStarted, present
     from oi_core.transport import openai_chat_base
 
     base_url = args.base_url or DEFAULT_PROMPT_BASE_URL
@@ -420,15 +421,17 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
     original_on_event = session._on_event
 
     def on_event(event: object) -> None:
-        kind = str(getattr(event, "kind", "") or "")
         payload = dict(getattr(event, "payload", {}) or {})
-        if kind == "tool_started":
+        view = present(event)
+        if isinstance(view, ToolStarted):
             detail = " ".join(str(payload.get("arguments", "") or "").split())[:240]
             print(f"[tool] {payload.get('name', '')} {detail}",
                   file=sys.stderr, flush=True)
-        elif kind == "tool_completed":
+        elif isinstance(view, ToolFinished):
             print(f"[tool] {payload.get('name', '')} -> {payload.get('status', '')}",
                   file=sys.stderr, flush=True)
+        elif isinstance(view, BatchSummary):
+            print(f"[tools] {view.summary}", file=sys.stderr, flush=True)
         if tracer is not None:
             try:
                 tracer.on_event(event)

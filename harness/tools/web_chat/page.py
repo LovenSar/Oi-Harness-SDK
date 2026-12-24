@@ -238,6 +238,7 @@ let sessionsData = {active: '', sessions: []};
 let currentThink = null;
 let currentAnswer = null;
 let currentAnswerWrap = null;
+let draftId = null;
 let currentActivity = null;
 let activityChars = 0;
 let activityTools = 0;
@@ -410,6 +411,37 @@ function ensureAnswerWrap() {
   chat.appendChild(wrap); scrollChat();
   currentAnswerWrap = {wrap: wrap, bubble: bubble, chars: 0, raw: ''};
   return currentAnswerWrap;
+}
+function retractDraft(id) {
+  if (!id || id !== draftId) return;
+  if (currentAnswerWrap) {
+    taskChars -= currentAnswerWrap.chars;
+    clearTimeout(currentAnswerWrap.bubble.__mdTimer);
+    currentAnswerWrap.wrap.remove();
+    currentAnswerWrap = null;
+  }
+  if (currentThink) {
+    taskChars -= currentThink.chars;
+    activityChars = Math.max(0, activityChars - currentThink.chars);
+    clearTimeout(currentThink.body.__mdTimer);
+    currentThink.box.remove();
+    currentThink = null;
+    updateActivitySummary();
+  }
+  taskChars = Math.max(0, taskChars);
+  taskTokEl.textContent = Math.round(taskChars / 4);
+  draftId = null;
+}
+function showToolBatch(payload) {
+  if (!Array.isArray(payload.items) || !payload.summary) return;
+  const group = el('details', 'tool-batch');
+  group.appendChild(el('summary', '', payload.summary));
+  for (const item of payload.items) {
+    if (!item || typeof item.call_id !== "string") continue;
+    const card = Object.hasOwn(toolCards, item.call_id) && toolCards[item.call_id];
+    if (card && card.parentNode === currentActivity?.body) group.appendChild(card);
+  }
+  ensureActivity().body.appendChild(group);
 }
 function appendDelta(stream, text) {
   if (stream === 'reasoning') {
@@ -1799,6 +1831,10 @@ function onEvent(event) {
   const kind = data.kind || '';
   if (kind === 'user_message') { addUser(data.text); }
   else if (kind === 'token') {
+    if (data.message_id && draftId !== data.message_id) {
+      retractDraft(draftId);
+      draftId = data.message_id;
+    }
     appendDelta(data.stream, data.text);
     taskChars += String(data.text || '').length;
     tpsEl.textContent = Number(data.tok_per_s || 0).toFixed(1);
@@ -1815,6 +1851,7 @@ function onEvent(event) {
     updateActivitySummary();
   }
   else if (kind === 'model_response') {
+    draftId = null;
     const hasTools = Number(data.tool_calls || 0) > 0;
     if (!currentAnswerWrap && data.text) {
       if (hasTools) addActivityText(data.text);
@@ -1825,6 +1862,7 @@ function onEvent(event) {
       currentThink.box.querySelector('summary').textContent = thinkLabel(currentThink.chars);
     }
     if (currentAnswerWrap) {
+      if (data.text) currentAnswerWrap.bubble.__mdRaw = data.text;
       flushMarkdown(currentAnswerWrap.bubble);
       if (hasTools) ensureActivity().body.appendChild(currentAnswerWrap.wrap);
       else clampBubble(currentAnswerWrap.wrap, currentAnswerWrap.bubble);
@@ -1848,6 +1886,9 @@ function onEvent(event) {
   }
   else if (kind === 'kernel_event') {
     const payload = data.payload || {};
+    if (data.event_kind === 'message_tombstoned') retractDraft(payload.message_id);
+    if (data.event_kind === 'message_committed' && draftId === payload.message_id) draftId = null;
+    if (data.event_kind === 'tool_batch_summary') showToolBatch(payload);
     if (data.event_kind === 'tool_finished' || data.event_kind === 'tool_completed'
         || data.event_kind === 'tool_result') { finishTool(payload); }
     if (typeof trajectoryOnKernelEvent === 'function') {

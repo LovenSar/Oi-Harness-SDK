@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from typing import Any, Mapping
 from uuid import uuid4
 
+from oi_core.presentation import (BatchSummary, MessageCommitted, MessageDelta,
+                                  MessageTombstone, present)
 from oi_core.storage import SQLiteRuntimeStore
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.server import (
@@ -277,7 +279,6 @@ class TerminalSession:
 
         adapter = OpenAIChatAdapter(
             base_url=base_url, model=model, tool_specs=_TOOL_SPECS,
-            on_delta=self._on_delta,
         )
         # Discovery is optional and otherwise makes a network request in the
         # ChatSession constructor. TUI construction must remain offline.
@@ -365,7 +366,7 @@ class TerminalSession:
                     maxlen=_QUEUE_LIMIT,
                 )
 
-    def _emit(self, kind: str, text: str) -> None:
+    def _emit(self, kind: str, text: str, *, message_id: str = "") -> None:
         if kind == "preview" and not self.debug:
             return
         safe = _clean(str(text), limit=4000 if kind == "answer" else 2000)
@@ -376,20 +377,26 @@ class TerminalSession:
                 if not self._debug:
                     return
                 self._debug_previews.append(safe)
-            self._messages.append({"kind": kind, "text": safe})
+            item = {"kind": kind, "text": safe}
+            if message_id:
+                item["message_id"] = message_id
+            self._messages.append(item)
 
     def _preview(self, label: str, text: str) -> None:
         if self.debug:
             self._emit("preview", f"{label}\n{text}")
 
-    def _on_delta(self, stream: str, text: str) -> None:
-        if stream == "content" and text:
-            self._emit("token", text)
-
     def _on_event(self, event: Any) -> None:
         with self._message_lock:
             self._event_poll_pending = True
             debug = self._debug
+        view = present(event)
+        if isinstance(view, MessageDelta) and view.channel == "content":
+            self._emit("token", view.text, message_id=view.message_id)
+        elif isinstance(view, (MessageTombstone, MessageCommitted)):
+            self._emit(view.kind, view.message_id, message_id=view.message_id)
+        elif isinstance(view, BatchSummary):
+            self._emit("tool_batch_summary", view.summary)
         if not debug:
             return
         kind = str(getattr(event, "kind", "") or "")
