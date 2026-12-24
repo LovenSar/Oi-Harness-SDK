@@ -68,7 +68,7 @@
 同一领域内，领域规则、平台规则和通用工具要继续分开：
 
 - **CTF 领域**：flag 形状、占位值识别、探针、证据与判题纪律留在 `harness/src/adapters/ctf/`。
-- **CTF 控制平面**：Router 位于 `harness/src/adapters/ctf/ctf_router/`，持有平台令牌，负责题目列表同步、实例启停、调度、看板和受管提交；Worker 不接触平台凭据。
+- **CTF 控制平面**：Router 位于 `harness/src/adapters/ctf/ctf_router/`，在受管 Worker 路径下持有平台令牌，负责题目列表同步、实例启停、调度、看板和受管提交；Worker 不接触平台凭据。本地控制台和 `local_harness.py --live` 仍可在本地进程读取 `CTFY_TOKEN`。
 - **平台模块**：平台认证、题目列表、实例生命周期、提交端点、请求体和回执语义由 `ctf_router/` 内的平台模块与 `platform_receipts.py` 处理；通用模块不得硬编码平台提交端点，`arch_guard.py` 会检查。
 - **两条提交路径**：设置 `CTF_ROUTER_MANAGED_SUBMISSION=1` 时，Worker 通过 `record_answer` 上报候选，由 Router 统一提交并记录平台回执；未启用时，模型按平台文档自行调用平台接口，代码不替代模型提交。
 - **编程领域**：`harness/src/adapters/programming.py` 提供受限工具集、能力策略、提示词和运行结果判定；验收证据来自实际工具结果，不采信模型自述。
