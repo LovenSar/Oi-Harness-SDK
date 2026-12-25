@@ -58,7 +58,7 @@ def programming_outcome_event(result: RunResult, *,
     """Judge one programming run from tool results, never from model text.
 
     Acceptance needs the complete evidence set: every configured check must
-    have run after the last recorded file change and must have exited 0. A
+    have completed after the last recorded file change and must have exited 0. A
     check that never ran, or that ran before the final change, proves nothing
     about the state that would be delivered.
     """
@@ -123,6 +123,9 @@ def programming_outcome_event(result: RunResult, *,
     elif failed:
         status, authority = "rejected", "automated_check"
         reason = "配置的验证命令已运行，但退出码不是 0。"
+    elif any(entry[2] == "failed" for entry in verifications.values()):
+        status, authority = "rejected", "automated_check"
+        reason = "验证命令状态为 failed，退出码为 0 也不能验收。"
     elif changes and verifications:
         status, authority = "accepted", "automated_check"
         reason = ("文件改动已记录，配置的验证命令在最后一次改动之后全部以退出码 0 通过。")

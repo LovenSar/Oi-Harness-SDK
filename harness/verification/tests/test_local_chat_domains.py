@@ -83,6 +83,79 @@ class LocalChatDomainTests(unittest.TestCase):
         )
         self.assertEqual(failed.status, "rejected")
 
+    def test_programming_outcome_rejects_failed_verification_with_zero_exit_code(self):
+        calls = [
+            ToolCall("w1", "write_file", {
+                "path": "src/app.py",
+                "content": "print(1)\n",
+                "expected_sha256": "missing",
+            }),
+            ToolCall("b1", "bash", {"command": "check-a"}),
+            ToolCall("b2", "bash", {"command": "check-b"}),
+        ]
+        results_prefix = [
+            ToolResult("w1", "write_file", "wrote", "completed"),
+            ToolResult("b1", "bash", "ok", "completed", exit_code=0),
+        ]
+        failed_results = (
+            ("explicit zero", ToolResult("b2", "bash", "check failed", "failed", exit_code=0)),
+            ("parsed zero", ToolResult("b2", "bash", "check failed\n[exit 0]", "failed")),
+        )
+
+        for label, failed_result in failed_results:
+            with self.subTest(result=label):
+                outcome = self._programming_outcome(
+                    calls,
+                    [*results_prefix, failed_result],
+                    commands=("check-a", "check-b"),
+                )
+                self.assertEqual(outcome.status, "rejected")
+                self.assertEqual(outcome.authority, "automated_check")
+                self.assertEqual(
+                    outcome.reason,
+                    "验证命令状态为 failed，退出码为 0 也不能验收。",
+                )
+                digest = hashlib.sha256(failed_result.output.encode("utf-8")).hexdigest()
+                self.assertIn(f"verify:b2:exit=0:sha256={digest}", outcome.evidence_refs)
+
+    def test_programming_outcome_uses_last_result_for_retried_command(self):
+        calls = [
+            ToolCall("w1", "write_file", {
+                "path": "src/app.py",
+                "content": "print(1)\n",
+                "expected_sha256": "missing",
+            }),
+            ToolCall("b1", "bash", {"command": "check"}),
+            ToolCall("b2", "bash", {"command": "check"}),
+        ]
+        write_result = ToolResult("w1", "write_file", "wrote", "completed")
+
+        accepted = self._programming_outcome(
+            calls,
+            [
+                write_result,
+                ToolResult("b1", "bash", "failed", "failed", exit_code=0),
+                ToolResult("b2", "bash", "ok", "completed", exit_code=0),
+            ],
+            commands=("check",),
+        )
+        rejected = self._programming_outcome(
+            calls,
+            [
+                write_result,
+                ToolResult("b1", "bash", "ok", "completed", exit_code=0),
+                ToolResult("b2", "bash", "failed", "failed", exit_code=0),
+            ],
+            commands=("check",),
+        )
+
+        self.assertEqual(accepted.status, "accepted")
+        self.assertEqual(accepted.authority, "automated_check")
+        self.assertTrue(accepted.evidence_refs)
+        self.assertEqual(rejected.status, "rejected")
+        self.assertEqual(rejected.authority, "automated_check")
+        self.assertTrue(rejected.evidence_refs)
+
     def test_programming_acceptance_rejects_a_cancelled_run(self):
         write = ToolCall("w1", "write_file", {
             "path": "src/app.py", "content": "print(1)\n", "expected_sha256": "missing",
