@@ -7,6 +7,7 @@ from enum import Enum
 class ModelErrorKind(str, Enum):
     AUTHENTICATION = "authentication"
     RATE_LIMIT = "rate_limit"
+    QUOTA_EXHAUSTED = "quota_exhausted"
     TIMEOUT = "timeout"
     CONNECTION = "connection"
     SERVER = "server"

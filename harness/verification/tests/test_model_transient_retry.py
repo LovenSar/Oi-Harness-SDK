@@ -101,6 +101,104 @@ class TransientRetryTests(unittest.TestCase):
         self.assertEqual(result.status, RunStatus.MODEL_ERROR)
         self.assertEqual(model.calls, 9)
 
+    def test_quota_http_error_stops_retry_after_long_message(self):
+        from adapters.model.openai_chat import OpenAIChatAdapter
+
+        body_bytes = b'{"error":{"message":"' + b"x" * 600 + b'","code":"insufficient_quota"}}'
+        error = OpenAIChatAdapter._http_error(429, {"retry-after": "7"}, body_bytes, attempt=1)
+        self.assertEqual(error.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+        self.assertFalse(error.retryable)
+
+        model = FlakyModel(failures=0)
+        with mock.patch.object(model, "complete", side_effect=error) as spy:
+            result = self._run(model)
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(result.status, RunStatus.MODEL_ERROR)
+        self.assertFalse(result.retryable)
+        self.assertEqual(result.error_kind, ModelErrorKind.QUOTA_EXHAUSTED.value)
+
+    def test_quota_override_requires_exact_code_and_eligible_status(self):
+        from adapters.model.openai_chat import OpenAIChatAdapter, _stream_error_from_payload
+
+        cases = (
+            (429, b'{"error":{"message":"insufficient_quota"}}'),
+            (429, b"{bad-json"),
+            (429, b'{"error":"insufficient_quota"}'),
+            (429, b'{"message":"insufficient_quota"}'),
+            (503, b'{"error":{"code":"insufficient_quota"}}'),
+        )
+        for status, body_bytes in cases:
+            error = OpenAIChatAdapter._http_error(status, {"retry-after": "7"}, body_bytes, attempt=1)
+            self.assertNotEqual(error.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+            self.assertTrue(error.retryable)
+
+        quota = _stream_error_from_payload(
+            {"type": "rate_limit_error", "code": "insufficient_quota"},
+            request_attempts=1,
+        )
+        self.assertEqual(quota.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+        self.assertFalse(quota.retryable)
+
+        quota_429 = _stream_error_from_payload(
+            {"status": 429, "type": "rate_limit_error", "code": "insufficient_quota"}
+        )
+        self.assertEqual(quota_429.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+
+        ordinary = _stream_error_from_payload(
+            {"status": 429, "type": "rate_limit_error", "message": "insufficient_quota"}
+        )
+        self.assertNotEqual(ordinary.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+        self.assertTrue(ordinary.retryable)
+
+        partial = _stream_error_from_payload(
+            {"type": "rate_limit_error"}, emitted_partial=True
+        )
+        self.assertNotEqual(partial.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+        self.assertFalse(partial.retryable)
+
+        explicit_503 = _stream_error_from_payload(
+            {"status_code": 503, "type": "rate_limit_error", "code": "insufficient_quota"}
+        )
+        self.assertNotEqual(explicit_503.kind, ModelErrorKind.QUOTA_EXHAUSTED)
+        self.assertTrue(explicit_503.retryable)
+
+        for payload in (
+            {"code": "insufficient_quota", "status": "503"},
+            {"code": "insufficient_quota", "status_code": "401"},
+            {"code": "insufficient_quota", "status": 0},
+            {"code": "insufficient_quota", "status_code": 429.0},
+            {"code": "insufficient_quota", "status": True},
+            {"code": "insufficient_quota", "status_code": False},
+            {"code": "insufficient_quota", "status": 429, "status_code": "503"},
+            {"code": "insufficient_quota", "status": [429]},
+            [],
+        ):
+            with self.subTest(payload=payload):
+                self.assertNotEqual(
+                    _stream_error_from_payload(payload).kind,
+                    ModelErrorKind.QUOTA_EXHAUSTED,
+                )
+
+    def test_quota_exhaustion_fallback_once(self):
+        quota_error = ModelRequestError(
+            "no quota", kind=ModelErrorKind.QUOTA_EXHAUSTED, status_code=429)
+        for backup_fails, expected in ((False, RunStatus.COMPLETED), (True, RunStatus.MODEL_ERROR)):
+            with self.subTest(backup_fails=backup_fails):
+                primary, backup = FlakyModel(0), FlakyModel(0)
+                backup_result = quota_error if backup_fails else FlakyModel(0).complete([])
+                with (
+                    mock.patch.object(primary, "complete", side_effect=[quota_error]) as primary_call,
+                    mock.patch.object(backup, "complete", side_effect=[backup_result]) as backup_call,
+                    mock.patch("oi_core.engine.loop.time.sleep") as sleep,
+                ):
+                    result = AgentRuntime(
+                        primary, _Tools(), [{"role": "user", "content": "hi"}],
+                        policy=AllowAllPolicy(), fallback_model=backup).run()
+                self.assertEqual(result.status, expected)
+                self.assertEqual(primary_call.call_count, 1)
+                self.assertEqual(backup_call.call_count, 1)
+                sleep.assert_not_called()
+
 
 class BatchModel:
     output_token_limit = 256

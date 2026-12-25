@@ -248,6 +248,10 @@ def tool_schemas(specs: Mapping[str, Any]) -> list[dict[str, Any]]:
     return schemas
 
 
+def _is_quota_error(obj: Any) -> bool:
+    return isinstance(obj, Mapping) and obj.get("code") == "insufficient_quota"
+
+
 def _classify_http_error(status: int, body: str = "") -> tuple[ModelErrorKind, bool]:
     """Map an HTTP status and body onto ``(ModelErrorKind, retryable)``."""
     category, retryable = classify_http_status(status, body)
@@ -319,6 +323,11 @@ def _stream_error_from_payload(
         else:
             kind, retryable = ModelErrorKind.SERVER, True
 
+    if _is_quota_error(error_obj) and all(
+        v is None or (type(v) is int and v == 429)
+        for v in (error_obj.get("status"), error_obj.get("status_code"))
+    ):
+        kind, retryable = ModelErrorKind.QUOTA_EXHAUSTED, False
     if emitted_partial:
         retryable = False
     return ModelRequestError(
@@ -584,6 +593,14 @@ class OpenAIChatAdapter:
     ) -> ModelRequestError:
         detail = body_bytes.decode("utf-8", "replace")[:400]
         kind, retryable = _classify_http_error(status, detail)
+        if status == 429:
+            try:
+                payload = loads(body_bytes)
+            except (ValueError, RecursionError):
+                payload = None
+            error_obj = payload.get("error") if isinstance(payload, Mapping) else None
+            if _is_quota_error(error_obj):
+                kind, retryable = ModelErrorKind.QUOTA_EXHAUSTED, False
         retry_after = parse_retry_after(
             headers.get("retry-after") or headers.get("Retry-After")
         )

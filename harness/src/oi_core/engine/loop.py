@@ -1391,10 +1391,12 @@ class RunLoopMixin:
         retry_permitted = retries_left or (
             self._fallback_model is not None
             and not getattr(self, "_fallback_used", False))
+        quota_fallback = exc.kind is ModelErrorKind.QUOTA_EXHAUSTED and retry_permitted
         decision = self._decide_with_diagnostics(
-            ControlEvent.MODEL_CONNECTION_FAILURE if transient else ControlEvent.MODEL_OTHER_ERROR,
-            connection_streak=self._runtime_conn_streak,
-            fallback_threshold=self._fallback_threshold,
+            ControlEvent.MODEL_CONNECTION_FAILURE if transient or quota_fallback
+            else ControlEvent.MODEL_OTHER_ERROR,
+            connection_streak=1 if quota_fallback else self._runtime_conn_streak,
+            fallback_threshold=1 if quota_fallback else self._fallback_threshold,
             fallback_available=self._fallback_model is not None,
             retry_permitted=retry_permitted,
             model_budget_exhausted=(exc.kind == ModelErrorKind.BUDGET_EXCEEDED))
@@ -1406,8 +1408,8 @@ class RunLoopMixin:
                 self.model, self._explicit_context_window, None))
             self._runtime_retry_streak = 0
             self._fallback_used = True
-            self._emit("model_fallback", reason="connection_failures",
-                       threshold=self._fallback_threshold, error_kind=totals.error_kind,
+            self._emit("model_fallback", reason="quota_exhausted" if quota_fallback else "connection_failures",
+                       threshold=1 if quota_fallback else self._fallback_threshold, error_kind=totals.error_kind,
                        context_window_tokens=self.context_window_tokens,
                        compact_budget_tokens=self.compact_budget_tokens)
             return "continue"
