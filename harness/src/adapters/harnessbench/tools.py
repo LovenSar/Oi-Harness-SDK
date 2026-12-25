@@ -207,8 +207,15 @@ _STALE = ("Version mismatch. Copy the full sha256 from the latest read_file or w
 _PARTIAL = "Partial read. Use edit_text or read the entire small file"
 _QUOTING = ("Unbalanced quoting or incomplete heredoc. Nothing executed. "
             "Send raw Python source or fix the delimiters.")
-_SHELL_UNSUPPORTED = ("Shell pipes and redirections are unsupported. Run python file.py with "
-                      "arguments only, or send plain Python source that performs the work in-process.")
+_SHELL_UNSUPPORTED = (
+    'Shell pipes and redirections are unsupported. Ambiguous command syntax; '
+    'use a single quoted python -c command, a Python file with arguments, or '
+    'plain Python source.'
+)
+_SHELL_UNSUPPORTED_LEGACY = (
+    "Shell pipes and redirections are unsupported. Run python file.py with "
+    "arguments only, or send plain Python source that performs the work in-process."
+)
 _SHELL_OPERATOR = frozenset({"|", "||", "&"})
 _SHELL_REDIRECT = re.compile(r"^[0-9]*(?:>>?|<|>&)")
 
@@ -218,8 +225,12 @@ def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
     if type(error) is not str:
         return None
     if tool == "run_python" and status == "rejected":
-        return {PYTHON_GUIDANCE: "python_form", _QUOTING: "python_quoting",
-                _SHELL_UNSUPPORTED: "python_shell"}.get(error)
+        return {
+            PYTHON_GUIDANCE: "python_form",
+            _QUOTING: "python_quoting",
+            _SHELL_UNSUPPORTED: "python_shell",
+            _SHELL_UNSUPPORTED_LEGACY: "python_shell",
+        }.get(error)
     if tool not in ("edit_text", "write_file") or status != "failed":
         return None
     if error in ((_EDIT_READ, _EDIT_READ_RUNTIME) if tool == "edit_text"
@@ -652,13 +663,82 @@ def _valid_python_quoting(command: str) -> bool:
     return True
 
 
+_PYTHON_CHAIN_SEPARATOR_RE = re.compile(
+    r"""\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(?P<newline>\r\n|[\r\n])|(?P<operator>&&|;)""",
+    re.DOTALL,
+)
+
+
+def _has_incomplete_python_chain(command: str, tokens: list[str]) -> bool:
+    if tokens[1:2] == ["-c"]:
+        return any(
+            match.group("newline") is not None or match.group("operator") is not None
+            for match in _PYTHON_CHAIN_SEPARATOR_RE.finditer(command)
+        )
+
+    shlex_whitespace = shlex.shlex("", posix=True).whitespace
+    separators = []
+    for match in _PYTHON_CHAIN_SEPARATOR_RE.finditer(command):
+        if match.group("newline") is not None:
+            return True
+
+        if match.group("operator") is None:
+            continue
+
+        if (
+            match.start() == 0
+            or command[match.start() - 1] not in shlex_whitespace
+            or match.end() == len(command)
+            or command[match.end()] not in shlex_whitespace
+        ):
+            return True
+
+        separators.append(match)
+
+    if not separators:
+        return any(token in ("&&", ";") for token in tokens[1:])
+
+    probe_parts = []
+    cursor = 0
+    for match in separators:
+        probe_parts.append(command[cursor:match.start()])
+        probe_parts.append("\0")
+        cursor = match.end()
+    probe_parts.append(command[cursor:])
+
+    probe_tokens = shlex.split("".join(probe_parts), posix=True)
+    marker_count = 0
+    for index, token in enumerate(probe_tokens):
+        if "\0" in token:
+            if token != "\0":
+                return True
+            marker_count += 1
+        elif index > 0 and token in ("&&", ";"):
+            return True
+
+    if marker_count != len(separators):
+        return True
+
+    parsed_separator_count = sum(token in ("&&", ";") for token in tokens[1:])
+    return parsed_separator_count != marker_count
+
+
 def _has_unsupported_shell_syntax(command: str) -> bool:
-    """Reject shell operators that the isolated argv runner would pass as literal arguments."""
+    """Return whether a command contains shell syntax the Python runner cannot dispatch safely."""
+    trimmed = command.strip()
     try:
-        tokens = shlex.split(command, posix=True)
+        tokens = shlex.split(trimmed, posix=True)
     except ValueError:
         return False
-    return any(token in _SHELL_OPERATOR or _SHELL_REDIRECT.match(token) for token in tokens[1:])
+
+    if _has_incomplete_python_chain(trimmed, tokens):
+        return True
+
+    checked_tokens = tokens[1:]
+    return any(
+        token in _SHELL_OPERATOR or _SHELL_REDIRECT.match(token)
+        for token in checked_tokens
+    )
 
 
 def _python_diagnostic(body: str) -> tuple[str | None, str]:
