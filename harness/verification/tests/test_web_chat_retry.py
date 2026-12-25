@@ -52,18 +52,25 @@ class WebRetryTests(unittest.TestCase):
         with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), mock.patch(
             "harness.tools.web_chat.model.request_bytes"
         ) as requests:
-            requests.side_effect = [_http_error(503), _ok_reply(body)]
-            response = adapter.complete_with_context(
-                [{"role": "user", "content": "hi"}], ModelRequestContext(None, lambda: True)
-            )
-        self.assertEqual(requests.call_count, 2)
-        self.assertEqual(response.text, "ok")
-        self.assertEqual(response.request_attempts, 2)
-        self.assertIsNone(response.input_tokens)
-        self.assertIsNone(response.output_tokens)
-        self.assertNotIn("cache_read_tokens", response.metrics)
-        self.assertNotIn("usage_covered_attempts", response.metrics)
-        self.assertEqual(provider_input_tokens(response), 5)
+            for direct in (False, True):
+                with self.subTest(direct=direct):
+                    requests.reset_mock()
+                    requests.side_effect = [_http_error(503), _ok_reply(body)]
+                    messages = [{"role": "user", "content": "hi"}]
+                    if direct:
+                        response = adapter.complete(messages)
+                    else:
+                        response = adapter.complete_with_context(
+                            messages, ModelRequestContext(None, lambda: True)
+                        )
+                    self.assertEqual(requests.call_count, 2)
+                    self.assertEqual(response.text, "ok")
+                    self.assertEqual(response.request_attempts, 2)
+                    self.assertIsNone(response.input_tokens)
+                    self.assertIsNone(response.output_tokens)
+                    self.assertNotIn("cache_read_tokens", response.metrics)
+                    self.assertNotIn("usage_covered_attempts", response.metrics)
+                    self.assertEqual(provider_input_tokens(response), 5)
 
     def test_retried_tool_batch_limit_has_unknown_usage(self):
         from oi_core.contracts import MAX_CALLS_PER_RESPONSE, ModelRequestContext, ToolBatchLimitError
@@ -89,19 +96,43 @@ class WebRetryTests(unittest.TestCase):
         with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), mock.patch(
             "harness.tools.web_chat.model.request_bytes"
         ) as requests:
-            for attempts, expected in [(1, (5, 1)), (2, (None, None))]:
-                with self.subTest(attempts=attempts):
-                    requests.reset_mock()
-                    requests.side_effect = [_http_error(503)] * (attempts - 1) + [_ok_reply(body)]
-                    with self.assertRaises(ToolBatchLimitError) as caught:
-                        adapter.complete_with_context(
-                            [{"role": "user", "content": "hi"}], ModelRequestContext(None, lambda: True)
-                        )
-                    exc = caught.exception
-                    self.assertEqual(requests.call_count, attempts)
-                    self.assertEqual(exc.count, MAX_CALLS_PER_RESPONSE + 1)
-                    self.assertEqual(exc.request_attempts, attempts)
-                    self.assertEqual((exc.input_tokens, exc.output_tokens), expected)
+            for direct in (False, True):
+                for attempts, expected in [(1, (5, 1)), (2, (None, None))]:
+                    with self.subTest(direct=direct, attempts=attempts):
+                        requests.reset_mock()
+                        requests.side_effect = [_http_error(503)] * (attempts - 1) + [_ok_reply(body)]
+                        messages = [{"role": "user", "content": "hi"}]
+                        with self.assertRaises(ToolBatchLimitError) as caught:
+                            if direct:
+                                adapter.complete(messages)
+                            else:
+                                adapter.complete_with_context(
+                                    messages, ModelRequestContext(None, lambda: True)
+                                )
+                        exc = caught.exception
+                        self.assertEqual(requests.call_count, attempts)
+                        self.assertEqual(exc.count, MAX_CALLS_PER_RESPONSE + 1)
+                        self.assertEqual(exc.request_attempts, attempts)
+                        self.assertEqual((exc.input_tokens, exc.output_tokens), expected)
+
+    def test_direct_single_success_and_empty_response_do_not_retry(self):
+        adapter = OpenAIChatAdapter(base_url="http://unused/v1", model="m", stream=False, max_attempts=2)
+        for content, usage in (
+            ("ok", {"prompt_tokens": 5, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 2}}),
+            ("", {}),
+        ):
+            body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": usage}
+            with self.subTest(content=content), mock.patch(
+                "harness.tools.web_chat.model.request_bytes"
+            ) as requests:
+                requests.return_value = _ok_reply(body)
+                response = adapter.complete([{"role": "user", "content": "hi"}])
+                self.assertEqual(requests.call_count, 1)
+                self.assertEqual(response.request_attempts, 1)
+                self.assertEqual(response.text, content)
+                if content:
+                    self.assertEqual((response.input_tokens, response.output_tokens), (5, 1))
+                    self.assertEqual(response.metrics["cache_read_tokens"], 2)
 
     def test_429_is_returned_to_the_core_with_retry_after(self):
         with mock.patch("harness.tools.web_chat.model.request_bytes") as req:

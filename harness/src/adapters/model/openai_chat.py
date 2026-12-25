@@ -223,6 +223,59 @@ def _response_usage(
     )
 
 
+def _aggregate_response(replies: Sequence[ModelResponse]) -> ModelResponse:
+    if len(replies) == 1 and replies[-1].request_attempts <= 1:
+        return replies[-1]
+    response = replies[-1]
+    attempts, input_tokens, output_tokens, cache_tokens = (
+        _response_usage(replies)
+    )
+    metrics = dict(response.metrics)
+    metrics.pop("usage_covered_attempts", None)
+    if input_tokens is not None and output_tokens is not None:
+        metrics["usage_covered_attempts"] = attempts
+    metrics["last_request_input_tokens"] = response.input_tokens
+    if cache_tokens is not None:
+        metrics["cache_read_tokens"] = cache_tokens
+    else:
+        metrics.pop("cache_read_tokens", None)
+    return replace(
+        response,
+        request_attempts=attempts,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        metrics=metrics,
+    )
+
+
+def _aggregate_request_error(
+    replies: Sequence[ModelResponse],
+    exc: ModelRequestError | ToolBatchLimitError,
+) -> ModelRequestError | ToolBatchLimitError:
+    if not replies and (
+        exc.request_attempts <= 1
+        or (exc.input_tokens is None and exc.output_tokens is None)
+    ):
+        return exc
+    attempts, input_tokens, output_tokens, _ = _response_usage(
+        (*replies, exc)
+    )
+    if isinstance(exc, ToolBatchLimitError):
+        return ToolBatchLimitError(
+            exc.count, attempts, input_tokens, output_tokens
+        )
+    return ModelRequestError(
+        str(exc),
+        kind=exc.kind,
+        retryable=exc.retryable,
+        status_code=exc.status_code,
+        retry_after=exc.retry_after,
+        request_attempts=attempts,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+
+
 def _cache_metrics(usage: Mapping[str, Any]) -> dict[str, int]:
     """Cached tokens are a subset of prompt tokens. Missing is distinct from zero."""
     details = usage.get("prompt_tokens_details")
@@ -1160,7 +1213,14 @@ class OpenAIChatAdapter:
 
     # -- protocol -----------------------------------------------------
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
-        return self._complete(messages, None)
+        try:
+            response = self._complete(messages, None)
+        except (ModelRequestError, ToolBatchLimitError) as exc:
+            combined = _aggregate_request_error((), exc)
+            if combined is exc:
+                raise
+            raise combined from exc
+        return _aggregate_response((response,))
 
     def complete_with_context(self, messages: Sequence[Mapping[str, Any]],
                               request_context) -> ModelResponse:
@@ -1233,50 +1293,12 @@ class OpenAIChatAdapter:
                     "model_retry", scope="adapter",
                     attempt=empty_attempt + 1, next_attempt=empty_attempt + 2,
                     delay_seconds=0.0, error_category="empty_response")
-            if len(replies) == 1 and replies[-1].request_attempts <= 1:
-                return replies[-1]
-            response = replies[-1]
-            attempts, input_tokens, output_tokens, cache_tokens = (
-                _response_usage(replies)
-            )
-            metrics = dict(response.metrics)
-            if input_tokens is not None and output_tokens is not None:
-                metrics["usage_covered_attempts"] = attempts
-            metrics["last_request_input_tokens"] = response.input_tokens
-            if cache_tokens is not None:
-                metrics["cache_read_tokens"] = cache_tokens
-            else:
-                metrics.pop("cache_read_tokens", None)
-            return replace(
-                response,
-                request_attempts=attempts,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                metrics=metrics,
-            )
+            return _aggregate_response(replies)
         except (ModelRequestError, ToolBatchLimitError) as exc:
-            if not replies and (
-                exc.request_attempts <= 1
-                or (exc.input_tokens is None and exc.output_tokens is None)
-            ):
+            combined = _aggregate_request_error(replies, exc)
+            if combined is exc:
                 raise
-            attempts, input_tokens, output_tokens, _ = _response_usage(
-                [*replies, exc]
-            )
-            if isinstance(exc, ToolBatchLimitError):
-                raise ToolBatchLimitError(
-                    exc.count, attempts, input_tokens, output_tokens
-                ) from exc
-            raise ModelRequestError(
-                str(exc),
-                kind=exc.kind,
-                retryable=exc.retryable,
-                status_code=exc.status_code,
-                retry_after=exc.retry_after,
-                request_attempts=attempts,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-            ) from exc
+            raise combined from exc
         finally:
             _REQUEST_MODEL_EVENT.reset(event_token)
             _REQUEST_OBSERVE.reset(observe_token)
