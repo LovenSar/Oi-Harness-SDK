@@ -217,3 +217,82 @@ def test_success_after_retry_clears_error_fields():
     assert result.error == ""
     assert result.error_kind == ""
     assert result.retryable is None
+
+
+@pytest.mark.parametrize("compaction", [False, True], ids=["run", "compaction"])
+@pytest.mark.parametrize(
+    ("input_tokens", "cache_tokens", "cache_rate", "usage_complete"),
+    [
+        (100, None, None, True),
+        (0, 80, 0.8, True),
+        (None, None, None, False),
+    ],
+)
+def test_cache_usage_error_marks_missing_cache_details_in_both_paths(
+    compaction, input_tokens, cache_tokens, cache_rate, usage_complete
+):
+    class _CacheUsageErrorModel(_ContextLimitModel):
+        def __init__(self):
+            self.calls = 0
+
+        def complete_with_context(self, _messages, ctx):
+            if ctx.reserve_attempt is not None:
+                assert ctx.reserve_attempt()
+            self.calls += 1
+            if self.calls == 1:
+                raise ModelRequestError(
+                    "temporary",
+                    kind=ModelErrorKind.TIMEOUT,
+                    retryable=True,
+                    retry_after=0,
+                    input_tokens=input_tokens,
+                    output_tokens=2,
+                    request_attempts=1,
+                )
+            return ModelResponse(
+                text="ok",
+                input_tokens=100,
+                output_tokens=4,
+                metrics={"cache_read_tokens": 80},
+            )
+
+    model = _CacheUsageErrorModel()
+    events = []
+    runtime = AgentRuntime(
+        model,
+        _Tools(),
+        [{"role": "user", "content": "task"}],
+        policy=AllowAllPolicy(),
+        hooks=RuntimeHooks(on_event=events.append),
+        max_turns=2,
+        max_model_tokens=50000,
+        context_window_tokens=100000,
+    )
+
+    if compaction:
+        from oi_core.engine.loop import _RunTotals
+
+        runtime._active_run_totals = totals = _RunTotals()
+        for call_index in range(2):
+            try:
+                runtime._complete_compaction_model(
+                    [{"role": "user", "content": "summary"}],
+                    summary_chars=15,
+                )
+            except ModelRequestError as exc:
+                assert call_index == 0
+                assert exc.kind == ModelErrorKind.TIMEOUT
+            else:
+                assert call_index == 1
+        summary = runtime._usage_payload(totals, [], 0.1)
+    else:
+        result = runtime.run()
+        assert result.status is RunStatus.COMPLETED
+        summary, = [
+            event.payload for event in events if event.kind == "run_summary"
+        ]
+
+    assert model.calls == 2
+    assert summary.get("cache_read_tokens") == cache_tokens
+    assert summary.get("cache_hit_rate") == cache_rate
+    assert summary.get("usage_complete") is usage_complete

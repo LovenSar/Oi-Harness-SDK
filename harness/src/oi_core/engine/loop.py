@@ -1374,9 +1374,10 @@ class RunLoopMixin:
                 ModelErrorKind.CONTEXT_LIMIT
         } and exc.input_tokens is None and exc.output_tokens is None):
             totals.record_usage(attempts, exc.input_tokens, exc.output_tokens)
-        if exc.kind == ModelErrorKind.CONTEXT_LIMIT:
+            # 异常报告了输入量，却没有缓存明细，命中量无法确认。
             if exc.input_tokens is not None and exc.input_tokens > 0:
                 totals.cache_read_complete = False
+        if exc.kind == ModelErrorKind.CONTEXT_LIMIT:
             return self._model_context_limit_failure(exc, totals)
         stopped = self._stop_status()
         totals.error = str(exc)[:1000]

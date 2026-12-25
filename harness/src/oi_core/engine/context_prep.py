@@ -345,6 +345,8 @@ class ContextPrepMixin:
                             or stopped_before_dispatch))
                     if not known_not_dispatched:
                         totals.record_usage(attempts, *attempt_usage)
+                        if type(attempt_usage[0]) is int and attempt_usage[0] > 0:
+                            totals.cache_read_complete = False
             raise
         totals = getattr(self, "_active_run_totals", None)
         if totals is not None:
