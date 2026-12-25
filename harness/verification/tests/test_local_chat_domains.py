@@ -567,3 +567,97 @@ class LocalChatDomainTests(unittest.TestCase):
         self.assertEqual(chat.answers, {})
         self.assertFalse(chat._reconciliation_only)
         self.assertIn("unknown tool 'submit_flag'", agent.seen[1])
+
+    def test_programming_evidence_cap_preserves_decisive_references(self):
+        def run_case(write_count, outputs=("ok", "ok"), *, failed=False,
+                     unknown=False, run_id="programming-cap"):
+            writes = [
+                ToolCall(f"w{i}", "write_file", {
+                    "path": f"src/{i}.py", "content": f"print({i})\n",
+                    "expected_sha256": "missing",
+                })
+                for i in range(write_count)
+            ]
+            checks = [
+                ToolCall(f"b{i}", "bash", {"command": f"check-{i}"})
+                for i in range(len(outputs))
+            ]
+            calls = [*writes, *checks]
+            results = [
+                ToolResult(call.id, call.name, "wrote", "completed")
+                for call in writes
+            ]
+            results.extend(
+                ToolResult(
+                    call.id, call.name, output, "completed",
+                    exit_code=(None if "TIMEOUT" in output else
+                               1 if failed and i == len(outputs) - 1 else 0),
+                )
+                for i, (call, output) in enumerate(zip(checks, outputs))
+            )
+            if unknown:
+                calls.append(ToolCall("u0", "read_file", {"path": "src/unknown.py"}))
+                results.append(ToolResult(
+                    "u0", "read_file", "uncertain", "failed",
+                    side_effect_unknown=True,
+                ))
+            event = local_chat.programming_outcome_event(
+                RunResult(
+                    RunStatus.COMPLETED, [], 1, tuple(calls), tuple(results),
+                    run_id=run_id,
+                ),
+                verification_commands=tuple(f"check-{i}" for i in range(len(outputs))),
+            )
+            return event, DomainOutcome.from_dict(event["payload"]["outcome"])
+
+        exact_event, exact = run_case(61)
+        self.assertEqual(len(exact.evidence_refs), 64)
+        self.assertEqual(
+            exact.evidence_refs,
+            tuple(exact_event["payload"]["outcome"]["evidence_refs"]),
+        )
+        self.assertTrue(exact.evidence_refs[-1].startswith("verify:b1:"))
+
+        _, two_checks = run_case(62)
+        self.assertEqual(len(two_checks.evidence_refs), 64)
+        self.assertTrue(any(ref.startswith("verify:b0:")
+                            for ref in two_checks.evidence_refs))
+        self.assertTrue(any(ref.startswith("verify:b1:")
+                            for ref in two_checks.evidence_refs))
+        self.assertTrue(any(ref.startswith("write:src/61.py:")
+                            for ref in two_checks.evidence_refs))
+
+        first_event, first = run_case(63, ("same", "ok"), run_id="programming-hash")
+        second_event, second = run_case(63, ("changed", "ok"), run_id="programming-hash")
+        self.assertNotEqual(first_event["source_sha256"], second_event["source_sha256"])
+        self.assertTrue(any(ref.startswith("verify:b0:") for ref in first.evidence_refs))
+        self.assertTrue(any(ref.startswith("verify:b0:") for ref in second.evidence_refs))
+
+        _, failed_tail = run_case(65, ("ok",), failed=True)
+        self.assertEqual(failed_tail.status, "rejected")
+        self.assertTrue(any(ref.startswith("verify:b0:exit=1:")
+                            for ref in failed_tail.evidence_refs))
+
+        _, unknown_tail = run_case(63, ("ok",), unknown=True)
+        self.assertEqual(unknown_tail.status, "needs_reconciliation")
+        self.assertIn("tool-call:u0", unknown_tail.evidence_refs)
+
+        _, many_checks = run_case(63, ("ok",) * 63, run_id="programming-many-checks")
+        self.assertGreaterEqual(
+            sum(ref.startswith("verify:") for ref in many_checks.evidence_refs), 62,
+        )
+
+        _, timeout_tail = run_case(
+            65, ("partial output\n[TIMEOUT 60s]",), run_id="programming-timeout",
+        )
+        self.assertEqual(timeout_tail.status, "rejected")
+        self.assertTrue(any(ref.startswith("verify:b0:exit=None:")
+                            for ref in timeout_tail.evidence_refs))
+
+        timeout_outputs = ("ok",) * 62 + ("partial output\n[TIMEOUT 60s]",)
+        _, timeout_many = run_case(
+            1, timeout_outputs, run_id="programming-timeout-many",
+        )
+        self.assertEqual(timeout_many.status, "rejected")
+        self.assertTrue(any(ref.startswith("verify:b62:exit=None:")
+                            for ref in timeout_many.evidence_refs))

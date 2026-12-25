@@ -101,10 +101,9 @@ def programming_outcome_event(result: RunResult, *,
     unknown_calls = tuple(dict.fromkeys(
         item.call_id for item in result.tool_results if item.side_effect_unknown
     ))
-    evidence_refs = [f"runtime-run:{result.run_id}", *changes,
-                     *(entry[1] for entry in verifications.values())]
-    evidence_refs.extend(f"tool-call:{call_id}" for call_id in unknown_calls)
-    evidence_refs = list(dict.fromkeys(ref for ref in evidence_refs if ref))[:64]
+    evidence_refs = _bounded_evidence_refs(
+        f"runtime-run:{result.run_id}", changes, verifications, unknown_calls,
+    )
     needs_reconciliation = (result.status == RunStatus.NEEDS_RECONCILIATION or
                             bool(unknown_calls))
     missing = sorted(commands - set(verifications))
@@ -194,6 +193,37 @@ def programming_outcome_event(result: RunResult, *,
             "outcome": outcome,
         },
     }
+
+
+def _bounded_evidence_refs(
+    runtime_ref: str,
+    changes: Sequence[str],
+    verifications: dict[str, tuple[int, str, str, int | None]],
+    unknown_calls: Sequence[str],
+) -> list[str]:
+    """Keep decisive evidence when the DomainOutcome reference cap is hit."""
+    verification_refs = [entry[1] for entry in verifications.values() if entry[1]]
+    refs = [runtime_ref, *changes, *verification_refs,
+            *(f"tool-call:{call_id}" for call_id in unknown_calls)]
+    unique_refs = list(dict.fromkeys(ref for ref in refs if ref))
+    if len(unique_refs) <= 64:
+        return unique_refs
+
+    priority = [runtime_ref]
+    priority.extend(f"tool-call:{call_id}" for call_id in unknown_calls)
+    if changes:
+        priority.append(changes[-1])
+    decisive = [
+        entry[1] for entry in verifications.values()
+        if entry[1] and (entry[2] == "failed" or entry[3] != 0)
+    ]
+    priority = list(dict.fromkeys([*priority, *decisive, *verification_refs]))[:64]
+    selected = set(ref for ref in priority if ref)
+    for ref in unique_refs:
+        if len(selected) >= 64:
+            break
+        selected.add(ref)
+    return [ref for ref in unique_refs if ref in selected][:64]
 
 
 def _write_ref(call) -> str:
