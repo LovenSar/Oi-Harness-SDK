@@ -180,6 +180,7 @@ PYTHON_GUIDANCE = (
     "Verify against the task's stated rules and examples, use small deterministic inputs, "
     "Make validation fail closed: use assertions or raise a nonzero error when any check fails; "
     "never only print a failure and exit successfully. "
+    "Do not mask a failing command with a later command such as '; echo'; use '&&' or 'set -e'. "
     "For numeric functions, include sign-sensitive and fractional boundary cases when the specification permits them. "
     "Avoid timing or stress loops. "
     "Commands can be python file.py, python -c \"...\", or Python source starting with import, from, "
