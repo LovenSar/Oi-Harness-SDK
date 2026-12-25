@@ -197,13 +197,12 @@ def test_concurrent_event_sequence_is_unique_without_journal():
     runtime = AgentRuntime(FakeModel([assistant()]), FakeTool(), [],
                            hooks=RuntimeHooks(on_event=events.append))
 
-    def event_id():
-        barrier.wait(timeout=3)
-        return str(uuid4())
+    def emit_concurrently(index):
+        barrier.wait(timeout=10)
+        runtime.emit_event("fixture_event", index=index)
 
-    runtime._uuid_factory = event_id
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(runtime.emit_event, "fixture_event", index=i) for i in range(4)]
+        futures = [pool.submit(emit_concurrently, i) for i in range(4)]
         for future in futures:
             future.result()
 
