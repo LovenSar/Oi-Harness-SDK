@@ -27,8 +27,8 @@ def test_single_turn_completes():
 
     assert result.status is RunStatus.COMPLETED
     assert result.turns == 1
-    assert model.complete_calls == 1
-    assert model.context_calls == 0
+    assert model.complete_calls == 0
+    assert model.context_calls == 1
     assert len(result.messages) == 2
     assert result.messages[-1]["role"] == "assistant"
     assert journal.finished and journal.finished[0][0] == "completed"
