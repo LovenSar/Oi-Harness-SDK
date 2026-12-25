@@ -26,6 +26,7 @@ import httpx
 from oi_core.contracts import (
     ModelEvent,
     ModelResponse,
+    ToolBatchLimitError,
     ToolCall,
     ToolResult,
     _decode_tool_arguments,
@@ -184,6 +185,42 @@ def _clean_text(value: Any) -> str:
     """Drop lone surrogates so the string is safe for UTF-8 files and logs."""
     text = str(value or "")
     return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _response_usage(
+    replies: Sequence[ModelResponse | ModelRequestError | ToolBatchLimitError],
+) -> tuple[int, int | None, int | None, int | None]:
+    attempts = sum(item.request_attempts for item in replies)
+    sent = [item for item in replies if item.request_attempts > 0]
+    if len(sent) != attempts:
+        # HTTP 重试仅返回末次用量，次数与响应条目数不一致时总量未知。
+        return attempts, None, None, None
+
+    def total(values: Sequence[int | None]) -> int | None:
+        result = 0
+        for value in values:
+            if type(value) is not int or value < 0:
+                return None
+            result += value
+        return result
+
+    def cache_total() -> int | None:
+        result = 0
+        for item in sent:
+            if not isinstance(item, ModelResponse) or item.input_tokens is None:
+                return None
+            value = item.metrics.get("cache_read_tokens")
+            if type(value) is not int or not 0 <= value <= item.input_tokens:
+                return None
+            result += value
+        return result
+
+    return (
+        attempts,
+        total([item.input_tokens for item in sent]),
+        total([item.output_tokens for item in sent]),
+        cache_total(),
+    )
 
 
 def _cache_metrics(usage: Mapping[str, Any]) -> dict[str, int]:
@@ -1162,6 +1199,7 @@ class OpenAIChatAdapter:
         cancel_token = _REQUEST_CANCEL.set(cancel_event)
         observe_token = _REQUEST_OBSERVE.set(observer)
         event_token = _REQUEST_MODEL_EVENT.set(model_event_emitter)
+        replies: list[ModelResponse] = []
         try:
             working_messages = list(messages)
             for empty_attempt in range(MAX_EMPTY_RESPONSE_RETRIES + 1):
@@ -1170,21 +1208,21 @@ class OpenAIChatAdapter:
                     cancel_event=cancel_event,
                     allow_tool_calls=allow_tool_calls,
                 )
+                replies.append(response)
                 if (response.text.strip() or response.tool_calls
                         or response.blocked or response.incomplete):
-                    return response
+                    break
                 if empty_attempt >= MAX_EMPTY_RESPONSE_RETRIES:
-                    return response
-                self._raise_if_cancelled(cancel_event,
-                                         request_attempts=empty_attempt + 1)
+                    break
+                self._raise_if_cancelled(cancel_event, request_attempts=0)
                 if deadline is not None and time.monotonic() >= float(deadline):
-                    return response
+                    break
                 if callable(reserve) and not reserve():
                     raise ModelRequestError(
                         "model request attempt budget exhausted",
                         kind=ModelErrorKind.BUDGET_EXCEEDED,
                         retryable=False,
-                        request_attempts=empty_attempt + 1,
+                        request_attempts=0,
                     )
                 _emit_model_event("stream_reset")
                 working_messages = list(working_messages) + [{
@@ -1195,6 +1233,45 @@ class OpenAIChatAdapter:
                     "model_retry", scope="adapter",
                     attempt=empty_attempt + 1, next_attempt=empty_attempt + 2,
                     delay_seconds=0.0, error_category="empty_response")
+            if len(replies) == 1:
+                return replies[-1]
+            response = replies[-1]
+            attempts, input_tokens, output_tokens, cache_tokens = (
+                _response_usage(replies)
+            )
+            metrics = dict(response.metrics)
+            metrics["last_request_input_tokens"] = response.input_tokens
+            if cache_tokens is not None:
+                metrics["cache_read_tokens"] = cache_tokens
+            else:
+                metrics.pop("cache_read_tokens", None)
+            return replace(
+                response,
+                request_attempts=attempts,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                metrics=metrics,
+            )
+        except (ModelRequestError, ToolBatchLimitError) as exc:
+            if not replies:
+                raise
+            attempts, input_tokens, output_tokens, _ = _response_usage(
+                [*replies, exc]
+            )
+            if isinstance(exc, ToolBatchLimitError):
+                raise ToolBatchLimitError(
+                    exc.count, attempts, input_tokens, output_tokens
+                ) from exc
+            raise ModelRequestError(
+                str(exc),
+                kind=exc.kind,
+                retryable=exc.retryable,
+                status_code=exc.status_code,
+                retry_after=exc.retry_after,
+                request_attempts=attempts,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            ) from exc
         finally:
             _REQUEST_MODEL_EVENT.reset(event_token)
             _REQUEST_OBSERVE.reset(observe_token)

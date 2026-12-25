@@ -79,11 +79,19 @@ def provider_input_tokens(response: Any) -> int | None:
     优先 ``ModelResponse.input_tokens``；其次 ``metrics`` 里
     ``baseTokenCount + incrementalTokenCount`` 合计。任一来源缺失、类型非法
     或为负都视为不可得，调用方退回本地估算并标注 ``token_source=estimate``。
+    多次尝试时，仅当 ``request_attempts`` 是严格大于 1 的整数，且
+    ``metrics`` 显式包含 ``last_request_input_tokens`` 键时优先读取该值。
+    键存在但值非法或为 None 时返回 None；键缺失时保留下方既有解析行为。
     """
+    attempts = getattr(response, "request_attempts", None)
+    metrics = getattr(response, "metrics", None)
+    if type(attempts) is int and attempts > 1 and isinstance(metrics, Mapping):
+        if "last_request_input_tokens" in metrics:
+            value = metrics["last_request_input_tokens"]
+            return value if type(value) is int and value >= 0 else None
     value = getattr(response, "input_tokens", None)
     if type(value) is int and value >= 0:
         return value
-    metrics = getattr(response, "metrics", None)
     if isinstance(metrics, Mapping):
         base = metrics.get("baseTokenCount")
         incremental = metrics.get("incrementalTokenCount")

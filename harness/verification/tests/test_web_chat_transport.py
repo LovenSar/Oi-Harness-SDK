@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from oi_core.contracts import ModelRequestContext
+from oi_core.contracts import ModelRequestContext, ModelResponse
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.transport import HTTP_TIMING, close_pooled_clients, current_timing, dumps_bytes, loads
 from adapters.model.openai_chat import _attempt_metrics
@@ -867,3 +867,133 @@ def test_openai_retries_empty_stream_response_with_recovery_prompt(monkeypatch):
     assert len(calls[1]) == 2
     assert calls[1][-1]["role"] == "user"
     assert "[RUNTIME RECOVERY]" in calls[1][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    ("first_input", "first_output", "first_cache", "attempts", "last_input", "expected"),
+    [
+        (11, 4, 7, 1, 17, (28, 7, 17, 2)),
+        (None, 4, 7, 1, 17, (None, 7, None, 2)),
+        (11, None, 7, 1, 17, (28, None, 17, 2)),
+        (11, 4, None, 1, 17, (28, 7, None, 2)),
+        (0, 0, 0, 1, 17, (17, 3, 10, 2)),
+        (11, 4, 7, 2, 17, (None, None, None, 3)),
+        (5, 4, 7, 1, 17, (22, 7, None, 2)),
+        (11, 4, 7, 1, None, (None, 7, None, 2)),
+    ],
+)
+def test_openai_empty_stream_retry_aggregates_known_usage(
+    first_input, first_output, first_cache, attempts, last_input, expected
+):
+    from oi_core.context import provider_input_tokens
+
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m")
+    first = ModelResponse(
+        text="", reasoning="step", input_tokens=first_input,
+        output_tokens=first_output, request_attempts=attempts,
+        metrics={} if first_cache is None else {"cache_read_tokens": first_cache},
+    )
+    final = ModelResponse(
+        text="ok", input_tokens=last_input, output_tokens=3,
+        metrics={"cache_read_tokens": 10, "ttft_seconds": 0.5},
+    )
+    with patch.object(adapter, "_complete", side_effect=[first, final]):
+        response = adapter.complete_with_context([], ModelRequestContext(None, lambda: True))
+
+    assert (
+        response.input_tokens,
+        response.output_tokens,
+        response.metrics.get("cache_read_tokens"),
+        response.request_attempts,
+    ) == expected
+    assert provider_input_tokens(response) == last_input
+    assert response.metrics["ttft_seconds"] == 0.5
+    assert response.text == "ok"
+    assert ("cache_read_tokens" in response.metrics) is (expected[2] is not None)
+
+
+def test_openai_empty_stream_retry_admission_denial_reports_first_usage():
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m")
+    first = ModelResponse(text="", input_tokens=11, output_tokens=4)
+    admissions = iter((True, False))
+    with patch.object(adapter, "_complete", return_value=first) as complete:
+        with pytest.raises(ModelRequestError) as caught:
+            adapter.complete_with_context([], ModelRequestContext(None, lambda: next(admissions)))
+
+    assert complete.call_count == 1
+    assert caught.value.kind is ModelErrorKind.BUDGET_EXCEEDED
+    assert caught.value.input_tokens == 11
+    assert caught.value.output_tokens == 4
+    assert caught.value.request_attempts == 1
+
+
+@pytest.mark.parametrize(
+    ("error_input", "error_output", "expected_input", "expected_output"),
+    [
+        (13, 6, 24, 10),
+        (None, 6, None, 10),
+        (13, None, 24, None),
+    ],
+)
+def test_openai_empty_stream_retry_preserves_original_error_and_aggregates_usage(
+    error_input, error_output, expected_input, expected_output
+):
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m")
+    first = ModelResponse(text="", input_tokens=11, output_tokens=4)
+    failure = ModelRequestError(
+        "timeout", kind=ModelErrorKind.TIMEOUT, retryable=True,
+        request_attempts=1, input_tokens=error_input, output_tokens=error_output,
+    )
+    with patch.object(adapter, "_complete", side_effect=[first, failure]) as complete:
+        with pytest.raises(ModelRequestError) as caught:
+            adapter.complete_with_context([], ModelRequestContext(None, lambda: True))
+
+    assert complete.call_count == 2
+    assert caught.value is not failure
+    assert caught.value.kind is ModelErrorKind.TIMEOUT
+    assert caught.value.retryable is True
+    assert caught.value.request_attempts == 2
+    assert caught.value.input_tokens == expected_input
+    assert caught.value.output_tokens == expected_output
+    assert failure.request_attempts == 1
+    assert failure.input_tokens == error_input
+    assert failure.output_tokens == error_output
+
+
+def test_openai_empty_stream_retry_tool_batch_error_aggregates_usage():
+    from oi_core.contracts import MAX_CALLS_PER_RESPONSE, ToolBatchLimitError
+
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m")
+    first = ModelResponse(text="", input_tokens=11, output_tokens=4)
+    failure = ToolBatchLimitError(MAX_CALLS_PER_RESPONSE + 1, 1, 13, 6)
+    with patch.object(adapter, "_complete", side_effect=[first, failure]) as complete:
+        with pytest.raises(ToolBatchLimitError) as caught:
+            adapter.complete_with_context([], ModelRequestContext(None, lambda: True))
+    err = caught.value
+    assert complete.call_count == 2
+    assert err.count == MAX_CALLS_PER_RESPONSE + 1
+    assert err.request_attempts == 2
+    assert err.input_tokens == 24
+    assert err.output_tokens == 10
+
+
+def test_openai_empty_stream_retry_exhaustion_returns_three_attempt_totals():
+    adapter = OpenAIChatAdapter(base_url="http://mock.invalid/v1", model="m")
+    responses = [
+        ModelResponse(text="", input_tokens=11, output_tokens=4, metrics={"cache_read_tokens": 7}),
+        ModelResponse(text="", input_tokens=13, output_tokens=5, metrics={"cache_read_tokens": 6}),
+        ModelResponse(
+            text="", input_tokens=17, output_tokens=3,
+            metrics={"cache_read_tokens": 10, "ttft_seconds": 0.5},
+        ),
+    ]
+    with patch.object(adapter, "_complete", side_effect=responses) as complete:
+        response = adapter.complete_with_context([], ModelRequestContext(None, lambda: True))
+
+    assert complete.call_count == 3
+    assert response.text == ""
+    assert response.input_tokens == 41
+    assert response.output_tokens == 12
+    assert response.metrics["cache_read_tokens"] == 23
+    assert response.metrics["ttft_seconds"] == 0.5
+    assert response.request_attempts == 3
