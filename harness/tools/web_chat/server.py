@@ -80,6 +80,7 @@ WEB_TOOL_SPECS = {
                            capabilities=("filesystem.write",),
                            max_output_chars=4000),
     "list_dir": ToolSpec("list_dir", ("path",), read_only=True, parallel_safe=True,
+                         effect=TOOL_SPECS["read_file"].effect,
                          capabilities=("filesystem.read",), micro_compactable=True),
     "subagent": SUBAGENT_TOOL_SPEC,
     "subagent_start": SUBAGENT_START_TOOL_SPEC,

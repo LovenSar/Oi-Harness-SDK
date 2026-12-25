@@ -72,6 +72,18 @@ def _batch_responses(count: int):
 
 
 class ParallelSchedulingTests(unittest.TestCase):
+    def test_list_dir_effect_and_prestart_policy(self) -> None:
+        from harness.tools.web_chat.server import WEB_TOOL_SPECS
+
+        spec = WEB_TOOL_SPECS["list_dir"]
+        self.assertIs(spec.effect, ToolEffect.READ)
+        self.assertIn("filesystem.read", spec.capabilities)
+        self.assertTrue(AgentRuntime._can_parallelize(spec))
+        self.assertTrue(AgentRuntime._can_prestart(spec))
+        for name in ("job", "subagent_start"):
+            self.assertTrue(AgentRuntime._can_parallelize(WEB_TOOL_SPECS[name]))
+            self.assertFalse(AgentRuntime._can_prestart(WEB_TOOL_SPECS[name]))
+
     def test_default_parallel_tool_limit_is_at_least_ten(self) -> None:
         runtime = AgentRuntime(
             ScriptedModel(), ConcurrencyTools(), [],
