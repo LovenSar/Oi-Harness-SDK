@@ -332,6 +332,100 @@ class OpenAIStreamingEventTests(unittest.TestCase):
 
 
 class RuntimeStreamingIntegrationTests(unittest.TestCase):
+    def test_prestart_claims_only_final_read_only_prefix(self) -> None:
+        class StatefulTools(StreamingTools):
+            def __init__(self, events, snapshots):
+                super().__init__()
+                self.events = events
+                self.snapshots = snapshots
+                self.value = 0
+
+            def execute(self, call: ToolCall) -> str:
+                with self._lock:
+                    if call.name == "mutate":
+                        self.snapshots.append(
+                            sorted(
+                                event.payload["call_id"]
+                                for event in self.events
+                                if event.kind == "tool_tombstoned"
+                            )
+                        )
+                        self.value = 1
+                    return str(self.value)
+
+        def run_case(streamed, final, specs=SPECS):
+            class CaseModel(StreamingFakeModel):
+                def complete_with_context(
+                    self, messages: Sequence[Mapping[str, Any]],
+                    request_context: ModelRequestContext | None,
+                ) -> ModelResponse:
+                    if self.turn:
+                        return super().complete_with_context(messages, request_context)
+                    self.turn += 1
+                    for call in streamed:
+                        payload = {"index": call.ordinal, "id": call.id, "name": call.name}
+                        request_context.on_model_event(
+                            ModelEvent("tool_delta", payload={**payload, "phase": "start"})
+                        )
+                        payload = {
+                            **payload, "phase": "delta", "arguments_delta": '{"q":"x"}'
+                        }
+                        request_context.on_model_event(ModelEvent("tool_delta", payload=payload))
+                    return ModelResponse(
+                        text="", tool_calls=final, history_items=_history(*final),
+                        finish_reason="tool_calls",
+                    )
+
+            events, snapshots = [], []
+            tools = StatefulTools(events, snapshots)
+            model = CaseModel()
+            runtime = _runtime(model, tools, tool_specs=specs)
+            runtime.add_event_listener(events.append)
+            self.assertEqual(runtime.run().status, RunStatus.COMPLETED)
+
+            def call_ids(kind):
+                return tuple(
+                    event.payload["call_id"] for event in events if event.kind == kind
+                )
+
+            outputs = tuple(
+                item["output"]
+                for message in model.requests[-1]
+                if message["role"] == "user" and isinstance(message["content"], list)
+                for item in message["content"]
+            )
+            return (
+                call_ids("tool_call_prestarted"),
+                call_ids("tool_call_prestart_consumed"),
+                outputs, snapshots,
+            )
+
+        p0 = ToolCall("c0", "probe", {"q": "x"}, ordinal=0)
+        p1 = ToolCall("c1", "probe", {"q": "x"}, ordinal=1)
+        p2 = ToolCall("c2", "probe", {"q": "x"}, ordinal=2)
+        w0 = ToolCall("c0", "mutate", {"q": "x"}, ordinal=0)
+        w1 = ToolCall("c1", "mutate", {"q": "x"}, ordinal=1)
+        safe_specs = dict(SPECS)
+        safe_specs["mutate"] = ToolSpec(
+            "mutate", required=("q",), effect=ToolEffect.WRITE, concurrent_safe=True
+        )
+        cases = [
+            ("write-read", (w0, p1), (w0, p1), ((), (), ("1", "1")), False),
+            ("out-of-order", (p1, w0), (w0, p1), ((), (), ("1", "1")), False),
+            ("final-replacement", (p0, p1), (w0, p1), (("c0", "c1"), (), ("1", "1")), False),
+            ("read-write-read", (p0, w1, p2), (p0, w1, p2),
+             (("c0",), ("c0",), ("0", "1", "1")), False),
+            ("concurrent-safe-write", (w0,), (w0,), ((), (), ("1",)), True),
+        ]
+
+        for name, streamed, final, expected, safe in cases:
+            with self.subTest(name=name):
+                specs = safe_specs if safe else SPECS
+                started, consumed, outputs, snapshots = run_case(streamed, final, specs)
+                self.assertEqual((started, consumed, outputs), expected)
+                if name == "final-replacement":
+                    self.assertEqual(snapshots, [["c0", "c1"]])
+
     def test_stream_reset_clears_assembler_and_emits_event(self) -> None:
         runtime = _runtime(StreamingFakeModel(), StreamingTools())
         assembler = IncrementalResponseAssembler(tool_specs=SPECS)

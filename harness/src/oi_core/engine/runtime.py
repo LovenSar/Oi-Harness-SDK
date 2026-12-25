@@ -989,8 +989,10 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         """
         if not isinstance(call, ToolCall) or call.id in self._prestarted_tools:
             return False
+        if call.ordinal != len(self._prestarted_tools):
+            return False
         spec = self.tool_specs.get(call.name)
-        if spec is None or not self._can_parallelize(spec):
+        if not self._can_prestart(spec):
             return False
         try:
             blocked, decision = self._preflight(call)

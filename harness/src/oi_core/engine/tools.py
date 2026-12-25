@@ -674,15 +674,21 @@ class ToolExecutionMixin:
             return [future.result() for future in futures]
 
     @staticmethod
-    def _can_parallelize(spec: ToolSpec | None) -> bool:
+    def _can_prestart(spec: ToolSpec | None) -> bool:
+        if spec is None:
+            return False
+        effect = getattr(spec.effect, "value", spec.effect)
+        return bool(spec.read_only and spec.parallel_safe and effect == "read")
+
+    @classmethod
+    def _can_parallelize(cls, spec: ToolSpec | None) -> bool:
         if spec is None:
             return False
         if spec.concurrent_safe:
             # The tool isolates the state of each call, so the batch may run
             # several of them at once even though the tool has side effects.
             return True
-        effect = getattr(spec.effect, "value", spec.effect) if spec is not None else "unknown"
-        return bool(spec.read_only and spec.parallel_safe and effect == "read")
+        return cls._can_prestart(spec)
 
     def _batch_waits_for_approval(
         self, preflight: Sequence[tuple[ToolResult | None, PolicyDecision | None]],
@@ -740,6 +746,10 @@ class ToolExecutionMixin:
         claim = getattr(self, "_claim_prestarted_tool", None)
         if claim is not None:
             for index, call in enumerate(calls):
+                if not self._can_prestart(self.tool_specs.get(call.name)):
+                    # 终稿可能与流阶段不同，正式批执行前先清理未认领的预启动槽。
+                    self._discard_prestarted_tools("prestart_barrier")
+                    break
                 if results[index] is not None:
                     continue
                 claimed = claim(call)
