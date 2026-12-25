@@ -10,7 +10,7 @@ def test_all_documented_kinds_exist():
     expected = {
         "authentication", "rate_limit", "timeout", "connection", "server",
         "context_limit", "invalid_request", "protocol", "incomplete_response",
-        "budget_exceeded", "deadline_exceeded", "unknown",
+        "budget_exceeded", "deadline_exceeded", "quota_exhausted", "unknown",
     }
     assert {kind.value for kind in ModelErrorKind} == expected
 
