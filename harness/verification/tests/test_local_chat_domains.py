@@ -156,6 +156,212 @@ class LocalChatDomainTests(unittest.TestCase):
         self.assertEqual(rejected.authority, "automated_check")
         self.assertTrue(rejected.evidence_refs)
 
+    def test_programming_evidence_rejects_ambiguous_receipts(self):
+        write = ToolCall("w1", "write_file", {
+            "path": "src/app.py", "content": "print(1)\n",
+            "expected_sha256": "missing",
+        })
+        write_result = ToolResult("w1", "write_file", "wrote", "completed")
+        check = ToolCall("b1", "bash", {"command": "check"})
+        check_result = ToolResult("b1", "bash", "ok", "completed", exit_code=0)
+
+        shared_write = ToolCall("shared", "write_file", {
+            "path": "src/app.py", "content": "print(1)\n",
+            "expected_sha256": "missing",
+        })
+        shared_check = ToolCall("shared", "bash", {"command": "check"})
+        cases = (
+            (
+                "wrong result name",
+                [write, check],
+                [write_result, ToolResult("b1", "write_file", "ok", "completed")],
+                True,
+                False,
+            ),
+            (
+                "duplicate result",
+                [write, check],
+                [write_result, check_result, check_result],
+                True,
+                False,
+            ),
+            (
+                "duplicate call ID reuses one result",
+                [shared_write, shared_check],
+                [ToolResult("shared", "write_file", "wrote", "completed")],
+                False,
+                False,
+            ),
+        )
+
+        for label, calls, results, want_write_ref, want_verify_ref in cases:
+            with self.subTest(case=label):
+                outcome = self._programming_outcome(calls, results)
+                self.assertEqual(outcome.status, "not_evaluated")
+                self.assertEqual(outcome.authority, "domain_controller")
+                self.assertEqual(
+                    any(ref.startswith("write:") for ref in outcome.evidence_refs),
+                    want_write_ref,
+                )
+                self.assertEqual(
+                    any(ref.startswith("verify:") for ref in outcome.evidence_refs),
+                    want_verify_ref,
+                )
+
+        retry = ToolCall("b2", "bash", {"command": "check"})
+        retry_calls = [write, check, retry]
+        earlier_success = ToolResult("b1", "bash", "old success", "completed", exit_code=0)
+        latest_cases = (
+            ("missing receipt", None),
+            ("wrong result name", ToolResult("b2", "write_file", "wrong", "completed")),
+        )
+        for label, latest_result in latest_cases:
+            with self.subTest(case=label):
+                results = [write_result, earlier_success]
+                if latest_result is not None:
+                    results.append(latest_result)
+                outcome = self._programming_outcome(retry_calls, results)
+                self.assertEqual(outcome.status, "not_evaluated")
+                self.assertEqual(outcome.authority, "domain_controller")
+                self.assertFalse(
+                    any(ref.startswith("verify:") for ref in outcome.evidence_refs)
+                )
+
+        latest_result = ToolResult("b2", "bash", "latest check", "completed", exit_code=0)
+        latest_ref = (
+            "verify:b2:exit=0:sha256="
+            + hashlib.sha256(latest_result.output.encode("utf-8")).hexdigest()
+        )
+        anomaly_cases = (
+            (
+                "early wrong name",
+                [ToolResult("b1", "write_file", "wrong", "completed")],
+            ),
+            (
+                "early duplicate result",
+                [
+                    check_result,
+                    ToolResult("b1", "bash", "duplicate", "completed", exit_code=0),
+                ],
+            ),
+        )
+        for label, anomalous_results in anomaly_cases:
+            with self.subTest(case=label):
+                outcome = self._programming_outcome(
+                    [write, check, retry],
+                    [write_result, *anomalous_results, latest_result],
+                )
+                self.assertEqual(outcome.status, "accepted")
+                self.assertEqual(outcome.authority, "automated_check")
+                verify_refs = [
+                    ref for ref in outcome.evidence_refs if ref.startswith("verify:")
+                ]
+                self.assertEqual(verify_refs, [latest_ref])
+
+    def test_programming_evidence_tracks_unconfirmed_writes(self):
+        write = ToolCall("w1", "write_file", {
+            "path": "src/app.py", "content": "print(1)\n",
+            "expected_sha256": "missing",
+        })
+        write_result = ToolResult("w1", "write_file", "wrote", "completed")
+        check = ToolCall("b1", "bash", {"command": "check"})
+        check_result = ToolResult("b1", "bash", "ok", "completed", exit_code=0)
+
+        wrong_name_write = self._programming_outcome(
+            [write, check],
+            [ToolResult("w1", "bash", "wrong name", "completed"), check_result],
+        )
+        self.assertEqual(wrong_name_write.status, "not_evaluated")
+        self.assertEqual(wrong_name_write.authority, "domain_controller")
+        self.assertFalse(
+            any(ref.startswith("write:") for ref in wrong_name_write.evidence_refs)
+        )
+
+        late_write = ToolCall("w2", "write_file", {
+            "path": "src/final.py", "content": "print(2)\n",
+            "expected_sha256": "missing",
+        })
+        uncertain_results = (
+            ("missing receipt", None),
+            ("wrong result name", ToolResult("w2", "bash", "wrong name", "completed")),
+        )
+        for label, late_result in uncertain_results:
+            with self.subTest(case=label):
+                results = [write_result, check_result]
+                if late_result is not None:
+                    results.append(late_result)
+                outcome = self._programming_outcome([write, check, late_write], results)
+                self.assertEqual(outcome.status, "not_evaluated")
+                self.assertEqual(outcome.authority, "domain_controller")
+                self.assertEqual(
+                    outcome.reason,
+                    "验证命令早于可能的文件改动，无法确认覆盖最终状态：check",
+                )
+
+        ambiguous_write = ToolCall("w0", "write_file", {
+            "path": "src/early.py", "content": "print(0)\n",
+            "expected_sha256": "missing",
+        })
+        confirmed_write = ToolCall("w3", "write_file", {
+            "path": "src/final.py", "content": "print(3)\n",
+            "expected_sha256": "missing",
+        })
+        recovered = self._programming_outcome(
+            [ambiguous_write, confirmed_write, check],
+            [
+                ToolResult("w0", "bash", "wrong name", "completed"),
+                ToolResult("w3", "write_file", "wrote", "completed"),
+                check_result,
+            ],
+        )
+        self.assertEqual(recovered.status, "accepted")
+        self.assertEqual(recovered.authority, "automated_check")
+        self.assertTrue(
+            any(ref.startswith("write:src/final.py:") for ref in recovered.evidence_refs)
+        )
+        self.assertFalse(
+            any(ref.startswith("write:src/early.py:") for ref in recovered.evidence_refs)
+        )
+
+    def test_programming_evidence_ignores_unrelated_ids_and_prioritizes_unknown_effects(self):
+        write = ToolCall("w1", "write_file", {
+            "path": "src/app.py", "content": "print(1)\n",
+            "expected_sha256": "missing",
+        })
+        check = ToolCall("b1", "bash", {"command": "check"})
+        noise_a = ToolCall("noise", "read_file", {"path": "src/noise.py"})
+        noise_b = ToolCall("noise", "read_file", {"path": "src/noise.py"})
+        missing = ToolCall("missing", "read_file", {"path": "src/missing.py"})
+        unrelated = self._programming_outcome(
+            [write, check, noise_a, noise_b, missing],
+            [
+                ToolResult("w1", "write_file", "wrote", "completed"),
+                ToolResult("b1", "bash", "ok", "completed", exit_code=0),
+                ToolResult("noise", "read_file", "failed", "failed"),
+                ToolResult("noise", "read_file", "not started", "not_started"),
+            ],
+        )
+        self.assertEqual(unrelated.status, "accepted")
+        self.assertEqual(unrelated.authority, "automated_check")
+
+        unknown = self._programming_outcome(
+            [write, check, ToolCall("side", "read_file", {"path": "src/side.py"})],
+            [
+                ToolResult("w1", "write_file", "wrote", "completed"),
+                ToolResult("b1", "bash", "ok", "completed", exit_code=0),
+                ToolResult(
+                    "side", "read_file", "uncertain", "failed",
+                    side_effect_unknown=True,
+                ),
+            ],
+        )
+        self.assertEqual(unknown.status, "needs_reconciliation")
+        self.assertEqual(unknown.authority, "domain_controller")
+        self.assertEqual(
+            unknown.reason,
+            "工具副作用结果未确定，需要核对后才能继续。",
+        )
+
     def test_programming_acceptance_rejects_a_cancelled_run(self):
         write = ToolCall("w1", "write_file", {
             "path": "src/app.py", "content": "print(1)\n", "expected_sha256": "missing",

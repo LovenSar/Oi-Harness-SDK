@@ -452,7 +452,7 @@
     "harness/src/adapters/model/__init__.py": "f3a219c97b9c8238d27ba153d2e6e4531e2fdee074f6cfe43c4044aa71155c9d",
     "harness/src/adapters/model/anthropic_messages.py": "6cd1bc1bdc03ff20c3b9594e444aab2785f25491e76e7a9fe012a2f55dcf4fbf",
     "harness/src/adapters/model/openai_chat.py": "c8bf4a605fc4a207064251cb1222fedfc951d156597c9d6e6fbb5bbda6acf6ba",
-    "harness/src/adapters/programming.py": "ac47ca8cf65df7d9ccfd6e6cc58b1ce0f0f232538d9dfbc8a31b1e54eaed15f1",
+    "harness/src/adapters/programming.py": "6ffabfe9919ff6f2b3a280374c19aba8cfa3f9b0936f2a0d40af778cacecce1e",
     "harness/src/adapters/runtime/claude.mjs": "491726841eb3137b89af9dcb7348a0e5fa842b913b10f601c182c5caed1a4350",
     "harness/src/adapters/runtime/thread.mjs": "5a0c57af25f6795afc30b8a874160ee6eb4e4c9ae02de06be1efa09fd813dbaf",
     "harness/src/oi_core/__init__.py": "cefc605fba82616fe2dc874be197690c9042f460a48a115d1d9f9992311af9d0",
@@ -1008,7 +1008,7 @@
     "harness/verification/tests/test_local_chat_browser_resources.py": "23b3126cce5e6c793f285436902d99e2a5b59dac9783d3df8505268496c39f75",
     "harness/verification/tests/test_local_chat_ctf_tools.py": "fc6e824e331c504f0077feb22193b254cb9a89beed56d901580cc980eca75426",
     "harness/verification/tests/test_local_chat_ctf_trace.py": "42d585338e29efa9cd768964b01155946a7adffaeabe4c3304dd6d6e6cda4ac3",
-    "harness/verification/tests/test_local_chat_domains.py": "23238d26c3fc1fea17c7b2bf10c745cbceba254d3384386f3962f3d8362b3be8",
+    "harness/verification/tests/test_local_chat_domains.py": "84f254b4c1fc83c8944370eb5acc88c2d30832e4bfe0fbd1317aa0540c6f67f4",
     "harness/verification/tests/test_local_chat_events.py": "99e68d42b3a93f7b080037c7814abda0a5d24f89bdabc23cc03eb8350bc682e4",
     "harness/verification/tests/test_local_chat_page_diagnostics.py": "0fb1a4d8472a4f872e254d3962eff83a906cf2d10a428f857b3fbbd5e161a621",
     "harness/verification/tests/test_local_chat_platform.py": "69b76b1254d35f9ad4ecd651870a5ab86561590ecc63609e131c7b3dd0aef80c",
@@ -1194,7 +1194,7 @@
     "oi-sdk-book/附录/B-工具清单.md": "b89d035022e22d4b4d1d161e559ec3b0c6c749c2f38e17087b482bf78f1c98eb",
     "oi-sdk-book/附录/C-运行参数速查表.md": "3020ccef806973e29ef1b464da861fa8eee9d26703c88911eb21c4c8c43443aa",
     "oi-sdk-book/附录/D-术语表.md": "fd0f2c3a1659b9ed34d383d3db8e1a1a415235a2758d07e4067d47b529344151",
-    "oi-sdk-book/附录/E-功能演进与工程认识.md": "3e14b304a3778a47755356542518540300a5072b8eb50eec02a6c45c6ba063b6",
+    "oi-sdk-book/附录/E-功能演进与工程认识.md": "027a63d87e18acb912977a2c3928567e18ceab45ec2b23a34f2a0ebe8e015993",
     "pyproject.toml": "2b66b2f3ce6792e5af6c5c8a2b356b9421df5b76bbdc90e07d615c0f243b18fb"
   }
 }

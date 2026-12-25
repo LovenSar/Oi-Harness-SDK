@@ -1,6 +1,7 @@
 """Programming-domain prompt, policy, and local tool surface."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -64,12 +65,27 @@ def programming_outcome_event(result: RunResult, *,
     """
     commands = {command.strip() for command in verification_commands if command.strip()}
     results_by_id = {item.call_id: item for item in result.tool_results}
+    call_id_counts = Counter(call.id for call in result.tool_calls)
+    result_id_counts = Counter(item.call_id for item in result.tool_results)
     changes: list[str] = []
     verifications: dict[str, tuple[int, str, str, int | None]] = {}
     last_change = -1
+    last_unconfirmed_write = -1
     for position, call in enumerate(result.tool_calls):
         item = results_by_id.get(call.id)
-        if item is None:
+        matched = item is not None
+        if matched and (call_id_counts[call.id] != 1 or
+                          result_id_counts[call.id] != 1):
+            matched = False
+        if matched and item.name != call.name:
+            matched = False
+        if not matched:
+            if call.name == "write_file":
+                last_unconfirmed_write = position
+            elif call.name == "bash":
+                command = str(call.arguments.get("command", "")).strip()
+                if command in commands:
+                    verifications[command] = (position, "", "unmatched", None)
             continue
         if call.name == "write_file" and item.status == "completed":
             changes.append(_write_ref(call))
@@ -96,6 +112,11 @@ def programming_outcome_event(result: RunResult, *,
                            if entry[2] not in {"completed", "failed"})
     stale = sorted(command for command, entry in verifications.items()
                     if entry[2] in {"completed", "failed"} and entry[0] < last_change)
+    uncertain_stale = sorted(
+        command for command, entry in verifications.items()
+        if entry[2] in {"completed", "failed"} and
+        entry[0] < last_unconfirmed_write
+    )
     failed = sorted(command for command, entry in verifications.items()
                      if entry[2] in {"completed", "failed"} and entry[3] != 0)
     if needs_reconciliation:
@@ -120,6 +141,12 @@ def programming_outcome_event(result: RunResult, *,
         status, authority = "not_evaluated", "domain_controller"
         reason = "验证命令在最后一次文件改动之前运行，没有覆盖最终状态：" + \
             "；".join(stale)
+    elif uncertain_stale:
+        status, authority = "not_evaluated", "domain_controller"
+        reason = (
+            "验证命令早于可能的文件改动，无法确认覆盖最终状态："
+            + "；".join(uncertain_stale)
+        )
     elif failed:
         status, authority = "rejected", "automated_check"
         reason = "配置的验证命令已运行，但退出码不是 0。"
