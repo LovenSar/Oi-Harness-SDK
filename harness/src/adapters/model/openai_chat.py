@@ -1240,6 +1240,8 @@ class OpenAIChatAdapter:
                 _response_usage(replies)
             )
             metrics = dict(response.metrics)
+            if input_tokens is not None and output_tokens is not None:
+                metrics["usage_covered_attempts"] = attempts
             metrics["last_request_input_tokens"] = response.input_tokens
             if cache_tokens is not None:
                 metrics["cache_read_tokens"] = cache_tokens

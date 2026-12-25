@@ -304,10 +304,17 @@ class ContextPrepMixin:
             if not isinstance(response, ModelResponse):
                 raise ProtocolError("compaction model must return ModelResponse")
             attempts = budget.attempts_used - attempts_before
-            # A successful retry only reports the final response's usage.
-            # Charge each attempt's reservation and keep aggregate usage unknown.
-            attempt_usage = (None, None) if attempts > 1 else (
-                response.input_tokens, response.output_tokens)
+            # 空回复后的新请求可分别计量，HTTP重试仅保留末次用量。
+            attempt_usage = (response.input_tokens, response.output_tokens)
+            if attempts > 1:
+                covered = response.metrics.get("usage_covered_attempts")
+                if not (
+                    type(covered) is int
+                    and covered == response.request_attempts == attempts
+                    and response.input_tokens is not None
+                    and response.output_tokens is not None
+                ):
+                    attempt_usage = (None, None)
             settled = budget.settle_request(*attempt_usage)
             self._emit_budget_snapshot(
                 "settled", input_tokens=attempt_usage[0],

@@ -252,6 +252,91 @@ class CompactionRetryBudgetTests(unittest.TestCase):
         self.assertFalse(runtime._active_run_totals.input_usage_complete)
         self.assertFalse(runtime._active_run_totals.output_usage_complete)
 
+    def _empty_reply_runtime(self):
+        adapter = OpenAIChatAdapter(
+            stream=False, base_url="http://unused/v1", model="fake",
+            max_output_tokens=5)
+        adapter.max_attempts = 2
+        adapter.estimate_request_tokens = (
+            lambda _messages, max_output_tokens=0: 7 + max_output_tokens)
+        runtime = AgentRuntime(
+            adapter, mock.Mock(), [], context_window_tokens=4_000,
+            compact_budget_tokens=4_000, max_request_attempts=2,
+            max_model_tokens=24,
+            auto_compact=LlmAutoCompactor(
+                adapter.complete,
+                complete_with_context=adapter.complete_with_context))
+        runtime._active_run_totals = _RunTotals()
+        return runtime
+
+    def test_empty_reply_retry_settles_only_known_usage(self):
+        for scale in (1, 0):
+            with self.subTest(scale=scale):
+                def answer(text, n, cached):
+                    body = {
+                        "choices": [{"message": {"content": text},
+                                     "finish_reason": "stop"}],
+                        "usage": {
+                            "prompt_tokens": n * scale,
+                            "completion_tokens": scale,
+                            "prompt_tokens_details": {
+                                "cached_tokens": cached * scale},
+                        },
+                    }
+                    return 200, {}, json.dumps(body).encode("utf-8")
+
+                runtime = self._empty_reply_runtime()
+                with mock.patch(
+                    "harness.tools.web_chat.model.request_bytes",
+                    side_effect=[
+                        answer("", 3, 1), answer("MODEL SUMMARY", 4, 2)],
+                ) as request, mock.patch(
+                    "harness.tools.web_chat.model._sleep_with_cancel"
+                ):
+                    response = runtime._complete_compaction_model(
+                        [{"role": "user", "content": "summary"}],
+                        summary_chars=15)
+
+                self.assertEqual(response.text, "MODEL SUMMARY")
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(response.request_attempts, 2)
+                self.assertEqual(response.metrics["usage_covered_attempts"], 2)
+                self.assertEqual(response.input_tokens, 7 * scale)
+                self.assertEqual(response.output_tokens, 2 * scale)
+                self.assertEqual(response.metrics["cache_read_tokens"], 3 * scale)
+                self.assertEqual(
+                    response.metrics["last_request_input_tokens"], 4 * scale)
+                self.assertEqual(runtime.request_budget.attempts_used, 2)
+                self.assertEqual(runtime.request_budget.tokens_used, 9 * scale)
+                self.assertEqual(runtime.request_budget.tokens_reserved, 0)
+                self.assertEqual(runtime._active_run_totals.input_tokens, 7 * scale)
+                self.assertEqual(runtime._active_run_totals.output_tokens, 2 * scale)
+                self.assertTrue(runtime._active_run_totals.input_usage_complete)
+                self.assertTrue(runtime._active_run_totals.output_usage_complete)
+
+    def test_empty_reply_float_coverage_is_unknown(self):
+        def mock_complete(messages, context):
+            self.assertTrue(context.reserve_attempt())
+            self.assertTrue(context.reserve_attempt())
+            return ModelResponse(
+                text="MODEL SUMMARY", request_attempts=2, input_tokens=7,
+                output_tokens=2, metrics={"usage_covered_attempts": 2.0})
+
+        runtime = self._empty_reply_runtime()
+        with mock.patch.object(
+            runtime.model, "complete_with_context", side_effect=mock_complete
+        ):
+            response = runtime._complete_compaction_model(
+                [{"role": "user", "content": "summary"}], summary_chars=15)
+
+        self.assertEqual(response.text, "MODEL SUMMARY")
+        self.assertEqual(response.request_attempts, 2)
+        self.assertEqual(runtime.request_budget.attempts_used, 2)
+        self.assertEqual(runtime.request_budget.tokens_used, 24)
+        self.assertEqual(runtime.request_budget.tokens_reserved, 0)
+        self.assertEqual(runtime._active_run_totals.request_attempts, 2)
+        self.assertFalse(runtime._active_run_totals.input_usage_complete)
+        self.assertFalse(runtime._active_run_totals.output_usage_complete)
 
 if __name__ == "__main__":
     unittest.main()
