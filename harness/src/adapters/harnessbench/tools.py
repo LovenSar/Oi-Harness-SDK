@@ -345,11 +345,12 @@ def _line_offset(text: str, line: int) -> int:
     return pos
 
 
-def _find(text: str, needle: str, start: int, limit: int = _PAGE) -> str:
+def _find(text: str, needle: str, start: int, limit: int = _PAGE) -> tuple[str, bool]:
     _validate_needle(needle)
     # Avoid allocating millions of strings for a large log file.
     pos, number, remaining = 0, 0, limit
     results = []
+    has_body = False
     while pos < len(text):
         number += 1
         end = text.find("\n", pos)
@@ -365,9 +366,10 @@ def _find(text: str, needle: str, start: int, limit: int = _PAGE) -> str:
                 results.append(f"[more matches, continue with start_line={number}]")
                 break
             results.append(line)
+            has_body = True
             remaining -= len(line) + 1
         pos = end + 1
-    return "\n".join(results) or "No matching line"
+    return ("\n".join(results) or "No matching line", has_body)
 
 
 def _replace(text: str, old: str, new: str) -> str:
@@ -464,11 +466,13 @@ class FixtureTools:
             pos = _line_offset(text, _positive(args.get("start_line", 1)))
             complete = pos == 0 and len(text) <= size
             output = text[pos:pos + size] + ("" if complete else "\n[preview only, use find_text / edit_text]")
+            has_body = True
         else:
             complete = False
-            output = _find(text, args["text"], _positive(args.get("start_line", 1)), limit)
-        already_read = self._seen.get(path) == (version, True)
-        self._seen[path] = version, complete or already_read
+            output, has_body = _find(text, args["text"], _positive(args.get("start_line", 1)), limit)
+        if has_body:
+            already_read = self._seen.get(path) == (version, True)
+            self._seen[path] = version, complete or already_read
         return f"[sha256={version}]\n{output}"
 
     def _write_base(self, call: ToolCall, path: Path, exists: bool) -> str:
