@@ -35,7 +35,8 @@ function renderSessions(list) {
     const note = document.createElement("div");
     note.className = "session-summary-note";
     note.textContent = "上次会话 " + session.session_id.slice(0, 8)
-      + " 被中断，请重启进程后恢复该会话。";
+      + " 被中断，请重启进程并用 --resume " + session.session_id
+      + " 恢复该会话。";
     sessionsBox.append(note);
   }
 }
