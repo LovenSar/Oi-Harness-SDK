@@ -1233,7 +1233,7 @@ class OpenAIChatAdapter:
                     "model_retry", scope="adapter",
                     attempt=empty_attempt + 1, next_attempt=empty_attempt + 2,
                     delay_seconds=0.0, error_category="empty_response")
-            if len(replies) == 1:
+            if len(replies) == 1 and replies[-1].request_attempts <= 1:
                 return replies[-1]
             response = replies[-1]
             attempts, input_tokens, output_tokens, cache_tokens = (
@@ -1255,7 +1255,10 @@ class OpenAIChatAdapter:
                 metrics=metrics,
             )
         except (ModelRequestError, ToolBatchLimitError) as exc:
-            if not replies:
+            if not replies and (
+                exc.request_attempts <= 1
+                or (exc.input_tokens is None and exc.output_tokens is None)
+            ):
                 raise
             attempts, input_tokens, output_tokens, _ = _response_usage(
                 [*replies, exc]

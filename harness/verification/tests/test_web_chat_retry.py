@@ -40,6 +40,69 @@ class WebRetryTests(unittest.TestCase):
         self.assertEqual(body, {"ok": True})
         self.assertEqual(req.call_count, 2)
 
+    def test_retry_usage_is_unknown_for_single_returned_reply(self):
+        from oi_core.contracts import ModelRequestContext
+        from oi_core.context import provider_input_tokens
+
+        adapter = OpenAIChatAdapter(base_url="http://unused/v1", model="m", stream=False, max_attempts=2)
+        body = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 2}},
+        }
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), mock.patch(
+            "harness.tools.web_chat.model.request_bytes"
+        ) as requests:
+            requests.side_effect = [_http_error(503), _ok_reply(body)]
+            response = adapter.complete_with_context(
+                [{"role": "user", "content": "hi"}], ModelRequestContext(None, lambda: True)
+            )
+        self.assertEqual(requests.call_count, 2)
+        self.assertEqual(response.text, "ok")
+        self.assertEqual(response.request_attempts, 2)
+        self.assertIsNone(response.input_tokens)
+        self.assertIsNone(response.output_tokens)
+        self.assertNotIn("cache_read_tokens", response.metrics)
+        self.assertNotIn("usage_covered_attempts", response.metrics)
+        self.assertEqual(provider_input_tokens(response), 5)
+
+    def test_retried_tool_batch_limit_has_unknown_usage(self):
+        from oi_core.contracts import MAX_CALLS_PER_RESPONSE, ModelRequestContext, ToolBatchLimitError
+
+        adapter = OpenAIChatAdapter(base_url="http://unused/v1", model="m", stream=False, max_attempts=2)
+        body = {
+            "choices": [{
+                "message": {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call-{index}",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": "{}"},
+                        }
+                        for index in range(MAX_CALLS_PER_RESPONSE + 1)
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+        }
+        with mock.patch("harness.tools.web_chat.model._sleep_with_cancel"), mock.patch(
+            "harness.tools.web_chat.model.request_bytes"
+        ) as requests:
+            for attempts, expected in [(1, (5, 1)), (2, (None, None))]:
+                with self.subTest(attempts=attempts):
+                    requests.reset_mock()
+                    requests.side_effect = [_http_error(503)] * (attempts - 1) + [_ok_reply(body)]
+                    with self.assertRaises(ToolBatchLimitError) as caught:
+                        adapter.complete_with_context(
+                            [{"role": "user", "content": "hi"}], ModelRequestContext(None, lambda: True)
+                        )
+                    exc = caught.exception
+                    self.assertEqual(requests.call_count, attempts)
+                    self.assertEqual(exc.count, MAX_CALLS_PER_RESPONSE + 1)
+                    self.assertEqual(exc.request_attempts, attempts)
+                    self.assertEqual((exc.input_tokens, exc.output_tokens), expected)
+
     def test_429_is_returned_to_the_core_with_retry_after(self):
         with mock.patch("harness.tools.web_chat.model.request_bytes") as req:
             req.side_effect = [_http_error(429, "2")]
