@@ -34,6 +34,67 @@ test('project SDK metadata, exclude bodies and wait for owner reconciliation', a
   assert.equal(JSON.stringify(rows).includes(secret), false)
 })
 
+test('projects separate stream timings without leaking content', () => {
+  const ownNow = Object.getOwnPropertyDescriptor(performance, 'now')
+  let now = 0
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => now })
+  try {
+    const writes = []
+    const { onMessage } = observeSdk((message) => writes.push(message))
+    const send = (event, parent, ttftMs) => onMessage({
+      type: 'stream_event', event, parent_tool_use_id: parent,
+      ...(ttftMs === undefined ? {} : { ttft_ms: ttftMs }),
+    })
+    now = 10; send({ type: 'message_start', message: { id: 'a' } }, 'a', 0)
+    now = 20; send({ type: 'message_start', message: { id: 'b' } }, 'b', -1)
+    send({ type: 'content_block_start', content_block: { type: 'tool_use', name: 'tool-secret' } }, 'b')
+    now = 22; send({ type: 'content_block_delta', delta: { type: 'text_delta', text: '' } }, 'a')
+    now = 23; send({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'private-body' } }, 'a')
+    now = 24; send({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '' } }, 'b')
+    now = 25; send({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: 'private-args' } }, 'b')
+    now = 30; send({ type: 'message_stop' }, 'a')
+    now = 31; send({ type: 'message_stop' }, 'b')
+    for (const [parent, ttft] of [['c', 1.5], ['d', Number.MAX_SAFE_INTEGER + 1], ['e', true]]) {
+      now += 10; send({ type: 'message_start', message: { id: parent } }, parent, ttft)
+      if (parent === 'c') { now += 1; send({ type: 'content_block_delta', delta: { type: 'text_delta', text: '' } }, parent) }
+      now += 1; send({ type: 'message_stop' }, parent)
+    }
+    for (const [parent, type, field] of [
+      ['thinking-parent', 'thinking_delta', 'thinking'],
+      ['json-parent', 'input_json_delta', 'partial_json']
+    ]) {
+      const delta = value => ({
+        type: 'content_block_delta', index: 0, delta: { type, [field]: value }
+      })
+      send({ type: 'message_start', message: { id: `${parent}-message` } }, parent)
+      now += 2
+      send(delta(''), parent)
+      now += 5
+      send(delta('private-args'), parent)
+      send({ type: 'message_stop' }, parent)
+      assert.strictEqual(writes.at(-1).event.sdk_first_output_ms, 7)
+    }
+    const stops = new Map(writes.filter((m) => m.event?.type === 'message_stop').map((m) => [m.parent_tool_use_id, m.event]))
+    assert.equal(stops.get('a').stream_start_ms, 0)
+    assert.equal(stops.get('a').sdk_first_output_ms, 13)
+    assert.equal(stops.get('b').stream_start_ms, undefined)
+    assert.equal(stops.get('b').sdk_first_output_ms, 0)
+    for (const parent of ['c', 'd', 'e']) {
+      assert.equal(stops.get(parent).stream_start_ms, undefined)
+      assert.equal(stops.get(parent).sdk_first_output_ms, undefined)
+    }
+    for (const parent of ['a', 'b', 'c']) {
+      assert.equal(writes.filter((m) => m.parent_tool_use_id === parent && m.event?.type === 'content_block_delta').length, 1)
+    }
+    assert.equal(writes.some((m) => m.event?.type === 'content_block_start'), false)
+    const output = JSON.stringify(writes)
+    for (const secret of ['tool-secret', 'private-body', 'private-args']) assert.equal(output.includes(secret), false)
+  } finally {
+    if (ownNow) Object.defineProperty(performance, 'now', ownNow)
+    else delete performance.now
+  }
+})
+
 test('count SDK delivery per parent without retaining chunks or increasing bridge traffic', () => {
   const rows = [], observer = observeSdk(row => rows.push(row.event))
   const send = (type, id, delta) => observer.onMessage({

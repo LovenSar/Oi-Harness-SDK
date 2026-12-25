@@ -99,16 +99,37 @@ export function observeSdk(write) {
   const streams = new Map()
   let runtimeErrors = 0
 
-  function stream(event, parent) {
-    const { type, message, delta } = event
+  const isNonEmptyString = value => typeof value === 'string' && value.length > 0
+
+  function stream(event, parent, ttftMs) {
+    const { type, message, delta, content_block } = event
     const row = { type }
+    const active = streams.get(parent)
+    if (active && active.firstOutputMs === undefined) {
+      const hasContent =
+        (type === 'content_block_start' &&
+          ((content_block?.type === 'text' && isNonEmptyString(content_block.text)) ||
+            (content_block?.type === 'thinking' && isNonEmptyString(content_block.thinking)) ||
+            (content_block?.type === 'tool_use' && isNonEmptyString(content_block.name)))) ||
+        (type === 'content_block_delta' &&
+          ((delta?.type === 'text_delta' && isNonEmptyString(delta.text)) ||
+            (delta?.type === 'thinking_delta' && isNonEmptyString(delta.thinking)) ||
+            (delta?.type === 'input_json_delta' && isNonEmptyString(delta.partial_json))))
+      if (hasContent) {
+        // firstOutputMs is message_start to the first content event
+        active.firstOutputMs = Math.round(performance.now() - active.start)
+      }
+    }
     switch (type) {
-      case 'message_start':
-        streams.set(parent, { start: performance.now(),
-          counts: {text_chunks:0, text_chars:0, tool_chunks:0, tool_chars:0} })
+      case 'message_start': {
+        const state = { start: performance.now(), counts: {text_chunks:0, text_chars:0, tool_chunks:0, tool_chars:0} }
+        // ttftMs is request to message_start
+        if (Number.isSafeInteger(ttftMs) && ttftMs >= 0) state.streamStartMs = ttftMs
+        streams.set(parent, state)
         first.delete(parent)
         row.message = { id: message?.id, usage: usage(message?.usage) }
         break
+      }
       case 'content_block_delta': {
         // Fold every fragment locally, preserving the one-delta bridge protocol.
         const state = streams.get(parent)
@@ -137,6 +158,8 @@ export function observeSdk(write) {
         const state = streams.get(parent)
         if (state) {
           row.sdk_observer_ms = Math.round(performance.now() - state.start)
+          if (state.streamStartMs !== undefined) row.stream_start_ms = state.streamStartMs
+          if (state.firstOutputMs !== undefined) row.sdk_first_output_ms = state.firstOutputMs
           if (state.counts) row.delta_counts = state.counts
           streams.delete(parent)
         }
@@ -150,7 +173,7 @@ export function observeSdk(write) {
   }
 
   function onMessage(m) {
-    if (m.type === 'stream_event') return stream(m.event, m.parent_tool_use_id ?? null)
+    if (m.type === 'stream_event') return stream(m.event, m.parent_tool_use_id ?? null, m.ttft_ms)
     if (m.type === 'system' && ['init','compact_boundary'].includes(m.subtype)) {
       write({ type: m.type, subtype: m.subtype, session_id: m.session_id })
     } else if (m.type === 'rate_limit_event') {

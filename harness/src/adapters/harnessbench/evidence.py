@@ -262,6 +262,13 @@ class Evidence:
                     observed = end.get("sdk_observer_ms")
                     if type(observed) is int and 0 <= observed < 2**53:
                         delivery["sdk_observer_ms"] = observed
+                        first_output = end.get("sdk_first_output_ms")
+                        if type(first_output) is int and 0 <= first_output <= observed:
+                            delivery["sdk_first_output_ms"] = first_output
+                    # 两个毫秒字段的计时起点不同，因此分别校验。
+                    stream_start_ms = end.get("stream_start_ms")
+                    if type(stream_start_ms) is int and 0 <= stream_start_ms < 2**53:
+                        delivery["stream_start_ms"] = stream_start_ms
             self._emit("sdk_stream", message=stream.message, parent=parent, boundary=boundary,
                        complete=complete,
                        stop=stream.stop, stream_ms=round((now - stream.started) * 1000),

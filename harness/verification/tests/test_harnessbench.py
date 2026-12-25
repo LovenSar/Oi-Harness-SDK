@@ -352,6 +352,38 @@ def test_sdk_message_usage_is_cumulative_and_content_is_not_logged(tmp_path):
     assert "ttft_seconds" not in metrics
 
 
+def test_sdk_stream_telemetry_projection(tmp_path):
+    path = tmp_path / 'cc'
+    trace = Evidence(path, 'cc', START)
+
+    def send(kind, **data):
+        trace.on_sdk_record(dict(type='stream_event', event=dict(type=kind, **data)))
+
+    def flow(message_id, end, complete=True):
+        send('message_start', message={'id': message_id})
+        if complete:
+            send('message_delta', delta={'stop_reason': 'end_turn'})
+        send('message_stop', **end)
+
+    flow('zero', {'sdk_observer_ms': 0, 'sdk_first_output_ms': 0, 'stream_start_ms': 0})
+    flow('normal', {'sdk_observer_ms': 12, 'sdk_first_output_ms': 7, 'stream_start_ms': 3})
+    flow('late', {'sdk_observer_ms': 8, 'sdk_first_output_ms': 9, 'stream_start_ms': 4})
+    flow('bad-observer-type', {'sdk_observer_ms': True, 'sdk_first_output_ms': 0, 'stream_start_ms': 5})
+    flow('missing-observer', {'sdk_first_output_ms': 0, 'stream_start_ms': 6})
+    flow('bad-first-type', {'sdk_observer_ms': 10, 'sdk_first_output_ms': '3', 'stream_start_ms': 2})
+    flow('bad-observer-range', {'sdk_observer_ms': 2**53, 'sdk_first_output_ms': 1, 'stream_start_ms': 2})
+    flow('bad-start-range', {'sdk_observer_ms': 10, 'sdk_first_output_ms': 3, 'stream_start_ms': 2**53})
+    flow('missing-fields', {})
+    flow('incomplete', {'sdk_observer_ms': 10, 'sdk_first_output_ms': 2, 'stream_start_ms': 1}, complete=False)
+    trace.finish()
+    rows = [r for r in read(path) if r['kind'] == 'sdk_stream']
+    projected = [(r.get('stream_start_ms'), r.get('sdk_observer_ms'), r.get('sdk_first_output_ms')) for r in rows]
+    assert projected == [
+        (0, 0, 0), (3, 12, 7), (4, 8, None), (5, None, None), (6, None, None),
+        (2, 10, None), (2, None, None), (None, 10, 3), (None, None, None), (None, None, None),
+    ]
+
+
 def test_oi_and_reduced_sdk_preserve_only_checked_delivery_counts(tmp_path):
     clean = dict(text_chunks=2, text_chars=6, tool_chunks=0, tool_chars=0)
     for client in ("oi", "cc", "cherry"):
