@@ -994,6 +994,9 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         spec = self.tool_specs.get(call.name)
         if not self._can_prestart(spec):
             return False
+        if self._has_active_hook("before_tool"):
+            # before_tool 可能拒绝调用或改写参数，因此跳过预执行。
+            return False
         try:
             blocked, decision = self._preflight(call)
         except Exception:

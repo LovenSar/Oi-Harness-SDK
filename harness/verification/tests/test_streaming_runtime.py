@@ -426,6 +426,41 @@ class RuntimeStreamingIntegrationTests(unittest.TestCase):
                 if name == "final-replacement":
                     self.assertEqual(snapshots, [["c0", "c1"]])
 
+    def test_before_tool_hook_skips_prestart(self) -> None:
+        from oi_core.contracts import ToolHookDecision
+
+        for mode in ("reject", "rewrite"):
+            with self.subTest(mode=mode):
+                model = StreamingFakeModel()
+                order = []
+
+                def before(ctx):
+                    order.append("hook")
+                    if mode == "reject":
+                        return ToolHookDecision(False, "blocked")
+                    return ToolHookDecision(True, arguments={"q": "rewritten"})
+
+                def on_execute(call):
+                    order.append(call.arguments["q"])
+
+                tools = StreamingTools(on_execute=on_execute)
+                runtime = _runtime(
+                    model, tools, hooks=RuntimeHooks(before_tool=before)
+                )
+                events = []
+                runtime.add_event_listener(events.append)
+                self.assertEqual(runtime.run().status, RunStatus.COMPLETED)
+                self.assertEqual(order, ["hook"] if mode == "reject" else ["hook", "rewritten"])
+                self.assertFalse(any(event.kind == "tool_call_prestarted" for event in events))
+                item = next(
+                    item for msg in model.requests[-1]
+                    if msg["role"] == "user" and isinstance(msg["content"], list)
+                    for item in msg["content"]
+                )
+                self.assertEqual(item["status"], "rejected" if mode == "reject" else "completed")
+                if mode == "rewrite":
+                    self.assertEqual(item["output"], "probe-result:rewritten")
+
     def test_stream_reset_clears_assembler_and_emits_event(self) -> None:
         runtime = _runtime(StreamingFakeModel(), StreamingTools())
         assembler = IncrementalResponseAssembler(tool_specs=SPECS)
