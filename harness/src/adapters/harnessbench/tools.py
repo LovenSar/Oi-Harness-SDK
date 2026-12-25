@@ -175,6 +175,7 @@ PYTHON_GUIDANCE = (
     "Choose the tool sequence from the request's goal: use run_python when one Python call can "
     "complete and verify the requested work, and use other file tools when their semantics fit better. "
     "Keep only the output needed to complete or verify the result, because run_python output is truncated. "
+    "When the target path is explicit, batch initial directory discovery and required file reads, and do not repeat a successful discovery read. "
     "Send plain Python source only; no markdown fences or surrounding triple quotes. "
     "Verify against the task's stated rules and examples, use small deterministic inputs, "
     "and avoid timing or stress loops. "
