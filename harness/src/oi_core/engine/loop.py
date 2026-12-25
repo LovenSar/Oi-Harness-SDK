@@ -1337,10 +1337,7 @@ class RunLoopMixin:
         return "break"
 
     def _model_context_limit_failure(self, exc: ModelRequestError,
-                                     model_started_at: float,
                                      totals: _RunTotals) -> str:
-        self._settle_model_tokens(exc.input_tokens, exc.output_tokens)
-        totals.finish_model_call(model_started_at)
         failure = self._compaction_failure(exc)
         decision = self._decide_with_diagnostics(
             ControlEvent.MODEL_CONTEXT_LIMIT,
@@ -1373,9 +1370,14 @@ class RunLoopMixin:
         attempts = (self.request_budget.attempts_used - attempts_before
                     if tracks else exc.request_attempts)
         if not (attempts == 0 and exc.kind in {
-                ModelErrorKind.BUDGET_EXCEEDED, ModelErrorKind.INVALID_REQUEST
+                ModelErrorKind.BUDGET_EXCEEDED, ModelErrorKind.INVALID_REQUEST,
+                ModelErrorKind.CONTEXT_LIMIT
         } and exc.input_tokens is None and exc.output_tokens is None):
             totals.record_usage(attempts, exc.input_tokens, exc.output_tokens)
+        if exc.kind == ModelErrorKind.CONTEXT_LIMIT:
+            if exc.input_tokens is not None and exc.input_tokens > 0:
+                totals.cache_read_complete = False
+            return self._model_context_limit_failure(exc, totals)
         stopped = self._stop_status()
         totals.error = str(exc)[:1000]
         totals.error_kind = exc.kind.value
@@ -1533,14 +1535,9 @@ class RunLoopMixin:
                 diagnostic_request, "failed", "protocol")
             return action, None, 0.0, 0
         except ModelRequestError as exc:
-            handler = (self._model_context_limit_failure
-                       if exc.kind == ModelErrorKind.CONTEXT_LIMIT
-                       else self._model_request_failure)
-            if exc.kind == ModelErrorKind.CONTEXT_LIMIT:
-                action = handler(exc, model_started_at, totals)
-            else:
-                action = handler(exc, attempts_before, model_started_at,
-                                 tracks_request_budget, totals)
+            action = self._model_request_failure(
+                exc, attempts_before, model_started_at,
+                tracks_request_budget, totals)
             self._diagnostic_model_request_finished(
                 diagnostic_request, "failed", exc.kind.value)
             return action, None, 0.0, 0

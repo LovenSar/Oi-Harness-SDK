@@ -120,6 +120,73 @@ def test_compaction_retry_at_turn_limit_is_model_error():
     assert result.error
 
 
+@pytest.mark.parametrize(
+    ("failure_usage", "turns", "limit", "expected"),
+    [
+        ((2, 13, 2), 1, None, (2, 13, 2, None)),
+        ((2, 13, 2), 2, None, (3, 23, 6, None)),
+        ((2, 13, 2), 2, 3, (2, 23, 6, None)),
+        ((2, None, 2), 2, None, (3, None, 6, None)),
+        ((2, 13, None), 2, None, (3, 23, None, None)),
+        ((0, None, None), 2, None, (1, 10, 4, 3)),
+        ((1, 0, 0), 1, None, (1, 0, 0, None)),
+        ((2, 0, 2), 2, None, (3, 10, 6, 3)),
+    ],
+)
+def test_context_limit_accounting(failure_usage, turns, limit, expected):
+    # 覆盖 usage 完整性、单轮失败、两轮恢复与请求尝试预算。
+    failure = ModelRequestError(
+        "context length exceeded",
+        kind=ModelErrorKind.CONTEXT_LIMIT,
+        request_attempts=failure_usage[0],
+        input_tokens=failure_usage[1],
+        output_tokens=failure_usage[2],
+    )
+    response = ModelResponse(
+        text="ok",
+        input_tokens=10,
+        output_tokens=4,
+        metrics={"cache_read_tokens": 3},
+    )
+
+    class Model(_ContextLimitModel):
+        def __init__(self):
+            self.calls = 0
+
+        def complete_with_context(self, _messages, ctx):
+            if ctx.reserve_attempt is not None:
+                assert ctx.reserve_attempt()
+            self.calls += 1
+            if self.calls == 1:
+                raise failure
+            return response
+
+    events = []
+    result = AgentRuntime(
+        Model(),
+        _Tools(),
+        [{"role": "user", "content": "task"}],
+        policy=AllowAllPolicy(),
+        hooks=RuntimeHooks(on_event=events.append),
+        max_turns=turns,
+        context_window_tokens=100000,
+        max_request_attempts=limit,
+    ).run()
+    (summary,) = [event.payload for event in events if event.kind == "run_summary"]
+
+    assert result.status is (
+        RunStatus.MODEL_ERROR if turns == 1 else RunStatus.COMPLETED
+    )
+    assert (
+        result.request_attempts,
+        result.input_tokens,
+        result.output_tokens,
+        summary["cache_read_tokens"],
+    ) == expected
+    assert result.usage_complete is (None not in expected[1:3])
+    assert summary["model_calls"] == turns
+
+
 def test_truncation_escalation_at_turn_limit_is_incomplete():
     result = _run(_TruncatingModel())
     assert result.status is RunStatus.INCOMPLETE
