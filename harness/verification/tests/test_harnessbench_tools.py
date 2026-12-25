@@ -868,6 +868,8 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "Keep only the output needed to complete or verify the result" in guide
     assert "run_python output is truncated" in guide
     assert "Verify against the task's stated rules and examples, use small deterministic inputs" in guide
+    assert "Make validation fail closed" in guide
+    assert "never only print a failure and exit successfully" in guide
     assert "avoid timing or stress loops" in guide
     assert "Call list_dir only when a path is unknown" not in guide
     assert "edit_text and write_file require a prior read_file or find_text call" not in guide

@@ -178,6 +178,8 @@ PYTHON_GUIDANCE = (
     "When the target path is explicit, batch initial directory discovery and required file reads, and do not repeat a successful discovery read. "
     "Send plain Python source only; no markdown fences or surrounding triple quotes. "
     "Verify against the task's stated rules and examples, use small deterministic inputs, "
+    "Make validation fail closed: use assertions or raise a nonzero error when any check fails; "
+    "never only print a failure and exit successfully. "
     "and avoid timing or stress loops. "
     "Commands can be python file.py, python -c \"...\", or Python source starting with import, from, "
     "print(), open(), a variable assignment, def, a multiline for loop with one loop variable, a "
