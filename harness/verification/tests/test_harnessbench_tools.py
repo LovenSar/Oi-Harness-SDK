@@ -655,6 +655,12 @@ def test_python_interpreter_interrupt_preserves_diagnostic_and_is_not_success():
     assert r.status == "failed" and r.error == "OSError: must not be exposed"
     assert r.side_effect_unknown
 
+    long = run_python(
+        ToolCall("python", "run_python", {"command": "python x.py"}),
+        lambda _: (_ for _ in ()).throw(RuntimeError("x" * 500)),
+    )
+    assert len(long.error) == 300 and long.side_effect_unknown
+
 
 @pytest.mark.parametrize("command", [
     "python -c \"print('hello')", "python3 'unfinished.py", "py test.py \\",
