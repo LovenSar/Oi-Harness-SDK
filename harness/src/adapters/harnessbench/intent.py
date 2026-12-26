@@ -89,6 +89,11 @@ class ProgrammingIntentArbitrator:
         """Return the question to put back to the model, or None to stop."""
         if _is_policy_refusal(evidence):
             return None
+        is_last = evidence.attempt >= evidence.attempts_allowed
+        reask_suffix = (
+            ", and it will not be asked again after this" if is_last else ""
+        )
+        end_suffix = " and ends the run" if is_last else ""
         return "\n".join((
             "[Direction check] The run continues, but the direction has to be "
             "confirmed before the next tool call.",
@@ -98,8 +103,7 @@ class ProgrammingIntentArbitrator:
             f"Failure reason: {_preview_error(evidence.error)}",
             f"Call arguments: {_preview_arguments(evidence.arguments)}",
             f"This is direction check {evidence.attempt}/{evidence.attempts_allowed}. "
-            "Nothing is waiting for an external answer, and it will not be asked "
-            "again after this.",
+            f"Nothing is waiting for an external answer{reask_suffix}.",
             "Answer these in your next message, then keep working:",
             "1. State the goal in one sentence: what must be true for the task "
             "to count as done.",
@@ -111,6 +115,6 @@ class ProgrammingIntentArbitrator:
             "calls (re-read the statement, inspect the failing output or the "
             "relevant files), then act.",
             "4. Continue with a different approach from the failed call. "
-            "Repeating that call with the same arguments counts as no progress "
-            "and ends the run.",
+            "Repeating that call with the same arguments counts as no progress"
+            f"{end_suffix}.",
         ))

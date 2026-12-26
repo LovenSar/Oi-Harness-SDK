@@ -77,3 +77,23 @@ def test_long_tool_errors_are_bounded_in_the_question():
     assert message is not None
     assert "x" * 500 + "..." in message
     assert "x" * 501 not in message
+
+
+def test_arbitrate_non_final_drops_terminal_claims():
+    prompt = ProgrammingIntentArbitrator().arbitrate(
+        _evidence(attempt=1, attempts_allowed=2)
+    )
+    assert prompt is not None
+    assert prompt.count("direction check 1/2") == 1
+    assert "it will not be asked again after this" not in prompt
+    assert "and ends the run" not in prompt
+
+
+def test_arbitrate_final_keeps_terminal_claims():
+    prompt = ProgrammingIntentArbitrator().arbitrate(
+        _evidence(attempt=2, attempts_allowed=2)
+    )
+    assert prompt is not None
+    assert prompt.count("direction check 2/2") == 1
+    assert prompt.count("it will not be asked again after this") == 1
+    assert prompt.count("and ends the run") == 1
