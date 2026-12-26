@@ -871,6 +871,7 @@ def test_python_guidance_is_generic_and_input_independent():
     assert "Make validation fail closed" in guide
     assert "never only print a failure and exit successfully" in guide
     assert "Do not append any command after a validation test process" in guide
+    assert "set -e" not in guide and "set -e" not in run["description"]
     assert "independent mutations of required keys, types, and critical values" in guide
     assert "Avoid timing or stress loops" in guide
     assert "Call list_dir only when a path is unknown" not in guide
