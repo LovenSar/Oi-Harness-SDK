@@ -805,7 +805,8 @@ def run_python(call: ToolCall, sandbox: Callable[[str], tuple[int, str]]) -> Too
     try:
         rc, body = sandbox(command)
     except Exception as exc:
-        return ToolResult(call.id, call.name, "", "failed", type(exc).__name__,
+        diagnostic = f"{type(exc).__name__}: {exc}"
+        return ToolResult(call.id, call.name, "", "failed", diagnostic,
                           side_effect_unknown=True)
     if len(body) <= _PYTHON_PAGE:
         preview = body

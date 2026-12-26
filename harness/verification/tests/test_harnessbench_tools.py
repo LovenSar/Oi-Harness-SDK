@@ -647,12 +647,13 @@ def test_python_preview_keeps_small_document_discovery_dump_bounded():
     assert len(big.output) <= 16000 and big.output.endswith("[output truncated]")
 
 
-def test_python_interpreter_interrupt_is_not_success():
+def test_python_interpreter_interrupt_preserves_diagnostic_and_is_not_success():
     def broken(_):
         raise OSError("must not be exposed")
 
     r = run_python(ToolCall("python", "run_python", {"command": "python x.py"}), broken)
-    assert r.status == "failed" and r.error == "OSError" and r.side_effect_unknown
+    assert r.status == "failed" and r.error == "OSError: must not be exposed"
+    assert r.side_effect_unknown
 
 
 @pytest.mark.parametrize("command", [
@@ -707,7 +708,8 @@ def test_value_error_from_an_invoked_interpreter_requires_reconciliation():
         raise ValueError("private diagnostic")
 
     result = run_python(ToolCall("r", "run_python", {"command": "python test.py"}), executed)
-    assert result.status == "failed" and result.error == "ValueError" and result.side_effect_unknown
+    assert result.status == "failed" and result.error == "ValueError: private diagnostic"
+    assert result.side_effect_unknown
 
 
 @pytest.mark.parametrize("source", [
