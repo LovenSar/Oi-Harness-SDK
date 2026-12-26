@@ -252,6 +252,8 @@ def test_expected_sha_omission_null_and_external_version_keep_distinct_meaning(t
     assert missing_digest.status == null_digest.status == "failed"
     assert "read_file" in missing_digest.error
     assert "Version mismatch" in null_digest.error
+    assert "Copy the full sha256" in null_digest.error
+    assert "omit expected_sha256" in null_digest.error
     assert path.read_bytes() == b"initial"
 
     correct = hashlib.sha256(b"initial").hexdigest()
@@ -260,9 +262,9 @@ def test_expected_sha_omission_null_and_external_version_keep_distinct_meaning(t
     assert _run(tools, "read_file").status == "completed"
     path.write_bytes(b"external")
     stale = _run(tools, "write_file", content="new", expected_sha256=correct)
-    assert stale.status == "failed" and "Version mismatch" in stale.error
-    assert "Copy the full sha256 from the latest read_file or write_file output" in stale.error
-    assert "omit expected_sha256" in stale.error
+    assert stale.status == "failed" and stale.error == (
+        "Version mismatch. File changed. Use read_file to reread it before retrying."
+    )
     assert path.read_bytes() == b"external"
 
 
@@ -279,9 +281,17 @@ def test_same_size_change_requires_fresh_read(tmp_path, op, explicit):
         args["expected_sha256"] = hashlib.sha256(b"ab").hexdigest()
     changed = _run(tools, op, **args)
     assert fixture_failure_reason(op, changed.status, changed.error) == "version_mismatch"
+    assert changed.error == (
+        "Version mismatch. File changed. Use read_file to reread it before retrying."
+    )
     assert not changed.side_effect_unknown and path.read_bytes() == b"ac"
     args["expected_sha256"] = hashlib.sha256(b"ac").hexdigest()
-    assert _run(tools, op, **args).status == "failed"
+    retry = _run(tools, op, **args)
+    assert retry.status == "failed"
+    assert fixture_failure_reason(op, retry.status, retry.error) == "version_mismatch"
+    assert "Copy the full sha256 from the latest read_file or write_file output" in retry.error
+    assert "omit expected_sha256" in retry.error
+    assert not retry.side_effect_unknown and path.read_bytes() == b"ac"
     assert _run(tools, "read_file").status == "completed"
     assert _run(tools, op, **args).status == "completed"
 

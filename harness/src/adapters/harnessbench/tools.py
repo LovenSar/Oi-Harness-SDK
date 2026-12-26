@@ -209,6 +209,7 @@ _WRITE_READ_RUNTIME = _WRITE_READ + _RUN_PYTHON_RECOVERY
 _EXISTS = "File already exists. Use read_file before editing. 'missing' is only for creating a new file."
 _STALE = ("Version mismatch. Copy the full sha256 from the latest read_file or write_file output, "
           "or omit expected_sha256 after reading the current file.")
+_CHANGED = "Version mismatch. File changed. Use read_file to reread it before retrying."
 _PARTIAL = "Partial read. Use edit_text or read the entire small file"
 _QUOTING = ("Unbalanced quoting or incomplete heredoc. Nothing executed. "
             "Send raw Python source or fix the delimiters.")
@@ -243,7 +244,7 @@ def fixture_failure_reason(tool: str, status: str, error: object) -> str | None:
         return "read_required"
     if tool == "write_file" and error == _PARTIAL:
         return "partial_read"
-    return {_EXISTS: "already_exists", _STALE: "version_mismatch"}.get(error)
+    return {_EXISTS: "already_exists", _STALE: "version_mismatch", _CHANGED: "version_mismatch"}.get(error)
 
 
 BATCH_GUIDANCE = (
@@ -627,7 +628,7 @@ class FixtureTools:
                 data = path.read_bytes() if exists else b""
                 version = _digest(data) if exists else "missing"
                 if base is not None and base != version:
-                    raise ValueError(_STALE)
+                    raise ValueError(_CHANGED)
                 text = data.decode("utf-8")
                 if spec.read_only:
                     return ToolResult(call.id, call.name, self._view(call, path, text, version, limit))
