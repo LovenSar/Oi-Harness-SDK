@@ -16,10 +16,62 @@ from harness.tools.web_chat.anthropic_adapter import AnthropicMessagesAdapter
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.server import ChatSession
 
-from harness.tools.web_chat.providers import ProviderStore, model_summary
+from harness.tools.web_chat.providers import (
+    PROVIDER_SCHEMA_VERSION,
+    ProviderStore,
+    model_summary,
+)
 
 
 class ProviderStoreTests(unittest.TestCase):
+    def test_schema_version_and_legacy_layout_are_normalized_without_secrets(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            path.write_text(json.dumps({
+                "active": "legacy",
+                "providers": [{
+                    "id": "legacy",
+                    "name": "Legacy",
+                    "base_url": "http://legacy.invalid/v1",
+                    "model": "legacy-model",
+                    "api_format": "openai",
+                    "api_key": "test-secret",
+                    "token": "test-secret",
+                    "password": "test-secret",
+                }],
+            }), encoding="utf-8")
+            store = ProviderStore(Path(tmp), default_base_url="http://gw/v1",
+                                  default_model="m1")
+            self.assertEqual(store.active.id, "legacy")
+
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(raw["schema_version"], PROVIDER_SCHEMA_VERSION)
+            self.assertEqual(set(raw["providers"][0]), {
+                "id", "name", "base_url", "model", "api_format"})
+            serialized = json.dumps(raw)
+            for field in ("api_key", "token", "password", "test-secret"):
+                self.assertNotIn(field, serialized)
+
+    def test_unknown_provider_schema_discards_old_providers(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            path.write_text(json.dumps({
+                "schema_version": 99,
+                "active": "legacy",
+                "providers": [{
+                    "id": "legacy",
+                    "base_url": "http://legacy.invalid/v1",
+                    "model": "legacy-model",
+                    "api_format": "openai",
+                }],
+            }), encoding="utf-8")
+            store = ProviderStore(Path(tmp), default_base_url="http://gw/v1",
+                                  default_model="m1")
+            self.assertEqual(store.active.id, "default")
+            self.assertIsNone(store.get("legacy"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(raw["schema_version"], PROVIDER_SCHEMA_VERSION)
+
     def test_default_provider_is_created_and_layout_omits_the_key(self):
         with TemporaryDirectory() as tmp:
             store = ProviderStore(Path(tmp), default_base_url="http://gw/v1",

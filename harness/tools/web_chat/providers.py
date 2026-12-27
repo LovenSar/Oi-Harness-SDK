@@ -7,6 +7,8 @@ key must be re-entered (or supplied through the environment) after a restart.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -18,6 +20,32 @@ from oi_core.model_capabilities import capabilities_from_catalog
 from oi_core.transport import loads, request_bytes
 
 DEFAULT_PROVIDER_ID = "default"
+PROVIDER_SCHEMA_VERSION = 1
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    try:
+        from oi_core.storage.atomic import atomic_json
+    except ImportError:
+        atomic_json = None
+    if atomic_json is not None:
+        atomic_json(path, payload)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def model_summary(item: dict[str, Any]) -> dict[str, Any]:
@@ -115,39 +143,49 @@ class ProviderStore:
         self._load(default_base_url, default_model)
 
     def _load(self, default_base_url: str, default_model: str) -> None:
+        should_save = self.path.is_file()
         if self.path.is_file():
             try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
             except Exception:
-                data = {}
-            for item in data.get("providers") or []:
-                if not isinstance(item, dict):
-                    continue
-                provider_id = str(item.get("id") or "").strip()
-                base_url = str(item.get("base_url") or "").strip().rstrip("/")
-                model = str(item.get("model") or "").strip()
-                api_format = str(item.get("api_format") or "openai").strip()
-                if (not provider_id or not base_url or not model
-                        or api_format not in API_FORMATS):
-                    continue
-                provider = ProviderConfig(
-                    id=provider_id,
-                    name=str(item.get("name") or provider_id),
-                    base_url=base_url,
-                    model=model,
-                    api_format=api_format)
-                self._providers[provider.id] = provider
-            self.active_id = str(data.get("active") or DEFAULT_PROVIDER_ID)
+                raw = None
+            if (isinstance(raw, dict)
+                    and type(raw.get("schema_version", 0)) is int
+                    and raw.get("schema_version", 0) in (0, PROVIDER_SCHEMA_VERSION)):
+                for item in raw.get("providers") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    provider_id = str(item.get("id") or "").strip()
+                    base_url = str(item.get("base_url") or "").strip().rstrip("/")
+                    model = str(item.get("model") or "").strip()
+                    api_format = str(item.get("api_format") or "openai").strip()
+                    if (not provider_id or not base_url or not model
+                            or api_format not in API_FORMATS):
+                        continue
+                    provider = ProviderConfig(
+                        id=provider_id,
+                        name=str(item.get("name") or provider_id),
+                        base_url=base_url,
+                        model=model,
+                        api_format=api_format)
+                    self._providers[provider.id] = provider
+                self.active_id = str(raw.get("active") or DEFAULT_PROVIDER_ID)
+            else:
+                self._providers.clear()
+                self.active_id = DEFAULT_PROVIDER_ID
         if DEFAULT_PROVIDER_ID not in self._providers:
             self._providers[DEFAULT_PROVIDER_ID] = ProviderConfig(
                 id=DEFAULT_PROVIDER_ID, name="OpenCode Go",
                 base_url=default_base_url, model=default_model)
         if self.active_id not in self._providers:
             self.active_id = DEFAULT_PROVIDER_ID
+        if should_save:
+            self.save()
 
     def save(self) -> None:
         """Persist the layout only; keys are intentionally left out."""
         payload = {
+            "schema_version": PROVIDER_SCHEMA_VERSION,
             "active": self.active_id,
             "providers": [
                 {"id": provider.id, "name": provider.name,
@@ -156,8 +194,7 @@ class ProviderStore:
                 for provider in self._providers.values()
             ],
         }
-        self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=1),
-                             encoding="utf-8")
+        _atomic_write_json(self.path, payload)
 
     @property
     def active(self) -> ProviderConfig:
@@ -233,6 +270,7 @@ class ProviderStore:
 
 __all__ = [
     "DEFAULT_PROVIDER_ID",
+    "PROVIDER_SCHEMA_VERSION",
     "ProviderConfig",
     "ProviderStore",
     "fetch_models",
