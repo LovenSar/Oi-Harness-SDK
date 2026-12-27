@@ -293,6 +293,38 @@ class GoalWebContractTests(unittest.TestCase):
                 server.server_close()
                 session.close()
 
+    def test_goal_terminal_budget_and_reconciliation_statuses_are_preserved(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                self.assertTrue(session.goal_action({
+                    "action": "start", "objective": "objective",
+                    "acceptance": "acceptance",
+                })["ok"])
+                session._goal_run_finished(
+                    "budget_exceeded", "run-budget", 1, "max_tokens")
+                budget = session.goal_snapshot()["goal"]
+                self.assertEqual(budget["status"], "budget_exceeded")
+                self.assertEqual(budget["phase"], "budget")
+                self.assertEqual(budget["reason"], "max_tokens")
+
+                session._goal_run_finished(
+                    "needs_reconciliation", "run-reconcile", 1, "tool_uncertain")
+                reconciliation = session.goal_snapshot()["goal"]
+                self.assertEqual(reconciliation["status"], "needs_reconciliation")
+                self.assertEqual(reconciliation["phase"], "reconciliation")
+                self.assertEqual(reconciliation["reason"], "tool_uncertain")
+                events = session.hub.snapshot()
+                self.assertTrue(any(event["kind"] == "budget_exceeded"
+                                    and event["goal"]["status"] == "budget_exceeded"
+                                    for event in events))
+                self.assertTrue(any(event["kind"] == "needs_reconciliation"
+                                    and event["goal"]["status"] == "needs_reconciliation"
+                                    for event in events))
+            finally:
+                session.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -143,7 +143,8 @@ STATE_TOOL_PREVIEW_CHARS = 400
 GOAL_EVENT_KINDS = frozenset({
     "goal_state", "goal_checkpoint", "model_takeover", "model_resume",
     "goal_recovery", "model_refusal", "provider_content_filter",
-    "incomplete_reasoning", "model_error", "event_gap",
+    "incomplete_reasoning", "model_error", "event_gap", "goal_lease_busy",
+    "budget_exceeded", "needs_reconciliation", "goal_recovery_result",
 })
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
@@ -672,6 +673,22 @@ class ChatSession:
         payload.update(self.goal_snapshot())
         return payload
 
+    def _publish_goal_recovery_result(self, result: Mapping[str, Any]) -> None:
+        """Expose bounded recovery evidence on the Goal-only event stream."""
+        recovery = result.get("recovery")
+        try:
+            safe_recovery = json.loads(json.dumps(recovery, ensure_ascii=False))
+        except (TypeError, ValueError):
+            safe_recovery = {"kind": "unserializable"}
+        self.hub.publish(
+            "goal_recovery_result",
+            ok=bool(result.get("ok")),
+            error=str(result.get("error") or "")[:200],
+            recovery=safe_recovery,
+            goal=self.goal_snapshot().get("goal"),
+            session_id=self.session_id,
+        )
+
     @staticmethod
     def _goal_error(message: str, code: str = "invalid_goal") -> dict[str, Any]:
         return {"ok": False, "error": message, "error_code": code}
@@ -882,6 +899,7 @@ class ChatSession:
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,
                            reason: str = "") -> None:
+        event_kind = ""
         with self.lock:
             if self._goal is None:
                 return
@@ -892,14 +910,29 @@ class ChatSession:
                 goal_status, phase, can_resume = "cancelled", "stopped", True
             elif normalized == "waiting_approval":
                 goal_status, phase, can_resume = "waiting_approval", "approval", True
+            elif normalized in {"budget_exceeded", "needs_reconciliation",
+                                "goal_lease_busy"}:
+                goal_status = normalized
+                phase = {
+                    "budget_exceeded": "budget",
+                    "needs_reconciliation": "reconciliation",
+                    "goal_lease_busy": "lease",
+                }[normalized]
+                can_resume = True
+                event_kind = normalized
             else:
                 goal_status, phase, can_resume = "failed", "error", True
             self._goal.update(
                 status=goal_status, phase=phase, next_action=("resume" if can_resume else ""),
                 run_id=run_id or self._goal.get("run_id") or "",
                 beat_count=int(self._goal.get("beat_count") or 0) + max(1, int(turns or 0)),
-                reason=("run failed" if goal_status == "failed" else str(reason or normalized))[:200],
+                reason=str(reason or normalized)[:200],
                 can_resume=can_resume)
+            goal = self._goal_copy_locked()
+        if event_kind:
+            self.hub.publish(event_kind, goal=goal, run_id=run_id,
+                             reason=str(reason or normalized)[:200],
+                             session_id=self.session_id)
         self._publish_goal_state()
 
     def _on_delta(self, stream: str, text: str, message_id: str) -> None:
@@ -1093,66 +1126,74 @@ class ChatSession:
 
     def recover_session(self) -> dict[str, Any]:
         """Recover a stale running or interrupted session back to a runnable state."""
+        def finish(result: dict[str, Any]) -> dict[str, Any]:
+            self._publish_goal_recovery_result(result)
+            return result
+
         if self.store is None:
-            return {"ok": False, "error": "journal disabled",
-                    "recovery": self.recovery_state()}
+            return finish({"ok": False, "error": "journal disabled",
+                           "recovery": self.recovery_state()})
         with self.lock:
             if self.busy:
-                return {"ok": False, "error": "a run is active",
-                        "recovery": self.recovery_state()}
+                return finish({"ok": False, "error": "a run is active",
+                               "recovery": self.recovery_state()})
         state = self.recovery_state()
         if state["kind"] == "needs_reconciliation":
-            return {"ok": False, "error": "需要人工对账",
-                    "recovery": state, **self.queue_snapshot()}
+            return finish({"ok": False, "error": "需要人工对账",
+                           "recovery": state, **self.queue_snapshot()})
         if state["kind"] not in {"interrupted", "stale_running"}:
-            return {"ok": False, "error": "nothing to recover",
-                    "recovery": state, **self.queue_snapshot()}
+            return finish({"ok": False, "error": "nothing to recover",
+                           "recovery": state, **self.queue_snapshot()})
         try:
             if state["kind"] == "stale_running":
                 self.store.recover_interrupted(self.session_id)
             if self._store_status() == "interrupted":
                 reset = self.store.reset_interrupted_session(self.session_id)
                 if not reset.get("ok"):
-                    return {"ok": False,
-                            "error": reset.get("reason_code") or "reset refused",
-                            "recovery": self.recovery_state(),
-                            **self.queue_snapshot()}
+                    return finish({"ok": False,
+                                   "error": reset.get("reason_code") or "reset refused",
+                                   "recovery": self.recovery_state(),
+                                   **self.queue_snapshot()})
         except Exception as exc:
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
-                    "recovery": self.recovery_state(), **self.queue_snapshot()}
+            return finish({"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                           "recovery": self.recovery_state(), **self.queue_snapshot()})
         self._refresh_from_journal()
         self.status = self._store_status() or self.status
         self.pending_approvals = self._pending_approval_records()
         self.hub.publish("state", busy=False, status=self.status,
                          messages=len(self.messages))
-        return {"ok": True, "status": self.status,
-                "recovery": self.recovery_state(),
-                "queue_state": self.queue_state(), **self.queue_snapshot()}
+        return finish({"ok": True, "status": self.status,
+                       "recovery": self.recovery_state(),
+                       "queue_state": self.queue_state(), **self.queue_snapshot()})
 
     def reconcile_session(self, run_id: str, call_id: str, outcome: str,
                           evidence: str, confirmed: bool) -> dict[str, Any]:
         """Record one human reconciliation decision for an uncertain tool call."""
+        def finish(result: dict[str, Any]) -> dict[str, Any]:
+            self._publish_goal_recovery_result(result)
+            return result
+
         if self.store is None:
-            return {"ok": False, "error": "journal disabled",
-                    "recovery": self.recovery_state()}
+            return finish({"ok": False, "error": "journal disabled",
+                           "recovery": self.recovery_state()})
         if not confirmed:
-            return {"ok": False, "error": "explicit confirmation is required",
-                    "recovery": self.recovery_state()}
+            return finish({"ok": False, "error": "explicit confirmation is required",
+                           "recovery": self.recovery_state()})
         try:
             result = self.store.reconcile_tool_call(
                 self.session_id, run_id, call_id, outcome, evidence,
                 True, "web-user")
         except Exception as exc:
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
-                    "recovery": self.recovery_state(), **self.queue_snapshot()}
+            return finish({"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                           "recovery": self.recovery_state(), **self.queue_snapshot()})
         self._refresh_from_journal()
         self.status = self._store_status() or self.status
         self.pending_approvals = self._pending_approval_records()
         self.hub.publish("state", busy=False, status=self.status,
                          messages=len(self.messages))
-        return {"ok": True, "result": result,
-                "recovery": self.recovery_state(),
-                "queue_state": self.queue_state(), **self.queue_snapshot()}
+        return finish({"ok": True, "result": result,
+                       "recovery": self.recovery_state(),
+                       "queue_state": self.queue_state(), **self.queue_snapshot()})
 
     def queue_state(self) -> dict[str, Any]:
         """Explain whether the pending queue may start, and why not."""

@@ -974,3 +974,14 @@
 - **消融证据**　预占同一Goal租约时，runner不创建task、不写Goal JSON且适配器构造次数为0；释放后同一runner可以正常完成。适配器构造失败后租约仍可再次获得。Goal、运行时预算和TaskDriver共107项、架构检查7/7通过。底层SQLite跨进程租约测试另有2项通过。
 - **适用边界**　本次回归在同一进程预占租约，依赖的OS文件锁跨进程语义由现有存储租约测试覆盖。`goal_lease_busy`是暂态暂停结果，调用方应在租约释放后重试，不应把它当作证据对账失败。
 - **执行说明**　本轮实现代理的Codex CLI长时间无输出并被停止，未产生代码改动；最终依据Astra只读并发复现和现有租约契约做最小包装，并独立通过定向测试。
+
+### 2026-12-28　Web Goal状态是否会吞掉预算和对账语义
+
+定位　[harness/tools/web_chat/server.py](../../harness/tools/web_chat/server.py) · [Web Goal回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Web会话收到`budget_exceeded`或`needs_reconciliation`后，Goal投影统一变成`failed`，恢复和对账结果只出现在普通状态流，Goal-only SSE无法完整表达控制面状态。
+- **复用与位置取舍**　复用现有`ChatSession`、`EventHub`和`goal.json`投影，只补充状态映射和事件投影，不在Web层另造DurableGoalRunner或第二套恢复状态机。
+- **设计决策**　预算超限、需要对账和租约忙分别保留为Goal状态，并映射到预算、对账和租约阶段。恢复和对账结果统一发布为有界的`goal_recovery_result`事件，新增状态事件进入Goal-only SSE白名单。
+- **消融证据**　删除状态映射时同一回归会把预算和对账状态重新吞成`failed`。保留映射后，两个状态及其原因、阶段和Goal事件均可从Hub快照复算。Web Goal、持久化和基础Web测试共104项通过，2项跳过，4个子测试通过，架构检查7/7通过。
+- **适用边界**　Web Goal仍未绑定`DurableGoalRunner`，真实SVIP请求也尚未经过`/api/goal`进入Goal账本。本次只闭合Web状态可观测性，后续需要继续完成共享Goal控制链和真实SVIP五次恢复验证。
+- **执行说明**　本轮先尝试由Codex CLI落笔，执行器长时间无产出，未形成文件修改。随后依据只读审计和现有备份完成同范围最小补丁，并独立复核测试。
