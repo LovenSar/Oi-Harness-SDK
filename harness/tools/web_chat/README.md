@@ -409,6 +409,17 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 - 右下角固定浮层显示：实时 `tok/s`（2 秒滑动窗口）、本任务累计估算 token
   （字符数 / 4）、上次运行的真实 `input/output`（模型服务返回的 usage）。
 
+## Goal API 与 SSE
+
+Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段和受控接管。接口不把完整工具输出或凭据放入响应。
+
+- `GET /api/goal` 返回当前会话的Goal安全投影。
+- `POST /api/goal` 接受 `start`、`checkpoint`、`takeover`、`resume`、`recover`、`stop` 六类动作。
+- `GET /api/goal/events` 只推送Goal状态、检查点、接管、恢复和模型拒答分类事件，沿用普通SSE的游标与断线恢复参数。
+- 普通 `GET /api/events` 仍推送完整会话事件。页面需要按事件的 `seq`、generation 和 `run_id` 过滤迟到事件。
+
+当前Goal投影保存在`ChatSession`内存中，跨进程持久恢复由SDK层的`DurableGoalRunner`、Goal JSON和SQLite账本负责。Web API不能把内存投影描述成已经完成的跨进程恢复。
+
 ## 会话与工作区
 
 - 左侧栏列出所有会话；「+ 新会话」新建一个并切换过去；双击会话名可重命名。
