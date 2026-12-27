@@ -728,3 +728,14 @@
 - **适用边界**　这是一次最小文本请求，未覆盖真实工具调用、长Goal、多轮压缩或网络抖动；探针文件只保留安全汇总，不含凭据和原始密钥。
 
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
+
+### 2026-12-28　模型专属Prompt是否需要进入运行契约？
+
+定位　[运行时契约](../../harness/src/oi_core/contracts.py) · [契约回归](../../harness/verification/tests/test_runtime_contracts.py) · [公开导出](../../harness/src/oi_core/__init__.py)
+
+- **原始问题**　目标要求同一任务可以使用模型专属Prompt档案，并记录Prompt标识、版本、模型和模板哈希。此前SessionSpec没有稳定的Prompt档案字段，实验无法从会话快照复算所用模板身份。
+- **原有认识**　只记录模型配置指纹或每轮动态system_sha256就足够。前者不能说明模板版本，后者会混入任务和工具上下文，不能作为稳定模板身份。
+- **新增认识**　Prompt档案应是独立的、无秘密的值对象，和动态请求正文分开。旧SessionSpec和旧JSON必须继续可读，便于长任务从历史检查点恢复。
+- **设计决策**　新增frozen `PromptProfile`，记录`prompt_id`、`prompt_version`、`model_id`、排序后的任务类型和小写SHA-256模板哈希；SessionSpec以可选嵌套字段保存，并从`oi_core`公开导出。暂不把领域Prompt正文写入账本，也不把该契约冒充成已经完成的运行时注入。
+- **消融证据**　删除嵌套profile字段时，旧快照无法表达模型专属Prompt身份；使用动态system哈希替代模板哈希时，同一模板在不同任务间无法稳定比较。定向契约回归18项通过、42个子测试通过；local_chat与CTF相关回归59项通过。
+- **适用边界**　当前只验证值对象、SessionSpec序列化和公开导出。生产入口生成profile、每轮`model_started`账本记录、动态切模和子代理传播仍未实现，不能据此宣称Prompt专属运行链路已完成。

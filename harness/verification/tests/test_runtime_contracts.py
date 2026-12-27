@@ -3,9 +3,63 @@ from __future__ import annotations
 
 import unittest
 
-from oi_core.contracts import (DomainOutcome, ModelResponse, ProtocolError,
-                                     RequestStatus, RunRequest, SessionSpec, ToolCall)
+from oi_core.contracts import (DomainOutcome, ModelResponse, PromptProfile,
+                               ProtocolError, RequestStatus, RunRequest,
+                               SessionSpec, ToolCall)
 from oi_core.request_status import from_gateway_job, from_research_run, from_session_input
+
+
+class PromptProfileTests(unittest.TestCase):
+    def make_profile(self, **overrides):
+        values = {
+            "prompt_id": "ctf-solver",
+            "prompt_version": "v3",
+            "model_id": "model-x",
+            "task_types": ("analysis", "solve"),
+            "template_sha256": "a" * 64,
+        }
+        values.update(overrides)
+        return PromptProfile(**values)
+
+    def test_prompt_profile_round_trips_with_json_array_task_types(self):
+        profile = self.make_profile()
+
+        saved = profile.to_dict()
+        restored = PromptProfile.from_dict(saved)
+
+        self.assertEqual(restored, profile)
+        self.assertEqual(saved["task_types"], ["analysis", "solve"])
+        self.assertIsInstance(restored.task_types, tuple)
+
+    def test_prompt_profile_rejects_empty_values_and_bad_task_types(self):
+        for field in ("prompt_id", "prompt_version", "model_id", "template_sha256"):
+            for value in ("", "   "):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaises(ProtocolError):
+                        self.make_profile(**{field: value})
+        for task_types in ((), [], "analysis", None, [1],
+                           ("analysis", ""), ("analysis", " ")):
+            with self.subTest(task_types=task_types):
+                value = self.make_profile().to_dict()
+                value["task_types"] = task_types
+                with self.assertRaises(ProtocolError):
+                    PromptProfile.from_dict(value)
+
+    def test_prompt_profile_rejects_unsorted_duplicate_and_invalid_sha256(self):
+        for task_types in (("solve", "analysis"), ("analysis", "analysis")):
+            with self.subTest(task_types=task_types):
+                with self.assertRaises(ProtocolError):
+                    self.make_profile(task_types=task_types)
+        for template_sha256 in ("A" * 64, "g" * 64, "a" * 63):
+            with self.subTest(template_sha256=template_sha256):
+                with self.assertRaises(ProtocolError):
+                    self.make_profile(template_sha256=template_sha256)
+
+    def test_prompt_profile_is_publicly_exported(self):
+        from oi_core import PromptProfile as PublicPromptProfile
+
+        self.assertIs(PublicPromptProfile, PromptProfile)
+        self.assertIn("PromptProfile", __import__("oi_core").__all__)
 
 
 class SessionSpecTests(unittest.TestCase):
@@ -32,6 +86,28 @@ class SessionSpecTests(unittest.TestCase):
         self.assertEqual(saved["capabilities"], ["filesystem.read", "shell.exec"])
         self.assertEqual(saved["contract_version"], 1)
         self.assertEqual(saved["context_window_tokens"], 64000)
+
+    def test_session_spec_round_trips_a_nested_prompt_profile(self):
+        profile = PromptProfile(
+            prompt_id="ctf-solver", prompt_version="v3", model_id="model-x",
+            task_types=("analysis", "solve"), template_sha256="b" * 64,
+        )
+        spec = self.make_spec(prompt_profile=profile)
+
+        saved = spec.to_dict()
+        restored = SessionSpec.from_dict(saved)
+
+        self.assertEqual(restored, spec)
+        self.assertEqual(saved["prompt_profile"], profile.to_dict())
+
+    def test_session_spec_accepts_old_json_without_prompt_profile(self):
+        saved = self.make_spec().to_dict()
+        saved.pop("prompt_profile")
+
+        restored = SessionSpec.from_dict(saved)
+
+        self.assertIsNone(restored.prompt_profile)
+        self.assertEqual(restored.contract_version, 1)
 
     def test_session_spec_rejects_noncanonical_capabilities(self):
         for capabilities in (("shell.exec", "filesystem.read"),

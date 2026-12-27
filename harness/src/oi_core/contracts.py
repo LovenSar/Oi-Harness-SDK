@@ -138,6 +138,60 @@ class DomainOutcome:
 
 
 @dataclass(frozen=True)
+class PromptProfile:
+    """Versioned identity for the prompt used by a model task."""
+
+    prompt_id: str
+    prompt_version: str
+    model_id: str
+    task_types: tuple
+    template_sha256: str
+
+    def __post_init__(self) -> None:
+        for name in ("prompt_id", "prompt_version", "model_id", "template_sha256"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ProtocolError(f"{name} must be non-empty text")
+        if (not isinstance(self.task_types, tuple) or not self.task_types or
+                any(not isinstance(item, str) or not item.strip()
+                    for item in self.task_types)):
+            raise ProtocolError("task_types must be a non-empty tuple of non-empty strings")
+        if tuple(sorted(set(self.task_types))) != self.task_types:
+            raise ProtocolError("task_types must be unique and sorted")
+        if (len(self.template_sha256) != 64 or
+                any(char not in "0123456789abcdef" for char in self.template_sha256)):
+            raise ProtocolError("template_sha256 must be a lowercase SHA-256 digest")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "prompt_id": self.prompt_id,
+            "prompt_version": self.prompt_version,
+            "model_id": self.model_id,
+            "task_types": list(self.task_types),
+            "template_sha256": self.template_sha256,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "PromptProfile":
+        if not isinstance(value, Mapping):
+            raise ProtocolError("prompt profile must be an object")
+        expected = {"prompt_id", "prompt_version", "model_id", "task_types",
+                    "template_sha256"}
+        if set(value) != expected:
+            raise ProtocolError("prompt profile fields do not match its contract")
+        task_types = value["task_types"]
+        if not isinstance(task_types, (list, tuple)):
+            raise ProtocolError("prompt profile task_types must be an array")
+        return cls(
+            prompt_id=value["prompt_id"],
+            prompt_version=value["prompt_version"],
+            model_id=value["model_id"],
+            task_types=tuple(task_types),
+            template_sha256=value["template_sha256"],
+        )
+
+
+@dataclass(frozen=True)
 class SessionSpec:
     """Versioned, secret-free snapshot of the capabilities and configuration of a session."""
 
@@ -151,6 +205,7 @@ class SessionSpec:
     execution_profile: str = "local"
     context_window_tokens: int | None = None
     contract_version: int = 1
+    prompt_profile: PromptProfile | None = None
 
     def __post_init__(self) -> None:
         for name in ("domain", "workspace", "model_config_id",
@@ -175,6 +230,9 @@ class SessionSpec:
             raise ProtocolError("context_window_tokens must be a positive integer or None")
         if type(self.contract_version) is not int or self.contract_version != 1:
             raise ProtocolError("unsupported SessionSpec contract version")
+        if (self.prompt_profile is not None and
+                not isinstance(self.prompt_profile, PromptProfile)):
+            raise ProtocolError("prompt_profile must be a PromptProfile or None")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -188,6 +246,8 @@ class SessionSpec:
             "config_version": self.config_version,
             "execution_profile": self.execution_profile,
             "context_window_tokens": self.context_window_tokens,
+            "prompt_profile": (None if self.prompt_profile is None
+                                else self.prompt_profile.to_dict()),
         }
 
     @classmethod
@@ -207,6 +267,8 @@ class SessionSpec:
                 execution_profile=value.get("execution_profile", "local"),
                 context_window_tokens=value.get("context_window_tokens"),
                 contract_version=value.get("contract_version", 1),
+                prompt_profile=(None if value.get("prompt_profile") is None else
+                                PromptProfile.from_dict(value["prompt_profile"])),
             )
         except KeyError as exc:
             raise ProtocolError(f"session specification is missing {exc.args[0]}") from exc
