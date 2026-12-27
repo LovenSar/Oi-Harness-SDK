@@ -396,6 +396,7 @@ class DurableGoalRunner:
         )
         self.diagnostics = diagnostics
         self._state_write_failure: dict[str, Any] | None = None
+        self._goal_lease_active = False
 
     @staticmethod
     def _blocked_status(status: Any) -> str | None:
@@ -515,6 +516,19 @@ class DurableGoalRunner:
 
     def _task(self) -> dict[str, Any] | None:
         return self.store.task_by_request(self.session_id, self.request_id)
+
+    def _goal_lease_key(self) -> str:
+        return f"goal:{self.session_id}:{self.controller.spec.goal_id}"
+
+    def _goal_lease_busy_result(self) -> dict[str, Any]:
+        return {
+            "status": "paused",
+            "goal_id": self.controller.spec.goal_id,
+            "reason": "goal_lease_busy",
+            "task_id": self.task_id,
+            "generation": None,
+            "task_status": "running",
+        }
 
     def _budget_snapshot_resume_block(self,
                                       task: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -805,6 +819,25 @@ class DurableGoalRunner:
     def run(self, max_beats: int | None = None, *,
             resume: bool = True) -> dict[str, Any]:
         """运行若干个单 beat TaskDriver 调用，直到 Goal 达到边界或停止。"""
+        if not self._goal_lease_active:
+            acquire = getattr(self.store, "try_acquire_run_lease", None)
+            release = getattr(self.store, "release_run_lease", None)
+            if callable(acquire) and callable(release):
+                lease_key = self._goal_lease_key()
+                try:
+                    if not acquire(lease_key):
+                        return self._goal_lease_busy_result()
+                except Exception:
+                    return self._goal_lease_busy_result()
+                self._goal_lease_active = True
+                try:
+                    return self.run(max_beats, resume=resume)
+                finally:
+                    self._goal_lease_active = False
+                    try:
+                        release(lease_key)
+                    except Exception:
+                        pass
         self._state_write_failure = None
         if max_beats is not None:
             _check_counter("max_beats", max_beats)

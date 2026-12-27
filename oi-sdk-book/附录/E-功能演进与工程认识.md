@@ -963,3 +963,14 @@
 - **消融证据**　真实SQLite回归先运行到`tokens_used=2`，再删除checkpoint中的`tokens_used`。新Controller返回`needs_reconciliation/budget_snapshot_incomplete`，适配器构造次数为0，task状态变为`needs_reconciliation`且generation保持不变。完整快照恢复回归仍通过。Goal、运行时预算和TaskDriver共105项、架构检查7/7通过。
 - **适用边界**　这里只处理Goal恢复边界，通用checkpoint仍允许无上限历史快照按0兼容。多进程Goal执行租约尚未接入，当前并发副作用隔离仍是后续缺口。
 - **执行说明**　本轮曾尝试由Codex CLI落笔，但执行器初始化和网络检索连续阻塞，未产生代码改动；最终依据已完成只读审计和既有备份做了同样范围的最小补丁，并独立复核全部定向测试。
+
+### 2026-12-28　同一个Goal的两个进程会不会同时执行副作用？
+
+定位　[DurableGoalRunner](../../harness/src/oi_core/goal_durable.py) · [Goal租约回归](../../harness/verification/tests/test_goal_durable.py) · [SQLite运行租约](../../harness/src/oi_core/storage/_core.py)
+
+- **原始问题**　SQLite事务和task generation只能保护单次提交。两个进程首次看到同一generation时都可以进入runtime，已有Goal快照冲突只能在副作用执行后发现，无法阻止重复工具调用。handle_skip路径也没有runtime自带的运行租约。
+- **复用与位置取舍**　复用现有`SQLiteRuntimeStore.try_acquire_run_lease/release_run_lease`及`SessionLeaseRegistry`文件锁，在`DurableGoalRunner`外层包装整个Goal运行，不新增锁表、线程锁或第二套调度器。无租约能力的测试桩继续保持旧兼容。
+- **设计决策**　租约键固定为`goal:{session_id}:{goal_id}`。获取失败时在读取Goal状态和创建task之前返回`paused/goal_lease_busy`，不落盘、不调用适配器、不执行runtime。获取成功后递归进入原有run体，finally无条件释放，覆盖多beat、handle_skip和异常路径。
+- **消融证据**　预占同一Goal租约时，runner不创建task、不写Goal JSON且适配器构造次数为0；释放后同一runner可以正常完成。适配器构造失败后租约仍可再次获得。Goal、运行时预算和TaskDriver共107项、架构检查7/7通过。底层SQLite跨进程租约测试另有2项通过。
+- **适用边界**　本次回归在同一进程预占租约，依赖的OS文件锁跨进程语义由现有存储租约测试覆盖。`goal_lease_busy`是暂态暂停结果，调用方应在租约释放后重试，不应把它当作证据对账失败。
+- **执行说明**　本轮实现代理的Codex CLI长时间无输出并被停止，未产生代码改动；最终依据Astra只读并发复现和现有租约契约做最小包装，并独立通过定向测试。

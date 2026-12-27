@@ -393,6 +393,42 @@ def test_incomplete_budget_snapshot_blocks_cross_process_resume(
     assert resumed_adapter.build_count == 0
 
 
+def test_goal_lease_busy_does_not_create_state_or_task(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    lease_key = "goal:session-1:goal-1"
+    assert runtime_store.try_acquire_run_lease(lease_key)
+    try:
+        result = _runner(controller, runtime_store).run(resume=False)
+    finally:
+        runtime_store.release_run_lease(lease_key)
+
+    assert result["status"] == "paused"
+    assert result["reason"] == "goal_lease_busy"
+    assert adapter.build_count == 0
+    assert runtime_store.get_task("task-1") is None
+    assert not (tmp_path / "goal.json").exists()
+
+    retry_adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    retry_controller = _controller(tmp_path, retry_adapter)
+    retry = _runner(retry_controller, runtime_store).run(resume=False)
+    assert retry["status"] == "completed"
+    assert retry_adapter.build_count == 1
+
+
+def test_goal_lease_releases_after_adapter_failure(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    failed = _Adapter([], fail_build=True)
+    failed_result = _runner(
+        _controller(tmp_path, failed), runtime_store
+    ).run(resume=False)
+    assert failed_result["status"] == "failed"
+    key = "goal:session-1:goal-1"
+    assert runtime_store.try_acquire_run_lease(key)
+    runtime_store.release_run_lease(key)
+
+
 def test_resume_request_budget_is_capped_by_external_task_budget(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([
