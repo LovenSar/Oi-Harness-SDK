@@ -882,3 +882,13 @@
 - **设计决策**　成功TaskDriver结果写Goal快照时同步当前task绑定。恢复时只要快照绑定与SQLite当前任务不一致，Goal写入`needs_reconciliation/task_binding_mismatch`并在构造runtime前返回，旧代次不执行。旧快照缺少绑定字段时保持兼容，首次成功写入后补齐。
 - **消融证据**　正常运行后Goal快照与task代次一致；外部renew一次后恢复立即进入`needs_reconciliation`且工程师适配器构造次数为0；删除绑定字段的旧快照仍可加载。Goal与持久Goal回归79项、运行时/IntentSlice/交接/信封回归36项通过，架构检查7/7通过。
 - **适用边界**　该门只验证Goal JSON与SQLite task的身份和代次，不覆盖SQLite WAL复制期间的并发写入，也不替代审批、证据和BinaryGrade校验。
+
+### 2026-12-28　真实SVIP中的必要投影能否保持工具执行并减少Token？
+
+定位　[真实工具批次](../../_temp/intent-sparsity-svip-tools-20261228-020702/summary.json) · [开发说明](../../docs/work/20261228-意图稀疏真实SVIP小闭环验证.md) · [离线夹具](../../harness/verification/bench/intent_sparsity.py)
+
+- **原始问题**　离线夹具只能说明字段删除和投影逻辑，不能证明真实模型会继续调用受限工具，也不能证明压缩上下文后验收证据仍然完整。
+- **实验口径**　固定一个授权读取任务、同一`deepseek-v4.1-flash-1214`、同一`read_file`工具和路径白名单，`full_intent`与`necessary_projection`各5次。输出只保存安全摘要、Token、耗时、事件分类和响应哈希。
+- **消融证据**　两臂均为5/5真实发起`read_file`，5/5通过路径白名单且工具成功。必要投影工程师输入Token为3795，完整意图为5965，减少约36.4%；输出Token为1933对6116，减少约68.4%；平均工程师耗时为6.639秒对8.882秒。本批次没有拒答、Provider过滤或传输错误。
+- **新增认识**　工具成功不等于小闭环完成。full臂和sparse臂结构化验收均为0/5，模型返回的第二轮状态包含`completed`、`partial`或`blocked`，但没有稳定给出Rubric要求的`sha256:A`证据。证据必须由顾问或确定性验证器从工具结果生成，不能采信模型自述。
+- **适用边界**　这是同模型顾问/工程师角色链路，未验证跨模型接管、缓存句柄、并行工程师和父Goal合并。Token为Provider真实usage字段，耗时为请求墙钟；单批五次不能代表长期性能。
