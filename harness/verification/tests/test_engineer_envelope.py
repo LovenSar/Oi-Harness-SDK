@@ -9,6 +9,7 @@ from oi_core.engineer_envelope import (
     BinaryScore,
     EngineerEnvelopeError,
     EngineerTaskEnvelope,
+    envelope_path_allowed,
 )
 from oi_core.intent_contract import IntentSlice
 
@@ -97,6 +98,12 @@ class EngineerEnvelopeTests(unittest.TestCase):
         payload["authority"] = "engineer"
         with self.assertRaises(EngineerEnvelopeError):
             BinaryGrade.from_dict(payload)
+
+    def test_path_allowlist_is_enforced_after_workspace_safe_resolution(self):
+        envelope = make_envelope()
+        self.assertTrue(envelope_path_allowed(envelope, "C:/work", "workspace/artifact-A"))
+        self.assertFalse(envelope_path_allowed(envelope, "C:/work", "workspace/other.txt"))
+        self.assertFalse(envelope_path_allowed(envelope, "C:/work", "../outside.txt"))
 
 
 if __name__ == "__main__":

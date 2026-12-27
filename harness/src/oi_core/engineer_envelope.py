@@ -4,8 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
 from typing import Any, Mapping
 
+from .file_versions import resolve_workspace_path
 from .intent_contract import IntentSlice
 
 
@@ -303,7 +305,23 @@ class BinaryGrade:
         )
 
 
+def envelope_path_allowed(envelope: EngineerTaskEnvelope, workspace: str | Path,
+                          requested_path: str | Path) -> bool:
+    """Check one exact path against the envelope after workspace-safe resolution."""
+    if not isinstance(envelope, EngineerTaskEnvelope):
+        return False
+    try:
+        requested = resolve_workspace_path(workspace, requested_path)
+        allowed = {
+            resolve_workspace_path(workspace, item)
+            for item in envelope.path_allowlist
+        }
+    except Exception:
+        return False
+    return requested in allowed
+
+
 __all__ = [
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
-    "EngineerTaskEnvelope",
+    "EngineerTaskEnvelope", "envelope_path_allowed",
 ]

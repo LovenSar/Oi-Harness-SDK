@@ -792,3 +792,13 @@
 - **消融证据**　同一SVIP模型完成两次真实请求。第一次顾问请求输入106、输出277Token、耗时约4.008秒。第二次工程师请求只携带IntentSlice投影和当前闭环约束，输入299、输出765Token、耗时约6.858秒。两次均为`stop`，未出现`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或`INCOMPLETE_REASONING`。记录只保存模型名、耗时、Token、分类和响应哈希，没有保存密钥或原始响应正文。
 - **设计结论**　真实请求链能承载“顾问先拆分、工程师后执行”的稀疏投影，但这只是同模型的分工探针。当前没有把工具执行、文件白名单、Goal恢复或Astra/Fable跨模型缓存接入。
 - **适用边界**　SVIP端点可能随时变化，单次探针不代表完成率或性能收益。跨模型切换只能在供应商提供可验证缓存句柄时复用，否则必须走回放或稀疏投影。
+
+### 2026-12-28　工程师路径白名单是否真的能挡住越界读取？
+
+定位　[EngineerTaskEnvelope](../../harness/src/oi_core/engineer_envelope.py) · [工作区路径解析](../../harness/src/oi_core/file_versions.py) · [路径回归](../../harness/verification/tests/test_engineer_envelope.py)
+
+- **原始问题**　信封中保存path_allowlist还只是声明。如果执行层直接拼接字符串，`..`、绝对路径或未列出的文件仍可能被工程师访问。
+- **复用与位置取舍**　不在Envelope里另造路径解析器，复用已有`resolve_workspace_path`，把白名单校验放在顾问信封到工具执行之间的共同入口。
+- **设计决策**　新增`envelope_path_allowed`，先把请求路径和允许路径都解析到同一workspace，再要求规范化后的精确路径命中。越界、非法路径或未列路径均返回False。
+- **消融证据**　删除工作区安全解析会让`../outside.txt`有机会进入比较；删除精确命中会放宽到未授权文件。定向回归7项通过，架构检查7/7通过。
+- **适用边界**　当前是可复用的权限纯函数，尚未接入SubagentDispatcher或每个文件工具的实际调用点，因此不能宣称生产工程师已经被完全隔离。
