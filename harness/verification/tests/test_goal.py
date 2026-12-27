@@ -7,7 +7,12 @@ import threading
 
 import pytest
 
-from oi_core import GoalAdapter, GoalController, GoalDecision, GoalSpec
+from oi_core import (
+    ContextHandoff, GoalAdapter, GoalContractBundle, GoalController, GoalDecision,
+    GoalSpec,
+)
+from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.intent_contract import IntentSlice
 from oi_core.goal import GoalStateRevisionConflictError
 
 
@@ -40,6 +45,50 @@ class _ScriptedAdapter:
 
     def on_cancelled(self):
         self.cancelled = True
+
+
+def _contract_bundle(*, goal_id: str = "goal-1", generation: int = 2,
+                     handoff: bool = False) -> GoalContractBundle:
+    intent = IntentSlice(
+        intent_id="intent-1", parent_goal_id=goal_id,
+        parent_intent_hash="a" * 64, step_id="step-A",
+        objective="只读取授权文件", authorization_scope=("workspace/a.txt",),
+        prohibitions=("read unauthorized paths",), acceptance="file exists",
+        status="active", generation=generation,
+    )
+    envelope = EngineerTaskEnvelope(
+        task_id="task-A", goal_id=goal_id, generation=generation,
+        intent_slice=intent, tool_allowlist=("read_file",),
+        path_allowlist=("workspace/a.txt",),
+        acceptance_rubric=(BinaryRubric(
+            "exists", "authorized file is readable", ("tool_success",),
+        ),), required_evidence=("tool_success",),
+        report_schema="oi.engineer.report.v1",
+    )
+    if not handoff:
+        return GoalContractBundle(intent, envelope)
+    context_handoff = ContextHandoff(
+        handoff_id="handoff-1", source_provider="svip",
+        source_model_id="deepseek-v4.1-flash-1214", target_provider="svip",
+        target_model_id="gpt-6.3-astra", source_generation=generation,
+        sparse_intent_hash=intent.intent_hash, context_digest_sha256="b" * 64,
+        handoff_mode="sparse_projection", context_window_tokens=1000,
+        observed_ratio=0.8, threshold_ratio=0.8, reason="threshold",
+    )
+    return GoalContractBundle(intent, envelope, context_handoff)
+
+
+class _EngineerContextAdapter(_ScriptedAdapter):
+    def __init__(self):
+        super().__init__([GoalDecision(True, "paused")])
+        self.engineer_context_value = None
+        self.goal_context_value = "sentinel"
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None):
+        self.goal_context_value = goal_context
+        self.engineer_context_value = engineer_context
+        return _Runtime()
 
 
 def _spec(**changes) -> GoalSpec:
@@ -338,3 +387,107 @@ def test_adapter_exception_fails_without_losing_state(tmp_path: Path):
     restored = GoalController(state_path, _spec(), _ScriptedAdapter([])).load_state()
     assert restored.status == "failed"
     assert restored.beat_count == 1
+
+
+def test_contract_bundle_binds_goal_and_exposes_sparse_engineer_context(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _EngineerContextAdapter()
+    spec = _spec(contract_bundle=bundle)
+    controller = GoalController(tmp_path / "bundle.json", spec, adapter)
+    result = controller.run()
+
+    assert result["status"] == "paused"
+    assert controller.contract_bundle is bundle
+    assert adapter.goal_context_value is None
+    payload = json.loads(adapter.engineer_context_value)
+    assert payload["task_id"] == "task-A"
+    assert payload["goal_id"] == "goal-1"
+    assert payload["generation"] == 2
+    assert payload["schema_version"] == 1
+    assert payload["intent"]["authorization_scope"] == ["workspace/a.txt"]
+    assert payload["tool_allowlist"] == ["read_file"]
+    assert payload["acceptance_rubric"][0]["rubric_id"] == "exists"
+    assert payload["handoff"]["handoff_id"] == "handoff-1"
+    assert "OBJECTIVE" not in adapter.engineer_context_value
+    assert "RAW_TOOL_OUTPUT" not in adapter.engineer_context_value
+    assert "cache_handle" not in adapter.engineer_context_value
+
+    state = json.loads((tmp_path / "bundle.json").read_text(encoding="utf-8"))
+    assert state["intent_hash"] == bundle.intent_hash
+    assert state["envelope_hash"] == bundle.envelope_hash
+    assert state["handoff_id"] == bundle.handoff_id
+
+
+@pytest.mark.parametrize("field", ["goal_id", "generation"])
+def test_contract_bundle_rejects_envelope_mismatch(field: str):
+    bundle = _contract_bundle()
+    with pytest.raises(ValueError):
+        if field == "goal_id":
+            bad = EngineerTaskEnvelope(
+                task_id=bundle.engineer_envelope.task_id, goal_id="other-goal",
+                generation=bundle.engineer_envelope.generation,
+                intent_slice=bundle.intent_slice,
+                tool_allowlist=bundle.engineer_envelope.tool_allowlist,
+                path_allowlist=bundle.engineer_envelope.path_allowlist,
+                acceptance_rubric=bundle.engineer_envelope.acceptance_rubric,
+                required_evidence=bundle.engineer_envelope.required_evidence,
+                report_schema=bundle.engineer_envelope.report_schema,
+            )
+        else:
+            bad = EngineerTaskEnvelope(
+                task_id=bundle.engineer_envelope.task_id,
+                goal_id=bundle.engineer_envelope.goal_id, generation=3,
+                intent_slice=bundle.intent_slice,
+                tool_allowlist=bundle.engineer_envelope.tool_allowlist,
+                path_allowlist=bundle.engineer_envelope.path_allowlist,
+                acceptance_rubric=bundle.engineer_envelope.acceptance_rubric,
+                required_evidence=bundle.engineer_envelope.required_evidence,
+                report_schema=bundle.engineer_envelope.report_schema,
+            )
+        GoalContractBundle(bundle.intent_slice, bad)
+
+
+def test_contract_bundle_rejects_handoff_intent_mismatch():
+    bundle = _contract_bundle()
+    handoff = ContextHandoff(
+        handoff_id="handoff-bad", source_provider="svip",
+        source_model_id="deepseek-v4.1-flash-1214", target_provider="svip",
+        target_model_id="gpt-6.3-astra", source_generation=2,
+        sparse_intent_hash="c" * 64, context_digest_sha256="b" * 64,
+        handoff_mode="sparse_projection", context_window_tokens=1000,
+        observed_ratio=0.8, threshold_ratio=0.8, reason="threshold",
+    )
+    with pytest.raises(ValueError, match="active intent hash"):
+        GoalContractBundle(bundle.intent_slice, bundle.engineer_envelope, handoff)
+
+
+def test_contract_bundle_rejects_envelope_with_different_intent_content():
+    bundle = _contract_bundle()
+    other_intent = IntentSlice(
+        intent_id="intent-other", parent_goal_id="goal-1",
+        parent_intent_hash="a" * 64, step_id="step-other",
+        objective="读取另一授权文件", authorization_scope=("workspace/b.txt",),
+        prohibitions=("read unauthorized paths",), acceptance="other file exists",
+        status="active", generation=2,
+    )
+    other_envelope = EngineerTaskEnvelope(
+        task_id="task-other", goal_id="goal-1", generation=2,
+        intent_slice=other_intent, tool_allowlist=("read_file",),
+        path_allowlist=("workspace/b.txt",),
+        acceptance_rubric=bundle.engineer_envelope.acceptance_rubric,
+        required_evidence=bundle.engineer_envelope.required_evidence,
+        report_schema=bundle.engineer_envelope.report_schema,
+    )
+    with pytest.raises(ValueError, match="bundle intent hash"):
+        GoalContractBundle(bundle.intent_slice, other_envelope)
+
+
+def test_contract_bound_goal_rejects_adapter_without_engineer_context(tmp_path: Path):
+    controller = GoalController(
+        tmp_path / "missing-engineer-context.json",
+        _spec(contract_bundle=_contract_bundle()),
+        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+    )
+    result = controller.run()
+    assert result["status"] == "failed"
+    assert result["reason"] == "adapter_error"

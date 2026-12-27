@@ -13,7 +13,12 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import inspect
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
+
+from .context_handoff import ContextHandoff
+from .engineer_envelope import EngineerTaskEnvelope
+from .intent_contract import IntentSlice
 
 
 _ALLOWED_STATUSES = frozenset({
@@ -42,6 +47,92 @@ _CONTEXT_TEXT_FIELDS = (
 
 class GoalStateRevisionConflictError(RuntimeError):
     """拒绝用旧内存快照覆盖磁盘上的新代次。"""
+
+
+@dataclass(frozen=True)
+class GoalContractBundle:
+    """顾问为一个工程师闭环绑定的最小契约集合。"""
+
+    intent_slice: IntentSlice
+    engineer_envelope: EngineerTaskEnvelope
+    context_handoff: ContextHandoff | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.intent_slice, IntentSlice):
+            raise TypeError("intent_slice must be an IntentSlice")
+        if not isinstance(self.engineer_envelope, EngineerTaskEnvelope):
+            raise TypeError("engineer_envelope must be an EngineerTaskEnvelope")
+        envelope = self.engineer_envelope
+        intent = self.intent_slice
+        if envelope.goal_id != intent.parent_goal_id:
+            raise ValueError("engineer envelope goal_id must match intent parent_goal_id")
+        if envelope.generation != intent.generation:
+            raise ValueError("engineer envelope generation must match intent generation")
+        if envelope.intent_slice.intent_hash != intent.intent_hash:
+            raise ValueError("engineer envelope must bind the bundle intent hash")
+        if self.context_handoff is not None:
+            if not isinstance(self.context_handoff, ContextHandoff):
+                raise TypeError("context_handoff must be a ContextHandoff or None")
+            if self.context_handoff.sparse_intent_hash != intent.intent_hash:
+                raise ValueError("context handoff must bind the active intent hash")
+            if self.context_handoff.source_generation != intent.generation:
+                raise ValueError("context handoff source_generation must match intent generation")
+
+    @property
+    def intent_hash(self) -> str:
+        return self.intent_slice.intent_hash
+
+    @property
+    def envelope_hash(self) -> str:
+        return self.engineer_envelope.envelope_hash
+
+    @property
+    def handoff_id(self) -> str:
+        return "" if self.context_handoff is None else self.context_handoff.handoff_id
+
+    def engineer_projection(self) -> dict[str, Any]:
+        """只返回当前闭环的稀疏授权和验收边界。"""
+        envelope = self.engineer_envelope
+        payload: dict[str, Any] = {
+            "task_id": envelope.task_id,
+            "goal_id": envelope.goal_id,
+            "generation": envelope.generation,
+            "schema_version": envelope.schema_version,
+            "intent": envelope.intent_slice.sparse_projection(),
+            "tool_allowlist": list(envelope.tool_allowlist),
+            "path_allowlist": list(envelope.path_allowlist),
+            "acceptance_rubric": [
+                {
+                    "rubric_id": item.rubric_id,
+                    "pass_condition": item.pass_condition,
+                    "required_evidence": list(item.required_evidence),
+                }
+                for item in envelope.acceptance_rubric
+            ],
+            "required_evidence": list(envelope.required_evidence),
+            "report_schema": envelope.report_schema,
+            "envelope_hash": envelope.envelope_hash,
+        }
+        if self.context_handoff is not None:
+            handoff = self.context_handoff
+            payload["handoff"] = {
+                "handoff_id": handoff.handoff_id,
+                "source_provider": handoff.source_provider,
+                "source_model_id": handoff.source_model_id,
+                "target_provider": handoff.target_provider,
+                "target_model_id": handoff.target_model_id,
+                "source_generation": handoff.source_generation,
+                "sparse_intent_hash": handoff.sparse_intent_hash,
+                "context_digest_sha256": handoff.context_digest_sha256,
+                "handoff_mode": handoff.handoff_mode,
+                "cached_input_tokens": handoff.cached_input_tokens,
+                "uncached_input_tokens": handoff.uncached_input_tokens,
+                "context_window_tokens": handoff.context_window_tokens,
+                "observed_ratio": handoff.observed_ratio,
+                "threshold_ratio": handoff.threshold_ratio,
+                "reason": handoff.reason,
+            }
+        return payload
 
 
 @contextmanager
@@ -126,6 +217,7 @@ class GoalSpec:
     intent_hash: str = ""
     envelope_hash: str = ""
     handoff_id: str = ""
+    contract_bundle: GoalContractBundle | None = None
 
     def __post_init__(self) -> None:
         for name in ("goal_id", "objective", "acceptance"):
@@ -144,6 +236,20 @@ class GoalSpec:
         _optional_digest("envelope_hash", self.envelope_hash)
         if not isinstance(self.handoff_id, str):
             raise TypeError("handoff_id must be text")
+        if self.contract_bundle is not None:
+            if not isinstance(self.contract_bundle, GoalContractBundle):
+                raise TypeError("contract_bundle must be a GoalContractBundle or None")
+            if self.contract_bundle.intent_slice.parent_goal_id != self.goal_id:
+                raise ValueError("contract bundle must bind the GoalSpec goal_id")
+            if self.intent_hash and self.intent_hash != self.contract_bundle.intent_hash:
+                raise ValueError("intent_hash does not match contract_bundle")
+            if self.envelope_hash and self.envelope_hash != self.contract_bundle.envelope_hash:
+                raise ValueError("envelope_hash does not match contract_bundle")
+            if self.handoff_id and self.handoff_id != self.contract_bundle.handoff_id:
+                raise ValueError("handoff_id does not match contract_bundle")
+            self.intent_hash = self.contract_bundle.intent_hash
+            self.envelope_hash = self.contract_bundle.envelope_hash
+            self.handoff_id = self.contract_bundle.handoff_id
         if self.deadline is not None:
             if (isinstance(self.deadline, bool)
                     or not isinstance(self.deadline, (int, float))
@@ -298,7 +404,8 @@ class GoalAdapter(Protocol):
     """Goal 领域适配器协议；每次 build_runtime 只应代表一个 beat。"""
 
     def build_runtime(self, *, cancel_event: Any = None,
-                      goal_context: str | None = None) -> Any:
+                      goal_context: str | None = None,
+                      engineer_context: str | None = None) -> Any:
         ...
 
     def handle_result(self, result: Any) -> GoalDecision:
@@ -326,6 +433,38 @@ class GoalController:
         self.clock = clock
         self._state: GoalState | None = None
         self._cancel_callback_done = False
+
+    @property
+    def contract_bundle(self) -> GoalContractBundle | None:
+        """返回已校验的当前工程师闭环契约。"""
+        return self.spec.contract_bundle
+
+    def engineer_context(self) -> str:
+        """返回仅供显式支持该参数的工程师适配器使用的稀疏上下文。"""
+        bundle = self.contract_bundle
+        if bundle is None:
+            raise ValueError("engineer context requires a contract_bundle")
+        encoded = self._encode_context(bundle.engineer_projection())
+        if len(encoded) > self.spec.context_char_limit:
+            raise ValueError("engineer context exceeds context_char_limit")
+        return encoded
+
+    @staticmethod
+    def _accepts_keyword(adapter: Any, name: str) -> bool:
+        try:
+            signature = inspect.signature(adapter.build_runtime)
+        except (TypeError, ValueError):
+            return False
+        parameter = signature.parameters.get(name)
+        if parameter is not None:
+            return parameter.kind in {
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            }
+        return any(
+            item.kind is inspect.Parameter.VAR_KEYWORD
+            for item in signature.parameters.values()
+        )
 
     def _new_state(self) -> GoalState:
         return GoalState(
@@ -599,9 +738,23 @@ class GoalController:
                 return self._result()
             state.beat_count += 1
             try:
+                if self.contract_bundle is not None:
+                    if not self._accepts_keyword(self.adapter, "engineer_context"):
+                        raise TypeError(
+                            "contract-bound GoalAdapter must accept engineer_context"
+                        )
+                    runtime_kwargs = {
+                        "cancel_event": self.cancel_event,
+                        "goal_context": None,
+                        "engineer_context": self.engineer_context(),
+                    }
+                else:
+                    runtime_kwargs = {
+                        "cancel_event": self.cancel_event,
+                        "goal_context": self.goal_context(),
+                    }
                 runtime = self.adapter.build_runtime(
-                    cancel_event=self.cancel_event,
-                    goal_context=self.goal_context(),
+                    **runtime_kwargs,
                 )
                 if runtime is None:
                     decision = self.adapter.handle_skip()
@@ -650,6 +803,6 @@ class GoalController:
 
 
 __all__ = [
-    "GoalSpec", "GoalState", "GoalStateRevisionConflictError", "GoalDecision",
+    "GoalContractBundle", "GoalSpec", "GoalState", "GoalStateRevisionConflictError", "GoalDecision",
     "GoalAdapter", "GoalController",
 ]

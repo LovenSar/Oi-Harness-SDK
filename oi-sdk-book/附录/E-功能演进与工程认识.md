@@ -1086,3 +1086,13 @@
 - **设计决策**　没有验收器或验收器没有返回明确证据时，Goal保持`paused/awaiting_verification`。只有验收器返回`verified=true`且至少一个证据引用时，才写入`completed`和证据引用。验收器异常按未验证处理。
 - **消融证据**　移除验收器时Fake runtime保持paused。注入确定性验收器后同一运行进入completed，并把`host:response:1`写入Goal证据。Goal、Web和持久化回归共85项通过，架构检查7/7通过。
 - **适用边界**　当前Web HTTP入口没有自动生成验收器，真实SVIP工具批次仍按未验证处理。后续应把Binary Grading和文件哈希、测试命令回执等确定性证据接入该注入点。
+
+### 2026-12-28　Goal是否把工程师契约投影成最小闭环
+
+定位　[GoalController](../../harness/src/oi_core/goal.py) · [契约回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　IntentSlice、EngineerTaskEnvelope和ContextHandoff各自已有校验，但Goal只保存字符串引用，适配器没有一个可信入口同时检查目标、代次、哈希和交接绑定。工程师若直接收到Goal全文，稀疏意图边界也无法成为执行约束。
+- **复用与位置取舍**　复用三个现有值对象的构造校验和`IntentSlice.sparse_projection()`，在Goal控制层增加不可变`GoalContractBundle`。Goal JSON仍只保存`intent_hash`、`envelope_hash`和`handoff_id`，不复制原始输出或供应商缓存内容。
+- **设计决策**　`GoalSpec.contract_bundle`在装配时验证Goal、代次和交接哈希。显式声明`engineer_context`参数的适配器才会收到只含意图投影、工具/路径白名单、Binary Rubric和交接公共元数据的上下文，旧适配器继续使用原有Goal上下文。
+- **消融证据**　不提供bundle时旧Goal测试保持通过。提供bundle后，授权范围和Rubric能进入工程师投影，`RAW_TOOL_OUTPUT`与`cache_handle`不会进入投影，目标或代次不一致以及交接意图哈希不一致都会在装配阶段失败。Bundle模式不给适配器完整`goal_context`，不接受`engineer_context`的旧适配器会fail closed。Goal与契约定向回归119项通过，20个子测试通过，架构检查7/7通过。
+- **适用边界**　这一步只完成契约绑定和稀疏投影，尚未让Web自动生成Envelope，也未接入Astra/Fable并行工程师、BinaryGrade落账、80%压缩触发或Provider缓存句柄复用。真实SVIP只证明现有Web Goal链路，不能把本步写成多工程师能力。
