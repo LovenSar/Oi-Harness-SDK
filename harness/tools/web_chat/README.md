@@ -418,7 +418,7 @@ Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段�
 - `GET /api/goal/events` 只推送Goal状态、检查点、接管、恢复和模型拒答分类事件，沿用普通SSE的游标与断线恢复参数。
 - 普通 `GET /api/events` 仍推送完整会话事件。页面需要按事件的 `seq`、generation 和 `run_id` 过滤迟到事件。
 
-当前Goal投影保存在`ChatSession`内存中，跨进程持久恢复由SDK层的`DurableGoalRunner`、Goal JSON和SQLite账本负责。Web API不能把内存投影描述成已经完成的跨进程恢复。
+Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供。Web `EventHub`会把UI/SSE事件写入现有`ui_events`并在会话重启后恢复最近有界尾部，因此Goal事件具备重启后的持久回放。这个能力不等于多个独立Web进程之间的实时广播，也不等于Goal JSON与SQLite之间已经具备跨文件原子提交。
 
 ## 会话与工作区
 
