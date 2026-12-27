@@ -577,6 +577,17 @@
 - **消融证据**　Node 页面回归覆盖同代 `onopen` 保持同一 source、游标单调推进，以及新 generation `onopen` 关闭旧 source、使用新游标重连、拒绝迟到旧回调并接受新代序号 2；删除异步后的连接身份检查或 generation 重建断言会失败。
 - **适用边界**　证据来自当前 Node DOM harness 和页面脚本，不是真实浏览器网络重连验收；新 generation 重连只保证从新游标继续接收后续事件，不补放断线窗口内的事件；不覆盖代理缓存、跨进程事件丢失、刷新期间的大量新事件或浏览器重连退避策略，真实网络、代理与浏览器重连退避仍未验证。
 
+### 2026-12-27　多个 Web Chat 会话的日志能否保持会话隔离？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [会话回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　多个 `ChatSession` 向同一 `oi_core` 或 `harness.tools.web_chat` logger 挂载时，按 marker 去重会让后创建的会话复用首个会话的 handler，Python 日志因此进入错误的 `EventHub`；会话关闭也没有移除 handler，`reset()` 更换 `session_id` 后还可能保留旧的会话标识。
+- **原有认识**　全局复用一个 Web Chat handler 足够，`run_id_getter` 可以区分活动运行；空闲日志没有 `run_id`，但直接 `hub.publish` 的事件已有会话归属，因此日志不需要额外的会话上下文。
+- **新增认识**　`run_id` 只覆盖活动运行，不能在多个会话之间提供归属；每个会话必须用当前执行上下文中的 `session_id` 先筛选日志，再按原有逻辑补充可用的 `run_id`。handler 还必须由会话独立持有并随会话解绑，`reset()` 更换会话标识时同步更新绑定。
+- **设计决策**　定义默认空字符串的模块级 `SESSION_LOG_CONTEXT`；为 `HubLogHandler` 增加可选 `session_id` 与 `session_context_getter`，上下文不匹配或 getter 异常时直接忽略记录；每个 `ChatSession` 创建并挂载自己的 handler 到两个 logger，重置时更新其 `session_id`，关闭时移除并关闭且可重复执行；`_run_once` 用 `ContextVar.set()` 绑定会话并在 `finally` 中 reset，保持原有 `run_id`、直接 `hub.publish` 和收尾事件语义。
+- **消融证据**　新增 `SessionTests` 使用临时目录、`FakeModel` 和 `FakeExecutor` 创建两个会话，在不同日志上下文中向 `oi_core` 写入日志，验证两个 hub 只收到各自记录、切换上下文后第二会话仍可收到、关闭第一个会话后其 hub 不再收到而第二个仍可收到；原有空闲与活动 `run_id` 回归保持不变，测试不访问真实网络。
+- **适用边界**　证据覆盖同一进程内、通过 `SESSION_LOG_CONTEXT` 正确绑定的两个会话及指定 logger 层级；未覆盖跨进程日志转发、未继承该上下文的独立后台线程、其他未挂载 logger，以及直接 `hub.publish` 事件的跨会话误用。
+
 ### 2026-12-27　Web Chat 运行事件是否都带有 run_id？
 
 - **原始问题**　真实 HTTP/SSE 证据显示 `token`、`model_request`、`model_response`、`compaction` 和相关 `log` 事件缺少 `run_id`，页面无法稳定按运行代次关联它们。

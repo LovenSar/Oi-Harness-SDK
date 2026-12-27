@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import traceback
+from contextvars import ContextVar
 from collections import deque
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -135,6 +136,8 @@ STATE_MESSAGE_LIMIT = 100
 STATE_EVENT_LIMIT = 200
 # Tool outputs dominate a preview; the journal keeps the full text.
 STATE_TOOL_PREVIEW_CHARS = 400
+SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
+    "web_chat_session_log_context", default="")
 
 
 class EventHub:
@@ -233,14 +236,24 @@ class HubLogHandler(logging.Handler):
     """Forward Python log records to the SSE hub as ``log`` events."""
 
     def __init__(self, hub: EventHub, level: int = logging.INFO,
-                 run_id_getter: Any | None = None) -> None:
+                 run_id_getter: Any | None = None,
+                 session_id: str = "",
+                 session_context_getter: Any | None = None) -> None:
         super().__init__(level)
         self.hub = hub
         self.run_id_getter = run_id_getter
+        self.session_id = session_id
+        self.session_context_getter = session_context_getter
         self.marker = "web_chat_hub"
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
+            if self.session_id and self.session_context_getter is not None:
+                try:
+                    if self.session_context_getter() != self.session_id:
+                        return
+                except Exception:
+                    return
             payload = {
                 "level": record.levelname.lower(),
                 "message": self.format(record),
@@ -384,6 +397,7 @@ class ChatSession:
         self._run_input_tokens = 0
         self._run_output_tokens = 0
         self._run_started = 0.0
+        self._log_handler: HubLogHandler | None = None
         self._attach_log_handler()
         if self.store is not None:
             self.pending_approvals = self._pending_approval_records()
@@ -1192,6 +1206,7 @@ class ChatSession:
         )
 
     def _run_once(self, user_text: str, input_id: str = "", skills=()) -> None:
+        log_context_token = SESSION_LOG_CONTEXT.set(self.session_id)
         self._run_count += 1
         run_id = ""
         started = time.monotonic()
@@ -1261,28 +1276,31 @@ class ChatSession:
                              traceback=traceback.format_exc()[:4000])
         finally:
             try:
-                self.subagent_bridge.finish_run()
-            except Exception:
-                pass
-            self._cancel_jobs()
-            with self.lock:
-                self.busy = False
-                self._run_started = 0.0
-                if self.active_run_id == run_id:
-                    self.active_run_id = ""
-            if input_id and self.store is not None:
                 try:
-                    record = self.store.get_session_input(self.session_id, input_id)
+                    self.subagent_bridge.finish_run()
                 except Exception:
-                    record = None
-                if record is not None and record.get("status") == "pending":
-                    with self.lock:
-                        if all(item["id"] != input_id for item in self.queue):
-                            self.queue.insert(0, {"id": input_id, "text": user_text})
-                    self.hub.publish("queue_updated", **self.queue_snapshot())
-            self.hub.publish("state", busy=False, status=self.status,
-                             messages=len(self.messages))
-            self._start_next_queued()
+                    pass
+                self._cancel_jobs()
+                with self.lock:
+                    self.busy = False
+                    self._run_started = 0.0
+                    if self.active_run_id == run_id:
+                        self.active_run_id = ""
+                if input_id and self.store is not None:
+                    try:
+                        record = self.store.get_session_input(self.session_id, input_id)
+                    except Exception:
+                        record = None
+                    if record is not None and record.get("status") == "pending":
+                        with self.lock:
+                            if all(item["id"] != input_id for item in self.queue):
+                                self.queue.insert(0, {"id": input_id, "text": user_text})
+                        self.hub.publish("queue_updated", **self.queue_snapshot())
+                self.hub.publish("state", busy=False, status=self.status,
+                                 messages=len(self.messages))
+                self._start_next_queued()
+            finally:
+                SESSION_LOG_CONTEXT.reset(log_context_token)
 
     # -- providers ----------------------------------------------------
     def _refresh_model_limits(self) -> None:
@@ -1675,6 +1693,8 @@ class ChatSession:
                         initial_messages=[{"role": "system", "content": self.system_prompt}])
                 except Exception:
                     pass
+                if self._log_handler is not None:
+                    self._log_handler.session_id = self.session_id
                 self.messages = self._load_messages()
             else:
                 self.messages = [{"role": "system", "content": self.system_prompt}]
@@ -1689,6 +1709,15 @@ class ChatSession:
 
     def close(self) -> None:
         """Release the SQLite journal so the file can be moved or deleted."""
+        handler = self._log_handler
+        if handler is not None:
+            for name in ("oi_core", "harness.tools.web_chat"):
+                logging.getLogger(name).removeHandler(handler)
+            try:
+                handler.close()
+            except Exception:
+                pass
+            self._log_handler = None
         if self.store is not None:
             try:
                 self.store.close()
@@ -1697,13 +1726,17 @@ class ChatSession:
             self.store = None
 
     def _attach_log_handler(self) -> None:
-        handler = HubLogHandler(self.hub, run_id_getter=self._locked_run_id)
+        handler = HubLogHandler(
+            self.hub,
+            run_id_getter=self._locked_run_id,
+            session_id=self.session_id,
+            session_context_getter=SESSION_LOG_CONTEXT.get,
+        )
         handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
         for name in ("oi_core", "harness.tools.web_chat"):
             logger = logging.getLogger(name)
-            if not any(getattr(item, "marker", "") == handler.marker
-                       for item in logger.handlers):
-                logger.addHandler(handler)
+            logger.addHandler(handler)
+        self._log_handler = handler
         if logging.getLogger("oi_core").level > logging.INFO:
             logging.getLogger("oi_core").setLevel(logging.INFO)
 

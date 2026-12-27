@@ -28,6 +28,7 @@ from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
 from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
                                    ChatSession, EventHub, HubLogHandler,
+                                   SESSION_LOG_CONTEXT,
                                    build_system_prompt, serve)
 from harness.tools.web_chat.tools import WebToolExecutor, _clip, _decode, _bash_executable
 
@@ -1214,6 +1215,94 @@ class SessionTests(unittest.TestCase):
         active_run_id = "run-test"
         handler.emit(record)
         self.assertEqual(hub.snapshot()[-1]["run_id"], "run-test")
+
+    def test_hub_log_handler_filters_session_context_before_run_id(self):
+        hub = EventHub()
+        run_id_calls = 0
+
+        def run_id_getter():
+            nonlocal run_id_calls
+            run_id_calls += 1
+            return "run-test"
+
+        context_value = "other-session"
+        handler = HubLogHandler(
+            hub,
+            run_id_getter=run_id_getter,
+            session_id="session-test",
+            session_context_getter=lambda: context_value,
+        )
+        record = logging.LogRecord("web_chat", logging.INFO, "", 1,
+                                   "test log", (), None)
+
+        handler.emit(record)
+        self.assertEqual(hub.snapshot(), [])
+        self.assertEqual(run_id_calls, 0)
+
+        def raising_context():
+            raise RuntimeError("context unavailable")
+
+        handler.session_context_getter = raising_context
+        handler.emit(record)
+        self.assertEqual(hub.snapshot(), [])
+        self.assertEqual(run_id_calls, 0)
+
+        context_value = "session-test"
+        handler.session_context_getter = lambda: context_value
+        handler.emit(record)
+        self.assertEqual(run_id_calls, 1)
+        self.assertEqual(hub.snapshot()[-1]["run_id"], "run-test")
+        handler.close()
+
+    def test_session_log_handlers_are_isolated_and_detached_on_close(self):
+        with _temp_dir() as tmp:
+            first = ChatSession(Path(tmp) / "first", adapter=FakeModel(),
+                                executor=FakeExecutor(), session_id="session-first")
+            second = ChatSession(Path(tmp) / "second", adapter=FakeModel(),
+                                 executor=FakeExecutor(), session_id="session-second")
+            logger = logging.getLogger("oi_core")
+
+            def log_in_context(session_id: str, message: str) -> None:
+                token = SESSION_LOG_CONTEXT.set(session_id)
+                try:
+                    logger.warning(message)
+                finally:
+                    SESSION_LOG_CONTEXT.reset(token)
+
+            def messages(session: ChatSession) -> list[str]:
+                return [event["message"] for event in session.hub.snapshot()
+                        if event["kind"] == "log"]
+
+            try:
+                log_in_context(first.session_id, "first log")
+                log_in_context(second.session_id, "second log")
+                self.assertEqual(messages(first), ["oi_core: first log"])
+                self.assertEqual(messages(second), ["oi_core: second log"])
+
+                first.close()
+                first.close()
+                log_in_context(first.session_id, "after first close")
+                log_in_context(second.session_id, "second after close")
+                self.assertEqual(messages(first), ["oi_core: first log"])
+                self.assertEqual(messages(second), [
+                    "oi_core: second log", "oi_core: second after close"])
+            finally:
+                first.close()
+                second.close()
+
+    def test_reset_updates_session_log_handler_id(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor(), session_id="before-reset")
+            try:
+                handler = session._log_handler
+                self.assertIsNotNone(handler)
+                old_session_id = session.session_id
+                session.reset()
+                self.assertNotEqual(session.session_id, old_session_id)
+                self.assertEqual(handler.session_id, session.session_id)
+            finally:
+                session.close()
 
     def test_run_clears_active_run_id_after_completion(self):
         with _temp_dir() as tmp:
