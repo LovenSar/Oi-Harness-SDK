@@ -506,4 +506,13 @@
 - **消融证据**　Node 回归用 `interrupted` 快照注入四类诊断值并逐项检查页面文本；删除任一字段映射会使对应关键字断言失败。
 - **适用边界**　只证明字段进入状态面板，不覆盖真实浏览器样式、字段缺失时的展示文案或恢复动作本身。
 
+### 2026-12-27　供应商切换事件能否同步模型列表来源？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [前端回归](../../harness/verification/tests/test_web_chat.py) · [Provider事件](../../harness/tools/web_chat/server.py)
+
+- **原始问题**　页面收到 `provider_changed` 时只更新当前模型，仍可能用旧的 provider id 查找模型列表，跨供应商切换后选择器会短暂显示错误来源。
+- **设计决策**　复用事件中的 provider id，在现有 `syncModelPicker` 前仅对已知 provider 更新 `providerData.active`；不新增请求，不改变 provider 列表加载和后端绑定。
+- **消融证据**　Node 回归用 p1→p2 的两个模型列表触发事件，断言 active provider、当前模型、选择器和事件面板同时切换；删除 active 更新会使跨供应商断言失败。
+- **适用边界**　只覆盖已有 provider 列表和离线事件顺序；事件到达前 provider 列表尚未加载时不会强行改写 active，不覆盖网络重连或真实浏览器布局。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

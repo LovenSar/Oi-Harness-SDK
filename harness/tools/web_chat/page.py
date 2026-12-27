@@ -2113,6 +2113,10 @@ function onEvent(event) {
     currentAnswerWrap = null;
   }
   else if (kind === 'provider_changed') {
+    const providerId = String(data.provider || '');
+    if (providerId && providerData.providers.some((item) => item.id === providerId)) {
+      providerData.active = providerId;
+    }
     currentModel = data.model || '';
     syncModelPicker(currentModel);
     addEvent('provider_changed', data.provider || '', {

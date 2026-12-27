@@ -427,17 +427,17 @@ class PageScriptTests(unittest.TestCase):
     def test_page_provider_changed_updates_model_picker_and_event_log(self):
         self._assert_page_action(r"""
   providerData = {active: 'p1', providers: [{id: 'p1', models: [
-    {id: 'old', display_name: '旧'}, {id: 'new', display_name: '新'}
-  ]}]};
+    {id: 'old', display_name: '旧'}
+  ]}, {id: 'p2', models: [{id: 'new', display_name: '新'}]}]};
   currentModel = 'old';
   syncModelPicker(currentModel);
-  onEvent({data: JSON.stringify({kind: 'provider_changed', provider: 'p1',
+  onEvent({data: JSON.stringify({kind: 'provider_changed', provider: 'p2',
     base_url: 'https://example.invalid/v1', model: 'new', ts: 100})});
-  if (currentModel !== 'new' || modelPicker.value !== 'new'
+  if (providerData.active !== 'p2' || currentModel !== 'new' || modelPicker.value !== 'new'
       || !eventsPane.textContent.includes('provider_changed')
-      || !eventsPane.textContent.includes('p1')
+      || !eventsPane.textContent.includes('p2')
       || !eventsPane.textContent.includes('new')) {
-    throw new Error('provider_changed did not update picker and event log');
+    throw new Error('provider_changed did not update provider, picker and event log');
   }
 """)
 
