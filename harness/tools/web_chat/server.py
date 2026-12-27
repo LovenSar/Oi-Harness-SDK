@@ -232,16 +232,28 @@ class EventHub:
 class HubLogHandler(logging.Handler):
     """Forward Python log records to the SSE hub as ``log`` events."""
 
-    def __init__(self, hub: EventHub, level: int = logging.INFO) -> None:
+    def __init__(self, hub: EventHub, level: int = logging.INFO,
+                 run_id_getter: Any | None = None) -> None:
         super().__init__(level)
         self.hub = hub
+        self.run_id_getter = run_id_getter
         self.marker = "web_chat_hub"
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self.hub.publish("log", level=record.levelname.lower(),
-                             message=self.format(record),
-                             logger_name=record.name)
+            payload = {
+                "level": record.levelname.lower(),
+                "message": self.format(record),
+                "logger_name": record.name,
+            }
+            if self.run_id_getter is not None:
+                try:
+                    run_id = self.run_id_getter()
+                except Exception:
+                    run_id = ""
+                if run_id:
+                    payload["run_id"] = run_id
+            self.hub.publish("log", **payload)
         except Exception:
             pass
 
@@ -511,6 +523,10 @@ class ChatSession:
             turn_id=str(getattr(event, "turn_id", "") or ""),
             payload=payload)
 
+    def _locked_run_id(self) -> str:
+        with self.lock:
+            return self.active_run_id
+
     def _on_delta(self, stream: str, text: str, message_id: str) -> None:
         now = time.monotonic()
         self._delta_chars += len(text)
@@ -524,7 +540,8 @@ class ChatSession:
             "token", stream=stream, text=text, message_id=message_id,
             chars=self._delta_chars,
             est_tokens=round(self._delta_chars / 4, 1),
-            tok_per_s=round(window_chars / 4 / window_seconds, 1))
+            tok_per_s=round(window_chars / 4 / window_seconds, 1),
+            run_id=self._locked_run_id())
 
     def _on_response(self, response) -> None:
         reasoning = str(getattr(response, "reasoning", "") or "")
@@ -535,7 +552,8 @@ class ChatSession:
                 count=len(request_messages),
                 messages=[{"role": str(item.get("role") or ""),
                            "content": str(item.get("content") or "")[:600]}
-                          for item in request_messages[-12:]])
+                          for item in request_messages[-12:]],
+                run_id=self._locked_run_id())
         metrics = dict(getattr(response, "metrics", {}) or {})
         citations = list(metrics.get("citations") or [])
         self.hub.publish(
@@ -548,19 +566,22 @@ class ChatSession:
             reasoning_chars=len(reasoning),
             citation_count=len(citations),
             citations=citations[:10],
-            metrics=metrics)
+            metrics=metrics,
+            run_id=self._locked_run_id())
         self.hub.publish(
             "log", level="info",
             message=(f"model response: finish={getattr(response, 'finish_reason', '')} "
                      f"in={getattr(response, 'input_tokens', None)} "
                      f"out={getattr(response, 'output_tokens', None)} "
                      f"reasoning={len(reasoning)} chars "
-                     f"stream={metrics.get('stream')}"))
+                     f"stream={metrics.get('stream')}"),
+            run_id=self._locked_run_id())
 
     def _on_stop(self, context) -> None:
         self.hub.publish("log", level="info",
                          message=f"run stopped: status={getattr(context, 'status', '')} "
-                                 f"reason={getattr(context, 'reason', '')}")
+                                 f"reason={getattr(context, 'reason', '')}",
+                         run_id=self._locked_run_id())
 
     def _on_compact(self, phase: str, context) -> None:
         summary = str(getattr(context, "summary", "") or "")
@@ -572,7 +593,8 @@ class ChatSession:
             trigger=str(getattr(context, "trigger", "") or ""),
             messages=int(getattr(context, "message_count", 0) or 0),
             estimated_tokens=int(getattr(context, "estimated_tokens", 0) or 0),
-            summary=summary[:2000])
+            summary=summary[:2000],
+            run_id=self._locked_run_id())
 
     # -- run ----------------------------------------------------------
     def start_run(self, user_text: str, *, input_id: str = "") -> bool:
@@ -1231,7 +1253,8 @@ class ChatSession:
                 "finished_at": time.time(),
             }
             self.hub.publish("log", level="error",
-                             message=f"{type(exc).__name__}: {exc}")
+                             message=f"{type(exc).__name__}: {exc}",
+                             run_id=run_id)
             self.hub.publish("run_finished", run_id=run_id, status="exception",
                              error=str(exc)[:500],
                              seconds=seconds,
@@ -1245,6 +1268,8 @@ class ChatSession:
             with self.lock:
                 self.busy = False
                 self._run_started = 0.0
+                if self.active_run_id == run_id:
+                    self.active_run_id = ""
             if input_id and self.store is not None:
                 try:
                     record = self.store.get_session_input(self.session_id, input_id)
@@ -1672,7 +1697,7 @@ class ChatSession:
             self.store = None
 
     def _attach_log_handler(self) -> None:
-        handler = HubLogHandler(self.hub)
+        handler = HubLogHandler(self.hub, run_id_getter=self._locked_run_id)
         handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
         for name in ("oi_core", "harness.tools.web_chat"):
             logger = logging.getLogger(name)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,7 +27,8 @@ from oi_core.storage import SQLiteRuntimeStore
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
 from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
-                                   ChatSession, EventHub, build_system_prompt, serve)
+                                   ChatSession, EventHub, HubLogHandler,
+                                   build_system_prompt, serve)
 from harness.tools.web_chat.tools import WebToolExecutor, _clip, _decode, _bash_executable
 
 
@@ -1167,6 +1169,62 @@ class PageTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
+    def test_callback_events_include_active_run_id(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                session.active_run_id = "run-test"
+                session.adapter.last_request_messages = [
+                    {"role": "user", "content": "hello"}]
+                context = type("Context", (), {
+                    "summary": "summary",
+                    "trigger": "test",
+                    "message_count": 1,
+                    "estimated_tokens": 2,
+                    "status": "completed",
+                    "reason": "",
+                })()
+
+                session._on_delta("assistant", "hi", "message-1")
+                session._on_response(ModelResponse(text="answer"))
+                session._on_compact("after", context)
+                session._on_stop(context)
+
+                events = session.hub.snapshot()
+                for kind in ("token", "model_request", "model_response", "compaction"):
+                    event = next(item for item in events if item["kind"] == kind)
+                    self.assertEqual(event["run_id"], "run-test")
+                stopped = next(item for item in events
+                               if item["kind"] == "log"
+                               and item["message"].startswith("run stopped:"))
+                self.assertEqual(stopped["run_id"], "run-test")
+            finally:
+                session.close()
+
+    def test_hub_log_handler_adds_run_id_only_when_active(self):
+        hub = EventHub()
+        active_run_id = ""
+        handler = HubLogHandler(hub, run_id_getter=lambda: active_run_id)
+        record = logging.LogRecord("web_chat", logging.INFO, "", 1,
+                                   "test log", (), None)
+
+        handler.emit(record)
+        self.assertNotIn("run_id", hub.snapshot()[-1])
+
+        active_run_id = "run-test"
+        handler.emit(record)
+        self.assertEqual(hub.snapshot()[-1]["run_id"], "run-test")
+
+    def test_run_clears_active_run_id_after_completion(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            try:
+                self.assertTrue(session.start_run("hello"))
+                _wait_idle(session)
+                self.assertEqual(session.active_run_id, "")
+            finally:
+                session.close()
+
     def test_reopened_session_restores_durable_status_and_recovery(self):
         expected = {
             "interrupted": "interrupted",

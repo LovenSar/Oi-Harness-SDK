@@ -577,4 +577,12 @@
 - **消融证据**　Node 页面回归覆盖同代 `onopen` 保持同一 source、游标单调推进，以及新 generation `onopen` 关闭旧 source、使用新游标重连、拒绝迟到旧回调并接受新代序号 2；删除异步后的连接身份检查或 generation 重建断言会失败。
 - **适用边界**　证据来自当前 Node DOM harness 和页面脚本，不是真实浏览器网络重连验收；新 generation 重连只保证从新游标继续接收后续事件，不补放断线窗口内的事件；不覆盖代理缓存、跨进程事件丢失、刷新期间的大量新事件或浏览器重连退避策略，真实网络、代理与浏览器重连退避仍未验证。
 
+### 2026-12-27　Web Chat 运行事件是否都带有 run_id？
+
+- **原始问题**　真实 HTTP/SSE 证据显示 `token`、`model_request`、`model_response`、`compaction` 和相关 `log` 事件缺少 `run_id`，页面无法稳定按运行代次关联它们。
+- **新增认识**　运行标识必须从活动会话状态读取，并覆盖回调事件与 Python 日志转发；收尾时还要避免旧运行清空新运行的标识。
+- **设计决策**　为 `HubLogHandler` 注入可选 `run_id_getter`，为回调事件统一补充锁内读取的 `run_id`，并在 `_run_once` 收尾条件清空当前运行标识。
+- **消融证据**　新增 `SessionTests` 回归检查活动事件、活动/空闲日志和 FakeModel 收尾后的 `active_run_id`。修复前的真实SSE原始事件在 `_temp/real-sse-backend-20261227-0851/events.json`，修复后的真实SSE分段事件在 `_temp/real-sse-backend-20261227-0915/events-fixed-tail.json`，真实服务状态快照在 `_temp/real-sse-backend-20261227-0915/state-fixed.json`，真实Chromium交互结果在 `_temp/real-sse-backend-20261227-0915/real-chromium-result.json`。后者记录了页面从等待模型到 `completed`、助手文本出现和用量显示的完整过程。
+- **适用边界**　当前修复覆盖单个 `ChatSession` 的真实HTTP/SSE和浏览器链路。日志处理器仍按 marker避免重复挂载，多个同时创建的会话可能复用首个会话的处理器，这一交互缺口尚未修复；也未覆盖真实浏览器重连、跨进程事件转发、强制终止或网络乱序下的完整运行隔离。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
