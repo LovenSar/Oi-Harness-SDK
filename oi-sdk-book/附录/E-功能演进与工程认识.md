@@ -942,3 +942,13 @@
 - **设计决策**　只要Goal或外部任务预算形成非空预算，适配器必须显式接受`request_budget`，否则在构造runtime前失败并写入`adapter_error`。没有预算时保持旧适配器兼容，已有预算适配器继续收到同一个对象。
 - **消融证据**　带`max_tokens=1`的普通旧适配器构造次数为0且不执行runtime，结果为`failed/adapter_error`；无预算的同一旧适配器仍完成并执行一次；预算适配器原有预算耗尽回归保持通过。定向Goal、运行时预算和TaskDriver共100项、架构检查7/7通过。
 - **适用边界**　这是SDK装配层失败闭锁，不等于provider本身一定遵守Token上限。快照缺失累计用量和SQLite账本预算归一化仍需独立修复与验证。
+
+### 2026-12-28　Goal账本是否记录了真正生效的Token上限？
+
+定位　[DurableGoalRunner预算装配](../../harness/src/oi_core/goal_durable.py) · [账本预算回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　GoalSpec与外部`task_budget`会分别参与运行时预算合并，但SQLite任务账本此前保留外部原值。GoalSpec上限10、外部上限100时，运行时只允许10，账本却记录100，恢复和审计口径不一致。
+- **复用与位置取舍**　复用已有`_min_non_none`和`DurableGoalRunner.task_budget`，在Goal共同装配入口一次归一化。`_resume_gate`和`_GoalTaskBridge`继续读取同一份预算，不新增第二个账本转换层。
+- **设计决策**　`max_tokens`只在有效非空最小值存在时回写到账本；没有任何上限时保持原有键形态和兼容行为。其他预算字段不改变。
+- **消融证据**　GoalSpec10/外部100、GoalSpec10/外部None、仅外部4三组均让请求预算、运行器预算和SQLite账本一致；恢复门创建阻塞任务时也记录10。Goal、运行时预算和TaskDriver共104项、架构检查7/7通过。
+- **适用边界**　本修复只统一账本与运行时的Token上限，不处理快照缺少`attempts_used`或`tokens_used`时的累计预算恢复风险，该风险仍需独立失败闭锁。

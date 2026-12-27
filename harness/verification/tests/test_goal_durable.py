@@ -286,6 +286,51 @@ def test_external_task_budget_token_limit_reaches_runtime(
     assert result["reason"] == "model_tokens"
 
 
+@pytest.mark.parametrize(
+    ("goal_max_tokens", "external_max_tokens", "expected_max_tokens"),
+    [(10, 100, 10), (10, None, 10), (None, 4, 4)],
+)
+def test_effective_token_budget_is_shared_with_task_ledger(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        goal_max_tokens: int | None, external_max_tokens: int | None,
+        expected_max_tokens: int):
+    adapter = _BudgetAdapter()
+    controller = _controller(tmp_path, adapter, max_tokens=goal_max_tokens)
+    runner = _runner(
+        controller,
+        runtime_store,
+        task_budget={"max_tokens": external_max_tokens},
+    )
+
+    result = runner.run(resume=False)
+
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "completed"
+    assert runner.request_budget.max_tokens == expected_max_tokens
+    assert runner.task_budget["max_tokens"] == expected_max_tokens
+    assert task["budget"]["max_tokens"] == expected_max_tokens
+
+
+def test_resume_gate_persists_effective_token_budget(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter, max_tokens=10)
+    state = controller.load_state()
+    state.status = "waiting_approval"
+    controller._write_state()
+
+    result = _runner(
+        controller,
+        runtime_store,
+        task_budget={"max_tokens": 100},
+    ).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "waiting_approval"
+    assert task["budget"]["max_tokens"] == 10
+    assert adapter.build_count == 0
+
+
 def test_cross_instance_resume_restores_request_budget_usage(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([

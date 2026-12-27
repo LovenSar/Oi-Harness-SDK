@@ -326,12 +326,15 @@ class DurableGoalRunner:
             budget["max_tokens"] = controller.spec.max_tokens
         if task_budget is not None:
             budget.update(dict(task_budget))
-        self.task_budget = budget
-        max_attempts = _min_non_none(self.task_budget.get("max_attempts"))
+        # 账本和请求预算共用有效上限；双方都无上限时保留原有形态。
         max_tokens = _min_non_none(
             controller.spec.max_tokens,
-            self.task_budget.get("max_tokens"),
+            budget.get("max_tokens"),
         )
+        if max_tokens is not None:
+            budget["max_tokens"] = max_tokens
+        self.task_budget = budget
+        max_attempts = _min_non_none(self.task_budget.get("max_attempts"))
         self.request_budget: Any = (
             RequestAttemptBudget(
                 max_attempts=max_attempts,
