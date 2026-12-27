@@ -551,3 +551,32 @@ def test_rejected_binary_grade_cannot_complete_goal(tmp_path: Path):
     ).run()
     assert result["status"] == "needs_reconciliation"
     assert result["reason"] == "binary_grade_rejected"
+
+
+def test_completed_bundle_state_without_accepted_grade_is_rejected(tmp_path: Path):
+    bundle = _contract_bundle(status="verified")
+    path = tmp_path / "tampered-completed.json"
+    controller = GoalController(path, _spec(contract_bundle=bundle), _EngineerContextAdapter())
+    controller.load_state()
+    controller._require_state().status = "completed"
+    controller._write_state()
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["last_grade"] = None
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="accepted binary grade"):
+        GoalController(path, _spec(contract_bundle=bundle), _EngineerContextAdapter()).load_state()
+
+
+def test_goal_state_rejects_oversized_grade_evidence(tmp_path: Path):
+    bundle = _contract_bundle(status="verified")
+    oversized = BinaryGrade.from_envelope(
+        bundle.engineer_envelope,
+        (BinaryScore("exists", 1, ("x" * 1025,)),),
+        "automated_check",
+    )
+    from oi_core.goal import GoalState
+    with pytest.raises(ValueError, match="1024"):
+        GoalState(
+            status="paused", goal_id="goal-1", objective="o", acceptance="a",
+            last_grade=oversized,
+        )

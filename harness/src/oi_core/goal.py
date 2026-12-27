@@ -316,6 +316,10 @@ class GoalState:
             raise ValueError("task_id and task_generation must be bound together")
         if self.last_grade is not None and not isinstance(self.last_grade, BinaryGrade):
             raise TypeError("last_grade must be a BinaryGrade or None")
+        if self.last_grade is not None:
+            _refs(self.last_grade.evidence_refs)
+            for score in self.last_grade.item_scores:
+                _refs(score.evidence_refs)
 
     def to_dict(self) -> dict[str, Any]:
         """只导出受限快照字段，避免把 raw output 写入状态文件。"""
@@ -520,6 +524,16 @@ class GoalController:
                     raise ValueError(
                         "corrupt goal state: binary grade does not match contract"
                     ) from exc
+            if self.contract_bundle is not None and state.status == "completed":
+                intent = self.contract_bundle.intent_slice
+                if (state.last_grade is None
+                        or state.last_grade.status != "accepted"
+                        or intent.status != "verified"
+                        or not intent.evidence_refs
+                        or intent.unresolved):
+                    raise ValueError(
+                        "corrupt goal state: completed requires an accepted binary grade"
+                    )
             self._state = state
             return state
 

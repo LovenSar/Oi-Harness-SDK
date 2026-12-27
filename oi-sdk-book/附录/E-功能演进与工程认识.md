@@ -1106,3 +1106,12 @@
 - **设计决策**　契约模式下，Grade必须与当前Envelope的task、Goal、代次、Rubric哈希完全一致。`accepted`之外的Grade进入`needs_reconciliation`。即使Grade accepted，IntentSlice还必须是`verified`、有证据且没有未解决项，Goal才允许从completed请求写入completed。
 - **消融证据**　删除Grade时，同一verified IntentSlice只能停在`needs_reconciliation/binary_grade_required`。注入全量证据的确定性Grade后，Goal完成并可恢复`last_grade`。rejected Grade不能完成。Goal定向回归30项通过，20个子测试的契约回归保持通过。
 - **适用边界**　当前Grade仍由可信适配器或确定性验证器注入，Web HTTP入口尚未自动生成Grade。模型自评、普通文本响应和单次工具成功都不会被自动升级为accepted。跨文件Goal JSON与SQLite的原子一致性仍依赖现有对账机制。
+
+### 2026-12-28　Binary Grade恢复快照是否可被手工改成completed
+
+定位　[Goal恢复校验](../../harness/src/oi_core/goal.py) · [恢复反例回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　只校验`last_grade`自身的哈希还不够。攻击者或损坏写入可能把状态改成`completed`，让恢复逻辑在看到终态后直接返回，绕过accepted Grade和已验证Intent门。
+- **设计决策**　Bundle模式恢复`completed`时强制检查accepted Grade、task/Goal/代次和Envelope哈希、verified Intent、有证据且无未解决项。Grade证据引用沿用Goal快照的数量和单项1024字符上限，超限直接拒绝构造。
+- **消融证据**　把已落盘快照的`last_grade`置空并保留`completed`会被恢复拒绝。超长Grade证据无法进入GoalState。核心与契约回归124项通过，20个子测试通过，架构检查7/7通过。
+- **适用边界**　这是单个Goal JSON的恢复门，不能证明Goal JSON与SQLite跨文件原子提交。两者不一致仍由现有`needs_reconciliation`和启动对账处理。
