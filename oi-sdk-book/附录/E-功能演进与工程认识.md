@@ -1205,3 +1205,13 @@
 - **设计决策**　工程师请求带路径白名单时，`read_file`、`write_file`和`list_dir`必须精确命中解析后的工作区路径。路径非法或未列出时预检失败，执行路径再次失败闭锁。为了避免shell绕过文件门，带路径白名单的工程师builder不装配`bash`和`job`。
 - **消融证据**　删除Broker路径检查时，未列出的`secret.txt`可通过预检；保留后预检返回拒绝且策略与执行器均未被调用。允许的`allowed.txt`仍可通过。相关Envelope、桥接和Broker回归55项通过、2个子测试通过，架构检查7/7通过。
 - **适用边界**　当前闭环覆盖Web子进程的三类路径工具，普通子代理和没有路径白名单的请求保持原行为。真实SVIP尚未证明模型会主动遵守边界，模型/Prompt路由、顾问调度、Provider缓存接管和跨进程Goal恢复仍未完成。
+
+### 2026-12-28　Web SSE重启后能否继续看到Goal事件
+
+定位　[Web EventHub](../../harness/tools/web_chat/server.py) · [SQLite UI事件账本](../../harness/src/oi_core/observability/store_events.py) · [SSE回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　Web SSE的`EventHub`此前只有进程内内存队列。页面重启或Web进程重建后，`goal_state`、`goal_checkpoint`和恢复结果的中间事件全部消失，游标只能重新从空内存开始。
+- **复用与位置取舍**　复用现有SQLite `ui_events`表、`append_ui_event`和`ui_events_after`，让EventHub在会话建立后加载有界事件尾部，并在发布时先写账本再入内存。不新建事件表、第二个游标或独立Goal事件循环。
+- **设计决策**　持久化序号作为EventHub序号高水位，进程代次仍由现有generation游标标识。SQLite不可用、写入失败或返回倒退序号时，本进程解除持久化绑定并保留内存发布，避免重试造成重复SSE ID。绑定只恢复最近有界尾部，完整历史仍由已有历史接口和账本查询负责。
+- **消融证据**　移除绑定时，新EventHub只能得到空快照；保留绑定后，同一会话重建可以恢复事件类型、payload和连续序号。Web主回归98项通过，Goal/SVIP回归28项通过，架构检查7/7通过。
+- **适用边界**　这一步证明进程重启后的持久回放，不等于多个独立Web进程之间的实时广播。低序号已写入后才返回的极端存储异常仍可能造成账本与内存短暂分叉。跨进程实时订阅、事件裁剪策略、SQLite与Goal JSON跨文件原子提交以及真实SVIP长任务压力仍需单独验证。

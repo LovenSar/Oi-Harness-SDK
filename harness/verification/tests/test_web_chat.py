@@ -1801,6 +1801,61 @@ class StateSnapshotTests(unittest.TestCase):
 
 
 class EventHubTests(unittest.TestCase):
+    def test_event_hub_does_not_reuse_sequence_after_store_failure(self):
+        class FlakyStore:
+            def __init__(self):
+                self.calls = 0
+
+            def append_ui_event(self, _session_id, _event):
+                self.calls += 1
+                raise OSError("ledger unavailable")
+
+        store = FlakyStore()
+        hub = EventHub(store=store, session_id="session-1")
+        hub.publish("goal_state", status="running")
+        hub.publish("goal_checkpoint", checkpoint_ref="cp-1")
+
+        self.assertEqual([item["seq"] for item in hub.snapshot()], [1, 2])
+        self.assertEqual(store.calls, 1)
+
+    def test_event_hub_rehydrates_from_durable_ui_event_tail(self):
+        with _temp_dir() as tmp:
+            store = SQLiteRuntimeStore(Path(tmp) / "runtime.db")
+            store.create_session("session-1", {"kind": "web-chat"})
+            hub = EventHub(limit=3)
+            hub.bind_store(store, "session-1")
+            hub.publish("goal_state", status="running")
+            hub.publish("goal_checkpoint", checkpoint_ref="cp-1")
+
+            restarted = EventHub(limit=3)
+            restarted.bind_store(store, "session-1")
+
+            self.assertEqual(restarted.current_sequence(), 2)
+            self.assertEqual([item["kind"] for item in restarted.snapshot()],
+                             ["goal_state", "goal_checkpoint"])
+            self.assertEqual(restarted.snapshot()[1]["checkpoint_ref"], "cp-1")
+            store.close()
+
+    def test_chat_session_rebinds_hub_from_ui_events_after_restart(self):
+        with _temp_dir() as tmp:
+            workspace = Path(tmp)
+            first = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="session-1")
+            first.hub.publish("goal_checkpoint", checkpoint_ref="cp-restart")
+            first.close()
+
+            reopened = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="session-1")
+            try:
+                checkpoints = [item for item in reopened.hub.snapshot()
+                               if item.get("kind") == "goal_checkpoint"]
+                self.assertEqual(len(checkpoints), 1)
+                self.assertEqual(checkpoints[0]["checkpoint_ref"], "cp-restart")
+            finally:
+                reopened.close()
+
     def test_bounded_hub_reports_only_real_replay_gaps(self):
         hub = EventHub(limit=2)
         hub.publish("token", stream="content", text="one")

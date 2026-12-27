@@ -170,17 +170,67 @@ SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
 class EventHub:
     """A bounded in-memory event log with a cursor-based blocking read."""
 
-    def __init__(self, limit: int = 6000) -> None:
+    def __init__(self, limit: int = 6000, *, store: Any | None = None,
+                 session_id: str = "") -> None:
         self._items: deque[dict[str, Any]] = deque(maxlen=limit)
         self._sequence = 0
         self.generation = uuid4().hex
+        self._store = store
+        self._session_id = str(session_id or "")
         self._condition = threading.Condition()
+
+    def bind_store(self, store: Any, session_id: str) -> None:
+        """Attach the existing UI-event ledger and hydrate its bounded tail."""
+        session = str(session_id or "").strip()
+        if not session:
+            raise ValueError("EventHub session_id must be non-empty")
+        with self._condition:
+            self._store = store
+            self._session_id = session
+            try:
+                latest = int(store.latest_ui_event_sequence(session))
+                hydrate_limit = min(self._items.maxlen or 2000, 2000)
+                start = max(0, latest - hydrate_limit)
+                page = store.ui_events_after(session, after=start,
+                                             limit=hydrate_limit)
+                hydrated: list[dict[str, Any]] = []
+                for event in page.get("events", []):
+                    sequence = int(event["sequence"])
+                    item = {key: value for key, value in event.items()
+                            if key not in {"session_id", "sequence"}}
+                    item["seq"] = sequence
+                    hydrated.append(item)
+                self._items.clear()
+                self._items.extend(hydrated)
+                self._sequence = latest
+            except Exception:
+                # Memory delivery remains available if the optional ledger is
+                # corrupt or unavailable. Future publishes still try the store.
+                self._items.clear()
+                self._sequence = 0
 
     def publish(self, kind: str, **payload: Any) -> dict[str, Any]:
         with self._condition:
-            self._sequence += 1
-            item = {"seq": self._sequence, "ts": round(time.time(), 3),
-                    "kind": kind, **payload}
+            body = {"ts": round(time.time(), 3), "kind": kind, **payload}
+            sequence = None
+            if self._store is not None and self._session_id:
+                try:
+                    stored = self._store.append_ui_event(self._session_id, body)
+                    candidate = int(stored["sequence"])
+                    if candidate <= self._sequence:
+                        raise ValueError("durable UI event sequence moved backwards")
+                    sequence = candidate
+                except Exception:
+                    # Stop retrying a broken ledger in this process. Retrying
+                    # could reuse a SQLite sequence after the in-memory
+                    # fallback has already emitted the same number.
+                    sequence = None
+                    self._store = None
+                    self._session_id = ""
+            if sequence is None:
+                sequence = self._sequence + 1
+            self._sequence = max(self._sequence, sequence)
+            item = {"seq": sequence, **body}
             self._items.append(item)
             self._condition.notify_all()
             return item
@@ -421,6 +471,8 @@ class ChatSession:
         self._refresh_model_limits()
         self.status = "idle"
         self._ensure_session()
+        if self.store is not None:
+            self.hub.bind_store(self.store, self.session_id)
         self.messages: list[dict[str, Any]] = self._load_messages()
         if approval:
             self.policy = WebApprovalPolicy(
