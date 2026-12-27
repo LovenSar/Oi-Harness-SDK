@@ -461,6 +461,42 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 API Key 只保存在进程内存，`providers.json` 只存 id、名称、地址、当前模型与 `api_format`
 （`openai` 或 `anthropic`）；重启后需要重新输入 Key（或通过 `OI_WEB_API_KEY`、`LLM_API_KEY` 提供）。
 
+### `providers.json` 配置契约
+
+`providers.json` 当前使用 `schema_version: 1`。文件的持久化顶层字段只有
+`schema_version`、`active` 和 `providers`，其中 `active` 是当前 provider 的
+`id`；每个 `providers` 条目只允许保存
+`id`、`name`、`base_url`、`model` 和 `api_format`，其中 `api_format` 只能是
+`openai` 或 `anthropic`。API Key 及运行时信息（`api_key`、`has_key`、
+`api_key_hint`、`models`、`catalog`、`last_test` 等）不会写入文件。
+
+没有 `schema_version` 的旧布局按版本 `0` 兼容读取，并在保存时规范化为当前版本
+`1`。未知版本或损坏的 JSON 会安全回退到默认 provider；可识别布局中的无效
+provider 条目会被跳过，若没有有效 provider 或 `active` 无效，也回退到默认
+provider。这些情况不会触发猜测式或任意迁移，当前有效布局仍按上述白名单保存。
+
+手工变更文件后重启 Web 控制台进程，再在 ⚙ 配置面板使用“检测连接”和“同步模型”
+检查结果。重启后 API Key 需要在 Web 面板重新输入，或在启动进程的环境中提供
+`OI_WEB_API_KEY` / `LLM_API_KEY`；Key 不应写入配置文件。
+
+示例（占位地址和模型，不含密钥）：
+
+```json
+{
+  "schema_version": 1,
+  "active": "default",
+  "providers": [
+    {
+      "id": "default",
+      "name": "Example provider",
+      "base_url": "https://api.example.invalid/v1",
+      "model": "example-model",
+      "api_format": "openai"
+    }
+  ]
+}
+```
+
 ## 思考强度
 
 输入框右下角、发送键左侧用两个紧凑图标切换思考强度与模型；悬停图标可看到当前值。

@@ -437,4 +437,15 @@
 - **消融证据**　离线 `ChatSession` 回归断言 `run_started → model_request_started → model_response → run_finished`、started 字段和多次回调的 attempt/steer 行为；Node 页面 harness 断言等待状态、`wait_ms=1250` 及 `run_finished` 后不沿用旧等待值。未做移除包装回调的性能对照，因该变更的目标是事件语义而非性能收益。
 - **适用边界**　**事实**　当前证据覆盖离线替身、EventHub 时间戳和页面 Node harness。**未验证范围**　真实远程模型的网络排队、浏览器断线重放、事件乱序或跨进程时钟偏差；`wait_ms` 仅表示两个 Web 事件时间戳之间的墙钟差。
 
+### 2026-12-27　`providers.json` 配置契约的文档对齐
+
+定位　[Web控制台说明](../../harness/tools/web_chat/README.md) · [ProviderStore实现](../../harness/tools/web_chat/providers.py) · 本次文档差异与 `git diff --check`
+
+- **原始问题**　源码已经固定 `schema_version=1`、可识别的版本范围、provider 持久化白名单和内存中的 API Key，但 README 只说明“不落盘”，没有公开顶层字段、运行时字段边界、旧布局兼容、未知版本回退、检查方式和 Key 重新注入方式。
+- **原有认识**　说明 `providers.json` 保存 id、名称、地址、当前模型和 `api_format`，并提示重启后重新输入 Key，即可覆盖配置契约。
+- **新增认识**　稳定契约还必须明确 `schema_version`、`active`、`providers` 三类顶层字段及 `active` 的 provider id 语义；provider 只保存 `id/name/base_url/model/api_format`；`api_key`、`has_key`、`api_key_hint`、`models`、`catalog`、`last_test` 等运行时信息不写入；无版本按 0 兼容并保存为 1；未知版本或损坏 JSON 回退默认 provider，无效条目被跳过，若无有效 provider 或 `active` 无效则回退默认 provider，不猜测迁移。
+- **设计决策**　在 README 的“供应商与模型”段增加配置契约小节、占位 JSON 示例、重启后的面板检查和环境变量重新注入说明；不新增 CLI，不把未来版本自动迁移写成现状。本条是文档与现有实现对齐，不是新增运行能力。
+- **消融证据**　逐项对照 `providers.py` 的 `PROVIDER_SCHEMA_VERSION`、`_load` 和 `save` 局部实现补写；删除本小节会使上述公开契约再次缺项。没有源码行为变化，因此不运行运行时 A/B 或迁移实验；本次只做目标文档的字符串自查和 `git diff --check`。
+- **适用边界**　只覆盖当前实现支持的版本 0/1 读取和版本 1 保存，不承诺未来版本自动迁移；不改变损坏配置的回退逻辑、API Key 内存边界、Web 面板或环境变量的既有运行方式，也不证明真实供应商连接成功。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
