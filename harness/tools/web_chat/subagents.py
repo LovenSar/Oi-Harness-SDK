@@ -396,7 +396,17 @@ class WebSubagentBridge:
                      request: SubagentRequest) -> ChildRuntime:
         session = self.session
         child_session_id = f"{session.session_id}-sub-{child_id}"
-        system_prompt = session.child_system_prompt(SUBAGENT_INSTRUCTION)
+        metadata = request.metadata
+        envelope_hash = (
+            metadata.get("envelope_hash")
+            if request.role == "engineer" and isinstance(metadata, Mapping)
+            else None
+        )
+        system_prompt = (
+            SUBAGENT_INSTRUCTION
+            if isinstance(envelope_hash, str) and envelope_hash
+            else session.child_system_prompt(SUBAGENT_INSTRUCTION)
+        )
         messages = [{"role": "system", "content": system_prompt},
                     {"role": "user", "content": request.task}]
         child_specs = _apply_engineer_tool_allowlist(

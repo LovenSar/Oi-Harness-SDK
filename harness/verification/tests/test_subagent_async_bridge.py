@@ -21,7 +21,7 @@ from oi_core.tasks.subagent import (
 from oi_core.tasks.process_worker import ProcessWorkerRuntime
 from harness.tools.local_chat import Chat
 from harness.tools.local_chat_subagent import SubagentBridge
-from harness.tools.web_chat.subagents import WebSubagentBridge
+from harness.tools.web_chat.subagents import SUBAGENT_INSTRUCTION, WebSubagentBridge
 from harness.tools.web_chat.tools import WebToolExecutor
 
 
@@ -511,6 +511,48 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         self.assertTrue(captured.get("auto_compact"))
         self.assertEqual(captured.get("context_window_tokens"), 32000)
         self.assertEqual(captured.get("compact_budget_tokens"), 16000)
+
+    def test_web_trusted_engineer_prompt_does_not_inherit_parent_secret(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        captured = []
+        child_system_prompt = mock.Mock(
+            side_effect=lambda instruction: f"GLOBAL_SECRET::{instruction}")
+        session = SimpleNamespace(
+            session_id="web-session", hub=_Hub(), store=None,
+            lock=threading.Lock(), cancel_event=threading.Event(),
+            child_system_prompt=child_system_prompt,
+            new_child_adapter=lambda: OpenAIChatAdapter(
+                base_url="http://127.0.0.1:1/v1", model="prompt-test",
+                api_key="", stream=False),
+            active_run_id="parent-run", workspace="work",
+            subagent_max_turns=8, context_window=32000,
+            compact_budget=16000, reasoning_effort="", capabilities=None,
+            policy=SimpleNamespace(version="1"),
+        )
+        bridge = WebSubagentBridge(session, tool_specs={}, executor=None,
+                                   max_children=1)
+
+        def capture(self, spec, **kwargs):
+            captured.append(dict(spec.payload))
+
+        trusted = SubagentRequest(
+            task="trusted work", role="engineer",
+            metadata={"envelope_hash": "trusted-envelope"})
+        ordinary = SubagentRequest(task="ordinary work")
+        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+            bridge._build_child(
+                RequestAttemptBudget(None, None), "trusted-child", trusted)
+            bridge._build_child(
+                RequestAttemptBudget(None, None), "ordinary-child", ordinary)
+
+        trusted_prompt = captured[0]["system_prompt"]
+        ordinary_prompt = captured[1]["system_prompt"]
+        self.assertEqual(trusted_prompt, SUBAGENT_INSTRUCTION)
+        self.assertNotIn("GLOBAL_SECRET", trusted_prompt)
+        self.assertIn(SUBAGENT_INSTRUCTION, trusted_prompt)
+        self.assertIn("GLOBAL_SECRET", ordinary_prompt)
+        child_system_prompt.assert_called_once_with(SUBAGENT_INSTRUCTION)
 
     def test_web_engineer_allowlist_filters_worker_tool_specs(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter
