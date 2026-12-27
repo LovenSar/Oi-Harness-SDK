@@ -267,6 +267,41 @@ class GoalWebContractTests(unittest.TestCase):
                 session.store.release_run_lease(lease_key)
                 session.close()
 
+    def test_goal_recover_reenters_durable_runner_after_new_session(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            first = ChatSession(workspace, adapter=_FakeModel(),
+                                executor=_FakeExecutor())
+            try:
+                started = first.goal_action({
+                    "action": "start", "goal_id": "goal-recover",
+                    "objective": "objective", "acceptance": "acceptance",
+                })
+                self.assertTrue(started["ok"])
+                _wait_idle(first)
+                task = first.store.task_by_request(
+                    first.session_id,
+                    "web-goal-request:web-chat:goal-recover")
+                self.assertEqual(task["generation"], 1)
+            finally:
+                first.close()
+
+            second = ChatSession(workspace, adapter=_FakeModel(),
+                                 executor=_FakeExecutor())
+            try:
+                recovered = second.goal_action({
+                    "action": "recover", "owner": "recovery-test",
+                })
+                self.assertTrue(recovered["ok"])
+                _wait_idle(second)
+                task = second.store.task_by_request(
+                    second.session_id,
+                    "web-goal-request:web-chat:goal-recover")
+                self.assertEqual(task["generation"], 2)
+                self.assertEqual(second.goal_snapshot()["goal"]["status"], "paused")
+            finally:
+                second.close()
+
     def test_goal_actions_and_regular_chat_are_observable_over_http(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel("pong"),

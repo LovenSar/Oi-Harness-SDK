@@ -986,6 +986,7 @@ class ChatSession:
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
+            previous_status = str(self._goal.get("status") or "")
             self._goal.update(
                 generation=int(self._goal.get("generation") or 0) + 1,
                 owner=owner, status="recovering", phase="recovery",
@@ -994,6 +995,31 @@ class ChatSession:
         self.hub.publish("goal_recovery", owner=owner, goal=goal,
                          session_id=self.session_id)
         result = self.recover_session()
+        runner_allowed = previous_status in {
+            "paused", "recovery_required", "budget_exceeded",
+        }
+        session_recovered = bool(result.get("ok")) or (
+            result.get("error") == "nothing to recover" and runner_allowed)
+        if session_recovered and runner_allowed:
+            prompt = str(goal.get("objective") or "").strip()
+            accepted, error = self._start_durable_goal(prompt, resume=True)
+            if accepted:
+                with self.lock:
+                    if self._goal is not None:
+                        self._goal.update(
+                            status="running", phase="recovery",
+                            next_action="model_run", reason="", can_resume=False)
+                self._publish_goal_state()
+                return self._goal_result(True, resumed=True, recovery=result.get("recovery"))
+            with self.lock:
+                if self._goal is not None:
+                    self._goal.update(
+                        status="paused", phase="recovery", next_action="resume",
+                        reason=str(error or "resume refused")[:200], can_resume=True)
+            self._publish_goal_state()
+            return self._goal_result(False, error=error or "resume refused",
+                                     error_code="start_refused",
+                                     recovery=result.get("recovery"))
         with self.lock:
             if self._goal is not None:
                 if result.get("ok"):

@@ -1036,3 +1036,13 @@
 - **设计决策**　首次启动发送原始任务，恢复启动直接发送受控续接语句，同时把Durable Goal context注入当前runtime。普通聊天路径继续使用原有输入。
 - **消融证据**　恢复桥接单测确认`first_beat=False`时不会出现原始prompt，只发送续接语句。Goal Durable和Web Goal回归共80项通过。
 - **适用边界**　该修复只处理恢复输入的重复问题，仍未证明跨进程实际中断后能自动重建模型缓存，也未接入Provider缓存句柄迁移。
+
+### 2026-12-28　Web Goal恢复动作是否真的续上Durable代次
+
+定位　[Web恢复桥接](../../harness/tools/web_chat/server.py) · [跨会话恢复回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　`/api/goal recover`此前只处理普通会话的中断状态，恢复后没有重新进入Goal Runner。同一Goal的`goal-state.json`和SQLite task可能停在不同的控制面。
+- **复用与位置取舍**　复用`recover_session`、`GoalController.run_durable`和稳定的`request_id`，在恢复动作满足条件时调用已有`_start_durable_goal(resume=True)`。`needs_reconciliation`仍然禁止自动继续。
+- **设计决策**　跨会话恢复会先完成会话级恢复，再以原Goal目标和预算重建薄桥接，TaskDriver负责续代。恢复成功后页面状态进入running，模型beat结束后再次停在等待确定性验收的paused状态。
+- **消融证据**　两个ChatSession先后打开同一workspace时，恢复动作使同一request_id的task generation从1变为2，且没有重复首轮输入。加入恢复桥接后，Goal、Web、持久化回归共180项通过，2项跳过，4个子测试通过，架构检查7/7通过。
+- **适用边界**　测试覆盖的是正常退出后新进程续代，不等于断电时Goal JSON和SQLite同时原子提交。待对账、真实工具副作用和多进程同时恢复仍需单独验证。
