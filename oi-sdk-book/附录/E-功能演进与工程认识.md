@@ -488,4 +488,13 @@
 - **消融证据**　回归先关闭内存会话，再把 journal 状态写成 `interrupted`，快照能保留该状态且不报告运行中；删除状态读取会使断言回到 `idle`。
 - **适用边界**　只覆盖本地 SQLite journal 和侧栏快照，不覆盖真实进程崩溃时的并发写入、前端样式或恢复操作本身。
 
+### 2026-12-27　非流式运行的实时指标能否到达主性能条？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [前端回归](../../harness/verification/tests/test_web_chat.py) · [状态快照](../../harness/tools/web_chat/server.py)
+
+- **原始问题**　后端状态快照已经提供 `live.tok_per_s` 和 `live.est_tokens`，页面却只在 SSE `token` 事件中更新主性能条，阻塞请求或事件缺口时会显示 0 或旧值。
+- **设计决策**　复用 `refresh()` 和现有 `#tps`、`#tasktok`，只在 `busy=true` 时消费 `data.live`；运行结束后的刷新不覆盖已经完成的显示，历史轨迹仍由独立统计读取。
+- **消融证据**　Node 回归先用 busy 快照注入 12.3 tok/s 和 17.6 个估算 Token，再用 completed 快照刷新，前者显示为 12.3/18，后者不覆盖；删除 busy 分支会使第一组断言失败。
+- **适用边界**　只验证页面状态快照到主性能条的投影，不覆盖真实浏览器布局、SSE 乱序或后端运行结束后 `run_seconds` 的清零语义。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

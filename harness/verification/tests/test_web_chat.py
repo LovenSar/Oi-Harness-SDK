@@ -455,6 +455,33 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_refresh_uses_live_metrics_only_while_busy(self):
+        self._assert_page_action(r"""
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    if (url !== '/api/state') throw new Error('unexpected fetch: ' + url);
+    calls += 1;
+    const busy = calls === 1;
+    return {ok: true, status: 200, json: async () => ({
+      session_id: 'live-session', busy: busy, status: busy ? 'running' : 'completed',
+      messages: [], message_count: 0, events: [], event_cursor: 'live:' + calls,
+      live: {tok_per_s: busy ? 12.3 : 0, est_tokens: busy ? 17.6 : 0},
+      sessions: {active: 'live-session', sessions: [{
+        id: 'live-session', name: 'live', workspace: 'work/live',
+        status: busy ? 'running' : 'completed', busy: busy, messages: 0
+      }]}
+    })};
+  };
+  await refresh();
+  if (tpsEl.textContent !== '12.3' || taskTokEl.textContent !== '18') {
+    throw new Error('busy live metrics were not projected to the status bar');
+  }
+  await refresh();
+  if (tpsEl.textContent !== '12.3' || taskTokEl.textContent !== '18') {
+    throw new Error('completed refresh overwrote live metrics');
+  }
+""")
+
     def test_page_model_wait_events_show_wait_ms_and_clear_on_finish(self):
         self._assert_page_action(r"""
   globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({

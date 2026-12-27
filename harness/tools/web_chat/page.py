@@ -1497,6 +1497,12 @@ async function refresh(options) {
       + ' · 压缩预算 ' + (data.compact_budget_tokens ?? '未知');
     renderLastRun(data.last_run);
     applySnapshotStatus(data.busy, data.status);
+    if (data.busy && data.live && typeof data.live === 'object') {
+      const liveSpeed = Number(data.live.tok_per_s);
+      const liveTokens = Number(data.live.est_tokens);
+      if (Number.isFinite(liveSpeed)) tpsEl.textContent = liveSpeed.toFixed(1);
+      if (Number.isFinite(liveTokens)) taskTokEl.textContent = Math.round(liveTokens);
+    }
     syncEffortOptions(data.capabilities, data.reasoning_effort);
     currentModel = data.model || currentModel;
     syncModelPicker(currentModel);
