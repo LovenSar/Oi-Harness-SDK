@@ -112,11 +112,19 @@ def resolve_svip_config(env: Any | None = None) -> dict[str, str]:
     base_url = str(source_env.get("SVIP_BASE_URL") or "").strip().rstrip("/")
     model = str(source_env.get("SVIP_MODEL_NAME") or "").strip()
     api_key = str(source_env.get("SVIP_API_KEY") or "").strip()
+    configured = any((base_url, model, api_key))
+    if not all((base_url, model, api_key)):
+        return {
+            "base_url": "",
+            "model": "",
+            "api_key": "",
+            "source": "partial" if configured else "none",
+        }
     return {
         "base_url": base_url,
         "model": model,
         "api_key": api_key,
-        "source": "svip" if any((base_url, model, api_key)) else "none",
+        "source": "svip",
     }
 
 

@@ -832,3 +832,13 @@
 - **设计决策**　新建Goal状态会携带这三个绑定。严格字段白名单允许新字段，旧JSON缺少字段时使用空默认值。任一已声明绑定与磁盘快照不一致，恢复直接报告`corrupt goal state`，不继续构造运行时。
 - **消融证据**　新增字段写入后由新Controller恢复成功；删除三个字段的旧状态仍可加载并得到空值；篡改`intent_hash`时恢复被拒绝。Goal与持久Goal定向回归76项通过，运行时、IntentSlice、ContextHandoff和EngineerEnvelope回归36项通过，架构检查7/7通过。
 - **适用边界**　当前绑定的是哈希和交接标识，不包含供应商内部KV Cache，也未把BinaryGrade和证据账本写入GoalState。下一步仍需把Envelope/Grade引用接入TaskDriver检查点，并在真实SVIP多工程师任务中验证恢复和回滚。
+
+### 2026-12-28　完整SVIP配置如何避免被旧Provider布局覆盖？
+
+定位　[Provider配置](../../harness/tools/web_chat/providers.py) · [ChatSession装配](../../harness/tools/web_chat/server.py) · [SVIP回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Web入口虽然读取`SVIP_BASE_URL`、`SVIP_MODEL_NAME`和`SVIP_API_KEY`，但旧`providers.json`的default仍会在后续装配阶段覆盖base_url、model和api_format，真实请求可能被导向旧本地端点。部分环境变量还会形成混合配置。
+- **复用与位置取舍**　复用现有`resolve_svip_config`、`ProviderStore`和`ChatSession`共同入口，不增加第二套Provider状态机。只有三项SVIP变量齐全时才启用SVIP，部分配置清空为不可用并回落现有Provider。
+- **设计决策**　完整SVIP且active provider为default时，在内存中优先覆盖base_url、model、api_key并固定OpenAI兼容格式，不改写providers.json，也不影响非default显式Provider。
+- **消融证据**　旧default为本地端点和Anthropic格式时，修复前会覆盖SVIP，修复后adapter使用SVIP端点和模型，内存密钥有效，公共布局仍不含密钥；完整配置、部分配置和旧布局回归5项通过。
+- **适用边界**　当前验证的是Web装配和配置优先级，不等同于真实SVIP五次任务成功率。模型请求阶段耗时、工具事件和长Goal恢复仍需真实服务批次验证。

@@ -364,6 +364,14 @@ class ChatSession:
         active = self.providers.active
         self._defer_catalog = defer_catalog
         default = self.providers.get("default")
+        svip_complete = svip.get("source") == "svip"
+        if svip_complete and active.id == "default":
+            # A complete SVIP environment is the explicit default backbone for
+            # this process.  Do not let an old providers.json layout redirect it.
+            active.base_url = svip["base_url"]
+            active.model = svip["model"]
+            active.api_format = "openai"
+            active.api_key = svip["api_key"]
         if (default and not default.api_key
                 and default.base_url.rstrip("/") == str(getattr(self.adapter, "base_url", "")).rstrip("/")):
             default.api_key = str(getattr(self.adapter, "api_key", "") or "")

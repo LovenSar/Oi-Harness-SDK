@@ -112,6 +112,15 @@ class SvitConfigTests(unittest.TestCase):
         self.assertEqual(config["base_url"], "https://svip.example/v1")
         self.assertEqual(config["model"], "svip-model")
 
+        partial = resolve_svip_config(_Env({
+            "SVIP_BASE_URL": "https://svip.example/v1",
+            "SVIP_MODEL_NAME": "svip-model",
+        }))
+        self.assertEqual(partial["source"], "partial")
+        self.assertEqual(partial["base_url"], "")
+        self.assertEqual(partial["model"], "")
+        self.assertEqual(partial["api_key"], "")
+
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 "SVIP_BASE_URL": "https://svip.example/v1",
                 "SVIP_MODEL_NAME": "svip-model",
@@ -126,6 +135,34 @@ class SvitConfigTests(unittest.TestCase):
                 if layout_path.is_file():
                     self.assertNotIn("svip-secret-value",
                                      layout_path.read_text(encoding="utf-8"))
+            finally:
+                session.close()
+
+    def test_complete_svip_overrides_stale_default_provider_layout(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-model",
+                "SVIP_API_KEY": "svip-secret-value",
+            }, clear=True):
+            workspace = Path(tmp)
+            (workspace / "providers.json").write_text(json.dumps({
+                "schema_version": 1,
+                "active": "default",
+                "providers": [{
+                    "id": "default", "name": "old",
+                    "base_url": "http://127.0.0.1:3425/v1",
+                    "model": "old-model", "api_format": "anthropic",
+                }],
+            }), encoding="utf-8")
+            session = ChatSession(workspace, use_journal=False, defer_catalog=True)
+            try:
+                self.assertEqual(session.adapter.base_url, "https://svip.example/v1")
+                self.assertEqual(session.adapter.model, "svip-model")
+                self.assertEqual(session.adapter.api_key, "svip-secret-value")
+                self.assertEqual(session.providers.active.api_format, "openai")
+                layout = json.loads((workspace / "providers.json").read_text(encoding="utf-8"))
+                self.assertEqual(layout["providers"][0]["base_url"], "http://127.0.0.1:3425/v1")
+                self.assertNotIn("svip-secret-value", json.dumps(layout))
             finally:
                 session.close()
 
