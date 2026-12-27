@@ -16,6 +16,7 @@ from unittest.mock import patch
 from oi_core.contracts import ModelResponse, PromptProfile
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
+from harness.tools.web_chat.goal_bridge import WebGoalTaskAdapter
 from harness.tools.web_chat.server import ChatSession, EventHub, serve
 
 
@@ -168,6 +169,26 @@ class SvitConfigTests(unittest.TestCase):
 
 
 class GoalWebContractTests(unittest.TestCase):
+    def test_goal_resume_bridge_uses_continuation_instead_of_original_prompt(self):
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+
+            def _runtime(self, messages, **kwargs):
+                self.start_messages = kwargs["start_messages"]
+                return type("Runtime", (), {"run_id": "run-resume"})()
+
+        session = _RecordingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal", prompt="original prompt", first_beat=False)
+        runtime = bridge.build_runtime(goal_context="{}")
+        self.assertEqual(runtime.run_id, "run-resume")
+        self.assertIn("继续当前Goal闭环", session.start_messages[0]["content"])
+        self.assertNotIn("original prompt", session.start_messages[0]["content"])
+
     def test_goal_execution_projection_is_secret_free_and_recoverable(self):
         profile = PromptProfile(
             prompt_id="model_prompt.deepseek.structured",

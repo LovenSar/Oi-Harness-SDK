@@ -818,7 +818,8 @@ class ChatSession:
                 deadline=budget.get("deadline", self.run_deadline_epoch),
             )
             bridge = WebGoalTaskAdapter(
-                self, goal_id=goal_id, prompt=prompt, budget=budget)
+                self, goal_id=goal_id, prompt=prompt, budget=budget,
+                first_beat=not resume)
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
                 cancel_event=self.cancel_event)

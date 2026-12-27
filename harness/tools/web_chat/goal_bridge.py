@@ -18,11 +18,12 @@ class WebGoalTaskAdapter:
     """
 
     def __init__(self, session: Any, *, goal_id: str, prompt: str,
-                 budget: Mapping[str, Any] | None = None) -> None:
+                 budget: Mapping[str, Any] | None = None,
+                 first_beat: bool = True) -> None:
         self.session = session
         self.goal_id = goal_id
         self.prompt = prompt
-        self._first_beat = True
+        self._first_beat = bool(first_beat)
         self._last_run_id = ""
         self._started_at = 0.0
         self._budget = dict(budget or {})

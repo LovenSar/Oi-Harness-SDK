@@ -1026,3 +1026,13 @@
 - **设计决策**　页面消费Goal状态、恢复结果、租约忙、预算超限和对账事件。徽标标题保留目标、阶段、原因和可恢复性，状态JSON同步保存Goal投影，事件列表保留原始事件摘要。
 - **消融证据**　移除`renderGoalState`时，真实Goal事件仍可到达浏览器但无法在顶部或状态JSON呈现。保留后，页面源码回归命中全部Goal事件标记，Web页面和Goal接口测试共106项通过，2项跳过，4个子测试通过。
 - **适用边界**　本次只验证页面的事件投影和源码契约，没有替代真实浏览器布局测试，也没有实现Goal操作按钮或工程师权限可视化。浏览器端仍需用真实SSE和窄屏布局继续验证。
+
+### 2026-12-28　Goal恢复是否会重复首轮用户意图
+
+定位　[Web Goal桥接](../../harness/tools/web_chat/goal_bridge.py) · [恢复回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　新的Goal代次恢复时，桥接器默认把原始prompt再次作为首轮输入，可能重复用户意图并增加Token，还会让恢复语义脱离已有检查点。
+- **复用与位置取舍**　复用`DurableGoalRunner`传入的resume标志和现有runtime装配，只在`WebGoalTaskAdapter`保留首beat开关，不新增恢复循环或消息账本。
+- **设计决策**　首次启动发送原始任务，恢复启动直接发送受控续接语句，同时把Durable Goal context注入当前runtime。普通聊天路径继续使用原有输入。
+- **消融证据**　恢复桥接单测确认`first_beat=False`时不会出现原始prompt，只发送续接语句。Goal Durable和Web Goal回归共80项通过。
+- **适用边界**　该修复只处理恢复输入的重复问题，仍未证明跨进程实际中断后能自动重建模型缓存，也未接入Provider缓存句柄迁移。
