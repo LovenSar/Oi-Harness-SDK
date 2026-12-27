@@ -575,6 +575,6 @@
 - **新增认识**　`onopen` 的状态刷新必须先跳过游标写入，等待响应后再次检查连接身份；同代响应继续走原有单调推进，新 generation 只在当前连接仍有效时建立新游标并重建 EventSource。
 - **设计决策**　在 `refresh()` 增加仅供 SSE `onopen` 使用的 `skipEventCursor` 选项，复用 `parseStreamCursor`、`establishStreamCursor`、`advanceStreamCursor` 和 `connectionSeq/source` 防护；检测到新 generation 后以服务端 `event_cursor` 重新连接，不改变后端协议。
 - **消融证据**　Node 页面回归覆盖同代 `onopen` 保持同一 source、游标单调推进，以及新 generation `onopen` 关闭旧 source、使用新游标重连、拒绝迟到旧回调并接受新代序号 2；删除异步后的连接身份检查或 generation 重建断言会失败。
-- **适用边界**　证据来自当前 Node DOM harness 和页面脚本，不是真实浏览器网络重连验收；不覆盖代理缓存、跨进程事件丢失、刷新期间的大量新事件或浏览器重连退避策略。
+- **适用边界**　证据来自当前 Node DOM harness 和页面脚本，不是真实浏览器网络重连验收；新 generation 重连只保证从新游标继续接收后续事件，不补放断线窗口内的事件；不覆盖代理缓存、跨进程事件丢失、刷新期间的大量新事件或浏览器重连退避策略，真实网络、代理与浏览器重连退避仍未验证。
 
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
