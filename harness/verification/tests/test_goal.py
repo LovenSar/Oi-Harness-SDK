@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from oi_core import GoalAdapter, GoalController, GoalDecision, GoalSpec
+from oi_core.goal import GoalStateRevisionConflictError
 
 
 class _Runtime:
@@ -228,6 +229,45 @@ def test_corrupt_state_file_is_reported(tmp_path: Path):
     controller = GoalController(state_path, _spec(), _ScriptedAdapter([]))
     with pytest.raises(ValueError, match="corrupt goal state"):
         controller.load_state()
+
+
+def test_legacy_state_without_revision_loads(tmp_path: Path):
+    state_path = tmp_path / "legacy.json"
+    spec = _spec()
+    GoalController(
+        state_path, spec,
+        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+    ).run()
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    payload.pop("revision")
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    restored = GoalController(state_path, spec, _ScriptedAdapter([])).load_state()
+
+    assert restored.revision == 0
+
+
+def test_revision_conflict_rejects_stale_write(tmp_path: Path):
+    state_path = tmp_path / "revision.json"
+    spec = _spec()
+    first = GoalController(state_path, spec, _ScriptedAdapter([]))
+    first.load_state()
+    first._write_state()
+
+    stale = GoalController(state_path, spec, _ScriptedAdapter([]))
+    stale.load_state()
+    fresh = GoalController(state_path, spec, _ScriptedAdapter([]))
+    fresh.load_state()
+    fresh._require_state().phase = "fresh"
+    fresh._write_state()
+
+    stale._require_state().phase = "stale"
+    with pytest.raises(GoalStateRevisionConflictError, match="revision conflict"):
+        stale._write_state()
+
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    assert payload["phase"] == "fresh"
+    assert payload["revision"] == 2
 
 
 def test_adapter_exception_fails_without_losing_state(tmp_path: Path):

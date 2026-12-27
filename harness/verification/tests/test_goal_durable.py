@@ -26,6 +26,16 @@ class _Runtime:
         return self.value
 
 
+class _ExhaustedRuntime:
+    request_budget = {
+        "exhausted": True,
+        "exhausted_reason": "model_tokens",
+    }
+
+    def run(self) -> str:
+        return "model output that must not decide the budget state"
+
+
 class _Adapter:
     def __init__(self, decisions: list[GoalDecision], *,
                  fail_build: bool = False) -> None:
@@ -47,6 +57,38 @@ class _Adapter:
 
     def handle_skip(self):
         return self.decisions.pop(0)
+
+
+class _ExhaustedAdapter(_Adapter):
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        return _ExhaustedRuntime()
+
+
+class _BudgetRuntime:
+    def __init__(self, request_budget) -> None:
+        self.request_budget = request_budget
+
+    def run(self) -> str:
+        self.request_budget.begin_request()
+        assert self.request_budget.reserve_attempt()
+        self.request_budget.settle_request(1, 1)
+        return "budget was settled"
+
+
+class _BudgetAdapter(_Adapter):
+    def __init__(self) -> None:
+        super().__init__([GoalDecision(True, "completed", verified=True)])
+        self.request_budget = None
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None, request_budget=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        self.request_budget = request_budget
+        return _BudgetRuntime(request_budget)
 
 
 class _StaleAdapter(_Adapter):
@@ -72,12 +114,14 @@ def runtime_store(tmp_path: Path):
         store.close()
 
 
-def _controller(tmp_path: Path, adapter: _Adapter, *, max_beats: int = 5):
+def _controller(tmp_path: Path, adapter: _Adapter, *, max_beats: int = 5,
+                max_tokens: int | None = None):
     spec = GoalSpec(
         goal_id="goal-1",
         objective="完成目标",
         acceptance="有证据",
         max_beats=max_beats,
+        max_tokens=max_tokens,
     )
     return GoalController(tmp_path / "goal.json", spec, adapter)
 
@@ -151,6 +195,41 @@ def test_two_durable_beats_reuse_task_and_advance_generation(
     assert adapter.build_count == 2
     assert adapter.resume_plans[0] is None
     assert adapter.resume_plans[1] is not None
+
+
+def test_exhausted_runtime_budget_sets_goal_and_task_status(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(
+        tmp_path,
+        _ExhaustedAdapter([GoalDecision(True, "completed", verified=True)]),
+        max_tokens=1,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == "budget_exhausted"
+    assert result["reason"] == "model_tokens"
+    assert task["status"] == "failed"
+    assert task["budget"]["max_tokens"] == 1
+    assert state.status == "budget_exhausted"
+    assert state.reason == "model_tokens"
+
+
+def test_shared_request_budget_exhaustion_sets_failed_task(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _BudgetAdapter()
+    controller = _controller(tmp_path, adapter, max_tokens=1)
+    runner = _runner(controller, runtime_store)
+
+    result = runner.run(resume=False)
+
+    assert adapter.request_budget is runner.request_budget
+    assert adapter.request_budget.max_tokens == 1
+    assert result["status"] == "budget_exhausted"
+    assert result["reason"] == "model_tokens"
+    assert runtime_store.get_task("task-1")["status"] == "failed"
 
 
 def test_paused_keeps_task_running_and_can_resume(
@@ -474,3 +553,27 @@ def test_adapter_exception_fails_and_json_state_can_reload(
         _Adapter([]),
     ).load_state()
     assert restored.status == "failed"
+
+
+def test_goal_state_write_failure_needs_reconciliation(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    controller = _controller(
+        tmp_path, _Adapter([GoalDecision(True, "completed", verified=True)])
+    )
+    controller.load_state()
+    controller._write_state()
+    original_snapshot = (tmp_path / "goal.json").read_text(encoding="utf-8")
+
+    def fail_write():
+        raise IOError("synthetic goal state write failure")
+
+    monkeypatch.setattr(controller, "_write_state", fail_write)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "goal_state_write_failed"
+    assert runtime_store.get_task("task-1")["status"] == "needs_reconciliation"
+    assert controller._require_state().status == "needs_reconciliation"
+    assert controller._require_state().reason == "goal_state_write_failed"
+    assert (tmp_path / "goal.json").read_text(encoding="utf-8") == original_snapshot

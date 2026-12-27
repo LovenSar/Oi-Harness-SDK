@@ -5,6 +5,7 @@ runtime 或工具原始输出。每个 beat 都由适配器重新装配一个 ru
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import math
@@ -37,6 +38,39 @@ _MAX_EVIDENCE_REF_LENGTH = 1024
 _CONTEXT_TEXT_FIELDS = (
     "objective", "acceptance", "phase", "next_action", "checkpoint_ref",
 )
+
+
+class GoalStateRevisionConflictError(RuntimeError):
+    """拒绝用旧内存快照覆盖磁盘上的新代次。"""
+
+
+@contextmanager
+def _sidecar_lock(lock_path: Path):
+    """在同目录 sidecar 文件上持有跨进程互斥锁。"""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _refs(value: Sequence[str] | None) -> tuple[str, ...]:
@@ -119,6 +153,7 @@ class GoalState:
     checkpoint_ref: str = ""
     last_verified_at: float | None = None
     reason: str = ""
+    revision: int = 0
 
     def __post_init__(self) -> None:
         if self.status not in _ALLOWED_STATUSES:
@@ -132,6 +167,7 @@ class GoalState:
         self.evidence_refs = _refs(self.evidence_refs)
         for name in (
             "beat_count", "progress_revision", "stagnation_count", "failure_count",
+            "revision",
         ):
             _check_counter(name, getattr(self, name))
         if self.last_verified_at is not None:
@@ -157,6 +193,7 @@ class GoalState:
             "checkpoint_ref": self.checkpoint_ref,
             "last_verified_at": self.last_verified_at,
             "reason": self.reason,
+            "revision": self.revision,
         }
 
     @classmethod
@@ -164,12 +201,14 @@ class GoalState:
         """严格恢复快照，格式不完整或夹带未知字段都视为损坏。"""
         if not isinstance(payload, Mapping):
             raise ValueError("state payload must be an object")
-        fields = {
+        required_fields = {
             "status", "goal_id", "objective", "acceptance", "phase", "next_action",
             "beat_count", "progress_revision", "stagnation_count", "failure_count",
             "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
         }
-        if set(payload) != fields:
+        allowed_fields = required_fields | {"revision"}
+        if (not required_fields.issubset(payload)
+                or not set(payload).issubset(allowed_fields)):
             raise ValueError("state fields do not match GoalState")
         return cls(
             status=payload["status"],
@@ -186,6 +225,7 @@ class GoalState:
             checkpoint_ref=payload["checkpoint_ref"],
             last_verified_at=payload["last_verified_at"],
             reason=payload["reason"],
+            revision=payload.get("revision", 0),
         )
 
 
@@ -250,26 +290,31 @@ class GoalController:
             acceptance=self.spec.acceptance,
         )
 
+    def _lock_path(self) -> Path:
+        return self.state_path.with_name(self.state_path.name + ".lock")
+
     def load_state(self) -> GoalState:
         """读取磁盘快照；文件不存在时返回新的 running 快照。"""
-        if not self.state_path.exists():
-            if self._state is None:
-                self._state = self._new_state()
-            return self._state
-        try:
-            with self.state_path.open("r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-            state = GoalState.from_dict(payload)
-        except Exception as exc:
-            raise ValueError(
-                f"corrupt goal state at {self.state_path}: {exc}"
-            ) from exc
-        if (state.goal_id != self.spec.goal_id
-                or state.objective != self.spec.objective
-                or state.acceptance != self.spec.acceptance):
-            raise ValueError("corrupt goal state: spec does not match snapshot")
-        self._state = state
-        return state
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        with _sidecar_lock(self._lock_path()):
+            if not self.state_path.exists():
+                if self._state is None:
+                    self._state = self._new_state()
+                return self._state
+            try:
+                with self.state_path.open("r", encoding="utf-8") as handle:
+                    payload = json.load(handle)
+                state = GoalState.from_dict(payload)
+            except Exception as exc:
+                raise ValueError(
+                    f"corrupt goal state at {self.state_path}: {exc}"
+                ) from exc
+            if (state.goal_id != self.spec.goal_id
+                    or state.objective != self.spec.objective
+                    or state.acceptance != self.spec.acceptance):
+                raise ValueError("corrupt goal state: spec does not match snapshot")
+            self._state = state
+            return state
 
     def resume(self) -> GoalState:
         """显式恢复最近一次原子快照。"""
@@ -279,18 +324,34 @@ class GoalController:
         state = self._require_state()
         parent = self.state_path.parent
         parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temp_name = tempfile.mkstemp(
-            prefix=f".{self.state_path.name}.", suffix=".tmp", dir=str(parent)
-        )
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(state.to_dict(), handle, ensure_ascii=False, separators=(",", ":"))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_name, self.state_path)
-        except Exception:
-            # 失败时保留临时文件，避免在控制器代码中直接删除用户文件。
-            raise
+        with _sidecar_lock(self._lock_path()):
+            if self.state_path.exists():
+                try:
+                    with self.state_path.open("r", encoding="utf-8") as handle:
+                        disk_state = GoalState.from_dict(json.load(handle))
+                except Exception as exc:
+                    raise ValueError(
+                        f"corrupt goal state at {self.state_path}: {exc}"
+                    ) from exc
+                if disk_state.revision > state.revision:
+                    raise GoalStateRevisionConflictError(
+                        "goal state revision conflict: "
+                        f"disk revision {disk_state.revision} is newer than "
+                        f"memory revision {state.revision}"
+                    )
+            state.revision += 1
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=f".{self.state_path.name}.", suffix=".tmp", dir=str(parent)
+            )
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    json.dump(state.to_dict(), handle, ensure_ascii=False, separators=(",", ":"))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_name, self.state_path)
+            except Exception:
+                # 失败时保留临时文件，避免在控制器代码中直接删除用户文件。
+                raise
 
     def _require_state(self) -> GoalState:
         if self._state is None:
@@ -367,6 +428,7 @@ class GoalController:
             "failure_count": state.failure_count,
             "evidence_refs": state.evidence_refs,
             "reason": state.reason,
+            "revision": state.revision,
         }
 
     def _cancel_requested(self) -> bool:
@@ -536,4 +598,7 @@ class GoalController:
         ).run(max_beats=max_beats, resume=resume)
 
 
-__all__ = ["GoalSpec", "GoalState", "GoalDecision", "GoalAdapter", "GoalController"]
+__all__ = [
+    "GoalSpec", "GoalState", "GoalStateRevisionConflictError", "GoalDecision",
+    "GoalAdapter", "GoalController",
+]

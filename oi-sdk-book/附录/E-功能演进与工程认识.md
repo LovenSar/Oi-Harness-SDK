@@ -682,4 +682,24 @@
 - **消融证据**　删除适配器存在性判断或缺锁回退会重现替身测试异常；定向CLI、页面、Web Goal和SSE回归为126项通过、2项既有条件跳过、4个子测试通过。
 - **适用边界**　回退只服务测试替身和最小构造对象，真实 `ChatSession.__init__` 仍建立完整锁与适配器；未把缺字段静默扩展到其他状态写入路径。
 
+### 2026-12-27　Goal预算和快照写失败能否安全收敛？
+
+定位　[Goal快照](../../harness/src/oi_core/goal.py) · [持久Goal运行器](../../harness/src/oi_core/goal_durable.py) · [Goal回归](../../harness/verification/tests/test_goal.py) · [持久Goal回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　`GoalSpec.max_tokens`此前只在规格层存在，未必进入实际运行器；Goal JSON使用原子替换，但跨进程旧内存快照可能覆盖新快照，JSON写失败也可能让SQLite任务已经前进而Goal状态停在旧值。
+- **原有认识**　已有 `RequestAttemptBudget` 和TaskDriver条件写入足以覆盖Goal，不需要在Goal桥接层重复传递；JSON临时文件替换可以自然解决并发覆盖。
+- **新增认识**　Goal桥接层必须创建并传递共享 `RequestAttemptBudget`，检测运行时预算耗尽后把Goal收束为 `budget_exhausted`；快照需要sidecar文件锁和revision，检测旧代写入；Goal写失败时不能把任务当作普通adapter错误，而要进入 `needs_reconciliation`，等待恢复门处理。
+- **设计决策**　在 `DurableGoalRunner` 合并 `max_tokens` 到任务预算，向声明 `request_budget` 的适配器传入共享预算；在 `GoalController` 增加跨进程sidecar锁、revision兼容读取和旧代拒写；在写失败路径将SQLite任务和Goal结果映射到 `needs_reconciliation`。这提供崩溃后的安全收敛和可恢复边界，仍不宣称跨文件系统事务级原子提交。
+- **消融证据**　删除共享预算传递会使预算适配器继续报告 `completed`；删除revision检查会让stale控制器覆盖fresh快照；删除写失败收敛会把任务留在终态而Goal文件无法解释。Goal与DurableGoal定向回归71项通过，`py_compile`和架构检查7/7通过。
+- **适用边界**　当前验证了同机跨进程锁语义的代码路径、旧快照冲突和注入式写失败；未覆盖断电、文件系统损坏、NFS锁语义或严格两文件事务原子性。恢复门将不一致状态安全阻塞为 `needs_reconciliation`。
+
+### 2026-12-27　SVIP真实模型是否能从环境配置完成一次最小请求？
+
+定位　[在线探针](_temp/svip-goal-online-probe.json) · [Provider配置](../../harness/tools/web_chat/providers.py)
+
+- **原始问题**　文档已经规定使用SVIP变量，但此前只有离线配置测试，不能证明当前端点、模型和适配器真的连通。
+- **新增认识**　从 `.env` 注入进程环境后，`OpenAIChatAdapter` 使用 `SVIP_BASE_URL`、`SVIP_MODEL_NAME` 和进程内API Key完成一次真实请求，返回正常 `stop` 响应，未触发拒答或过滤分类。
+- **消融证据**　真实探针记录 `configured=true`、模型名、请求成功、输入Token 35、输出Token 12、耗时约2.99秒；探针文件不含API Key、原始请求正文或响应密钥字段。
+- **适用边界**　只证明一次最小在线连通性，不代表长程Goal成功率、工具调用成功率或稳定延迟；真实SVIP批量实验仍需单独记录。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

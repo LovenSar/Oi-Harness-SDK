@@ -6,6 +6,7 @@ import inspect
 import math
 from typing import Any, Mapping
 
+from .budget import RequestAttemptBudget
 from .goal import (
     GoalController,
     GoalDecision,
@@ -101,6 +102,8 @@ class _GoalTaskBridge(TaskAdapter):
         self._forced_status = forced_status
         self._forced_reason = forced_reason
         self._decision: GoalDecision | None = None
+        self.runtime: Any = None
+        self.request_budget: Any = None
         self.synthetic = forced_status is not None
         self.stale = False
         self.cancelled = False
@@ -113,24 +116,55 @@ class _GoalTaskBridge(TaskAdapter):
 
     @staticmethod
     def _accepts_resume_plan(adapter: Any) -> bool:
+        return _GoalTaskBridge._accepts_keyword(adapter, "resume_plan")
+
+    @staticmethod
+    def _accepts_request_budget(adapter: Any) -> bool:
+        return _GoalTaskBridge._accepts_keyword(adapter, "request_budget")
+
+    @staticmethod
+    def _accepts_keyword(adapter: Any, name: str) -> bool:
         try:
             signature = inspect.signature(adapter.build_runtime)
         except (TypeError, ValueError):
             return False
-        return "resume_plan" in signature.parameters
+        parameter = signature.parameters.get(name)
+        if parameter is not None:
+            return parameter.kind in {
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            }
+        return any(
+            item.kind is inspect.Parameter.VAR_KEYWORD
+            for item in signature.parameters.values()
+        )
 
     def build_runtime(self, *, cancel_event: Any = None,
-                      resume_plan: Any = None) -> Any:
+                      resume_plan: Any = None,
+                      request_budget: Any = None) -> Any:
         if self._forced_status is not None:
             return None
+        if request_budget is not None:
+            self.request_budget = request_budget
+            self.runner.request_budget = request_budget
+        elif self.runner.request_budget is not None:
+            request_budget = self.runner.request_budget
         kwargs = {
             "cancel_event": cancel_event,
             "goal_context": self.controller.goal_context(),
         }
         if self._accepts_resume_plan(self.goal_adapter):
             kwargs["resume_plan"] = resume_plan
+        if request_budget is not None and self._accepts_request_budget(self.goal_adapter):
+            kwargs["request_budget"] = request_budget
         # 不用捕获 TypeError 回退；适配器内部 TypeError 必须进入失败快照。
-        return self.goal_adapter.build_runtime(**kwargs)
+        self.runtime = self.goal_adapter.build_runtime(**kwargs)
+        if self.request_budget is None and self.runtime is not None:
+            runtime_budget = getattr(self.runtime, "request_budget", None)
+            if runtime_budget is not None:
+                self.request_budget = runtime_budget
+                self.runner.request_budget = runtime_budget
+        return self.runtime
 
     @property
     def decision(self) -> GoalDecision | None:
@@ -194,13 +228,20 @@ class DurableGoalRunner:
         self.request_id = request_id
         self._explicit_task_deadline = task_deadline is not None
         budget = {"max_beats": controller.spec.max_beats}
+        if controller.spec.max_tokens is not None:
+            budget["max_tokens"] = controller.spec.max_tokens
         if task_budget is not None:
             budget.update(dict(task_budget))
         self.task_budget = budget
+        self.request_budget: Any = (
+            RequestAttemptBudget(max_tokens=controller.spec.max_tokens)
+            if controller.spec.max_tokens is not None else None
+        )
         self.task_deadline = (
             controller.spec.deadline if task_deadline is None else task_deadline
         )
         self.diagnostics = diagnostics
+        self._state_write_failure: dict[str, Any] | None = None
 
     @staticmethod
     def _blocked_status(status: Any) -> str | None:
@@ -276,7 +317,9 @@ class DurableGoalRunner:
             state.reason = self._blocked_reason(blocked_status)
         if checkpoint_ref:
             state.checkpoint_ref = checkpoint_ref
-        self.controller._write_state()
+        write_failure = self._write_state_safely()
+        if write_failure is not None:
+            self._state_write_failure = write_failure
         return blocked_status
 
     def _explicit_deadline_expired(self) -> bool:
@@ -306,12 +349,165 @@ class DurableGoalRunner:
         })
         return result
 
-    def _write_adapter_failure(self) -> None:
+    def _goal_state_write_failure(self, outcome: Mapping[str, Any] | None = None
+                                  ) -> dict[str, Any]:
+        state = self.controller._require_state()
+        state.status = "needs_reconciliation"
+        state.reason = "goal_state_write_failed"
+        try:
+            task = self._task()
+        except Exception:
+            task = None
+        task_id = outcome.get("task_id") if outcome is not None else None
+        generation = outcome.get("generation") if outcome is not None else None
+        if (not isinstance(task_id, str) or type(generation) is not int) and task is not None:
+            task_id = task["task_id"]
+            generation = task["generation"]
+        checkpoint_ref = state.checkpoint_ref
+        if (not checkpoint_ref and task is not None
+                and isinstance(task.get("checkpoint_ref"), str)):
+            checkpoint_ref = task["checkpoint_ref"]
+        if isinstance(task_id, str) and type(generation) is int:
+            try:
+                self.store.commit_task_turn(
+                    task_id, generation, "needs_reconciliation", checkpoint_ref
+                )
+            except Exception:
+                pass
+        # A transient write failure can still be recovered by persisting the
+        # reconciliation marker.  If this retry also fails, the prior disk
+        # snapshot remains untouched and the in-memory state is authoritative
+        # for the returned result.
+        try:
+            self.controller._write_state()
+        except Exception:
+            pass
+        result = self._result(outcome, task_status="needs_reconciliation")
+        result["status"] = "needs_reconciliation"
+        result["reason"] = "goal_state_write_failed"
+        return result
+
+    def _write_state_safely(self, outcome: Mapping[str, Any] | None = None
+                            ) -> dict[str, Any] | None:
+        try:
+            self.controller._write_state()
+        except Exception:
+            return self._goal_state_write_failure(outcome)
+        return None
+
+    def _write_adapter_failure(self) -> dict[str, Any] | None:
         state = self.controller._require_state()
         state.failure_count += 1
         state.status = "failed"
         state.reason = "adapter_error"
-        self.controller._write_state()
+        return self._write_state_safely()
+
+    @staticmethod
+    def _budget_field(source: Any, name: str) -> Any:
+        if source is None:
+            return None
+        if isinstance(source, Mapping):
+            return source.get(name)
+        return getattr(source, name, None)
+
+    @staticmethod
+    def _normalize_budget_reason(value: Any) -> str | None:
+        if not isinstance(value, str):
+            value = getattr(value, "value", None)
+        if not isinstance(value, str):
+            return None
+        normalized = value.strip().lower()
+        if normalized in {"model_tokens", "request_attempts"}:
+            return normalized
+        if "token" in normalized:
+            return "model_tokens"
+        if "request" in normalized or "attempt" in normalized:
+            return "request_attempts"
+        return None
+
+    def _budget_exhaustion_reason(self, bridge: _GoalTaskBridge,
+                                  outcome: Mapping[str, Any]) -> str | None:
+        runtime = bridge.runtime
+        candidates: list[Any] = []
+        for source in (
+            bridge,
+            getattr(runtime, "request_budget", None),
+            runtime,
+            bridge.request_budget,
+            self.request_budget,
+            outcome.get("request_budget"),
+            outcome.get("budget"),
+            self.task_budget,
+        ):
+            if (source is not None
+                    and all(source is not candidate for candidate in candidates)):
+                candidates.append(source)
+
+        for source in candidates:
+            nested = self._budget_field(source, "request_budget")
+            if (nested is not None and nested is not source
+                    and all(nested is not candidate for candidate in candidates)):
+                candidates.append(nested)
+
+        for source in candidates:
+            exhausted = self._budget_field(source, "exhausted")
+            reason = self._normalize_budget_reason(
+                self._budget_field(source, "exhausted_reason")
+            )
+            if exhausted is not True and not (exhausted is None and reason is not None):
+                continue
+            if reason is not None:
+                return reason
+            if any(
+                self._budget_field(source, key) is True
+                for key in ("model_tokens_exhausted", "tokens_exhausted")
+            ):
+                return "model_tokens"
+            if any(
+                self._budget_field(source, key) is True
+                for key in ("request_attempts_exhausted", "attempts_exhausted")
+            ):
+                return "request_attempts"
+            if any(
+                self._budget_field(source, key) is not None
+                for key in ("max_tokens", "model_tokens", "token_limit")
+            ):
+                return "model_tokens"
+            if any(
+                self._budget_field(source, key) is not None
+                for key in ("max_requests", "max_attempts", "request_attempts")
+            ):
+                return "request_attempts"
+        return None
+
+    def _apply_budget_exhaustion(self, outcome: Mapping[str, Any],
+                                 reason: str) -> tuple[bool, str]:
+        state = self.controller._require_state()
+        state.beat_count += 1
+        checkpoint_ref = outcome.get("checkpoint_ref")
+        if isinstance(checkpoint_ref, str) and checkpoint_ref:
+            state.checkpoint_ref = checkpoint_ref
+        state.status = "budget_exhausted"
+        state.reason = reason
+
+        task = self._task()
+        task_id = outcome.get("task_id")
+        generation = outcome.get("generation")
+        if (not isinstance(task_id, str) or type(generation) is not int) and task is not None:
+            task_id = task["task_id"]
+            generation = task["generation"]
+        task_status = "failed"
+        if isinstance(task_id, str) and type(generation) is int:
+            if not self.store.commit_task_turn(
+                    task_id, generation, "failed", state.checkpoint_ref):
+                state.status = "needs_reconciliation"
+                state.reason = "stale_generation"
+                task_status = "needs_reconciliation"
+        write_failure = self._write_state_safely(outcome)
+        if write_failure is not None:
+            self._state_write_failure = write_failure
+            task_status = "needs_reconciliation"
+        return True, task_status
 
     def _commit_failed_if_owned(self, outcome: Mapping[str, Any],
                                 state: Any) -> str:
@@ -353,13 +549,20 @@ class DurableGoalRunner:
         if task_status == "needs_reconciliation":
             state.status = "needs_reconciliation"
             state.reason = "stale_generation"
-            self.controller._write_state()
+            write_failure = self._write_state_safely(outcome)
+            if write_failure is not None:
+                self._state_write_failure = write_failure
+                return True, task_status
             return True, task_status
-        self.controller._write_state()
+        write_failure = self._write_state_safely(outcome)
+        if write_failure is not None:
+            self._state_write_failure = write_failure
         return should_stop, task_status
 
     def _handle_exception(self) -> dict[str, Any]:
-        self._write_adapter_failure()
+        write_failure = self._write_adapter_failure()
+        if write_failure is not None:
+            return write_failure
         task = self._task()
         if task is not None:
             committed = self.store.commit_task_turn(
@@ -382,6 +585,7 @@ class DurableGoalRunner:
     def run(self, max_beats: int | None = None, *,
             resume: bool = True) -> dict[str, Any]:
         """运行若干个单 beat TaskDriver 调用，直到 Goal 达到边界或停止。"""
+        self._state_write_failure = None
         if max_beats is not None:
             _check_counter("max_beats", max_beats)
         limit = self.controller.spec.max_beats if max_beats is None else max_beats
@@ -393,6 +597,8 @@ class DurableGoalRunner:
         existing = self._task()
         if resume:
             blocked_status = self._resume_gate(state, existing)
+            if self._state_write_failure is not None:
+                return self._state_write_failure
             if blocked_status is not None:
                 return self._result(task_status=blocked_status)
         if state.status in _TERMINAL_STATUSES:
@@ -418,7 +624,10 @@ class DurableGoalRunner:
             driver_resume = True
 
             if outcome.get("status") == "cancelled":
-                self.controller._finish("cancelled", "cancelled")
+                try:
+                    self.controller._finish("cancelled", "cancelled")
+                except Exception:
+                    return self._goal_state_write_failure(outcome)
                 return self._result(outcome)
 
             if bridge.stale or (
@@ -428,9 +637,27 @@ class DurableGoalRunner:
                     "needs_reconciliation", "stale_generation",
                     outcome.get("checkpoint_ref"),
                 )
+                if self._state_write_failure is not None:
+                    return self._state_write_failure
                 result = self._result(outcome, task_status="needs_reconciliation")
                 result["status"] = "needs_reconciliation"
                 result["reason"] = "stale_generation"
+                return result
+
+            budget_reason = self._budget_exhaustion_reason(bridge, outcome)
+            if budget_reason is not None:
+                try:
+                    _, task_status = self._apply_budget_exhaustion(
+                        outcome, budget_reason
+                    )
+                except Exception:
+                    return self._handle_exception()
+                if self._state_write_failure is not None:
+                    return self._state_write_failure
+                result = self._result(outcome, task_status=task_status)
+                if task_status == "needs_reconciliation":
+                    result["status"] = "needs_reconciliation"
+                    result["reason"] = "stale_generation"
                 return result
 
             if (bridge.decision is None
@@ -441,6 +668,8 @@ class DurableGoalRunner:
                     str(outcome["status"]), str(outcome.get("reason") or outcome["status"]),
                     outcome.get("checkpoint_ref"),
                 )
+                if self._state_write_failure is not None:
+                    return self._state_write_failure
                 return self._result(outcome)
 
             if bridge.synthetic:
@@ -449,9 +678,15 @@ class DurableGoalRunner:
                 if isinstance(checkpoint_ref, str) and checkpoint_ref:
                     self.controller._require_state().checkpoint_ref = checkpoint_ref
                 if goal_status == "cancelled":
-                    self.controller._finish("cancelled", forced_reason)
+                    try:
+                        self.controller._finish("cancelled", forced_reason)
+                    except Exception:
+                        return self._goal_state_write_failure(outcome)
                 else:
-                    self.controller._finish(goal_status, forced_reason)
+                    try:
+                        self.controller._finish(goal_status, forced_reason)
+                    except Exception:
+                        return self._goal_state_write_failure(outcome)
                 return self._result(outcome)
 
             if bridge.decision is None:
@@ -462,6 +697,8 @@ class DurableGoalRunner:
                     bridge, outcome, limit)
             except Exception:
                 return self._handle_exception()
+            if self._state_write_failure is not None:
+                return self._state_write_failure
             if should_stop:
                 result = self._result(outcome, task_status=task_status)
                 if task_status == "needs_reconciliation":
@@ -476,7 +713,9 @@ class DurableGoalRunner:
             state.checkpoint_ref = checkpoint_ref
         state.status = status
         state.reason = reason
-        self.controller._write_state()
+        write_failure = self._write_state_safely()
+        if write_failure is not None:
+            self._state_write_failure = write_failure
 
 
 __all__ = ["DurableGoalRunner"]
