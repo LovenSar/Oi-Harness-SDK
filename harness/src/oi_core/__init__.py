@@ -67,6 +67,7 @@ from .contracts import (
 from .task_driver import TaskAdapter, TaskDriver, TurnDecision
 from .goal import GoalAdapter, GoalController, GoalDecision, GoalSpec, GoalState
 from .goal_durable import DurableGoalRunner
+from .intent_contract import IntentContractError, IntentSlice, can_merge_intent_slice
 from .tasks.protocol import (
     SUBTASK_CONTRACT_VERSION,
     SubtaskGrant,
@@ -207,6 +208,7 @@ __all__ = [
     "TaskAdapter", "TaskDriver", "TurnDecision",
     "GoalAdapter", "GoalController", "GoalDecision", "GoalSpec", "GoalState",
     "DurableGoalRunner",
+    "IntentContractError", "IntentSlice", "can_merge_intent_slice",
     "SUBTASK_CONTRACT_VERSION", "SubtaskGrant", "SubtaskLimits",
     "SubtaskReceipt", "SubtaskUsage", "outcome_for_run_status",
     "WorkerTaskFile", "run_worker", "stable_run_id",
