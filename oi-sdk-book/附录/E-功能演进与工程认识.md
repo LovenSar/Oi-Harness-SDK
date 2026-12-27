@@ -470,4 +470,13 @@
 - **消融证据**　Node 离线回归覆盖 `provider_changed` 的模型选择器和事件面板更新，以及 HTTP 200/JSON `ok:false` 时快捷选择和设置页选择的可见错误。删除事件分支会使模型和事件断言失败，删除响应检查会使错误可见性断言失败。
 - **适用边界**　只证明页面脚本在离线 Node harness 中的确定性行为，未覆盖真实浏览器布局、网络断线重连、事件乱序或真实供应商请求。
 
+### 2026-12-27　`run_finished` 的错误类型和消息数能否在页面留证？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [Web前端回归](../../harness/verification/tests/test_web_chat.py) · [运行结束事件](../../harness/tools/web_chat/server.py)
+
+- **原始问题**　后端已经发布 `error_kind` 和 `messages`，页面的结束事件详情却只保留通用错误文本和 Token 字段，失败分类与最终消息数无法从前端事件面板复核。
+- **设计决策**　复用现有 `run_finished` 事件和 `addEvent`，只把后端已有的两个字段加入页面 payload，不新增事件、不暴露异常分支的 `traceback`。
+- **消融证据**　Node 离线回归在同一条 `run_finished` 事件中注入 `budget_exceeded` 和 `7`，删除任一字段映射都会使详情断言失败，同时保留模型等待清理断言。
+- **适用边界**　只验证前端事件面板的字段消费，不证明真实浏览器渲染、远程模型错误分类或后端字段始终存在。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

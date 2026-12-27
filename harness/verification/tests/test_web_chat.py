@@ -481,7 +481,13 @@ class PageScriptTests(unittest.TestCase):
   onEvent({data: JSON.stringify({kind: 'model_request_started', run_id: 'run-1',
     attempt: 3, count: 3, ts: 200})});
   onEvent({data: JSON.stringify({kind: 'run_finished', run_id: 'run-1',
-    status: 'completed', ts: 201})});
+    status: 'completed', error_kind: 'budget_exceeded', messages: 7, ts: 201})});
+  const finished = eventsPane.querySelectorAll('details').filter((row) =>
+    row.textContent.includes('run_finished'));
+  if (finished.length !== 1 || !finished[0].textContent.includes('budget_exceeded')
+      || !finished[0].textContent.includes('7')) {
+    throw new Error('run_finished error_kind or messages was not rendered');
+  }
   onEvent({data: JSON.stringify({kind: 'model_response', finish_reason: 'stop',
     text: '', ts: 202})});
   const finishedResponses = eventsPane.querySelectorAll('details').filter((row) =>

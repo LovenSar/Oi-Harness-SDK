@@ -2155,7 +2155,8 @@ function onEvent(event) {
     addEvent('run_finished', data.status, {
       turns: data.turns, input_tokens: data.input_tokens, output_tokens: data.output_tokens,
       estimated_output_tokens: data.estimated_output_tokens,
-      seconds: data.seconds, error: data.error}, data.ts);
+      seconds: data.seconds, error: data.error,
+      error_kind: data.error_kind, messages: data.messages}, data.ts);
     refresh();
   }
   else if (kind === 'file_saved') {
