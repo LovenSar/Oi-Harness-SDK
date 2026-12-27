@@ -222,7 +222,7 @@ class PermissionHookContext:
 
 @dataclass(frozen=True)
 class ToolBatchHookContext:
-    """一次工具批次完成时的只读上下文。"""
+    """一次工具批次到达任一终态时的只读上下文。"""
 
     session_id: str
     run_id: str
@@ -230,6 +230,10 @@ class ToolBatchHookContext:
     call_count: int
     result_count: int
     failed_count: int
+    # 带默认值以保持原有六参数构造的源码兼容性。
+    outcome: str = "completed"
+    status: str = ""
+    error: str = ""
 
     def __post_init__(self) -> None:
         _nonempty_text(self.session_id, "session_id")
@@ -238,6 +242,9 @@ class ToolBatchHookContext:
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
+        for name in ("outcome", "status", "error"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"{name} must be text")
 
 
 @dataclass(frozen=True)
@@ -315,7 +322,7 @@ HOOK_SLOTS: dict[str, HookSlotSpec] = {
         "after_tool", "observe", description="tool call finished"),
     "post_tool_batch": HookSlotSpec(
         "post_tool_batch", "observe", context_type=ToolBatchHookContext,
-        error_policy="swallow", description="tool batch finished"),
+        error_policy="swallow", description="tool batch reached a terminal state"),
     "before_stop": HookSlotSpec(
         "before_stop", "decide", context_type=LifecycleHookContext,
         description="run is about to stop"),

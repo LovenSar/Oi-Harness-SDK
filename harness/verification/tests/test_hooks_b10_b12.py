@@ -226,6 +226,9 @@ class WiredHookEventTests(unittest.TestCase):
         self.assertEqual(batches[0].call_count, 1)
         self.assertEqual(batches[0].result_count, 1)
         self.assertEqual(batches[0].failed_count, 0)
+        self.assertEqual(batches[0].outcome, "completed")
+        self.assertEqual(batches[0].status, RunStatus.COMPLETED.value)
+        self.assertEqual(batches[0].error, "")
 
         denied_contexts: list[PermissionHookContext] = []
         denied_hooks = RuntimeHooks()
@@ -254,6 +257,112 @@ class WiredHookEventTests(unittest.TestCase):
         self.assertTrue(denied_contexts[0].tool_name)
         self.assertTrue(denied_contexts[0].reason)
         self.assertEqual(denied_tools.calls, [])
+
+    def test_post_tool_batch_reports_format_failure_as_batch_terminal_state(self) -> None:
+        class PlainTools:
+            @staticmethod
+            def execute(_call):
+                return "ok"
+
+        class FormattingFailureModel(ScriptedModel):
+            @staticmethod
+            def format_tool_results(_results):
+                raise RuntimeError("format boom")
+
+        batches: list[ToolBatchHookContext] = []
+        hooks = RuntimeHooks()
+        hooks.register("post_tool_batch", HookRegistration("user", batches.append))
+
+        def broken_observer(_context):
+            raise RuntimeError("post hook boom")
+
+        hooks.register("post_tool_batch", HookRegistration("user", broken_observer))
+        call = ToolCall("format-1", "explode", {"q": "x"})
+        runtime = AgentRuntime(
+            FormattingFailureModel(ModelResponse(
+                text="", tool_calls=(call,),
+                history_items=_assistant_tool_history(call))),
+            PlainTools(), [{"role": "user", "content": "go"}],
+            policy=AllowAllPolicy(), tool_specs=self._specs(), hooks=hooks)
+
+        result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.PROTOCOL_ERROR)
+        self.assertIn("format boom", result.error)
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0].outcome, "format_failed")
+        self.assertEqual(batches[0].status, RunStatus.PROTOCOL_ERROR.value)
+        self.assertEqual(batches[0].error, result.error)
+
+    def test_post_tool_batch_reports_journal_terminal_failures(self) -> None:
+        from atoms.fake_kit import MemoryJournal
+
+        class PlainTools:
+            @staticmethod
+            def execute(_call):
+                return "ok"
+
+            @staticmethod
+            def format_tool_results(results):
+                return ScriptedModel.format_tool_results(results)
+
+        expected = {
+            "start_tool_calls": "journal_start_failed",
+            "finish_tool_call": "journal_finish_failed",
+            "commit_tool_results": "commit_failed",
+        }
+        for fail_on, expected_outcome in expected.items():
+            with self.subTest(fail_on=fail_on):
+                batches: list[ToolBatchHookContext] = []
+                hooks = RuntimeHooks()
+                hooks.register(
+                    "post_tool_batch", HookRegistration("user", batches.append))
+                call = ToolCall(f"journal-{fail_on}", "explode", {"q": "x"})
+                runtime = AgentRuntime(
+                    ScriptedModel(ModelResponse(
+                        text="", tool_calls=(call,),
+                        history_items=_assistant_tool_history(call))),
+                    PlainTools(), [{"role": "user", "content": "go"}],
+                    policy=AllowAllPolicy(), tool_specs=self._specs(),
+                    hooks=hooks, journal=MemoryJournal(fail_on=fail_on))
+
+                result = runtime.run()
+
+                self.assertEqual(result.status, RunStatus.PERSISTENCE_ERROR)
+                self.assertEqual(len(batches), 1)
+                self.assertEqual(batches[0].outcome, expected_outcome)
+                self.assertEqual(batches[0].status, RunStatus.PERSISTENCE_ERROR.value)
+                self.assertEqual(batches[0].error, result.error)
+                self.assertIn(fail_on, batches[0].error)
+
+    def test_post_tool_batch_reports_tool_execution_break(self) -> None:
+        class PlainTools:
+            @staticmethod
+            def execute(_call):
+                return "unused"
+
+        batches: list[ToolBatchHookContext] = []
+        hooks = RuntimeHooks()
+        hooks.register("post_tool_batch", HookRegistration("user", batches.append))
+        call = ToolCall("break-1", "explode", {"q": "x"})
+        runtime = AgentRuntime(
+            ScriptedModel(ModelResponse(
+                text="", tool_calls=(call,),
+                history_items=_assistant_tool_history(call))),
+            PlainTools(), [{"role": "user", "content": "go"}],
+            policy=AllowAllPolicy(), tool_specs=self._specs(), hooks=hooks)
+
+        def break_batch(_calls, _results_seen, _status, _error):
+            return "break", RunStatus.RUNTIME_ERROR, "tool break", []
+
+        runtime._execute_tool_batch = break_batch
+        result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.RUNTIME_ERROR)
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0].outcome, "tool_execution_break")
+        self.assertEqual(batches[0].status, RunStatus.RUNTIME_ERROR.value)
+        self.assertEqual(batches[0].error, "tool break")
 
     def test_failure_and_interrupt_lifecycle_hooks_fire(self) -> None:
         failures: list[LifecycleHookContext] = []

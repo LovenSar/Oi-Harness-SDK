@@ -382,4 +382,15 @@
 - **消融证据**　提交验收记录为 66 项定向测试通过，覆盖版本头、HTTP/SSE/WS 消息分派、resources、prompts、completion、ping 和 cancel 的协议路径。
 - **适用边界**　**事实**　stdio 服务端消息、OAuth、tasks、elicitation 以及完整 resources 订阅流未覆盖。**未验证假设**　不能把当前协议层测试外推为完整 MCP 生态兼容，也未证明长连接重连、认证刷新或订阅生命周期在真实服务端上无缺口。
 
+### 2026-12-27　`post_tool_batch` 是否只代表成功？
+
+定位　[Hook上下文](../../harness/src/oi_core/extensions/hooks.py) · [工具批次循环](../../harness/src/oi_core/engine/loop.py) · [定向回归](../../harness/verification/tests/test_hooks_b10_b12.py)
+
+- **原始问题**　**事实**　`post_tool_batch` 原来只在工具结果格式化和 journal 提交成功后触发；journal 启动/完成失败、工具执行 `break`、格式化失败和 commit 失败会直接返回。**推断**　已有事件名称不足以证明每个批次终态都可审计。
+- **原有认识**　**事实**　六参数 `ToolBatchHookContext` 能描述成功批次的数量。**推断**　继续沿用数量字段即可覆盖失败批次。
+- **新增认识**　**事实**　批次终态必须携带 `outcome`、`status` 和 `error`；同一 `post_tool_batch` 事件现在表示批次到达成功或失败终态，而不是只表示成功。**推断**　失败 Hook 只能观察原始收口信息，不能参与改变主循环返回值。
+- **设计决策**　在上下文末尾增加带默认值的三个字段，保留旧六参数构造；loop 通过集中辅助方法在 journal 启动/完成失败、执行 `break`、格式化失败、commit 失败和成功收口处各派发一次事件，成功路径仍保持原触发位置。
+- **消融证据**　`test_hooks_b10_b12.py` 定向回归为 `12 passed, 34 subtests passed`，相邻 Hook/journal 回归为 `18 passed, 6 subtests passed`；全量 `harness/verification/tests` 为 `5279 passed, 21 skipped, 1385 subtests passed`。`arch_guard.py` 的 7 条规则、目标文件 `py_compile` 和 `git diff --check` 均通过；测试覆盖成功、格式化失败、journal 启动/完成/commit 失败和工具执行 `break`，并断言 `outcome/status/error`。
+- **适用边界**　**事实**　当前证据是离线替身运行，不涉及真实网络或模型；`post_tool_batch` 观察的是工具批次执行/格式化/提交管线的终态，不替代运行级 `session_end` 或 `task_completed` 事件。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

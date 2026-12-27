@@ -559,6 +559,27 @@ class RunLoopMixin:
             return self._persistence_failure()
         return status, error
 
+    def _post_tool_batch_hook(self, calls: Sequence[ToolCall],
+                              results: Sequence[ToolResult], turns: int,
+                              outcome: str, status: RunStatus | str,
+                              error: str) -> None:
+        """派发一次批次终态观察事件；钩子失败不参与运行收口。"""
+        status_text = getattr(status, "value", status)
+        self._observe_hook("post_tool_batch", ToolBatchHookContext(
+            self.session_id, self.run_id, turns, len(calls), len(results),
+            sum(1 for result in results if result.status in {"failed", "rejected"}),
+            outcome=outcome, status=str(status_text or ""), error=str(error or "")))
+
+    def _tool_execution_hook_outcome(self, results: Sequence[ToolResult]) -> str:
+        """把工具执行的 break 归因成可审计的批次终态标签。"""
+        if not self._journal_error:
+            return "tool_execution_break"
+        if "start_tool_calls" in self._journal_error or not results:
+            return "journal_start_failed"
+        if "finish_tool_call" in self._journal_error:
+            return "journal_finish_failed"
+        return "journal_failed"
+
     def _control_state(self, **facts: Any) -> ControlState:
         return ControlState(journal_error=self._journal_error,
             deadline_reached=self._stop_status() is RunStatus.DEADLINE_EXCEEDED,
@@ -1998,21 +2019,29 @@ class RunLoopMixin:
                        ordinal=call.ordinal,
                        arguments=_preview_arguments(call.arguments))
         if self._journal_error:
+            hook_status, hook_error = self._persistence_override(status, error)
+            self._post_tool_batch_hook(
+                calls, (), turns, "journal_failed", hook_status, hook_error)
             return NextAction.STOP, status, error, error_kind, needs_followup
         action, status, error, results = self._execute_tool_batch(
             calls, results_seen, status, error)
         self._phase = ""
         self._discard_prestarted_tools("tool_batch_completed")
         if action == "break":
+            self._post_tool_batch_hook(
+                calls, results, turns,
+                self._tool_execution_hook_outcome(results), status, error)
             return NextAction.STOP, status, error, error_kind, needs_followup
         action, status, error, result_messages = self._format_and_commit_results(
             results, status, error)
         if action == "break":
+            self._post_tool_batch_hook(
+                calls, results, turns,
+                "commit_failed" if self._journal_error else "format_failed",
+                status, error)
             return NextAction.STOP, status, error, error_kind, needs_followup
         self._append(result_messages)
-        self._observe_hook("post_tool_batch", ToolBatchHookContext(
-            self.session_id, self.run_id, turns, len(calls), len(results),
-            sum(1 for r in results if r.status in {"failed", "rejected"})))
+        self._post_tool_batch_hook(calls, results, turns, "completed", status, error)
         self._emit("tool_batch_summary", **batch_payload(results))
         apply_modifiers = getattr(self, "_apply_tool_context_modifiers", None)
         if callable(apply_modifiers):
