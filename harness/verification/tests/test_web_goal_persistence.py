@@ -45,7 +45,7 @@ def _wait_idle(session: ChatSession) -> None:
 
 
 class WebGoalPersistenceTests(unittest.TestCase):
-    def test_completed_goal_survives_new_chat_session(self):
+    def test_unverified_goal_survives_new_chat_session(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Path(root)
             first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
@@ -68,7 +68,8 @@ class WebGoalPersistenceTests(unittest.TestCase):
                 goal = second.goal_snapshot()["goal"]
                 self.assertIsNotNone(goal)
                 self.assertEqual(goal["objective"], "persist goal")
-                self.assertEqual(goal["status"], "completed")
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["next_action"], "verify")
             finally:
                 second.close()
 

@@ -193,12 +193,57 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(execution["prompt_profile"], profile.to_dict())
                 self.assertEqual(execution["budget"], {
                     "max_tokens": 128, "max_attempts": 2})
-                self.assertFalse(execution["budget_enforced"])
+                self.assertTrue(execution["budget_enforced"])
                 goal_json = (Path(tmp) / "journal" / "goal.json").read_text(
                     encoding="utf-8")
                 self.assertNotIn("api_key", goal_json)
                 self.assertNotIn("svip-secret", goal_json)
             finally:
+                session.close()
+
+    def test_goal_start_uses_durable_task_ledger_and_safe_verification_pause(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                started = session.goal_action({
+                    "action": "start", "goal_id": "goal-durable",
+                    "objective": "objective", "acceptance": "acceptance",
+                })
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["reason"], "awaiting_verification")
+                self.assertTrue((Path(tmp) / "journal" / "goal-state.json").is_file())
+                task = session.store.task_by_request(
+                    session.session_id,
+                    "web-goal-request:web-chat:goal-durable")
+                self.assertIsNotNone(task)
+            finally:
+                session.close()
+
+    def test_goal_start_reports_a_busy_durable_lease_without_running_adapter(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            lease_key = "goal:web-chat:goal-lease"
+            self.assertTrue(session.store.try_acquire_run_lease(lease_key))
+            try:
+                started = session.goal_action({
+                    "action": "start", "goal_id": "goal-lease",
+                    "objective": "objective", "acceptance": "acceptance",
+                })
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["reason"], "goal_lease_busy")
+                self.assertIsNone(session.store.task_by_request(
+                    session.session_id,
+                    "web-goal-request:web-chat:goal-lease"))
+            finally:
+                session.store.release_run_lease(lease_key)
                 session.close()
 
     def test_goal_actions_and_regular_chat_are_observable_over_http(self):
@@ -274,6 +319,7 @@ class GoalWebContractTests(unittest.TestCase):
                                 "goal_state", "model_refusal", "provider_content_filter",
                                 "incomplete_reasoning", "model_error", "goal_checkpoint",
                                 "model_takeover", "model_resume", "goal_recovery",
+                                "goal_runner_result",
                             }]
                 response = urllib.request.urlopen(
                     base + "/api/goal/events?cursor="
@@ -291,11 +337,12 @@ class GoalWebContractTests(unittest.TestCase):
                     "goal_state", "goal_checkpoint", "model_takeover", "model_resume",
                     "goal_recovery", "model_refusal", "provider_content_filter",
                     "incomplete_reasoning", "model_error", "event_gap",
+                    "goal_runner_result",
                 } for kind in kinds))
                 terminal = next(event for event in reversed(events)
                                 if event["kind"] == "goal_state")
-                self.assertEqual(terminal["goal"]["status"], "completed")
-                self.assertFalse(terminal["goal"]["can_resume"])
+                self.assertEqual(terminal["goal"]["status"], "paused")
+                self.assertTrue(terminal["goal"]["can_resume"])
             finally:
                 server.shutdown()
                 server.server_close()

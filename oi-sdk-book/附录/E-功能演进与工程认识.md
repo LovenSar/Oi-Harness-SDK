@@ -995,3 +995,14 @@
 - **设计决策**　`execution`只保存provider来源、模型名、Prompt profile序列化值、profile状态、白名单预算字段和`budget_enforced`标记。当前Web普通路径尚未接入`DurableGoalRunner`，所以预算标记保持为false，避免把配置记录冒充强制执行。
 - **消融证据**　移除execution投影时，Goal JSON无法复算profile和预算。保留后，配置、哈希和预算可从HTTP返回与goal.json重建，密钥字符串不会进入快照。Web Goal、持久化和基础Web测试共105项通过，2项跳过，4个子测试通过。
 - **适用边界**　这一步只证明配置证据投影，不证明预算已强制，也不证明真实SVIP请求已经经过DurableGoalRunner。下一步仍需接入薄TaskAdapter桥接和真实五次/api/goal验证。
+
+### 2026-12-28　Web Goal是否真正进入共享DurableGoal控制链
+
+定位　[Web Goal桥接](../../harness/tools/web_chat/goal_bridge.py) · [Web Goal装配](../../harness/tools/web_chat/server.py) · [桥接回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　此前`/api/goal`只调用普通`start_run`，Goal状态、SQLite任务代次、租约和预算没有共同控制面。真实SVIP Web探针只能证明普通会话成功，不能证明Goal可恢复。
+- **复用与位置取舍**　新增一个薄`WebGoalTaskAdapter`，复用`GoalController`、`DurableGoalRunner`、`SQLiteRuntimeStore`和现有`ChatSession._runtime`。普通`/api/chat`路径保持不变，不在Web层再造循环、账本或租约。
+- **设计决策**　每个Goal beat只装配一个已有`AgentRuntime`。首个beat使用原始Goal输入，后续beat使用受控续接语句。`request_budget`由DurableGoalRunner传入runtime。模型返回`completed`时不直接判定Goal完成，而是进入`paused/awaiting_verification`，等待确定性验收。租约忙、预算耗尽、待审批和对账状态沿用内核语义。
+- **消融证据**　移除桥接时，Goal启动不会创建`goal-state.json`或SQLite task，也无法在同一request_id下恢复代次。保留桥接后，Web Goal启动创建共享任务账本和Goal状态快照，租约预占时不构造runtime，普通模型完成时安全停在验证阶段。Goal、Web和持久化回归共177项通过，2项跳过，4个子测试通过，架构检查7/7通过。
+- **适用边界**　当前桥接已经进入真实Web调用链，但尚未用真实SVIP经`/api/goal`完成五次重复验证，也没有接入确定性验收器、Prompt profile强制校验或工程师子代理隔离。未把这些能力写成已完成。
+- **执行说明**　本轮先由Astra只读审计确定复用边界，再由主进程完成最小桥接和回归。未将未产生的Codex CLI输出或模拟结果当作真实证据。

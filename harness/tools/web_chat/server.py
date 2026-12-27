@@ -47,6 +47,7 @@ from oi_core.contracts import PromptProfile
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
+from oi_core.goal import GoalController, GoalSpec
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -63,6 +64,7 @@ from .model import OpenAIChatAdapter
 from .page import PAGE
 from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
+from .goal_bridge import WebGoalTaskAdapter
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
 from .skill_loader import SkillSelectionError, resolve_skills
@@ -147,6 +149,7 @@ GOAL_EVENT_KINDS = frozenset({
     "goal_recovery", "model_refusal", "provider_content_filter",
     "incomplete_reasoning", "model_error", "event_gap", "goal_lease_busy",
     "budget_exceeded", "needs_reconciliation", "goal_recovery_result",
+    "goal_runner_result",
 })
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
@@ -155,7 +158,7 @@ GOAL_FIELDS = (
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
-    "taken_over", "recovering", "recovery_required",
+    "taken_over", "recovering", "recovery_required", "paused",
 })
 SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
     "web_chat_session_log_context", default="")
@@ -445,6 +448,8 @@ class ChatSession:
         self._run_started = 0.0
         self._log_handler: HubLogHandler | None = None
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
+        self._goal_controller: GoalController | None = None
+        self._goal_adapter: WebGoalTaskAdapter | None = None
         self._attach_log_handler()
         if self.store is not None:
             self.pending_approvals = self._pending_approval_records()
@@ -620,7 +625,8 @@ class ChatSession:
         goal["can_resume"] = bool(goal.get("can_resume"))
         execution = goal.get("execution")
         goal["execution"] = execution if isinstance(execution, dict) else None
-        if str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES:
+        if (str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES
+                and str(goal.get("status") or "") != "paused"):
             goal.update(
                 status="recovery_required", phase="recovery",
                 next_action="recover", reason="web process restarted",
@@ -776,13 +782,7 @@ class ChatSession:
                 "execution": execution,
             }
         self._publish_goal_state()
-        try:
-            accepted = self.start_run(prompt)
-        except SkillSelectionError as exc:
-            accepted = False
-            error = str(exc)
-        else:
-            error = "run could not start"
+        accepted, error = self._start_durable_goal(prompt)
         if not accepted:
             with self.lock:
                 if self._goal is not None:
@@ -792,6 +792,100 @@ class ChatSession:
             self._publish_goal_state()
             return self._goal_result(False, error=error, error_code="start_refused")
         return self._goal_result(True, accepted=True, prompt=prompt)
+
+    def _start_durable_goal(self, prompt: str, *, resume: bool = False) -> tuple[bool, str]:
+        """Start one Goal through the shared durable runner on a worker thread."""
+        if self.store is None:
+            return False, "journal disabled"
+        with self.lock:
+            goal = self._goal_copy_locked()
+            if self.busy or goal is None:
+                return False, "run could not start"
+            execution = goal.get("execution") or {}
+            budget = execution.get("budget") if isinstance(execution, dict) else {}
+            if not isinstance(budget, dict):
+                budget = {}
+            if isinstance(self._goal.get("execution"), dict):
+                self._goal["execution"]["budget_enforced"] = bool(budget)
+            goal_id = str(goal.get("goal_id") or "")
+            if not goal_id:
+                return False, "goal id is missing"
+            spec = GoalSpec(
+                goal_id=goal_id,
+                objective=str(goal.get("objective") or ""),
+                acceptance=str(goal.get("acceptance") or ""),
+                max_tokens=budget.get("max_tokens"),
+                deadline=budget.get("deadline", self.run_deadline_epoch),
+            )
+            bridge = WebGoalTaskAdapter(
+                self, goal_id=goal_id, prompt=prompt, budget=budget)
+            controller = GoalController(
+                self.journal_dir / "goal-state.json", spec, bridge,
+                cancel_event=self.cancel_event)
+            self._goal_controller = controller
+            self._goal_adapter = bridge
+            self.busy = True
+            self.cancel_event.clear()
+
+        def run_goal() -> None:
+            try:
+                result = controller.run_durable(
+                    self.store,
+                    session_id=self.session_id,
+                    task_id=bridge.task_id,
+                    request_id=bridge.request_id,
+                    task_budget=budget,
+                    task_deadline=spec.deadline,
+                    resume=resume,
+                )
+                self._goal_runner_finished(result)
+            except Exception as exc:
+                self._goal_runner_finished({
+                    "status": "failed", "reason": f"{type(exc).__name__}: {exc}",
+                })
+            finally:
+                with self.lock:
+                    self.busy = False
+                    self._run_started = 0.0
+                    self.active_run_id = ""
+                self._publish_goal_state()
+
+        self.thread = threading.Thread(target=run_goal, name="oi-web-goal", daemon=True)
+        self.thread.start()
+        return True, ""
+
+    def _goal_runner_finished(self, result: Mapping[str, Any]) -> None:
+        status = str(result.get("status") or "failed")
+        reason = str(result.get("reason") or status)[:200]
+        mapping = {
+            "paused": ("paused", "verification", "verify", True),
+            "waiting_approval": ("waiting_approval", "approval", "approve_or_reject", True),
+            "needs_reconciliation": ("needs_reconciliation", "reconciliation", "reconcile", True),
+            "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
+            "cancelled": ("cancelled", "stopped", "resume", True),
+            "completed": ("completed", "done", "", False),
+        }
+        goal_status, phase, next_action, can_resume = mapping.get(
+            status, ("failed", "error", "recover", True))
+        with self.lock:
+            if self._goal is None:
+                return
+            self._goal.update(
+                status=goal_status, phase=phase, next_action=next_action,
+                reason=reason, can_resume=can_resume,
+                run_id=str(result.get("run_id") or self._goal.get("run_id") or ""),
+            )
+            if status == "needs_reconciliation":
+                self._goal["execution"] = {
+                    **(self._goal.get("execution") or {}),
+                    "budget_enforced": bool(self._goal.get("execution", {}).get(
+                        "budget_enforced", False)),
+                }
+        self.hub.publish("goal_runner_result", result={
+            "status": status, "reason": reason,
+            "task_id": result.get("task_id"),
+            "task_status": result.get("task_status"),
+        }, goal=self.goal_snapshot().get("goal"), session_id=self.session_id)
 
     @staticmethod
     def _goal_evidence_refs(value: Any) -> list[str] | None:
@@ -867,12 +961,10 @@ class ChatSession:
         if not prompt:
             return self._goal_error("message or objective is required", "missing_fields")
         try:
-            accepted = self.start_run(prompt)
+            accepted, error = self._start_durable_goal(prompt, resume=True)
         except SkillSelectionError as exc:
             accepted = False
             error = str(exc)
-        else:
-            error = "run could not start"
         if not accepted:
             with self.lock:
                 if self._goal is not None:
@@ -1645,7 +1737,8 @@ class ChatSession:
     @_with_model_lock
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
-                 start_input_id: str | None = None, skills=()) -> AgentRuntime:
+                 start_input_id: str | None = None, skills=(),
+                 request_budget: Any = None) -> AgentRuntime:
         hooks = RuntimeHooks(on_event=self._on_event,
                              on_response=self._on_response,
                              on_stop=self._on_stop,
@@ -1674,6 +1767,7 @@ class ChatSession:
             cancel_event=self.cancel_event,
             interrupt_checker=self._job_interrupt_checker,
             deadline=deadline,
+            request_budget=request_budget,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
             model_capabilities=self.capabilities,
