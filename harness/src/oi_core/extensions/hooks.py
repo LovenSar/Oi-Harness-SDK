@@ -29,6 +29,7 @@ __all__ = [
     "LifecycleHookContext", "SessionStartHookContext", "UserPromptHookContext",
     "CompactHookContext", "SessionEndHookContext", "TurnHookContext",
     "CheckpointHookContext", "PermissionHookContext", "TaskCompletedHookContext",
+    "ToolBatchHookContext",
     "invoke_hook_with_timeout", "run_command_hook", "get_zombie_hook_count",
 ]
 
@@ -220,6 +221,26 @@ class PermissionHookContext:
 
 
 @dataclass(frozen=True)
+class ToolBatchHookContext:
+    """一次工具批次完成时的只读上下文。"""
+
+    session_id: str
+    run_id: str
+    turn: int
+    call_count: int
+    result_count: int
+    failed_count: int
+
+    def __post_init__(self) -> None:
+        _nonempty_text(self.session_id, "session_id")
+        _nonempty_text(self.run_id, "run_id")
+        for name in ("turn", "call_count", "result_count", "failed_count"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+
+
+@dataclass(frozen=True)
 class TaskCompletedHookContext:
     """一次运行正常完成时的只读上下文。"""
 
@@ -292,6 +313,9 @@ HOOK_SLOTS: dict[str, HookSlotSpec] = {
         "before_tool", "decide", description="tool call about to execute"),
     "after_tool": HookSlotSpec(
         "after_tool", "observe", description="tool call finished"),
+    "post_tool_batch": HookSlotSpec(
+        "post_tool_batch", "observe", context_type=ToolBatchHookContext,
+        error_policy="swallow", description="tool batch finished"),
     "before_stop": HookSlotSpec(
         "before_stop", "decide", context_type=LifecycleHookContext,
         description="run is about to stop"),
@@ -301,6 +325,12 @@ HOOK_SLOTS: dict[str, HookSlotSpec] = {
     "on_failure": HookSlotSpec(
         "on_failure", "observe", context_type=LifecycleHookContext,
         error_policy="swallow", description="run failed"),
+    "stop_failure": HookSlotSpec(
+        "stop_failure", "observe", context_type=LifecycleHookContext,
+        error_policy="swallow", description="stop handling failed"),
+    "interrupt": HookSlotSpec(
+        "interrupt", "observe", context_type=LifecycleHookContext,
+        error_policy="swallow", description="run interrupted"),
     "on_session_start": HookSlotSpec(
         "on_session_start", "observe", context_type=SessionStartHookContext,
         description="session started"),
@@ -325,6 +355,9 @@ HOOK_SLOTS: dict[str, HookSlotSpec] = {
     "permission_request": HookSlotSpec(
         "permission_request", "observe", context_type=PermissionHookContext,
         error_policy="swallow", description="a tool call needs approval"),
+    "permission_denied": HookSlotSpec(
+        "permission_denied", "observe", context_type=PermissionHookContext,
+        error_policy="swallow", description="a tool call was denied"),
     "checkpoint_saved": HookSlotSpec(
         "checkpoint_saved", "observe", context_type=CheckpointHookContext,
         error_policy="swallow", description="checkpoint persisted"),

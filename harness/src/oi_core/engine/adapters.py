@@ -77,6 +77,7 @@ from .hooks import (
     PermissionHookContext,
     SessionEndHookContext,
     SessionStartHookContext,
+    ToolBatchHookContext,
     TurnHookContext,
     UserPromptHookContext,
     invoke_hook_with_timeout,
@@ -234,11 +235,16 @@ class RuntimeHooks:
     # Digests of external command hooks approved for this process. A command
     # hook stays inert until its digest is listed here or trusted explicitly.
     trusted_hook_digests: tuple[str, ...] = ()
+    post_tool_batch: Callable[[ToolBatchHookContext], None] = _noop_hook
+    permission_denied: Callable[[PermissionHookContext], None] = _noop_hook
+    stop_failure: Callable[[LifecycleHookContext], None] = _noop_hook
+    interrupt: Callable[[LifecycleHookContext], None] = _noop_hook
 
     _EVENTS = (
         "before_model", "on_event", "on_response", "after_response", "after_results",
         "before_tool", "after_tool", "before_stop", "on_stop", "on_failure",
         "on_session_start", "on_user_submit", "before_compact", "after_compact",
+        "post_tool_batch", "permission_denied", "stop_failure", "interrupt",
     )
     _DECISION_EVENTS = frozenset({"before_tool", "before_stop"})
 

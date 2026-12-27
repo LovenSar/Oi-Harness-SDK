@@ -27,8 +27,13 @@ class HookSlotTests(unittest.TestCase):
     def test_new_lifecycle_slots_are_declared(self):
         for name in ("session_end", "turn_start", "turn_end",
                      "permission_request", "checkpoint_saved",
-                     "subagent_start", "subagent_stop"):
+                     "subagent_start", "subagent_stop", "post_tool_batch",
+                     "permission_denied", "stop_failure", "interrupt"):
             self.assertIn(name, HOOK_SLOTS)
+        for name in ("post_tool_batch", "permission_denied", "stop_failure", "interrupt"):
+            with self.subTest(name=name):
+                self.assertEqual(HOOK_SLOTS[name].policy, "observe")
+                self.assertEqual(HOOK_SLOTS[name].error_policy, "swallow")
 
     def test_a_domain_slot_can_be_registered_at_runtime(self):
         seen = []

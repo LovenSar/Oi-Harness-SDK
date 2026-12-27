@@ -45,6 +45,7 @@ from .hooks import (
     SessionEndHookContext,
     SessionStartHookContext,
     TaskCompletedHookContext,
+    ToolBatchHookContext,
     TurnHookContext,
     UserPromptHookContext,
 )
@@ -2009,6 +2010,9 @@ class RunLoopMixin:
         if action == "break":
             return NextAction.STOP, status, error, error_kind, needs_followup
         self._append(result_messages)
+        self._observe_hook("post_tool_batch", ToolBatchHookContext(
+            self.session_id, self.run_id, turns, len(calls), len(results),
+            sum(1 for r in results if r.status in {"failed", "rejected"})))
         self._emit("tool_batch_summary", **batch_payload(results))
         apply_modifiers = getattr(self, "_apply_tool_context_modifiers", None)
         if callable(apply_modifiers):
@@ -2337,3 +2341,7 @@ class RunLoopMixin:
                 "lifecycle_hook_error",
                 phase=context.phase,
                 error=f"{type(exc).__name__}: {exc}"[:1000])
+        if is_failure:
+            self._observe_hook("stop_failure", context)
+        if status == RunStatus.CANCELLED:
+            self._observe_hook("interrupt", context)

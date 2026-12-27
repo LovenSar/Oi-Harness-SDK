@@ -318,6 +318,12 @@ class ToolExecutionMixin:
             batch_cancel.set()
         self._emit_authorization(event_kind, decision)
         if decision.action == PolicyAction.DENY:
+            observer = getattr(self, "_observe_hook", None)
+            if callable(observer):
+                observer("permission_denied", PermissionHookContext(
+                    self.session_id, self.run_id, call.id, call.name,
+                    str(decision.reason or ""),
+                    tuple(decision.required_capabilities or ())))
             return ToolResult(call.id, call.name, "Error: tool not authorized",
                               "rejected", decision.reason), decision
         if decision.action == PolicyAction.REQUIRE_APPROVAL:

@@ -24,10 +24,11 @@ from oi_core.engine.hooks import (
     SessionEndHookContext,
     SessionStartHookContext,
     TaskCompletedHookContext,
+    ToolBatchHookContext,
     TurnHookContext,
     UserPromptHookContext,
 )
-from oi_core.policy import AllowAllPolicy
+from oi_core.policy import AllowAllPolicy, CapabilityPolicy
 from oi_core.tools import ToolEffect, ToolSpec
 
 
@@ -37,6 +38,7 @@ CC_ALIGNED_EVENTS = {
     "before_compact", "after_compact", "permission_request",
     "subagent_start", "subagent_stop", "task_completed", "notification",
     "config_change", "instructions_loaded", "teammate_idle",
+    "post_tool_batch", "permission_denied", "stop_failure", "interrupt",
 }
 
 
@@ -54,6 +56,10 @@ def _context_for(slot: str):
         "turn_start": TurnHookContext("s", "r", 0, "start"),
         "turn_end": TurnHookContext("s", "r", 0, "end"),
         "permission_request": PermissionHookContext("s", "r", "c1", "bash", "need"),
+        "post_tool_batch": ToolBatchHookContext("s", "r", 1, 1, 1, 0),
+        "permission_denied": PermissionHookContext("s", "r", "c1", "bash", "denied"),
+        "stop_failure": LifecycleHookContext("s", "r", "failure", "model_error", "e", 1),
+        "interrupt": LifecycleHookContext("s", "r", "failure", "model_error", "e", 1),
         "checkpoint_saved": CheckpointHookContext("s", "r", "auto", 0),
         "task_completed": TaskCompletedHookContext("s", "r", "completed", 1),
     }
@@ -66,7 +72,7 @@ def _context_for(slot: str):
 
 class HookSlotAlignmentTests(unittest.TestCase):
     def test_slot_table_reaches_26_and_covers_cc_event_names(self) -> None:
-        self.assertGreaterEqual(len(HOOK_SLOTS), 26)
+        self.assertGreaterEqual(len(HOOK_SLOTS), 30)
         self.assertTrue(CC_ALIGNED_EVENTS.issubset(HOOK_SLOTS), (
             CC_ALIGNED_EVENTS - set(HOOK_SLOTS)))
 
@@ -186,6 +192,115 @@ class WiredHookEventTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0][0], "explode")
         self.assertIn("boom", failures[0][2])
+
+    def test_post_tool_batch_and_permission_denied_fire_from_runtime(self) -> None:
+        class PlainTools:
+            def __init__(self):
+                self.calls: list[ToolCall] = []
+
+            def execute(self, call):
+                self.calls.append(call)
+                return "ok"
+
+            @staticmethod
+            def format_tool_results(results):
+                return ScriptedModel.format_tool_results(results)
+
+        batches: list[ToolBatchHookContext] = []
+        hooks = RuntimeHooks()
+        hooks.register("post_tool_batch", HookRegistration("user", batches.append))
+        call = ToolCall("batch-1", "explode", {"q": "x"})
+        model = ScriptedModel(
+            ModelResponse(text="", tool_calls=(call,),
+                          history_items=_assistant_tool_history(call)),
+            ModelResponse(text="done", history_items=(
+                {"role": "assistant", "content": "done"},)),
+        )
+        tools = PlainTools()
+        runtime = AgentRuntime(
+            model, tools, [{"role": "user", "content": "go"}],
+            policy=AllowAllPolicy(), tool_specs=self._specs(), hooks=hooks)
+        result = runtime.run()
+        self.assertEqual(result.status, RunStatus.COMPLETED, result.error)
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0].call_count, 1)
+        self.assertEqual(batches[0].result_count, 1)
+        self.assertEqual(batches[0].failed_count, 0)
+
+        denied_contexts: list[PermissionHookContext] = []
+        denied_hooks = RuntimeHooks()
+        denied_hooks.register(
+            "permission_denied", HookRegistration("user", denied_contexts.append))
+        denied_spec = ToolSpec(
+            "read_private", required=("path",),
+            capabilities=("filesystem.read",), effect=ToolEffect.READ,
+            read_only=True)
+        denied_call = ToolCall("deny-1", "read_private", {"path": "private.txt"})
+        denied_model = ScriptedModel(
+            ModelResponse(text="", tool_calls=(denied_call,),
+                          history_items=_assistant_tool_history(denied_call)),
+            ModelResponse(text="done", history_items=(
+                {"role": "assistant", "content": "done"},)),
+        )
+        denied_tools = PlainTools()
+        denied_runtime = AgentRuntime(
+            denied_model, denied_tools, [{"role": "user", "content": "go"}],
+            policy=CapabilityPolicy(capabilities=(), approval_required=()),
+            tool_specs={denied_spec.name: denied_spec}, hooks=denied_hooks)
+        denied_result = denied_runtime.run()
+        self.assertEqual(denied_result.status, RunStatus.COMPLETED, denied_result.error)
+        self.assertEqual(len(denied_contexts), 1)
+        self.assertTrue(denied_contexts[0].call_id)
+        self.assertTrue(denied_contexts[0].tool_name)
+        self.assertTrue(denied_contexts[0].reason)
+        self.assertEqual(denied_tools.calls, [])
+
+    def test_failure_and_interrupt_lifecycle_hooks_fire(self) -> None:
+        failures: list[LifecycleHookContext] = []
+        interrupts: list[LifecycleHookContext] = []
+        hooks = RuntimeHooks()
+        hooks.register("stop_failure", HookRegistration("user", failures.append))
+        hooks.register("interrupt", HookRegistration("user", interrupts.append))
+        runtime = AgentRuntime(
+            ScriptedModel(ModelResponse(text="done", history_items=(
+                {"role": "assistant", "content": "done"},))),
+            type("Tools", (), {
+                "execute": staticmethod(lambda _call: "ok"),
+                "format_tool_results": staticmethod(ScriptedModel.format_tool_results),
+            })(),
+            [{"role": "user", "content": "go"}],
+            policy=AllowAllPolicy(), tool_specs=self._specs(), hooks=hooks)
+
+        runtime._run_lifecycle_hooks(RunStatus.MODEL_ERROR, "bad", "model", 1)
+        runtime._run_lifecycle_hooks(RunStatus.CANCELLED, "cancelled", "", 1)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0].phase, "failure")
+        self.assertEqual(failures[0].status, RunStatus.MODEL_ERROR.value)
+        self.assertEqual(len(interrupts), 1)
+        self.assertEqual(interrupts[0].phase, "stop")
+        self.assertEqual(interrupts[0].status, RunStatus.CANCELLED.value)
+
+        def raising(_context):
+            raise RuntimeError("hook failed")
+
+        failing_hooks = RuntimeHooks()
+        failing_hooks.register("stop_failure", HookRegistration("user", raising))
+        failing_hooks.register("interrupt", HookRegistration("user", raising))
+        failing_runtime = AgentRuntime(
+            ScriptedModel(ModelResponse(text="done", history_items=(
+                {"role": "assistant", "content": "done"},))),
+            type("Tools", (), {
+                "execute": staticmethod(lambda _call: "ok"),
+                "format_tool_results": staticmethod(ScriptedModel.format_tool_results),
+            })(),
+            [{"role": "user", "content": "go"}],
+            policy=AllowAllPolicy(), tool_specs=self._specs(), hooks=failing_hooks)
+        self.assertIsNone(
+            failing_runtime._run_lifecycle_hooks(
+                RunStatus.MODEL_ERROR, "bad", "model", 1))
+        self.assertIsNone(
+            failing_runtime._run_lifecycle_hooks(
+                RunStatus.CANCELLED, "cancelled", "", 1))
 
     def test_task_completed_fires_only_on_successful_run(self) -> None:
         completed: list[tuple] = []
