@@ -514,5 +514,26 @@ class GoalController:
             if should_stop:
                 return self._result()
 
+    def run_durable(self, store: Any, *, session_id: str, task_id: str,
+                    request_id: str,
+                    task_budget: Mapping[str, Any] | None = None,
+                    task_deadline: int | float | None = None,
+                    diagnostics: bool = True,
+                    max_beats: int | None = None,
+                    resume: bool = True) -> dict[str, Any]:
+        """通过现有 TaskDriver/SQLiteRuntimeStore 逐 beat 持久运行 Goal。"""
+        from .goal_durable import DurableGoalRunner
+
+        return DurableGoalRunner(
+            self,
+            store,
+            session_id=session_id,
+            task_id=task_id,
+            request_id=request_id,
+            task_budget=task_budget,
+            task_deadline=task_deadline,
+            diagnostics=diagnostics,
+        ).run(max_beats=max_beats, resume=resume)
+
 
 __all__ = ["GoalSpec", "GoalState", "GoalDecision", "GoalAdapter", "GoalController"]

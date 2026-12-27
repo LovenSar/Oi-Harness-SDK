@@ -1,0 +1,476 @@
+"""Durable GoalController 与 TaskDriver 的最小契约回归。"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from oi_core import (
+    DurableGoalRunner,
+    GoalController,
+    GoalDecision,
+    GoalSpec,
+    SQLiteRuntimeStore,
+)
+from oi_core.contracts import ModelResponse, ToolCall, ToolResult
+from oi_core.policy import CapabilityPolicy, PolicyRequest
+from adapters.ctf.tools import CTF_TOOL_SPECS
+
+
+class _Runtime:
+    def __init__(self, value: str = "result") -> None:
+        self.value = value
+
+    def run(self) -> str:
+        return self.value
+
+
+class _Adapter:
+    def __init__(self, decisions: list[GoalDecision], *,
+                 fail_build: bool = False) -> None:
+        self.decisions = list(decisions)
+        self.fail_build = fail_build
+        self.build_count = 0
+        self.resume_plans = []
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        if self.fail_build:
+            raise RuntimeError("synthetic adapter failure")
+        return _Runtime()
+
+    def handle_result(self, result):
+        return self.decisions.pop(0)
+
+    def handle_skip(self):
+        return self.decisions.pop(0)
+
+
+class _StaleAdapter(_Adapter):
+    def __init__(self, store: SQLiteRuntimeStore, **kwargs) -> None:
+        super().__init__([
+            GoalDecision(True, "completed", verified=True),
+        ], **kwargs)
+        self.store = store
+        self.task_id = "task-1"
+
+    def handle_result(self, result):
+        self.store.renew_task_generation(self.task_id)
+        return super().handle_result(result)
+
+
+@pytest.fixture
+def runtime_store(tmp_path: Path):
+    store = SQLiteRuntimeStore(tmp_path / "runtime.sqlite3")
+    store.create_session("session-1", {})
+    try:
+        yield store
+    finally:
+        store.close()
+
+
+def _controller(tmp_path: Path, adapter: _Adapter, *, max_beats: int = 5):
+    spec = GoalSpec(
+        goal_id="goal-1",
+        objective="完成目标",
+        acceptance="有证据",
+        max_beats=max_beats,
+    )
+    return GoalController(tmp_path / "goal.json", spec, adapter)
+
+
+def _runner(controller: GoalController, store: SQLiteRuntimeStore, *,
+            task_deadline=None) -> DurableGoalRunner:
+    return DurableGoalRunner(
+        controller,
+        store,
+        session_id="session-1",
+        task_id="task-1",
+        request_id="request-1",
+        task_deadline=task_deadline,
+        diagnostics=False,
+    )
+
+
+def _seed_resume_gate(store: SQLiteRuntimeStore, status: str) -> None:
+    run_id = f"{status}-run"
+    if status == "waiting_approval":
+        call = ToolCall("approval-call", "submit_flag", {"flag": "FLAG{candidate}"})
+    else:
+        call = ToolCall("unfinished-call", "read_file", {"path": "x"})
+    store.begin_run("session-1", run_id, [{"role": "user", "content": "hi"}])
+    store.commit_model_response(
+        "session-1", run_id, "turn-1",
+        ModelResponse(tool_calls=(call,), history_items=()),
+    )
+    store.start_tool_calls(run_id, [call])
+    if status == "waiting_approval":
+        policy = CapabilityPolicy(
+            set(), approval_required={"platform.submit"}, workspace="C:/work",
+            version="policy-test",
+        )
+        decision = policy.authorize(PolicyRequest(
+            "session-1", run_id, "C:/work", call, CTF_TOOL_SPECS[call.name],
+        ))
+        store.record_approval_request("session-1", run_id, call, decision)
+        approval_result = ToolResult(
+            call.id, call.name, "Approval required; tool was not executed",
+            "approval_required", "explicit approval required",
+        )
+        store.finish_tool_call(run_id, approval_result)
+        store.commit_tool_results(
+            "session-1", run_id, [approval_result],
+            [{"role": "tool", "tool_call_id": call.id,
+              "content": approval_result.output}],
+        )
+        store.finish_run("session-1", run_id, "waiting_approval", {"turns": 1})
+    store.save_checkpoint("session-1", run_id, {
+        "turn": 1, "budget": {}, "unfinished_calls": [],
+        "pending_approvals": [], "subtask_refs": [],
+    })
+
+
+def test_two_durable_beats_reuse_task_and_advance_generation(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([
+        GoalDecision(False, "running", progress=True),
+        GoalDecision(True, "completed", verified=True),
+    ])
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(controller, runtime_store).run(max_beats=2, resume=False)
+
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "completed"
+    assert result["beat_count"] == 2
+    assert task["generation"] == 2
+    assert task["status"] == "completed"
+    assert adapter.build_count == 2
+    assert adapter.resume_plans[0] is None
+    assert adapter.resume_plans[1] is not None
+
+
+def test_paused_keeps_task_running_and_can_resume(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([
+        GoalDecision(False, "paused", reason="manual_pause"),
+        GoalDecision(True, "completed", verified=True),
+    ])
+    controller = _controller(tmp_path, adapter)
+    runner = _runner(controller, runtime_store)
+
+    first = runner.run(resume=False)
+    assert first["status"] == "paused"
+    assert runtime_store.get_task("task-1")["status"] == "running"
+    assert runtime_store.get_task("task-1")["generation"] == 1
+
+    second = runner.run(resume=True)
+    assert second["status"] == "completed"
+    assert runtime_store.get_task("task-1")["generation"] == 2
+
+
+@pytest.mark.parametrize("status", ["waiting_approval", "needs_reconciliation"])
+def test_blocking_goal_status_persists_same_task_status_and_stops(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, status: str):
+    adapter = _Adapter([GoalDecision(False, status)])
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == status
+    assert runtime_store.get_task("task-1")["status"] == status
+    assert adapter.build_count == 1
+
+
+@pytest.mark.parametrize("status", ["waiting_approval", "needs_reconciliation"])
+def test_resume_gate_persists_blocked_goal_without_new_beat(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5}, status="running"
+    )
+    _seed_resume_gate(runtime_store, status)
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(controller, runtime_store).run(resume=True)
+
+    assert result["status"] == status
+    assert runtime_store.get_task("task-1")["status"] == status
+    assert controller.load_state().status == status
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize("status", ["waiting_approval", "needs_reconciliation"])
+def test_new_controller_resume_keeps_first_blocked_state(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, status: str):
+    first_adapter = _Adapter([GoalDecision(False, status)])
+    first_controller = _controller(tmp_path, first_adapter)
+
+    first = _runner(first_controller, runtime_store).run(resume=False)
+    first_task = runtime_store.get_task("task-1")
+    first_state = first_controller.load_state()
+
+    resumed_adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    resumed = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = resumed_controller.load_state()
+    assert first["status"] == status
+    assert resumed["status"] == status
+    assert first_task["generation"] == task["generation"]
+    assert task["status"] == status
+    assert state.status == status
+    assert state.beat_count == first_state.beat_count
+    assert resumed_adapter.build_count == 0
+
+
+@pytest.mark.parametrize("status", ["waiting_approval", "needs_reconciliation"])
+def test_blocked_task_syncs_running_goal_without_renew_or_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5}, status=status
+    )
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    controller.load_state()
+    controller._write_state()
+
+    result = _runner(controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == status
+    assert task["status"] == status
+    assert task["generation"] == 1
+    assert state.status == status
+    assert state.beat_count == 0
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize("goal_status", ["waiting_approval", "needs_reconciliation"])
+@pytest.mark.parametrize("task_status", ["completed", "cancelled", "failed"])
+def test_blocked_goal_and_terminal_task_reconcile_without_overwrite(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        goal_status: str, task_status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status=task_status,
+    )
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    state = controller.load_state()
+    state.status = goal_status
+    controller._write_state()
+
+    result = _runner(controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["task_status"] == "needs_reconciliation"
+    assert result["generation"] == 1
+    assert task["status"] == task_status
+    assert task["generation"] == 1
+    assert state.status == "needs_reconciliation"
+    assert state.beat_count == 0
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize("goal_status", ["running", "paused"])
+@pytest.mark.parametrize("task_status", ["completed", "cancelled", "failed"])
+def test_nonterminal_goal_and_terminal_task_reconcile_without_overwrite(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        goal_status: str, task_status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status=task_status,
+    )
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    state = controller.load_state()
+    state.status = goal_status
+    controller._write_state()
+
+    result = _runner(controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["task_status"] == "needs_reconciliation"
+    assert result["generation"] == 1
+    assert task["status"] == task_status
+    assert task["generation"] == 1
+    assert state.status == "needs_reconciliation"
+    assert state.beat_count == 0
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize(
+    "goal_status",
+    ["completed", "failed", "cancelled", "deadline", "budget_exhausted"],
+)
+@pytest.mark.parametrize("task_status", ["waiting_approval", "needs_reconciliation"])
+def test_terminal_goal_and_blocked_task_reconcile_without_resume(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        goal_status: str, task_status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status=task_status,
+    )
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    state = controller.load_state()
+    state.status = goal_status
+    controller._write_state()
+
+    result = _runner(controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["task_status"] == "needs_reconciliation"
+    assert result["generation"] == 1
+    assert task["status"] == "needs_reconciliation"
+    assert task["generation"] == 1
+    assert state.status == "needs_reconciliation"
+    assert state.beat_count == 0
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize(
+    ("goal_status", "task_status"),
+    [
+        ("completed", "failed"),
+        ("failed", "cancelled"),
+        ("cancelled", "completed"),
+        ("deadline", "cancelled"),
+        ("budget_exhausted", "completed"),
+    ],
+)
+def test_inconsistent_terminal_pair_reconciles_without_overwrite(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        goal_status: str, task_status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status=task_status,
+    )
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    state = controller.load_state()
+    state.status = goal_status
+    controller._write_state()
+
+    result = _runner(controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["task_status"] == "needs_reconciliation"
+    assert result["generation"] == 1
+    assert task["status"] == task_status
+    assert task["generation"] == 1
+    assert state.status == "needs_reconciliation"
+    assert state.beat_count == 0
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize(
+    "task_deadline",
+    [0, -1, True, False, "1", float("nan"), float("inf"), float("-inf")],
+)
+def test_explicit_task_deadline_must_be_positive_finite_number(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, task_deadline):
+    controller = _controller(tmp_path, _Adapter([]))
+
+    with pytest.raises(ValueError):
+        _runner(controller, runtime_store, task_deadline=task_deadline)
+
+
+def test_expired_explicit_task_deadline_fails_before_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(controller, runtime_store, task_deadline=1).run(resume=False)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert result["status"] == "failed"
+    assert result["reason"] == "deadline"
+    assert result["task_status"] == "failed"
+    assert task["status"] == "failed"
+    assert state.status == "failed"
+    assert state.reason == "deadline"
+    assert adapter.build_count == 0
+
+
+def test_stale_generation_returns_reconciliation_without_overwriting_goal(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _StaleAdapter(runtime_store)
+    controller = _controller(tmp_path, adapter)
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status="running",
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "stale_generation"
+    assert task["generation"] == 2
+    assert task["status"] == "running"
+    restored = controller.load_state()
+    assert restored.status == "needs_reconciliation"
+    assert restored.beat_count == 0
+
+
+def test_unverified_completion_cannot_commit_completed_task(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(
+        tmp_path,
+        _Adapter([GoalDecision(True, "completed", verified=False)]),
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "unverified_completion"
+    assert runtime_store.get_task("task-1")["status"] == "failed"
+
+
+def test_driver_checkpoint_ref_is_written_to_goal_state(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(
+        tmp_path,
+        _Adapter([GoalDecision(True, "completed", verified=True)]),
+    )
+
+    _runner(controller, runtime_store).run(resume=False)
+
+    saved = runtime_store.get_task("task-1")
+    restored = controller.load_state()
+    assert saved["checkpoint_ref"]
+    assert restored.checkpoint_ref == saved["checkpoint_ref"]
+
+
+def test_adapter_exception_fails_and_json_state_can_reload(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(tmp_path, _Adapter([], fail_build=True))
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "adapter_error"
+    payload = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert payload["status"] == "failed"
+    restored = GoalController(
+        tmp_path / "goal.json",
+        controller.spec,
+        _Adapter([]),
+    ).load_state()
+    assert restored.status == "failed"

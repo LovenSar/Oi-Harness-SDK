@@ -635,4 +635,20 @@
 - **消融证据**　新增 `SessionTests` 回归检查活动事件、活动/空闲日志和 FakeModel 收尾后的 `active_run_id`。修复前的真实SSE原始事件在 `_temp/real-sse-backend-20261227-0851/events.json`，修复后的真实SSE分段事件在 `_temp/real-sse-backend-20261227-0915/events-fixed-tail.json`，真实服务状态快照在 `_temp/real-sse-backend-20261227-0915/state-fixed.json`，真实Chromium交互结果在 `_temp/real-sse-backend-20261227-0915/real-chromium-result.json`。后者记录了页面从等待模型到 `completed`、助手文本出现和用量显示的完整过程。
 - **适用边界**　当前修复覆盖单个 `ChatSession` 的真实HTTP/SSE和浏览器链路。日志处理器仍按 marker避免重复挂载，多个同时创建的会话可能复用首个会话的处理器，这一交互缺口尚未修复；也未覆盖真实浏览器重连、跨进程事件转发、强制终止或网络乱序下的完整运行隔离。
 
+### 2026-12-27　Goal 是否能复用 TaskDriver 的条件写入？
+
+- **原始问题**　Goal 已能把跨 beat 的受限策略快照写入 JSON，但还没有接入 TaskDriver 的任务代次、checkpoint、条件提交和恢复阻塞语义。
+- **原有认识**　可以在 Goal 层另建一张任务表或复制 TaskDriver 的主循环，分别维护 Goal 和任务状态。
+- **新增认识**　每个 Goal beat 只需通过一个内部桥接适配器交给现有 TaskDriver，Goal 状态继续保存领域语义，SQLite 任务状态继续由 TaskDriver 条件写入持有。
+- **设计决策**　新增 `harness/src/oi_core/goal_durable.py` 的 `DurableGoalRunner` 与 `_GoalTaskBridge`，每次 `TaskDriver.run()` 强制只完成一个 beat；`GoalController.run_durable()` 采用惰性导入，普通 `GoalController.run()` 保持原行为。
+- **设计决策**　显式把 `completed`、`failed`、`cancelled`、`waiting_approval`、`needs_reconciliation`、`paused`、`deadline` 和 `budget_exhausted` 映射到 SQLite 允许的任务状态；只有 `completed` 且 `verified=True` 才能写入 SQLite `completed`，`paused` 保持 Goal 为 `paused` 而任务为 `running`。
+- **消融证据**　**事实**　`harness/verification/tests/test_goal_durable.py` 覆盖同一任务从 generation 1 到 2 的两 beat 完成、paused 后恢复、临时 SQLite 中真实 pending approval/未完成调用账的恢复阻塞、stale generation 条件写入、未验证完成拒绝、TaskDriver checkpoint_ref 进入 Goal 状态以及适配器异常后的失败快照恢复读取。
+- **消融证据**　**事实**　本迭代复用了现有 `TaskDriver`、`TaskAdapter`、`SQLiteRuntimeStore.commit_task_turn()` 和 `build_resume_plan()`，没有新增任务表，也没有复制 TaskDriver 主循环。
+- **消融证据**　**推断**　去掉桥接适配器的单 beat `TurnDecision(stop=True)` 会重新引入 TaskDriver 在一次调用内推进多个 runtime 的风险；去掉条件提交会使旧 generation 的结果可能覆盖接管后的任务状态。
+- **适用边界**　**事实**　当前只验证临时 SQLite 与确定性 Goal 适配器的离线路径，未覆盖真实 SVIP、真实模型调用、Token 预算强制、多进程 Goal JSON 文件锁和 Web/SSE。
+- **适用边界**　**未验证**　任务账本的 SQLite 条件写入沿用单连接存储现有边界，Goal JSON 的跨进程并发文件锁、真实平台回执和长任务模型行为仍需后续单独验证。
+- **恢复门与原子性**　**事实**　恢复门已验证：首次进入 `waiting_approval` 或 `needs_reconciliation` 后，由新的 `GoalController` 实例调用 `run(resume=True)` 不会推进 generation、构造 runtime 或增加 beat_count；**未验证**　跨 Goal JSON 与 SQLite 的崩溃原子性未验证。
+- **终态冲突边界**　**事实**　终态 Goal 与阻塞 SQLite 任务状态不再互相降级，恢复时统一进入 `needs_reconciliation`，且不推进 generation、构造 runtime 或增加 beat_count；回归覆盖 5 种 Goal 终态与 2 种阻塞任务状态。
+- **恢复冲突矩阵**　**事实**　Goal 为 blocked 而任务已终态、Goal 与任务均为终态但规范化状态不一致，以及 running/paused Goal 遇到终态任务时，恢复统一进入 `needs_reconciliation` 且保留终态任务原值；同态 blocked 维持原 blocked 状态，规范化一致的终态对直接返回，不推进 generation、构造 runtime 或增加 beat_count。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
