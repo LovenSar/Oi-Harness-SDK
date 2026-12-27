@@ -649,6 +649,6 @@
 - **适用边界**　**未验证**　任务账本的 SQLite 条件写入沿用单连接存储现有边界，Goal JSON 的跨进程并发文件锁、真实平台回执和长任务模型行为仍需后续单独验证。
 - **恢复门与原子性**　**事实**　恢复门已验证：首次进入 `waiting_approval` 或 `needs_reconciliation` 后，由新的 `GoalController` 实例调用 `run(resume=True)` 不会推进 generation、构造 runtime 或增加 beat_count；**未验证**　跨 Goal JSON 与 SQLite 的崩溃原子性未验证。
 - **终态冲突边界**　**事实**　终态 Goal 与阻塞 SQLite 任务状态不再互相降级，恢复时统一进入 `needs_reconciliation`，且不推进 generation、构造 runtime 或增加 beat_count；回归覆盖 5 种 Goal 终态与 2 种阻塞任务状态。
-- **恢复冲突矩阵**　**事实**　Goal 为 blocked 而任务已终态、Goal 与任务均为终态但规范化状态不一致，以及 running/paused Goal 遇到终态任务时，恢复统一进入 `needs_reconciliation` 且保留终态任务原值；同态 blocked 维持原 blocked 状态，规范化一致的终态对直接返回，不推进 generation、构造 runtime 或增加 beat_count。
+- **恢复冲突矩阵**　**事实**　Goal 为 blocked 而任务已终态、Goal 与任务均为终态但规范化状态不一致，以及 running/paused Goal 遇到终态任务时，恢复统一进入 `needs_reconciliation` 且保留终态任务原值；同态 blocked 维持原 blocked 状态，规范化一致的终态则直接返回，不推进 generation、构造 runtime 或增加 beat_count。
 
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
