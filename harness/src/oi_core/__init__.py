@@ -68,7 +68,9 @@ from .task_driver import TaskAdapter, TaskDriver, TurnDecision
 from .goal import GoalAdapter, GoalController, GoalDecision, GoalSpec, GoalState
 from .goal_durable import DurableGoalRunner
 from .context_handoff import ContextHandoff, ContextHandoffError, can_reuse_provider_cache
-from .engineer_envelope import BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope
+from .engineer_envelope import (
+    BinaryGrade, BinaryRubric, BinaryScore, EngineerEnvelopeError, EngineerTaskEnvelope,
+)
 from .intent_contract import IntentContractError, IntentSlice, can_merge_intent_slice
 from .tasks.protocol import (
     SUBTASK_CONTRACT_VERSION,
@@ -211,7 +213,7 @@ __all__ = [
     "GoalAdapter", "GoalController", "GoalDecision", "GoalSpec", "GoalState",
     "DurableGoalRunner",
     "ContextHandoff", "ContextHandoffError", "can_reuse_provider_cache",
-    "BinaryRubric", "EngineerEnvelopeError", "EngineerTaskEnvelope",
+    "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError", "EngineerTaskEnvelope",
     "IntentContractError", "IntentSlice", "can_merge_intent_slice",
     "SUBTASK_CONTRACT_VERSION", "SubtaskGrant", "SubtaskLimits",
     "SubtaskReceipt", "SubtaskUsage", "outcome_for_run_status",

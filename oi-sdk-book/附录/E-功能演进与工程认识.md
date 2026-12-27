@@ -772,3 +772,14 @@
 - **设计决策**　新增frozen `BinaryRubric`和`EngineerTaskEnvelope`，对嵌套意图、代次、目标、排序后的allowlist和canonical envelope hash做严格校验。当前只完成契约层，尚未把path_allowlist映射到实际文件解析器，也尚未实现BinaryGrade落账。
 - **消融证据**　删除代次/父Goal绑定会允许旧工程师结果进入新Goal；删除allowlist会使工程师信封无法表达最小权限；篡改Rubric或IntentSlice会被envelope hash检测。定向回归12项通过、20个子测试通过，架构检查7/7通过。
 - **适用边界**　当前没有真实SVIP工程师执行证据，也没有证明工具运行时已经拒绝越界路径。下一步补独立BinaryGrade和证据门，再接现有SubagentDispatcher与path resolver做离线强制测试。
+
+### 2026-12-28　工程师结果如何避免自评污染Goal？
+
+定位　[工程师信封与BinaryGrade](../../harness/src/oi_core/engineer_envelope.py) · [验收回归](../../harness/verification/tests/test_engineer_envelope.py)
+
+- **原始问题**　工程师执行结果不能直接等价于任务通过。若让工程师自己提交grade，模型自述会覆盖证据缺口，失败、拒答和未完成容易被误记成成功。
+- **原有认识**　SubtaskReceipt的completed状态可以直接作为验收结果。它只表达运行终态，不表达每条验收标准是否有证据。
+- **新增认识**　Binary Grading必须绑定task、Goal、代次、envelope哈希、rubric哈希和证据引用，并由顾问或确定性验证器产生。缺少必需证据时只能是`needs_reconciliation`，分数只能是0或未决，不能由工程师自评通过。
+- **设计决策**　新增frozen `BinaryScore`和`BinaryGrade`，逐条限制score为0/1，要求覆盖完整rubric，自动计算accepted/rejected/needs_reconciliation，并禁止`engineer`作为评分authority。
+- **消融证据**　删除证据门会让“score=1但没有file_sha256”错误进入accepted；删除authority限制会允许工程师自评污染顾问账本。定向回归6项通过，架构检查7/7通过。
+- **适用边界**　当前grade仍是契约层，尚未接入SubtaskReceipt、GoalState或真实文件验证器；下一步把envelope哈希和grade引用写入现有TaskDriver/SQLite检查点，并用一个真实SVIP小闭环验证四项Binary条件。

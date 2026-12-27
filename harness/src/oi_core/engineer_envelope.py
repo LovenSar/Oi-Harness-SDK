@@ -168,4 +168,142 @@ class EngineerTaskEnvelope:
         )
 
 
-__all__ = ["BinaryRubric", "EngineerEnvelopeError", "EngineerTaskEnvelope"]
+@dataclass(frozen=True)
+class BinaryScore:
+    """One rubric score produced by an advisor or deterministic verifier."""
+
+    rubric_id: str
+    score: int
+    evidence_refs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _text("rubric_id", self.rubric_id)
+        if type(self.score) is not int or self.score not in {0, 1}:
+            raise EngineerEnvelopeError("score must be 0 or 1")
+        _items("evidence_refs", self.evidence_refs, allow_empty=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rubric_id": self.rubric_id,
+            "score": self.score,
+            "evidence_refs": list(self.evidence_refs),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "BinaryScore":
+        if not isinstance(value, Mapping) or set(value) != {"rubric_id", "score", "evidence_refs"}:
+            raise EngineerEnvelopeError("binary score fields do not match its contract")
+        refs = value["evidence_refs"]
+        if not isinstance(refs, (list, tuple)):
+            raise EngineerEnvelopeError("score evidence_refs must be an array")
+        return cls(value["rubric_id"], value["score"], tuple(refs))
+
+
+def _rubric_hash(envelope: EngineerTaskEnvelope) -> str:
+    data = json.dumps(
+        [item.to_dict() for item in envelope.acceptance_rubric],
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass(frozen=True)
+class BinaryGrade:
+    """Advisor-owned binary grading, separate from the engineer's run outcome."""
+
+    task_id: str
+    goal_id: str
+    generation: int
+    envelope_hash: str
+    rubric_hash: str
+    item_scores: tuple[BinaryScore, ...]
+    authority: str
+    status: str
+    evidence_refs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _text("task_id", self.task_id)
+        _text("goal_id", self.goal_id)
+        if type(self.generation) is not int or self.generation < 0:
+            raise EngineerEnvelopeError("generation must be a non-negative integer")
+        for name in ("envelope_hash", "rubric_hash"):
+            value = getattr(self, name)
+            if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+                raise EngineerEnvelopeError(f"{name} must be a lowercase SHA-256 digest")
+        if (not isinstance(self.item_scores, tuple) or not self.item_scores
+                or any(not isinstance(item, BinaryScore) for item in self.item_scores)):
+            raise EngineerEnvelopeError("item_scores must contain BinaryScore items")
+        ids = tuple(item.rubric_id for item in self.item_scores)
+        if len(set(ids)) != len(ids) or tuple(sorted(ids)) != ids:
+            raise EngineerEnvelopeError("item_scores ids must be unique and sorted")
+        if self.authority not in {"advisor", "automated_check"}:
+            raise EngineerEnvelopeError("unsupported grading authority")
+        if self.status not in {"accepted", "rejected", "needs_reconciliation"}:
+            raise EngineerEnvelopeError("unsupported binary grade status")
+        _items("evidence_refs", self.evidence_refs, allow_empty=True)
+        if self.status == "accepted" and any(item.score != 1 for item in self.item_scores):
+            raise EngineerEnvelopeError("accepted grade requires every score to be 1")
+
+    @classmethod
+    def from_envelope(
+        cls, envelope: EngineerTaskEnvelope, item_scores: tuple[BinaryScore, ...],
+        authority: str,
+    ) -> "BinaryGrade":
+        if not isinstance(envelope, EngineerTaskEnvelope):
+            raise EngineerEnvelopeError("envelope must be an EngineerTaskEnvelope")
+        expected = {item.rubric_id: item for item in envelope.acceptance_rubric}
+        actual = {item.rubric_id: item for item in item_scores}
+        if set(expected) != set(actual):
+            raise EngineerEnvelopeError("scores must cover the rubric exactly")
+        missing = []
+        for rubric_id, rubric in expected.items():
+            score = actual[rubric_id]
+            if score.score == 1 and not set(rubric.required_evidence).issubset(score.evidence_refs):
+                missing.extend(set(rubric.required_evidence) - set(score.evidence_refs))
+        if missing:
+            status = "needs_reconciliation"
+        elif all(item.score == 1 for item in actual.values()):
+            status = "accepted"
+        else:
+            status = "rejected"
+        refs = tuple(sorted({ref for item in actual.values() for ref in item.evidence_refs}))
+        return cls(
+            task_id=envelope.task_id, goal_id=envelope.goal_id, generation=envelope.generation,
+            envelope_hash=envelope.envelope_hash, rubric_hash=_rubric_hash(envelope),
+            item_scores=tuple(sorted(item_scores, key=lambda item: item.rubric_id)),
+            authority=authority, status=status, evidence_refs=refs,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id, "goal_id": self.goal_id,
+            "generation": self.generation, "envelope_hash": self.envelope_hash,
+            "rubric_hash": self.rubric_hash,
+            "item_scores": [item.to_dict() for item in self.item_scores],
+            "authority": self.authority, "status": self.status,
+            "evidence_refs": list(self.evidence_refs),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "BinaryGrade":
+        if not isinstance(value, Mapping):
+            raise EngineerEnvelopeError("binary grade must be an object")
+        expected = set(cls.__dataclass_fields__)
+        if set(value) != expected:
+            raise EngineerEnvelopeError("binary grade fields do not match its contract")
+        scores = value["item_scores"]
+        refs = value["evidence_refs"]
+        if not isinstance(scores, (list, tuple)) or not isinstance(refs, (list, tuple)):
+            raise EngineerEnvelopeError("binary grade arrays are malformed")
+        return cls(
+            task_id=value["task_id"], goal_id=value["goal_id"], generation=value["generation"],
+            envelope_hash=value["envelope_hash"], rubric_hash=value["rubric_hash"],
+            item_scores=tuple(BinaryScore.from_dict(item) for item in scores),
+            authority=value["authority"], status=value["status"], evidence_refs=tuple(refs),
+        )
+
+
+__all__ = [
+    "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
+    "EngineerTaskEnvelope",
+]

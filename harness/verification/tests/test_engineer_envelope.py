@@ -4,7 +4,9 @@ from __future__ import annotations
 import unittest
 
 from oi_core.engineer_envelope import (
+    BinaryGrade,
     BinaryRubric,
+    BinaryScore,
     EngineerEnvelopeError,
     EngineerTaskEnvelope,
 )
@@ -70,6 +72,31 @@ class EngineerEnvelopeTests(unittest.TestCase):
         payload["acceptance_rubric"][0]["pass_condition"] = "tampered"
         with self.assertRaises(EngineerEnvelopeError):
             EngineerTaskEnvelope.from_dict(payload)
+
+    def test_binary_grade_is_advisor_owned_and_evidence_gated(self):
+        envelope = make_envelope()
+        score = BinaryScore("digest", 1, ("file_sha256",))
+        grade = BinaryGrade.from_envelope(envelope, (score,), "automated_check")
+        self.assertEqual(grade.status, "accepted")
+        self.assertEqual(BinaryGrade.from_dict(grade.to_dict()), grade)
+        missing = BinaryGrade.from_envelope(
+            envelope, (BinaryScore("digest", 1, ()),), "advisor",
+        )
+        self.assertEqual(missing.status, "needs_reconciliation")
+        rejected = BinaryGrade.from_envelope(
+            envelope, (BinaryScore("digest", 0, ()),), "advisor",
+        )
+        self.assertEqual(rejected.status, "rejected")
+
+    def test_binary_grade_rejects_engineer_self_assessment_and_non_binary_score(self):
+        with self.assertRaises(EngineerEnvelopeError):
+            BinaryScore("digest", 2, ("file_sha256",))
+        payload = BinaryGrade.from_envelope(
+            make_envelope(), (BinaryScore("digest", 1, ("file_sha256",)),), "advisor",
+        ).to_dict()
+        payload["authority"] = "engineer"
+        with self.assertRaises(EngineerEnvelopeError):
+            BinaryGrade.from_dict(payload)
 
 
 if __name__ == "__main__":
