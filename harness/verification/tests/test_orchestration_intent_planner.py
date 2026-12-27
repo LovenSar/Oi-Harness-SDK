@@ -74,6 +74,12 @@ def test_advisor_plan_fails_closed_on_host_boundary_expansion(field, value):
         _planner().parse(_plan(_step(**{field: value})))
 
 
+def test_advisor_plan_rejects_scope_wider_than_step_paths():
+    with pytest.raises(AdvisorPlanError):
+        _planner().parse(_plan(_step(
+            authorization_scope=["src/a.txt", "src/b.txt"])))
+
+
 def test_advisor_plan_rejects_malformed_or_mixed_generation_steps():
     malformed = _plan(_step())
     malformed["steps"][0].pop("acceptance_rubric")

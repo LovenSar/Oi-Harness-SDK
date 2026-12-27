@@ -1275,3 +1275,12 @@
 - **设计决策**　计划只接受固定顶层和步骤字段，每次最多8个步骤。每个步骤必须有授权范围、禁止事项、工具/路径白名单、Binary Rubric和报告格式。工具、路径和授权范围只能是宿主白名单的子集，报告格式不能由模型改写，task/step ID必须唯一，任何一个步骤非法就拒绝整份计划。
 - **消融证据**　去掉Planner时，越权工具、越权路径和错误代次只能在较晚的Envelope或执行阶段暴露。保留后，同一JSON可生成不可变`GoalContractBundle`，bash、未授权路径、扩大授权范围、错误报告格式、缺字段和重复任务ID均在装配前fail-closed。纯契约回归7项、既有Commander与Goal回归39项通过，架构检查7/7通过。
 - **适用边界**　当前只完成“顾问结构化输出→可信Bundle”的离线契约，不代表DeepSeek已经自动接管Web入口、自动生成真实计划或并行调度Astra/Fable。真实SVIP调用仍由现有`Commander`或Web适配器负责，后续接入必须保留同一父Goal、授权证据和Binary Grading门，不能把模型自述当成计划已通过。
+
+### 2026-12-28　顾问步骤的授权范围能否小于等于实际路径门
+
+定位　[AdvisorIntentPlanner](../../harness/src/oi_core/orchestration/intent_planner.py) · [边界回归](../../harness/verification/tests/test_orchestration_intent_planner.py)
+
+- **原始问题**　初版Planner只校验步骤授权范围属于宿主允许范围，没有要求它同时属于本步骤的实际路径白名单，工程师可能收到比可执行工具更宽的授权叙述。
+- **设计决策**　授权范围必须是本步骤路径白名单的子集，所有列表最多128项且单项最多1024字符。这样顾问可以缩小闭环，不能用文字把闭环扩大。
+- **消融证据**　未加该门时，`authorization_scope=[src/a.txt,src/b.txt]`而`path_allowlist=[src/a.txt]`可以构造Bundle。加入后同一夹具在装配前拒绝，原有通过、越权工具、越权路径和错误代次测试仍保持通过。
+- **适用边界**　这是Planner输入契约的收紧，不替代运行时工具/path强制，也不让模型获得新的授权。HTTP接入和真实SVIP顾问拆分仍未接线。

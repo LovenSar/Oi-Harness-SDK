@@ -53,6 +53,8 @@ def _ordered_items(name: str, value: Any, *, required: bool) -> tuple[str, ...]:
         raise AdvisorPlanError(f"{name} must be non-empty")
     if any(not isinstance(item, str) or not item.strip() for item in value):
         raise AdvisorPlanError(f"{name} must contain non-empty strings")
+    if len(value) > 128 or any(len(item) > 1024 for item in value):
+        raise AdvisorPlanError(f"{name} exceeds the item limit")
     items = tuple(value)
     if len(set(items)) != len(items) or tuple(sorted(items)) != items:
         raise AdvisorPlanError(f"{name} must be unique and sorted")
@@ -112,6 +114,8 @@ class AdvisorIntentPlanner:
             "authorization_scope", step["authorization_scope"], required=True)
         if not set(authorization_scope).issubset(self.authorized_paths):
             raise AdvisorPlanError(f"{task_id} expands the authorized scope")
+        if not set(authorization_scope).issubset(paths):
+            raise AdvisorPlanError(f"{task_id} scope exceeds its path allowlist")
         step_report_schema = _text("report_schema", step["report_schema"])
         if step_report_schema != self.report_schema:
             raise AdvisorPlanError(f"{task_id} changes the report schema")
