@@ -1046,3 +1046,13 @@
 - **设计决策**　跨会话恢复会先完成会话级恢复，再以原Goal目标和预算重建薄桥接，TaskDriver负责续代。恢复成功后页面状态进入running，模型beat结束后再次停在等待确定性验收的paused状态。
 - **消融证据**　两个ChatSession先后打开同一workspace时，恢复动作使同一request_id的task generation从1变为2，且没有重复首轮输入。加入恢复桥接后，Goal、Web、持久化回归共180项通过，2项跳过，4个子测试通过，架构检查7/7通过。
 - **适用边界**　测试覆盖的是正常退出后新进程续代，不等于断电时Goal JSON和SQLite同时原子提交。待对账、真实工具副作用和多进程同时恢复仍需单独验证。
+
+### 2026-12-28　真实SVIP Web Goal工具闭环是否能稳定收束
+
+定位　[严格工具五次摘要](../../_temp/web-goal-svip-tool-tool-deepseek-v4.1-flash-1214-20261228-042209/summary.json) · [审批阻塞摘要](../../_temp/web-goal-svip-tool-tool-deepseek-v4.1-flash-1214-20261228-042107/summary.json) · [预算阻塞摘要](../../_temp/web-goal-svip-tool-tool-deepseek-v4.1-flash-1214-20261228-042006/summary.json)
+
+- **实验口径**　固定真实`deepseek-v4.1-flash-1214`、同一`read_file README.md`任务、同一Prompt profile和`max_tokens=4096/max_attempts=4`预算，Web Goal连续运行5次。
+- **真实结果**　5/5只发生一次`read_file`，工具授权、启动、完成和批次摘要事件均存在，5/5进入`paused/awaiting_verification`。输入Token为3696、3696、3696、3696、3742，输出Token为148、187、127、113、131，墙钟耗时为6.764、6.509、7.314、5.750、5.952秒。没有把模型自述当作完成判定。
+- **安全消融**　同一工具任务在`max_attempts=2`下五次均进入`budget_exceeded/request_attempts`，每次已出现两次工具调用。把预算提高到6后，模型追加`list_dir`和`bash`，五次均因未授权副作用进入`waiting_approval`。这说明预算和审批边界都在真实链路中生效。
+- **设计结论**　Web Goal当前可以把真实SVIP、工具事件、审批停机、预算停机、SQLite task和Goal暂停状态放到同一条可追溯链路。工具成功仍需确定性验收器才能转成Goal完成。
+- **适用边界**　本批次只验证单个只读工具和审批边界，未覆盖多工具并行、工程师路径隔离、跨模型缓存接管和人工验收后的completed状态。原始日志只保存在`_temp`，未进入提交。
