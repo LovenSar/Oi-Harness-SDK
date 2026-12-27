@@ -568,8 +568,11 @@ class ChatSession:
             payload=payload)
 
     def _locked_run_id(self) -> str:
-        with self.lock:
-            return self.active_run_id
+        lock = getattr(self, "lock", None)
+        if lock is None:
+            return ""
+        with lock:
+            return getattr(self, "active_run_id", "")
 
     def _goal_copy_locked(self) -> dict[str, Any] | None:
         if self._goal is None:

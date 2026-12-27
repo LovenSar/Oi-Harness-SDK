@@ -176,8 +176,9 @@ class SessionManager:
                 session_id=record["id"],
                 on_model_change=lambda model_id, sid=session_id:
                     self._persist_model(sid, model_id))
-            if record_model and session.adapter.model != record_model:
-                session.adapter.model = record_model
+            adapter = getattr(session, "adapter", None)
+            if record_model and adapter is not None and adapter.model != record_model:
+                adapter.model = record_model
                 session._refresh_model_limits()
             self._sessions[session_id] = session
             return session
