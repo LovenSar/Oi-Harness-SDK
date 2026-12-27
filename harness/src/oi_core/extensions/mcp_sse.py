@@ -20,8 +20,12 @@ from urllib.parse import urljoin
 
 from ..transport import MAX_ERROR_BODY_BYTES, dumps_bytes, iter_sse_events
 from .mcp_errors import MCPError, MCPSessionError
-from .mcp_http import _decode_body, _id_matches
-from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from .mcp_http import _decode_body, _decode_messages, _id_matches, _select_message
+from .mcp_lifecycle import (
+    ConnectionLifecycle,
+    ConnectionUnavailable,
+    MCPProtocolMethodsMixin,
+)
 
 _DEFAULT_MAXIMUM = 8 * 1024 * 1024
 
@@ -87,14 +91,19 @@ class _HttpxSseSession:
         self._client.close()
 
 
-class MCPSseClient:
+class MCPSseClient(MCPProtocolMethodsMixin):
     """Minimal legacy HTTP+SSE MCP client: initialize, list, call, close."""
 
     def __init__(self, url: str, token: str = "", timeout: float = 60,
                  maximum: int = _DEFAULT_MAXIMUM, *,
                  headers: Mapping[str, str] | None = None,
                  transport: Any = None,
-                 lifecycle: ConnectionLifecycle | None = None):
+                 lifecycle: ConnectionLifecycle | None = None,
+                 client_capabilities: Mapping | None = None,
+                 client_info: Mapping | None = None,
+                 protocol_version: str | None = None,
+                 notification_handler=None,
+                 request_handler=None):
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             raise ValueError("MCP url must be an http(s) URL")
         if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
@@ -114,6 +123,13 @@ class MCPSseClient:
         self.session_invalid = False
         self._lock = threading.RLock()
         self.lifecycle = lifecycle or ConnectionLifecycle()
+        self._configure_protocol(
+            client_capabilities=client_capabilities,
+            client_info=client_info,
+            protocol_version=protocol_version,
+            notification_handler=notification_handler,
+            request_handler=request_handler,
+        )
 
     @property
     def connection_state(self):
@@ -132,6 +148,8 @@ class MCPSseClient:
         headers.update(self.headers)
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
+        if self.negotiated_protocol_version:
+            headers["MCP-Protocol-Version"] = self.negotiated_protocol_version
         return headers
 
     def _ensure_session(self) -> Any:
@@ -194,7 +212,13 @@ class MCPSseClient:
         err.http_status = status
         raise err
 
-    def _post(self, payload: dict, *, expected_id: Any = None) -> dict:
+    def _post(
+        self,
+        payload: dict,
+        *,
+        expected_id: Any = None,
+        dispatch: bool = True,
+    ) -> dict:
         endpoint = self._ensure_endpoint()
         session = self._ensure_session()
         headers = self._request_headers()
@@ -209,7 +233,13 @@ class MCPSseClient:
             raise MCPSseError("MCP response exceeds size limit")
         if status >= 400:
             self._raise_http_error(status, body)
-        return _decode_body(body, expected_id=expected_id)
+        if not dispatch:
+            return _decode_body(body, expected_id=expected_id)
+        if not body.strip():
+            return {}
+        messages = _decode_messages(body)
+        self._dispatch_protocol_messages(messages)
+        return _select_message(messages, expected_id)
 
     # ------------------------------------------------------------------
     # JSON-RPC surface
@@ -244,11 +274,10 @@ class MCPSseClient:
         with self._lock:
             self.session_invalid = False
             self.endpoint = ""
-        result = self.request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "oi-agent", "version": "1.0"},
-        })
+            self.negotiated_protocol_version = None
+        result = self._record_initialize_result(
+            self.request("initialize", self._initialize_params())
+        )
         self.notify("notifications/initialized")
         return result
 

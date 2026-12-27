@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import inspect
 import re
 import threading
 import time
+from collections.abc import Mapping
 from typing import Callable, TypeVar
 
 T = TypeVar("T")
@@ -36,6 +38,180 @@ class ConnectionState(enum.Enum):
 
 class ConnectionUnavailable(RuntimeError):
     """The client was disabled and must not accept a call."""
+
+
+_DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+_DEFAULT_CLIENT_INFO = {"name": "oi-agent", "version": "1.0"}
+
+
+class MCPProtocolMethodsMixin:
+    """Shared client-side MCP declarations and request helpers.
+
+    Concrete transports provide ``request`` and ``notify``.  This mixin only
+    builds the JSON-RPC parameters and keeps the negotiated server version;
+    transport framing and the existing tools lifecycle remain transport-owned.
+    """
+
+    def _configure_protocol(
+        self,
+        *,
+        client_capabilities: Mapping | None = None,
+        client_info: Mapping | None = None,
+        protocol_version: str | None = None,
+        notification_handler=None,
+        request_handler=None,
+    ) -> None:
+        self.client_capabilities = dict(
+            {} if client_capabilities is None else client_capabilities
+        )
+        self.client_info = dict(
+            _DEFAULT_CLIENT_INFO if client_info is None else client_info
+        )
+        self.protocol_version = str(protocol_version or _DEFAULT_PROTOCOL_VERSION)
+        self.notification_handler = notification_handler
+        self.request_handler = request_handler
+        self.server_protocol_version: str | None = None
+        self.negotiated_protocol_version: str | None = None
+
+    def _initialize_params(self) -> dict:
+        return {
+            "protocolVersion": self.protocol_version,
+            "capabilities": dict(self.client_capabilities),
+            "clientInfo": dict(self.client_info),
+        }
+
+    def _record_initialize_result(self, result: dict) -> dict:
+        if isinstance(result, Mapping):
+            protocol_version = result.get("protocolVersion")
+            if isinstance(protocol_version, str) and protocol_version:
+                self.server_protocol_version = protocol_version
+                self.negotiated_protocol_version = protocol_version
+        return result
+
+    @staticmethod
+    def _invoke_protocol_handler(handler, method: str, params, message: dict):
+        """Call either the current two-argument or legacy one-message hook."""
+        try:
+            signature = inspect.signature(handler)
+        except (TypeError, ValueError):
+            return handler(method, params)
+        try:
+            signature.bind(method, params)
+        except TypeError:
+            return handler(message)
+        return handler(method, params)
+
+    def _send_protocol_response(self, response: dict) -> None:
+        """Reply on the current transport without recursively dispatching it."""
+        try:
+            post = getattr(self, "_post", None)
+            if callable(post):
+                post(response, dispatch=False)
+                return
+            send_raw = getattr(self, "_send_raw", None)
+            if callable(send_raw):
+                send_raw(response)
+        except Exception:
+            # An unsolicited server message must not invalidate the response
+            # which was already being read from the transport.
+            return
+
+    def _dispatch_protocol_message(self, message) -> None:
+        if not isinstance(message, Mapping) or "method" not in message:
+            return
+        method = message.get("method")
+        if not isinstance(method, str):
+            return
+        params = message.get("params", {})
+        if "id" not in message:
+            handler = self.notification_handler
+            if not callable(handler):
+                return
+            try:
+                self._invoke_protocol_handler(handler, method, params, dict(message))
+            except Exception:
+                # Notification hooks are observers; their failures are isolated.
+                pass
+            return
+
+        handler = self.request_handler
+        if not callable(handler):
+            response = {
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "error": {"code": -32601, "message": "Method not found"},
+            }
+            self._send_protocol_response(response)
+            return
+        try:
+            result = self._invoke_protocol_handler(
+                handler, method, params, dict(message)
+            )
+        except Exception:
+            response = {
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "error": {"code": -32603, "message": "Internal error"},
+            }
+            self._send_protocol_response(response)
+            return
+        if isinstance(result, dict):
+            self._send_protocol_response({
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "result": result,
+            })
+
+    def _dispatch_protocol_messages(self, messages) -> None:
+        for message in messages:
+            self._dispatch_protocol_message(message)
+
+    def list_resources(self, cursor: str | None = None) -> list:
+        params = {} if cursor is None else {"cursor": cursor}
+        result = self.request("resources/list", params)
+        resources = result.get("resources") if isinstance(result, Mapping) else None
+        return resources if isinstance(resources, list) else []
+
+    def read_resource(self, uri: str) -> dict:
+        return self.request("resources/read", {"uri": uri})
+
+    def subscribe_resource(self, uri: str) -> dict:
+        return self.request("resources/subscribe", {"uri": uri})
+
+    def unsubscribe_resource(self, uri: str) -> dict:
+        return self.request("resources/unsubscribe", {"uri": uri})
+
+    def list_prompts(self, cursor: str | None = None) -> list:
+        params = {} if cursor is None else {"cursor": cursor}
+        result = self.request("prompts/list", params)
+        prompts = result.get("prompts") if isinstance(result, Mapping) else None
+        return prompts if isinstance(prompts, list) else []
+
+    def get_prompt(self, name: str, arguments: Mapping | None = None) -> dict:
+        params = {"name": name}
+        if arguments is not None:
+            params["arguments"] = dict(arguments)
+        return self.request("prompts/get", params)
+
+    def complete(
+        self,
+        ref: Mapping,
+        argument: Mapping,
+        context: Mapping | None = None,
+    ) -> dict:
+        params = {"ref": dict(ref), "argument": dict(argument)}
+        if context is not None:
+            params["context"] = dict(context)
+        return self.request("completion/complete", params)
+
+    def ping(self, params: Mapping | None = None) -> dict:
+        return self.request("ping", dict(params) if params is not None else {})
+
+    def cancel(self, request_id, reason: str | None = None) -> None:
+        params = {"requestId": request_id}
+        if reason is not None:
+            params["reason"] = reason
+        self.notify("notifications/cancelled", params)
 
 
 @dataclasses.dataclass(frozen=True)

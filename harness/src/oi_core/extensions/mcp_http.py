@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import codecs
 from collections.abc import Callable, Mapping
+import json
 import threading
 from typing import Any
 
@@ -23,7 +24,11 @@ from ..transport import (
     stream_request,
 )
 from .mcp_errors import MCPError, MCPSessionError
-from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from .mcp_lifecycle import (
+    ConnectionLifecycle,
+    ConnectionUnavailable,
+    MCPProtocolMethodsMixin,
+)
 
 
 class MCPHttpError(MCPError):
@@ -69,26 +74,48 @@ def _decode_messages(raw: str) -> list[dict]:
                 raise MCPHttpError("MCP SSE response contained invalid JSON") from exc
             if isinstance(value, dict):
                 messages.append(value)
+            elif isinstance(value, list):
+                messages.extend(item for item in value if isinstance(item, dict))
         if not messages:
             raise MCPHttpError("MCP SSE response had no JSON data")
         return messages
     try:
         value = loads(text)
     except ValueError as exc:
-        raise MCPHttpError("MCP response was not JSON") from exc
-    return [value] if isinstance(value, dict) else []
+        decoder = json.JSONDecoder()
+        messages: list[dict] = []
+        position = 0
+        try:
+            while position < len(text):
+                while position < len(text) and text[position].isspace():
+                    position += 1
+                if position >= len(text):
+                    break
+                value, position = decoder.raw_decode(text, position)
+                if isinstance(value, dict):
+                    messages.append(value)
+                elif isinstance(value, list):
+                    messages.extend(item for item in value if isinstance(item, dict))
+        except (json.JSONDecodeError, TypeError, ValueError) as parse_exc:
+            raise MCPHttpError("MCP response was not JSON") from parse_exc
+        if not messages:
+            raise MCPHttpError("MCP response was not JSON") from exc
+        return messages
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    return []
 
 
-def _decode_body(raw: str, *, expected_id: Any = None) -> dict:
-    """Decode a plain JSON or SSE MCP response body."""
-    text = (raw or "").strip()
-    if not text:
-        return {}
-    messages = _decode_messages(raw)
+def _select_message(messages: list[dict], expected_id: Any = None) -> dict:
     if not messages:
         return {}
     if expected_id is not None:
-        matches = [item for item in messages if _id_matches(item, expected_id)]
+        matches = [
+            item for item in messages
+            if "method" not in item and _id_matches(item, expected_id)
+        ]
         if len(matches) > 1:
             raise MCPHttpError("MCP response must contain exactly one matching request id")
         if not matches:
@@ -99,14 +126,28 @@ def _decode_body(raw: str, *, expected_id: Any = None) -> dict:
     return messages[-1]
 
 
-class MCPHttpClient:
+def _decode_body(raw: str, *, expected_id: Any = None) -> dict:
+    """Decode a plain JSON or SSE MCP response body."""
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    messages = _decode_messages(raw)
+    return _select_message(messages, expected_id)
+
+
+class MCPHttpClient(MCPProtocolMethodsMixin):
     """Minimal Streamable HTTP MCP client: initialize, list, call, close."""
 
     def __init__(self, url: str, token: str = "", timeout: float = 60,
                  maximum: int = 8 * 1024 * 1024, *,
                  headers: Mapping[str, str] | None = None,
                  transport: Transport | None = None,
-                 lifecycle: ConnectionLifecycle | None = None):
+                 lifecycle: ConnectionLifecycle | None = None,
+                 client_capabilities: Mapping | None = None,
+                 client_info: Mapping | None = None,
+                 protocol_version: str | None = None,
+                 notification_handler=None,
+                 request_handler=None):
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             raise ValueError("MCP url must be an http(s) URL")
         if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
@@ -125,6 +166,13 @@ class MCPHttpClient:
         self.session_invalid = False
         self._lock = threading.RLock()
         self.lifecycle = lifecycle or ConnectionLifecycle()
+        self._configure_protocol(
+            client_capabilities=client_capabilities,
+            client_info=client_info,
+            protocol_version=protocol_version,
+            notification_handler=notification_handler,
+            request_handler=request_handler,
+        )
 
     @property
     def connection_state(self):
@@ -159,9 +207,13 @@ class MCPHttpClient:
             headers["Authorization"] = "Bearer " + self.token
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
+        if self.negotiated_protocol_version:
+            headers["MCP-Protocol-Version"] = self.negotiated_protocol_version
         return headers
 
-    def _read_sse_stream(self, response: httpx.Response, expected_id: Any) -> dict:
+    def _read_sse_stream(
+        self, response: httpx.Response, expected_id: Any, *, dispatch: bool = True
+    ) -> dict:
         def _bounded_lines():
             total = 0
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -195,19 +247,16 @@ class MCPHttpClient:
                 message = loads(data)
             except ValueError as exc:
                 raise MCPHttpError("MCP SSE response contained invalid JSON") from exc
+            if dispatch:
+                self._dispatch_protocol_message(message)
             if expected_id is not None:
-                if _id_matches(message, expected_id):
+                if (isinstance(message, dict) and "method" not in message
+                        and _id_matches(message, expected_id)):
                     matches.append(message)
             elif isinstance(message, dict):
                 last_message = message
         if expected_id is not None:
-            if len(matches) > 1:
-                raise MCPHttpError("MCP response must contain exactly one matching request id")
-            if not matches:
-                raise MCPHttpError(
-                    f"MCP SSE response had no matching message for matching request id {expected_id!r}"
-                )
-            return matches[0]
+            return _select_message(matches, expected_id)
         if last_message is None:
             return {}
         return last_message
@@ -241,7 +290,13 @@ class MCPHttpClient:
                 break
         return b"".join(chunks).decode("utf-8", "replace")
 
-    def _post(self, payload: dict, *, expected_id: Any = None) -> dict:
+    def _post(
+        self,
+        payload: dict,
+        *,
+        expected_id: Any = None,
+        dispatch: bool = True,
+    ) -> dict:
         with self._lock:
             if self.session_invalid:
                 raise MCPSessionError(
@@ -268,7 +323,13 @@ class MCPHttpClient:
                 raise MCPHttpError("MCP response exceeds size limit")
             if status >= 400:
                 self._raise_http_error(status, body)
-            return _decode_body(body, expected_id=expected_id)
+            if not dispatch:
+                return _decode_body(body, expected_id=expected_id)
+            if not body.strip():
+                return {}
+            messages = _decode_messages(body)
+            self._dispatch_protocol_messages(messages)
+            return _select_message(messages, expected_id)
 
         body_bytes = dumps_bytes(payload)
         try:
@@ -289,7 +350,9 @@ class MCPHttpClient:
                     self._raise_http_error(status, self._read_error_detail(response))
                 content_type = (response.headers.get("Content-Type") or "").lower()
                 if "text/event-stream" in content_type and hasattr(response, "iter_lines"):
-                    return self._read_sse_stream(response, expected_id=expected_id)
+                    return self._read_sse_stream(
+                        response, expected_id=expected_id, dispatch=dispatch
+                    )
                 try:
                     raw = read_bounded_bytes(response, max_bytes=self.maximum)
                 except ValueError as exc:
@@ -300,7 +363,14 @@ class MCPHttpClient:
             with self._lock:
                 self.session_invalid = True
             raise MCPSessionError(f"MCP session invalidated: {exc}") from exc
-        return _decode_body(raw.decode("utf-8", "replace"), expected_id=expected_id)
+        decoded = raw.decode("utf-8", "replace")
+        if not dispatch:
+            return _decode_body(decoded, expected_id=expected_id)
+        if not decoded.strip():
+            return {}
+        messages = _decode_messages(decoded)
+        self._dispatch_protocol_messages(messages)
+        return _select_message(messages, expected_id)
 
     def request(self, method: str, params: dict | None = None) -> dict:
         with self._lock:
@@ -330,11 +400,10 @@ class MCPHttpClient:
         with self._lock:
             self.session_invalid = False
             self.session_id = ""
-            result = self.request("initialize", {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "oi-agent", "version": "1.0"},
-            })
+            self.negotiated_protocol_version = None
+            result = self._record_initialize_result(
+                self.request("initialize", self._initialize_params())
+            )
             self.notify("notifications/initialized")
             return result
 

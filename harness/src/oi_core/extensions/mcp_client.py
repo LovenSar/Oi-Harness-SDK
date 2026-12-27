@@ -17,7 +17,11 @@ from collections.abc import Mapping
 
 from .mcp_errors import MCPError, MCPSessionError
 from .mcp_http import MCPHttpClient
-from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from .mcp_lifecycle import (
+    ConnectionLifecycle,
+    ConnectionUnavailable,
+    MCPProtocolMethodsMixin,
+)
 from .mcp_sdk import MCPInProcessClient
 from .mcp_sse import MCPSseClient
 from .mcp_ws import MCPWebSocketClient
@@ -32,11 +36,16 @@ _STDERR_MAX_LINES = 40
 _STDERR_MAX_BYTES = 4096
 
 
-class MCPClient:
+class MCPClient(MCPProtocolMethodsMixin):
     def __init__(self, command: list[str], timeout: float = 10.0, env: dict | None = None,
                  *, max_pending_requests: int = 32,
                  maximum_message_chars: int = 1_000_000,
-                 lifecycle: ConnectionLifecycle | None = None):
+                 lifecycle: ConnectionLifecycle | None = None,
+                 client_capabilities: dict | None = None,
+                 client_info: dict | None = None,
+                 protocol_version: str | None = None,
+                 notification_handler=None,
+                 request_handler=None):
         if not command:
             raise ValueError("MCP command is required")
         if type(max_pending_requests) is not int or not 1 <= max_pending_requests <= 256:
@@ -63,6 +72,13 @@ class MCPClient:
         self._started = False
         self.session_invalid = False
         self.lifecycle = lifecycle or ConnectionLifecycle()
+        self._configure_protocol(
+            client_capabilities=client_capabilities,
+            client_info=client_info,
+            protocol_version=protocol_version,
+            notification_handler=notification_handler,
+            request_handler=request_handler,
+        )
 
     @property
     def connection_state(self):
@@ -284,11 +300,9 @@ class MCPClient:
         if self.session_invalid:
             self.close()
             self.session_invalid = False
-        result = self.request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "oi-agent", "version": "1.0"},
-        })
+        result = self._record_initialize_result(
+            self.request("initialize", self._initialize_params())
+        )
         self.notify("notifications/initialized")
         return result
 
@@ -448,9 +462,19 @@ def open_mcp_client(config: Mapping, *, lifecycle: ConnectionLifecycle | None = 
     token = str(config.get("token") or "")
     headers = config.get("headers")
     maximum = config.get("maximum")
+    protocol_kwargs = {
+        "client_capabilities": config.get("client_capabilities"),
+        "client_info": config.get("client_info"),
+        "protocol_version": config.get("protocol_version"),
+        "notification_handler": config.get("notification_handler"),
+        "request_handler": config.get("request_handler"),
+    }
 
     def _http_kwargs() -> dict:
-        kwargs: dict = {"token": token, "timeout": timeout, "headers": headers}
+        kwargs: dict = {
+            "token": token, "timeout": timeout, "headers": headers,
+            **protocol_kwargs,
+        }
         if maximum is not None:
             kwargs["maximum"] = maximum
         return kwargs
@@ -459,12 +483,13 @@ def open_mcp_client(config: Mapping, *, lifecycle: ConnectionLifecycle | None = 
         if not command:
             raise ValueError("MCP transport 'stdio' requires command")
         return MCPClient(list(command), timeout=float(config.get("timeout", 10)),
-                         env=config.get("env"), lifecycle=lifecycle)
+                         env=config.get("env"), lifecycle=lifecycle,
+                         **protocol_kwargs)
 
     if transport == "sdk" or handler is not None:
         if handler is None:
             raise ValueError("MCP transport 'sdk' requires handler")
-        return MCPInProcessClient(handler, lifecycle=lifecycle)
+        return MCPInProcessClient(handler, lifecycle=lifecycle, **protocol_kwargs)
 
     if transport in ("http", "streamable"):
         if not url:
@@ -499,5 +524,6 @@ def open_mcp_client(config: Mapping, *, lifecycle: ConnectionLifecycle | None = 
     if command:
         return MCPClient(list(command),
                          timeout=float(config.get("timeout", 10)),
-                         env=config.get("env"), lifecycle=lifecycle)
+                         env=config.get("env"), lifecycle=lifecycle,
+                         **protocol_kwargs)
     raise ValueError("MCP config needs url or command")

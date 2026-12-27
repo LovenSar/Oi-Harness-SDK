@@ -18,7 +18,11 @@ from collections.abc import Mapping
 from typing import Any, Callable
 
 from .mcp_errors import MCPError
-from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from .mcp_lifecycle import (
+    ConnectionLifecycle,
+    ConnectionUnavailable,
+    MCPProtocolMethodsMixin,
+)
 
 _METHODS = ("initialize", "tools/list", "tools/call")
 
@@ -27,11 +31,16 @@ class MCPInProcessError(MCPError):
     """The in-process handler returned an unusable result."""
 
 
-class MCPInProcessClient:
+class MCPInProcessClient(MCPProtocolMethodsMixin):
     """Minimal in-process MCP client: initialize, list, call, close."""
 
     def __init__(self, handler: Any, *,
-                 lifecycle: ConnectionLifecycle | None = None):
+                 lifecycle: ConnectionLifecycle | None = None,
+                 client_capabilities: dict | None = None,
+                 client_info: dict | None = None,
+                 protocol_version: str | None = None,
+                 notification_handler=None,
+                 request_handler=None):
         if handler is None:
             raise ValueError("MCP SDK handler is required")
         self._handler = handler
@@ -41,6 +50,13 @@ class MCPInProcessClient:
         self.session_invalid = False
         self._lock = threading.RLock()
         self.lifecycle = lifecycle or ConnectionLifecycle()
+        self._configure_protocol(
+            client_capabilities=client_capabilities,
+            client_info=client_info,
+            protocol_version=protocol_version,
+            notification_handler=notification_handler,
+            request_handler=request_handler,
+        )
 
     @property
     def connection_state(self):
@@ -57,14 +73,20 @@ class MCPInProcessClient:
         result = fn(params)
         return result if isinstance(result, dict) else {}
 
+    def request(self, method: str, params: dict | None = None) -> dict:
+        return self._invoke(method, params or {})
+
+    def notify(self, method: str, params: dict | None = None) -> None:
+        fn = self._resolve(method)
+        if callable(fn):
+            fn(params or {})
+
     def _initialize_raw(self) -> dict:
         with self._lock:
             self.session_invalid = False
-        return self._invoke("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "oi-agent", "version": "1.0"},
-        })
+        return self._record_initialize_result(
+            self.request("initialize", self._initialize_params())
+        )
 
     def initialize(self) -> dict:
         try:

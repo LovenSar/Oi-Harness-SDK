@@ -20,7 +20,11 @@ from typing import Any
 from ..transport import dumps, loads
 from .mcp_errors import MCPError, MCPSessionError
 from .mcp_http import _id_matches
-from .mcp_lifecycle import ConnectionLifecycle, ConnectionUnavailable
+from .mcp_lifecycle import (
+    ConnectionLifecycle,
+    ConnectionUnavailable,
+    MCPProtocolMethodsMixin,
+)
 
 _DEFAULT_MAXIMUM = 8 * 1024 * 1024
 
@@ -29,14 +33,19 @@ class MCPWebSocketError(MCPError):
     """The WebSocket MCP endpoint returned an unusable response."""
 
 
-class MCPWebSocketClient:
+class MCPWebSocketClient(MCPProtocolMethodsMixin):
     """Minimal WebSocket MCP client: initialize, list, call, close."""
 
     def __init__(self, url: str, token: str = "", timeout: float = 60,
                  maximum: int = _DEFAULT_MAXIMUM, *,
                  headers: Mapping[str, str] | None = None,
                  transport: Any = None,
-                 lifecycle: ConnectionLifecycle | None = None):
+                 lifecycle: ConnectionLifecycle | None = None,
+                 client_capabilities: Mapping | None = None,
+                 client_info: Mapping | None = None,
+                 protocol_version: str | None = None,
+                 notification_handler=None,
+                 request_handler=None):
         if not isinstance(url, str) or not url.startswith(("ws://", "wss://")):
             raise ValueError("MCP url must be a ws(s) URL")
         if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
@@ -55,6 +64,13 @@ class MCPWebSocketClient:
         self.session_invalid = False
         self._lock = threading.RLock()
         self.lifecycle = lifecycle or ConnectionLifecycle()
+        self._configure_protocol(
+            client_capabilities=client_capabilities,
+            client_info=client_info,
+            protocol_version=protocol_version,
+            notification_handler=notification_handler,
+            request_handler=request_handler,
+        )
 
     @property
     def connection_state(self):
@@ -72,6 +88,8 @@ class MCPWebSocketClient:
         headers.update(self.headers)
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
+        if self.negotiated_protocol_version:
+            headers["MCP-Protocol-Version"] = self.negotiated_protocol_version
         return headers
 
     def _connect_websocket(self) -> Any:
@@ -158,9 +176,10 @@ class MCPWebSocketClient:
     def _read_response(self, expected_id: int) -> dict:
         while True:
             message = self._read_one()
-            if "id" not in message or "method" in message:
-                # Server-initiated notification or request: this client
-                # subscribes to neither, so it is skipped without blocking.
+            if "method" in message:
+                self._dispatch_protocol_message(message)
+                continue
+            if "id" not in message:
                 continue
             if _id_matches(message, expected_id):
                 return message
@@ -197,11 +216,10 @@ class MCPWebSocketClient:
     def _initialize_raw(self) -> dict:
         with self._lock:
             self.session_invalid = False
-        result = self.request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "oi-agent", "version": "1.0"},
-        })
+            self.negotiated_protocol_version = None
+        result = self._record_initialize_result(
+            self.request("initialize", self._initialize_params())
+        )
         self.notify("notifications/initialized")
         return result
 
