@@ -628,11 +628,14 @@ WORKER_VIEW_JS = r"""
     if (logs) logs.hidden = name !== 'logs';
     const state = $('view-state');
     if (state) state.hidden = name !== 'state';
+    const files = $('view-files');
+    if (files) files.hidden = name !== 'files';
     if (name === 'trajectory' && typeof trajectorySchedule === 'function') {
       trajectorySchedule(0);
     }
     if (name === 'logs') renderLogs();
     if (name === 'state') renderState();
+    if (name === 'files' && typeof loadFileTree === 'function') loadFileTree('.', 1);
     if (name === 'chat') renderWorkerChat();
   }
   window.oiSetView = setView;

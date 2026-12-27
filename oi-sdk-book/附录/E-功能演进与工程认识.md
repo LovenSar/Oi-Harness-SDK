@@ -404,4 +404,15 @@
 - **消融证据**　离线契约覆盖正常树、500项上限、有限深度、读取截断、新建、正确哈希覆盖、错误哈希409、越界路径、符号链接越界（环境不支持时跳过）、journal保护、写入关闭、session mismatch和`file_saved`；新增测试首轮为`6 passed`。
 - **适用边界**　**已实现**　后端公共方法、三个HTTP端点、会话绑定、哈希冲突保护和离线测试。**未实现**　前端编辑器、diff/合并界面和真实浏览器压力测试；本条也未证明真实网络抖动、并发外部写入或模型运行期间的浏览器交互性能。
 
+### 2026-12-27　Web文件视图如何避免旧会话响应污染编辑器？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [视图切换](../../harness/tools/web_chat/page_worker.py) · [页面样式](../../harness/tools/web_chat/page_theme.py) · [前端回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　后端文件契约已经具备，但页面没有文件树、正文编辑和条件保存入口；文件请求若跨会话或乱序返回，可能把旧内容写入当前编辑器。
+- **原有认识**　可以在文件视图另起一套切换与请求逻辑，保存冲突也可直接重新读取覆盖当前文本。
+- **新增认识**　现有 `setView`、`resetView` 和 `cancelPendingViewRequests` 已经是视图生命周期边界；文件请求应复用这些边界，并同时检查请求序号、当前会话和响应 `session_id`。409 `file_conflict` 必须保留本地文本，等待用户显式重新加载。
+- **设计决策**　在 `page.py` 增加 `files` 视图和最小文件状态机，在 `page_worker.py` 扩展既有 `setView`，在 `page_theme.py` 增加树与编辑器样式；GET/POST 均携带当前 `activeHistorySession`，使用 `AbortController` 取消旧请求，SSE `file_saved` 只按 session/path 更新 sha 或提示，不读取正文。
+- **消融证据**　Node 页面行为回归覆盖文件端点标记、`session_id`、请求取消与旧响应丢弃、冲突不覆盖本地文本和保存后 sha 更新；删除请求序号或取消步骤会使对应断言失败。后端接口未改动，复用上一提交的契约。
+- **适用边界**　当前证据是页面脚本 Node harness 和静态/定向检查；未覆盖真实浏览器布局、真实网络断线、目录多级交互和并发外部写入下的用户体验。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

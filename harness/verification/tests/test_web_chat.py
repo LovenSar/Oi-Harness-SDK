@@ -561,6 +561,64 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_script_files_use_session_abort_and_conflict_safe_save(self):
+        self._assert_page_action(r"""
+  activeHistorySession = 'files-session';
+  const calls = [];
+  globalThis.fetch = (url, options) => {
+    calls.push({url, options});
+    if (url.startsWith('/api/files?')) return Promise.resolve({ok: true, status: 200,
+      json: async () => ({session_id: 'files-session', items: [{path: 'src/main.py', type: 'file'}]})});
+    if (url.startsWith('/api/file?')) return Promise.resolve({ok: true, status: 200,
+      json: async () => ({session_id: 'files-session', path: 'src/main.py', content: 'local', sha256: 'sha-old'})});
+    if (url === '/api/file') return Promise.resolve({ok: true, status: 200,
+      json: async () => ({session_id: 'files-session', path: 'src/main.py', sha256: 'sha-new'})});
+    throw new Error('unexpected fetch: ' + url);
+  };
+  await loadFileTree('.', 1);
+  if (!calls[0].url.includes('session_id=files-session') || !fileRequestSeq
+      || !document.getElementById('file-tree').textContent.includes('src/main.py')) {
+    throw new Error('file tree did not use the active session or render relative items');
+  }
+  await loadFile('src/main.py');
+  const editor = document.getElementById('file-editor');
+  if (editor.value !== 'local' || currentFileSha !== 'sha-old'
+      || !calls[1].url.includes('session_id=files-session')) throw new Error('file read failed');
+  editor.value = 'edited';
+  await saveFile();
+  if (currentFileSha !== 'sha-new' || !calls[2].options.body.includes('expected_sha256')
+      || !calls[2].options.body.includes('"session_id":"files-session"')) throw new Error('save payload failed');
+  onEvent({data: JSON.stringify({kind: 'file_saved', session_id: 'other',
+    path: 'src/main.py', sha256: 'wrong'})});
+  if (currentFileSha !== 'sha-new') throw new Error('foreign file_saved event changed sha');
+  onEvent({data: JSON.stringify({kind: 'file_saved', session_id: 'files-session',
+    path: 'src/main.py', sha256: 'sha-event'})});
+  if (currentFileSha !== 'sha-event') throw new Error('matching file_saved event did not update sha');
+  globalThis.fetch = async (url) => {
+    if (url === '/api/file') return {ok: false, status: 409, json: async () => ({
+      code: 'file_conflict', session_id: 'files-session', current_sha256: 'sha-external'})};
+    throw new Error('unexpected conflict fetch: ' + url);
+  };
+  editor.value = 'keep-local';
+  await saveFile();
+  if (editor.value !== 'keep-local' || !document.getElementById('file-conflict').textContent.includes('外部修改')) {
+    throw new Error('conflict overwrote local text or omitted reload guidance');
+  }
+  const pending = [];
+  globalThis.fetch = (url, options) => new Promise((resolve) => pending.push({url, options, resolve}));
+  const first = loadFile('src/old.py');
+  const firstCall = pending.shift();
+  const second = loadFile('src/new.py');
+  const secondCall = pending.shift();
+  if (!firstCall.options.signal.aborted) throw new Error('stale file request was not aborted');
+  firstCall.resolve({ok: true, status: 200, json: async () => ({
+    session_id: 'files-session', path: 'src/old.py', content: 'stale', sha256: 'stale'})});
+  secondCall.resolve({ok: true, status: 200, json: async () => ({
+    session_id: 'files-session', path: 'src/new.py', content: 'fresh', sha256: 'fresh'})});
+  await Promise.all([first, second]);
+  if (editor.value !== 'fresh' || currentFilePath !== 'src/new.py') throw new Error('stale response won');
+""")
+
     def test_page_script_sse_reconnect_keeps_prefix_and_resumes_cursor(self):
         self._assert_page_action(r"""
   const urls = [];
@@ -716,7 +774,8 @@ class PageTests(unittest.TestCase):
     def test_page_has_chat_events_logs_and_sse(self):
         for marker in ("事件", "日志", "发送", "EventSource", "/api/chat", "思考过程",
                        'id="target-btn"', 'id="view-tabs"', "/api/subagent/cancel",
-                       "session-path", "sessionCopyText", "复制 session"):
+                       "session-path", "sessionCopyText", "复制 session", 'data-view="files"',
+                       'id="file-tree"', 'id="file-editor"', '/api/files', '/api/file'):
             self.assertIn(marker, PAGE)
 
     def test_page_restores_full_history_without_dropping_raw_parts(self):

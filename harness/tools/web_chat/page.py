@@ -113,6 +113,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
       <button data-view="trajectory" role="tab" aria-selected="false">轨迹</button>
       <button data-view="logs" role="tab" aria-selected="false">日志</button>
       <button data-view="state" role="tab" aria-selected="false">状态</button>
+      <button data-view="files" role="tab" aria-selected="false">文件</button>
       <button id="target-stop" class="target-stop" type="button" hidden>停止</button>
     </div>
     <div class="view" id="view-chat">
@@ -130,6 +131,20 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
       <div class="pane-body" id="view-logs-body" hidden></div>
     </div>
     <div class="view" id="view-state" hidden><div class="pane-body"><pre id="state-json"></pre><div id="view-state-body" hidden></div></div></div>
+    <div class="view" id="view-files" hidden>
+      <div class="files-toolbar">
+        <button id="file-refresh" type="button">刷新</button>
+        <span id="file-path" class="muted">未选择文件</span>
+        <span id="file-sha" class="file-sha muted">sha256: —</span>
+        <button id="file-save" class="primary" type="button" disabled>保存</button>
+        <button id="file-reload" type="button" disabled>重新加载</button>
+      </div>
+      <div id="file-conflict" class="file-conflict" role="alert" hidden></div>
+      <div class="files-layout">
+        <div id="file-tree" class="file-tree" aria-label="文件树"></div>
+        <textarea id="file-editor" class="file-editor" spellcheck="false" aria-label="文件正文" disabled></textarea>
+      </div>
+    </div>
     <div id="statusbar">
       <div class="speed-wrap">
         <button class="stat stat-button" id="metric-speed" type="button" title="点击查看性能趋势">
@@ -249,8 +264,13 @@ let historyRequestSeq = 0;
 let historyAbortController = null;
 let switchRequestSeq = 0;
 let switchAbortController = null;
+let fileRequestSeq = 0;
+let fileAbortController = null;
 let activeHistorySession = '';
 let draftOwner = '';
+let currentFilePath = '';
+let currentFileSha = '';
+let fileTreePath = '.';
 const drafts = new Map();
 function rememberDraft() {
   if (draftOwner) drafts.set(draftOwner, input.value);
@@ -262,6 +282,150 @@ function applyDraft(sessionId) {
   input.value = drafts.get(id) || '';
   input.style.height = 'auto';
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
+}
+
+function currentFileSession() {
+  return String(activeHistorySession || (sessionsData && sessionsData.active) || '');
+}
+function fileResponseCurrent(seq, expected, data) {
+  return seq === fileRequestSeq && expected === currentFileSession()
+    && String(data && data.session_id || '') === expected;
+}
+function setFileMessage(text, visible) {
+  const box = document.getElementById('file-conflict');
+  if (!box) return;
+  box.textContent = text || '';
+  box.hidden = !visible;
+}
+function updateFileMeta(path, sha) {
+  currentFilePath = String(path || '');
+  currentFileSha = String(sha || '');
+  const pathEl = document.getElementById('file-path');
+  const shaEl = document.getElementById('file-sha');
+  if (pathEl) pathEl.textContent = currentFilePath || '未选择文件';
+  if (shaEl) shaEl.textContent = 'sha256: ' + (currentFileSha || '—');
+}
+function renderFileTree(items) {
+  const tree = document.getElementById('file-tree');
+  if (!tree) return;
+  tree.textContent = '';
+  (Array.isArray(items) ? items : []).forEach((item) => {
+    if (!item || !item.path) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'file-tree-item ' + (item.type === 'directory' ? 'directory' : 'file');
+    button.dataset.path = String(item.path);
+    button.dataset.type = String(item.type || 'file');
+    button.textContent = String(item.path);
+    if (item.type === 'directory') {
+      button.onclick = () => loadFileTree(item.path, 1);
+    } else {
+      button.onclick = () => loadFile(item.path);
+    }
+    tree.appendChild(button);
+  });
+  if (!tree.childElementCount) tree.appendChild(el('div', 'empty', '没有可显示的文件。'));
+}
+async function loadFileTree(path, depth) {
+  const expected = currentFileSession();
+  if (!expected) return;
+  const seq = ++fileRequestSeq;
+  if (fileAbortController) fileAbortController.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  fileAbortController = controller;
+  fileTreePath = String(path || '.');
+  try {
+    const query = new URLSearchParams({path: fileTreePath, depth: String(depth === undefined ? 1 : depth), session_id: expected});
+    const response = await fetch('/api/files?' + query.toString(), {
+      cache: 'no-store', signal: controller ? controller.signal : undefined
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!fileResponseCurrent(seq, expected, data)) return;
+    if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+    renderFileTree(data.items);
+  } catch (error) {
+    if (seq !== fileRequestSeq || (error && error.name === 'AbortError')) return;
+    setFileMessage('文件树加载失败：' + (error.message || String(error)), true);
+  } finally {
+    if (fileAbortController === controller) fileAbortController = null;
+  }
+}
+async function loadFile(path) {
+  const expected = currentFileSession();
+  if (!expected) return;
+  const seq = ++fileRequestSeq;
+  if (fileAbortController) fileAbortController.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  fileAbortController = controller;
+  setFileMessage('', false);
+  try {
+    const query = new URLSearchParams({path: String(path || ''), session_id: expected});
+    const response = await fetch('/api/file?' + query.toString(), {
+      cache: 'no-store', signal: controller ? controller.signal : undefined
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!fileResponseCurrent(seq, expected, data)) return;
+    if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+    const editor = document.getElementById('file-editor');
+    if (editor) { editor.value = String(data.content || ''); editor.disabled = false; }
+    updateFileMeta(data.path, data.sha256);
+    const save = document.getElementById('file-save');
+    const reload = document.getElementById('file-reload');
+    if (save) save.disabled = false;
+    if (reload) reload.disabled = false;
+  } catch (error) {
+    if (seq !== fileRequestSeq || (error && error.name === 'AbortError')) return;
+    setFileMessage('文件读取失败：' + (error.message || String(error)), true);
+  } finally {
+    if (fileAbortController === controller) fileAbortController = null;
+  }
+}
+async function saveFile() {
+  const expected = currentFileSession();
+  const editor = document.getElementById('file-editor');
+  if (!expected || !currentFilePath || !editor) return;
+  const seq = ++fileRequestSeq;
+  if (fileAbortController) fileAbortController.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  fileAbortController = controller;
+  try {
+    const response = await fetch('/api/file', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: currentFilePath, content: editor.value,
+        expected_sha256: currentFileSha, session_id: expected}),
+      signal: controller ? controller.signal : undefined
+    });
+    const data = await response.json().catch(() => ({}));
+    if (seq !== fileRequestSeq || String(data.session_id || '') !== expected
+        || expected !== currentFileSession()) return;
+    if (response.status === 409 && data.code === 'file_conflict') {
+      setFileMessage('文件已被外部修改，请重新加载后再保存。', true);
+      return;
+    }
+    if (!response.ok) { setFileMessage('保存失败：' + (data.error || ('HTTP ' + response.status)), true); return; }
+    updateFileMeta(data.path || currentFilePath, data.sha256);
+    setFileMessage('已保存。', true);
+  } catch (error) {
+    if (seq !== fileRequestSeq || (error && error.name === 'AbortError')) return;
+    setFileMessage('保存失败：' + (error.message || String(error)), true);
+  } finally {
+    if (fileAbortController === controller) fileAbortController = null;
+  }
+}
+function resetFileView() {
+  fileRequestSeq += 1;
+  if (fileAbortController) { fileAbortController.abort(); fileAbortController = null; }
+  currentFilePath = ''; currentFileSha = ''; fileTreePath = '.';
+  const editor = document.getElementById('file-editor');
+  if (editor) { editor.value = ''; editor.disabled = true; }
+  updateFileMeta('', '');
+  setFileMessage('', false);
+  const save = document.getElementById('file-save');
+  const reload = document.getElementById('file-reload');
+  if (save) save.disabled = true;
+  if (reload) reload.disabled = true;
+  const tree = document.getElementById('file-tree');
+  if (tree) tree.textContent = '';
 }
 let streamCursor = '';
 let gapRecoveryInProgress = false;
@@ -996,6 +1160,7 @@ async function loadFullHistory(fallbackMessages, fallbackTotal, expectedSession)
 function cancelPendingViewRequests() {
   stateRequestSeq += 1;
   historyRequestSeq += 1;
+  fileRequestSeq += 1;
   if (stateAbortController) {
     stateAbortController.abort();
     stateAbortController = null;
@@ -1004,8 +1169,13 @@ function cancelPendingViewRequests() {
     historyAbortController.abort();
     historyAbortController = null;
   }
+  if (fileAbortController) {
+    fileAbortController.abort();
+    fileAbortController = null;
+  }
 }
 function resetView() {
+  resetFileView();
   chat.innerHTML = '';
   eventsPane.innerHTML = '';
   delete eventsPane.dataset.seeded;
@@ -1941,6 +2111,14 @@ function onEvent(event) {
       seconds: data.seconds, error: data.error}, data.ts);
     refresh();
   }
+  else if (kind === 'file_saved') {
+    const eventSession = String(data.session_id || '');
+    const eventPath = String(data.path || '');
+    if (eventSession === currentFileSession() && eventPath === currentFilePath) {
+      if (data.sha256) updateFileMeta(currentFilePath, data.sha256);
+      setFileMessage('文件已由当前会话保存。', true);
+    }
+  }
   else if (kind === 'stop_requested') {
     stopping = true;
     syncComposeAction();
@@ -2246,6 +2424,11 @@ document.getElementById('pf-cancel').onclick = hideProviderForm;
 document.getElementById('pf-save').onclick = saveProvider;
 document.getElementById('new-session').onclick = newSession;
 document.getElementById('clear-history').onclick = clearHistory;
+document.getElementById('file-refresh').onclick = () => loadFileTree(fileTreePath, 1);
+document.getElementById('file-save').onclick = saveFile;
+document.getElementById('file-reload').onclick = () => {
+  if (currentFilePath) loadFile(currentFilePath);
+};
 
 async function init() {
   const data = await refresh();
