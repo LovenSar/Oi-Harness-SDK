@@ -111,4 +111,3 @@ class WebGoalTaskAdapter:
         return GoalDecision(
             stop=True, status="paused", phase="verification",
             next_action="verify", reason="runtime_skipped", verified=False)
-
