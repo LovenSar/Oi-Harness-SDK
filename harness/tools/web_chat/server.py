@@ -154,7 +154,8 @@ GOAL_EVENT_KINDS = frozenset({
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
     "beat_count", "generation", "checkpoint_ref", "evidence_refs", "owner",
-    "run_id", "reason", "can_resume", "execution",
+    "run_id", "reason", "can_resume", "execution", "task_id", "task_status",
+    "task_generation",
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
@@ -625,6 +626,12 @@ class ChatSession:
         goal["can_resume"] = bool(goal.get("can_resume"))
         execution = goal.get("execution")
         goal["execution"] = execution if isinstance(execution, dict) else None
+        goal["task_id"] = str(goal.get("task_id") or "")
+        goal["task_status"] = str(goal.get("task_status") or "")
+        raw_task_generation = goal.get("task_generation")
+        goal["task_generation"] = (
+            int(raw_task_generation) if type(raw_task_generation) is int
+            and raw_task_generation >= 1 else None)
         if (str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES
                 and str(goal.get("status") or "") != "paused"):
             goal.update(
@@ -658,6 +665,12 @@ class ChatSession:
         goal["can_resume"] = bool(goal.get("can_resume"))
         if not isinstance(goal.get("execution"), dict):
             goal["execution"] = None
+        goal["task_id"] = str(goal.get("task_id") or "")
+        goal["task_status"] = str(goal.get("task_status") or "")
+        raw_task_generation = goal.get("task_generation")
+        goal["task_generation"] = (
+            int(raw_task_generation) if type(raw_task_generation) is int
+            and raw_task_generation >= 1 else None)
         return goal
 
     def _goal_snapshot_locked(self) -> dict[str, Any]:
@@ -780,6 +793,9 @@ class ChatSession:
                 "reason": "",
                 "can_resume": False,
                 "execution": execution,
+                "task_id": "",
+                "task_status": "",
+                "task_generation": None,
             }
         self._publish_goal_state()
         accepted, error = self._start_durable_goal(prompt)
@@ -874,6 +890,14 @@ class ChatSession:
             self._goal.update(
                 status=goal_status, phase=phase, next_action=next_action,
                 reason=reason, can_resume=can_resume,
+                beat_count=int(result.get("beat_count") or self._goal.get("beat_count") or 0),
+                checkpoint_ref=str(result.get("checkpoint_ref") or self._goal.get("checkpoint_ref") or ""),
+                task_id=str(result.get("task_id") or self._goal.get("task_id") or ""),
+                task_status=str(result.get("task_status") or self._goal.get("task_status") or ""),
+                task_generation=(
+                    int(result["generation"]) if type(result.get("generation")) is int
+                    and result["generation"] >= 1 else self._goal.get("task_generation")
+                ),
                 run_id=str(result.get("run_id") or self._goal.get("run_id") or ""),
             )
             if status == "needs_reconciliation":

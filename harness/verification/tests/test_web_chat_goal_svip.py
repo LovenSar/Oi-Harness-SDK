@@ -236,6 +236,10 @@ class GoalWebContractTests(unittest.TestCase):
                 goal = session.goal_snapshot()["goal"]
                 self.assertEqual(goal["status"], "paused")
                 self.assertEqual(goal["reason"], "awaiting_verification")
+                self.assertEqual(goal["beat_count"], 1)
+                self.assertEqual(goal["task_status"], "running")
+                self.assertEqual(goal["task_generation"], 1)
+                self.assertTrue(goal["task_id"].startswith("web-goal-task:"))
                 self.assertTrue((Path(tmp) / "journal" / "goal-state.json").is_file())
                 task = session.store.task_by_request(
                     session.session_id,

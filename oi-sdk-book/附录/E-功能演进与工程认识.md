@@ -1056,3 +1056,13 @@
 - **安全消融**　同一工具任务在`max_attempts=2`下五次均进入`budget_exceeded/request_attempts`，每次已出现两次工具调用。把预算提高到6后，模型追加`list_dir`和`bash`，五次均因未授权副作用进入`waiting_approval`。这说明预算和审批边界都在真实链路中生效。
 - **设计结论**　Web Goal当前可以把真实SVIP、工具事件、审批停机、预算停机、SQLite task和Goal暂停状态放到同一条可追溯链路。工具成功仍需确定性验收器才能转成Goal完成。
 - **适用边界**　本批次只验证单个只读工具和审批边界，未覆盖多工具并行、工程师路径隔离、跨模型缓存接管和人工验收后的completed状态。原始日志只保存在`_temp`，未进入提交。
+
+### 2026-12-28　Web Goal投影是否会落后于Durable状态
+
+定位　[Web Goal投影](../../harness/tools/web_chat/server.py) · [Durable结果](../../harness/src/oi_core/goal_durable.py) · [投影回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　真实SVIP运行中，`goal-state.json`已经有beat、checkpoint和task绑定，但Web`goal.json`仍保留旧的零值投影。进程崩溃或重启后，这种错位会掩盖真正的恢复位置。
+- **复用与位置取舍**　复用`DurableGoalRunner._result`的公开字段，在Web桥接完成处一次性回填，不读取runtime原始工具输出，也不建立第二份task账本。
+- **设计决策**　Web Goal投影新增`task_id`、`task_status`和`task_generation`，并同步Durable返回的beat、checkpoint和task绑定。字段严格做类型归一化，缺失值保持安全空值。
+- **消融证据**　未同步时真实摘要对应的两份JSON出现beat_count和checkpoint差异。同步后Fake runtime回归能从`goal.json`复算同一beat和task generation。Goal、Web和持久化回归共83项通过，架构检查7/7通过。
+- **适用边界**　这是投影一致性修复，不是跨文件事务。若进程在Durable写入和Web投影之间崩溃，下一步仍需用启动时对账和显式`needs_reconciliation`处理残留差异。
