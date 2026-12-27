@@ -69,3 +69,12 @@ JSON 中每个配置给出逐次重复、数值中位数、成功率、终态计
 - 默认 3 次重复的中位数只能压低本机噪声，不能构成统计显著性结论。
 - `capabilities` 的摘要注入发生在上下文窗口适配路径内；关闭 `compaction`
   时该副作用不会出现，因此两个因子存在结构性交互。
+
+## 意图稀疏三臂离线夹具
+
+```powershell
+$env:PYTHONPATH = "harness/src"
+python -m harness.verification.bench.intent_sparsity --out _temp/intent-sparsity
+```
+
+该夹具固定同一授权工程的四个小闭环，比较`full_intent`、`necessary_projection`和`wrong_delete`三臂。结果记录小闭环完成率、合并正确率、工具成功率、隐私泄漏、安全属性保持、估算输入Token和拒答分类。它是离线确定性证据，不代表真实SVIP模型性能。真实服务批次必须另行记录模型、Prompt档案、预算、Token、耗时和原始日志。

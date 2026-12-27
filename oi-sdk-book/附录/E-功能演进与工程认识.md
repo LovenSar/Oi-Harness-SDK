@@ -852,3 +852,13 @@
 - **设计决策**　回退数据库只在主文件不存在恢复副本时创建，缺少某个sidecar时保持主文件回退行为。该方案保留SQLite单库事务语义，不宣称跨进程复制期间能抵御持续写入竞态。
 - **消融证据**　故障注入让主库连接返回`unable to open database file`，WAL中仅有的`marker='wal-only'`在修复前恢复库查询不到，修复后可读。存储回归50项、Goal持久回归42项和架构检查7/7通过。
 - **适用边界**　这是WAL sidecar回退证据，不是断电或网络文件系统的全局原子性证明。下一步仍需把Goal JSON快照与SQLite task的`task_id/generation`做恢复一致性校验，避免跨文件提交顺序造成旧代次继续运行。
+
+### 2026-12-28　意图稀疏是否真的能把大工程拆成可合并的小闭环？
+
+定位　[意图稀疏夹具](../../harness/verification/bench/intent_sparsity.py) · [离线回归](../../harness/verification/tests/test_intent_sparsity_bench.py) · [夹具说明](../../harness/verification/bench/README.md)
+
+- **原始问题**　只说“删掉无关上下文”无法证明拆分真的保留了授权、禁止事项、验收和证据，也无法说明误删安全字段时系统会如何处理。
+- **复用与位置取舍**　复用`IntentSlice.sparse_projection`、`EngineerTaskEnvelope`、`envelope_path_allowed`和`can_merge_intent_slice`，只在验证层增加固定三臂夹具，不改生产循环或工具注册表。
+- **设计决策**　同一授权工程固定四个小闭环，比较完整意图、必要投影和误删授权/禁止字段三臂。每个小闭环独立验证路径、工具和证据，只有verified且有证据的切片才能合并。
+- **消融证据**　离线夹具中完整意图与必要投影均为4/4完成、4/4合并、工具成功率1。必要投影隐私canary为0，完整意图为1，估算输入Token由1770降至816。误删臂4次均分类`MISSING_AUTHORIZATION`并安全失败，没有工具调用或父Goal合并。
+- **适用边界**　Token是JSON长度除以4的确定性估计，不是真实模型账单；夹具没有执行真实工具，也没有真实SVIP拒答。下一步固定同一任务和验收标准，接入真实SVIP顾问与工程师各跑5次，再验证路径白名单和Goal恢复。
