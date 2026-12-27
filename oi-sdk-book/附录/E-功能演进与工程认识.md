@@ -932,3 +932,13 @@
 - **设计决策**　初始运行同时合并`max_attempts`和`max_tokens`。恢复时再次把快照上限与外部上限取最小值，已使用计数原样保留。没有任何上限时保持`request_budget=None`。
 - **消融证据**　`GoalSpec.max_tokens=None`且外部`max_tokens=1`时，适配器收到1 token上限并以`budget_exhausted/model_tokens`终止。快照上限10、恢复外部上限4时，适配器只收到4且在达到上限后终止。`test_goal_durable.py`61项、运行时预算15项、TaskDriver22项加4个子测试、架构检查7/7通过。
 - **适用边界**　尚未用真实provider测量外部Goal预算，只证明SDK预算对象和恢复门的强制关系。快照已使用Token已经超过新的外部上限时保持原有计数语义，未新增截断或回退策略。
+
+### 2026-12-28　配置Goal预算时能否被旧适配器绕过？
+
+定位　[DurableGoalRunner预算门](../../harness/src/oi_core/goal_durable.py) · [预算回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　运行时预算对象虽然会在符合签名的适配器中生效，但旧适配器若不声明`request_budget`，此前仍会被构造并执行，正数Token上限因此可能被静默绕过。
+- **复用与位置取舍**　复用已有`RequestAttemptBudget`和`_accepts_request_budget`反射检查，把约束放在Goal到TaskAdapter的共同装配入口，不新造运行时代理或事后拦截器。
+- **设计决策**　只要Goal或外部任务预算形成非空预算，适配器必须显式接受`request_budget`，否则在构造runtime前失败并写入`adapter_error`。没有预算时保持旧适配器兼容，已有预算适配器继续收到同一个对象。
+- **消融证据**　带`max_tokens=1`的普通旧适配器构造次数为0且不执行runtime，结果为`failed/adapter_error`；无预算的同一旧适配器仍完成并执行一次；预算适配器原有预算耗尽回归保持通过。定向Goal、运行时预算和TaskDriver共100项、架构检查7/7通过。
+- **适用边界**　这是SDK装配层失败闭锁，不等于provider本身一定遵守Token上限。快照缺失累计用量和SQLite账本预算归一化仍需独立修复与验证。

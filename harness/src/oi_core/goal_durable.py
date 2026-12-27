@@ -244,7 +244,12 @@ class _GoalTaskBridge(TaskAdapter):
         }
         if self._accepts_resume_plan(self.goal_adapter):
             kwargs["resume_plan"] = resume_plan
-        if request_budget is not None and self._accepts_request_budget(self.goal_adapter):
+        if request_budget is not None:
+            if not self._accepts_request_budget(self.goal_adapter):
+                raise RuntimeError(
+                    "GoalAdapter.build_runtime must accept request_budget "
+                    "when a request budget is configured"
+                )
             kwargs["request_budget"] = request_budget
         # 不用捕获 TypeError 回退；适配器内部 TypeError 必须进入失败快照。
         self.runtime = self.goal_adapter.build_runtime(**kwargs)

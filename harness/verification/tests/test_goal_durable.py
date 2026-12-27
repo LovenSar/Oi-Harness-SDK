@@ -21,8 +21,10 @@ from adapters.ctf.tools import CTF_TOOL_SPECS
 class _Runtime:
     def __init__(self, value: str = "result") -> None:
         self.value = value
+        self.run_count = 0
 
     def run(self) -> str:
+        self.run_count += 1
         return self.value
 
 
@@ -43,6 +45,7 @@ class _Adapter:
         self.fail_build = fail_build
         self.build_count = 0
         self.resume_plans = []
+        self.runtime = None
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
                       resume_plan=None):
@@ -50,7 +53,8 @@ class _Adapter:
         self.resume_plans.append(resume_plan)
         if self.fail_build:
             raise RuntimeError("synthetic adapter failure")
-        return _Runtime()
+        self.runtime = _Runtime()
+        return self.runtime
 
     def handle_result(self, result):
         return self.decisions.pop(0)
@@ -61,7 +65,7 @@ class _Adapter:
 
 class _ExhaustedAdapter(_Adapter):
     def build_runtime(self, *, cancel_event=None, goal_context=None,
-                      resume_plan=None):
+                      resume_plan=None, request_budget=None):
         self.build_count += 1
         self.resume_plans.append(resume_plan)
         return _ExhaustedRuntime()
@@ -235,6 +239,32 @@ def test_shared_request_budget_exhaustion_sets_failed_task(
     assert result["status"] == "budget_exhausted"
     assert result["reason"] == "model_tokens"
     assert runtime_store.get_task("task-1")["status"] == "failed"
+
+
+def test_positive_token_budget_rejects_legacy_adapter_before_runtime_run(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter, max_tokens=1)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "adapter_error"
+    assert adapter.build_count == 0
+    assert adapter.runtime is None
+
+
+def test_legacy_adapter_without_budget_still_completes(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "completed"
+    assert adapter.build_count == 1
+    assert adapter.runtime is not None
+    assert adapter.runtime.run_count == 1
 
 
 def test_external_task_budget_token_limit_reaches_runtime(
