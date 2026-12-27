@@ -514,6 +514,9 @@ class ChatSession:
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
+        # One Goal engineer beat may bind a different adapter. Hooks and
+        # cancellation must observe that adapter while the run is live.
+        self._active_runtime_adapter: Any | None = None
         self._reconcile_goal_projection()
         self._attach_log_handler()
         if self.store is not None:
@@ -1158,6 +1161,7 @@ class ChatSession:
                 with self.lock:
                     self.busy = False
                     self._run_started = 0.0
+                    self._active_runtime_adapter = None
                     self.active_run_id = ""
                 self._publish_goal_state()
 
@@ -1464,7 +1468,10 @@ class ChatSession:
         error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "")
         finish_reason = str(getattr(response, "finish_reason", "") or "")
         blocked = bool(getattr(response, "blocked", False))
-        request_messages = getattr(self.adapter, "last_request_messages", []) or []
+        active_adapter = (self._active_runtime_adapter
+                          if self._active_runtime_adapter is not None
+                          else self.adapter)
+        request_messages = getattr(active_adapter, "last_request_messages", []) or []
         if request_messages:
             self.hub.publish(
                 "model_request",
@@ -1985,7 +1992,10 @@ class ChatSession:
             self.cancel_event.set()
             self.status = "cancelling"
             run_id = self.active_run_id
-        interrupt = getattr(self.adapter, "interrupt", None)
+        active_adapter = (self._active_runtime_adapter
+                          if self._active_runtime_adapter is not None
+                          else self.adapter)
+        interrupt = getattr(active_adapter, "interrupt", None)
         if callable(interrupt):
             try:
                 interrupt()
@@ -2117,7 +2127,28 @@ class ChatSession:
     def _runtime(self, messages: list[dict[str, Any]], *, journal: Any = None,
                  start_messages: Any = (), policy: Any = None,
                  start_input_id: str | None = None, skills=(),
-                 request_budget: Any = None) -> AgentRuntime:
+                 request_budget: Any = None,
+                 adapter: Any | None = None) -> AgentRuntime:
+        runtime_adapter = adapter if adapter is not None else self.adapter
+        self._active_runtime_adapter = runtime_adapter
+        runtime_model_capabilities = self.capabilities
+        runtime_context_window = self.context_window
+        runtime_compact_budget = self.compact_budget
+        if runtime_adapter is not self.adapter:
+            # A target model must not inherit the parent's catalog snapshot.
+            # Without an independently discovered target capability, let the
+            # kernel use adapter defaults instead of asserting the source
+            # model's context window and limits.
+            runtime_model_capabilities = adapter_capabilities(
+                runtime_adapter, refresh=False)
+            declared_window = advertised_window(runtime_model_capabilities)
+            if declared_window is not None:
+                runtime_context_window = declared_window
+                runtime_compact_budget = min(
+                    self._budget_override or declared_window, declared_window)
+            else:
+                runtime_context_window = None
+                runtime_compact_budget = None
         hooks = RuntimeHooks(on_event=self._on_event,
                              on_response=self._on_response,
                              on_stop=self._on_stop,
@@ -2130,14 +2161,14 @@ class ChatSession:
             deadline = time.monotonic() + max(
                 0.0, self.run_deadline_epoch - time.time())
         return AgentRuntime(
-            self.adapter, self.executor, messages,
+            runtime_adapter, self.executor, messages,
             tool_specs=self._runtime_tool_specs, skills=skills,
             capabilities=self._domain_capabilities(),
             hooks=hooks,
             session_id=self.session_id,
             max_turns=0,
-            context_window_tokens=self.context_window,
-            compact_budget_tokens=self.compact_budget,
+            context_window_tokens=runtime_context_window,
+            compact_budget_tokens=runtime_compact_budget,
             policy=policy or self.policy,
             workspace=str(self.workspace),
             journal=journal,
@@ -2149,12 +2180,12 @@ class ChatSession:
             request_budget=request_budget,
             reasoning_effort=(self.reasoning_effort
                               if self.reasoning_effort not in {"", "auto"} else None),
-            model_capabilities=self.capabilities,
+            model_capabilities=runtime_model_capabilities,
             intent_arbitrator=self.intent_arbitrator,
             max_arbitrations=self.max_arbitrations,
             auto_compact=LlmAutoCompactor(
-                self.adapter.complete,
-                complete_with_context=self.adapter.complete_with_context),
+                runtime_adapter.complete,
+                complete_with_context=runtime_adapter.complete_with_context),
         )
 
     def _run_once(self, user_text: str, input_id: str = "", skills=()) -> None:
@@ -2249,6 +2280,7 @@ class ChatSession:
                 with self.lock:
                     self.busy = False
                     self._run_started = 0.0
+                    self._active_runtime_adapter = None
                     if self.active_run_id == run_id:
                         self.active_run_id = ""
                 if input_id and self.store is not None:

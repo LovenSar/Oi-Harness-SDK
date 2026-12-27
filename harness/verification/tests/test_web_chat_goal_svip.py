@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from oi_core.contracts import ModelResponse, PromptProfile
+from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from oi_core.goal import GoalContractBundle
 from oi_core.intent_contract import IntentSlice
@@ -234,6 +235,138 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(len(session.runtime_messages), 1)
         self.assertIn("task-web", session.runtime_messages[0]["content"])
         self.assertNotIn("GLOBAL GOAL", json.dumps(session.runtime_messages))
+
+    def test_context_handoff_routes_one_engineer_beat_to_target_model(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-web",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="gpt-6.3-astra",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="b" * 64,
+            handoff_mode="sparse_projection",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="advisor context threshold reached",
+        )
+        bundle = GoalContractBundle(
+            base.intent_slice, base.engineer_envelope, handoff)
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1",
+            model="deepseek-v4.1-flash-1214",
+            api_key="test-only-placeholder",
+            max_output_tokens=777,
+            stream=False,
+            reasoning_effort="medium",
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+            adapter = parent
+
+            def _runtime(self, messages, **kwargs):
+                self.runtime_messages = messages
+                self.runtime_kwargs = kwargs
+                return type("Runtime", (), {"run_id": "run-handoff"})()
+
+        session = _RecordingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=bundle)
+        bridge.build_runtime(engineer_context='{"task_id":"task-web"}')
+        routed = session.runtime_kwargs.get("adapter")
+        self.assertIsInstance(routed, OpenAIChatAdapter)
+        self.assertEqual(routed.model, "gpt-6.3-astra")
+        self.assertEqual(routed.base_url, parent.base_url)
+        self.assertEqual(routed.api_key, parent.api_key)
+        self.assertEqual(routed.output_token_limit, parent.output_token_limit)
+        self.assertEqual(parent.model, "deepseek-v4.1-flash-1214")
+
+    def test_context_handoff_does_not_rebuild_same_model_or_unbound_runtime(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1",
+            model="deepseek-v4.1-flash-1214",
+            api_key="test-only-placeholder",
+            stream=False,
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+            adapter = parent
+
+            def _runtime(self, messages, **kwargs):
+                self.runtime_kwargs = kwargs
+                return type("Runtime", (), {"run_id": "run-boundary"})()
+
+        base = self._bundle()
+        same_model_handoff = ContextHandoff(
+            handoff_id="handoff-same",
+            source_provider="svip",
+            source_model_id=parent.model,
+            target_provider="svip",
+            target_model_id=parent.model,
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="c" * 64,
+            handoff_mode="sparse_projection",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="same model replay",
+        )
+        session = _RecordingSession()
+        WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=GoalContractBundle(
+                base.intent_slice, base.engineer_envelope, same_model_handoff),
+        ).build_runtime(engineer_context="{}")
+        self.assertNotIn("adapter", session.runtime_kwargs)
+
+        session = _RecordingSession()
+        WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="engineer prompt",
+        ).build_runtime(goal_context="{}")
+        self.assertNotIn("adapter", session.runtime_kwargs)
+
+    def test_stop_run_interrupts_active_handoff_adapter(self):
+        class _Interruptable(_FakeModel):
+            def __init__(self):
+                super().__init__()
+                self.interrupted = False
+
+            def interrupt(self):
+                self.interrupted = True
+                return True
+
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                use_journal=False)
+            try:
+                target = _Interruptable()
+                session._active_runtime_adapter = target
+                session.busy = True
+                session.active_run_id = "run-handoff"
+                self.assertTrue(session.stop_run()["ok"])
+                self.assertTrue(target.interrupted)
+            finally:
+                session.close()
 
     def test_bundle_verifier_evidence_becomes_binary_grade_for_completion(self):
         with TemporaryDirectory() as tmp:

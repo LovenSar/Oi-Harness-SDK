@@ -9,6 +9,8 @@ from oi_core.contracts import RunStatus
 from oi_core.engineer_envelope import BinaryGrade, BinaryScore, evidence_ref_satisfies
 from oi_core.goal import GoalContractBundle, GoalDecision
 
+from .model import OpenAIChatAdapter
+
 
 class WebGoalTaskAdapter:
     """Adapt one Web Chat Goal beat to the existing AgentRuntime.
@@ -36,6 +38,32 @@ class WebGoalTaskAdapter:
         self.session_id = str(session.session_id)
         self.task_id = f"web-goal-task:{self.session_id}:{goal_id}"
         self.request_id = f"web-goal-request:{self.session_id}:{goal_id}"
+
+    def _handoff_adapter(self) -> Any | None:
+        """Build a target-model adapter only for a compatible OpenAI parent."""
+        bundle = self.contract_bundle
+        handoff = getattr(bundle, "context_handoff", None)
+        target_model = str(getattr(handoff, "target_model_id", "") or "").strip()
+        parent = getattr(self.session, "adapter", None)
+        if not target_model or not isinstance(parent, OpenAIChatAdapter):
+            return None
+        if target_model == str(getattr(parent, "model", "") or "").strip():
+            return None
+        # Import lazily because ``server`` imports this bridge while defining
+        # ``WEB_TOOL_SPECS``.
+        from .server import WEB_TOOL_SPECS
+        adapter = OpenAIChatAdapter(
+            base_url=getattr(parent, "base_url", None),
+            model=target_model,
+            api_key=getattr(parent, "api_key", None),
+            timeout=getattr(parent, "timeout", None),
+            max_output_tokens=getattr(parent, "_configured_output_limit", None),
+            max_attempts=getattr(parent, "max_attempts", None),
+            stream=getattr(parent, "stream", None),
+            reasoning_effort=getattr(parent, "reasoning_effort", None),
+            tool_specs=WEB_TOOL_SPECS,
+        )
+        return adapter
 
     def task_budget(self) -> Mapping[str, Any]:
         return dict(self._budget)
@@ -66,14 +94,17 @@ class WebGoalTaskAdapter:
         text = self.prompt if self._first_beat else (
             "继续当前Goal闭环。只处理尚未完成的当前步骤，并保留可核验的工具证据。"
         )
-        runtime = self.session._runtime(
-            messages,
-            journal=self.session.store,
-            start_messages=({"role": "user", "content": text},),
-            start_input_id=None,
-            skills=(),
-            request_budget=request_budget,
-        )
+        runtime_kwargs = {
+            "journal": self.session.store,
+            "start_messages": ({"role": "user", "content": text},),
+            "start_input_id": None,
+            "skills": (),
+            "request_budget": request_budget,
+        }
+        runtime_adapter = self._handoff_adapter()
+        if runtime_adapter is not None:
+            runtime_kwargs["adapter"] = runtime_adapter
+        runtime = self.session._runtime(messages, **runtime_kwargs)
         self._first_beat = False
         self._last_run_id = str(getattr(runtime, "run_id", "") or "")
         self._started_at = time.monotonic()
