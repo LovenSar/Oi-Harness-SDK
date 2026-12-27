@@ -27,6 +27,7 @@ import ipaddress
 import inspect
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -37,11 +38,12 @@ from collections import deque
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from oi_core.capabilities import DomainCapabilities, default_capabilities
+from oi_core.contracts import PromptProfile
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
@@ -149,7 +151,7 @@ GOAL_EVENT_KINDS = frozenset({
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
     "beat_count", "generation", "checkpoint_ref", "evidence_refs", "owner",
-    "run_id", "reason", "can_resume",
+    "run_id", "reason", "can_resume", "execution",
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
@@ -318,6 +320,7 @@ class ChatSession:
                  system_prompt: str | None = None,
                  run_deadline_epoch: float | None = None,
                  domain: str | None = None,
+                 prompt_profile: PromptProfile | None = None,
                  on_model_change: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -329,12 +332,16 @@ class ChatSession:
         self.hub = EventHub()
         self.session_id = session_id
         self._on_model_change = on_model_change
+        if prompt_profile is not None and not isinstance(prompt_profile, PromptProfile):
+            raise TypeError("prompt_profile must be a PromptProfile or None")
+        self.prompt_profile = prompt_profile
         svip = resolve_svip_config() if adapter is None else {
             "base_url": "", "model": "", "api_key": "", "source": "none",
         }
         adapter_base_url = str(base_url or "").strip() or svip["base_url"] or None
         adapter_model = str(model or "").strip() or svip["model"] or None
         self._svip_api_key = svip["api_key"]
+        self._provider_source = str(svip.get("source") or "none")
         self.journal_dir = self.workspace / "journal"
         self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
                       if use_journal else None)
@@ -611,6 +618,8 @@ class ChatSession:
         goal["generation"] = int(goal.get("generation") or 0)
         goal["evidence_refs"] = [str(item) for item in goal.get("evidence_refs") or []]
         goal["can_resume"] = bool(goal.get("can_resume"))
+        execution = goal.get("execution")
+        goal["execution"] = execution if isinstance(execution, dict) else None
         if str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES:
             goal.update(
                 status="recovery_required", phase="recovery",
@@ -641,6 +650,8 @@ class ChatSession:
         goal["generation"] = int(goal.get("generation") or 0)
         goal["evidence_refs"] = [str(item) for item in goal.get("evidence_refs") or []]
         goal["can_resume"] = bool(goal.get("can_resume"))
+        if not isinstance(goal.get("execution"), dict):
+            goal["execution"] = None
         return goal
 
     def _goal_snapshot_locked(self) -> dict[str, Any]:
@@ -693,6 +704,44 @@ class ChatSession:
     def _goal_error(message: str, code: str = "invalid_goal") -> dict[str, Any]:
         return {"ok": False, "error": message, "error_code": code}
 
+    def _goal_execution_snapshot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Build a secret-free execution projection for a Goal snapshot."""
+        raw_budget = payload.get("budget")
+        if raw_budget is None:
+            raw_budget = {}
+        if not isinstance(raw_budget, Mapping):
+            raise ValueError("budget must be an object")
+        budget: dict[str, int | float] = {}
+        for key in ("max_tokens", "max_attempts"):
+            value = raw_budget.get(key)
+            if value is None:
+                continue
+            if type(value) is not int or value < 0:
+                raise ValueError(f"budget.{key} must be a non-negative integer")
+            budget[key] = value
+        deadline = raw_budget.get("deadline")
+        if deadline is not None:
+            if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+                raise ValueError("budget.deadline must be a finite number")
+            if not math.isfinite(float(deadline)):
+                raise ValueError("budget.deadline must be a finite number")
+            budget["deadline"] = float(deadline)
+        profile = self.prompt_profile
+        raw_profile = payload.get("prompt_profile")
+        if raw_profile is not None:
+            try:
+                profile = PromptProfile.from_dict(raw_profile)
+            except Exception as exc:
+                raise ValueError(f"invalid prompt_profile: {exc}") from exc
+        return {
+            "provider_source": self._provider_source,
+            "model": str(getattr(self.adapter, "model", "") or ""),
+            "prompt_profile": (profile.to_dict() if profile is not None else None),
+            "profile_status": "configured" if profile is not None else "missing",
+            "budget": budget,
+            "budget_enforced": False,
+        }
+
     def _goal_start(self, payload: dict[str, Any]) -> dict[str, Any]:
         objective = str(payload.get("objective") or "").strip()
         acceptance = str(payload.get("acceptance") or "").strip()
@@ -700,6 +749,10 @@ class ChatSession:
             return self._goal_error("objective and acceptance are required", "missing_fields")
         prompt = str(payload.get("prompt") or "").strip() or objective
         owner = str(payload.get("owner") or "user").strip() or "user"
+        try:
+            execution = self._goal_execution_snapshot(payload)
+        except ValueError as exc:
+            return self._goal_error(str(exc), "invalid_execution")
         with self.lock:
             if self.busy:
                 return self._goal_error("a run is active", "busy")
@@ -720,6 +773,7 @@ class ChatSession:
                 "run_id": "",
                 "reason": "",
                 "can_resume": False,
+                "execution": execution,
             }
         self._publish_goal_state()
         try:

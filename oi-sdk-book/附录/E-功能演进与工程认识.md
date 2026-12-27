@@ -985,3 +985,13 @@
 - **消融证据**　删除状态映射时同一回归会把预算和对账状态重新吞成`failed`。保留映射后，两个状态及其原因、阶段和Goal事件均可从Hub快照复算。Web Goal、持久化和基础Web测试共104项通过，2项跳过，4个子测试通过，架构检查7/7通过。
 - **适用边界**　Web Goal仍未绑定`DurableGoalRunner`，真实SVIP请求也尚未经过`/api/goal`进入Goal账本。本次只闭合Web状态可观测性，后续需要继续完成共享Goal控制链和真实SVIP五次恢复验证。
 - **执行说明**　本轮先尝试由Codex CLI落笔，执行器长时间无产出，未形成文件修改。随后依据只读审计和现有备份完成同范围最小补丁，并独立复核测试。
+
+### 2026-12-28　Web Goal是否记录了可复核的执行配置
+
+定位　[harness/tools/web_chat/server.py](../../harness/tools/web_chat/server.py) · [Web Goal回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　真实SVIP普通会话虽然能请求成功，但Web Goal快照只保存目标和运行状态，无法判断模型来源、Prompt profile是否配置以及请求预算是否进入了Goal证据面。
+- **复用与位置取舍**　复用已有`PromptProfile`契约和`goal.json`有界投影，在`ChatSession`构造和Goal启动的共同入口生成`execution`对象，不把base URL、API key或原始上下文写入快照。
+- **设计决策**　`execution`只保存provider来源、模型名、Prompt profile序列化值、profile状态、白名单预算字段和`budget_enforced`标记。当前Web普通路径尚未接入`DurableGoalRunner`，所以预算标记保持为false，避免把配置记录冒充强制执行。
+- **消融证据**　移除execution投影时，Goal JSON无法复算profile和预算。保留后，配置、哈希和预算可从HTTP返回与goal.json重建，密钥字符串不会进入快照。Web Goal、持久化和基础Web测试共105项通过，2项跳过，4个子测试通过。
+- **适用边界**　这一步只证明配置证据投影，不证明预算已强制，也不证明真实SVIP请求已经经过DurableGoalRunner。下一步仍需接入薄TaskAdapter桥接和真实五次/api/goal验证。

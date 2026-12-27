@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from oi_core.contracts import ModelResponse
+from oi_core.contracts import ModelResponse, PromptProfile
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
 from harness.tools.web_chat.server import ChatSession, EventHub, serve
@@ -168,6 +168,39 @@ class SvitConfigTests(unittest.TestCase):
 
 
 class GoalWebContractTests(unittest.TestCase):
+    def test_goal_execution_projection_is_secret_free_and_recoverable(self):
+        profile = PromptProfile(
+            prompt_id="model_prompt.deepseek.structured",
+            prompt_version="1",
+            model_id="svip-model",
+            task_types=("web_goal",),
+            template_sha256="0" * 64,
+        )
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor(),
+                                  prompt_profile=profile)
+            try:
+                result = session.goal_action({
+                    "action": "start", "objective": "objective",
+                    "acceptance": "acceptance", "budget": {
+                        "max_tokens": 128, "max_attempts": 2,
+                    },
+                })
+                self.assertTrue(result["ok"])
+                execution = result["goal"]["execution"]
+                self.assertEqual(execution["profile_status"], "configured")
+                self.assertEqual(execution["prompt_profile"], profile.to_dict())
+                self.assertEqual(execution["budget"], {
+                    "max_tokens": 128, "max_attempts": 2})
+                self.assertFalse(execution["budget_enforced"])
+                goal_json = (Path(tmp) / "journal" / "goal.json").read_text(
+                    encoding="utf-8")
+                self.assertNotIn("api_key", goal_json)
+                self.assertNotIn("svip-secret", goal_json)
+            finally:
+                session.close()
+
     def test_goal_actions_and_regular_chat_are_observable_over_http(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel("pong"),
