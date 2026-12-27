@@ -349,4 +349,37 @@
 - **消融证据**　定向Web会话与提供商测试在提交前 `35 passed`，`git diff --check` 和目标模块编译通过。会话级模型隔离包装在同一轮审查中撤回，未把未验证行为混入提交。
 - **适用边界**　该变更只证明提供商布局的迁移和隐私边界，不证明多会话模型隔离、重启后按会话恢复或模型缓存命中率；这些仍需独立设计与测试。
 
+### 2026-12-27　有界 Web SSE 发生断档时如何恢复？
+
+定位　[Web事件流服务](../../harness/tools/web_chat/server.py) · [前端事件处理](../../harness/tools/web_chat/page.py) · [定向回归](../../harness/verification/tests/test_web_chat.py) · 提交 [1944746](https://github.com/LovenSar/Oi-Harness-SDK/commit/1944746ac57ee1a4e3706e0e13e25d923a3be4fa)
+
+- **原始问题**　**事实**　有界事件环会淘汰旧事件，过期 cursor 仍可能建立 SSE 连接却没有明确缺口信号。**推断**　前端若继续接收或静默跳过，当前画面可能与事件历史不一致。
+- **原有认识**　**事实**　已有 cursor、generation 重连和历史接口。**推断**　重连到当前流即可覆盖断档，未把窗口淘汰视为需要恢复的协议状态。
+- **新增认识**　**事实**　服务端在 cursor 落后于保留窗口时发出 `event_gap`，带 `requested_cursor`、`oldest_sequence`、`current_sequence` 和 `recovery=history_reload`；前端只启动一次完整历史重载，成功后用新 cursor 重连；generation 不同的 cursor 关闭缺口检测。**推断**　前端不能再静默丢事件，跨 generation 不会把正常重启误报成缺口；恢复失败会显示错误并保留当前画面。
+- **设计决策**　把缺口定义为 SSE 事件契约，而不是让客户端猜测序号；用恢复进行中标记抑制重复恢复，历史成功后才切换流，失败只更新日志和状态，不清空已有画面。
+- **消融证据**　`test_web_chat.py` 定向记录为 `75 passed, 2 skipped`；新增用例覆盖一次性历史恢复、恢复失败可见、真实窗口缺口事件以及缺口后的保留事件重放。
+- **适用边界**　**事实**　覆盖 bounded EventHub、HTTP SSE 和页面恢复脚本。**未验证假设**　尚未证明真实网络断线、乱序或重复事件、跨多次 generation 的长时间恢复都能保持一致，也未测真实模型任务的画面恢复率或耗时。
+
+### 2026-12-27　四类运行时 Hook 能否在真实触发点留下事件？
+
+定位　[Hook扩展](../../harness/src/oi_core/extensions/hooks.py) · [运行时触发点](../../harness/src/oi_core/engine/adapters.py) · [循环与工具触发](../../harness/src/oi_core/engine/loop.py) · [定向回归](../../harness/verification/tests/test_hooks_b10_b12.py) · [插槽回归](../../harness/verification/tests/test_hook_slots.py) · 提交 [74c8e35](https://github.com/LovenSar/Oi-Harness-SDK/commit/74c8e3530962418293e37119bd771d92f42ba856)
+
+- **原始问题**　**事实**　工具批次结束、权限拒绝、停止失败和中断这四类运行时结果没有全部在真实触发点形成对应 Hook 事件。**推断**　只检查插槽名称或兼容导出，可能把“能注册”误判成“运行时可观测”。
+- **原有认识**　**事实**　已有通用 Hook 接口和部分事件。**推断**　补齐事件名称或用一个通用停止事件代替细分结果，就足以覆盖审计需要。
+- **新增认识**　**事实**　真实运行时现在分别派发 `post_tool_batch`、`permission_denied`、`stop_failure`、`interrupt`，并传递结构化上下文；测试同时检查插槽和触发路径。**推断**　Hook 的语义由实际副作用发生的位置决定，不能只由注册表或测试替身推断。
+- **设计决策**　保留兼容导出，集中定义结构化上下文，在工具批次、权限判定、停止失败和中断的最近触发点派发各自事件；不把子代理或团队运行时的装配伪装成已完成。
+- **消融证据**　`test_hooks_b10_b12.py` 与 `test_hook_slots.py` 定向回归为 `23 passed`、`37 subtests passed`，覆盖四个事件的插槽、上下文和真实触发断言。
+- **适用边界**　**事实**　当前证据覆盖主运行时的离线触发路径。**未完成**　subagent/team 运行时装配仍未完成，因此不能据此声称子代理、团队或跨进程运行已继承四类事件；真实模型任务中的触发频率也未测量。
+
+### 2026-12-27　MCP 协议层能否统一处理协商和服务端消息？
+
+定位　[MCP生命周期与方法](../../harness/src/oi_core/extensions/mcp_lifecycle.py) · [HTTP/SSE/WS传输](../../harness/src/oi_core/extensions/mcp_http.py) · [协议回归](../../harness/verification/tests/test_mcp_protocol.py) · 提交 [b9706e7](https://github.com/LovenSar/Oi-Harness-SDK/commit/b9706e7c6581311ca7cf852224139549fc3066e1)
+
+- **原始问题**　**事实**　原有 MCP 客户端主要覆盖初始化、工具列表和调用，协议版本协商、服务端通知及服务端请求在不同传输上的处理不完整。**推断**　只要请求响应能返回，忽略服务端消息也不会影响协议边界。
+- **原有认识**　**事实**　HTTP、SSE、WebSocket 和 stdio 各自维护最小请求路径。**推断**　把新增方法分别补到各传输实现即可，不需要共享生命周期和分派语义。
+- **新增认识**　**事实**　能力注入和版本协商已统一，HTTP、SSE、WS 可分派 notification/request；方法面覆盖 `resources`、`prompts`、`completion`、`ping` 和 `cancel`。**推断**　服务端消息必须进入统一分派层，传输层只负责解码、发送和连接生命周期。
+- **设计决策**　复用协议生命周期混入层注入 client capabilities、client info 和 protocol version，协商后发送 `MCP-Protocol-Version`；各传输复用通知与请求处理器，并保留原有工具调用入口。
+- **消融证据**　提交验收记录为 66 项定向测试通过，覆盖版本头、HTTP/SSE/WS 消息分派、resources、prompts、completion、ping 和 cancel 的协议路径。
+- **适用边界**　**事实**　stdio 服务端消息、OAuth、tasks、elicitation 以及完整 resources 订阅流未覆盖。**未验证假设**　不能把当前协议层测试外推为完整 MCP 生态兼容，也未证明长连接重连、认证刷新或订阅生命周期在真实服务端上无缺口。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
