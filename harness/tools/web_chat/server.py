@@ -376,7 +376,7 @@ class ChatSession:
         # 避免外层 timeout 直接截断进程导致状态与摘要丢失。
         self.run_deadline_epoch = (float(run_deadline_epoch)
                                    if run_deadline_epoch is not None else None)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.busy = False
         self.thread: threading.Thread | None = None
         # The kernel checks this at every turn/tool boundary. A fresh event is

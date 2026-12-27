@@ -599,6 +599,17 @@
 - **消融证据**　基线用普通 `threading.Thread` 新建线程读取该 `ContextVar`，结果为空字符串；修复后的 `SessionTests.test_start_run_propagates_session_log_context_to_thread` 通过生产 `ChatSession.start_run` 线程入口读取到该会话 `session_id`，并向 `oi_core` 写日志，日志只出现在该会话 Hub，不出现在同进程的另一个会话 Hub。
 - **适用边界**　证据覆盖同一进程内由 `ChatSession.start_run` 创建的后台线程和挂载到 `oi_core` 的 Web Chat 日志 handler；直接调用 `_run_once` 仍依赖其现有 `set/reset`，其他自行创建且未使用该生产入口的线程、跨进程日志及其他 logger 未覆盖。
 
+### 2026-12-27　持锁日志回调会不会触发 ChatSession 自锁？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [会话回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　**事实**　`ChatSession.lock` 使用普通 `threading.Lock`，`HubLogHandler.emit` 在 `SESSION_LOG_CONTEXT` 匹配后同步调用 `_locked_run_id`；若同一线程已持有会话锁，读取 `run_id` 会再次获取同一把锁并卡住。**推断**　日志回调可以出现在持锁路径的同步调用栈中，因此这是潜在的同线程自锁。
+- **原有认识**　**事实**　普通锁可以覆盖现有会话状态的互斥访问，日志处理器只在读取活动运行标识时短暂加锁。**推断**　原有路径没有把持锁期间再次进入日志回调视为可达情况。
+- **新增认识**　**事实**　同一线程持有 `session.lock` 后直接调用匹配上下文的日志 handler，会进入 `_locked_run_id` 的再次加锁；普通 `Lock` 在该处超时，允许同线程重入的 `RLock` 可以继续完成并写入带预期 `run_id` 的 Hub 日志。
+- **设计决策**　只将 `ChatSession.lock` 改为 `threading.RLock`，保留 `_locked_run_id` 的锁内读取语义，不新增全局锁，不调整事件顺序，也不改其他锁。
+- **消融证据**　新增回归在线程中设置 `SESSION_LOG_CONTEXT`，先持有 `session.lock` 再调用 `session._log_handler.emit(logging.LogRecord(...))`；基线普通 `Lock` 在短超时内未完成，`RLock` 版本通过并在 Hub 中记录 `oi_core: locked log` 与 `run-lock`。未做性能对照，不能把该修复写成性能收益。
+- **适用边界**　证据覆盖同一进程、同一线程持锁并同步触发匹配日志回调的 ChatSession 路径；未覆盖跨线程锁竞争、跨进程日志、其他 handler 或真实远程模型调用，也未证明所有日志调用栈都不存在其他死锁。
+
 ### 2026-12-27　Web Chat 运行事件是否都带有 run_id？
 
 - **原始问题**　真实 HTTP/SSE 证据显示 `token`、`model_request`、`model_response`、`compaction` 和相关 `log` 事件缺少 `run_id`，页面无法稳定按运行代次关联它们。

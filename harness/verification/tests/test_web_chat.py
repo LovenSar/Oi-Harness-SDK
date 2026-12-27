@@ -1254,6 +1254,49 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(hub.snapshot()[-1]["run_id"], "run-test")
         handler.close()
 
+    def test_log_callback_reenters_session_lock_without_deadlock(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                use_journal=False, session_id="session-lock")
+            try:
+                handler = session._log_handler
+                self.assertIsNotNone(handler)
+                session.active_run_id = "run-lock"
+                lock_held = threading.Event()
+                completed = threading.Event()
+
+                def emit_while_locked() -> None:
+                    token = SESSION_LOG_CONTEXT.set(session.session_id)
+                    try:
+                        with session.lock:
+                            lock_held.set()
+                            handler.emit(logging.LogRecord(
+                                "oi_core", logging.INFO, __file__, 1,
+                                "locked log", (), None))
+                    finally:
+                        SESSION_LOG_CONTEXT.reset(token)
+                        completed.set()
+
+                thread = threading.Thread(
+                    target=emit_while_locked, daemon=True)
+                thread.start()
+                self.assertTrue(lock_held.wait(0.5))
+                self.assertTrue(
+                    completed.wait(0.5),
+                    "log callback blocked while ChatSession.lock was held")
+                thread.join(0.5)
+                self.assertFalse(thread.is_alive())
+                logs = [event for event in session.hub.snapshot()
+                        if event["kind"] == "log"]
+                self.assertTrue(
+                    any(event.get("message") == "oi_core: locked log"
+                        and event.get("run_id") == "run-lock"
+                        for event in logs),
+                    logs)
+            finally:
+                session.close()
+
     def test_session_log_handlers_are_isolated_and_detached_on_close(self):
         with _temp_dir() as tmp:
             first = ChatSession(Path(tmp) / "first", adapter=FakeModel(),
