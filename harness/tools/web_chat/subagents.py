@@ -277,7 +277,13 @@ class WebSubagentBridge:
         effective = SubagentRequest(
             task=request.task, label=child_id, max_turns=request.max_turns,
             max_request_attempts=request.max_request_attempts,
-            max_model_tokens=request.max_model_tokens)
+            max_model_tokens=request.max_model_tokens,
+            # Preserve trusted advisor-generated envelope metadata while the
+            # bridge assigns its run-scoped child id.  The public Web tool
+            # still cannot set these fields, so this does not widen dispatch
+            # authority.
+            role=request.role,
+            metadata=request.metadata)
         with self.session.lock:
             if self.session.cancel_event.is_set():
                 raise RuntimeError("parent run is cancelling")

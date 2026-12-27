@@ -434,6 +434,45 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         bridge.finish_run()
         self.assertEqual(bridge.result(future.child_id), ("unknown", None, ""))
 
+    def test_web_bridge_preserves_trusted_role_and_envelope_metadata(self):
+        captured = {}
+        session = SimpleNamespace(
+            session_id="web-session", hub=_Hub(), store=None,
+            lock=threading.Lock(), cancel_event=threading.Event())
+        bridge = WebSubagentBridge(session, tool_specs={}, executor=None,
+                                   max_children=1)
+
+        class Child:
+            @staticmethod
+            def run():
+                return _result(RunStatus.COMPLETED, "done", "run-envelope")
+
+        def build_child(_budget, child_id, request):
+            captured["child_id"] = child_id
+            captured["request"] = request
+            return ChildRuntime(Child(), f"session-{child_id}")
+
+        bridge._build_child = build_child
+        bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+        request = SubagentRequest(
+            task="scoped work", label="engineer", role="engineer",
+            metadata={
+                "goal_id": "goal-1",
+                "generation": 2,
+                "envelope_hash": "a" * 64,
+                "tool_allowlist": ["read_file"],
+                "path_allowlist": ["src/a.py"],
+            })
+
+        future = bridge.start(request)
+        receipt = future.result(timeout=2)
+        self.assertEqual(receipt.status, RunStatus.COMPLETED.value)
+        self.assertNotEqual(captured["child_id"], "engineer")
+        effective = captured["request"]
+        self.assertEqual(effective.role, "engineer")
+        self.assertEqual(dict(effective.metadata), dict(request.metadata))
+        bridge.finish_run()
+
     def test_web_launch_payload_keeps_automatic_compaction(self):
         """The spawned Web child must keep the parent's auto-compaction."""
         from harness.tools.web_chat.model import OpenAIChatAdapter

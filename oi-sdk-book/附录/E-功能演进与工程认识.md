@@ -1175,3 +1175,13 @@
 - **设计决策**　回退只接受有Goal ID、目标、验收、状态和非负计数器的结构。UI投影缺失或Goal节点损坏时可从Durable恢复。Durable JSON、类型或必需字段损坏时直接拒绝加载，不启动模型运行。已有Bundle缺失的`needs_reconciliation`闭锁优先级不变。
 - **消融证据**　移走`goal.json`时旧实现首帧为空。加入回退后能恢复Goal状态、checkpoint和证据引用。缺失缓存、损坏缓存、损坏Durable三类夹具与原有Web Goal回归共28项通过，架构检查7/7通过。
 - **适用边界**　此步保证重启后的当前快照可见，不提供跨进程历史事件回放。Goal SSE仍主要依赖内存EventHub，旧cursor的中间事件和SQLite与Goal JSON的跨文件原子提交仍未完成。
+
+### 2026-12-28　Web桥接是否会丢掉顾问下发的工程师边界
+
+定位　[Web子代理桥接](../../harness/tools/web_chat/subagents.py) · [桥接回归](../../harness/verification/tests/test_subagent_async_bridge.py)
+
+- **原始问题**　`engineer_subagent_request`已经把Goal、代次、Envelope哈希、工具白名单和路径白名单放入`SubagentRequest.metadata`，但Web桥接为分配子运行时ID重新构造请求时只复制任务和预算，导致这些受信边界在Web入口丢失。
+- **复用与位置取舍**　复用现有`SubagentRequest`的`role`和`metadata`字段，只修复`WebSubagentBridge._start`的请求复制，不新增Web工具参数、模型选择器、工具注册表或第二套权限状态机。
+- **设计决策**　桥接继续只接受内部装配的角色和元数据，公共`subagent`工具契约保持不变，避免用户直接写入角色、模型或路径白名单。子进程尚未消费这些字段前，不把透传写成已经完成权限强制。
+- **消融证据**　删除`role/metadata`复制时，Web子代理builder收到的角色为空且Envelope哈希、工具/路径白名单消失；保留复制后，回归能验证桥接层收到的角色、哈希和白名单元数据完整到达，子ID仍由桥接重新分配。相关桥接回归通过，未改变既有工具入口。
+- **适用边界**　当前只证明Web桥接不再丢失内部契约元数据。`RoleProfile`过滤、路径白名单接入文件工具、模型与Prompt档案绑定、真实Astra/Fable路由和多工程师并行仍未完成，不能据此宣称工程师已经被完全隔离。
