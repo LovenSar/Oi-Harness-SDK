@@ -392,6 +392,34 @@ class WebSubagentProcessTests(unittest.TestCase):
         self.assertEqual(policy.calls, [])
         self.assertEqual(executor.calls, [])
 
+    def test_engineer_path_allowlist_blocks_preflight_and_execution(self):
+        spec = ToolSpec("read_file", ("path",), read_only=True,
+                        effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        policy = _RecordingPolicy()
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "allowed.txt").write_text("ok", encoding="utf-8")
+            broker = ParentSubagentBroker(
+                child_id="child", session_id="child", workspace=str(root),
+                tool_specs={spec.name: spec}, executor=executor, policy=policy,
+                cancel_event=threading.Event(), journal=lambda: None,
+                path_allowlist=("allowed.txt",))
+
+            allowed = ToolCall("allowed", "read_file", {"path": "allowed.txt"})
+            preflight = broker("tool_preflight", self._tool_payload(
+                allowed, workspace=str(root)))
+            self.assertTrue(preflight["ok"])
+
+            denied = ToolCall("denied", "read_file", {"path": "secret.txt"})
+            denied_preflight = broker("tool_preflight", self._tool_payload(
+                denied, workspace=str(root)))
+            self.assertFalse(denied_preflight["ok"])
+            self.assertIn("outside the engineer allowlist",
+                          denied_preflight["error"])
+            self.assertEqual(executor.calls, [])
+            self.assertEqual(policy.calls, [])
+
     def test_cancel_after_side_effecting_handler_marks_result_unknown(self):
         cancel = threading.Event()
         spec = ToolSpec("write_file", ("path", "content"), effect=ToolEffect.WRITE)

@@ -43,18 +43,36 @@ def _apply_engineer_tool_allowlist(
     metadata = request.metadata
     if request.role != "engineer" or not isinstance(metadata, Mapping):
         return dict(specs)
-    if "tool_allowlist" not in metadata:
+    if "tool_allowlist" not in metadata and "path_allowlist" not in metadata:
         return dict(specs)
-    raw_allowlist = metadata["tool_allowlist"]
+    raw_allowlist = metadata.get("tool_allowlist", tuple(specs))
     if not isinstance(raw_allowlist, (list, tuple)) or any(
             not isinstance(name, str) or not name.strip()
             for name in raw_allowlist):
         raise ValueError("engineer tool_allowlist must contain non-empty names")
+    disallowed_tools = (frozenset({"bash", "job"})
+                        if "path_allowlist" in metadata else frozenset())
     profile = RoleProfile(
-        role="engineer", allowed_tools=frozenset(raw_allowlist),
+        role="engineer",
+        allowed_tools=frozenset(raw_allowlist) - disallowed_tools,
+        disallowed_tools=disallowed_tools,
         omit_context=True)
     names = filter_tools_for_profile(specs.keys(), profile)
     return {name: specs[name] for name in names}
+
+
+def _engineer_path_allowlist(request: SubagentRequest) -> tuple[str, ...] | None:
+    metadata = request.metadata
+    if request.role != "engineer" or not isinstance(metadata, Mapping):
+        return None
+    if "path_allowlist" not in metadata:
+        return None
+    raw_allowlist = metadata["path_allowlist"]
+    if not isinstance(raw_allowlist, (list, tuple)) or any(
+            not isinstance(path, str) or not path.strip()
+            for path in raw_allowlist):
+        raise ValueError("engineer path_allowlist must contain non-empty paths")
+    return tuple(raw_allowlist)
 
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
@@ -411,6 +429,7 @@ class WebSubagentBridge:
             policy=session.policy,
             cancel_event=request.cancel_event,
             journal=lambda: getattr(worker_ref.get("worker"), "journal", None),
+            path_allowlist=_engineer_path_allowlist(request),
         )
 
         def relay_worker_event(payload: Mapping[str, Any]) -> None:

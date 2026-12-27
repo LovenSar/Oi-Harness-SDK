@@ -1195,3 +1195,13 @@
 - **设计决策**　仅对内部`role="engineer"`且存在`tool_allowlist`的请求应用过滤。允许列表为空时得到空工具集，未列工具和子代理管理工具均不会进入payload。普通子代理请求保持原有工具集合。
 - **消融证据**　去掉过滤时`read_file`、`write_file`和`bash`都会进入worker；保留过滤后只剩Envelope允许的`read_file`。工程师Envelope、Web桥接和进程载荷回归43项通过，架构检查7/7通过。
 - **适用边界**　当前只完成工具集合的builder级过滤。`path_allowlist`尚未接入文件工具实际调用，模型与Prompt档案绑定、真实Astra/Fable路由、顾问异步调度和多工程师并行仍未完成。
+
+### 2026-12-28　工程师路径白名单能否阻止Web子进程越权读写
+
+定位　[路径判定契约](../../harness/src/oi_core/engineer_envelope.py) · [父子RPC Broker](../../harness/tools/subagent_process_broker.py) · [路径回归](../../harness/verification/tests/test_web_subagent_process.py)
+
+- **原始问题**　`EngineerTaskEnvelope`已有路径白名单纯函数，但Web子进程的父级Broker没有调用它。工具集合收窄后，工程师仍可能把`read_file`或`write_file`的`path`改成未授权文件。
+- **复用与位置取舍**　把现有工作区安全解析抽成`path_allowlist_allowed`，`envelope_path_allowed`继续调用它。Broker在工具预检、授权和执行三个入口共用同一检查，不复制路径解析规则，也不改WebToolExecutor的普通会话行为。
+- **设计决策**　工程师请求带路径白名单时，`read_file`、`write_file`和`list_dir`必须精确命中解析后的工作区路径。路径非法或未列出时预检失败，执行路径再次失败闭锁。为了避免shell绕过文件门，带路径白名单的工程师builder不装配`bash`和`job`。
+- **消融证据**　删除Broker路径检查时，未列出的`secret.txt`可通过预检；保留后预检返回拒绝且策略与执行器均未被调用。允许的`allowed.txt`仍可通过。相关Envelope、桥接和Broker回归55项通过、2个子测试通过，架构检查7/7通过。
+- **适用边界**　当前闭环覆盖Web子进程的三类路径工具，普通子代理和没有路径白名单的请求保持原行为。真实SVIP尚未证明模型会主动遵守边界，模型/Prompt路由、顾问调度、Provider缓存接管和跨进程Goal恢复仍未完成。

@@ -546,13 +546,32 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
 
         request = SubagentRequest(
             task="scoped work", label="engineer", role="engineer",
-            metadata={"tool_allowlist": ["read_file"]})
+            metadata={
+                "tool_allowlist": ["read_file", "bash"],
+                "path_allowlist": ["allowed.txt"],
+            })
         with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
             bridge.start(request)
 
         names = {item["name"] for item in captured["tool_specs"]}
         self.assertEqual(names, {"read_file"})
         bridge.finish_run()
+
+    def test_web_engineer_path_scope_removes_shell_tools_without_tool_allowlist(self):
+        from harness.tools.web_chat.subagents import _apply_engineer_tool_allowlist
+        from oi_core.tools import ToolSpec
+
+        specs = {
+            name: ToolSpec(name)
+            for name in ("read_file", "write_file", "bash", "job")
+        }
+        request = SubagentRequest(
+            task="scoped work", role="engineer",
+            metadata={"path_allowlist": ["allowed.txt"]})
+
+        filtered = _apply_engineer_tool_allowlist(specs, request)
+
+        self.assertEqual(set(filtered), {"read_file", "write_file"})
 
     def test_web_parent_finish_cancels_and_joins_pending_children(self):
         started = threading.Event()

@@ -16,6 +16,7 @@ from oi_core.tasks.process_worker_api import (
     to_wire,
 )
 from oi_core.tasks.kernel import GLOBAL_CHILD_TOOL_DENY
+from oi_core.engineer_envelope import path_allowlist_allowed
 from oi_core.tools import TOOL_SPECS, ToolInputContract, ToolSpec, validate_tool_call
 from oi_core.tools._core import normalize_tool_arguments, validate_spec_call
 
@@ -40,7 +41,8 @@ class ParentSubagentBroker:
 
     def __init__(self, *, child_id: str, session_id: str, workspace: str,
                  tool_specs: Mapping[str, ToolSpec], executor: Any, policy: Any,
-                 cancel_event: Any, journal: Callable[[], Any]) -> None:
+                 cancel_event: Any, journal: Callable[[], Any],
+                 path_allowlist: tuple[str, ...] | None = None) -> None:
         self.child_id = child_id
         self.session_id = session_id
         self.workspace = str(workspace)
@@ -48,6 +50,7 @@ class ParentSubagentBroker:
         self.executor = executor
         self.policy = policy
         self.cancel_event = cancel_event
+        self.path_allowlist = path_allowlist
         self._journal_getter = journal
         self._run_id = ""
         self._preflight_by_call_id: dict[tuple[str, str], _PreflightGrant] = {}
@@ -84,6 +87,16 @@ class ParentSubagentBroker:
                 or call.name.startswith("subagent_")):
             raise ValueError(f"child tool is not allowed: {call.name}")
         return call, spec, run_id
+
+    def _check_path_allowlist(self, call: ToolCall) -> None:
+        if self.path_allowlist is None or call.name not in {
+                "read_file", "write_file", "list_dir"}:
+            return
+        requested_path = call.arguments.get("path")
+        if (not isinstance(requested_path, str)
+                or not path_allowlist_allowed(
+                    self.path_allowlist, self.workspace, requested_path)):
+            raise ValueError("tool path is outside the engineer allowlist")
 
     @classmethod
     def _plain_wire_data(cls, value: Any) -> Any:
@@ -205,6 +218,7 @@ class ParentSubagentBroker:
         try:
             with self._preflight_lock:
                 call, spec, run_id = self._context(payload)
+                self._check_path_allowlist(call)
                 self._input_contract(spec)
                 key = (run_id, call.id)
                 previous = self._preflight_by_call_id.get(key)
@@ -243,6 +257,7 @@ class ParentSubagentBroker:
                     raise ValueError("tool input validation failed") from None
                 normalized_call = replace(
                     normalized_call, arguments=deepcopy(validated_arguments))
+                self._check_path_allowlist(normalized_call)
                 arguments_sha256 = self._arguments_sha256(normalized_call)
                 normalized_call_wire = to_wire(normalized_call)
                 receipt = secrets.token_urlsafe(24)
@@ -348,6 +363,7 @@ class ParentSubagentBroker:
 
     def _authorize(self, payload: Mapping[str, Any]) -> Any:
         call, spec, run_id = self._context(payload)
+        self._check_path_allowlist(call)
         arguments_sha256 = self._validated_arguments_sha256(
             call, spec, run_id, payload)
         decision = self._policy_decision(call, spec, run_id, arguments_sha256)
@@ -358,6 +374,11 @@ class ParentSubagentBroker:
 
     def _execute_tool(self, payload: Mapping[str, Any]) -> Any:
         call, spec, run_id = self._context(payload)
+        try:
+            self._check_path_allowlist(call)
+        except Exception as exc:
+            return to_wire(ToolResult(
+                call.id, call.name, "", "rejected", str(exc)[:1000], False))
         try:
             arguments_sha256 = self._validated_arguments_sha256(
                 call, spec, run_id, payload)

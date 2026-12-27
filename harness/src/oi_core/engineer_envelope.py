@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from .contracts import ToolCall, ToolResult
 from .file_versions import resolve_workspace_path
@@ -315,20 +315,26 @@ class BinaryGrade:
         )
 
 
+def path_allowlist_allowed(path_allowlist: Sequence[str], workspace: str | Path,
+                           requested_path: str | Path) -> bool:
+    """Check one exact path against a normalized allowlist safely."""
+    try:
+        requested = resolve_workspace_path(workspace, requested_path)
+        allowed = {
+            resolve_workspace_path(workspace, item)
+            for item in path_allowlist
+        }
+    except Exception:
+        return False
+    return requested in allowed
+
+
 def envelope_path_allowed(envelope: EngineerTaskEnvelope, workspace: str | Path,
                           requested_path: str | Path) -> bool:
     """Check one exact path against the envelope after workspace-safe resolution."""
     if not isinstance(envelope, EngineerTaskEnvelope):
         return False
-    try:
-        requested = resolve_workspace_path(workspace, requested_path)
-        allowed = {
-            resolve_workspace_path(workspace, item)
-            for item in envelope.path_allowlist
-        }
-    except Exception:
-        return False
-    return requested in allowed
+    return path_allowlist_allowed(envelope.path_allowlist, workspace, requested_path)
 
 
 def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
@@ -439,6 +445,6 @@ def engineer_role_profile(envelope: EngineerTaskEnvelope):
 __all__ = [
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
     "EngineerTaskEnvelope", "binary_grade_from_tool_result", "evidence_ref_satisfies",
-    "envelope_path_allowed",
+    "envelope_path_allowed", "path_allowlist_allowed",
     "engineer_role_profile", "engineer_subagent_request", "tool_evidence_refs",
 ]
