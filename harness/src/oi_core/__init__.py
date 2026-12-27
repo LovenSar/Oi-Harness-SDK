@@ -71,6 +71,7 @@ from .context_handoff import ContextHandoff, ContextHandoffError, can_reuse_prov
 from .engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerEnvelopeError, EngineerTaskEnvelope,
     envelope_path_allowed,
+    engineer_role_profile,
     engineer_subagent_request,
 )
 from .intent_contract import IntentContractError, IntentSlice, can_merge_intent_slice
@@ -217,6 +218,7 @@ __all__ = [
     "ContextHandoff", "ContextHandoffError", "can_reuse_provider_cache",
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError", "EngineerTaskEnvelope",
     "envelope_path_allowed",
+    "engineer_role_profile",
     "engineer_subagent_request",
     "IntentContractError", "IntentSlice", "can_merge_intent_slice",
     "SUBTASK_CONTRACT_VERSION", "SubtaskGrant", "SubtaskLimits",

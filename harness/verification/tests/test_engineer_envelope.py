@@ -10,6 +10,7 @@ from oi_core.engineer_envelope import (
     EngineerEnvelopeError,
     EngineerTaskEnvelope,
     envelope_path_allowed,
+    engineer_role_profile,
     engineer_subagent_request,
 )
 from oi_core.intent_contract import IntentSlice
@@ -114,6 +115,12 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertIn("envelope_hash", request.metadata)
         self.assertNotIn("global_goal", request.metadata)
         self.assertIn('"step_id": "step-A"', request.task)
+
+    def test_tool_allowlist_maps_to_existing_role_profile(self):
+        profile = engineer_role_profile(make_envelope())
+        self.assertEqual(profile.role, "engineer")
+        self.assertEqual(profile.allowed_tools, frozenset({"read_file", "write_file"}))
+        self.assertTrue(profile.omit_context)
 
 
 if __name__ == "__main__":

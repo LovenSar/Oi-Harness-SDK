@@ -812,3 +812,13 @@
 - **设计决策**　`engineer_subagent_request`只下发IntentSlice稀疏投影、工具/路径白名单、代次和envelope哈希，不注入全局Goal或其他工程师上下文。它不宣称已经在所有Web/本地入口自动启用。
 - **消融证据**　删除适配层会让并行子代理无法携带当前闭环边界；替换现有调度器会重复预算与取消状态。适配器和并行回归16项通过，架构检查7/7通过。
 - **适用边界**　当前只证明请求装配和现有Dispatcher兼容，实际子运行时仍需在builder中把tool_allowlist接入RoleProfile，把path_allowlist接入文件工具，并把BinaryGrade引用写入Goal检查点。
+
+### 2026-12-28　工具白名单如何进入工程师实际启动配置？
+
+定位　[EngineerTaskEnvelope适配](../../harness/src/oi_core/engineer_envelope.py) · [RoleProfile](../../harness/src/oi_core/tasks/kernel.py) · [工程师回归](../../harness/verification/tests/test_engineer_envelope.py)
+
+- **原始问题**　只在Envelope里保存tool_allowlist不能保证子代理真的只看到这些工具。
+- **复用与位置取舍**　复用已有RoleProfile和`filter_tools_for_profile`，不新增工具注册表或第二套权限状态机。
+- **设计决策**　新增`engineer_role_profile`，把信封工具白名单映射成RoleProfile并设置`omit_context=True`。工程师仍需通过文件工具调用`envelope_path_allowed`，路径权限不混入工具角色。
+- **消融证据**　删除映射会让请求装配和实际工具过滤脱节；新建独立工具表会重复已有内核语义。定向回归17项通过，架构检查7/7通过。
+- **适用边界**　当前完成可复用装配函数，尚未把所有Web/local子代理builder强制改为使用它，也未完成真实工具调用的越权拒绝证据。

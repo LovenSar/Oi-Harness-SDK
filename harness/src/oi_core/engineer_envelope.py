@@ -347,7 +347,21 @@ def engineer_subagent_request(envelope: EngineerTaskEnvelope, *, max_turns: int 
     )
 
 
+def engineer_role_profile(envelope: EngineerTaskEnvelope):
+    """Map the envelope tool allowlist to the existing child RoleProfile."""
+    if not isinstance(envelope, EngineerTaskEnvelope):
+        raise EngineerEnvelopeError("envelope must be an EngineerTaskEnvelope")
+    from .tasks.kernel import RoleProfile
+    return RoleProfile(
+        role="engineer",
+        allowed_tools=frozenset(envelope.tool_allowlist),
+        max_turns=0,
+        omit_context=True,
+    )
+
+
 __all__ = [
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
-    "EngineerTaskEnvelope", "envelope_path_allowed", "engineer_subagent_request",
+    "EngineerTaskEnvelope", "envelope_path_allowed", "engineer_role_profile",
+    "engineer_subagent_request",
 ]
