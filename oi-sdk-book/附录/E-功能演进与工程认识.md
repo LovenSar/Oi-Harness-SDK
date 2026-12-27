@@ -251,6 +251,7 @@
 - **复核修复事实**　`test_goal.py -q` 本轮为 16 passed。离线回归补上了 `paused`、`waiting_approval`、`needs_reconciliation` 在 `stop=False` 下仍停止当前 run 且保留非终态可恢复语义的边界；仅 `status=completed` 且 `verified=True` 才能进入 completed，`failed + verified=True` 保持 failed；证据引用限制为最多 64 条并校验每条非空且不超过 1024 个字符；`GoalAdapter.on_cancelled` 改为可选能力，`GoalSpec` 的三个目标字段拒绝空字符串。以上是本轮离线回归和静态检查覆盖的事实，未把多进程恢复或真实模型写成已验证。
 - **压力验证事实**　同一个确定性适配器分两段运行 2000 个 beat，在第1000个 beat持久化为 `paused`，重新装配控制器后继续到第2000个 beat，最终为 `budget_exhausted`；`progress_revision=2000`、`stagnation_count=0`、状态文件343字节，总耗时约3.208秒。原始结果见 [`_temp/goal-pressure-20261227-2112/result.json`](../../_temp/goal-pressure-20261227-2112/result.json)。该批次证明状态快照和暂停恢复在单进程确定性夹具下可持续推进，不代表真实模型或多进程并发恢复。
 - **长压验证事实**　同一夹具再分两段运行 10000 个 beat，在第5000个 beat暂停并恢复，最终 `budget_exhausted`，`progress_revision=10000`、`stagnation_count=0`、状态文件316字节，总耗时约18.951秒。原始结果见 [`_temp/goal-pressure-20261227-2114/result.json`](../../_temp/goal-pressure-20261227-2114/result.json)。状态大小没有随 beat 数增长，但该批次仍未覆盖真实模型请求、工具副作用和多进程并发写入。
+- **OI内核压力事实**　当前HEAD用已有 `soak_driver.py` 以SQLite和确定性 `AgentRuntime` 完成2000轮，`completed=true`、`messages=4003`、`tokens_used=200100`，2000次工具调用与2000次工具结果提交均闭合。原始终态见 [`_temp/goal-pressure-oi-soak-20261227-2116/done.json`](../../_temp/goal-pressure-oi-soak-20261227-2116/done.json)。这证明当前内核基线可持续推进，不证明真实模型长任务的完成率、Token效率或跨进程恢复。
 - **适用边界**　**事实**　当前实现是 SDK GoalController 的第一步，状态只包含目标文本、阶段、下一步、证据引用、检查点、计数和原因。
 - **适用边界**　**推断**　它可作为后续领域装配的通用策略层，但不能替代 TaskDriver 的任务账本、条件写入或领域验收。
 - **适用边界**　**未验证**　当前尚未接入 Web API/SSE、真实模型、真实平台回执或多进程并发恢复。
