@@ -922,3 +922,13 @@
 - **设计决策**　故障发生时保留旧JSON，SQLite task降为`needs_reconciliation`。新Controller恢复先做Goal与task状态对账，发现未决状态就返回`needs_reconciliation`且不构造adapter runtime。再次恢复保持同一generation和checkpoint。
 - **消融证据**　新增测试注入Goal写失败后创建两个全新的Controller。首个恢复不调用runtime，第二次恢复仍不调用runtime，task generation和checkpoint均保持不变。`test_goal_durable.py`共59项、架构检查7/7通过。
 - **适用边界**　这证明的是失败后的可恢复对账和幂等性，不是跨文件原子事务证明。SQLite WAL sidecar复制期间的持续并发写入、断电时序和Web多进程抢占仍未覆盖。
+
+### 2026-12-28　外部task_budget是否真的约束Goal运行时？
+
+定位　[DurableGoalRunner预算合并](../../harness/src/oi_core/goal_durable.py) · [Goal预算回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　外部`task_budget`会写入任务账本，但此前只有`GoalSpec.max_tokens`会初始化运行时`RequestAttemptBudget`。当GoalSpec没有token上限时，适配器可能收到`None`，外部任务预算没有实际强制力。恢复路径也只限制GoalSpec上限，可能突破外部上限。
+- **复用与位置取舍**　继续复用`RequestAttemptBudget`和现有恢复快照，不新建预算状态机。只在`DurableGoalRunner`初始装配和`_GoalTaskBridge._restore_request_budget`共同入口取快照、GoalSpec与外部task_budget的非空最小值。
+- **设计决策**　初始运行同时合并`max_attempts`和`max_tokens`。恢复时再次把快照上限与外部上限取最小值，已使用计数原样保留。没有任何上限时保持`request_budget=None`。
+- **消融证据**　`GoalSpec.max_tokens=None`且外部`max_tokens=1`时，适配器收到1 token上限并以`budget_exhausted/model_tokens`终止。快照上限10、恢复外部上限4时，适配器只收到4且在达到上限后终止。`test_goal_durable.py`61项、运行时预算15项、TaskDriver22项加4个子测试、架构检查7/7通过。
+- **适用边界**　尚未用真实provider测量外部Goal预算，只证明SDK预算对象和恢复门的强制关系。快照已使用Token已经超过新的外部上限时保持原有计数语义，未新增截断或回退策略。

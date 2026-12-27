@@ -131,13 +131,14 @@ def _controller(tmp_path: Path, adapter: _Adapter, *, max_beats: int = 5,
 
 
 def _runner(controller: GoalController, store: SQLiteRuntimeStore, *,
-            task_deadline=None) -> DurableGoalRunner:
+            task_budget=None, task_deadline=None) -> DurableGoalRunner:
     return DurableGoalRunner(
         controller,
         store,
         session_id="session-1",
         task_id="task-1",
         request_id="request-1",
+        task_budget=task_budget,
         task_deadline=task_deadline,
         diagnostics=False,
     )
@@ -236,6 +237,25 @@ def test_shared_request_budget_exhaustion_sets_failed_task(
     assert runtime_store.get_task("task-1")["status"] == "failed"
 
 
+def test_external_task_budget_token_limit_reaches_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _BudgetAdapter()
+    controller = _controller(tmp_path, adapter, max_tokens=None)
+    runner = _runner(
+        controller,
+        runtime_store,
+        task_budget={"max_attempts": 2, "max_tokens": 1},
+    )
+
+    result = runner.run(resume=False)
+
+    assert adapter.request_budget is runner.request_budget
+    assert adapter.request_budget.max_attempts == 2
+    assert adapter.request_budget.max_tokens == 1
+    assert result["status"] == "budget_exhausted"
+    assert result["reason"] == "model_tokens"
+
+
 def test_cross_instance_resume_restores_request_budget_usage(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([
@@ -259,6 +279,36 @@ def test_cross_instance_resume_restores_request_budget_usage(
 
     assert second["status"] == "completed"
     assert second_adapter.request_budget_tokens_at_build == 2
+
+
+def test_resume_request_budget_is_capped_by_external_task_budget(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "running", progress=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "running"
+    resume_plan = runtime_store.build_resume_plan("session-1")
+    assert resume_plan["budget"].max_tokens == 10
+    assert resume_plan["budget"].tokens_used == 2
+
+    second_adapter = _BudgetAdapter()
+    second_controller = _controller(tmp_path, second_adapter, max_tokens=None)
+
+    second = _runner(
+        second_controller,
+        runtime_store,
+        task_budget={"max_tokens": 4},
+    ).run(resume=True)
+
+    assert second_adapter.request_budget.max_tokens == 4
+    assert second_adapter.request_budget_tokens_at_build == 2
+    assert second_adapter.request_budget.tokens_used == 4
+    assert second["status"] == "budget_exhausted"
+    assert second["reason"] == "model_tokens"
 
 
 def test_paused_keeps_task_running_and_can_resume(

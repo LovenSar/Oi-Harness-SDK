@@ -87,6 +87,11 @@ def _validate_task_deadline(value: Any) -> None:
         )
 
 
+def _min_non_none(*values: Any) -> Any:
+    limits = [value for value in values if value is not None]
+    return min(limits) if limits else None
+
+
 class _GoalTaskBridge(TaskAdapter):
     """只把 GoalAdapter 的一个决策翻译成一个 TaskDriver work unit。"""
 
@@ -198,9 +203,15 @@ class _GoalTaskBridge(TaskAdapter):
                 return
 
             goal_max_tokens = self.controller.spec.max_tokens
-            if goal_max_tokens is not None:
-                max_tokens = (goal_max_tokens if max_tokens is None
-                              else min(max_tokens, goal_max_tokens))
+            max_attempts = _min_non_none(
+                max_attempts,
+                self.runner.task_budget.get("max_attempts"),
+            )
+            max_tokens = _min_non_none(
+                max_tokens,
+                goal_max_tokens,
+                self.runner.task_budget.get("max_tokens"),
+            )
             if max_attempts is None and max_tokens is None:
                 return
             recovered = RequestAttemptBudget(
@@ -311,9 +322,17 @@ class DurableGoalRunner:
         if task_budget is not None:
             budget.update(dict(task_budget))
         self.task_budget = budget
+        max_attempts = _min_non_none(self.task_budget.get("max_attempts"))
+        max_tokens = _min_non_none(
+            controller.spec.max_tokens,
+            self.task_budget.get("max_tokens"),
+        )
         self.request_budget: Any = (
-            RequestAttemptBudget(max_tokens=controller.spec.max_tokens)
-            if controller.spec.max_tokens is not None else None
+            RequestAttemptBudget(
+                max_attempts=max_attempts,
+                max_tokens=max_tokens,
+            )
+            if max_attempts is not None or max_tokens is not None else None
         )
         self.task_deadline = (
             controller.spec.deadline if task_deadline is None else task_deadline
