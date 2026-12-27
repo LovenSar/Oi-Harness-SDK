@@ -62,7 +62,7 @@
 
 ## 当前开发规则文件
 
-仓库追踪的目录规则文件有根 `AGENTS.md`、`harness/tools/AGENTS.md` 和第三方离线工具包 `harness/tools/vendor/CTF_Agents_Tools/AGENTS.md`。`harness/tools/deployment/`、`harness/verification/tests/`、`harness/knowledge/knowledge_engine/` 和 `docs/` 下没有自动发现的 `AGENTS.md`。新建目录规则文件时应写明职责、主要文件、验证入口，并完整包含根目录要求的“文件组织”（含文件规模阈值）和“按功能自动提交”两节。
+仓库追踪的目录规则文件包括根 `AGENTS.md`、`harness/AGENTS.md`、`harness/docs/AGENTS.md`、`harness/knowledge/AGENTS.md`、`harness/verification/AGENTS.md`、`harness/verification/tests/AGENTS.md`、`harness/tools/AGENTS.md`、第三方离线工具包 `harness/tools/vendor/CTF_Agents_Tools/AGENTS.md` 和书稿 `oi-sdk-book/AGENTS.md`。这些文件分别管理源码、运行时文档、知识数据、验证测试、工具和书稿的文档传播与验收边界。未设置更近规则文件的目录继续继承最近的上级 `AGENTS.md`。新建目录规则文件时应写明职责、主要文件、验证入口，并完整包含根目录要求的“文件规模”和“按功能自动提交”两节。
 
 `harness/docs/` 和开发规则文件不属于运行输入。不要把开发说明写入 `harness/knowledge/` 中会进入知识索引或技能上下文的数据文件。
 

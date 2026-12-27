@@ -1,6 +1,6 @@
 # 文档索引
 
-本目录是设计、运行时、路由、知识库、运维与验证文档的索引。仓库使用入口见根目录 [README.md](../../README.md)，工程约定见 [AGENTS.md](../../AGENTS.md)。
+本目录是设计、运行时、路由、知识库、运维与验证文档的索引。仓库使用入口见根目录 [README.md](../../README.md)，工程约定见 [AGENTS.md](../../AGENTS.md)，本目录的文档传播规则见 [AGENTS.md](AGENTS.md)。
 
 ## 总体与入口
 
