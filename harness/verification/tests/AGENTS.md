@@ -25,3 +25,9 @@
 - 提交前只暂存测试和必要的契约文档，不提交日志、缓存、数据库、密钥和用户已有改动。
 - 提交说明第一行使用东八区时间，格式为 `YYYY-MM-DD HH:mm 功能变更说明及原因`。
 - 禁止 `--no-verify`、强制推送和 `git reset --hard`。推送按根目录规则执行。
+
+## 测试门禁：Prompt、拒答与长程 Goal
+
+- 新增测试覆盖同任务同评分下的多 Prompt profile、profile 版本/哈希持久化、稀疏语义投影和 Goal checkpoint/接管/恢复/旧代次保护。
+- Provider 适配器测试必须分别覆盖 `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`，并保留拆题或改词规避过滤的负例。
+- 外部服务测试只从 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 读取配置，输出不得包含凭据。

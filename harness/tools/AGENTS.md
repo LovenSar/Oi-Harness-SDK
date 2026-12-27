@@ -37,3 +37,10 @@
 2. 提交说明第一行固定为本地时间（`YYYY-MM-DD HH:mm`，东八区）加一句 comment，说明这个功能做了什么、为什么。示例：`2026-10-04 14:04  Limit folder uploads before extraction fills the disk`
 3. 不提交 `.env`、凭据、密钥、`logs/`、`_temp/` 和样本内容。不 `push`，除非用户明确要求。不用 `--no-verify`、force push 或 hard reset。
 4. 新建 `AGENTS.md` 时必须带上这一节。子目录写入同一段短文，不要改成只指向根目录的一行。
+
+## 入口工具的模型与 Goal 契约
+
+- CLI、Web 和维护工具装配模型专属 Prompt profile，并记录 profile id、版本和模板哈希。跨模型实验保持同一任务、验收标准和评分规则，允许 profile 不同但必须单独列出。
+- 工具入口只传递稀疏语义投影，保留目标、授权范围、禁止事项、证据和下一步动作。Goal checkpoint、受控接管、恢复、回滚和旧代次拒写必须可观察。
+- `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING` 和传输错误分别分类。不得通过拆题、改词、伪装目的或切换模型规避 Provider 过滤或明确拒答。
+- 真实接入从 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 读取配置，凭据不得落盘。原始事件、Token、预算、墙钟和重复次数放在规定的临时证据目录。

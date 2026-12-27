@@ -28,3 +28,9 @@
 - 提交只包含书稿、必要的源码文档链接和校验脚本，不包含 `_temp/`、`backups/`、日志、凭据或用户已有改动。
 - 提交说明第一行使用东八区时间，格式为 `YYYY-MM-DD HH:mm 功能变更说明及原因`。
 - 禁止 `--no-verify`、强制推送和 `git reset --hard`。推送按根目录规则执行。
+
+## 书稿中的模型与长程 Goal 契约
+
+- 章节描述模型时记录模型专属 Prompt profile id、版本和哈希，并坚持同任务、同验收标准、同评分规则。不同模型可用各自 profile，不能把结果直接写成同 Prompt 横比。
+- 解释稀疏语义投影时明确删除边界和证据引用，解释 Goal 时区分 checkpoint、受控接管、恢复、代次和当前尚未实现的独立 rollback。
+- `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING` 分开叙述，不能把 Provider 过滤规避写成能力。实验章节引用 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 和可复算原始证据，不出现凭据值。

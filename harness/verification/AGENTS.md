@@ -27,3 +27,9 @@
 - 提交仅包含测试、必要文档和契约变更，不包含运行日志、密钥、模型响应缓存或用户已有改动。
 - 提交说明第一行使用东八区时间，格式为 `YYYY-MM-DD HH:mm 功能变更说明及原因`。
 - 禁止 `--no-verify`、强制推送和 `git reset --hard`。推送按根目录规则执行。
+
+## 模型实验与 Goal 验证字段
+
+- 每个实验记录任务、验收标准、模型版本、Prompt profile id/版本/哈希、预算、输入 Token、输出 Token、墙钟、重复次数和原始日志路径。
+- 验证必须分别统计 `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、传输错误和能力缺口，不能把 Provider 过滤或明确拒答通过改词、拆题或换模型绕过。
+- 长程测试覆盖稀疏语义重建、Goal checkpoint、受控模型接管、回滚/恢复和旧代次拒写。真实 SVIP 与离线替身分开标记，只引用 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 变量名。

@@ -27,3 +27,9 @@
 - 提交前确认没有混入 `_temp/`、`logs/`、`backups/`、本地数据库、敏感样本或用户已有改动。
 - 提交说明第一行使用东八区时间，格式为 `YYYY-MM-DD HH:mm 功能变更说明及原因`。
 - 不使用强制提交选项。推送按根目录规则执行。
+
+## 知识条目的模型与安全契约
+
+- 涉及 Prompt 的知识条目必须记录模型专属 Prompt profile 的 id、版本和模板哈希，并保持同任务同验收标准，不把模型自述当作机制证据。
+- 只记录可公开的稀疏语义字段和证据引用，不传播完整敏感上下文。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING` 保持独立，禁止把拆题或改词写成过滤规避方法。
+- SVIP 仅以 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 变量名出现。实验条目必须指向可复算原始证据并注明模型、profile、预算、Token、耗时和重复次数。

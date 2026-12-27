@@ -211,3 +211,12 @@ git log -1 --format='%an <%ae> | %cn <%ce>'
 git rev-list --objects --all | cut -d' ' -f1 | git cat-file --batch-check='%(objecttype) %(objectname)'
 git log --all --format='%an <%ae> | %cn <%ce> | %B'
 ```
+
+## 模型、稀疏语义与长程 Goal 共享契约
+
+- 模型调用必须记录模型专属 Prompt profile 的 `prompt_id`、版本和模板哈希。相同任务使用相同输入、验收标准和评分规则，允许不同模型使用各自 profile，不把不同 profile 的结果直接当成同 Prompt 横比。
+- 稀疏语义投影只能删除无关信息和敏感细节，必须保留目标、当前步骤、成功标准、授权范围、禁止事项、证据引用、未解决问题和下一步动作。
+- Goal 检查点、模型接管、回滚或恢复必须记录代次和证据，旧代次不得覆盖新状态。没有独立 rollback API 时只能描述已有 checkpoint/recovery 语义。
+- `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、`TRANSPORT_ERROR`、`MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST` 和 `CAPABILITY_GAP` 必须分开记录。Provider 过滤或明确拒答不得通过拆题、改词、伪装目的或换模型绕过。
+- 真实模型接入和实验只引用 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`。凭据只从运行环境读取，禁止写入代码、文档、日志、测试和提交说明。
+- 实验必须保存可复算的原始证据，并记录任务、验收标准、模型、Prompt profile、版本和哈希、预算、输入输出 Token、墙钟、重复次数及拒答分类。

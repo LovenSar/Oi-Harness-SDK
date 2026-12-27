@@ -44,3 +44,10 @@ python _build/update_readmes.py
 2. 提交说明第一行固定为本地时间（`YYYY-MM-DD HH:mm`，东八区）加一句 comment，说明这个功能做了什么、为什么。
 3. 不提交 `.env`、凭据、密钥、`logs/`、`_temp/` 和样本内容。不 `push`，除非用户明确要求。不用 `--no-verify`、force push 或 hard reset。
 4. 新建 `AGENTS.md` 时必须带上这一节。子目录写入同一段短文，不要改成只指向根目录的一行。
+
+## 生成工具中的模型与证据边界
+
+- 生成文件和第三方工具不得携带 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 的值、API Key 或其他凭据。
+- README、测试结果或实验说明若涉及模型行为，必须引用模型专属 Prompt profile id、版本和哈希、同任务同评分规则以及独立拒答分类，不得出现拆题或改词规避 Provider 过滤的建议。
+- 独立拒答分类至少保留 `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER` 和 `INCOMPLETE_REASONING`，不得把 Provider 过滤写成普通工具失败。
+- 运行结果保留可复核的原始证据位置，避免把模型自述或临时日志写成机制结论。

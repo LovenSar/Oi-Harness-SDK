@@ -25,3 +25,10 @@
 - 提交前检查暂存内容，只包含当前功能及必要文档，不混入用户已有改动、`_temp/`、`logs/`、`backups/`、`.env` 和密钥。
 - 提交说明第一行使用东八区时间，格式为 `YYYY-MM-DD HH:mm 功能变更说明及原因`。
 - 禁止 `--no-verify`、强制推送和 `git reset --hard`。推送权限和推送动作按根目录规则处理。
+
+## 模型、稀疏语义与长程 Goal 传播
+
+- 本子树的入口、适配器、文档和验证必须沿用根级共享契约。模型专属 Prompt profile 记录 `prompt_id`、版本和模板哈希，同任务使用同一输入、验收标准和评分规则。
+- 稀疏语义投影保留目标、步骤、成功标准、授权范围、禁止事项、证据引用和下一步动作。Goal checkpoint、受控模型接管、恢复与回滚必须保留代次和证据，旧代次不得覆盖新状态。
+- `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER` 与 `INCOMPLETE_REASONING` 独立记录。不得用拆题、改词、伪装目的或换模型规避 Provider 过滤或明确拒答。
+- 真实接入只引用 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，不落盘凭据。
