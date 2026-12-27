@@ -1215,3 +1215,13 @@
 - **设计决策**　持久化序号作为EventHub序号高水位，进程代次仍由现有generation游标标识。SQLite不可用、写入失败或返回倒退序号时，本进程解除持久化绑定并保留内存发布，避免重试造成重复SSE ID。绑定只恢复最近有界尾部，完整历史仍由已有历史接口和账本查询负责。
 - **消融证据**　移除绑定时，新EventHub只能得到空快照；保留绑定后，同一会话重建可以恢复事件类型、payload和连续序号。Web主回归98项通过，Goal/SVIP回归28项通过，架构检查7/7通过。
 - **适用边界**　这一步证明进程重启后的持久回放，不等于多个独立Web进程之间的实时广播。低序号已写入后才返回的极端存储异常仍可能造成账本与内存短暂分叉。跨进程实时订阅、事件裁剪策略、SQLite与Goal JSON跨文件原子提交以及真实SVIP长任务压力仍需单独验证。
+
+### 2026-12-28　可信工程师是否会继承顾问的完整系统提示词
+
+定位　[Web子代理builder](../../harness/tools/web_chat/subagents.py) · [提示词隔离回归](../../harness/verification/tests/test_subagent_async_bridge.py)
+
+- **原始问题**　Web子代理builder此前对所有请求调用`session.child_system_prompt`。即使请求已经带有可信`engineer`角色和Envelope哈希，工程师仍可能收到顾问会话的完整系统提示词，从而看到不属于当前IntentSlice的全局信息。
+- **复用与位置取舍**　复用现有`SubagentRequest.role`、`metadata`和`SUBAGENT_INSTRUCTION`，把隔离判断放在Web子进程载荷构造处。这里同时掌握角色元数据和最终`system_prompt`，不新增模型循环、Prompt注册表或第二套权限状态机。
+- **设计决策**　只有`role="engineer"`且`metadata.envelope_hash`为非空字符串时，工程师系统提示词直接使用受限`SUBAGENT_INSTRUCTION`，不调用父会话提示词拼接。普通子代理继续沿用父会话提示词，公共Web工具参数保持不变。
+- **消融证据**　去掉该分支时，可信工程师payload会包含夹具中的`GLOBAL_SECRET`。保留后，可信payload只含`SUBAGENT_INSTRUCTION`，普通请求仍调用父提示词。定向桥接回归24项通过，`git diff --check`通过。测试命令直接执行时缺少项目路径会先导入失败，补充既有`PYTHONPATH=.;harness/src;harness/tools`后通过；multiprocessing收尾仍输出一个EOFError，未改变测试进程的24项通过结果。
+- **适用边界**　该修复只阻止父系统提示词泄漏，不等于已经完成Astra/Fable模型选择、Prompt档案绑定、顾问自动拆分或多工程师并行。`envelope_hash`目前作为可信内部装配标记使用，真实SVIP角色分工因当前进程未发现三项`SVIP_*`变量而未运行。
