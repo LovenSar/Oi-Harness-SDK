@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from typing import Any, Iterable, Mapping
@@ -115,7 +116,24 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             recovered = primary.with_name("runtime_recovered.sqlite3")
             if not recovered.exists():
                 try:
-                    shutil.copy2(primary, recovered)
+                    # WAL mode stores committed pages in sidecars.  Copy the
+                    # matching set together, otherwise a fallback database can
+                    # silently lose the newest schema or rows.
+                    with tempfile.TemporaryDirectory(
+                            dir=str(primary.parent), prefix=".runtime-recovered-") as temp_dir:
+                        temp_root = Path(temp_dir) / recovered.name
+                        shutil.copy2(primary, temp_root)
+                        copied_sidecars: list[tuple[Path, Path]] = []
+                        for suffix in ("-wal", "-shm"):
+                            source = Path(str(primary) + suffix)
+                            if not source.is_file():
+                                continue
+                            temp_sidecar = Path(str(temp_root) + suffix)
+                            shutil.copy2(source, temp_sidecar)
+                            copied_sidecars.append((temp_sidecar, Path(str(recovered) + suffix)))
+                        os.replace(temp_root, recovered)
+                        for temp_sidecar, target in copied_sidecars:
+                            os.replace(temp_sidecar, target)
                 except OSError:
                     return primary
             return recovered

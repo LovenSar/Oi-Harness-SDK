@@ -842,3 +842,13 @@
 - **设计决策**　完整SVIP且active provider为default时，在内存中优先覆盖base_url、model、api_key并固定OpenAI兼容格式，不改写providers.json，也不影响非default显式Provider。
 - **消融证据**　旧default为本地端点和Anthropic格式时，修复前会覆盖SVIP，修复后adapter使用SVIP端点和模型，内存密钥有效，公共布局仍不含密钥；完整配置、部分配置和旧布局回归5项通过。
 - **适用边界**　当前验证的是Web装配和配置优先级，不等同于真实SVIP五次任务成功率。模型请求阶段耗时、工具事件和长Goal恢复仍需真实服务批次验证。
+
+### 2026-12-28　SQLite故障回退如何保留WAL中的已提交数据？
+
+定位　[SQLite运行时存储](../../harness/src/oi_core/storage/_core.py) · [存储回归](../../harness/verification/tests/test_runtime_storage.py)
+
+- **原始问题**　主库因WAL侧的文件锁或权限问题暂时无法打开时，旧回退只复制`runtime.sqlite3`主文件。WAL中已提交但尚未checkpoint的schema和行不在主文件里，恢复库可能看似存在却丢数据。
+- **复用与位置取舍**　继续复用现有`SQLiteRuntimeStore.default_path`回退入口，不把JSON和SQLite强行包进跨文件事务。复制主文件时在临时目录同时复制匹配的`-wal`和`-shm`，再按文件替换为稳定恢复前缀。
+- **设计决策**　回退数据库只在主文件不存在恢复副本时创建，缺少某个sidecar时保持主文件回退行为。该方案保留SQLite单库事务语义，不宣称跨进程复制期间能抵御持续写入竞态。
+- **消融证据**　故障注入让主库连接返回`unable to open database file`，WAL中仅有的`marker='wal-only'`在修复前恢复库查询不到，修复后可读。存储回归50项、Goal持久回归42项和架构检查7/7通过。
+- **适用边界**　这是WAL sidecar回退证据，不是断电或网络文件系统的全局原子性证明。下一步仍需把Goal JSON快照与SQLite task的`task_id/generation`做恢复一致性校验，避免跨文件提交顺序造成旧代次继续运行。

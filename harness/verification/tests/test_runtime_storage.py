@@ -40,9 +40,11 @@ class RuntimeStorageTests(unittest.TestCase):
             primary = root / "oi-core" / "runtime.sqlite3"
             primary.parent.mkdir(parents=True)
             con = sqlite3.connect(primary)
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA wal_autocheckpoint=0")
             con.execute("CREATE TABLE marker(value TEXT)")
+            con.execute("INSERT INTO marker VALUES ('wal-only')")
             con.commit()
-            con.close()
             real_connect = sqlite3.connect
 
             def connect(path, *args, **kwargs):
@@ -56,8 +58,17 @@ class RuntimeStorageTests(unittest.TestCase):
                     patch("oi_core.storage._core.sqlite3.connect",
                           side_effect=connect):
                 path = SQLiteRuntimeStore.default_path()
+            con.close()
             self.assertEqual(path, primary.with_name("runtime_recovered.sqlite3"))
             self.assertTrue(path.is_file())
+            recovered = sqlite3.connect(path)
+            try:
+                self.assertEqual(
+                    recovered.execute("SELECT value FROM marker").fetchone()[0],
+                    "wal-only",
+                )
+            finally:
+                recovered.close()
 
     def test_default_path_honors_oi_data_dir_and_legacy_app_dir(self):
         with tempfile.TemporaryDirectory() as temporary:
