@@ -533,4 +533,15 @@
 - **消融证据**　四种状态分别写入 journal 后重建会话，回归同时断言快照状态、`busy` 和恢复种类；删除 durable status 赋值会使四组状态都回到 `idle`。
 - **适用边界**　只覆盖单进程重建和 SQLite 状态，未覆盖强制终止时的写入竞态、未知状态值或实际恢复动作执行。
 
+### 2026-12-27　强杀进程与跨进程 Journal 写入是否需要新增保护？
+
+定位　[进程强杀证据](_temp/20261227-process-kill-probe/result-v2.json) · [Journal 并发证据](_temp/20261227-journal-concurrency)
+
+- **原始问题**　需要确认 Windows 强制终止父进程时是否残留子进程，以及多个进程同时追加 UI 事件和消息时是否出现丢失、重复或序号断裂。
+- **原有认识**　已有 Job Object 和 SQLite 事务路径可能足够，但缺少真实强杀和跨进程压力证据，不能把实现推断当作结论。
+- **新增认识**　真实 Windows 测试中，3次 `taskkill /PID /T /F` 后等待2秒均未发现残留 `sleep.exe`；4进程×200次追加得到800条连续序号，8进程×500次压力追加得到2000条连续序号，4进程×200次消息追加得到801条消息且包含初始系统消息，所有进程均成功退出。
+- **设计决策**　暂不新增生产保护代码，复用现有 Job Object 的 `KILL_ON_JOB_CLOSE` 和 Journal 事务写入路径。当前证据已经证明本机单文件 SQLite 场景的基本边界，新增锁或重试会扩大复杂度而没有测得收益。
+- **消融证据**　强杀批次记录 `_temp/20261227-process-kill-probe/result-v2.json`；UI事件并发批次记录 `_temp/20261227-journal-concurrency/run-20261227-144614534/result.json`；压力批次记录 `_temp/20261227-journal-concurrency/run-20261227-144633702-stress/result.json`；消息批次记录 `_temp/20261227-journal-concurrency/run-20261227-144810333-messages/result.json`。删除现有 Job Object 或事务边界没有作为生产改动实施，因此没有把假设写成对照结论。
+- **适用边界**　只覆盖本机 Windows、本地文件和现有 `append_ui_event`、`append_messages` 路径，不覆盖 NFS 或多主机共享、进程在事务中途崩溃、断电、磁盘损坏及超大规模长时间压力。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
