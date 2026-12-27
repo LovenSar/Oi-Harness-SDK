@@ -15,8 +15,11 @@ _STATUSES = frozenset({
     "pending", "active", "verified", "rejected", "blocked", "needs_reconciliation",
 })
 _HASH_LENGTH = 64
+_MAX_TEXT_LENGTH = 4096
+_MAX_ITEMS = 64
+_MAX_ITEM_LENGTH = 1024
 _PROJECTION_FIELDS = (
-    "intent_id", "parent_goal_id", "parent_intent_hash", "step_id", "objective",
+    "schema_version", "intent_id", "parent_goal_id", "parent_intent_hash", "step_id", "objective",
     "authorization_scope", "prohibitions", "acceptance", "status", "evidence_refs",
     "unresolved", "next_action", "generation", "checkpoint_ref", "intent_hash",
     "projection_version",
@@ -26,6 +29,8 @@ _PROJECTION_FIELDS = (
 def _text(name: str, value: Any, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str) or (not allow_empty and not value.strip()):
         raise IntentContractError(f"{name} must be non-empty text")
+    if len(value) > _MAX_TEXT_LENGTH:
+        raise IntentContractError(f"{name} is too long")
     return value
 
 
@@ -42,8 +47,12 @@ def _items(name: str, value: Any, *, required: bool, sorted_items: bool) -> tupl
         raise IntentContractError(f"{name} must be a tuple of strings")
     if required and not value:
         raise IntentContractError(f"{name} must be non-empty")
+    if len(value) > _MAX_ITEMS:
+        raise IntentContractError(f"{name} has too many items")
     if any(not isinstance(item, str) or not item.strip() for item in value):
         raise IntentContractError(f"{name} must contain non-empty strings")
+    if any(len(item) > _MAX_ITEM_LENGTH for item in value):
+        raise IntentContractError(f"{name} contains an item that is too long")
     if len(set(value)) != len(value):
         raise IntentContractError(f"{name} must not contain duplicates")
     if sorted_items and tuple(sorted(value)) != value:
@@ -165,7 +174,10 @@ def can_merge_intent_slice(
         return False
     if intent_slice.unresolved:
         return False
-    if intent_slice.parent_intent_hash != parent_intent_hash:
+    if (not isinstance(parent_intent_hash, str)
+            or intent_slice.parent_intent_hash != parent_intent_hash):
+        return False
+    if type(parent_generation) is not int or parent_generation < 0:
         return False
     return intent_slice.generation == parent_generation
 

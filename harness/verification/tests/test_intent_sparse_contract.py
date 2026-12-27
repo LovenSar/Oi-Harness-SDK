@@ -40,12 +40,13 @@ class IntentSliceTests(unittest.TestCase):
     def test_sparse_projection_has_only_allowlisted_fields(self):
         projection = make_slice().sparse_projection()
         self.assertEqual(set(projection), {
-            "intent_id", "parent_goal_id", "parent_intent_hash", "step_id", "objective",
+            "schema_version", "intent_id", "parent_goal_id", "parent_intent_hash", "step_id", "objective",
             "authorization_scope", "prohibitions", "acceptance", "status", "evidence_refs",
             "unresolved", "next_action", "generation", "checkpoint_ref", "intent_hash",
             "projection_version",
         })
         self.assertNotIn("raw_tool_output", projection)
+        self.assertEqual(IntentSlice.from_dict(projection), make_slice())
 
     def test_invalid_fields_and_hash_are_rejected(self):
         for update in (
@@ -54,6 +55,8 @@ class IntentSliceTests(unittest.TestCase):
             {"prohibitions": ("z", "a")},
             {"prohibitions": ("a", "a")},
             {"intent_hash": "b" * 64},
+            {"objective": "x" * 4097},
+            {"authorization_scope": ("x" * 1025,)},
         ):
             with self.subTest(update=update):
                 with self.assertRaises(IntentContractError):
@@ -72,6 +75,8 @@ class IntentSliceTests(unittest.TestCase):
             ({"unresolved": ("missing verifier",)}, PARENT_HASH, 2),
             ({}, "b" * 64, 2),
             ({}, PARENT_HASH, 3),
+            ({}, PARENT_HASH, False),
+            ({}, PARENT_HASH, 2.0),
         ):
             with self.subTest(update=update, parent_hash=parent_hash, generation=generation):
                 values = {"status": "verified", "evidence_refs": ("sha256:A",)}
