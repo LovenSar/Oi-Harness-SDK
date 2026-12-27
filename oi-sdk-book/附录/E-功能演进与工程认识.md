@@ -1145,3 +1145,13 @@
 - **设计决策**　Bundle缺失时强制保持`needs_reconciliation/reinject_contract_bundle`，不受Durable终态覆盖，也不允许审批路径用完整journal继续运行。Web装配时强制Envelope task_id与桥接TaskDriver task_id一致。Intent/Envelope generation继续表示控制代次，TaskDriver generation保持独立，避免恢复时误把正常新代次判成契约损坏。
 - **消融证据**　篡改`goal.json`绑定字段后，新进程仍从Durable哈希恢复闭锁；缺Bundle的resume、recover和approve均被拒绝。具体调用证据能补入规范rubric引用并通过BinaryGrade。相关Web、Goal、Durable和Envelope回归138项通过，架构检查7/7通过。
 - **真实SVIP边界**　对齐契约的`deepseek-v4.1-flash-1214`五次真实运行均进入真实预算或模型工具错误路径，没有出现`adapter_error`。`max_attempts=2`批次5/5触发请求预算，`max_attempts=4`批次主要触发模型Token预算，另有一次模型重复读取不存在的夹具文件。该批次证明了桥接可达和预算闭锁，不能宣称模型完成率提升。
+
+### 2026-12-28　Web API是否能反映真实BinaryGrade而不是只显示completed
+
+定位　[Web Goal投影](../../harness/tools/web_chat/server.py) · [Web契约回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　核心`GoalState`已经持久化`last_grade`，但Web`goal.json`、`GET /api/goal`和Goal-only SSE只投影状态、步数和证据引用，用户看不到rubric分数、Grade状态和哈希。进程重启后Web投影还会丢掉这些验收信息。
+- **复用与位置取舍**　复用`BinaryGrade.from_dict().to_dict()`作为唯一安全序列化入口，在Web投影层读取权威`journal/goal-state.json`，不改核心Goal状态机，不复制原始模型或工具输出，也不创建第二份账本。
+- **设计决策**　Goal快照和终态`goal_state`事件新增受限`last_grade`字段，包含task/Goal/generation、Envelope和rubric哈希、逐项0/1分数、证据引用、authority和status。持久化Grade损坏时清空投影并进入`needs_reconciliation`，不会把旧UI缓存当成有效完成证据。
+- **消融证据**　没有该投影时，completed只能看到状态，无法从Web复算Grade。加入投影后，Bundle verifier完成、重启恢复、损坏Grade和损坏Durable文件闭锁四个用例均通过。Web、Goal、Durable和Envelope相关回归共141项通过，架构检查7/7通过。
+- **适用边界**　本步只补安全投影和重启后的当前快照。Goal SSE仍主要依赖进程内EventHub，跨进程旧事件回放、每个beat的持久事件流和SQLite与Goal JSON跨文件原子提交仍未实现。真实SVIP批次证明过预算与桥接路径，未证明模型完成率提升。

@@ -255,8 +255,112 @@ class GoalWebContractTests(unittest.TestCase):
                 _wait_idle(session)
                 snapshot = session.goal_snapshot()["goal"]
                 self.assertEqual(snapshot["status"], "completed")
+                self.assertEqual(snapshot["last_grade"]["status"], "accepted")
+                self.assertEqual(snapshot["last_grade"]["item_scores"][0]["score"], 1)
+                self.assertNotIn("raw", json.dumps(snapshot["last_grade"]))
             finally:
                 session.close()
+
+    def test_bundle_grade_and_evidence_survive_web_session_restart(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            bundle = self._bundle()
+            first = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                goal_verifier=lambda result: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                },
+            )
+            try:
+                result = first.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertTrue(result["ok"])
+                _wait_idle(first)
+            finally:
+                first.close()
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                snapshot = second.goal_snapshot()["goal"]
+                self.assertEqual(snapshot["status"], "completed")
+                self.assertEqual(snapshot["evidence_refs"], ["tool_success"])
+                self.assertEqual(snapshot["last_grade"]["status"], "accepted")
+            finally:
+                second.close()
+
+    def test_corrupt_persisted_grade_fails_closed(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            bundle = self._bundle()
+            first = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                goal_verifier=lambda result: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                },
+            )
+            try:
+                first.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                _wait_idle(first)
+            finally:
+                first.close()
+            state_path = workspace / "journal" / "goal-state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["last_grade"] = {"status": "accepted"}
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                snapshot = second.goal_snapshot()["goal"]
+                self.assertEqual(snapshot["status"], "needs_reconciliation")
+                self.assertIsNone(snapshot["last_grade"])
+            finally:
+                second.close()
+
+    def test_corrupt_durable_goal_state_fails_closed(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            bundle = self._bundle()
+            first = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                goal_verifier=lambda result: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                },
+            )
+            try:
+                first.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                _wait_idle(first)
+            finally:
+                first.close()
+            (workspace / "journal" / "goal-state.json").write_text(
+                "{broken", encoding="utf-8")
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                snapshot = second.goal_snapshot()["goal"]
+                self.assertEqual(snapshot["status"], "needs_reconciliation")
+                self.assertFalse(snapshot["can_resume"])
+            finally:
+                second.close()
 
     def test_bundle_goal_id_mismatch_is_refused_before_runner_start(self):
         with TemporaryDirectory() as tmp:

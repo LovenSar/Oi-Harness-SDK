@@ -48,6 +48,7 @@ from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import GoalContractBundle, GoalController, GoalSpec
+from oi_core.engineer_envelope import BinaryGrade
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -156,7 +157,7 @@ GOAL_FIELDS = (
     "beat_count", "generation", "checkpoint_ref", "evidence_refs", "owner",
     "run_id", "reason", "can_resume", "execution", "task_id", "task_status",
     "task_generation", "contract_bound", "intent_hash", "envelope_hash",
-    "handoff_id",
+    "handoff_id", "last_grade",
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
@@ -611,6 +612,15 @@ class ChatSession:
     def _goal_path(self) -> Path:
         return self.journal_dir / "goal.json"
 
+    @staticmethod
+    def _safe_goal_grade(value: Any) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        try:
+            return BinaryGrade.from_dict(value).to_dict()
+        except Exception:
+            return None
+
     def _contract_bundle_missing_error(self) -> dict[str, Any] | None:
         with self.lock:
             blocked = bool(self._goal and self._goal.get("contract_bound")) and (
@@ -658,6 +668,9 @@ class ChatSession:
         goal["contract_bound"] = bool(goal.get("contract_bound"))
         for field in ("intent_hash", "envelope_hash", "handoff_id"):
             goal[field] = str(goal.get(field) or "")
+        raw_grade = goal.get("last_grade")
+        goal["last_grade"] = self._safe_goal_grade(raw_grade)
+        invalid_grade = raw_grade is not None and goal["last_grade"] is None
         durable_refs: dict[str, str] = {}
         try:
             durable = json.loads((self.journal_dir / "goal-state.json").read_text(
@@ -679,6 +692,11 @@ class ChatSession:
                 status="needs_reconciliation", phase="reconciliation",
                 next_action="reinject_contract_bundle",
                 reason="contract bundle required for recovery", can_resume=False,
+            )
+        elif invalid_grade:
+            goal.update(
+                status="needs_reconciliation", phase="reconciliation",
+                next_action="reconcile", reason="invalid binary grade", can_resume=False,
             )
         if (str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES
                 and str(goal.get("status") or "") != "paused"):
@@ -719,7 +737,18 @@ class ChatSession:
                 self.session_id,
                 f"web-goal-request:{self.session_id}:{self._goal.get('goal_id')}",
             )
+            durable_grade = self._safe_goal_grade(payload.get("last_grade"))
+            invalid_grade = payload.get("last_grade") is not None and durable_grade is None
         except (OSError, TypeError, ValueError):
+            with self.lock:
+                if (self._goal is not None
+                        and (self._goal.get("contract_bound")
+                             or (self.journal_dir / "goal-state.json").exists())):
+                    self._goal.update(
+                        status="needs_reconciliation", phase="reconciliation",
+                        next_action="reconcile",
+                        reason="durable goal state unavailable", can_resume=False)
+                    self._persist_goal_locked()
             return
         current_beat = int(self._goal.get("beat_count") or 0)
         current_generation = self._goal.get("task_generation")
@@ -766,6 +795,20 @@ class ChatSession:
                         status="needs_reconciliation", phase="reconciliation",
                         next_action="reconcile", reason="task_needs_reconciliation",
                         can_resume=True)
+            if durable_grade is not None:
+                self._goal["last_grade"] = durable_grade
+            elif invalid_grade:
+                self._goal["last_grade"] = None
+            if isinstance(payload.get("evidence_refs"), list):
+                self._goal["evidence_refs"] = [
+                    str(item) for item in payload["evidence_refs"]
+                    if isinstance(item, str) and item.strip()
+                ][:32]
+            if invalid_grade and not contract_missing:
+                self._goal.update(
+                    status="needs_reconciliation", phase="reconciliation",
+                    next_action="reconcile", reason="invalid binary grade",
+                    can_resume=False)
             if contract_missing:
                 self._goal.update(
                     status="needs_reconciliation", phase="reconciliation",
@@ -792,6 +835,7 @@ class ChatSession:
         goal["contract_bound"] = bool(goal.get("contract_bound"))
         for field in ("intent_hash", "envelope_hash", "handoff_id"):
             goal[field] = str(goal.get(field) or "")
+        goal["last_grade"] = self._safe_goal_grade(goal.get("last_grade"))
         return goal
 
     def _goal_snapshot_locked(self) -> dict[str, Any]:
@@ -927,6 +971,7 @@ class ChatSession:
                 "handoff_id": (
                     self.goal_contract_bundle.handoff_id
                     if self.goal_contract_bundle is not None else ""),
+                "last_grade": None,
             }
         self._publish_goal_state()
         accepted, error = self._start_durable_goal(prompt)
@@ -1056,6 +1101,15 @@ class ChatSession:
                 ),
                 run_id=str(result.get("run_id") or self._goal.get("run_id") or ""),
             )
+            try:
+                durable = json.loads((self.journal_dir / "goal-state.json").read_text(
+                    encoding="utf-8"))
+                grade = self._safe_goal_grade(
+                    durable.get("last_grade") if isinstance(durable, dict) else None)
+                if grade is not None:
+                    self._goal["last_grade"] = grade
+            except (OSError, TypeError, ValueError):
+                pass
             if status == "needs_reconciliation":
                 self._goal["execution"] = {
                     **(self._goal.get("execution") or {}),
