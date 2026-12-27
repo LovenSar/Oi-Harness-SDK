@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import unittest
 
+from oi_core.contracts import ToolCall, ToolResult
 from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryRubric,
     BinaryScore,
     EngineerEnvelopeError,
     EngineerTaskEnvelope,
+    binary_grade_from_tool_result,
     envelope_path_allowed,
     engineer_role_profile,
     engineer_subagent_request,
+    tool_evidence_refs,
 )
 from oi_core.intent_contract import IntentSlice
 
@@ -121,6 +124,88 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertEqual(profile.role, "engineer")
         self.assertEqual(profile.allowed_tools, frozenset({"read_file", "write_file"}))
         self.assertTrue(profile.omit_context)
+
+    def test_tool_evidence_is_stable_and_never_claims_file_hash(self):
+        envelope = make_envelope()
+        call = ToolCall("call-1", "read_file", {"path": "workspace/artifact-A"})
+        result = ToolResult("call-1", "read_file", "file contents")
+
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+
+        self.assertEqual(refs, tool_evidence_refs(envelope, call, result, "C:/work"))
+        self.assertIn("tool_success", refs)
+        self.assertIn("path_allowlist", refs)
+        self.assertIn("tool_output_sha256", refs)
+        self.assertTrue(any(ref.startswith("tool_output_sha256:call-1:") for ref in refs))
+        self.assertFalse(any("file_sha256" in ref for ref in refs))
+
+    def test_failed_or_out_of_scope_tool_has_no_success_or_path_evidence(self):
+        envelope = make_envelope()
+        call = ToolCall("call-2", "read_file", {"path": "workspace/other.txt"})
+        result = ToolResult("call-2", "read_file", "denied", status="failed", error="denied")
+
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+
+        self.assertNotIn("tool_success", refs)
+        self.assertNotIn("path_allowlist", refs)
+        self.assertNotIn("tool_output_sha256", refs)
+
+    def test_tool_outside_allowlist_has_no_positive_evidence(self):
+        envelope = make_envelope()
+        call = ToolCall("call-allowlist", "browser", {})
+        result = ToolResult("call-allowlist", "browser", "completed")
+
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+
+        self.assertEqual(refs, ())
+
+    def test_successful_out_of_scope_path_has_no_positive_evidence(self):
+        envelope = make_envelope()
+        call = ToolCall("call-path", "read_file", {"path": "workspace/other.txt"})
+        result = ToolResult("call-path", "read_file", "untrusted contents")
+
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+
+        self.assertEqual(refs, ())
+        grade = binary_grade_from_tool_result(
+            make_envelope(acceptance_rubric=(
+                BinaryRubric("success", "allowlisted successful read", ("tool_success",)),
+            ), required_evidence=("tool_success",)),
+            call, result, "C:/work",
+        )
+        self.assertEqual(grade.status, "rejected")
+
+    def test_deterministic_grade_uses_only_direct_tool_evidence(self):
+        envelope = make_envelope(acceptance_rubric=(
+            BinaryRubric(
+                "tool-proof", "successful allowlisted read has a response digest",
+                ("path_allowlist", "tool_output_sha256", "tool_success"),
+            ),
+        ), required_evidence=("path_allowlist", "tool_output_sha256", "tool_success"))
+        call = ToolCall("call-3", "read_file", {"path": "workspace/artifact-A"})
+        result = ToolResult("call-3", "read_file", "file contents")
+
+        grade = binary_grade_from_tool_result(envelope, call, result, "C:/work")
+
+        self.assertEqual(grade.authority, "automated_check")
+        self.assertEqual(grade.status, "accepted")
+
+        file_hash_envelope = make_envelope(acceptance_rubric=(
+            BinaryRubric("file", "independent file hash", ("file_sha256",)),
+        ), required_evidence=("file_sha256",))
+        rejected = binary_grade_from_tool_result(
+            file_hash_envelope, call, result, "C:/work",
+        )
+        self.assertEqual(rejected.status, "rejected")
+
+        concrete_envelope = make_envelope(acceptance_rubric=(
+            BinaryRubric("call", "the exact successful call is observed",
+                         ("tool_success:read_file:call-3",)),
+        ), required_evidence=("tool_success:read_file:call-3",))
+        concrete = binary_grade_from_tool_result(
+            concrete_envelope, call, result, "C:/work",
+        )
+        self.assertEqual(concrete.status, "accepted")
 
 
 if __name__ == "__main__":

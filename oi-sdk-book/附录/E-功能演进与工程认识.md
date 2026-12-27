@@ -892,3 +892,23 @@
 - **消融证据**　两臂均为5/5真实发起`read_file`，5/5通过路径白名单且工具成功。必要投影工程师输入Token为3795，完整意图为5965，减少约36.4%；输出Token为1933对6116，减少约68.4%；平均工程师耗时为6.639秒对8.882秒。本批次没有拒答、Provider过滤或传输错误。
 - **新增认识**　工具成功不等于小闭环完成。full臂和sparse臂结构化验收均为0/5，模型返回的第二轮状态包含`completed`、`partial`或`blocked`，但没有稳定给出Rubric要求的`sha256:A`证据。证据必须由顾问或确定性验证器从工具结果生成，不能采信模型自述。
 - **适用边界**　这是同模型顾问/工程师角色链路，未验证跨模型接管、缓存句柄、并行工程师和父Goal合并。Token为Provider真实usage字段，耗时为请求墙钟；单批五次不能代表长期性能。
+
+### 2026-12-28　真实工具成功如何进入确定性BinaryGrade？
+
+定位　[工程师信封](../../harness/src/oi_core/engineer_envelope.py) · [工程师回归](../../harness/verification/tests/test_engineer_envelope.py) · [真实SVIP批次](../../docs/work/20261228-意图稀疏真实SVIP小闭环验证.md)
+
+- **原始问题**　真实SVIP批次中两臂都完成了`read_file`工具调用，但模型返回的`status`和`sha256`字段不稳定。直接采信工程师自述会把工具成功误记成小闭环完成。
+- **复用与位置取舍**　复用现有`EngineerTaskEnvelope`、`envelope_path_allowed`和`BinaryGrade.from_envelope`，只在信封模块增加工具结果到证据引用的确定性桥接。不新建评分状态机，不把文件版本判断塞进普通`read_file`文本结果。
+- **设计决策**　新增`tool_evidence_refs`和`binary_grade_from_tool_result`。前者只在调用ID和工具名匹配、工具位于`tool_allowlist`、结果成功、退出码正常且副作用已知时生成工具成功、白名单路径和输出摘要SHA-256证据。后者固定`automated_check` authority并逐条按Rubric证据生成0/1分数。普通输出摘要不会冒充`file_sha256`。
+- **消融证据**　保留三类证据时，allowlisted`read_file`可得到`accepted`；删除任一必需证据、改用失败结果、换成未授权工具或使用成功但越界的路径时不能通过；要求`file_sha256`时普通`read_file`结果保持`rejected`。工程师信封回归14项、架构检查7/7通过。
+- **适用边界**　当前桥接仍是可调用的SDK契约函数，尚未强制接入所有Web、子代理和Goal检查点，也未提供真实文件哈希观察者。真实SVIP批次仍需复跑，才能确认证据完整率和父Goal合并率。
+
+### 2026-12-28　真实SVIP工具回执能否被确定性验收？
+
+定位　[真实桥接批次](../../_temp/intent-sparsity-svip-tools-20261228-022346/summary.json) · [开发说明](../../docs/work/20261228-意图稀疏真实SVIP小闭环验证.md) · [证据桥接](../../harness/src/oi_core/engineer_envelope.py)
+
+- **原始问题**　离线测试通过后仍需确认真实模型的工具回执可以被SDK确定性评分，并且模型自述不会污染结果。
+- **实验口径**　固定`deepseek-v4.1-flash-1214`、同一授权读取任务、同一`read_file`工具和路径白名单，`full_intent`与`necessary_projection`各运行5次。每次同时记录工具结果、模型自述和`BinaryGrade`。
+- **消融证据**　两臂工具成功均为5/5，确定性`Grade accepted`均为5/5，模型自述`accepted`均为0/5。完整意图平均总Token为8498、平均总请求耗时41.037秒；必要投影平均总Token为7773、平均总请求耗时42.092秒。必要投影Token减少约8.5%，耗时增加约2.6%，本批次不支持速度收益结论。
+- **设计结论**　工具成功和验收证据可以由运行时回执稳定重建，模型没有按要求返回证据时仍不会阻塞确定性评分。输出摘要只作为`tool_output_sha256`，不会冒充文件版本哈希。
+- **适用边界**　当前桥接还未强制接入Web、Subagent和Goal检查点。该批次原始摘要顶层验收描述沿用了前一夹具文字，实际评分使用代码中的三项运行时证据，后续夹具需修正元数据并继续测父Goal合并率、长尾Token和跨模型接管。

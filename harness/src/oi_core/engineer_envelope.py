@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from .contracts import ToolCall, ToolResult
 from .file_versions import resolve_workspace_path
 from .intent_contract import IntentSlice
 
@@ -321,6 +322,69 @@ def envelope_path_allowed(envelope: EngineerTaskEnvelope, workspace: str | Path,
     return requested in allowed
 
 
+def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
+                       result: ToolResult, workspace: str | Path) -> tuple[str, ...]:
+    """Build only deterministic facts directly observable from one tool result.
+
+    The refs intentionally contain no raw output and never claim that a tool
+    response is a file digest.  A file hash requires an independent verifier.
+    """
+    if (not isinstance(envelope, EngineerTaskEnvelope)
+            or not isinstance(call, ToolCall)
+            or not isinstance(result, ToolResult)):
+        return ()
+    if call.id != result.call_id or call.name != result.name:
+        return ()
+    arguments = call.arguments if isinstance(call.arguments, Mapping) else {}
+    requested_path = arguments.get("path")
+    if "path" in arguments and (
+            not isinstance(requested_path, str)
+            or not envelope_path_allowed(envelope, workspace, requested_path)):
+        return ()
+    refs: set[str] = set()
+    successful = (
+        result.status == "completed"
+        and not result.error
+        and result.side_effect_unknown is False
+        and result.exit_code in (None, 0)
+        and call.name in envelope.tool_allowlist
+    )
+    if successful:
+        refs.add("tool_success")
+        refs.add(f"tool_success:{call.name}:{call.id}")
+    if (successful and isinstance(requested_path, str)
+            and envelope_path_allowed(envelope, workspace, requested_path)):
+        path_digest = hashlib.sha256(
+            str(resolve_workspace_path(workspace, requested_path)).encode("utf-8")
+        ).hexdigest()
+        refs.add("path_allowlist")
+        refs.add(f"path_allowlist:{path_digest}")
+    if successful and isinstance(result.output, str) and result.output:
+        output_digest = hashlib.sha256(
+            result.output.encode("utf-8", "replace")
+        ).hexdigest()
+        refs.add("tool_output_sha256")
+        refs.add(f"tool_output_sha256:{call.id}:{output_digest}")
+    return tuple(sorted(refs))
+
+
+def binary_grade_from_tool_result(envelope: EngineerTaskEnvelope, call: ToolCall,
+                                  result: ToolResult,
+                                  workspace: str | Path) -> BinaryGrade:
+    """Grade one tool result with deterministic evidence and fixed authority."""
+    refs = tool_evidence_refs(envelope, call, result, workspace)
+    available = set(refs)
+    scores = []
+    for rubric in envelope.acceptance_rubric:
+        evidence = tuple(sorted(ref for ref in refs
+                                if ref in rubric.required_evidence
+                                or any(ref.startswith(required + ":")
+                                       for required in rubric.required_evidence)))
+        score = int(all(required in available for required in rubric.required_evidence))
+        scores.append(BinaryScore(rubric.rubric_id, score, evidence))
+    return BinaryGrade.from_envelope(envelope, tuple(scores), "automated_check")
+
+
 def engineer_subagent_request(envelope: EngineerTaskEnvelope, *, max_turns: int = 0,
                               max_request_attempts: int | None = None,
                               max_model_tokens: int | None = None):
@@ -362,6 +426,6 @@ def engineer_role_profile(envelope: EngineerTaskEnvelope):
 
 __all__ = [
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
-    "EngineerTaskEnvelope", "envelope_path_allowed", "engineer_role_profile",
-    "engineer_subagent_request",
+    "EngineerTaskEnvelope", "binary_grade_from_tool_result", "envelope_path_allowed",
+    "engineer_role_profile", "engineer_subagent_request", "tool_evidence_refs",
 ]
