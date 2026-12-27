@@ -26,7 +26,7 @@ Web 控制台包含对话、轨迹、日志和状态四个页签，不绑定平�
 python main.py "列出当前目录文件" --workdir _temp/my_test
 ```
 
-直接传入提示词时无头运行一次：最终回答写入标准输出，工具轨迹、`[config]` 与 `[done]` 写入标准错误。默认端点为 `http://127.0.0.1:3425/v1`，默认模型为 `opencode-go/deepseek-v4.1-flash`。运行成功退出码 0，运行失败为 1，参数、依赖或路径校验失败返回 2。不指定 `--workdir` 时在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。可用 `--prompt-file`、`--deadline-epoch` 覆盖输入与截止时间。
+直接传入提示词时无头运行一次：最终回答写入标准输出，工具轨迹、`[config]` 与 `[done]` 写入标准错误。真实实验和接入从 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 读取模型配置，不把本地端点或具体模型写成默认 backbone。运行成功退出码 0，运行失败为 1，参数、依赖或路径校验失败返回 2。不指定 `--workdir` 时在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。可用 `--prompt-file`、`--deadline-epoch` 覆盖输入与截止时间。
 
 ## CTF Router
 
@@ -73,4 +73,4 @@ python harness/tools/verify_package.py
 - 端口被占用或实例异常：先 `python main.py --status`，必要时 `python main.py --stop`；不要直接删除锁文件绕过正在运行的实例。
 - 单次命令行立即失败：检查模型端点是否可达、工作目录参数与密钥环境变量；退出码 2 通常是参数或路径问题。
 - Router 退化为 dry-run 或报告缺少令牌：确认对应环境变量已导出，且 ctfy 模式提供了竞赛编号。
-- 模型协议默认值分两处：单次 CLI 使用 `127.0.0.1:3425/v1`，Web 控制台使用 `adapters/model/openai_chat.py` 的默认端点，排查时先显式传入 `--base-url` 与 `--model`。
+- 模型配置优先检查 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，排查时可以显式传入 `--base-url` 与 `--model`。真实实验要记录 Prompt profile id、版本和模板哈希。

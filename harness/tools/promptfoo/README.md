@@ -26,11 +26,10 @@ node _temp/oi-promptfoo/node_modules/promptfoo/dist/src/main.js \
   eval -c harness/tools/promptfoo/promptfooconfig.yaml --no-cache --max-concurrency 1
 ```
 
-默认使用 `python main.py` 的默认模型端点 `http://127.0.0.1:3425/v1` 与
-`opencode-go/deepseek-v4.1-flash`。需要临时改目标时，设置环境变量
-`OI_PROMPTFOO_BASE_URL`、`OI_PROMPTFOO_MODEL`，或在 provider config 中写
-`baseUrl`、`model`、`workdir`。不指定 `workdir` 时，每次运行都由 CLI 新建独立目录，
-彼此不会串上下文。只要测试需要调用大模型，就保持默认本机模型端点与模型，不切换到测试内假服务。
+真实评测通过 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 注入模型端点、凭据和模型名。
+需要临时改目标时，在受控实验环境中显式传入对应 provider 配置，并把模型 Prompt profile 的
+id、版本和模板哈希写入运行证据。不同模型可以使用各自 profile，但任务、验收标准和评分规则必须一致。
+不指定 `workdir` 时，每次运行都由 CLI 新建独立目录，彼此不会串上下文。纯内核契约测试可以使用离线替身，真实模型测试不得把本地端点写成默认 backbone。
 
 修改 `promptfooconfig.yaml` 的 `tests` 即可增加调试用例和断言。
 

@@ -393,9 +393,9 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `OI_WEB_BASE_URL` | `https://opencode.ai/inference/go/openai/v1` | OpenAI 兼容接口默认地址；未设置时回退 `LLM_BASE_URL` |
-| `OI_WEB_MODEL` | `deepseek-v4.1-flash` | 模型名；未设置时回退 `LLM_MODEL` |
-| `OI_WEB_API_KEY` | 空 | 未设置时回退 `LLM_API_KEY` |
+| `OI_WEB_BASE_URL` | 从 `SVIP_BASE_URL` 读取 | OpenAI 兼容接口地址；实验和接入使用 `SVIP_BASE_URL` |
+| `OI_WEB_MODEL` | 从 `SVIP_MODEL_NAME` 读取 | 模型名；实验和接入使用 `SVIP_MODEL_NAME` |
+| `OI_WEB_API_KEY` | 从 `SVIP_API_KEY` 读取 | 凭据只从环境变量读取，不写入文件 |
 | `OI_WEB_TIMEOUT` | `180` | 单次请求超时（秒）；未设置时回退 `LLM_TIMEOUT` |
 | `OI_WEB_RETRIES` | `3` | 请求尝试次数上限；未设置时回退 `LLM_RETRIES` |
 | `OI_WEB_REASONING` | `low` | 适配器默认思考强度，可取 `auto/low/medium/high/xhigh/max`；未设置时回退 `LLM_REASONING_EFFORT` |
@@ -448,7 +448,7 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 
 ## 供应商与模型
 
-页头 ⚙ 打开配置面板。首次启动默认供应商为 `OpenCode Go`，其地址与模型取适配器默认配置：
+页头 ⚙ 打开配置面板。首次启动的供应商配置由 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 提供，页面不展示或持久化凭据值：
 
 - 左栏：供应商列表，可添加、切换、删除（默认供应商不可删）。
 - 添加供应商时可选**API 格式**：
@@ -533,7 +533,7 @@ provider。这些情况不会触发猜测式或任意迁移，当前有效布局
 `LLM_REASONING_EFFORT`、`max` 的顺序取值，并把结果写入当前会话；因此该入口完全未指定
 思考强度时使用 `max`。直接运行 `python -m harness.tools.web_chat` 且未传 `--reasoning`
 时保留适配器默认 `low`。`cli.py --prompt` 的一次性对话另用内联默认地址
-`http://127.0.0.1:3425/v1` 和模型 `opencode-go/deepseek-v4.1-flash`，与 Web 服务默认值不同。
+真实实验不得使用本地端点作为默认 backbone。一次性运行也应沿用 `SVIP_*` 配置，并在证据中记录 Prompt profile 版本和哈希。
 
 ## 审批
 

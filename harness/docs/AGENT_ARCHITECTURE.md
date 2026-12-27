@@ -19,7 +19,7 @@
 
 `main.py` 只转发到 `harness.tools.cli.main`。`cli.py` 在没有位置参数或传入文件路径时启动本地 Web 控制台，默认监听 `127.0.0.1:8767`，默认工作区为 `_temp/web_chat`。Web 控制台由 `harness/tools/web_chat/server.py` 提供 HTTP/SSE 路由，页面模板和脚本在 `web_chat/page.py`、`page_theme.py`、`page_traj.py`、`page_worker.py` 和 `page_md.py`。
 
-`cli.py` 接收位置提示词时走无头路径。它为一次运行创建 `ChatSession`，默认连接 `http://127.0.0.1:3425/v1`，默认模型为 `opencode-go/deepseek-v4.1-flash`，默认工作区为 `_temp/cli_chat`。`ChatSession` 直接构造 `AgentRuntime`，把最终答复写到标准输出，把工具轨迹和 `[config]`、`[done]` 汇总写到标准错误。模型端点、模型、推理强度、上下文窗口、压缩预算和截止时间可由命令行参数覆盖。
+`cli.py` 接收位置提示词时走无头路径。它为一次运行创建 `ChatSession`，工作区默认为 `_temp/cli_chat`。真实实验和接入通过 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 提供模型配置，模型端点、模型、推理强度、上下文窗口、压缩预算和截止时间也可由命令行参数覆盖。`ChatSession` 直接构造 `AgentRuntime`，把最终答复写到标准输出，把工具轨迹和 `[config]`、`[done]` 汇总写到标准错误。
 
 本地会话核心位于 `harness/tools/local_chat.py` 及其 `local_chat_*.py` 子模块，当前没有独立的命令行入口，浏览会话通过 `main.py` 或 `harness.tools.cli` 启动 Web 控制台。`Chat` 与 `LocalChatTaskAdapter` 管理本地会话。存在运行时存储时，`LocalChatTaskAdapter` 将一次对话交给 `TaskDriver`，由 `TaskDriver` 调用 `AgentRuntime`。不存在存储时使用同一适配器直接构造并运行 `AgentRuntime`。`local_chat_router.py` 读取 Router 的 SQLite 看板和状态 JSON，不写入看板，并通过 watchdog 子进程启动和停止 Router。
 

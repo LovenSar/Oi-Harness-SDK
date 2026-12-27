@@ -4,7 +4,7 @@
 
 ## 通用前提
 
-- 真模型端点默认是 `http://127.0.0.1:3425/v1`，模型默认是 `opencode-go/deepseek-v4.1-flash`。端点不可用时脚本记录原文并中止，不使用假模型替代。
+- 真模型测试通过 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 提供端点、凭据和模型名。端点不可用时脚本记录原文并中止，不使用假模型替代。每次运行同时记录 Prompt profile id、版本和模板哈希。
 - 三项验证均为手动执行，不进入自动离线任务；仓库当前不配置 CI 工作流。
 - 当前 `SQLiteRuntimeStore` 使用 WAL 和 `synchronous=NORMAL`，由 `harness/src/oi_core/storage/_core.py` 构造连接时设置。验证脚本不修改该设置。
 - 验证证据写入 `_temp/` 或命令行指定的运行目录。`_temp/` 不入库。历史报告不作为当前版本的验收结论。
@@ -121,8 +121,8 @@ python harness/verification/tests/e2e/longhaul_driver.py --run-dir <run-dir>
 | `--max-hours` | `8.0` | 正式运行时间上限 |
 | `--deadline` | `None` | 显式 epoch 截止时间，早于上限时生效 |
 | `--calib-seconds` | `0` | 非 0 时为标定模式，跑满指定秒数即停 |
-| `--endpoint` | `http://127.0.0.1:3425/v1` | 模型端点 |
-| `--model` | `opencode-go/deepseek-v4.1-flash` | 模型名称 |
+| `--endpoint` | 从 `SVIP_BASE_URL` 读取 | 模型端点 |
+| `--model` | 从 `SVIP_MODEL_NAME` 读取 | 模型名称 |
 | `--probe-interval` | `30` | 每多少全局轮注入探针 |
 | `--session-id` | `longhaul-session` | 持久会话标识 |
 | `--goal-file` | `None` | 覆盖默认 `goal.md` |
