@@ -702,4 +702,12 @@
 - **消融证据**　真实探针记录 `configured=true`、模型名、请求成功、输入Token 35、输出Token 12、耗时约2.99秒；探针文件不含API Key、原始请求正文或响应密钥字段。
 - **适用边界**　只证明一次最小在线连通性，不代表长程Goal成功率、工具调用成功率或稳定延迟；真实SVIP批量实验仍需单独记录。
 
+### 2026-12-27　SQLite已提交而Goal JSON尚未落盘时能否安全恢复？
+
+定位　[持久Goal回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　需要验证进程在SQLite任务提交后、Goal JSON写入前被强杀时，恢复逻辑不会继续执行或把已完成任务降级。
+- **消融证据**　注入 `KeyboardInterrupt` 使任务账本保持 `completed`、Goal JSON保持 `running`。新的控制器恢复时直接返回 `needs_reconciliation`，不构造适配器runtime，SQLite终态保持不变。该测试与写失败注入一起证明了安全收敛边界。
+- **适用边界**　这是同机故障注入和恢复门证据，不是跨文件系统的严格原子事务证明；断电、磁盘损坏和网络文件系统仍未覆盖。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

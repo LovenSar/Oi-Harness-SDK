@@ -577,3 +577,33 @@ def test_goal_state_write_failure_needs_reconciliation(
     assert controller._require_state().status == "needs_reconciliation"
     assert controller._require_state().reason == "goal_state_write_failed"
     assert (tmp_path / "goal.json").read_text(encoding="utf-8") == original_snapshot
+
+
+def test_keyboard_interrupt_after_task_commit_reconciles_on_resume(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    controller.load_state()
+    controller._write_state()
+
+    def interrupt_write():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(controller, "_write_state", interrupt_write)
+
+    with pytest.raises(KeyboardInterrupt):
+        _runner(controller, runtime_store).run(resume=False)
+
+    assert runtime_store.get_task("task-1")["status"] == "completed"
+    assert json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )["status"] == "running"
+
+    resume_adapter = _Adapter([])
+    resume_controller = _controller(tmp_path, resume_adapter)
+    result = _runner(resume_controller, runtime_store).run(resume=True)
+
+    assert result["status"] == "needs_reconciliation"
+    assert resume_adapter.build_count == 0
+    assert resume_controller.load_state().status == "needs_reconciliation"
+    assert runtime_store.get_task("task-1")["status"] == "completed"
