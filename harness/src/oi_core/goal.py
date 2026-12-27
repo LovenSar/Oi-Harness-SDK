@@ -101,6 +101,15 @@ def _check_counter(name: str, value: Any) -> None:
         raise ValueError(f"{name} must be a non-negative integer")
 
 
+def _optional_digest(name: str, value: Any) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be text")
+    if value and (len(value) != 64
+                  or any(char not in "0123456789abcdef" for char in value)):
+        raise ValueError(f"{name} must be a lowercase SHA-256 digest or empty")
+    return value
+
+
 @dataclass
 class GoalSpec:
     """一个 Goal 的稳定目标和 beat 级限制。"""
@@ -114,6 +123,9 @@ class GoalSpec:
     deadline: float | None = None
     max_tokens: int | None = None
     context_char_limit: int = 12000
+    intent_hash: str = ""
+    envelope_hash: str = ""
+    handoff_id: str = ""
 
     def __post_init__(self) -> None:
         for name in ("goal_id", "objective", "acceptance"):
@@ -128,6 +140,10 @@ class GoalSpec:
         _check_counter("context_char_limit", self.context_char_limit)
         if self.context_char_limit == 0:
             raise ValueError("context_char_limit must be positive")
+        _optional_digest("intent_hash", self.intent_hash)
+        _optional_digest("envelope_hash", self.envelope_hash)
+        if not isinstance(self.handoff_id, str):
+            raise TypeError("handoff_id must be text")
         if self.deadline is not None:
             if (isinstance(self.deadline, bool)
                     or not isinstance(self.deadline, (int, float))
@@ -154,6 +170,9 @@ class GoalState:
     last_verified_at: float | None = None
     reason: str = ""
     revision: int = 0
+    intent_hash: str = ""
+    envelope_hash: str = ""
+    handoff_id: str = ""
 
     def __post_init__(self) -> None:
         if self.status not in _ALLOWED_STATUSES:
@@ -175,6 +194,10 @@ class GoalState:
                     or not isinstance(self.last_verified_at, (int, float))
                     or not math.isfinite(float(self.last_verified_at))):
                 raise ValueError("last_verified_at must be a finite timestamp or None")
+        _optional_digest("intent_hash", self.intent_hash)
+        _optional_digest("envelope_hash", self.envelope_hash)
+        if not isinstance(self.handoff_id, str):
+            raise TypeError("handoff_id must be text")
 
     def to_dict(self) -> dict[str, Any]:
         """只导出受限快照字段，避免把 raw output 写入状态文件。"""
@@ -194,6 +217,9 @@ class GoalState:
             "last_verified_at": self.last_verified_at,
             "reason": self.reason,
             "revision": self.revision,
+            "intent_hash": self.intent_hash,
+            "envelope_hash": self.envelope_hash,
+            "handoff_id": self.handoff_id,
         }
 
     @classmethod
@@ -206,7 +232,9 @@ class GoalState:
             "beat_count", "progress_revision", "stagnation_count", "failure_count",
             "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
         }
-        allowed_fields = required_fields | {"revision"}
+        allowed_fields = required_fields | {
+            "revision", "intent_hash", "envelope_hash", "handoff_id",
+        }
         if (not required_fields.issubset(payload)
                 or not set(payload).issubset(allowed_fields)):
             raise ValueError("state fields do not match GoalState")
@@ -226,6 +254,9 @@ class GoalState:
             last_verified_at=payload["last_verified_at"],
             reason=payload["reason"],
             revision=payload.get("revision", 0),
+            intent_hash=payload.get("intent_hash", ""),
+            envelope_hash=payload.get("envelope_hash", ""),
+            handoff_id=payload.get("handoff_id", ""),
         )
 
 
@@ -288,6 +319,9 @@ class GoalController:
             goal_id=self.spec.goal_id,
             objective=self.spec.objective,
             acceptance=self.spec.acceptance,
+            intent_hash=self.spec.intent_hash,
+            envelope_hash=self.spec.envelope_hash,
+            handoff_id=self.spec.handoff_id,
         )
 
     def _lock_path(self) -> Path:
@@ -311,7 +345,10 @@ class GoalController:
                 ) from exc
             if (state.goal_id != self.spec.goal_id
                     or state.objective != self.spec.objective
-                    or state.acceptance != self.spec.acceptance):
+                    or state.acceptance != self.spec.acceptance
+                    or (self.spec.intent_hash and state.intent_hash != self.spec.intent_hash)
+                    or (self.spec.envelope_hash and state.envelope_hash != self.spec.envelope_hash)
+                    or (self.spec.handoff_id and state.handoff_id != self.spec.handoff_id)):
                 raise ValueError("corrupt goal state: spec does not match snapshot")
             self._state = state
             return state

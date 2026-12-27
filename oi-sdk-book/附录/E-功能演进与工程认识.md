@@ -822,3 +822,13 @@
 - **设计决策**　新增`engineer_role_profile`，把信封工具白名单映射成RoleProfile并设置`omit_context=True`。工程师仍需通过文件工具调用`envelope_path_allowed`，路径权限不混入工具角色。
 - **消融证据**　删除映射会让请求装配和实际工具过滤脱节；新建独立工具表会重复已有内核语义。定向回归17项通过，架构检查7/7通过。
 - **适用边界**　当前完成可复用装配函数，尚未把所有Web/local子代理builder强制改为使用它，也未完成真实工具调用的越权拒绝证据。
+
+### 2026-12-28　Goal恢复如何绑定意图、工程师信封和交接代次？
+
+定位　[Goal控制器](../../harness/src/oi_core/goal.py) · [Goal回归](../../harness/verification/tests/test_goal.py) · [持久Goal回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　IntentSlice、EngineerTaskEnvelope和ContextHandoff已有独立哈希或标识，但Goal JSON没有绑定这些边界。进程重启后如果只按目标文本恢复，旧意图、旧信封或错误交接可能被误接入当前Goal。
+- **复用与位置取舍**　复用现有GoalController的原子JSON快照和严格`GoalState.from_dict`，只增加可选的`intent_hash`、`envelope_hash`和`handoff_id`字段，不另造第二套Goal账本。恢复时由GoalSpec对非空绑定做一致性校验。
+- **设计决策**　新建Goal状态会携带这三个绑定。严格字段白名单允许新字段，旧JSON缺少字段时使用空默认值。任一已声明绑定与磁盘快照不一致，恢复直接报告`corrupt goal state`，不继续构造运行时。
+- **消融证据**　新增字段写入后由新Controller恢复成功；删除三个字段的旧状态仍可加载并得到空值；篡改`intent_hash`时恢复被拒绝。Goal与持久Goal定向回归76项通过，运行时、IntentSlice、ContextHandoff和EngineerEnvelope回归36项通过，架构检查7/7通过。
+- **适用边界**　当前绑定的是哈希和交接标识，不包含供应商内部KV Cache，也未把BinaryGrade和证据账本写入GoalState。下一步仍需把Envelope/Grade引用接入TaskDriver检查点，并在真实SVIP多工程师任务中验证恢复和回滚。

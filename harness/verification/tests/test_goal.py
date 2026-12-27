@@ -247,6 +247,63 @@ def test_legacy_state_without_revision_loads(tmp_path: Path):
     assert restored.revision == 0
 
 
+def test_goal_hash_bindings_round_trip_across_controller(tmp_path: Path):
+    spec = _spec(
+        intent_hash="a" * 64,
+        envelope_hash="b" * 64,
+        handoff_id="handoff-1",
+    )
+    state_path = tmp_path / "hash-bindings.json"
+    GoalController(
+        state_path, spec,
+        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+    ).run()
+
+    restored = GoalController(
+        state_path, spec, _ScriptedAdapter([]),
+    ).load_state()
+
+    assert restored.intent_hash == spec.intent_hash
+    assert restored.envelope_hash == spec.envelope_hash
+    assert restored.handoff_id == spec.handoff_id
+
+
+def test_legacy_state_without_goal_hash_bindings_loads(tmp_path: Path):
+    state_path = tmp_path / "legacy-hash-bindings.json"
+    spec = _spec()
+    GoalController(
+        state_path, spec,
+        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+    ).run()
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    for field in ("intent_hash", "envelope_hash", "handoff_id"):
+        payload.pop(field)
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    restored = GoalController(
+        state_path, spec, _ScriptedAdapter([]),
+    ).load_state()
+
+    assert restored.intent_hash == ""
+    assert restored.envelope_hash == ""
+    assert restored.handoff_id == ""
+
+
+def test_goal_hash_binding_mismatch_rejects_restore(tmp_path: Path):
+    state_path = tmp_path / "mismatched-hash.json"
+    spec = _spec(intent_hash="a" * 64)
+    GoalController(
+        state_path, spec,
+        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+    ).run()
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    payload["intent_hash"] = "c" * 64
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="corrupt goal state"):
+        GoalController(state_path, spec, _ScriptedAdapter([])).load_state()
+
+
 def test_revision_conflict_rejects_stale_write(tmp_path: Path):
     state_path = tmp_path / "revision.json"
     spec = _spec()
