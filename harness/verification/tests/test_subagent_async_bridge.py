@@ -512,6 +512,48 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         self.assertEqual(captured.get("context_window_tokens"), 32000)
         self.assertEqual(captured.get("compact_budget_tokens"), 16000)
 
+    def test_web_engineer_allowlist_filters_worker_tool_specs(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+        from oi_core.tools import ToolSpec
+
+        captured = {}
+        session = SimpleNamespace(
+            session_id="web-session", hub=_Hub(), store=None,
+            lock=threading.Lock(), cancel_event=threading.Event(),
+            child_system_prompt=lambda instruction: instruction,
+            new_child_adapter=lambda: OpenAIChatAdapter(
+                base_url="http://127.0.0.1:1/v1", model="filter-test",
+                api_key="", stream=False),
+            active_run_id="parent-run", workspace="work",
+            subagent_max_turns=8, context_window=32000,
+            compact_budget=16000, reasoning_effort="", capabilities=None,
+            policy=SimpleNamespace(version="1"),
+        )
+        specs = {
+            "read_file": ToolSpec("read_file"),
+            "write_file": ToolSpec("write_file"),
+            "bash": ToolSpec("bash"),
+            "subagent": ToolSpec("subagent"),
+        }
+        bridge = WebSubagentBridge(session, tool_specs=specs, executor=None,
+                                   max_children=1)
+        bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+        original = ProcessWorkerRuntime.__init__
+
+        def capture(self, spec, **kwargs):
+            captured.update(spec.payload)
+            original(self, spec, **kwargs)
+
+        request = SubagentRequest(
+            task="scoped work", label="engineer", role="engineer",
+            metadata={"tool_allowlist": ["read_file"]})
+        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+            bridge.start(request)
+
+        names = {item["name"] for item in captured["tool_specs"]}
+        self.assertEqual(names, {"read_file"})
+        bridge.finish_run()
+
     def test_web_parent_finish_cancels_and_joins_pending_children(self):
         started = threading.Event()
         session = SimpleNamespace(session_id="web-session", hub=_Hub(), store=None,

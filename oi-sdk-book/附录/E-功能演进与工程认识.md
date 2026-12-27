@@ -1185,3 +1185,13 @@
 - **设计决策**　桥接继续只接受内部装配的角色和元数据，公共`subagent`工具契约保持不变，避免用户直接写入角色、模型或路径白名单。子进程尚未消费这些字段前，不把透传写成已经完成权限强制。
 - **消融证据**　删除`role/metadata`复制时，Web子代理builder收到的角色为空且Envelope哈希、工具/路径白名单消失；保留复制后，回归能验证桥接层收到的角色、哈希和白名单元数据完整到达，子ID仍由桥接重新分配。相关桥接回归通过，未改变既有工具入口。
 - **适用边界**　当前只证明Web桥接不再丢失内部契约元数据。`RoleProfile`过滤、路径白名单接入文件工具、模型与Prompt档案绑定、真实Astra/Fable路由和多工程师并行仍未完成，不能据此宣称工程师已经被完全隔离。
+
+### 2026-12-28　工程师工具白名单是否真的进入Web子进程
+
+定位　[Web子代理builder](../../harness/tools/web_chat/subagents.py) · [RoleProfile过滤](../../harness/src/oi_core/tasks/kernel.py) · [工具过滤回归](../../harness/verification/tests/test_subagent_async_bridge.py)
+
+- **原始问题**　前一步只保证Envelope的`tool_allowlist`不在桥接层丢失，`_build_child`仍把所有普通工具都装入worker payload，工程师实际可见工具没有收窄。
+- **复用与位置取舍**　复用现有`RoleProfile`和`filter_tools_for_profile`，在Web builder生成子进程载荷前过滤`child_tool_specs`，不新建工具注册表或第二套权限状态机。公共Web工具契约继续不接受用户自写角色元数据。
+- **设计决策**　仅对内部`role="engineer"`且存在`tool_allowlist`的请求应用过滤。允许列表为空时得到空工具集，未列工具和子代理管理工具均不会进入payload。普通子代理请求保持原有工具集合。
+- **消融证据**　去掉过滤时`read_file`、`write_file`和`bash`都会进入worker；保留过滤后只剩Envelope允许的`read_file`。工程师Envelope、Web桥接和进程载荷回归43项通过，架构检查7/7通过。
+- **适用边界**　当前只完成工具集合的builder级过滤。`path_allowlist`尚未接入文件工具实际调用，模型与Prompt档案绑定、真实Astra/Fable路由、顾问异步调度和多工程师并行仍未完成。

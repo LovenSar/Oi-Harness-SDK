@@ -15,6 +15,7 @@ from uuid import uuid4
 from oi_core.contracts import RuntimeEvent, ToolResult
 from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
+from oi_core.tasks.kernel import RoleProfile, filter_tools_for_profile
 from oi_core.tasks.subagent import (
     ChildRuntime,
     SubagentDispatcher,
@@ -33,6 +34,27 @@ You are a sub-agent. You run in an isolated worker with your own conversation an
 your own budget, and you cannot spawn another sub-agent. Do one scoped task
 and report what you found; do not ask the user anything.
 """
+
+
+def _apply_engineer_tool_allowlist(
+    specs: Mapping[str, ToolSpec], request: SubagentRequest,
+) -> dict[str, ToolSpec]:
+    """Apply a trusted EngineerTaskEnvelope tool allowlist at build time."""
+    metadata = request.metadata
+    if request.role != "engineer" or not isinstance(metadata, Mapping):
+        return dict(specs)
+    if "tool_allowlist" not in metadata:
+        return dict(specs)
+    raw_allowlist = metadata["tool_allowlist"]
+    if not isinstance(raw_allowlist, (list, tuple)) or any(
+            not isinstance(name, str) or not name.strip()
+            for name in raw_allowlist):
+        raise ValueError("engineer tool_allowlist must contain non-empty names")
+    profile = RoleProfile(
+        role="engineer", allowed_tools=frozenset(raw_allowlist),
+        omit_context=True)
+    names = filter_tools_for_profile(specs.keys(), profile)
+    return {name: specs[name] for name in names}
 
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
@@ -359,7 +381,8 @@ class WebSubagentBridge:
         system_prompt = session.child_system_prompt(SUBAGENT_INSTRUCTION)
         messages = [{"role": "system", "content": system_prompt},
                     {"role": "user", "content": request.task}]
-        child_specs = child_tool_specs(self._tool_specs)
+        child_specs = _apply_engineer_tool_allowlist(
+            child_tool_specs(self._tool_specs), request)
         child_adapter = session.new_child_adapter()
         if isinstance(child_adapter, AnthropicMessagesAdapter):
             api_format = "anthropic"
