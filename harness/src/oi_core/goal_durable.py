@@ -226,10 +226,59 @@ class _GoalTaskBridge(TaskAdapter):
             # 恢复快照是提示数据；非法字段不能覆盖现有预算或阻断恢复。
             return
 
+    @staticmethod
+    def _strict_counter(value: Any) -> bool:
+        return type(value) is int and value >= 0
+
+    @classmethod
+    def _budget_snapshot_incomplete(cls, resume_plan: Any) -> bool:
+        """Goal恢复边界对有限预算采取fail-closed，禁止未知用量按零继续。"""
+        if not isinstance(resume_plan, Mapping):
+            return False
+        snapshot: Any = None
+        checkpoint = resume_plan.get("checkpoint")
+        if isinstance(checkpoint, Mapping):
+            state = checkpoint.get("state")
+            if isinstance(state, Mapping):
+                snapshot = state.get("budget")
+        if snapshot is None:
+            snapshot = resume_plan.get("budget")
+        if isinstance(snapshot, RequestAttemptBudget):
+            return not (
+                (snapshot.max_tokens is None
+                 or cls._strict_counter(snapshot.max_tokens))
+                and (snapshot.max_tokens is None
+                     or cls._strict_counter(snapshot.tokens_used))
+                and (snapshot.max_attempts is None
+                     or cls._strict_counter(snapshot.max_attempts))
+                and (snapshot.max_attempts is None
+                     or cls._strict_counter(snapshot.attempts_used))
+            )
+        if not isinstance(snapshot, Mapping):
+            return False
+        for limit_name, counter_names in (
+                ("max_tokens", ("tokens_used",)),
+                ("max_attempts", ("attempts_used", "request_attempts")),
+        ):
+            if limit_name not in snapshot or snapshot.get(limit_name) is None:
+                continue
+            limit = snapshot.get(limit_name)
+            if not cls._strict_counter(limit):
+                return True
+            counter_name = next(
+                (name for name in counter_names if name in snapshot), None)
+            if counter_name is None or not cls._strict_counter(snapshot.get(counter_name)):
+                return True
+        return False
+
     def build_runtime(self, *, cancel_event: Any = None,
                       resume_plan: Any = None,
                       request_budget: Any = None) -> Any:
         if self._forced_status is not None:
+            return None
+        if self._budget_snapshot_incomplete(resume_plan):
+            self._forced_status = "needs_reconciliation"
+            self._forced_reason = "budget_snapshot_incomplete"
             return None
         if request_budget is not None:
             self.request_budget = request_budget
@@ -466,6 +515,36 @@ class DurableGoalRunner:
 
     def _task(self) -> dict[str, Any] | None:
         return self.store.task_by_request(self.session_id, self.request_id)
+
+    def _budget_snapshot_resume_block(self,
+                                      task: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """在TaskDriver续代前闭锁不完整预算，避免先推进generation再对账。"""
+        if task is None:
+            return None
+        builder = getattr(self.store, "build_resume_plan", None)
+        if not callable(builder):
+            return None
+        try:
+            resume_plan = builder(self.session_id)
+        except Exception:
+            return None
+        if not _GoalTaskBridge._budget_snapshot_incomplete(resume_plan):
+            return None
+        self.store.commit_task_turn(
+            task["task_id"], task["generation"], "needs_reconciliation",
+            task.get("checkpoint_ref", ""),
+        )
+        self._persist_external(
+            "needs_reconciliation", "budget_snapshot_incomplete",
+            task.get("checkpoint_ref", ""),
+        )
+        if self._state_write_failure is not None:
+            return self._state_write_failure
+        return self._result({
+            "task_id": task["task_id"],
+            "generation": task["generation"],
+            "status": "needs_reconciliation",
+        }, task_status="needs_reconciliation")
 
     def _result(self, outcome: Mapping[str, Any] | None = None,
                 *, task_status: str | None = None) -> dict[str, Any]:
@@ -742,6 +821,9 @@ class DurableGoalRunner:
                 return self._state_write_failure
             if blocked_status is not None:
                 return self._result(task_status=blocked_status)
+            budget_block = self._budget_snapshot_resume_block(existing)
+            if budget_block is not None:
+                return budget_block
         if state.status in _TERMINAL_STATUSES:
             return self._result()
         driver_resume = bool(existing is not None and resume)

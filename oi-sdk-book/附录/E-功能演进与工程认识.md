@@ -952,3 +952,14 @@
 - **设计决策**　`max_tokens`只在有效非空最小值存在时回写到账本；没有任何上限时保持原有键形态和兼容行为。其他预算字段不改变。
 - **消融证据**　GoalSpec10/外部100、GoalSpec10/外部None、仅外部4三组均让请求预算、运行器预算和SQLite账本一致；恢复门创建阻塞任务时也记录10。Goal、运行时预算和TaskDriver共104项、架构检查7/7通过。
 - **适用边界**　本修复只统一账本与运行时的Token上限，不处理快照缺少`attempts_used`或`tokens_used`时的累计预算恢复风险，该风险仍需独立失败闭锁。
+
+### 2026-12-28　损坏预算快照能否把累计用量清零后继续执行？
+
+定位　[Goal恢复边界](../../harness/src/oi_core/goal_durable.py) · [跨进程预算回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　通用checkpoint存储为了兼容历史快照，会把缺失或非法的累计计数折算为0。Goal恢复若直接使用这个折算结果，有限Token预算在跨进程重启后可能重新获得全部额度。
+- **复用与位置取舍**　保留通用`CheckpointMixin`的历史兼容口径，只在Goal到TaskDriver的共同边界检查原始checkpoint预算。不新增全局checkpoint版本或第二套预算账。
+- **设计决策**　有限`max_tokens`必须伴随严格非负整数`tokens_used`，有限`max_attempts`必须伴随`attempts_used`或`request_attempts`。缺失、`None`、`bool`、负数或非整数都进入`needs_reconciliation/budget_snapshot_incomplete`，不构造适配器runtime。恢复前先做同一检查，避免TaskDriver先推进generation。
+- **消融证据**　真实SQLite回归先运行到`tokens_used=2`，再删除checkpoint中的`tokens_used`。新Controller返回`needs_reconciliation/budget_snapshot_incomplete`，适配器构造次数为0，task状态变为`needs_reconciliation`且generation保持不变。完整快照恢复回归仍通过。Goal、运行时预算和TaskDriver共105项、架构检查7/7通过。
+- **适用边界**　这里只处理Goal恢复边界，通用checkpoint仍允许无上限历史快照按0兼容。多进程Goal执行租约尚未接入，当前并发副作用隔离仍是后续缺口。
+- **执行说明**　本轮曾尝试由Codex CLI落笔，但执行器初始化和网络检索连续阻塞，未产生代码改动；最终依据已完成只读审计和既有备份做了同样范围的最小补丁，并独立复核全部定向测试。

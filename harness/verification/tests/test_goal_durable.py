@@ -356,6 +356,43 @@ def test_cross_instance_resume_restores_request_budget_usage(
     assert second_adapter.request_budget_tokens_at_build == 2
 
 
+def test_incomplete_budget_snapshot_blocks_cross_process_resume(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "running", progress=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "running"
+    task_before = runtime_store.get_task("task-1")
+    checkpoint = runtime_store.load_latest_checkpoint("session-1")
+    assert checkpoint is not None
+    payload = json.loads(
+        runtime_store._db.execute(
+            "SELECT state_json FROM checkpoints WHERE session_id=? "
+            "ORDER BY version DESC LIMIT 1", ("session-1",)
+        ).fetchone()["state_json"]
+    )
+    payload["budget"].pop("tokens_used")
+    runtime_store._db.execute(
+        "UPDATE checkpoints SET state_json=? WHERE session_id=? AND version=?",
+        (json.dumps(payload), "session-1", checkpoint["version"]),
+    )
+    runtime_store._db.commit()
+
+    resumed_adapter = _BudgetAdapter()
+    resumed_controller = _controller(tmp_path, resumed_adapter, max_tokens=10)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task_after = runtime_store.get_task("task-1")
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "budget_snapshot_incomplete"
+    assert task_after["status"] == "needs_reconciliation"
+    assert task_after["generation"] == task_before["generation"]
+    assert resumed_adapter.build_count == 0
+
+
 def test_resume_request_budget_is_capped_by_external_task_budget(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([
