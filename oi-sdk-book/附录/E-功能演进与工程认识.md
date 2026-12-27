@@ -415,4 +415,15 @@
 - **消融证据**　Node 页面行为回归覆盖文件端点标记、`session_id`、请求取消与旧响应丢弃、冲突不覆盖本地文本和保存后 sha 更新；删除请求序号或取消步骤会使对应断言失败。后端接口未改动，复用上一提交的契约。
 - **适用边界**　当前证据是页面脚本 Node harness 和静态/定向检查；未覆盖真实浏览器布局、真实网络断线、目录多级交互和并发外部写入下的用户体验。
 
+### 2026-12-27　Web会话模型绑定能否跨重启保持且不泄露凭据？
+
+定位　[Web会话索引](../../harness/tools/web_chat/sessions.py) · [Web会话模型切换](../../harness/tools/web_chat/server.py) · [会话回归](../../harness/verification/tests/test_web_chat_sessions.py)
+
+- **原始问题**　**事实**　`index.json` 只记录会话身份和工作区，模型切换只修改共享 `ProviderStore` 的当前 provider；同一进程已有模型隔离测试，但重启后没有按会话恢复的依据。**推断**　直接持久化完整 provider 会把 API Key 等敏感字段带入会话索引。
+- **原有认识**　**事实**　provider 布局已经只保存公开字段，adapter 在构造时从共享 provider 读取默认模型。**推断**　只要重建 `SessionManager`，所有会话继续使用当前 provider 模型即可。
+- **新增认识**　**事实**　每个会话只需要一个非敏感模型 ID 就能重放选择结果；已有会话缺失该字段时可以回退当前 provider 默认模型。**推断**　会话模型记录必须在 `select_model` 成功后由会话自身回调更新，不能把共享 provider 的模型变化当成所有已打开会话的状态。
+- **设计决策**　给每条会话记录增加 `model`，新记录取显式 `SessionManager.model` 或当前 provider 默认模型；实例化时用记录模型覆盖当前 adapter 并刷新 capabilities/limits；切换成功后通过异常隔离的回调原子保存对应记录。snapshot 同步返回模型 ID，未保存 key、token 或其他 provider 私密字段。
+- **消融证据**　新增回归覆盖 `qa-a`/`qa-b` 两会话切换、`close_all` 后分别恢复、旧 index 缺少 `model`、索引不含 `key`/`api_key`/`token`；实现复用既有 `_atomic_write_json`，未引入新的持久化格式或 provider 绑定层。
+- **适用边界**　本轮定向会话/Provider/Web 回归为 `111 passed, 2 skipped`，目标文件 `py_compile`、`arch_guard.py`（7 条规则）和 `git diff --check` 均通过；未验证真实远程模型调用、跨进程并发写索引、provider 格式切换时的历史模型可用性，以及前端对 snapshot 新字段的展示。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

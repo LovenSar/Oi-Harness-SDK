@@ -271,7 +271,8 @@ class ChatSession:
                  max_arbitrations: int = 1,
                  system_prompt: str | None = None,
                  run_deadline_epoch: float | None = None,
-                 domain: str | None = None) -> None:
+                 domain: str | None = None,
+                 on_model_change: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         # 可选的系统提示词覆盖（CLI 一次性运行等场景）；未提供时沿用控制台默认提示词。
@@ -281,6 +282,7 @@ class ChatSession:
         self._domain = self._resolve_domain(domain)
         self.hub = EventHub()
         self.session_id = session_id
+        self._on_model_change = on_model_change
         self.journal_dir = self.workspace / "journal"
         self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
                       if use_journal else None)
@@ -1328,7 +1330,14 @@ class ChatSession:
         provider = self.providers.active
         provider.model = model_id
         self.providers.save()
-        return self.apply_provider(provider.id)
+        result = self.apply_provider(provider.id)
+        if result.get("ok") and self._on_model_change is not None:
+            try:
+                self._on_model_change(self.adapter.model)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "model change callback failed for session %s", self.session_id)
+        return result
 
     def add_provider(self, name: str, base_url: str, api_key: str = "",
                      model: str = "", api_format: str = "openai") -> dict[str, Any]:

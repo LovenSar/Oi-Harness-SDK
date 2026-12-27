@@ -87,6 +87,65 @@ class SessionManagerTests(unittest.TestCase):
             finally:
                 manager.close_all()
 
+    def test_session_models_restore_independently_after_restart(self):
+        with TemporaryDirectory() as tmp:
+            manager = SessionManager(
+                Path(tmp), model="qa-default", base_url="http://mock.invalid/v1")
+            try:
+                first_id = manager.active_id
+                first = manager.active
+                second = manager.create("second")
+                second_id = second.session_id
+                first.select_model("qa-a")
+                second.select_model("qa-b")
+                self.assertEqual(first.adapter.model, "qa-a")
+                self.assertEqual(second.adapter.model, "qa-b")
+                index = json.loads(manager.index_path.read_text(encoding="utf-8"))
+                models = {item["id"]: item["model"] for item in index["sessions"]}
+                self.assertEqual(models[first_id], "qa-a")
+                self.assertEqual(models[second_id], "qa-b")
+            finally:
+                manager.close_all()
+
+            again = SessionManager(
+                Path(tmp), model="qa-default", base_url="http://mock.invalid/v1")
+            try:
+                restored_first = again.select(first_id)
+                restored_second = again.select(second_id)
+                self.assertEqual(restored_first.adapter.model, "qa-a")
+                self.assertEqual(restored_second.adapter.model, "qa-b")
+                self.assertEqual(restored_first.adapter.model, "qa-a")
+            finally:
+                again.close_all()
+
+    def test_old_index_without_model_is_compatible(self):
+        with TemporaryDirectory() as tmp:
+            manager = SessionManager(
+                Path(tmp), model="qa-default", base_url="http://mock.invalid/v1")
+            manager.close_all()
+            index_path = Path(tmp) / "sessions" / "index.json"
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+            for item in index["sessions"]:
+                item.pop("model", None)
+            index_path.write_text(json.dumps(index), encoding="utf-8")
+
+            again = SessionManager(
+                Path(tmp), model="qa-default", base_url="http://mock.invalid/v1")
+            try:
+                self.assertEqual(again.active.adapter.model, "qa-default")
+            finally:
+                again.close_all()
+
+    def test_session_index_never_contains_provider_credentials(self):
+        with TemporaryDirectory() as tmp:
+            manager = SessionManager(Path(tmp), model="qa-a")
+            try:
+                raw = manager.index_path.read_text(encoding="utf-8")
+                for key in ("key", "api_key", "token"):
+                    self.assertNotIn(key, raw)
+            finally:
+                manager.close_all()
+
     def test_delete_moves_workspace_to_trash_and_switches_active(self):
         with TemporaryDirectory() as tmp:
             manager = self._manager(tmp)

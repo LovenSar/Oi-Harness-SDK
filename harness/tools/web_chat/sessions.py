@@ -131,7 +131,8 @@ class SessionManager:
             payload = {"active": self.active_id,
                        "sessions": [{"id": record["id"], "name": record["name"],
                                      "created": record["created"],
-                                     "workspace": record["workspace"]}
+                                     "workspace": record["workspace"],
+                                     "model": str(record.get("model") or "")}
                                     for record in self.records]}
             _atomic_write_json(self.index_path, payload)
 
@@ -139,8 +140,10 @@ class SessionManager:
         session_id = _new_id()
         workspace = self.sessions_dir / session_id
         workspace.mkdir(parents=True, exist_ok=True)
+        model = self._model or str(getattr(self.providers.active, "model", "") or "")
         return {"id": session_id, "name": name.strip() or session_id,
-                "created": time.time(), "workspace": str(workspace)}
+                "created": time.time(), "workspace": str(workspace),
+                "model": model}
 
     def _next_name(self) -> str:
         highest = 0
@@ -160,17 +163,31 @@ class SessionManager:
                 return None
             from .server import ChatSession
 
+            record_model = str(record.get("model") or "").strip()
             session = ChatSession(
                 Path(record["workspace"]), providers=self.providers, defer_catalog=True,
-                model=self._model, base_url=self._base_url,
+                model=record_model or self._model, base_url=self._base_url,
                 context_window=self._context_window,
                 compact_budget=self._compact_budget,
                 approval=self._approval,
                 reasoning_effort=self._reasoning_effort,
                 intent_arbitrator=self._intent_arbitrator,
-                session_id=record["id"])
+                session_id=record["id"],
+                on_model_change=lambda model_id, sid=session_id:
+                    self._persist_model(sid, model_id))
+            if record_model and session.adapter.model != record_model:
+                session.adapter.model = record_model
+                session._refresh_model_limits()
             self._sessions[session_id] = session
             return session
+
+    def _persist_model(self, session_id: str, model: str) -> None:
+        with self._lock:
+            record = self._record(session_id)
+            if record is None:
+                return
+            record["model"] = str(model or "").strip()
+            self._save_index()
 
     def _record(self, session_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -307,6 +324,7 @@ class SessionManager:
                 items.append({
                     "id": record["id"], "name": record["name"],
                     "created": record["created"], "workspace": record["workspace"],
+                    "model": str(record.get("model") or ""),
                     "journal": str(Path(record["workspace"]) / "journal"),
                     "status": status, "busy": busy, "messages": count,
                     "conversation_messages": visible,
