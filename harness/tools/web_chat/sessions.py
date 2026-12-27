@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .model import resolve_default_config
-from .providers import ProviderStore
+from .providers import ProviderStore, resolve_svip_config
 
 if TYPE_CHECKING:
     from .server import ChatSession
@@ -88,8 +88,9 @@ class SessionManager:
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.index_path = self.sessions_dir / "index.json"
         default_base, default_model = resolve_default_config()
-        default_base = base_url or default_base
-        default_model = model or default_model
+        svip = resolve_svip_config()
+        default_base = str(base_url or "").strip() or svip["base_url"] or default_base
+        default_model = str(model or "").strip() or svip["model"] or default_model
         self.providers = providers or ProviderStore(
             self.base, default_base_url=default_base, default_model=default_model)
         self._model = model

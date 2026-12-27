@@ -1,0 +1,261 @@
+"""Focused contract tests for the Goal web API and SVIP configuration."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from oi_core.contracts import ModelResponse
+
+from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
+from harness.tools.web_chat.server import ChatSession, EventHub, serve
+
+
+class _FakeModel:
+    output_token_limit = 4096
+
+    def __init__(self, text: str = "done", delay: float = 0.0) -> None:
+        self.text = text
+        self.delay = delay
+        self.calls = 0
+
+    def complete(self, messages):
+        return self._response()
+
+    def complete_with_context(self, messages, request_context):
+        return self._response()
+
+    def _response(self):
+        if self.delay:
+            time.sleep(self.delay)
+        self.calls += 1
+        return ModelResponse(
+            text=self.text,
+            history_items=({"role": "assistant", "content": self.text},),
+        )
+
+    def estimate_request_tokens(self, messages, output_tokens: int = 0) -> int:
+        return 16
+
+    def format_tool_results(self, results):
+        return []
+
+
+class _FakeExecutor:
+    def execute(self, call):
+        return "ok"
+
+
+def _wait_idle(session: ChatSession) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not session.busy:
+            return
+        time.sleep(0.01)
+    raise AssertionError("session did not become idle")
+
+
+def _post(base: str, path: str, payload: dict) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        base + path,
+        method="POST",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=5)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+    with response:
+        return response.status, json.loads(response.read().decode("utf-8"))
+
+
+def _read_sse_event(response) -> dict:
+    data = None
+    while True:
+        line = response.readline()
+        if not line:
+            raise AssertionError("SSE stream closed before an event")
+        text = line.decode("utf-8").rstrip("\r\n")
+        if text.startswith("data: "):
+            data = json.loads(text[6:])
+        elif not text and data is not None:
+            return data
+
+
+class SvitConfigTests(unittest.TestCase):
+    def test_resolve_svip_reads_only_allowed_variables_and_keeps_key_out_of_public_data(self):
+        accessed = []
+
+        class _Env(dict):
+            def get(self, key, default=None):
+                accessed.append(key)
+                return super().get(key, default)
+
+        config = resolve_svip_config(_Env({
+            "SVIP_BASE_URL": "https://svip.example/v1/",
+            "SVIP_MODEL_NAME": "svip-model",
+            "SVIP_API_KEY": "svip-secret-value",
+            "LLM_API_KEY": "must-not-be-read",
+        }))
+        self.assertEqual(set(accessed), {
+            "SVIP_BASE_URL", "SVIP_MODEL_NAME", "SVIP_API_KEY"})
+        self.assertEqual(config["source"], "svip")
+        self.assertEqual(config["base_url"], "https://svip.example/v1")
+        self.assertEqual(config["model"], "svip-model")
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-model",
+                "SVIP_API_KEY": "svip-secret-value",
+            }, clear=True):
+            session = ChatSession(Path(tmp), use_journal=False, defer_catalog=True)
+            try:
+                self.assertEqual(session.adapter.api_key, "svip-secret-value")
+                public = json.dumps(session.providers.snapshot(), ensure_ascii=False)
+                self.assertNotIn("svip-secret-value", public)
+                layout_path = Path(tmp) / "providers.json"
+                if layout_path.is_file():
+                    self.assertNotIn("svip-secret-value",
+                                     layout_path.read_text(encoding="utf-8"))
+            finally:
+                session.close()
+
+
+class GoalWebContractTests(unittest.TestCase):
+    def test_goal_actions_and_regular_chat_are_observable_over_http(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel("pong"),
+                                  executor=_FakeExecutor())
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                status, started = _post(base, "/api/goal", {
+                    "action": "start", "objective": "solve task",
+                    "acceptance": "flag is captured",
+                })
+                self.assertEqual(status, 202)
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+
+                checkpoint = session.goal_action({
+                    "action": "checkpoint", "checkpoint_ref": "cp-1",
+                    "evidence_refs": ["log:1", "result:2"],
+                })
+                self.assertTrue(checkpoint["ok"])
+                self.assertEqual(checkpoint["goal"]["checkpoint_ref"], "cp-1")
+
+                takeover = session.goal_action({"action": "takeover", "owner": "reviewer"})
+                self.assertTrue(takeover["ok"])
+                resumed = session.goal_action({"action": "resume", "message": "continue"})
+                self.assertTrue(resumed["ok"])
+                _wait_idle(session)
+                stopped = session.goal_action({"action": "stop"})
+                self.assertFalse(stopped["ok"])
+                self.assertEqual(stopped["error"], "no active run")
+
+                goal = json.loads(urllib.request.urlopen(base + "/api/goal", timeout=5).read())
+                self.assertEqual(goal["goal"]["objective"], "solve task")
+                self.assertGreaterEqual(goal["goal"]["generation"], 3)
+                self.assertIn(goal["goal"]["status"], {"completed", "stopped"})
+
+                chat_status, chat = _post(base, "/api/chat", {"message": "ordinary"})
+                self.assertEqual(chat_status, 202)
+                self.assertTrue(chat["accepted"])
+                _wait_idle(session)
+                self.assertEqual(session.messages[-1]["content"], "pong")
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+    def test_goal_sse_filters_events_and_emits_classifications_and_terminal_state(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                self.assertTrue(session.goal_action({
+                    "action": "start", "objective": "objective",
+                    "acceptance": "acceptance",
+                })["ok"])
+                _wait_idle(session)
+                session.active_run_id = "run-classification"
+                for error_kind in (
+                        "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING"):
+                    session._on_response(ModelResponse(
+                        text="", blocked=True, error_kind=error_kind,
+                        finish_reason=error_kind.lower()))
+                expected = [event for event in session.hub.snapshot()
+                            if event["kind"] in {
+                                "goal_state", "model_refusal", "provider_content_filter",
+                                "incomplete_reasoning", "model_error", "goal_checkpoint",
+                                "model_takeover", "model_resume", "goal_recovery",
+                            }]
+                response = urllib.request.urlopen(
+                    base + "/api/goal/events?cursor="
+                    + urllib.parse.quote(session.hub.event_id(0)), timeout=5)
+                try:
+                    events = [_read_sse_event(response) for _ in range(len(expected) + 1)]
+                finally:
+                    response.close()
+                kinds = [event["kind"] for event in events]
+                self.assertIn("goal_state", kinds)
+                self.assertIn("model_refusal", kinds)
+                self.assertIn("provider_content_filter", kinds)
+                self.assertIn("incomplete_reasoning", kinds)
+                self.assertTrue(all(kind in {
+                    "goal_state", "goal_checkpoint", "model_takeover", "model_resume",
+                    "goal_recovery", "model_refusal", "provider_content_filter",
+                    "incomplete_reasoning", "model_error", "event_gap",
+                } for kind in kinds))
+                terminal = next(event for event in reversed(events)
+                                if event["kind"] == "goal_state")
+                self.assertEqual(terminal["goal"]["status"], "completed")
+                self.assertFalse(terminal["goal"]["can_resume"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+    def test_goal_route_rejects_missing_fields_and_busy_start(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(delay=0.2),
+                                  executor=_FakeExecutor())
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                status, payload = _post(base, "/api/goal", {"action": "start"})
+                self.assertEqual(status, 400)
+                self.assertEqual(payload["error_code"], "missing_fields")
+                session.start_run("ordinary")
+                status, payload = _post(base, "/api/goal", {
+                    "action": "start", "objective": "new",
+                    "acceptance": "done",
+                })
+                self.assertEqual(status, 409)
+                self.assertEqual(payload["error_code"], "busy")
+                _wait_idle(session)
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

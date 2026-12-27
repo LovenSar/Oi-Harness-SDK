@@ -662,4 +662,15 @@
 - **消融证据**　删除归一化分类会使同一拒答样本退化为普通 `stop`，删除意图层分支会使推理-only样本被当作空回复。定向传输与意图回归为94项通过，Web Chat相关回归为174项通过、2项既有POSIX条件跳过，架构检查7/7通过。
 - **适用边界**　当前证据覆盖适配器替身和离线Web回归，不代表每个供应商都提供同名原始字段，也未完成真实SVIP拒答率测量；全量测试仍需以最终结果为准。
 
+### 2026-12-27　Web层能否以同一条SSE链路表达Goal控制和拒答分类？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [Provider配置](../../harness/tools/web_chat/providers.py) · [会话管理](../../harness/tools/web_chat/sessions.py) · [Web回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Web接口已有普通会话和事件流，但没有Goal控制入口、Goal事件筛选或SVIP环境变量优先级，前端只能拼接普通聊天事件，无法准确反映接管、检查点和拒答类别。
+- **原有认识**　复用 `/api/chat` 并让页面自行猜测Goal状态即可，模型配置仍可沿用本地默认值。
+- **新增认识**　Goal控制需要明确的HTTP契约和命名事件；SSE应保留现有游标与断线恢复，并在服务端按事件种类筛选。SVIP只作为未显式配置时的默认来源，持久化Provider仍优先。Goal投影当前是会话内存状态，不能冒充JSON/SQLite恢复能力。
+- **设计决策**　新增 `GET/POST /api/goal`、`GET /api/goal/events`，覆盖 start、checkpoint、takeover、resume、recover、stop；Goal事件携带受限字段、代次和运行标识；`resolve_svip_config()` 只读取 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，凭据仅留在进程内；拒答分类事件沿用 `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`。
+- **消融证据**　新增Web夹具验证SVIP显式参数优先级、凭据不进入公开Provider投影、Goal HTTP状态转换、普通聊天不污染Goal SSE、Goal事件筛选和错误边界。专用Web/Provider回归为121项通过、2项既有条件跳过、4个子测试通过；与既有Web回归合计178项通过、2项跳过、17个子测试通过；架构检查7/7通过。
+- **适用边界**　当前未验证真实SVIP网络调用、浏览器端真实断线重连和跨进程Goal恢复；Goal持久化、Token预算和JSON/SQLite崩溃原子性由后续内核迭代负责。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

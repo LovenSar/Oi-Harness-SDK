@@ -7,9 +7,12 @@ Routes:
   GET  /api/trajectory  read-only run/turn/tool projection from the journal
   GET  /api/queue     queued and steer messages for the session
   GET  /api/session/recovery  interrupted / reconciliation state
+  GET  /api/goal             current Goal projection
+  GET  /api/goal/events      Goal-only SSE stream with cursor recovery
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
+  POST /api/goal      {"action": "start|checkpoint|takeover|resume|recover|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -56,7 +59,7 @@ from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
 from .page import PAGE
 from . import process_view, router_worker_view
-from .providers import ProviderStore, fetch_catalog, model_summary
+from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
 from .skill_loader import SkillSelectionError, resolve_skills
@@ -136,6 +139,20 @@ STATE_MESSAGE_LIMIT = 100
 STATE_EVENT_LIMIT = 200
 # Tool outputs dominate a preview; the journal keeps the full text.
 STATE_TOOL_PREVIEW_CHARS = 400
+GOAL_EVENT_KINDS = frozenset({
+    "goal_state", "goal_checkpoint", "model_takeover", "model_resume",
+    "goal_recovery", "model_refusal", "provider_content_filter",
+    "incomplete_reasoning", "model_error", "event_gap",
+})
+GOAL_FIELDS = (
+    "goal_id", "objective", "acceptance", "status", "phase", "next_action",
+    "beat_count", "generation", "checkpoint_ref", "evidence_refs", "owner",
+    "run_id", "reason", "can_resume",
+)
+GOAL_ACTIVE_STATUSES = frozenset({
+    "starting", "running", "resuming", "cancelling", "waiting_approval",
+    "taken_over",
+})
 SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
     "web_chat_session_log_context", default="")
 
@@ -310,6 +327,12 @@ class ChatSession:
         self.hub = EventHub()
         self.session_id = session_id
         self._on_model_change = on_model_change
+        svip = resolve_svip_config() if adapter is None else {
+            "base_url": "", "model": "", "api_key": "", "source": "none",
+        }
+        adapter_base_url = str(base_url or "").strip() or svip["base_url"] or None
+        adapter_model = str(model or "").strip() or svip["model"] or None
+        self._svip_api_key = svip["api_key"]
         self.journal_dir = self.workspace / "journal"
         self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
                       if use_journal else None)
@@ -323,7 +346,7 @@ class ChatSession:
                 else getattr(self.adapter, "reasoning_effort", "") or "")
         else:
             self.adapter = OpenAIChatAdapter(
-                base_url=base_url, model=model, tool_specs=WEB_TOOL_SPECS,
+                base_url=adapter_base_url, model=adapter_model, tool_specs=WEB_TOOL_SPECS,
                 reasoning_effort=reasoning_effort)
             self.reasoning_effort = str(
                 getattr(self.adapter, "reasoning_effort", "") or "")
@@ -353,6 +376,12 @@ class ChatSession:
                 self.adapter.base_url = active.base_url
             if active.model:
                 self.adapter.model = active.model
+        if (self._svip_api_key
+                and active.id == "default"
+                and str(getattr(self.adapter, "base_url", "")).rstrip("/")
+                == str(active.base_url or "").rstrip("/")
+                and hasattr(self.adapter, "api_key")):
+            self.adapter.api_key = self._svip_api_key
         self._bound_provider = active
         self._window_override = context_window
         self._budget_override = compact_budget
@@ -398,6 +427,7 @@ class ChatSession:
         self._run_output_tokens = 0
         self._run_started = 0.0
         self._log_handler: HubLogHandler | None = None
+        self._goal: dict[str, Any] | None = None
         self._attach_log_handler()
         if self.store is not None:
             self.pending_approvals = self._pending_approval_records()
@@ -541,6 +571,275 @@ class ChatSession:
         with self.lock:
             return self.active_run_id
 
+    def _goal_copy_locked(self) -> dict[str, Any] | None:
+        if self._goal is None:
+            return None
+        goal = {key: self._goal.get(key) for key in GOAL_FIELDS}
+        goal["beat_count"] = int(goal.get("beat_count") or 0)
+        goal["generation"] = int(goal.get("generation") or 0)
+        goal["evidence_refs"] = [str(item) for item in goal.get("evidence_refs") or []]
+        goal["can_resume"] = bool(goal.get("can_resume"))
+        return goal
+
+    def _goal_snapshot_locked(self) -> dict[str, Any]:
+        goal = self._goal_copy_locked()
+        active = bool(goal and (
+            self.busy or str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES))
+        return {
+            "session_id": self.session_id,
+            "goal": goal,
+            "status": self.status,
+            "active": active,
+            "event_cursor": self.hub.cursor(),
+        }
+
+    def goal_snapshot(self) -> dict[str, Any]:
+        """Return a JSON-safe Goal projection without transcript/tool payloads."""
+        with self.lock:
+            return self._goal_snapshot_locked()
+
+    def _publish_goal_state(self) -> dict[str, Any] | None:
+        with self.lock:
+            snapshot = self._goal_snapshot_locked()
+        if snapshot["goal"] is None:
+            return None
+        return self.hub.publish("goal_state", **snapshot)
+
+    def _goal_result(self, ok: bool, **extra: Any) -> dict[str, Any]:
+        payload = {"ok": bool(ok), **extra}
+        payload.update(self.goal_snapshot())
+        return payload
+
+    @staticmethod
+    def _goal_error(message: str, code: str = "invalid_goal") -> dict[str, Any]:
+        return {"ok": False, "error": message, "error_code": code}
+
+    def _goal_start(self, payload: dict[str, Any]) -> dict[str, Any]:
+        objective = str(payload.get("objective") or "").strip()
+        acceptance = str(payload.get("acceptance") or "").strip()
+        if not objective or not acceptance:
+            return self._goal_error("objective and acceptance are required", "missing_fields")
+        prompt = str(payload.get("prompt") or "").strip() or objective
+        owner = str(payload.get("owner") or "user").strip() or "user"
+        with self.lock:
+            if self.busy:
+                return self._goal_error("a run is active", "busy")
+            if self._goal and str(self._goal.get("status") or "") in GOAL_ACTIVE_STATUSES:
+                return self._goal_error("a Goal is already active", "busy")
+            self._goal = {
+                "goal_id": str(payload.get("goal_id") or uuid4().hex),
+                "objective": objective,
+                "acceptance": acceptance,
+                "status": "starting",
+                "phase": "start",
+                "next_action": "model_run",
+                "beat_count": 0,
+                "generation": 1,
+                "checkpoint_ref": "",
+                "evidence_refs": [],
+                "owner": owner,
+                "run_id": "",
+                "reason": "",
+                "can_resume": False,
+            }
+        self._publish_goal_state()
+        try:
+            accepted = self.start_run(prompt)
+        except SkillSelectionError as exc:
+            accepted = False
+            error = str(exc)
+        else:
+            error = "run could not start"
+        if not accepted:
+            with self.lock:
+                if self._goal is not None:
+                    self._goal.update(status="blocked", phase="start",
+                                      next_action="resume", reason="start refused",
+                                      can_resume=True)
+            self._publish_goal_state()
+            return self._goal_result(False, error=error, error_code="start_refused")
+        return self._goal_result(True, accepted=True, prompt=prompt)
+
+    @staticmethod
+    def _goal_evidence_refs(value: Any) -> list[str] | None:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)) or len(value) > 32:
+            return []
+        refs = []
+        for item in value:
+            text = str(item).strip()
+            if not text or len(text) > 512:
+                return []
+            refs.append(text)
+        return refs
+
+    def _goal_checkpoint(self, payload: dict[str, Any]) -> dict[str, Any]:
+        checkpoint_ref = str(payload.get("checkpoint_ref") or "").strip()
+        if not checkpoint_ref:
+            return self._goal_error("checkpoint_ref is required", "missing_fields")
+        evidence_refs = self._goal_evidence_refs(payload.get("evidence_refs"))
+        if evidence_refs == [] and payload.get("evidence_refs") not in (None, []):
+            return self._goal_error("evidence_refs must contain at most 32 short strings",
+                                    "invalid_evidence_refs")
+        with self.lock:
+            if self._goal is None:
+                return self._goal_error("no active Goal", "no_goal")
+            self._goal["checkpoint_ref"] = checkpoint_ref
+            if evidence_refs is not None:
+                self._goal["evidence_refs"] = evidence_refs
+            self._goal["phase"] = "checkpointed"
+            self._goal["next_action"] = "resume"
+            self._goal["can_resume"] = not self.busy
+            goal = self._goal_copy_locked()
+        self.hub.publish("goal_checkpoint", checkpoint_ref=checkpoint_ref,
+                         evidence_refs=list(goal["evidence_refs"]), goal=goal,
+                         session_id=self.session_id)
+        self._publish_goal_state()
+        return self._goal_result(True, checkpoint_ref=checkpoint_ref,
+                                 evidence_refs=list(goal["evidence_refs"]))
+
+    def _goal_control(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        message = str(payload.get("message") or "").strip()
+        owner = str(payload.get("owner") or "model").strip() or "model"
+        with self.lock:
+            if self._goal is None:
+                return self._goal_error("no active Goal", "no_goal")
+            generation = int(self._goal.get("generation") or 0) + 1
+            self._goal["generation"] = generation
+            self._goal["owner"] = owner
+            self._goal["phase"] = "takeover" if action == "takeover" else "resume"
+            self._goal["next_action"] = "continue"
+            busy = bool(self.busy)
+            self._goal["status"] = "taken_over" if action == "takeover" else (
+                "running" if busy else "resuming")
+            self._goal["can_resume"] = not busy
+            goal = self._goal_copy_locked()
+            run_id = self.active_run_id
+        event_kind = "model_takeover" if action == "takeover" else "model_resume"
+        self.hub.publish(event_kind, generation=generation, owner=owner,
+                         run_id=run_id, goal=goal, session_id=self.session_id)
+        if busy:
+            if message:
+                steer = self.add_steer(message)
+                if not steer.get("ok"):
+                    return self._goal_result(False, error=steer.get("error") or "steer failed",
+                                             error_code="steer_failed")
+            self._publish_goal_state()
+            return self._goal_result(True, steered=bool(message))
+        if action != "resume":
+            self._publish_goal_state()
+            return self._goal_result(True, resumed=False)
+        prompt = message or str(goal.get("objective") or "").strip()
+        if not prompt:
+            return self._goal_error("message or objective is required", "missing_fields")
+        try:
+            accepted = self.start_run(prompt)
+        except SkillSelectionError as exc:
+            accepted = False
+            error = str(exc)
+        else:
+            error = "run could not start"
+        if not accepted:
+            with self.lock:
+                if self._goal is not None:
+                    self._goal.update(status="paused", next_action="resume",
+                                      reason="resume refused", can_resume=True)
+            self._publish_goal_state()
+            return self._goal_result(False, error=error, error_code="start_refused")
+        with self.lock:
+            if self._goal is not None:
+                self._goal.update(status="running", phase="resume",
+                                  next_action="model_run", can_resume=False,
+                                  reason="")
+        self._publish_goal_state()
+        return self._goal_result(True, resumed=True, prompt=prompt)
+
+    def _goal_recover(self, payload: dict[str, Any]) -> dict[str, Any]:
+        owner = str(payload.get("owner") or "recovery").strip() or "recovery"
+        with self.lock:
+            if self._goal is None:
+                return self._goal_error("no active Goal", "no_goal")
+            self._goal.update(
+                generation=int(self._goal.get("generation") or 0) + 1,
+                owner=owner, status="recovering", phase="recovery",
+                next_action="recover_session", can_resume=True)
+            goal = self._goal_copy_locked()
+        self.hub.publish("goal_recovery", owner=owner, goal=goal,
+                         session_id=self.session_id)
+        result = self.recover_session()
+        with self.lock:
+            if self._goal is not None:
+                if result.get("ok"):
+                    self._goal.update(status="recovered", phase="recovered",
+                                      next_action="resume", reason="", can_resume=True)
+                else:
+                    recovery = result.get("recovery") or {}
+                    self._goal.update(status="recovery_required", phase="recovery",
+                                      next_action="recover", reason=str(
+                                      recovery.get("message") or "recovery failed")[:200],
+                                      can_resume=bool(recovery.get("can_recover")))
+        self._publish_goal_state()
+        return self._goal_result(bool(result.get("ok")),
+                                 error=result.get("error") if not result.get("ok") else "",
+                                 recovery=result.get("recovery"))
+
+    def _goal_stop(self) -> dict[str, Any]:
+        result = self.stop_run()
+        with self.lock:
+            if self._goal is None:
+                return self._goal_error("no active Goal", "no_goal")
+            if result.get("ok"):
+                self._goal.update(status="cancelling", phase="stop",
+                                  next_action="wait_for_run", can_resume=True,
+                                  reason="stop requested")
+            elif result.get("error") == "no active run":
+                self._goal.update(status="stopped", phase="stop",
+                                  next_action="resume", can_resume=True,
+                                  reason="stopped by user")
+        self._publish_goal_state()
+        details = {key: value for key, value in result.items() if key != "ok"}
+        return self._goal_result(bool(result.get("ok")), **details)
+
+    def goal_action(self, payload: dict[str, Any] | None) -> dict[str, Any]:
+        """Apply one bounded Goal control action and return its safe projection."""
+        body = payload if isinstance(payload, dict) else {}
+        action = str(body.get("action") or "").strip().lower()
+        if action == "start":
+            return self._goal_start(body)
+        if action == "checkpoint":
+            return self._goal_checkpoint(body)
+        if action in {"takeover", "resume"}:
+            return self._goal_control(action, body)
+        if action == "recover":
+            return self._goal_recover(body)
+        if action == "stop":
+            return self._goal_stop()
+        return self._goal_error("action must be start/checkpoint/takeover/resume/recover/stop",
+                                "invalid_action")
+
+    def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,
+                           reason: str = "") -> None:
+        with self.lock:
+            if self._goal is None:
+                return
+            normalized = str(status or "").strip() or "completed"
+            if normalized == "completed":
+                goal_status, phase, can_resume = "completed", "done", False
+            elif normalized in {"cancelled", "cancelling"}:
+                goal_status, phase, can_resume = "cancelled", "stopped", True
+            elif normalized == "waiting_approval":
+                goal_status, phase, can_resume = "waiting_approval", "approval", True
+            else:
+                goal_status, phase, can_resume = "failed", "error", True
+            self._goal.update(
+                status=goal_status, phase=phase, next_action=("resume" if can_resume else ""),
+                run_id=run_id or self._goal.get("run_id") or "",
+                beat_count=int(self._goal.get("beat_count") or 0) + max(1, int(turns or 0)),
+                reason=("run failed" if goal_status == "failed" else str(reason or normalized))[:200],
+                can_resume=can_resume)
+        self._publish_goal_state()
+
     def _on_delta(self, stream: str, text: str, message_id: str) -> None:
         now = time.monotonic()
         self._delta_chars += len(text)
@@ -559,6 +858,10 @@ class ChatSession:
 
     def _on_response(self, response) -> None:
         reasoning = str(getattr(response, "reasoning", "") or "")
+        raw_error_kind = getattr(response, "error_kind", "")
+        error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "")
+        finish_reason = str(getattr(response, "finish_reason", "") or "")
+        blocked = bool(getattr(response, "blocked", False))
         request_messages = getattr(self.adapter, "last_request_messages", []) or []
         if request_messages:
             self.hub.publish(
@@ -573,7 +876,7 @@ class ChatSession:
         self.hub.publish(
             "model_response",
             text="" if getattr(response, "blocked", False) else str(getattr(response, "text", "") or ""),
-            finish_reason=str(getattr(response, "finish_reason", "") or ""),
+            finish_reason=finish_reason,
             tool_calls=len(getattr(response, "tool_calls", ()) or ()),
             input_tokens=getattr(response, "input_tokens", None),
             output_tokens=getattr(response, "output_tokens", None),
@@ -582,6 +885,20 @@ class ChatSession:
             citations=citations[:10],
             metrics=metrics,
             run_id=self._locked_run_id())
+        if error_kind:
+            classification_events = {
+                "MODEL_REFUSAL": "model_refusal",
+                "PROVIDER_CONTENT_FILTER": "provider_content_filter",
+                "INCOMPLETE_REASONING": "incomplete_reasoning",
+            }
+            event_kind = classification_events.get(error_kind, "model_error")
+            self.hub.publish(
+                event_kind,
+                classification=error_kind,
+                error_kind=error_kind,
+                run_id=self._locked_run_id(),
+                finish_reason=finish_reason,
+                blocked=blocked)
         self.hub.publish(
             "log", level="info",
             message=(f"model response: finish={getattr(response, 'finish_reason', '')} "
@@ -1230,6 +1547,13 @@ class ChatSession:
                              messages=len(self.messages),
                              workspace=str(self.workspace),
                              journal=str(self.journal_dir) if self.store else "")
+            with self.lock:
+                if self._goal is not None and str(self._goal.get("status") or "") in {
+                        "starting", "resuming", "taken_over"}:
+                    self._goal.update(status="running", phase="run",
+                                      next_action="await_model", run_id=run_id,
+                                      can_resume=False, reason="")
+            self._publish_goal_state()
             result = runtime.run()
             self.subagent_bridge.finish_run()
             self._cancel_jobs()
@@ -1262,6 +1586,11 @@ class ChatSession:
                 error_kind=result.error_kind,
                 seconds=seconds,
                 messages=len(self.messages))
+            raw_error_kind = getattr(result, "error_kind", "")
+            result_error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "")
+            self._goal_run_finished(
+                self.status, run_id, getattr(result, "turns", 0),
+                str(getattr(result, "error", "") or result_error_kind or self.status))
         except Exception as exc:
             self.subagent_bridge.finish_run()
             self._cancel_jobs()
@@ -1279,6 +1608,7 @@ class ChatSession:
                              error=str(exc)[:500],
                              seconds=seconds,
                              traceback=traceback.format_exc()[:4000])
+            self._goal_run_finished("exception", run_id, reason=str(exc))
         finally:
             try:
                 try:
@@ -1678,6 +2008,7 @@ class ChatSession:
                 "store_status": self._store_status(),
                 "queue_state": self.queue_state(),
                 "recovery": self.recovery_state(),
+                "goal": self._goal_copy_locked(),
             }
             if callable(sessions_builder):
                 payload["sessions"] = sessions_builder()
@@ -1707,6 +2038,7 @@ class ChatSession:
             self.pending_approvals = []
             self.queue = []
             self.steers = []
+            self._goal = None
         self.hub.publish("reset")
         self.hub.publish("queue_updated", queue=[], steers=[])
         self.hub.publish("state", busy=False, status=self.status,
@@ -2012,6 +2344,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/session/recovery":
             self._json(self.session.recovery_state())
             return
+        if path == "/api/goal":
+            self._json(self.session.goal_snapshot())
+            return
         if path == "/api/worktree":
             query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
             requested_session = str((query.get("session_id") or [""])[0])
@@ -2048,7 +2383,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._json(payload, status)
             return
         if path == "/api/events":
-            self._stream_events()
+            self._stream_events(goal_only=False)
+            return
+        if path == "/api/goal/events":
+            self._stream_events(goal_only=True)
             return
         self._json({"error": "not found"}, 404)
 
@@ -2099,6 +2437,17 @@ class ChatHandler(BaseHTTPRequestHandler):
                     size=payload["size"],
                 )
             self._json(payload, status)
+            return
+        if path == "/api/goal":
+            action = str(body.get("action") or "").strip().lower()
+            result = self.session.goal_action(body)
+            if not result.get("ok"):
+                status = 409 if result.get("error_code") == "busy" else 400
+            elif action == "start":
+                status = 202
+            else:
+                status = 200
+            self._json(result, status)
             return
         if path == "/api/chat":
             text = str(body.get("message") or "").strip()
@@ -2233,7 +2582,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         self._json({"error": "not found"}, 404)
 
-    def _stream_events(self) -> None:
+    def _stream_events(self, *, goal_only: bool = False) -> None:
         query = parse_qs(urlparse(self.path).query)
         query_cursor = str((query.get("cursor") or [""])[0]).strip()
         last_event_id = self.headers.get("Last-Event-ID", "").strip()
@@ -2260,6 +2609,23 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
         try:
+            def write_event(event: dict[str, Any], event_sequence: int) -> None:
+                event_id = current.hub.event_id(event_sequence).encode("ascii")
+                body = json.dumps(event, ensure_ascii=False).encode("utf-8")
+                self.wfile.write(b"id: " + event_id + b"\n")
+                self.wfile.write(b"data: " + body + b"\n\n")
+
+            def write_initial_goal_state() -> None:
+                if not goal_only:
+                    return
+                snapshot = current.goal_snapshot()
+                if snapshot.get("goal") is None:
+                    return
+                initial = {"kind": "goal_state", "initial": True, **snapshot}
+                write_event(initial, cursor)
+
+            write_initial_goal_state()
+            self.wfile.flush()
             while True:
                 latest, latest_id = self._active_stream_session()
                 if latest_id != current_id or latest is not current:
@@ -2270,6 +2636,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                     gap_detection_enabled = True
                     self.wfile.write(b": switched\n\n")
                     self.wfile.flush()
+                    write_initial_goal_state()
+                    self.wfile.flush()
                 if gap_detection_enabled:
                     gap = current.hub.gap_info(cursor)
                     if gap is not None:
@@ -2277,9 +2645,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                                      "kind": "event_gap", "event_gap": True,
                                      **gap, "recovery": "history_reload"}
                         body = json.dumps(gap_event, ensure_ascii=False).encode("utf-8")
-                        event_id = current.hub.event_id(gap["oldest_sequence"]).encode("ascii")
-                        self.wfile.write(b"id: " + event_id + b"\n")
-                        self.wfile.write(b"data: " + body + b"\n\n")
+                        if not goal_only or "event_gap" in GOAL_EVENT_KINDS:
+                            event_id = current.hub.event_id(gap["oldest_sequence"]).encode("ascii")
+                            self.wfile.write(b"id: " + event_id + b"\n")
+                            self.wfile.write(b"data: " + body + b"\n\n")
                         self.wfile.flush()
                         cursor = gap["oldest_sequence"] - 1
                 events = current.hub.wait(cursor, 15)
@@ -2288,10 +2657,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                 for event in events:
                     event_sequence = int(event["seq"])
                     cursor = max(cursor, event_sequence)
-                    event_id = current.hub.event_id(event_sequence).encode("ascii")
-                    body = json.dumps(event, ensure_ascii=False).encode("utf-8")
-                    self.wfile.write(b"id: " + event_id + b"\n")
-                    self.wfile.write(b"data: " + body + b"\n\n")
+                    if goal_only and event.get("kind") not in GOAL_EVENT_KINDS:
+                        continue
+                    write_event(event, event_sequence)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
             return

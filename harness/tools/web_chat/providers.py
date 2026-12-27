@@ -102,6 +102,24 @@ def fetch_catalog(base_url: str, api_key: str, *, timeout: float = 10.0
 API_FORMATS = ("openai", "anthropic")
 
 
+def resolve_svip_config(env: Any | None = None) -> dict[str, str]:
+    """Resolve the optional SVIP endpoint from three environment variables.
+
+    The returned key is intentionally kept in the caller's process memory.  It
+    is never part of a provider layout or a public provider projection.
+    """
+    source_env = os.environ if env is None else env
+    base_url = str(source_env.get("SVIP_BASE_URL") or "").strip().rstrip("/")
+    model = str(source_env.get("SVIP_MODEL_NAME") or "").strip()
+    api_key = str(source_env.get("SVIP_API_KEY") or "").strip()
+    return {
+        "base_url": base_url,
+        "model": model,
+        "api_key": api_key,
+        "source": "svip" if any((base_url, model, api_key)) else "none",
+    }
+
+
 @dataclass
 class ProviderConfig:
     id: str
@@ -275,4 +293,5 @@ __all__ = [
     "ProviderStore",
     "fetch_models",
     "model_summary",
+    "resolve_svip_config",
 ]
