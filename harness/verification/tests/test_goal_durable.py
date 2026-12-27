@@ -79,15 +79,19 @@ class _BudgetRuntime:
 
 
 class _BudgetAdapter(_Adapter):
-    def __init__(self) -> None:
-        super().__init__([GoalDecision(True, "completed", verified=True)])
+    def __init__(self, decisions=None) -> None:
+        super().__init__(decisions if decisions is not None else [
+            GoalDecision(True, "completed", verified=True),
+        ])
         self.request_budget = None
+        self.request_budget_tokens_at_build = None
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
                       resume_plan=None, request_budget=None):
         self.build_count += 1
         self.resume_plans.append(resume_plan)
         self.request_budget = request_budget
+        self.request_budget_tokens_at_build = request_budget.tokens_used
         return _BudgetRuntime(request_budget)
 
 
@@ -230,6 +234,35 @@ def test_shared_request_budget_exhaustion_sets_failed_task(
     assert result["status"] == "budget_exhausted"
     assert result["reason"] == "model_tokens"
     assert runtime_store.get_task("task-1")["status"] == "failed"
+
+
+def test_cross_instance_resume_restores_request_budget_usage(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "running", progress=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "running"
+    checkpoint = runtime_store.load_latest_checkpoint("session-1")
+    assert checkpoint is not None
+    assert checkpoint["state"]["budget"]["tokens_used"] == 2
+    raw_budget = checkpoint["state"]["budget"]
+    monkeypatch.setattr(
+        runtime_store,
+        "build_resume_plan",
+        lambda _session_id: {"status": "resumable", "budget": raw_budget},
+    )
+
+    second_adapter = _BudgetAdapter()
+    second_controller = _controller(tmp_path, second_adapter, max_tokens=10)
+
+    second = _runner(second_controller, runtime_store).run(resume=True)
+
+    assert second["status"] == "completed"
+    assert second_adapter.request_budget_tokens_at_build == 2
 
 
 def test_paused_keeps_task_running_and_can_resume(

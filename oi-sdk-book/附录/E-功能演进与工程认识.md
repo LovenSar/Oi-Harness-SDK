@@ -710,4 +710,13 @@
 - **消融证据**　注入 `KeyboardInterrupt` 使任务账本保持 `completed`、Goal JSON保持 `running`。新的控制器恢复时直接返回 `needs_reconciliation`，不构造适配器runtime，SQLite终态保持不变。该测试与写失败注入一起证明了安全收敛边界。
 - **适用边界**　这是同机故障注入和恢复门证据，不是跨文件系统的严格原子事务证明；断电、磁盘损坏和网络文件系统仍未覆盖。
 
+### 2026-12-28　Goal跨进程恢复时累计Token是否会归零？
+
+定位　[持久Goal运行器](../../harness/src/oi_core/goal_durable.py) · [跨实例预算回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　新进程恢复Goal时，如果只按 `GoalSpec.max_tokens` 新建预算，之前已经消费的Token会被重置，长任务可能超过总预算。
+- **新增认识**　TaskDriver的Checkpoint已经保存 `RequestAttemptBudget` 的上限和已用计数。Goal桥接层在恢复计划中读取并校验 `max_tokens`、`tokens_used`、`max_attempts` 和 `attempts_used`，用已用计数重建预算，再传给适配器。
+- **消融证据**　跨实例回归先运行一轮并落盘2个Token，再用新的GoalController恢复，适配器构造时观测到 `tokens_used == 2`，不会从0开始；Goal与DurableGoal回归73项通过，架构检查7/7通过。
+- **适用边界**　恢复依赖Checkpoint存在且可解析，缺失或非法预算字段按安全默认处理；仍不覆盖外部Provider账单与本地账本之间的费用核对。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

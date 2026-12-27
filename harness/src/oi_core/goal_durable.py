@@ -139,6 +139,82 @@ class _GoalTaskBridge(TaskAdapter):
             for item in signature.parameters.values()
         )
 
+    @staticmethod
+    def _resume_budget_value(source: Mapping[str, Any], name: str,
+                             *, counter: bool) -> tuple[bool, int | None]:
+        if name not in source:
+            return True, 0 if counter else None
+        value = source[name]
+        if value is None:
+            return True, 0 if counter else None
+        if type(value) is not int or value < 0:
+            return False, None
+        return True, value
+
+    def _restore_request_budget(self, resume_plan: Any) -> None:
+        if not isinstance(resume_plan, Mapping):
+            return
+        try:
+            snapshot = resume_plan.get("budget")
+            if isinstance(snapshot, RequestAttemptBudget):
+                snapshot = {
+                    "max_attempts": snapshot.max_attempts,
+                    "max_tokens": snapshot.max_tokens,
+                    "attempts_used": snapshot.attempts_used,
+                    "tokens_used": snapshot.tokens_used,
+                }
+            elif not isinstance(snapshot, Mapping):
+                return
+            if not any(name in snapshot for name in ("max_attempts", "max_tokens")):
+                return
+
+            existing = getattr(self.runner, "request_budget", None)
+            if existing is not None:
+                existing_usage = (
+                    getattr(existing, "attempts_used"),
+                    getattr(existing, "tokens_used"),
+                )
+                if (any(type(value) is not int for value in existing_usage)
+                        or existing_usage != (0, 0)
+                        or not any(name in snapshot
+                                   for name in ("attempts_used", "tokens_used"))):
+                    return
+
+            valid, max_attempts = self._resume_budget_value(
+                snapshot, "max_attempts", counter=False)
+            if not valid:
+                return
+            valid, max_tokens = self._resume_budget_value(
+                snapshot, "max_tokens", counter=False)
+            if not valid:
+                return
+            valid, attempts_used = self._resume_budget_value(
+                snapshot, "attempts_used", counter=True)
+            if not valid:
+                return
+            valid, tokens_used = self._resume_budget_value(
+                snapshot, "tokens_used", counter=True)
+            if not valid:
+                return
+
+            goal_max_tokens = self.controller.spec.max_tokens
+            if goal_max_tokens is not None:
+                max_tokens = (goal_max_tokens if max_tokens is None
+                              else min(max_tokens, goal_max_tokens))
+            if max_attempts is None and max_tokens is None:
+                return
+            recovered = RequestAttemptBudget(
+                max_attempts=max_attempts,
+                max_tokens=max_tokens,
+                initial_attempts=attempts_used,
+                initial_tokens_used=tokens_used,
+            )
+            self.request_budget = recovered
+            self.runner.request_budget = recovered
+        except Exception:
+            # 恢复快照是提示数据；非法字段不能覆盖现有预算或阻断恢复。
+            return
+
     def build_runtime(self, *, cancel_event: Any = None,
                       resume_plan: Any = None,
                       request_budget: Any = None) -> Any:
@@ -147,8 +223,10 @@ class _GoalTaskBridge(TaskAdapter):
         if request_budget is not None:
             self.request_budget = request_budget
             self.runner.request_budget = request_budget
-        elif self.runner.request_budget is not None:
-            request_budget = self.runner.request_budget
+        else:
+            self._restore_request_budget(resume_plan)
+            if self.runner.request_budget is not None:
+                request_budget = self.runner.request_budget
         kwargs = {
             "cancel_event": cancel_event,
             "goal_context": self.controller.goal_context(),
