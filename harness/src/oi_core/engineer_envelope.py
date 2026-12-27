@@ -321,7 +321,33 @@ def envelope_path_allowed(envelope: EngineerTaskEnvelope, workspace: str | Path,
     return requested in allowed
 
 
+def engineer_subagent_request(envelope: EngineerTaskEnvelope, *, max_turns: int = 0,
+                              max_request_attempts: int | None = None,
+                              max_model_tokens: int | None = None):
+    """Adapt one envelope to the existing SubagentDispatcher request contract."""
+    if not isinstance(envelope, EngineerTaskEnvelope):
+        raise EngineerEnvelopeError("envelope must be an EngineerTaskEnvelope")
+    from .tasks.subagent import SubagentRequest
+    return SubagentRequest(
+        task=json.dumps(envelope.intent_slice.sparse_projection(),
+                        ensure_ascii=False, sort_keys=True),
+        label=envelope.task_id,
+        max_turns=max_turns,
+        max_request_attempts=max_request_attempts,
+        max_model_tokens=max_model_tokens,
+        role="engineer",
+        metadata={
+            "goal_id": envelope.goal_id,
+            "generation": envelope.generation,
+            "envelope_hash": envelope.envelope_hash,
+            "tool_allowlist": list(envelope.tool_allowlist),
+            "path_allowlist": list(envelope.path_allowlist),
+            "report_schema": envelope.report_schema,
+        },
+    )
+
+
 __all__ = [
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
-    "EngineerTaskEnvelope", "envelope_path_allowed",
+    "EngineerTaskEnvelope", "envelope_path_allowed", "engineer_subagent_request",
 ]

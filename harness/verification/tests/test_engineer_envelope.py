@@ -10,6 +10,7 @@ from oi_core.engineer_envelope import (
     EngineerEnvelopeError,
     EngineerTaskEnvelope,
     envelope_path_allowed,
+    engineer_subagent_request,
 )
 from oi_core.intent_contract import IntentSlice
 
@@ -104,6 +105,15 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertTrue(envelope_path_allowed(envelope, "C:/work", "workspace/artifact-A"))
         self.assertFalse(envelope_path_allowed(envelope, "C:/work", "workspace/other.txt"))
         self.assertFalse(envelope_path_allowed(envelope, "C:/work", "../outside.txt"))
+
+    def test_envelope_adapts_to_existing_subagent_request_without_global_context(self):
+        request = engineer_subagent_request(make_envelope(), max_turns=3, max_model_tokens=100)
+        self.assertEqual(request.label, "task-A")
+        self.assertEqual(request.role, "engineer")
+        self.assertEqual(request.max_model_tokens, 100)
+        self.assertIn("envelope_hash", request.metadata)
+        self.assertNotIn("global_goal", request.metadata)
+        self.assertIn('"step_id": "step-A"', request.task)
 
 
 if __name__ == "__main__":

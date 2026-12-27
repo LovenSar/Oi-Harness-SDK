@@ -802,3 +802,13 @@
 - **设计决策**　新增`envelope_path_allowed`，先把请求路径和允许路径都解析到同一workspace，再要求规范化后的精确路径命中。越界、非法路径或未列路径均返回False。
 - **消融证据**　删除工作区安全解析会让`../outside.txt`有机会进入比较；删除精确命中会放宽到未授权文件。定向回归7项通过，架构检查7/7通过。
 - **适用边界**　当前是可复用的权限纯函数，尚未接入SubagentDispatcher或每个文件工具的实际调用点，因此不能宣称生产工程师已经被完全隔离。
+
+### 2026-12-28　工程师信封如何复用现有并行子代理？
+
+定位　[EngineerTaskEnvelope适配器](../../harness/src/oi_core/engineer_envelope.py) · [SubagentDispatcher](../../harness/src/oi_core/tasks/subagent.py) · [适配回归](../../harness/verification/tests/test_engineer_envelope.py)
+
+- **原始问题**　已有SubagentDispatcher能并行运行并共享父预算，但普通SubagentRequest没有Goal意图哈希、路径白名单和报告Schema。另造并行循环会产生第二套预算和取消语义。
+- **复用与位置取舍**　保留SubagentDispatcher作为唯一调度器，只增加从EngineerTaskEnvelope到SubagentRequest的适配函数。信封投影放入task和metadata，父预算、Future、取消和journal继续由现有实现负责。
+- **设计决策**　`engineer_subagent_request`只下发IntentSlice稀疏投影、工具/路径白名单、代次和envelope哈希，不注入全局Goal或其他工程师上下文。它不宣称已经在所有Web/本地入口自动启用。
+- **消融证据**　删除适配层会让并行子代理无法携带当前闭环边界；替换现有调度器会重复预算与取消状态。适配器和并行回归16项通过，架构检查7/7通过。
+- **适用边界**　当前只证明请求装配和现有Dispatcher兼容，实际子运行时仍需在builder中把tool_allowlist接入RoleProfile，把path_allowlist接入文件工具，并把BinaryGrade引用写入Goal检查点。
