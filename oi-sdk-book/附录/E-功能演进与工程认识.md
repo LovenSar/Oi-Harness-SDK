@@ -761,3 +761,14 @@
 - **设计决策**　新增frozen `ContextHandoff`，强制校验80%阈值、同模型`provider_cache`边界和其他模式不得携带缓存句柄。该值对象暂不接入模型请求循环，避免把不可验证的供应商内部缓存语义写进内核。
 - **消融证据**　同Provider同模型句柄样本可以通过复用门；跨模型携带句柄被拒绝；跨模型稀疏投影和前缀回放只保留哈希与计数。定向回归8项通过、20个子测试通过，架构检查7/7通过。
 - **适用边界**　当前只验证契约边界，没有真实SVIP缓存句柄接口证据，也没有测量缓存命中收益。下一步接入现有context_prep和Goal代次切换，先用真实SVIP记录Provider是否返回可复用句柄，再做同模型/跨模型五次对照。
+
+### 2026-12-28　顾问如何把全局Goal交给受限工程师？
+
+定位　[EngineerTaskEnvelope契约](../../harness/src/oi_core/engineer_envelope.py) · [信封回归](../../harness/verification/tests/test_engineer_envelope.py) · [IntentSlice](../../harness/src/oi_core/intent_contract.py)
+
+- **原始问题**　IntentSlice已经能表达一个小闭环，但还没有把工具白名单、路径白名单、Binary验收条目和报告格式绑定到同一个不可变任务边界。工程师可能拿到过宽上下文，或把自评结果当成验收结论。
+- **原有认识**　复用SubtaskGrant或RoleProfile就足够。它们只覆盖子任务资源和工具角色，不能表达当前闭环的授权文件、验收证据和顾问任务哈希。
+- **新增认识**　顾问需要下发一个带IntentSlice、代次、工具/路径白名单、BinaryRubric、必需证据和报告Schema的EngineerTaskEnvelope。工程师只返回结果和证据，是否通过由顾问或确定性验证器判断。
+- **设计决策**　新增frozen `BinaryRubric`和`EngineerTaskEnvelope`，对嵌套意图、代次、目标、排序后的allowlist和canonical envelope hash做严格校验。当前只完成契约层，尚未把path_allowlist映射到实际文件解析器，也尚未实现BinaryGrade落账。
+- **消融证据**　删除代次/父Goal绑定会允许旧工程师结果进入新Goal；删除allowlist会使工程师信封无法表达最小权限；篡改Rubric或IntentSlice会被envelope hash检测。定向回归12项通过、20个子测试通过，架构检查7/7通过。
+- **适用边界**　当前没有真实SVIP工程师执行证据，也没有证明工具运行时已经拒绝越界路径。下一步补独立BinaryGrade和证据门，再接现有SubagentDispatcher与path resolver做离线强制测试。
