@@ -1243,5 +1243,5 @@
 - **原始问题**　ContextHandoff已有目标模型字段，但Web Goal桥接只把稀疏上下文交给同一个父适配器，目标模型没有进入实际工程师beat。若直接复制父模型能力快照，交接后的上下文窗口、观测请求和停止操作又会被顾问模型污染。
 - **复用与位置取舍**　复用现有`OpenAIChatAdapter`、`ChatSession._runtime`和`ContextHandoff`，只在可信Bundle的工程师beat构造同端点目标适配器。不新建模型循环、Provider缓存迁移或公共HTTP模型选择参数。
 - **设计决策**　`handoff.target_model_id`非空且不同于父模型时，工程师runtime使用该模型，保留端点、密钥来源、输出预算、流式和推理配置。观测请求、强杀中断跟随本次实际适配器。不同模型不继承父模型能力快照，若目标能力未独立发现则交给内核使用目标适配器默认窗口；相同模型或无Bundle继续原路径。
-- **消融证据**　移除路由时，带目标模型的Bundle仍调用DeepSeek父适配器。保留后离线夹具观察到目标模型为`gpt-6.3-astra`，相同模型不重复构造，未绑定Goal不注入adapter，停止操作能中断目标适配器。Web Goal/SVIP定向回归26项、Web与Goal相邻回归132项通过，架构检查7/7通过。
+- **消融证据**　移除路由时，带目标模型的Bundle仍调用DeepSeek父适配器。保留后离线夹具观察到目标模型为`gpt-6.3-astra`，相同模型不重复构造，未绑定Goal不注入adapter，停止操作能中断目标适配器。真实SVIP最小夹具也完成了两次同口径运行：DeepSeek基线`completed`、2轮、748输入Token/499输出Token、6.774秒，但没有工具调用；Astra工程师`completed`、2轮、2665输入Token/23输出Token、5.6秒，成功调用一次`read_file`并返回`OI_ROUTE_TEST_READY`。原始受限事件日志见`_temp/real-svip-goal-route/summary.json`、`advisor-events.json`和`engineer-events.json`。Web Goal/SVIP定向回归26项、Web与Goal相邻回归132项通过，架构检查7/7通过。
 - **适用边界**　本步证明的是预绑定ContextHandoff的单工程师目标模型路由，不证明DeepSeek已经自动生成Envelope，也不证明Provider内部KV Cache可以跨模型迁移。当前工程师工具/path白名单、Astra/Fable真实可用性、多工程师并行和真实SVIP双模型闭环仍需单独验证。本次真实SVIP若目标模型不可用，只记录为模型/传输阻塞，不把离线路由测试当成成功。
