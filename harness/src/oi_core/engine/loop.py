@@ -997,6 +997,8 @@ class RunLoopMixin:
         # 单一事实来源：响应语义由 intent 模块判定，循环只负责分支后果。
         intent = classify_response(
             response, duplicate_call_ids=frozenset(duplicate))
+        if intent.error_kind:
+            totals.error_kind = intent.error_kind
         if self._reject_response_intent(
                 intent, calls, duplicate, results_seen, totals):
             self._discard_prestarted_tools("response_rejected")
@@ -1946,7 +1948,8 @@ class RunLoopMixin:
         if intent.kind is ResponseIntent.BLOCKED:
             status, error = RunStatus.BLOCKED, intent.reason
             self._emit("model_blocked", text=response.text[:1000],
-                       finish_reason=response.finish_reason)
+                       finish_reason=response.finish_reason,
+                       error_kind=error_kind)
         elif intent.kind is ResponseIntent.INCOMPLETE:
             status, error = RunStatus.INCOMPLETE, intent.reason
         elif intent.kind is ResponseIntent.TEXT:

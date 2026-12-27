@@ -651,4 +651,15 @@
 - **终态冲突边界**　**事实**　终态 Goal 与阻塞 SQLite 任务状态不再互相降级，恢复时统一进入 `needs_reconciliation`，且不推进 generation、构造 runtime 或增加 beat_count；回归覆盖 5 种 Goal 终态与 2 种阻塞任务状态。
 - **恢复冲突矩阵**　**事实**　Goal 为 blocked 而任务已终态、Goal 与任务均为终态但规范化状态不一致，以及 running/paused Goal 遇到终态任务时，恢复统一进入 `needs_reconciliation` 且保留终态任务原值；同态 blocked 维持原 blocked 状态，规范化一致的终态则直接返回，不推进 generation、构造 runtime 或增加 beat_count。
 
+### 2026-12-27　模型拒答、供应商过滤和不完整推理能否被区分？
+
+定位　[模型适配器](../../harness/src/adapters/model/openai_chat.py) · [Anthropic适配器](../../harness/src/adapters/model/anthropic_messages.py) · [响应意图分类](../../harness/src/oi_core/engine/intent.py) · [传输回归](../../harness/verification/tests/test_model_transport_contract.py)
+
+- **原始问题**　模型拒答、供应商内容过滤和只返回推理内容的响应此前可能共享 `blocked`、`stop` 或空文本，Web层和运行循环无法稳定区分后果。
+- **原有认识**　只要把响应标记为 blocked，调用方就可以统一处理。这个做法会丢失拒答来源，也无法区分可重试的协议不完整和明确的内容过滤。
+- **新增认识**　响应契约需要携带供应商无关的 `error_kind`，至少区分 `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER` 和 `INCOMPLETE_REASONING`。适配器负责把原始字段归一化，意图分类器负责决定 BLOCKED 或 INCOMPLETE，循环只处理分类后的后果。
+- **设计决策**　在 `ModelResponse` 增加兼容旧位置参数的 `error_kind` 字段；OpenAI流式和非流式响应、Anthropic消息和流式响应分别映射三类状态；Web事件保留分类字段，不用模型自述替代机制证据。
+- **消融证据**　删除归一化分类会使同一拒答样本退化为普通 `stop`，删除意图层分支会使推理-only样本被当作空回复。定向传输与意图回归为94项通过，Web Chat相关回归为174项通过、2项既有POSIX条件跳过，架构检查7/7通过。
+- **适用边界**　当前证据覆盖适配器替身和离线Web回归，不代表每个供应商都提供同名原始字段，也未完成真实SVIP拒答率测量；全量测试仍需以最终结果为准。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

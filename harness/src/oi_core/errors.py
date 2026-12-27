@@ -20,6 +20,14 @@ class ModelErrorKind(str, Enum):
     UNKNOWN = "unknown"
 
 
+class ModelResponseErrorKind(str, Enum):
+    """Provider-neutral classifications carried by a normalized response."""
+
+    MODEL_REFUSAL = "MODEL_REFUSAL"
+    PROVIDER_CONTENT_FILTER = "PROVIDER_CONTENT_FILTER"
+    INCOMPLETE_REASONING = "INCOMPLETE_REASONING"
+
+
 class ModelRequestError(RuntimeError):
     """A normalized model failure with retry metadata, safe to expose to policy."""
 

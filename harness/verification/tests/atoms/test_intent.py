@@ -6,6 +6,7 @@ import time
 import pytest
 
 from oi_core.contracts import ModelResponse, ProtocolError, ToolCall
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.engine.intent import (
     ResponseIntent,
     classify_response,
@@ -49,6 +50,26 @@ def test_incomplete_with_tools_is_incomplete():
 
 def test_blocked_is_blocked():
     assert classify_response(response("", blocked=True)).kind is ResponseIntent.BLOCKED
+
+
+def test_reasoning_only_is_incomplete_reasoning():
+    decision = classify_response(response("", reasoning="private reasoning"))
+    assert decision.kind is ResponseIntent.INCOMPLETE
+    assert decision.error_kind == ModelResponseErrorKind.INCOMPLETE_REASONING.value
+
+
+def test_response_error_kind_is_forwarded_to_intent():
+    decision = classify_response(response(
+        "", blocked=True,
+        error_kind=ModelResponseErrorKind.MODEL_REFUSAL.value,
+    ))
+    assert decision.kind is ResponseIntent.BLOCKED
+    assert decision.error_kind == ModelResponseErrorKind.MODEL_REFUSAL.value
+
+
+def test_response_error_kind_must_be_text():
+    with pytest.raises(ProtocolError):
+        response(error_kind=123)
 
 
 @pytest.mark.parametrize("finish", ["length", "max_tokens"])

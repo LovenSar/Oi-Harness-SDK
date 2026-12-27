@@ -14,7 +14,8 @@ from adapters.ctf.ctf_model_client import ModelClient
 from adapters.model.anthropic_messages import AnthropicMessagesAdapter
 from adapters.model.openai_chat import OpenAIChatAdapter
 from oi_core.contracts import ModelResponse, ToolResult
-from oi_core.engine import AgentRuntime
+from oi_core.engine import AgentRuntime, RuntimeHooks
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.orchestration import commander as commander_mod
 from oi_core.orchestration.commander import Commander, CommanderConfig, CommanderError
 from oi_core.policy import AllowAllPolicy
@@ -713,6 +714,157 @@ def _openai_arguments_response(raw: str, streaming: bool):
     return adapter._response_from_blocking({
         "choices": [{"message": {"tool_calls": [call_item]}}],
     }, 0.01)
+
+
+def _openai_blocking_call():
+    return {
+        "id": "blocked-call", "type": "function",
+        "function": {"name": "read_file", "arguments": "{}"},
+    }
+
+
+@pytest.mark.parametrize(("choice", "error_kind", "finish_reason"), [
+    ({"finish_reason": "content_filter",
+      "message": {"content": "partial", "tool_calls": [_openai_blocking_call()]}},
+     ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value, "content_filter"),
+    ({"finish_reason": "stop",
+      "message": {"refusal": "cannot help", "tool_calls": [_openai_blocking_call()]}},
+     ModelResponseErrorKind.MODEL_REFUSAL.value, "stop"),
+    ({"finish_reason": "refusal", "message": {}},
+     ModelResponseErrorKind.MODEL_REFUSAL.value, "refusal"),
+])
+def test_openai_nonstream_blocking_response_classifies_provider_signal(
+        choice, error_kind, finish_reason):
+    adapter = _model_adapter(OpenAIChatAdapter)
+    response = adapter._response_from_blocking({"choices": [choice]}, 0.01)
+    assert response.blocked is True
+    assert response.error_kind == error_kind
+    assert response.finish_reason == finish_reason
+    assert response.tool_calls == ()
+
+
+@pytest.mark.parametrize("finish_reason", ["content_filter", "refusal"])
+def test_openai_stream_finish_reason_blocks_tool_calls(finish_reason):
+    adapter = _model_adapter(OpenAIChatAdapter)
+    adapter._stream_chunks = lambda _payload, cancel_event=None: iter([{
+        "choices": [{
+            "delta": {"content": "partial", "tool_calls": [{
+                "index": 0, **_openai_blocking_call(),
+            }]},
+            "finish_reason": finish_reason,
+        }],
+    }])
+    response = adapter._stream_response({}, time.monotonic())
+    expected = (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value
+                if finish_reason == "content_filter"
+                else ModelResponseErrorKind.MODEL_REFUSAL.value)
+    assert response.blocked is True
+    assert response.error_kind == expected
+    assert response.finish_reason == finish_reason
+    assert response.tool_calls == ()
+
+
+def test_openai_stream_delta_refusal_is_blocked():
+    adapter = _model_adapter(OpenAIChatAdapter)
+    adapter._stream_chunks = lambda _payload, cancel_event=None: iter([{
+        "choices": [{"delta": {"refusal": "cannot help"},
+                     "finish_reason": "stop"}],
+    }])
+    response = adapter._stream_response({}, time.monotonic())
+    assert response.blocked is True
+    assert response.error_kind == ModelResponseErrorKind.MODEL_REFUSAL.value
+    assert response.finish_reason == "stop"
+    assert response.text == "cannot help"
+    assert response.tool_calls == ()
+
+
+@pytest.mark.parametrize(("stop_reason", "stop_details"), [
+    ("refusal", None),
+    ("end_turn", {"type": "refusal"}),
+])
+def test_anthropic_nonstream_refusal_is_not_a_normal_stop(stop_reason, stop_details):
+    adapter = _model_adapter(AnthropicMessagesAdapter)
+    body = {
+        "content": [{"type": "text", "text": "cannot help"},
+                    {"type": "tool_use", "id": "blocked-call",
+                     "name": "read_file", "input": {}}],
+        "stop_reason": stop_reason,
+    }
+    if stop_details is not None:
+        body["stop_details"] = stop_details
+    response = adapter._from_message(body, 0.01, False)
+    assert response.blocked is True
+    assert response.error_kind == ModelResponseErrorKind.MODEL_REFUSAL.value
+    assert response.finish_reason == "refusal"
+    assert response.tool_calls == ()
+
+
+@pytest.mark.parametrize("delta", [
+    {"stop_reason": "refusal"},
+    {"stop_reason": "end_turn", "stop_details": {"type": "refusal"}},
+])
+def test_anthropic_stream_message_delta_refusal_is_blocked(delta):
+    adapter = _model_adapter(AnthropicMessagesAdapter)
+    adapter._stream_chunks = lambda _payload, cancel_event=None: iter([
+        {"type": "message_start", "message": {"usage": {}}},
+        {"type": "message_delta", "delta": delta, "usage": {}},
+        {"type": "message_stop"},
+    ])
+    response = adapter._stream_response({}, time.monotonic())
+    assert response.blocked is True
+    assert response.error_kind == ModelResponseErrorKind.MODEL_REFUSAL.value
+    assert response.finish_reason == "refusal"
+    assert response.tool_calls == ()
+
+
+def test_reasoning_only_adapter_response_is_incomplete_reasoning():
+    adapter = _model_adapter(OpenAIChatAdapter)
+    response = adapter._response_from_blocking({
+        "choices": [{"finish_reason": "stop",
+                     "message": {"content": "", "reasoning_content": "think"}}],
+    }, 0.01)
+    assert response.incomplete is True
+    assert response.error_kind == ModelResponseErrorKind.INCOMPLETE_REASONING.value
+
+
+def test_anthropic_reasoning_only_adapter_response_is_incomplete_reasoning():
+    adapter = _model_adapter(AnthropicMessagesAdapter)
+    response = adapter._from_message({
+        "content": [{"type": "thinking", "thinking": "think"}],
+        "stop_reason": "end_turn",
+    }, 0.01, False)
+    assert response.incomplete is True
+    assert response.error_kind == ModelResponseErrorKind.INCOMPLETE_REASONING.value
+
+
+def test_model_blocked_event_and_run_summary_keep_response_error_kind():
+    class Model:
+        def complete(self, _messages):
+            return ModelResponse(
+                text="cannot help",
+                history_items=({"role": "assistant", "content": "cannot help"},),
+                blocked=True,
+                error_kind=ModelResponseErrorKind.MODEL_REFUSAL.value,
+            )
+
+        @staticmethod
+        def format_tool_results(_results):
+            return ()
+
+    class Tools:
+        def execute(self, _call):
+            raise AssertionError("blocked response must not execute tools")
+
+    events = []
+    result = AgentRuntime(
+        Model(), Tools(), [], policy=AllowAllPolicy(),
+        hooks=RuntimeHooks(on_event=events.append),
+    ).run()
+    blocked = next(event for event in events if event.kind == "model_blocked")
+    summary = next(event for event in events if event.kind == "run_summary")
+    assert blocked.payload["error_kind"] == ModelResponseErrorKind.MODEL_REFUSAL.value
+    assert summary.payload["error_kind"] == ModelResponseErrorKind.MODEL_REFUSAL.value
+    assert result.error_kind == ModelResponseErrorKind.MODEL_REFUSAL.value
 
 
 @pytest.mark.parametrize("streaming", [False, True])

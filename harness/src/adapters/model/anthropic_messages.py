@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from oi_core.contracts import ToolCall, _decode_tool_arguments
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 from oi_core.transport import loads
 
@@ -47,7 +48,7 @@ _STOP_REASONS = {
     "tool_use": "tool_calls",
     "max_tokens": "length",
     "pause_turn": "stop",
-    "refusal": "stop",
+    "refusal": "refusal",
 }
 
 # Fallback for endpoints without a capability catalog (the native Anthropic
@@ -98,6 +99,12 @@ def _usage_fields(usage: Any, citations: list[dict[str, Any]]) -> dict[str, Any]
         metrics["cache_read_tokens"] = data["cache_read_input_tokens"]
     return dict(input_tokens=total, output_tokens=_token_count(data.get("output_tokens")),
                 extra_metrics=metrics)
+
+
+def _is_refusal_stop(stop_reason: str, stop_details: Any) -> bool:
+    return stop_reason == "refusal" or (
+        isinstance(stop_details, Mapping) and stop_details.get("type") == "refusal"
+    )
 
 
 def _has_output(chunk: Mapping[str, Any]) -> bool:
@@ -394,6 +401,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         content = body.get("content") or []
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
+        refusal_parts: list[str] = []
         citations: list[dict[str, Any]] = []
         calls: list[ToolCall] = []
         for index, block in enumerate(content):
@@ -404,6 +412,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 text_parts.append(str(block.get("text") or ""))
                 citations.extend(dict(item) for item in block.get("citations") or []
                                  if isinstance(item, Mapping))
+            elif kind == "refusal":
+                refusal_parts.append(str(block.get("refusal") or block.get("text") or ""))
             elif kind == "thinking":
                 reasoning_parts.append(str(block.get("thinking") or ""))
             elif kind == "tool_use":
@@ -414,13 +424,19 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                     name=str(block.get("name") or ""),
                     arguments=arguments, ordinal=index, native=dict(block),
                     argument_error=argument_error))
+        stop_reason = str(body.get("stop_reason") or "")
+        refusal = _is_refusal_stop(stop_reason, body.get("stop_details"))
+        error_kind = (ModelResponseErrorKind.MODEL_REFUSAL.value if refusal else "")
+        text = "".join(text_parts) or "".join(refusal_parts)
         return self._assemble(
-            text="".join(text_parts), reasoning="".join(reasoning_parts),
+            text=text, reasoning="".join(reasoning_parts),
             tool_calls=tuple(calls),
-            finish_reason=_STOP_REASONS.get(str(body.get("stop_reason") or ""), "stop"),
+            finish_reason=("refusal" if refusal
+                           else _STOP_REASONS.get(stop_reason, "stop")),
             elapsed=elapsed, ttft=None, streaming=streaming,
             **_usage_fields(body.get("usage"), citations),
-            request_attempts=self._current_attempts())
+            request_attempts=self._current_attempts(), blocked=refusal,
+            error_kind=error_kind)
 
     def _stream_response(self, payload: Mapping[str, Any], started: float,
                          cancel_event: Any = None,
@@ -431,6 +447,7 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         usage: dict[str, Any] = {}
         citations: list[dict[str, Any]] = []
         stop_reason = ""
+        refusal_parts: list[str] = []
         first_chunk_at: float | None = None
         clock = _MessagesClock()
         emitted_partial = False
@@ -469,6 +486,8 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 elif kind == "content_block_start":
                     index = int(chunk.get("index") or 0)
                     block = chunk.get("content_block") or {}
+                    if block.get("type") == "refusal":
+                        refusal_parts.append(str(block.get("refusal") or block.get("text") or ""))
                     blocks[index] = {
                         "type": block.get("type"),
                         "text": str(block.get("text") or ""),
@@ -513,7 +532,11 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
                 elif kind == "message_delta":
                     delta = chunk.get("delta")
                     if isinstance(delta, Mapping):
-                        stop_reason = str(delta.get("stop_reason") or stop_reason)
+                        candidate_reason = str(delta.get("stop_reason") or stop_reason)
+                        if _is_refusal_stop(candidate_reason, delta.get("stop_details")):
+                            stop_reason = "refusal"
+                        else:
+                            stop_reason = candidate_reason
                     # A gateway can revise the provisional input count downwards.
                     # Retain omitted fields, replace repeated cumulative counters.
                     if isinstance(chunk.get("usage"), Mapping):
@@ -543,15 +566,20 @@ class AnthropicMessagesAdapter(OpenAIChatAdapter):
         self.last_payload = {"streamed": True, "stop_reason": stop_reason}
         fields = _usage_fields(usage, citations)
         fields["extra_metrics"].update(clock.metrics(started))
+        refusal = stop_reason == "refusal"
+        error_kind = (ModelResponseErrorKind.MODEL_REFUSAL.value if refusal else "")
+        text = "".join(text_parts) or "".join(refusal_parts)
         return self._assemble(
-            text="".join(text_parts), reasoning="".join(reasoning_parts),
+            text=text, reasoning="".join(reasoning_parts),
             tool_calls=tuple(calls),
-            finish_reason=_STOP_REASONS.get(stop_reason, "stop"),
+            finish_reason=("refusal" if refusal
+                           else _STOP_REASONS.get(stop_reason, "stop")),
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
             **fields,
-            request_attempts=self._current_attempts())
+            request_attempts=self._current_attempts(), blocked=refusal,
+            error_kind=error_kind)
 
     # -- low-level requests ------------------------------------------
     def _request_raw(self, method: str, path: str, *,

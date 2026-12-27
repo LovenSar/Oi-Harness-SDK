@@ -499,10 +499,13 @@ class ModelResponse:
     reasoning: str = ""
     blocked: bool = False
     metrics: Mapping[str, Any] = field(default_factory=dict)
+    error_kind: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str) or not isinstance(self.finish_reason, str):
             raise ProtocolError("model text and finish reason must be strings")
+        if not isinstance(self.error_kind, str):
+            raise ProtocolError("model response error_kind must be a string")
         if not isinstance(self.metrics, Mapping):
             raise ProtocolError("model metrics must be an object")
         if type(self.blocked) is not bool:

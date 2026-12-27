@@ -31,7 +31,7 @@ from oi_core.contracts import (
     ToolResult,
     _decode_tool_arguments,
 )
-from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.errors import ModelErrorKind, ModelRequestError, ModelResponseErrorKind
 from oi_core.gateway_headers import gateway_session_headers
 from oi_core.model_capabilities import (
     ModelCapabilities,
@@ -185,6 +185,28 @@ def _clean_text(value: Any) -> str:
     """Drop lone surrogates so the string is safe for UTF-8 files and logs."""
     text = str(value or "")
     return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _message_refusal(message: Mapping[str, Any]) -> str:
+    direct = message.get("refusal")
+    if direct:
+        return _clean_text(direct)
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        _clean_text(item.get("refusal") or item.get("text"))
+        for item in content
+        if isinstance(item, Mapping) and item.get("type") == "refusal"
+    )
+
+
+def _response_error_kind(finish_reason: str, refusal: str = "") -> str:
+    if finish_reason == "content_filter":
+        return ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value
+    if finish_reason == "refusal" or refusal:
+        return ModelResponseErrorKind.MODEL_REFUSAL.value
+    return ""
 
 
 def _response_usage(
@@ -1390,6 +1412,7 @@ class OpenAIChatAdapter:
         stream_payload["stream_options"] = {"include_usage": True}
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
+        refusal_parts: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
         call_id_to_index: dict[str, int] = {}
         started_tool_blocks: set[int] = set()
@@ -1415,6 +1438,7 @@ class OpenAIChatAdapter:
                     # 临时推理/文本/工具片段，只保留重试后的完整回复。
                     text_parts.clear()
                     reasoning_parts.clear()
+                    refusal_parts.clear()
                     calls.clear()
                     call_id_to_index.clear()
                     started_tool_blocks.clear()
@@ -1461,6 +1485,10 @@ class OpenAIChatAdapter:
                         reasoning_parts.append(str(reasoning))
                         emitted_partial = True
                         self._emit_delta("reasoning", str(reasoning))
+                    refusal = delta.get("refusal")
+                    if refusal:
+                        refusal_parts.append(_clean_text(refusal))
+                        emitted_partial = True
                     for item in delta.get("tool_calls") or []:
                         if not isinstance(item, Mapping):
                             continue
@@ -1542,6 +1570,10 @@ class OpenAIChatAdapter:
         elapsed = time.monotonic() - started
         text = _clean_text("".join(text_parts))
         reasoning = _clean_text("".join(reasoning_parts))
+        refusal = _clean_text("".join(refusal_parts))
+        error_kind = _response_error_kind(finish_reason, refusal)
+        if refusal and not text:
+            text = refusal
         tool_calls = self._parse_tool_calls([
             {"id": entry["id"] or f"call_{index}", "type": "function",
              "function": {"name": entry["name"], **(
@@ -1558,7 +1590,8 @@ class OpenAIChatAdapter:
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
-            request_attempts=self._current_attempts())
+            request_attempts=self._current_attempts(),
+            blocked=bool(error_kind), error_kind=error_kind)
 
     def _response_from_blocking(self, body: Mapping[str, Any],
                                 elapsed: float) -> ModelResponse:
@@ -1571,25 +1604,44 @@ class OpenAIChatAdapter:
         choice = (body.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         usage = body.get("usage") or {}
+        finish_reason = str(choice.get("finish_reason") or "stop")
+        refusal = _message_refusal(message)
+        error_kind = _response_error_kind(finish_reason, refusal)
+        text = _clean_text(message.get("content"))
+        if refusal and not text:
+            text = refusal
         tool_calls = self._parse_tool_calls(message.get("tool_calls"))
         return self._assemble(
-            text=_clean_text(message.get("content")),
+            text=text,
             reasoning=_clean_text(message.get("reasoning_content")
                                   or message.get("reasoning") or ""),
             tool_calls=tool_calls,
-            finish_reason=str(choice.get("finish_reason") or "stop"),
+            finish_reason=finish_reason,
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
             extra_metrics=_cache_metrics(usage),
             elapsed=elapsed, ttft=None, streaming=False,
-            request_attempts=self._current_attempts())
+            request_attempts=self._current_attempts(),
+            blocked=bool(error_kind), error_kind=error_kind)
 
     def _assemble(self, *, text: str, reasoning: str, tool_calls: Sequence[ToolCall],
                   finish_reason: str, input_tokens: Any, output_tokens: Any,
                   elapsed: float, ttft: float | None,
                   streaming: bool,
                   extra_metrics: Mapping[str, Any] | None = None,
-                  request_attempts: int = 1) -> ModelResponse:
+                  request_attempts: int = 1,
+                  blocked: bool = False,
+                  incomplete: bool = False,
+                  error_kind: str = "") -> ModelResponse:
+        blocked = blocked or error_kind in {
+            ModelResponseErrorKind.MODEL_REFUSAL.value,
+            ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value,
+        }
+        if blocked:
+            tool_calls = ()
+        elif reasoning.strip() and not text.strip() and not tool_calls:
+            incomplete = True
+            error_kind = error_kind or ModelResponseErrorKind.INCOMPLETE_REASONING.value
         message = {"content": text}
         if reasoning:
             message["reasoning_content"] = reasoning
@@ -1606,10 +1658,13 @@ class OpenAIChatAdapter:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             request_attempts=request_attempts,
+            incomplete=incomplete,
             reasoning=reasoning,
+            blocked=blocked,
             metrics={"ttft_seconds": self.last_ttft, "model": self.model,
                      "stream": streaming, "elapsed_seconds": round(elapsed, 3),
                      **(dict(extra_metrics) if extra_metrics else {})},
+            error_kind=error_kind,
         )
 
     @staticmethod
