@@ -1115,3 +1115,33 @@
 - **设计决策**　Bundle模式恢复`completed`时强制检查accepted Grade、task/Goal/代次和Envelope哈希、verified Intent、有证据且无未解决项。Grade证据引用沿用Goal快照的数量和单项1024字符上限，超限直接拒绝构造。
 - **消融证据**　把已落盘快照的`last_grade`置空并保留`completed`会被恢复拒绝。超长Grade证据无法进入GoalState。核心与契约回归124项通过，20个子测试通过，架构检查7/7通过。
 - **适用边界**　这是单个Goal JSON的恢复门，不能证明Goal JSON与SQLite跨文件原子提交。两者不一致仍由现有`needs_reconciliation`和启动对账处理。
+
+### 2026-12-28　Web工程师接入是否会泄漏完整会话
+
+定位　[Web Goal桥接](../../harness/tools/web_chat/goal_bridge.py) · [Web Goal会话](../../harness/tools/web_chat/server.py) · [桥接回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Goal已经能接收可信Bundle，但Web桥接器此前总是复制完整`session.messages`。即使控制层生成了稀疏Intent，工程师仍可能看到顾问掌握的全局历史。
+- **复用与位置取舍**　复用现有`WebGoalTaskAdapter`、`GoalController`和`ChatSession._runtime`，只增加可信`GoalContractBundle`注入和`engineer_context`参数，不新增Web循环或第二份消息账本。
+- **设计决策**　带Bundle的Web Goal由控制层传入工程师稀疏上下文。桥接器在该模式只建立一条包含当前闭环的系统消息，不复制完整会话历史。没有Bundle的普通Web Goal继续保持原路径。
+- **消融证据**　带有`GLOBAL GOAL`历史的夹具在工程师运行消息中只留下`task_id`和当前投影，完整历史被排除。Web Goal与恢复回归16项通过，核心架构检查7/7通过。
+- **适用边界**　当前HTTP入口没有让用户提交任意Bundle，Bundle必须由可信宿主注入。Astra/Fable模型选择、工具白名单在Broker的强制过滤和真实多工程师并行仍未接线。
+
+### 2026-12-28　Durable桥接是否真的把稀疏上下文交给工程师
+
+定位　[Durable Goal桥接](../../harness/src/oi_core/goal_durable.py) · [Web工程师桥接](../../harness/tools/web_chat/goal_bridge.py) · [Web契约回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Web桥接已经要求Bundle模式必须提供`engineer_context`，但Durable Goal桥接仍只传`goal_context`。因此真实执行在构造runtime前被适配器拒绝，外层只能看到`adapter_error`，稀疏上下文契约没有进入实际执行链。
+- **复用与位置取舍**　复用`GoalController.engineer_context()`和已有`WebGoalTaskAdapter`，只在`_GoalTaskBridge.build_runtime`按Bundle分支选择参数，不改TaskDriver循环、Web消息账本或普通Goal路径。
+- **设计决策**　Bundle模式显式传入工程师投影并将完整`goal_context`置空。无Bundle模式继续传完整Goal上下文。这样完整工程全貌仍由顾问控制，Durable层不会把全局上下文误送给工程师。
+- **消融证据**　修复前同一Bundle+verifier夹具在beat=0时以`adapter_error`失败。修复后该夹具进入`completed`并落下BinaryGrade，相关3个Web契约用例通过，Goal、Durable和Web持久化回归104项通过。
+- **适用边界**　本修复只证明参数投影和单工程师闭环可达，未证明Astra/Fable真实角色路由、多工程师并行、工具白名单强制过滤、80%上下文接管或Provider缓存复用。
+
+### 2026-12-28　契约缺失或具体证据出现时是否仍能安全恢复
+
+定位　[Web恢复闭锁](../../harness/tools/web_chat/server.py) · [证据引用归一化](../../harness/src/oi_core/engineer_envelope.py) · [安全回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　缺少Bundle的进程重启原本会先标成`needs_reconciliation`，随后又可能被Durable的`paused`或`completed`投影覆盖。UI`goal.json`也不是权威账本，手工清掉绑定字段可能让恢复重新读取完整会话。另一个问题是Web verifier返回`tool_success:tool:call`时，展示匹配支持前缀而评分门只认精确字符串。
+- **复用与位置取舍**　以Durable`goal-state.json`中的契约哈希作为恢复事实来源，复用已有`_goal_result`统一拒绝`resume`、`recover`和审批恢复入口。证据匹配抽成`evidence_ref_satisfies`，核心工具证据和Web Grade共用同一规则。
+- **设计决策**　Bundle缺失时强制保持`needs_reconciliation/reinject_contract_bundle`，不受Durable终态覆盖，也不允许审批路径用完整journal继续运行。Web装配时强制Envelope task_id与桥接TaskDriver task_id一致。Intent/Envelope generation继续表示控制代次，TaskDriver generation保持独立，避免恢复时误把正常新代次判成契约损坏。
+- **消融证据**　篡改`goal.json`绑定字段后，新进程仍从Durable哈希恢复闭锁；缺Bundle的resume、recover和approve均被拒绝。具体调用证据能补入规范rubric引用并通过BinaryGrade。相关Web、Goal、Durable和Envelope回归138项通过，架构检查7/7通过。
+- **真实SVIP边界**　对齐契约的`deepseek-v4.1-flash-1214`五次真实运行均进入真实预算或模型工具错误路径，没有出现`adapter_error`。`max_attempts=2`批次5/5触发请求预算，`max_attempts=4`批次主要触发模型Token预算，另有一次模型重复读取不存在的夹具文件。该批次证明了桥接可达和预算闭锁，不能宣称模型完成率提升。

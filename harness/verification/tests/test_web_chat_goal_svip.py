@@ -14,6 +14,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from oi_core.contracts import ModelResponse, PromptProfile
+from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.goal import GoalContractBundle
+from oi_core.intent_contract import IntentSlice
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
 from harness.tools.web_chat.goal_bridge import WebGoalTaskAdapter
@@ -169,6 +172,26 @@ class SvitConfigTests(unittest.TestCase):
 
 
 class GoalWebContractTests(unittest.TestCase):
+    @staticmethod
+    def _bundle(task_id: str = "web-goal-task:web-chat:goal-web") -> GoalContractBundle:
+        intent = IntentSlice(
+            intent_id="intent-web", parent_goal_id="goal-web",
+            parent_intent_hash="a" * 64, step_id="step-1",
+            objective="只读取授权文件", authorization_scope=("workspace/a.txt",),
+            prohibitions=("read unauthorized paths",), acceptance="file exists",
+            status="verified", evidence_refs=("intent_verified",), generation=1,
+        )
+        envelope = EngineerTaskEnvelope(
+            task_id=task_id, goal_id="goal-web", generation=1,
+            intent_slice=intent, tool_allowlist=("read_file",),
+            path_allowlist=("workspace/a.txt",),
+            acceptance_rubric=(BinaryRubric(
+                "exists", "authorized file is readable", ("tool_success",),
+            ),), required_evidence=("tool_success",),
+            report_schema="oi.engineer.report.v1",
+        )
+        return GoalContractBundle(intent, envelope)
+
     def test_goal_resume_bridge_uses_continuation_instead_of_original_prompt(self):
         class _RecordingSession:
             session_id = "session"
@@ -188,6 +211,168 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(runtime.run_id, "run-resume")
         self.assertIn("继续当前Goal闭环", session.start_messages[0]["content"])
         self.assertNotIn("original prompt", session.start_messages[0]["content"])
+
+    def test_engineer_bridge_does_not_replay_full_session_history(self):
+        class _RecordingSession:
+            session_id = "session"
+            messages = [{"role": "user", "content": "GLOBAL GOAL"}]
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+
+            def _runtime(self, messages, **kwargs):
+                self.runtime_messages = messages
+                return type("Runtime", (), {"run_id": "run-engineer"})()
+
+        session = _RecordingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="global prompt", first_beat=True,
+            contract_bundle=self._bundle(),
+        )
+        runtime = bridge.build_runtime(engineer_context='{"task_id":"task-web"}')
+        self.assertEqual(runtime.run_id, "run-engineer")
+        self.assertEqual(len(session.runtime_messages), 1)
+        self.assertIn("task-web", session.runtime_messages[0]["content"])
+        self.assertNotIn("GLOBAL GOAL", json.dumps(session.runtime_messages))
+
+    def test_bundle_verifier_evidence_becomes_binary_grade_for_completion(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=self._bundle(),
+                goal_verifier=lambda result: {
+                    "verified": True,
+                    "evidence_refs": ["tool_success:read_file:call-1"],
+                },
+            )
+            try:
+                result = session.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertTrue(result["ok"])
+                _wait_idle(session)
+                snapshot = session.goal_snapshot()["goal"]
+                self.assertEqual(snapshot["status"], "completed")
+            finally:
+                session.close()
+
+    def test_bundle_goal_id_mismatch_is_refused_before_runner_start(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=self._bundle(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "start", "goal_id": "different-goal",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "start_refused")
+                self.assertEqual(session.goal_snapshot()["goal"]["status"], "blocked")
+            finally:
+                session.close()
+
+    def test_bundle_objective_mismatch_is_refused_before_runner_start(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=self._bundle(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "different objective", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "start_refused")
+            finally:
+                session.close()
+
+    def test_bundle_task_id_mismatch_is_refused_before_runner_start(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=self._bundle(task_id="other-task"),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "start_refused")
+            finally:
+                session.close()
+
+    def test_contract_bound_engineer_rejects_steer_injection(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=self._bundle(),
+            )
+            try:
+                result = session.add_steer("GLOBAL GOAL OVERRIDE")
+                self.assertFalse(result["ok"])
+                self.assertEqual(session.steers, [])
+                messages = [{"role": "system", "content": "sparse"}]
+                session._before_model(messages)
+                self.assertEqual(messages, [{"role": "system", "content": "sparse"}])
+            finally:
+                session.close()
+
+    def test_contract_bound_goal_restart_without_bundle_stops_at_reconciliation(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            first = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=self._bundle(),
+            )
+            try:
+                result = first.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertTrue(result["ok"])
+                _wait_idle(first)
+            finally:
+                first.close()
+            projection = workspace / "journal" / "goal.json"
+            payload = json.loads(projection.read_text(encoding="utf-8"))
+            payload["goal"]["contract_bound"] = False
+            payload["goal"]["intent_hash"] = ""
+            payload["goal"]["envelope_hash"] = ""
+            payload["goal"]["handoff_id"] = ""
+            projection.write_text(json.dumps(payload), encoding="utf-8")
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+            )
+            try:
+                snapshot = second.goal_snapshot()["goal"]
+                self.assertEqual(snapshot["status"], "needs_reconciliation")
+                self.assertEqual(snapshot["next_action"], "reinject_contract_bundle")
+                self.assertFalse(snapshot["can_resume"])
+                self.assertEqual(
+                    second.goal_action({"action": "resume", "message": "continue"})[
+                        "error_code"],
+                    "contract_bundle_required",
+                )
+                self.assertEqual(
+                    second.goal_action({"action": "recover"})["error_code"],
+                    "contract_bundle_required",
+                )
+                self.assertEqual(
+                    second.approve("run", "call")["error_code"],
+                    "contract_bundle_required",
+                )
+            finally:
+                second.close()
 
     def test_goal_execution_projection_is_secret_free_and_recoverable(self):
         profile = PromptProfile(

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from .contracts import ToolCall, ToolResult
 from .file_versions import resolve_workspace_path
@@ -22,6 +22,15 @@ def _text(name: str, value: Any, *, allow_empty: bool = False) -> str:
     if len(value) > 4096:
         raise EngineerEnvelopeError(f"{name} is too long")
     return value
+
+
+def evidence_ref_satisfies(required: str, available: Iterable[str]) -> bool:
+    """Return whether an exact or concrete evidence reference is available."""
+    return any(
+        ref == required or ref.startswith(required + ":")
+        for ref in available
+        if isinstance(ref, str)
+    )
 
 
 def _items(name: str, value: Any, *, allow_empty: bool = False) -> tuple[str, ...]:
@@ -380,7 +389,10 @@ def binary_grade_from_tool_result(envelope: EngineerTaskEnvelope, call: ToolCall
                                 if ref in rubric.required_evidence
                                 or any(ref.startswith(required + ":")
                                        for required in rubric.required_evidence)))
-        score = int(all(required in available for required in rubric.required_evidence))
+        score = int(all(
+            evidence_ref_satisfies(required, available)
+            for required in rubric.required_evidence
+        ))
         scores.append(BinaryScore(rubric.rubric_id, score, evidence))
     return BinaryGrade.from_envelope(envelope, tuple(scores), "automated_check")
 
@@ -426,6 +438,7 @@ def engineer_role_profile(envelope: EngineerTaskEnvelope):
 
 __all__ = [
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
-    "EngineerTaskEnvelope", "binary_grade_from_tool_result", "envelope_path_allowed",
+    "EngineerTaskEnvelope", "binary_grade_from_tool_result", "evidence_ref_satisfies",
+    "envelope_path_allowed",
     "engineer_role_profile", "engineer_subagent_request", "tool_evidence_refs",
 ]

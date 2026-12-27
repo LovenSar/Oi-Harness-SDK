@@ -6,7 +6,8 @@ from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunStatus
-from oi_core.goal import GoalDecision
+from oi_core.engineer_envelope import BinaryGrade, BinaryScore, evidence_ref_satisfies
+from oi_core.goal import GoalContractBundle, GoalDecision
 
 
 class WebGoalTaskAdapter:
@@ -19,7 +20,8 @@ class WebGoalTaskAdapter:
 
     def __init__(self, session: Any, *, goal_id: str, prompt: str,
                  budget: Mapping[str, Any] | None = None,
-                 first_beat: bool = True) -> None:
+                 first_beat: bool = True,
+                 contract_bundle: Any | None = None) -> None:
         self.session = session
         self.goal_id = goal_id
         self.prompt = prompt
@@ -27,6 +29,10 @@ class WebGoalTaskAdapter:
         self._last_run_id = ""
         self._started_at = 0.0
         self._budget = dict(budget or {})
+        if contract_bundle is not None and not isinstance(
+                contract_bundle, GoalContractBundle):
+            raise TypeError("contract_bundle must be a GoalContractBundle or None")
+        self.contract_bundle = contract_bundle
         self.session_id = str(session.session_id)
         self.task_id = f"web-goal-task:{self.session_id}:{goal_id}"
         self.request_id = f"web-goal-request:{self.session_id}:{goal_id}"
@@ -39,10 +45,20 @@ class WebGoalTaskAdapter:
 
     def build_runtime(self, *, cancel_event: Any = None,
                       goal_context: str | None = None,
+                      engineer_context: str | None = None,
                       resume_plan: Any = None,
                       request_budget: RequestAttemptBudget | None = None) -> Any:
-        messages = list(self.session.messages)
-        if goal_context:
+        if self.contract_bundle is not None and engineer_context is None:
+            raise ValueError(
+                "contract-bound engineer runtime requires engineer_context"
+            )
+        messages = [] if engineer_context is not None else list(self.session.messages)
+        if engineer_context is not None:
+            messages.append({
+                "role": "system",
+                "content": "工程师当前闭环，仅执行授权切片，不扩展目标。\n" + engineer_context,
+            })
+        elif goal_context:
             messages.append({
                 "role": "system",
                 "content": "受控Goal上下文，仅执行当前闭环，不扩展目标。\n" + goal_context,
@@ -120,10 +136,35 @@ class WebGoalTaskAdapter:
             elif verdict is True:
                 verified = True
             if verified and evidence_refs:
+                binary_grade = None
+                if self.contract_bundle is not None:
+                    envelope = self.contract_bundle.engineer_envelope
+                    available = set(evidence_refs)
+                    scores = []
+                    for rubric in envelope.acceptance_rubric:
+                        matching_set = {
+                            ref for ref in evidence_refs
+                            if ref in rubric.required_evidence
+                            or any(ref.startswith(required + ":")
+                                   for required in rubric.required_evidence)
+                        }
+                        matching_set.update(
+                            required for required in rubric.required_evidence
+                            if evidence_ref_satisfies(required, available)
+                        )
+                        matching = tuple(sorted(matching_set))
+                        score = int(all(
+                            evidence_ref_satisfies(required, available)
+                            for required in rubric.required_evidence
+                        ))
+                        scores.append(BinaryScore(rubric.rubric_id, score, matching))
+                    binary_grade = BinaryGrade.from_envelope(
+                        envelope, tuple(scores), "automated_check")
                 return GoalDecision(
                     stop=True, status="completed", phase="done",
                     next_action="", reason="verified", progress=turns > 0,
-                    verified=True, evidence_refs=evidence_refs)
+                    verified=True, evidence_refs=evidence_refs,
+                    binary_grade=binary_grade)
             return GoalDecision(
                 stop=True, status="paused", phase="verification",
                 next_action="verify", reason="awaiting_verification",

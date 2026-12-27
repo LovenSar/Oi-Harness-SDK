@@ -287,10 +287,14 @@ class _GoalTaskBridge(TaskAdapter):
             self._restore_request_budget(resume_plan)
             if self.runner.request_budget is not None:
                 request_budget = self.runner.request_budget
-        kwargs = {
-            "cancel_event": cancel_event,
-            "goal_context": self.controller.goal_context(),
-        }
+        kwargs = {"cancel_event": cancel_event}
+        if self.controller.contract_bundle is not None:
+            # Contract-bound runs receive only the engineer projection.  The
+            # full Goal context remains in the advisor/controller process.
+            kwargs["goal_context"] = None
+            kwargs["engineer_context"] = self.controller.engineer_context()
+        else:
+            kwargs["goal_context"] = self.controller.goal_context()
         if self._accepts_resume_plan(self.goal_adapter):
             kwargs["resume_plan"] = resume_plan
         if request_budget is not None:

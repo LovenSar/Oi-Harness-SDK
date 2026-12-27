@@ -47,7 +47,7 @@ from oi_core.contracts import PromptProfile
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
-from oi_core.goal import GoalController, GoalSpec
+from oi_core.goal import GoalContractBundle, GoalController, GoalSpec
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -155,7 +155,8 @@ GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
     "beat_count", "generation", "checkpoint_ref", "evidence_refs", "owner",
     "run_id", "reason", "can_resume", "execution", "task_id", "task_status",
-    "task_generation",
+    "task_generation", "contract_bound", "intent_hash", "envelope_hash",
+    "handoff_id",
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
@@ -326,6 +327,7 @@ class ChatSession:
                  domain: str | None = None,
                  prompt_profile: PromptProfile | None = None,
                  goal_verifier: Any | None = None,
+                 goal_contract_bundle: GoalContractBundle | None = None,
                  on_model_change: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -341,8 +343,12 @@ class ChatSession:
             raise TypeError("prompt_profile must be a PromptProfile or None")
         if goal_verifier is not None and not callable(goal_verifier):
             raise TypeError("goal_verifier must be callable or None")
+        if goal_contract_bundle is not None and not isinstance(
+                goal_contract_bundle, GoalContractBundle):
+            raise TypeError("goal_contract_bundle must be a GoalContractBundle or None")
         self.prompt_profile = prompt_profile
         self.goal_verifier = goal_verifier
+        self.goal_contract_bundle = goal_contract_bundle
         svip = resolve_svip_config() if adapter is None else {
             "base_url": "", "model": "", "api_key": "", "source": "none",
         }
@@ -605,6 +611,18 @@ class ChatSession:
     def _goal_path(self) -> Path:
         return self.journal_dir / "goal.json"
 
+    def _contract_bundle_missing_error(self) -> dict[str, Any] | None:
+        with self.lock:
+            blocked = bool(self._goal and self._goal.get("contract_bound")) and (
+                self.goal_contract_bundle is None)
+        if not blocked:
+            return None
+        return self._goal_result(
+            False,
+            error="contract bundle required for recovery",
+            error_code="contract_bundle_required",
+        )
+
     def _load_goal_snapshot(self) -> dict[str, Any] | None:
         """Load the bounded Goal projection and fail closed on stale data."""
         if self.store is None:
@@ -637,6 +655,31 @@ class ChatSession:
         goal["task_generation"] = (
             int(raw_task_generation) if type(raw_task_generation) is int
             and raw_task_generation >= 1 else None)
+        goal["contract_bound"] = bool(goal.get("contract_bound"))
+        for field in ("intent_hash", "envelope_hash", "handoff_id"):
+            goal[field] = str(goal.get(field) or "")
+        durable_refs: dict[str, str] = {}
+        try:
+            durable = json.loads((self.journal_dir / "goal-state.json").read_text(
+                encoding="utf-8"))
+            if isinstance(durable, dict) and durable.get("goal_id") == goal["goal_id"]:
+                for field in ("intent_hash", "envelope_hash", "handoff_id"):
+                    value = durable.get(field)
+                    if isinstance(value, str) and value:
+                        durable_refs[field] = value
+        except (OSError, ValueError, TypeError):
+            durable_refs = {}
+        if durable_refs:
+            goal["contract_bound"] = True
+            for field, value in durable_refs.items():
+                if not goal[field]:
+                    goal[field] = value
+        if goal["contract_bound"] and self.goal_contract_bundle is None:
+            goal.update(
+                status="needs_reconciliation", phase="reconciliation",
+                next_action="reinject_contract_bundle",
+                reason="contract bundle required for recovery", can_resume=False,
+            )
         if (str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES
                 and str(goal.get("status") or "") != "paused"):
             goal.update(
@@ -692,9 +735,12 @@ class ChatSession:
             "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
             "completed": ("completed", "done", "", False),
         }
+        contract_missing = bool(self._goal.get("contract_bound")) and (
+            self.goal_contract_bundle is None)
         with self.lock:
             if durable_status in mapping and str(self._goal.get("status") or "") not in {
-                    "recovery_required", "running", "starting", "resuming"}:
+                    "recovery_required", "running", "starting", "resuming"} \
+                    and not contract_missing:
                 status, phase, next_action, can_resume = mapping[durable_status]
                 self._goal.update(
                     status=status, phase=phase, next_action=next_action,
@@ -720,6 +766,11 @@ class ChatSession:
                         status="needs_reconciliation", phase="reconciliation",
                         next_action="reconcile", reason="task_needs_reconciliation",
                         can_resume=True)
+            if contract_missing:
+                self._goal.update(
+                    status="needs_reconciliation", phase="reconciliation",
+                    next_action="reinject_contract_bundle",
+                    reason="contract bundle required for recovery", can_resume=False)
             self._persist_goal_locked()
 
     def _goal_copy_locked(self) -> dict[str, Any] | None:
@@ -738,6 +789,9 @@ class ChatSession:
         goal["task_generation"] = (
             int(raw_task_generation) if type(raw_task_generation) is int
             and raw_task_generation >= 1 else None)
+        goal["contract_bound"] = bool(goal.get("contract_bound"))
+        for field in ("intent_hash", "envelope_hash", "handoff_id"):
+            goal[field] = str(goal.get(field) or "")
         return goal
 
     def _goal_snapshot_locked(self) -> dict[str, Any]:
@@ -863,6 +917,16 @@ class ChatSession:
                 "task_id": "",
                 "task_status": "",
                 "task_generation": None,
+                "contract_bound": self.goal_contract_bundle is not None,
+                "intent_hash": (
+                    self.goal_contract_bundle.intent_hash
+                    if self.goal_contract_bundle is not None else ""),
+                "envelope_hash": (
+                    self.goal_contract_bundle.envelope_hash
+                    if self.goal_contract_bundle is not None else ""),
+                "handoff_id": (
+                    self.goal_contract_bundle.handoff_id
+                    if self.goal_contract_bundle is not None else ""),
             }
         self._publish_goal_state()
         accepted, error = self._start_durable_goal(prompt)
@@ -893,16 +957,40 @@ class ChatSession:
             goal_id = str(goal.get("goal_id") or "")
             if not goal_id:
                 return False, "goal id is missing"
+            if bool(goal.get("contract_bound")) and self.goal_contract_bundle is None:
+                return False, "contract bundle required for Goal recovery"
+            if (self.goal_contract_bundle is not None
+                    and goal_id != self.goal_contract_bundle.intent_slice.parent_goal_id):
+                return False, "goal contract bundle goal_id mismatch"
+            if self.goal_contract_bundle is not None:
+                intent = self.goal_contract_bundle.intent_slice
+                if (str(goal.get("objective") or "") != intent.objective
+                        or str(goal.get("acceptance") or "") != intent.acceptance):
+                    return False, "goal contract bundle objective or acceptance mismatch"
+            if self.goal_contract_bundle is not None:
+                expected_refs = {
+                    "intent_hash": self.goal_contract_bundle.intent_hash,
+                    "envelope_hash": self.goal_contract_bundle.envelope_hash,
+                    "handoff_id": self.goal_contract_bundle.handoff_id,
+                }
+                if any(str(goal.get(key) or "") != value
+                       for key, value in expected_refs.items()):
+                    return False, "goal contract bundle binding mismatch"
+                expected_task_id = f"web-goal-task:{self.session_id}:{goal_id}"
+                if self.goal_contract_bundle.engineer_envelope.task_id != expected_task_id:
+                    return False, "goal contract bundle task_id mismatch"
             spec = GoalSpec(
                 goal_id=goal_id,
                 objective=str(goal.get("objective") or ""),
                 acceptance=str(goal.get("acceptance") or ""),
                 max_tokens=budget.get("max_tokens"),
                 deadline=budget.get("deadline", self.run_deadline_epoch),
+                contract_bundle=self.goal_contract_bundle,
             )
             bridge = WebGoalTaskAdapter(
                 self, goal_id=goal_id, prompt=prompt, budget=budget,
-                first_beat=not resume)
+                first_beat=not resume,
+                contract_bundle=self.goal_contract_bundle)
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
                 cancel_event=self.cancel_event)
@@ -1020,6 +1108,9 @@ class ChatSession:
                                  evidence_refs=list(goal["evidence_refs"]))
 
     def _goal_control(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._contract_bundle_missing_error()
+        if blocked is not None:
+            return blocked
         message = str(payload.get("message") or "").strip()
         owner = str(payload.get("owner") or "model").strip() or "model"
         with self.lock:
@@ -1074,6 +1165,9 @@ class ChatSession:
         return self._goal_result(True, resumed=True, prompt=prompt)
 
     def _goal_recover(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._contract_bundle_missing_error()
+        if blocked is not None:
+            return blocked
         owner = str(payload.get("owner") or "recovery").strip() or "recovery"
         with self.lock:
             if self._goal is None:
@@ -1391,6 +1485,9 @@ class ChatSession:
 
     def recover_session(self) -> dict[str, Any]:
         """Recover a stale running or interrupted session back to a runnable state."""
+        blocked = self._contract_bundle_missing_error()
+        if blocked is not None:
+            return blocked
         def finish(result: dict[str, Any]) -> dict[str, Any]:
             self._publish_goal_recovery_result(result)
             return result
@@ -1507,6 +1604,15 @@ class ChatSession:
         return {"ok": True, "item": dict(item)}
 
     def add_steer(self, text: str, *, interrupt: bool = False) -> dict[str, Any]:
+        if self.goal_contract_bundle is not None:
+            self.hub.publish(
+                "steer_blocked", reason="engineer_context_isolation",
+            )
+            return {
+                "ok": False,
+                "item": None,
+                "error": "steer disabled for contract-bound engineer session",
+            }
         item = {"id": uuid4().hex, "text": text}
         if interrupt:
             item["interrupt"] = True
@@ -1698,7 +1804,13 @@ class ChatSession:
 
     def _before_model(self, messages: list[dict[str, Any]]) -> None:
         """Inject steers, then observe the start of an actual model request."""
-        self._splice_steers(messages)
+        if self.goal_contract_bundle is None:
+            self._splice_steers(messages)
+        elif self.steers:
+            self.hub.publish(
+                "steer_blocked", reason="engineer_context_isolation",
+                count=len(self.steers),
+            )
         with self.lock:
             self._model_attempt += 1
             attempt = self._model_attempt
@@ -2218,6 +2330,9 @@ class ChatSession:
         return records
 
     def approve(self, run_id: str, call_id: str, remember: bool = False) -> dict[str, Any]:
+        blocked = self._contract_bundle_missing_error()
+        if blocked is not None:
+            return blocked
         if self.store is None:
             return {"error": "approval requires the journal"}
         with self.lock:
@@ -2256,6 +2371,9 @@ class ChatSession:
             self._start_next_queued()
 
     def reject(self, run_id: str, call_id: str) -> dict[str, Any]:
+        blocked = self._contract_bundle_missing_error()
+        if blocked is not None:
+            return blocked
         if self.store is None:
             return {"error": "approval requires the journal"}
         with self.lock:

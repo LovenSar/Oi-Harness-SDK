@@ -73,6 +73,7 @@ from .context_handoff import ContextHandoff, ContextHandoffError, can_reuse_prov
 from .engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerEnvelopeError, EngineerTaskEnvelope,
     binary_grade_from_tool_result,
+    evidence_ref_satisfies,
     envelope_path_allowed,
     engineer_role_profile,
     engineer_subagent_request,
@@ -222,6 +223,7 @@ __all__ = [
     "ContextHandoff", "ContextHandoffError", "can_reuse_provider_cache",
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError", "EngineerTaskEnvelope",
     "binary_grade_from_tool_result",
+    "evidence_ref_satisfies",
     "envelope_path_allowed",
     "engineer_role_profile",
     "engineer_subagent_request",
