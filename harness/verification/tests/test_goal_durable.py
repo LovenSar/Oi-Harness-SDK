@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,15 @@ from oi_core import (
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
 from oi_core.policy import CapabilityPolicy, PolicyRequest
 from adapters.ctf.tools import CTF_TOOL_SPECS
+
+
+def _probe_goal_lease(db_path: str, lease_key: str, output_queue) -> None:
+    """Probe the same run lease from a genuinely separate process."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        output_queue.put(store.try_acquire_run_lease(lease_key))
+    finally:
+        store.close()
 
 
 class _Runtime:
@@ -427,6 +437,48 @@ def test_goal_lease_releases_after_adapter_failure(
     key = "goal:session-1:goal-1"
     assert runtime_store.try_acquire_run_lease(key)
     runtime_store.release_run_lease(key)
+
+
+def test_goal_lease_blocks_and_then_allows_a_separate_process(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """A second Web/worker process cannot run the same Goal concurrently."""
+    key = "goal:session-1:goal-1"
+    assert runtime_store.try_acquire_run_lease(key)
+    context = multiprocessing.get_context("spawn")
+    first_queue = context.Queue()
+    first = context.Process(
+        target=_probe_goal_lease,
+        args=(str(runtime_store.path), key, first_queue),
+    )
+    first.start()
+    try:
+        assert first_queue.get(timeout=10) is False
+        first.join(timeout=10)
+        assert first.exitcode == 0
+    finally:
+        if first.is_alive():
+            first.terminate()
+            first.join(timeout=10)
+        runtime_store.release_run_lease(key)
+        first_queue.close()
+        first_queue.join_thread()
+
+    second_queue = context.Queue()
+    second = context.Process(
+        target=_probe_goal_lease,
+        args=(str(runtime_store.path), key, second_queue),
+    )
+    second.start()
+    try:
+        assert second_queue.get(timeout=10) is True
+        second.join(timeout=10)
+        assert second.exitcode == 0
+    finally:
+        if second.is_alive():
+            second.terminate()
+            second.join(timeout=10)
+        second_queue.close()
+        second_queue.join_thread()
 
 
 def test_resume_request_budget_is_capped_by_external_task_budget(

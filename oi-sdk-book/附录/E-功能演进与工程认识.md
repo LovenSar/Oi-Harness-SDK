@@ -1245,3 +1245,13 @@
 - **设计决策**　`handoff.target_model_id`非空且不同于父模型时，工程师runtime使用该模型，保留端点、密钥来源、输出预算、流式和推理配置。观测请求、强杀中断跟随本次实际适配器。不同模型不继承父模型能力快照，若目标能力未独立发现则交给内核使用目标适配器默认窗口；相同模型或无Bundle继续原路径。
 - **消融证据**　移除路由时，带目标模型的Bundle仍调用DeepSeek父适配器。保留后离线夹具观察到目标模型为`gpt-6.3-astra`，相同模型不重复构造，未绑定Goal不注入adapter，停止操作能中断目标适配器。真实SVIP最小夹具也完成了两次同口径运行：DeepSeek基线`completed`、2轮、748输入Token/499输出Token、6.774秒，但没有工具调用；Astra工程师`completed`、2轮、2665输入Token/23输出Token、5.6秒，成功调用一次`read_file`并返回`OI_ROUTE_TEST_READY`。原始受限事件日志见`_temp/real-svip-goal-route/summary.json`、`advisor-events.json`和`engineer-events.json`。Web Goal/SVIP定向回归26项、Web与Goal相邻回归132项通过，架构检查7/7通过。
 - **适用边界**　本步证明的是预绑定ContextHandoff的单工程师目标模型路由，不证明DeepSeek已经自动生成Envelope，也不证明Provider内部KV Cache可以跨模型迁移。当前工程师工具/path白名单、Astra/Fable真实可用性、多工程师并行和真实SVIP双模型闭环仍需单独验证。本次真实SVIP若目标模型不可用，只记录为模型/传输阻塞，不把离线路由测试当成成功。
+
+### 2026-12-28　多进程Goal是否真的互斥且能在崩溃后重新接管
+
+定位　[Durable Goal运行器](../../harness/src/oi_core/goal_durable.py) · [跨进程租约](../../harness/src/oi_core/storage/_core.py) · [恢复回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　Goal JSON与SQLite任务账本分别原子写入，单进程测试不能证明两个Web/worker进程不会同时推进同一Goal，也不能证明一个进程释放或崩溃后另一个进程可以接管。
+- **复用与位置取舍**　复用已有`DurableGoalRunner`的Goal级运行租约和`SessionLeaseRegistry`文件锁，不把SQLite事务伪装成跨文件事务，也不新增第二个Goal账本或恢复循环。并发互斥属于Durable控制面，不能放在模型适配器或Web页面层。
+- **设计决策**　补充真正`spawn`子进程夹具：持有者进程占用`goal:<session>:<goal>`租约时，第二进程只能得到`False`并不创建任务；持有者释放后，第二进程可以获得租约并正常退出。现有Goal JSON/SQLite不一致仍沿用`needs_reconciliation`与双方代次、状态、checkpoint证据。
+- **消融证据**　去掉运行租约时，同一Goal可被两个进程同时进入`TaskDriver`，测试无法保证旧代次不覆盖新状态；保留后跨进程夹具验证“占用时拒绝、释放后接管”。现有崩溃写入、KeyboardInterrupt、代次冲突和对账证据回归继续作为跨文件不一致的证明，新增跨进程租约测试通过。
+- **适用边界**　这证明同一主机上的进程级互斥和可接管，不证明网络文件系统上的锁语义，也不把Goal JSON与SQLite变成同一事务。SQLite官方文档说明单库同时只有一个写事务，WAL也不提供跨多个数据库文件的原子性；因此跨文件崩溃窗口仍必须闭锁为`needs_reconciliation`，不能自动猜测完成状态。
