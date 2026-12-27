@@ -640,22 +640,64 @@ class ChatSession:
         try:
             payload = json.loads(self._goal_path().read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
-            return None
+            payload = None
         if (not isinstance(payload, dict)
                 or payload.get("schema") != 1
                 or payload.get("session_id") != self.session_id):
-            return None
+            try:
+                durable = json.loads(
+                    (self.journal_dir / "goal-state.json").read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, TypeError):
+                return None
+            if not isinstance(durable, dict) or not durable.get("goal_id"):
+                return None
+            payload = {
+                "schema": 1,
+                "session_id": self.session_id,
+                "goal": durable,
+            }
         raw_goal = payload.get("goal")
         if not isinstance(raw_goal, dict) or not raw_goal.get("goal_id"):
+            try:
+                durable = json.loads(
+                    (self.journal_dir / "goal-state.json").read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, TypeError):
+                return None
+            if not isinstance(durable, dict) or not durable.get("goal_id"):
+                return None
+            payload = {
+                "schema": 1,
+                "session_id": self.session_id,
+                "goal": durable,
+            }
+            raw_goal = durable
+        if (not isinstance(raw_goal.get("goal_id"), str)
+                or not isinstance(raw_goal.get("status"), str)):
             return None
         goal = {key: raw_goal.get(key) for key in GOAL_FIELDS}
         if not isinstance(goal.get("objective"), str) or not goal["objective"].strip():
             return None
         if not isinstance(goal.get("acceptance"), str) or not goal["acceptance"].strip():
             return None
-        goal["beat_count"] = int(goal.get("beat_count") or 0)
-        goal["generation"] = int(goal.get("generation") or 0)
-        goal["evidence_refs"] = [str(item) for item in goal.get("evidence_refs") or []]
+        try:
+            goal["beat_count"] = int(goal.get("beat_count") or 0)
+            goal["generation"] = int(goal.get("generation") or 0)
+        except (OverflowError, TypeError, ValueError):
+            return None
+        if goal["beat_count"] < 0 or goal["generation"] < 0:
+            return None
+        raw_evidence = goal.get("evidence_refs")
+        if raw_evidence is None:
+            goal["evidence_refs"] = []
+        elif (not isinstance(raw_evidence, (list, tuple))
+              or len(raw_evidence) > 32
+              or any(not isinstance(item, str) or not item.strip()
+                     or len(item) > 512 for item in raw_evidence)):
+            return None
+        else:
+            goal["evidence_refs"] = list(raw_evidence)
         goal["can_resume"] = bool(goal.get("can_resume"))
         execution = goal.get("execution")
         goal["execution"] = execution if isinstance(execution, dict) else None

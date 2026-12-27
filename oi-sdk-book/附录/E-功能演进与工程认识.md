@@ -1165,3 +1165,13 @@
 - **设计决策**　对账证据包含Goal ID、task ID、Goal/task generation、Goal/task status、checkpoint_ref和固定原因。文本字段有长度上限，不包含模型回复、工具输出、凭据或未验证推断。状态决策仍保持原有fail-closed，冲突时不调用runtime、不覆盖terminal task。
 - **消融证据**　没有该字段时，task generation mismatch只能看到`task_binding_mismatch`。加入后可直接复算冲突双方和checkpoint，相关Goal/Durable/Web持久化回归104项通过，架构检查7/7通过。重复恢复仍保持闭锁，不自动推断completed。
 - **适用边界**　这只是跨文件冲突的可观测证据，不是跨文件原子提交。当前仍需后续设计单一SQLite事务内的提交意图或确定性对账标记，才能减少而不是隐藏崩溃窗口。
+
+### 2026-12-28　Web进程重启后只剩Durable快照时能否恢复Goal首帧
+
+定位　[Web Goal加载](../../harness/tools/web_chat/server.py) · [持久化回归](../../harness/verification/tests/test_web_goal_persistence.py)
+
+- **原始问题**　Goal SSE和`GET /api/goal`依赖派生的`journal/goal.json`。如果进程崩溃后只留下权威`goal-state.json`，新`ChatSession`不会建立Goal对象，首帧和状态查询都为空。
+- **复用与位置取舍**　复用现有`_load_goal_snapshot`、`_reconcile_goal_projection`和`GoalState.to_dict()`字段，把`goal-state.json`作为缺失或损坏UI投影时的只读回退来源，不创建第二份状态机或事件账本。
+- **设计决策**　回退只接受有Goal ID、目标、验收、状态和非负计数器的结构。UI投影缺失或Goal节点损坏时可从Durable恢复。Durable JSON、类型或必需字段损坏时直接拒绝加载，不启动模型运行。已有Bundle缺失的`needs_reconciliation`闭锁优先级不变。
+- **消融证据**　移走`goal.json`时旧实现首帧为空。加入回退后能恢复Goal状态、checkpoint和证据引用。缺失缓存、损坏缓存、损坏Durable三类夹具与原有Web Goal回归共28项通过，架构检查7/7通过。
+- **适用边界**　此步保证重启后的当前快照可见，不提供跨进程历史事件回放。Goal SSE仍主要依赖内存EventHub，旧cursor的中间事件和SQLite与Goal JSON的跨文件原子提交仍未完成。

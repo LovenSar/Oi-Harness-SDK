@@ -111,6 +111,133 @@ class WebGoalPersistenceTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_goal_state_fallback_restores_projection_when_ui_cache_missing(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": "goal-durable-fallback",
+                    "objective": "restore from durable state",
+                    "acceptance": "status is visible",
+                    "status": "paused",
+                    "phase": "verification",
+                    "next_action": "verify",
+                    "beat_count": 2,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-durable",
+                    "evidence_refs": ["evidence:durable"],
+                    "owner": "advisor",
+                    "run_id": "run-durable",
+                    "reason": "awaiting_verification",
+                    "can_resume": True,
+                }
+                first._publish_goal_state()
+                journal = workspace / "journal"
+                projection = journal / "goal.json"
+                payload = json.loads(projection.read_text(encoding="utf-8"))
+                (journal / "goal-state.json").write_text(
+                    json.dumps(payload["goal"], ensure_ascii=False), encoding="utf-8"
+                )
+                projection.replace(journal / "goal.json.saved")
+            finally:
+                first.close()
+
+            second = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["goal_id"], "goal-durable-fallback")
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["checkpoint_ref"], "cp-durable")
+                self.assertEqual(goal["evidence_refs"], ["evidence:durable"])
+            finally:
+                second.close()
+
+    def test_malformed_durable_goal_state_is_rejected_without_starting_goal(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": "goal-malformed-durable",
+                    "objective": "malformed durable state",
+                    "acceptance": "must not run",
+                    "status": "paused",
+                    "phase": "verification",
+                    "next_action": "verify",
+                    "beat_count": 1,
+                    "generation": 1,
+                    "checkpoint_ref": "",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "",
+                    "reason": "",
+                    "can_resume": True,
+                }
+                first._publish_goal_state()
+                journal = workspace / "journal"
+                payload = json.loads(
+                    (journal / "goal.json").read_text(encoding="utf-8")
+                )
+                payload["goal"]["beat_count"] = "abc"
+                payload["goal"]["evidence_refs"] = 1
+                (journal / "goal-state.json").write_text(
+                    json.dumps(payload["goal"]), encoding="utf-8"
+                )
+                (journal / "goal.json").replace(journal / "goal.json.saved")
+            finally:
+                first.close()
+
+            second = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                self.assertIsNone(second.goal_snapshot()["goal"])
+            finally:
+                second.close()
+
+    def test_malformed_ui_projection_falls_back_to_valid_durable_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": "goal-ui-cache-corrupt",
+                    "objective": "recover durable state",
+                    "acceptance": "status is visible",
+                    "status": "paused",
+                    "phase": "verification",
+                    "next_action": "verify",
+                    "beat_count": 1,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-ui",
+                    "evidence_refs": ["evidence:ui"],
+                    "owner": "advisor",
+                    "run_id": "",
+                    "reason": "",
+                    "can_resume": True,
+                }
+                first._publish_goal_state()
+                journal = workspace / "journal"
+                payload = json.loads(
+                    (journal / "goal.json").read_text(encoding="utf-8")
+                )
+                (journal / "goal-state.json").write_text(
+                    json.dumps(payload["goal"], ensure_ascii=False), encoding="utf-8"
+                )
+                (journal / "goal.json").write_text(
+                    json.dumps({"schema": 1, "session_id": first.session_id}),
+                    encoding="utf-8",
+                )
+            finally:
+                first.close()
+
+            second = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["goal_id"], "goal-ui-cache-corrupt")
+                self.assertEqual(goal["checkpoint_ref"], "cp-ui")
+            finally:
+                second.close()
+
 
 if __name__ == "__main__":
     unittest.main()
