@@ -1514,6 +1514,8 @@ async function refresh(options) {
       context_window_tokens: windowTokens, context_window_source: data.context_window_source,
       compact_budget_tokens: data.compact_budget_tokens,
       reasoning_effort: data.reasoning_effort, journal: data.journal,
+      default_model: data.default_model, store_status: data.store_status,
+      queue_state: data.queue_state, recovery: data.recovery,
       usage: data.usage, live: data.live,
       last_run: data.last_run,
       pending_approvals: data.pending_approvals

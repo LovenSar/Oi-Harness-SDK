@@ -482,6 +482,32 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_refresh_keeps_operational_state_diagnostics_visible(self):
+        self._assert_page_action(r"""
+  globalThis.fetch = async (url) => {
+    if (url !== '/api/state') throw new Error('unexpected fetch: ' + url);
+    return {ok: true, status: 200, json: async () => ({
+      session_id: 'diagnostic-session', busy: false, status: 'interrupted',
+      model: 'bound-model', default_model: 'fallback-model', messages: [],
+      message_count: 0, events: [], event_cursor: 'diagnostic:1',
+      store_status: 'interrupted',
+      queue_state: {code: 'needs_recovery', reason: '需先恢复'},
+      recovery: {kind: 'interrupted', status: 'interrupted', can_recover: true},
+      sessions: {active: 'diagnostic-session', sessions: [{
+        id: 'diagnostic-session', name: 'diagnostic', workspace: 'work/diagnostic',
+        status: 'interrupted', busy: false, messages: 0
+      }]}
+    })};
+  };
+  await refresh();
+  for (const key of ['default_model', 'fallback-model', 'store_status',
+                     'queue_state', 'needs_recovery', 'recovery', 'interrupted']) {
+    if (!stateEl.innerHTML.includes(key)) {
+      throw new Error('state diagnostics missing: ' + key);
+    }
+  }
+""")
+
     def test_page_model_wait_events_show_wait_ms_and_clear_on_finish(self):
         self._assert_page_action(r"""
   globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({
