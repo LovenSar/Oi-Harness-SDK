@@ -479,4 +479,13 @@
 - **消融证据**　Node 离线回归在同一条 `run_finished` 事件中注入 `budget_exceeded` 和 `7`，删除任一字段映射都会使详情断言失败，同时保留模型等待清理断言。
 - **适用边界**　只验证前端事件面板的字段消费，不证明真实浏览器渲染、远程模型错误分类或后端字段始终存在。
 
+### 2026-12-27　非当前会话的状态能否保持真实？
+
+定位　[会话管理](../../harness/tools/web_chat/sessions.py) · [会话回归](../../harness/verification/tests/test_web_chat_sessions.py)
+
+- **原始问题**　侧栏对未实例化会话只读取消息数，却把 SQLite 中的 `interrupted` 等状态统一显示为 `idle`，用户可能错过恢复或对账提示。
+- **设计决策**　复用已有只读 journal 查询，顺带读取 `sessions.status`，读取失败或没有 journal 时回退 `idle`；未实例化会话仍保持 `busy=False`，不改变恢复动作。
+- **消融证据**　回归先关闭内存会话，再把 journal 状态写成 `interrupted`，快照能保留该状态且不报告运行中；删除状态读取会使断言回到 `idle`。
+- **适用边界**　只覆盖本地 SQLite journal 和侧栏快照，不覆盖真实进程崩溃时的并发写入、前端样式或恢复操作本身。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

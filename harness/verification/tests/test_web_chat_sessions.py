@@ -204,6 +204,30 @@ class SessionManagerTests(unittest.TestCase):
             finally:
                 again.close_all()
 
+    def test_sidebar_preserves_status_of_an_inactive_journal_session(self):
+        with TemporaryDirectory() as tmp:
+            manager = self._manager(tmp)
+            first_id = manager.active_id
+            manager.create("second")
+            manager.close_all()
+            db_path = Path(tmp) / "sessions" / first_id / "journal" / "runtime.db"
+            connection = sqlite3.connect(db_path)
+            try:
+                connection.execute("UPDATE sessions SET status='interrupted' WHERE id=?",
+                                   (first_id,))
+                connection.commit()
+            finally:
+                connection.close()
+
+            again = self._manager(tmp)
+            try:
+                record = next(item for item in again.snapshot()["sessions"]
+                              if item["id"] == first_id)
+                self.assertEqual(record["status"], "interrupted")
+                self.assertFalse(record["busy"])
+            finally:
+                again.close_all()
+
     def test_sidebar_conversation_count_excludes_system_prompt(self):
         with TemporaryDirectory() as tmp:
             manager = self._manager(tmp)

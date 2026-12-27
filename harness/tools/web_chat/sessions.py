@@ -101,7 +101,7 @@ class SessionManager:
         self._intent_arbitrator = intent_arbitrator
         self.records: list[dict[str, Any]] = []
         self._sessions: dict[str, ChatSession] = {}
-        self._journal_counts: dict[str, tuple[int, int]] = {}
+        self._journal_counts: dict[str, tuple[int, int, str]] = {}
         self.active_id = ""
         self._lock = threading.RLock()
         self._load()
@@ -194,7 +194,7 @@ class SessionManager:
             return next((record for record in self.records
                          if record["id"] == session_id), None)
 
-    def _journal_message_count(self, record: dict[str, Any]) -> tuple[int, int]:
+    def _journal_message_count(self, record: dict[str, Any]) -> tuple[int, int, str]:
         """Total and visible message counts from a closed session's journal.
 
         Instantiation would open the full session and journal, so the
@@ -203,17 +203,21 @@ class SessionManager:
         """
         path = Path(record["workspace"]) / "journal" / "runtime.db"
         if not path.is_file():
-            return 0, 0
+            return 0, 0, "idle"
         try:
             connection = _open_readonly_sqlite(path)
             try:
+                status_row = connection.execute(
+                    "select status from sessions where id = ?",
+                    (record["id"],)).fetchone()
                 rows = connection.execute(
                     "select message_json from messages where session_id = ?",
                     (record["id"],)).fetchall()
             finally:
                 connection.close()
         except sqlite3.Error:
-            return 0, 0
+            return 0, 0, "idle"
+        status = str(status_row[0] or "idle") if status_row else "idle"
         total = len(rows)
         visible = 0
         for (raw,) in rows:
@@ -224,7 +228,7 @@ class SessionManager:
                 continue
             if not isinstance(message, dict) or message.get("role") != "system":
                 visible += 1
-        return total, visible
+        return total, visible, status
 
     @property
     def active(self) -> ChatSession:
@@ -318,8 +322,7 @@ class SessionManager:
                 else:
                     if record["id"] not in self._journal_counts:
                         self._journal_counts[record["id"]] = self._journal_message_count(record)
-                    count, visible = self._journal_counts[record["id"]]
-                    status = "idle"
+                    count, visible, status = self._journal_counts[record["id"]]
                     busy = False
                 items.append({
                     "id": record["id"], "name": record["name"],
