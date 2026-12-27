@@ -662,6 +662,48 @@ def test_goal_state_write_failure_needs_reconciliation(
     assert (tmp_path / "goal.json").read_text(encoding="utf-8") == original_snapshot
 
 
+def test_goal_state_write_failure_recovers_in_new_process_idempotently(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    controller = _controller(
+        tmp_path, _Adapter([GoalDecision(True, "completed", verified=True)])
+    )
+    controller.load_state()
+    controller._write_state()
+    original_snapshot = (tmp_path / "goal.json").read_text(encoding="utf-8")
+
+    def fail_write():
+        raise IOError("synthetic cross-process write failure")
+
+    monkeypatch.setattr(controller, "_write_state", fail_write)
+    first = _runner(controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "needs_reconciliation"
+    assert runtime_store.get_task("task-1")["status"] == "needs_reconciliation"
+    assert (tmp_path / "goal.json").read_text(encoding="utf-8") == original_snapshot
+
+    resumed_adapter = _Adapter([])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    resumed = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    assert resumed["status"] == "needs_reconciliation"
+    assert resumed_adapter.build_count == 0
+    task_after_resume = runtime_store.get_task("task-1")
+    assert task_after_resume["status"] == "needs_reconciliation"
+    generation = task_after_resume["generation"]
+    checkpoint = task_after_resume["checkpoint_ref"]
+    assert resumed_controller.load_state().status == "needs_reconciliation"
+
+    second_adapter = _Adapter([])
+    second_controller = _controller(tmp_path, second_adapter)
+    second = _runner(second_controller, runtime_store).run(resume=True)
+
+    assert second["status"] == "needs_reconciliation"
+    assert second_adapter.build_count == 0
+    task_after_second_resume = runtime_store.get_task("task-1")
+    assert task_after_second_resume["generation"] == generation
+    assert task_after_second_resume["checkpoint_ref"] == checkpoint
+
+
 def test_keyboard_interrupt_after_task_commit_reconciles_on_resume(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
     adapter = _Adapter([GoalDecision(True, "completed", verified=True)])

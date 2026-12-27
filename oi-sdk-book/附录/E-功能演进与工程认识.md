@@ -912,3 +912,13 @@
 - **消融证据**　两臂工具成功均为5/5，确定性`Grade accepted`均为5/5，模型自述`accepted`均为0/5。完整意图平均总Token为8498、平均总请求耗时41.037秒；必要投影平均总Token为7773、平均总请求耗时42.092秒。必要投影Token减少约8.5%，耗时增加约2.6%，本批次不支持速度收益结论。
 - **设计结论**　工具成功和验收证据可以由运行时回执稳定重建，模型没有按要求返回证据时仍不会阻塞确定性评分。输出摘要只作为`tool_output_sha256`，不会冒充文件版本哈希。
 - **适用边界**　当前桥接还未强制接入Web、Subagent和Goal检查点。该批次原始摘要顶层验收描述沿用了前一夹具文字，实际评分使用代码中的三项运行时证据，后续夹具需修正元数据并继续测父Goal合并率、长尾Token和跨模型接管。
+
+### 2026-12-28　Goal JSON写失败后能否在新进程安全恢复？
+
+定位　[持久Goal回归](../../harness/verification/tests/test_goal_durable.py) · [DurableGoalRunner](../../harness/src/oi_core/goal_durable.py) · [GoalController](../../harness/src/oi_core/goal.py)
+
+- **原始问题**　Goal JSON与SQLite task不是同一个事务。若task已提交而Goal快照写失败，进程重启可能把旧Goal误当成可继续执行的状态。
+- **复用与位置取舍**　复用现有`_goal_state_write_failure`、`commit_task_turn(..., "needs_reconciliation")`和`_resume_gate`，只补跨进程回归，不另造双写账本或伪两阶段提交。
+- **设计决策**　故障发生时保留旧JSON，SQLite task降为`needs_reconciliation`。新Controller恢复先做Goal与task状态对账，发现未决状态就返回`needs_reconciliation`且不构造adapter runtime。再次恢复保持同一generation和checkpoint。
+- **消融证据**　新增测试注入Goal写失败后创建两个全新的Controller。首个恢复不调用runtime，第二次恢复仍不调用runtime，task generation和checkpoint均保持不变。`test_goal_durable.py`共59项、架构检查7/7通过。
+- **适用边界**　这证明的是失败后的可恢复对账和幂等性，不是跨文件原子事务证明。SQLite WAL sidecar复制期间的持续并发写入、断电时序和Web多进程抢占仍未覆盖。
