@@ -940,3 +940,8 @@ def test_keyboard_interrupt_after_task_commit_reconciles_on_resume(
     assert resume_adapter.build_count == 0
     assert resume_controller.load_state().status == "needs_reconciliation"
     assert runtime_store.get_task("task-1")["status"] == "completed"
+    evidence = result["reconciliation_evidence"]
+    assert evidence["goal_id"] == "goal-1"
+    assert evidence["task_id"] == "task-1"
+    assert evidence["status"] == {"goal": "running", "task": "completed"}
+    assert evidence["checkpoint_ref"]

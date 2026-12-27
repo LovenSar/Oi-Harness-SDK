@@ -1163,7 +1163,7 @@
 - **原始问题**　Goal JSON与SQLite task账本各自具备原子写入，但跨文件提交仍有崩溃窗口。已有恢复逻辑会闭锁为`needs_reconciliation`，返回结果却只有状态和原因，无法直接看出Goal/task的代次、状态和checkpoint差异。
 - **复用与位置取舍**　复用现有`_resume_gate`、task binding和`needs_reconciliation`状态，不新建事务、表或第二套恢复循环。只在Durable结果上增加一个有界`reconciliation_evidence`对象。
 - **设计决策**　对账证据包含Goal ID、task ID、Goal/task generation、Goal/task status、checkpoint_ref和固定原因。文本字段有长度上限，不包含模型回复、工具输出、凭据或未验证推断。状态决策仍保持原有fail-closed，冲突时不调用runtime、不覆盖terminal task。
-- **消融证据**　没有该字段时，task generation mismatch只能看到`task_binding_mismatch`。加入后可直接复算冲突双方和checkpoint，相关Goal/Durable/Web持久化回归104项通过，架构检查7/7通过。重复恢复仍保持闭锁，不自动推断completed。
+- **消融证据**　没有该字段时，task generation mismatch只能看到`task_binding_mismatch`。加入后可直接复算冲突双方和checkpoint。已有“SQLite task已提交、Goal JSON写入前收到KeyboardInterrupt”的崩溃夹具现在也验证同一证据门，相关Goal/Durable/Web持久化回归保持通过，架构检查7/7通过。重复恢复仍保持闭锁，不自动推断completed。
 - **适用边界**　这只是跨文件冲突的可观测证据，不是跨文件原子提交。当前仍需后续设计单一SQLite事务内的提交意图或确定性对账标记，才能减少而不是隐藏崩溃窗口。
 
 ### 2026-12-28　Web进程重启后只剩Durable快照时能否恢复Goal首帧
