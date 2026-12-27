@@ -64,6 +64,7 @@ from .contracts import (
     ToolResult,
 )
 from .task_driver import TaskAdapter, TaskDriver, TurnDecision
+from .goal import GoalAdapter, GoalController, GoalDecision, GoalSpec, GoalState
 from .tasks.protocol import (
     SUBTASK_CONTRACT_VERSION,
     SubtaskGrant,
@@ -202,6 +203,7 @@ __all__ = [
     "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
     "select_verifier", "completion_label", "COMPLETION_LABELS",
     "TaskAdapter", "TaskDriver", "TurnDecision",
+    "GoalAdapter", "GoalController", "GoalDecision", "GoalSpec", "GoalState",
     "SUBTASK_CONTRACT_VERSION", "SubtaskGrant", "SubtaskLimits",
     "SubtaskReceipt", "SubtaskUsage", "outcome_for_run_status",
     "WorkerTaskFile", "run_worker", "stable_run_id",

@@ -239,6 +239,21 @@
 
 ## E.9 后续迭代
 
+### 2026-12-27　先把跨 beat Goal 约束收进 SDK 内核边界
+
+- **原始问题**　TaskDriver 负责一次任务的持久生命周期，但跨 beat 的目标、验收门和停滞策略还没有一个场景无关的最小承载点。
+- **原有认识**　可以让领域适配器自行保存下一步提示和完成标记。
+- **新增认识**　Goal 需要复用 TaskDriver 的“一次 beat 一个 runtime、适配器解释结果”语义，同时只保存受限快照，才能在恢复时保留策略而不复制 SQLite 任务表或原始工具输出。
+- **设计决策**　新增 `GoalSpec`、`GoalState`、`GoalDecision`、`GoalAdapter` 和 `GoalController`，把验证、进度修订、停滞/失败上限、取消/截止时间和原子 JSON 快照集中在 `harness/src/oi_core/goal.py`，并从 `oi_core` 公开导出。
+- **消融证据**　**事实**　B 方案初始版本的离线确定性用例为 7 passed，覆盖 verified 完成、未验证完成拒绝、1000 beat 恢复、停滞/失败上限、取消/截止、上下文截断、损坏快照和适配器异常。
+- **消融证据**　**推断**　若去掉 verified 门，未验证完成用例会失去拒绝条件；若去掉状态快照，恢复与损坏文件用例会失去检查对象。
+- **消融证据**　**未验证**　本轮没有维护一个让适配器直接循环的独立 A 实现，也没有测量性能或 Token 差异。
+- **复核修复事实**　`test_goal.py -q` 本轮为 16 passed。离线回归补上了 `paused`、`waiting_approval`、`needs_reconciliation` 在 `stop=False` 下仍停止当前 run 且保留非终态可恢复语义的边界；仅 `status=completed` 且 `verified=True` 才能进入 completed，`failed + verified=True` 保持 failed；证据引用限制为最多 64 条并校验每条非空且不超过 1024 个字符；`GoalAdapter.on_cancelled` 改为可选能力，`GoalSpec` 的三个目标字段拒绝空字符串。以上是本轮离线回归和静态检查覆盖的事实，未把多进程恢复或真实模型写成已验证。
+- **压力验证事实**　同一个确定性适配器分两段运行 2000 个 beat，在第1000个 beat持久化为 `paused`，重新装配控制器后继续到第2000个 beat，最终为 `budget_exhausted`；`progress_revision=2000`、`stagnation_count=0`、状态文件343字节，总耗时约3.208秒。原始结果见 [`_temp/goal-pressure-20261227-2112/result.json`](../../_temp/goal-pressure-20261227-2112/result.json)。该批次证明状态快照和暂停恢复在单进程确定性夹具下可持续推进，不代表真实模型或多进程并发恢复。
+- **适用边界**　**事实**　当前实现是 SDK GoalController 的第一步，状态只包含目标文本、阶段、下一步、证据引用、检查点、计数和原因。
+- **适用边界**　**推断**　它可作为后续领域装配的通用策略层，但不能替代 TaskDriver 的任务账本、条件写入或领域验收。
+- **适用边界**　**未验证**　当前尚未接入 Web API/SSE、真实模型、真实平台回执或多进程并发恢复。
+
 ### 2026-12-25　把设计取舍和功能一起维护
 
 定位　[仓库维护规则](../../AGENTS.md) · [书籍目录](../README.md) · 本附录首次入库
