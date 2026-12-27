@@ -16,6 +16,14 @@
 
 图中上方为基础模型—工具循环的抽象对照，不代表其他智能体框架都缺少这些能力。这里的可追溯范围是可观察的执行事实与证据引用，不是模型的隐性思考过程，也不代表证据天然完整或结论绝对正确。
 
+## 长程 Goal 与模型协作定位
+
+OI 是领域无关的执行 Harness，也支持可恢复的长程 Goal。Goal 通过检查点、受控模型接管和代次条件写入继续执行，当前能力以源码和测试为准，跨进程恢复与 Web/SSE 接入仍按计划推进。
+
+模型可以使用各自版本化的 Prompt profile。实验沿用同一任务、同一验收标准和同一评分规则，同时记录 `prompt_id`、Prompt 版本和模板哈希，避免把不同 Prompt 下的结果误当成同一模型能力的直接横比。稀疏语义上下文只携带目标、当前步骤、成功标准、授权范围、禁止事项、证据引用和下一步动作，原始长日志按引用保留。
+
+实验与接入通过 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 配置模型。凭据只从运行环境读取，不写入文档、代码、日志或测试夹具。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER` 与 `INCOMPLETE_REASONING` 分别表示模型拒答、Provider 内容过滤和推理未完成，不能合并为同一失败类别，也不能通过拆题、改词或换模型绕过明确拒绝与过滤。
+
 ## 项目结构
 
 ```text
@@ -58,7 +66,7 @@ python main.py "用一句话说明这个仓库是做什么的"
 python main.py "列出当前目录文件" --workdir _temp/my_test
 ```
 
-默认模型端点为 `http://127.0.0.1:3425/v1`，模型为 `opencode-go/deepseek-v4.1-flash`。工具调用轨迹、`[config]` 与 `[done]` 汇总写入标准错误，最终回答写入标准输出；运行成功退出码为 0，运行失败为 1，参数、依赖或路径校验失败返回 2。
+实验和接入使用 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 指定模型端点、凭据和模型名。工具调用轨迹、`[config]` 与 `[done]` 汇总写入标准错误，最终回答写入标准输出；运行成功退出码为 0，运行失败为 1，参数、依赖或路径校验失败返回 2。
 
 可用 `--base-url`、`--model`、`--workdir`、`--prompt-file`、`--reasoning`、`--context-window`、`--compact-budget`、`--deadline-epoch` 覆盖默认值。不指定工作目录时，每次在 `_temp/cli_chat/run-<时间>-<pid>` 创建独立目录。参数若是已存在的文件路径，仍按原方式读取提示词文件并启动 Web 控制台。
 
@@ -88,7 +96,7 @@ python harness/tools/arch_guard.py
 python harness/tools/verify_package.py
 ```
 
-模型协议实现在 `harness/src/adapters/model/`。单次 CLI、Promptfoo 与端到端测试使用本机模型端点 `http://127.0.0.1:3425/v1` 与模型 `opencode-go/deepseek-v4.1-flash`；Web 控制台在没有显式参数或环境变量时读取 `openai_chat.py` 的默认配置。纯内核、传输层和界面契约测试使用模拟模型，保持离线运行。密钥不入库。
+模型协议实现在 `harness/src/adapters/model/`。真实实验和接入只使用 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，纯内核、传输层和界面契约测试可以使用模拟模型保持离线运行。Web 控制台和CLI的默认行为以当前配置与源码为准，不把本地端点或具体模型写成默认 backbone。密钥不入库。
 
 知识库构建与检索入口：
 
