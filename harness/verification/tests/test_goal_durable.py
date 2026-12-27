@@ -237,7 +237,7 @@ def test_shared_request_budget_exhaustion_sets_failed_task(
 
 
 def test_cross_instance_resume_restores_request_budget_usage(
-        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([
         GoalDecision(True, "running", progress=True),
     ])
@@ -249,12 +249,8 @@ def test_cross_instance_resume_restores_request_budget_usage(
     checkpoint = runtime_store.load_latest_checkpoint("session-1")
     assert checkpoint is not None
     assert checkpoint["state"]["budget"]["tokens_used"] == 2
-    raw_budget = checkpoint["state"]["budget"]
-    monkeypatch.setattr(
-        runtime_store,
-        "build_resume_plan",
-        lambda _session_id: {"status": "resumable", "budget": raw_budget},
-    )
+    resume_plan = runtime_store.build_resume_plan("session-1")
+    assert resume_plan["budget"].tokens_used == 2
 
     second_adapter = _BudgetAdapter()
     second_controller = _controller(tmp_path, second_adapter, max_tokens=10)
