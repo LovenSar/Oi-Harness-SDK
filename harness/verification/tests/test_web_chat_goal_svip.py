@@ -306,6 +306,38 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_new_session_reconciles_stale_web_goal_projection_from_durable_state(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            first = ChatSession(workspace, adapter=_FakeModel(),
+                                executor=_FakeExecutor())
+            try:
+                self.assertTrue(first.goal_action({
+                    "action": "start", "goal_id": "goal-projection",
+                    "objective": "objective", "acceptance": "acceptance",
+                })["ok"])
+                _wait_idle(first)
+            finally:
+                first.close()
+            goal_path = workspace / "journal" / "goal.json"
+            payload = json.loads(goal_path.read_text(encoding="utf-8"))
+            payload["goal"].update({
+                "beat_count": 0, "checkpoint_ref": "", "task_id": "",
+                "task_status": "", "task_generation": None,
+            })
+            goal_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            second = ChatSession(workspace, adapter=_FakeModel(),
+                                 executor=_FakeExecutor())
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["beat_count"], 1)
+                self.assertEqual(goal["task_generation"], 1)
+                self.assertEqual(goal["task_status"], "running")
+                self.assertTrue(goal["task_id"].startswith("web-goal-task:"))
+            finally:
+                second.close()
+
     def test_goal_actions_and_regular_chat_are_observable_over_http(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel("pong"),

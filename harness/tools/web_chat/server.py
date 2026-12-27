@@ -451,6 +451,7 @@ class ChatSession:
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
+        self._reconcile_goal_projection()
         self._attach_log_handler()
         if self.store is not None:
             self.pending_approvals = self._pending_approval_records()
@@ -654,6 +655,68 @@ class ChatSession:
             # The journal remains authoritative for the conversation.  A
             # failed Goal projection must not crash the model worker thread.
             return
+
+    def _reconcile_goal_projection(self) -> None:
+        """Rebuild the UI projection from the durable Goal and task records."""
+        if self.store is None or self._goal is None:
+            return
+        try:
+            payload = json.loads((self.journal_dir / "goal-state.json").read_text(
+                encoding="utf-8"))
+            if not isinstance(payload, dict) or payload.get("goal_id") != self._goal.get("goal_id"):
+                return
+            durable_status = str(payload.get("status") or "")
+            durable_beat = int(payload.get("beat_count") or 0)
+            durable_generation = payload.get("task_generation")
+            task = self.store.task_by_request(
+                self.session_id,
+                f"web-goal-request:{self.session_id}:{self._goal.get('goal_id')}",
+            )
+        except (OSError, TypeError, ValueError):
+            return
+        current_beat = int(self._goal.get("beat_count") or 0)
+        current_generation = self._goal.get("task_generation")
+        if (durable_beat < current_beat
+                and not (type(durable_generation) is int
+                         and type(current_generation) is int
+                         and durable_generation > current_generation)):
+            return
+        mapping = {
+            "paused": ("paused", "verification", "verify", True),
+            "waiting_approval": ("waiting_approval", "approval", "approve_or_reject", True),
+            "needs_reconciliation": ("needs_reconciliation", "reconciliation", "reconcile", True),
+            "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
+            "completed": ("completed", "done", "", False),
+        }
+        with self.lock:
+            if durable_status in mapping and str(self._goal.get("status") or "") not in {
+                    "recovery_required", "running", "starting", "resuming"}:
+                status, phase, next_action, can_resume = mapping[durable_status]
+                self._goal.update(
+                    status=status, phase=phase, next_action=next_action,
+                    reason=str(payload.get("reason") or "")[:200],
+                    can_resume=can_resume,
+                )
+            self._goal["beat_count"] = durable_beat
+            checkpoint_ref = payload.get("checkpoint_ref")
+            if isinstance(checkpoint_ref, str):
+                self._goal["checkpoint_ref"] = checkpoint_ref
+            task_id = payload.get("task_id") or (task or {}).get("task_id")
+            if isinstance(task_id, str):
+                self._goal["task_id"] = task_id
+            task_generation = payload.get("task_generation")
+            if type(task_generation) is not int and task is not None:
+                task_generation = task.get("generation")
+            if type(task_generation) is int and task_generation >= 1:
+                self._goal["task_generation"] = task_generation
+            if task is not None:
+                self._goal["task_status"] = str(task.get("status") or "")
+                if task.get("status") == "needs_reconciliation":
+                    self._goal.update(
+                        status="needs_reconciliation", phase="reconciliation",
+                        next_action="reconcile", reason="task_needs_reconciliation",
+                        can_resume=True)
+            self._persist_goal_locked()
 
     def _goal_copy_locked(self) -> dict[str, Any] | None:
         if self._goal is None:

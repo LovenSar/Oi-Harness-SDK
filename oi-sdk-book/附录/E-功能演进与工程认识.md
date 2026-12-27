@@ -1066,3 +1066,13 @@
 - **设计决策**　Web Goal投影新增`task_id`、`task_status`和`task_generation`，并同步Durable返回的beat、checkpoint和task绑定。字段严格做类型归一化，缺失值保持安全空值。
 - **消融证据**　未同步时真实摘要对应的两份JSON出现beat_count和checkpoint差异。同步后Fake runtime回归能从`goal.json`复算同一beat和task generation。Goal、Web和持久化回归共83项通过，架构检查7/7通过。
 - **适用边界**　这是投影一致性修复，不是跨文件事务。若进程在Durable写入和Web投影之间崩溃，下一步仍需用启动时对账和显式`needs_reconciliation`处理残留差异。
+
+### 2026-12-28　新进程启动时能否修复Web Goal投影漂移
+
+定位　[启动对账](../../harness/tools/web_chat/server.py) · [跨进程投影回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Durable Goal和SQLite task已经前进时，Web`goal.json`可能仍是旧的beat、checkpoint和task绑定。单独读取UI投影会误报恢复位置。
+- **复用与位置取舍**　启动时复用`goal-state.json`、`SQLiteRuntimeStore.task_by_request`和现有有界Goal投影，只做同一Goal的字段回填，不把UI JSON提升为第二权威账本。
+- **设计决策**　新进程读取Durable状态和task代次，若它们不落后于UI投影，就同步beat、checkpoint、task id、task状态和task generation。task进入`needs_reconciliation`时，UI直接显示对账状态。Durable状态损坏或目标不一致时保持原投影并等待显式恢复。
+- **消融证据**　先完成真实桥接，再故意把`goal.json`改回零步和空task字段。新ChatSession启动后能从`goal-state.json`与SQLite恢复beat=1、task generation=1和task状态。相关Goal、Web和持久化回归共84项通过，架构检查7/7通过。
+- **适用边界**　这解决的是启动后的投影修复，不是两个文件的同事务写入。若Durable状态本身写失败，仍由SDK的`needs_reconciliation`闭锁处理，Web层不能自动猜测缺失证据。
