@@ -1908,11 +1908,17 @@ if (sessionsToggle) {
 let currentModel = '';
 async function pickModel(modelId) {
   if (!modelId) return;
-  await fetch('/api/models/select', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({model_id: modelId})
-  });
-  refresh();
+  try {
+    const res = await fetch('/api/models/select', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({model_id: modelId})
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.ok) throw new Error(data?.error || 'HTTP ' + res.status);
+    refresh();
+  } catch (error) {
+    addLog('error', '模型选择失败：' + (error?.message || String(error)));
+  }
 }
 if (modelPicker) {
   modelPicker.addEventListener('change', () => pickModel(modelPicker.value));
@@ -2097,6 +2103,13 @@ function onEvent(event) {
       responseDetails, data.ts);
     currentThink = null;
     currentAnswerWrap = null;
+  }
+  else if (kind === 'provider_changed') {
+    currentModel = data.model || '';
+    syncModelPicker(currentModel);
+    addEvent('provider_changed', data.provider || '', {
+      provider: data.provider, base_url: data.base_url, model: data.model
+    }, data.ts);
   }
   else if (kind === 'tool_call') { addToolCall(data); }
   else if (kind === 'model_request') {
@@ -2333,12 +2346,18 @@ function renderModels(provider) {
   });
 }
 async function selectModel(modelId) {
-  await fetch('/api/models/select', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({model_id: modelId})
-  });
-  closeSettings();
-  refresh();
+  try {
+    const res = await fetch('/api/models/select', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({model_id: modelId})
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.ok) throw new Error(data?.error || 'HTTP ' + res.status);
+    closeSettings();
+    refresh();
+  } catch (error) {
+    pvStatus.textContent = '选择失败：' + (error?.message || String(error));
+  }
 }
 async function refreshProvider(providerId, action = 'refresh') {
   pvStatus.textContent = action === 'test' ? '正在检测…' : '正在同步…';

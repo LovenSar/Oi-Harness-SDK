@@ -459,4 +459,15 @@
 - **消融证据**　离线回归覆盖普通临时目录、真实本地仓库提交、已跟踪文件修改、Git 缺失/超时替身和会话不匹配；删除 `--untracked-files=no` 会使未跟踪文件语义失去证据，删除会话绑定会使 409 断言失败。
 - **适用边界**　当前证据只覆盖本地离线 Git 与 HTTP fixture，不覆盖真实远程仓库、真实 worktree 生命周期、分支管理、并发外部改写或前端展示；普通目录不会被误称为 Git worktree。
 
+### 2026-12-27　模型切换事件能否即时反映到 Web 页面？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [Web前端回归](../../harness/verification/tests/test_web_chat.py) · [Provider事件](../../harness/tools/web_chat/server.py)
+
+- **原始问题**　后端已经发布 `provider_changed`，页面却不消费该事件；模型选择请求也忽略 HTTP 或 JSON 失败，用户只能等刷新或看不到错误。
+- **原有认识**　模型切换后调用 `refresh()` 足以同步页面，失败可由下一次状态刷新暴露。
+- **新增认识**　页面可以在同一 SSE 事件流中即时更新 `currentModel` 和选择器，并把 provider、地址和模型写入事件面板；模型选择需要同时检查 `Response.ok` 和 JSON 的 `ok`，网络异常也要可见。
+- **设计决策**　复用现有 `onEvent`、`syncModelPicker`、`addEvent`、`addLog` 和 `pvStatus`，不新增后端事件、会话字段或组件；成功路径保持原有刷新顺序。
+- **消融证据**　Node 离线回归覆盖 `provider_changed` 的模型选择器和事件面板更新，以及 HTTP 200/JSON `ok:false` 时快捷选择和设置页选择的可见错误。删除事件分支会使模型和事件断言失败，删除响应检查会使错误可见性断言失败。
+- **适用边界**　只证明页面脚本在离线 Node harness 中的确定性行为，未覆盖真实浏览器布局、网络断线重连、事件乱序或真实供应商请求。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
