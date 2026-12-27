@@ -264,6 +264,7 @@ function applyDraft(sessionId) {
   input.style.height = Math.min(160, input.scrollHeight) + 'px';
 }
 let streamCursor = '';
+let gapRecoveryInProgress = false;
 let lastHistoryFingerprint = '';
 
 // __WEB_CHAT_MARKDOWN_MODULE__
@@ -1804,6 +1805,7 @@ function closeEvents() {
 }
 function connectEvents(cursor) {
   closeEvents();
+  gapRecoveryInProgress = false;
   const connectionSeq = eventSourceSeq;
   const initialCursor = String(cursor || streamCursor || 'latest');
   const connection = new EventSource(
@@ -1829,6 +1831,25 @@ function onEvent(event) {
   let data;
   try { data = JSON.parse(event.data); } catch (err) { return; }
   const kind = data.kind || '';
+  if (kind === 'event_gap' || data.event_gap === true) {
+    if (gapRecoveryInProgress) return;
+    gapRecoveryInProgress = true;
+    closeEvents();
+    loadFullHistory(null, 0, activeHistorySession).then((history) => {
+      if (history && !history.fallback && history.event_cursor) {
+        connectEvents(history.event_cursor);
+        return;
+      }
+      addLog('error', '事件流缺口恢复失败：无法加载历史');
+      statusEl.textContent = 'history recovery failed';
+      gapRecoveryInProgress = false;
+    }).catch((err) => {
+      addLog('error', '事件流缺口恢复失败：' + (err && err.message ? err.message : String(err)));
+      statusEl.textContent = 'history recovery failed';
+      gapRecoveryInProgress = false;
+    });
+    return;
+  }
   if (kind === 'user_message') { addUser(data.text); }
   else if (kind === 'token') {
     if (data.message_id && draftId !== data.message_id) {

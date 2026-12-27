@@ -295,8 +295,10 @@ globalThis.EventSource = class FakeEventSource {
     this.onopen = null;
     this.onerror = null;
     this.onmessage = null;
+    this.listeners = {};
     __sources.push(this);
   }
+  addEventListener(type, handler) { this.listeners[type] = handler; }
   close() { this.closed = true; }
 };
 globalThis.fetch = async (url) => {
@@ -606,6 +608,63 @@ class PageScriptTests(unittest.TestCase):
   }
   if (urls.some((url) => url.startsWith('/api/history'))) {
     throw new Error('reconnect reloaded history instead of resuming SSE');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_recovers_event_gap_once_from_history(self):
+        self._assert_page_action(r"""
+  let historyCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (url.startsWith('/api/history')) {
+      historyCalls += 1;
+      return {ok: true, status: 200, json: async () => ({
+        session_id: 'gap-session', messages: [{role: 'user', content: 'RESTORED'}],
+        message_count: 1, event_cursor: 'generation-gap:9', persistent: true,
+        source: 'journal'
+      })};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  activeHistorySession = 'gap-session';
+  connectEvents('generation-gap:1');
+  const old = __sources[__sources.length - 1];
+  const onGap = old.onmessage;
+  const payload = JSON.stringify({kind: 'event_gap', event_gap: true,
+    requested_cursor: 1,
+    oldest_sequence: 2, current_sequence: 9, recovery: 'history_reload'});
+  onGap({data: payload});
+  onGap({data: payload});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (historyCalls !== 1 || __sources.length !== 2
+      || !source || source.url !== '/api/events?cursor=generation-gap%3A9'
+      || !chat.textContent.includes('RESTORED')) {
+    throw new Error('event gap did not trigger exactly one history recovery');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_event_gap_recovery_failure_is_visible(self):
+        self._assert_page_action(r"""
+  globalThis.fetch = async (url) => {
+    if (url.startsWith('/api/history')) {
+      return {ok: false, status: 503, json: async () => ({error: 'history offline'})};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  activeHistorySession = 'gap-session';
+  connectEvents('generation-gap:1');
+  const stream = __sources[__sources.length - 1];
+  stream.onmessage({data: JSON.stringify({kind: 'event_gap', event_gap: true,
+    requested_cursor: 1,
+    oldest_sequence: 2, current_sequence: 9, recovery: 'history_reload'})});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (!statusEl.textContent.includes('history')) {
+    throw new Error('event gap recovery failure did not update the status bar');
+  }
+  if (!eventsPane.textContent.includes('历史')
+      && !eventsPane.textContent.includes('history')) {
+    throw new Error('event gap recovery failure was not visible');
   }
   closeEvents();
 """)
@@ -1029,6 +1088,63 @@ class StateSnapshotTests(unittest.TestCase):
 
 
 class EventHubTests(unittest.TestCase):
+    def test_bounded_hub_reports_only_real_replay_gaps(self):
+        hub = EventHub(limit=2)
+        hub.publish("token", stream="content", text="one")
+        hub.publish("token", stream="content", text="two")
+        hub.publish("token", stream="content", text="three")
+
+        gap = hub.gap_info(0)
+        self.assertEqual(gap["requested_cursor"], 0)
+        self.assertEqual(gap["oldest_sequence"], 2)
+        self.assertEqual(gap["current_sequence"], 3)
+        self.assertIsNone(hub.gap_info(1))
+        self.assertIsNone(hub.gap_info(2))
+        self.assertIsNone(hub.gap_info(hub.resolve_cursor(hub.cursor())))
+        self.assertIsNone(EventHub(limit=2).gap_info(0))
+
+        restarted = EventHub(limit=2)
+        restarted.publish("token", stream="content", text="after restart")
+        self.assertIsNone(restarted.gap_info(restarted.resolve_cursor(
+            hub.cursor())))
+
+    def test_sse_emits_event_gap_then_oldest_retained_event(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                                  use_journal=False)
+            session.hub = EventHub(limit=2)
+            session.hub.publish("token", stream="content", text="one")
+            oldest = session.hub.publish("token", stream="content", text="two")
+            session.hub.publish("token", stream="content", text="three")
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            response = None
+            try:
+                response = urllib.request.urlopen(
+                    f"http://127.0.0.1:{server.server_address[1]}/api/events?cursor="
+                    + urllib.parse.quote(session.hub.event_id(0)), timeout=5)
+                def read_event():
+                    event_id = data = None
+                    while True:
+                        line = response.readline().decode("utf-8").rstrip("\r\n")
+                        if line.startswith("id: "): event_id = line[4:]
+                        elif line.startswith("data: "): data = json.loads(line[6:])
+                        elif not line: return event_id, data
+                event_id, gap = read_event()
+                self.assertRegex(event_id, r"^[0-9a-f]{32}:\d+$")
+                self.assertEqual(gap["kind"], "event_gap")
+                self.assertTrue(gap["event_gap"])
+                self.assertEqual(gap["requested_cursor"], 0)
+                self.assertEqual(gap["oldest_sequence"], 2)
+                self.assertEqual(gap["current_sequence"], 3)
+                self.assertEqual(gap["recovery"], "history_reload")
+                event_id, data = read_event()
+                self.assertEqual(event_id, session.hub.event_id(oldest["seq"]))
+                self.assertEqual(data["seq"], oldest["seq"])
+            finally:
+                if response: response.close()
+                server.shutdown(); server.server_close(); session.close()
     def test_generation_cursor_recovers_from_restart_and_numeric_wrap(self):
         first = EventHub()
         first.publish("token", stream="content", text="a")

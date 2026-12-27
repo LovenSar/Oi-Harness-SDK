@@ -211,6 +211,21 @@ class EventHub:
         with self._condition:
             return self._sequence
 
+    def gap_info(self, cursor: int) -> dict[str, int] | None:
+        """Describe a cursor that falls before the bounded replay window."""
+        with self._condition:
+            if not self._items:
+                return None
+            oldest = int(self._items[0]["seq"])
+            requested = int(cursor)
+            if requested >= oldest - 1:
+                return None
+            return {
+                "requested_cursor": requested,
+                "oldest_sequence": oldest,
+                "current_sequence": self._sequence,
+            }
+
 
 class HubLogHandler(logging.Handler):
     """Forward Python log records to the SSE hub as ``log`` events."""
@@ -2021,11 +2036,22 @@ class ChatHandler(BaseHTTPRequestHandler):
         query_cursor = str((query.get("cursor") or [""])[0]).strip()
         last_event_id = self.headers.get("Last-Event-ID", "").strip()
         current, current_id = self._active_stream_session()
+        gap_detection_enabled = True
         if last_event_id:
-            cursor = current.hub.resolve_cursor(last_event_id)
+            generation, separator, _ = last_event_id.rpartition(":")
+            if separator and generation != current.hub.generation:
+                cursor = 0
+                gap_detection_enabled = False
+            else:
+                cursor = current.hub.resolve_cursor(last_event_id)
         else:
-            cursor = current.hub.resolve_cursor(
-                query_cursor, allow_latest=(query_cursor == "latest"))
+            generation, separator, _ = query_cursor.rpartition(":")
+            if separator and generation != current.hub.generation:
+                cursor = 0
+                gap_detection_enabled = False
+            else:
+                cursor = current.hub.resolve_cursor(
+                    query_cursor, allow_latest=(query_cursor == "latest"))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -2039,8 +2065,21 @@ class ChatHandler(BaseHTTPRequestHandler):
                     # The client repaints history from the journal on switch;
                     # start the stream at the tail so nothing is doubled.
                     cursor = current.hub.current_sequence()
+                    gap_detection_enabled = True
                     self.wfile.write(b": switched\n\n")
                     self.wfile.flush()
+                if gap_detection_enabled:
+                    gap = current.hub.gap_info(cursor)
+                    if gap is not None:
+                        gap_event = {"seq": gap["oldest_sequence"],
+                                     "kind": "event_gap", "event_gap": True,
+                                     **gap, "recovery": "history_reload"}
+                        body = json.dumps(gap_event, ensure_ascii=False).encode("utf-8")
+                        event_id = current.hub.event_id(gap["oldest_sequence"]).encode("ascii")
+                        self.wfile.write(b"id: " + event_id + b"\n")
+                        self.wfile.write(b"data: " + body + b"\n\n")
+                        self.wfile.flush()
+                        cursor = gap["oldest_sequence"] - 1
                 events = current.hub.wait(cursor, 15)
                 if not events:
                     self.wfile.write(b": ping\n\n")
