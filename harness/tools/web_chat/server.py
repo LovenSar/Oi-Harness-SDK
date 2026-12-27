@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 import traceback
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from collections import deque
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -640,8 +640,13 @@ class ChatSession:
             self._model_attempt = 0
         self.messages.append({"role": "user", "content": user_text})
         self.hub.publish("user_message", text=user_text)
-        self.thread = threading.Thread(target=self._run_once,
-                                       args=(user_text, input_id, cards), daemon=True)
+        run_context = copy_context()
+        run_context.run(SESSION_LOG_CONTEXT.set, self.session_id)
+        self.thread = threading.Thread(
+            target=run_context.run,
+            args=(self._run_once, user_text, input_id, cards),
+            daemon=True,
+        )
         self.thread.start()
         return True
 

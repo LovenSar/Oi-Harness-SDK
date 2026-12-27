@@ -588,6 +588,17 @@
 - **消融证据**　新增 `SessionTests` 使用临时目录、`FakeModel` 和 `FakeExecutor` 创建两个会话，在不同日志上下文中向 `oi_core` 写入日志，验证两个 hub 只收到各自记录、切换上下文后第二会话仍可收到、关闭第一个会话后其 hub 不再收到而第二个仍可收到；原有空闲与活动 `run_id` 回归保持不变，测试不访问真实网络。
 - **适用边界**　证据覆盖同一进程内、通过 `SESSION_LOG_CONTEXT` 正确绑定的两个会话及指定 logger 层级；未覆盖跨进程日志转发、未继承该上下文的独立后台线程、其他未挂载 logger，以及直接 `hub.publish` 事件的跨会话误用。
 
+### 2026-12-27　Web Chat 后台线程是否继承会话日志上下文？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [会话回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　`SESSION_LOG_CONTEXT` 是 `ContextVar`，`ChatSession.start_run` 直接把 `_run_once` 交给新线程；新线程不会自动继承创建线程的上下文，后台的 `oi_core` 日志读取到默认空字符串，因而可能无法进入该会话的 `EventHub`。
+- **原有认识**　`_run_once` 内已有 `set/reset`，因此认为后台线程已经具备会话日志归属；但这只覆盖进入 `_run_once` 后的代码，线程入口在新线程上下文中仍然为空。
+- **新增认识**　必须在生产线程入口显式复制创建时的上下文，并在 `Thread.start()` 前将复制出的上下文中的 `SESSION_LOG_CONTEXT` 强制设置为该 `ChatSession.session_id`，再用 `Context.run()` 调用 `_run_once`；这样保留现有 `set/reset` 的异常安全，也不改变 `run_id` 或事件顺序。
+- **设计决策**　在 `server.py` 引入 `copy_context`，`start_run` 创建 `run_context = copy_context()`，先执行 `run_context.run(SESSION_LOG_CONTEXT.set, self.session_id)`，线程目标使用 `run_context.run(self._run_once, ...)`；不使用 Python 3.14 专属的 `Thread(context=...)`，不改 `oi_core`，不做全局 monkey patch。
+- **消融证据**　基线用普通 `threading.Thread` 新建线程读取该 `ContextVar`，结果为空字符串；修复后的 `SessionTests.test_start_run_propagates_session_log_context_to_thread` 通过生产 `ChatSession.start_run` 线程入口读取到该会话 `session_id`，并向 `oi_core` 写日志，日志只出现在该会话 Hub，不出现在同进程的另一个会话 Hub。
+- **适用边界**　证据覆盖同一进程内由 `ChatSession.start_run` 创建的后台线程和挂载到 `oi_core` 的 Web Chat 日志 handler；直接调用 `_run_once` 仍依赖其现有 `set/reset`，其他自行创建且未使用该生产入口的线程、跨进程日志及其他 logger 未覆盖。
+
 ### 2026-12-27　Web Chat 运行事件是否都带有 run_id？
 
 - **原始问题**　真实 HTTP/SSE 证据显示 `token`、`model_request`、`model_response`、`compaction` 和相关 `log` 事件缺少 `run_id`，页面无法稳定按运行代次关联它们。

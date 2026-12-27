@@ -1290,6 +1290,55 @@ class SessionTests(unittest.TestCase):
                 first.close()
                 second.close()
 
+    def test_start_run_propagates_session_log_context_to_thread(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(
+                Path(tmp) / "thread", adapter=FakeModel(),
+                executor=FakeExecutor(), use_journal=False,
+                session_id="session-thread")
+            other = ChatSession(
+                Path(tmp) / "other", adapter=FakeModel(),
+                executor=FakeExecutor(), use_journal=False,
+                session_id="session-other")
+            observed_context: list[str] = []
+            finished = threading.Event()
+            logger = logging.getLogger("oi_core")
+
+            def short_run(user_text, input_id, skills):
+                observed_context.append(SESSION_LOG_CONTEXT.get())
+                logger.warning("thread context log")
+                finished.set()
+
+            try:
+                caller_token = SESSION_LOG_CONTEXT.set("caller-context")
+                try:
+                    session._run_once = short_run
+                    self.assertTrue(session.start_run("hello"))
+                finally:
+                    SESSION_LOG_CONTEXT.reset(caller_token)
+                self.assertTrue(finished.wait(2))
+                thread = session.thread
+                self.assertIsNotNone(thread)
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(observed_context, [session.session_id])
+                session_logs = [
+                    event["message"] for event in session.hub.snapshot()
+                    if event["kind"] == "log"]
+                other_logs = [
+                    event["message"] for event in other.hub.snapshot()
+                    if event["kind"] == "log"]
+                self.assertEqual(session_logs, ["oi_core: thread context log"])
+                self.assertEqual(other_logs, [])
+            finally:
+                thread = session.thread
+                if thread is not None:
+                    thread.join(2)
+                with session.lock:
+                    session.busy = False
+                session.close()
+                other.close()
+
     def test_reset_updates_session_log_handler_id(self):
         with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(),
