@@ -432,6 +432,81 @@ function resetFileView() {
 let streamCursor = '';
 let gapRecoveryInProgress = false;
 let lastHistoryFingerprint = '';
+let sseGeneration = '';
+let lastSseSeq = 0;
+let currentRunId = '';
+let runFinished = false;
+const RUN_SCOPED_EVENT_KINDS = new Set([
+  'run_finished', 'model_request_started', 'model_request', 'model_response',
+  'token', 'thinking', 'tool_call', 'compaction', 'kernel_event', 'log',
+  'stop_requested', 'approval_resolved', 'subagent_started',
+  'subagent_event', 'subagent_receipt', 'state'
+]);
+
+function parseStreamCursor(value) {
+  const text = String(value || '').trim();
+  if (!text || text === 'latest') return null;
+  const separator = text.lastIndexOf(':');
+  const generation = separator > 0 ? text.slice(0, separator) : '';
+  const sequenceText = separator > 0 ? text.slice(separator + 1) : text;
+  if (!/^[0-9]+$/.test(sequenceText)) return null;
+  const sequence = Number(sequenceText);
+  if (!Number.isSafeInteger(sequence)) return null;
+  return {generation: generation, seq: sequence};
+}
+function formatStreamCursor(generation, sequence) {
+  return generation ? generation + ':' + sequence : String(sequence);
+}
+function establishStreamCursor(value) {
+  const parsed = parseStreamCursor(value);
+  if (!parsed) return false;
+  sseGeneration = parsed.generation;
+  lastSseSeq = parsed.seq;
+  streamCursor = formatStreamCursor(sseGeneration, lastSseSeq);
+  return true;
+}
+function advanceStreamCursor(value) {
+  const parsed = parseStreamCursor(value);
+  if (!parsed) return false;
+  if (sseGeneration && parsed.generation && parsed.generation !== sseGeneration) {
+    return false;
+  }
+  if (!sseGeneration && parsed.generation) sseGeneration = parsed.generation;
+  if (parsed.seq < lastSseSeq) return false;
+  lastSseSeq = parsed.seq;
+  streamCursor = formatStreamCursor(sseGeneration || parsed.generation, lastSseSeq);
+  return true;
+}
+function acceptEventSequence(event, data) {
+  const eventCursor = parseStreamCursor(event && event.lastEventId);
+  const dataSeq = parseStreamCursor(data && data.seq);
+  const parsed = eventCursor || dataSeq;
+  if (!parsed) return true;
+  const generation = parsed.generation || sseGeneration;
+  if (sseGeneration && generation && generation !== sseGeneration) return false;
+  if (!sseGeneration && generation) sseGeneration = generation;
+  if (parsed.seq <= lastSseSeq) return false;
+  lastSseSeq = parsed.seq;
+  streamCursor = formatStreamCursor(sseGeneration || generation, lastSseSeq);
+  return true;
+}
+function shouldDropRunEvent(kind, data) {
+  const eventRunId = String(data && data.run_id || '');
+  if (kind === 'state' && !eventRunId && currentRunId && !runFinished) {
+    return true;
+  }
+  if (kind === 'state' && runFinished && data && data.busy && !eventRunId) {
+    return true;
+  }
+  if (kind === 'run_started') {
+    if (!eventRunId || !currentRunId) return false;
+    return !runFinished || eventRunId === currentRunId;
+  }
+  if (!RUN_SCOPED_EVENT_KINDS.has(kind) || !eventRunId || !currentRunId) {
+    return false;
+  }
+  return runFinished || eventRunId !== currentRunId;
+}
 
 // __WEB_CHAT_MARKDOWN_MODULE__
 
@@ -1145,7 +1220,7 @@ async function loadFullHistory(fallbackMessages, fallbackTotal, expectedSession)
       reportSessionMismatch('history', expected, actual || activeHistorySession);
       return null;
     }
-    if (data.event_cursor) streamCursor = String(data.event_cursor);
+    if (data.event_cursor) advanceStreamCursor(data.event_cursor);
     renderHistory(data.messages, data.message_count, {
       full: true, persistent: data.persistent === true,
       source: data.source, sessionId: actual
@@ -1185,12 +1260,17 @@ function cancelPendingViewRequests() {
   }
 }
 function resetView() {
+  closeEvents();
   resetFileView();
   chat.innerHTML = '';
   eventsPane.innerHTML = '';
   delete eventsPane.dataset.seeded;
   lastHistoryFingerprint = '';
   streamCursor = '';
+  sseGeneration = '';
+  lastSseSeq = 0;
+  currentRunId = '';
+  runFinished = false;
   agentRecords = {};
   toolCards = {};
   currentThink = null;
@@ -1481,7 +1561,9 @@ async function refresh(options) {
     sessionsData = sessions;
     activeHistorySession = snapshotSession;
     applyDraft(snapshotSession);
-    if (data.event_cursor) streamCursor = String(data.event_cursor);
+    if (data.event_cursor && !opts.skipEventCursor) {
+      advanceStreamCursor(data.event_cursor);
+    }
     renderSessions();
     const tail = String(activeRecord.workspace || '')
       .split(/[\\/]/).slice(-2).join('/');
@@ -1998,20 +2080,43 @@ function closeEvents() {
   previous.onerror = null;
   previous.close();
 }
+function applyReconnectedCursor(connection, connectionSeq, previousGeneration, data) {
+  if (connectionSeq !== eventSourceSeq || source !== connection) return;
+  const cursor = parseStreamCursor(data && data.event_cursor);
+  if (!cursor) return;
+  if (cursor.generation && cursor.generation !== previousGeneration) {
+    // A legacy bare numeric cursor has no previous generation.  The refresh
+    // cursor is authoritative in that case, even when its sequence is lower.
+    if (!establishStreamCursor(data.event_cursor)) return;
+    connectEvents(streamCursor);
+    return;
+  }
+  advanceStreamCursor(data.event_cursor);
+}
 function connectEvents(cursor) {
   closeEvents();
   gapRecoveryInProgress = false;
   const connectionSeq = eventSourceSeq;
-  const initialCursor = String(cursor || streamCursor || 'latest');
+  const requestedCursor = String(cursor || streamCursor || 'latest');
+  if (requestedCursor !== 'latest') {
+    if (!sseGeneration) establishStreamCursor(requestedCursor);
+    else advanceStreamCursor(requestedCursor);
+  }
+  const initialCursor = requestedCursor === 'latest'
+    ? requestedCursor : (streamCursor || requestedCursor);
   const connection = new EventSource(
     '/api/events?cursor=' + encodeURIComponent(initialCursor));
   source = connection;
   connection.onopen = () => {
     if (connectionSeq !== eventSourceSeq || source !== connection) return;
     metaEl.textContent = 'connected';
+    const generationAtOpen = sseGeneration;
     // EventSource resumes from Last-Event-ID on reconnect. Refresh only the
     // metadata so an already painted streaming prefix is never discarded.
-    refresh();
+    refresh({skipEventCursor: true}).then((data) => {
+      applyReconnectedCursor(
+        connection, connectionSeq, generationAtOpen, data);
+    });
   };
   connection.onerror = () => {
     if (connectionSeq !== eventSourceSeq || source !== connection) return;
@@ -2026,6 +2131,7 @@ function onEvent(event) {
   let data;
   try { data = JSON.parse(event.data); } catch (err) { return; }
   const kind = data.kind || '';
+  if (!acceptEventSequence(event, data) || shouldDropRunEvent(kind, data)) return;
   if (kind === 'event_gap' || data.event_gap === true) {
     if (gapRecoveryInProgress) return;
     gapRecoveryInProgress = true;
@@ -2149,6 +2255,9 @@ function onEvent(event) {
     addEvent('log', data.level || 'info', {message: data.message || ''}, data.ts);
   }
   else if (kind === 'run_started') {
+    const nextRunId = String(data.run_id || '');
+    currentRunId = nextRunId;
+    runFinished = false;
     clearModelWait();
     setBusy(true, 'running');
     refreshQueue();
@@ -2169,6 +2278,7 @@ function onEvent(event) {
       estimated_output_tokens: data.estimated_output_tokens,
       seconds: data.seconds, error: data.error,
       error_kind: data.error_kind, messages: data.messages}, data.ts);
+    runFinished = true;
     refresh();
   }
   else if (kind === 'file_saved') {

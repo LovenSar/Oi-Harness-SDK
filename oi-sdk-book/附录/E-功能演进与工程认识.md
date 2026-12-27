@@ -555,4 +555,26 @@
 - **消融证据**　原始矩阵记录 768px 为 `887/768`；第一次修复后记录 768px 仍失败；阈值修正后的真实 Chromium 矩阵中 1440、1000、921 使用 absolute，920、900、768、680、440、390、320 使用 fixed，所有宽度均满足 `scrollWidth == clientWidth` 且弹层无裁剪。worker 测试35项、8个子测试、Node DOM行为模拟、`py_compile` 和 `git diff --check` 均通过。
 - **适用边界**　证据覆盖当前 Web 页面、当前 Chromium headless 和给定宽度矩阵，不覆盖其他浏览器引擎、系统缩放、动态字体加载、超长本地化文本或真实触控设备；SSE乱序和网络重连另行验证。
 
+### 2026-12-27　SSE 乱序事件能否避免污染 Web 页面？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [Web前端回归](../../harness/verification/tests/test_web_chat.py) · [离线复现脚本](../../_temp/sse-order-20261227-1444/repro_sse_order.py)
+
+- **原始问题**　页面此前不消费事件 `seq` 或 `lastEventId`，迟到的 `run_started`、`model_request_started`、`state busy` 和旧 `run_id` 事件可以回写当前页面。
+- **原有认识**　`EventSource` 的连接代次检查能够挡住被替换连接，但同一连接内的乱序事件仍会按到达顺序渲染。
+- **新增认识**　需要同时维护 SSE generation、同代最后接受的序号和当前 `run_id`；事件游标及运行代次过滤必须在页面消费层完成，不能依赖事件到达顺序或模型自述。
+- **设计决策**　复用已有 `streamCursor`、`EventSource` 连接序号和页面事件分支，新增单调序号判断、generation 游标建立/推进、运行事件 `run_id` 过滤及完成态保护；活动运行期间，缺少 `run_id` 的 `state` 事件直接丢弃，完成后仍保留无 `run_id` 的 `busy=true` 防护，无当前运行时继续兼容消费；不增加后端字段。
+- **消融证据**　已有离线 Node 页面脚本先复现 seq 乱序、迟到旧运行事件和完成后 busy 回退；新增 Node 页面回归覆盖 seq 10、11、9、`lastEventId` generation:seq、无序号兼容、r1/r2 运行过滤、r2 活动期间迟到 `state{busy:false,status:'idle'}` 仍保持 busy 且显示 `waiting for model`、完成态 busy 防回退及旧 refresh/history 游标不回退。删除序号判断、运行代次判断或游标单调更新中的任一项会使对应断言失败。
+- **适用边界**　**事实**　证据只来自 `_temp/sse-order-20261227-1444/` 的离线脚本复现和 `test_web_chat.py` 的 Node 页面回归，不是真实浏览器验收，也不是真实网络 SSE 重连验收。真实 `server.py` 当前的 `model_request`、`model_response`、`token`、`compaction`、`log` 事件没有 `run_id`，因此运行级隔离只对带 `run_id` 的事件成立；这是尚未覆盖的契约缺口，不能据此声称 SSE 乱序与运行隔离已经完全解决。**未覆盖**　真实浏览器事件调度、跨进程连接切换或网络断线时序。
+
+### 2026-12-27　EventSource 自动重连遇到新 generation 时能否恢复事件流？
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [Web前端回归](../../harness/verification/tests/test_web_chat.py) · [SSE服务端](../../harness/tools/web_chat/server.py)
+
+- **原始问题**　EventSource 断线后自动重连会继续携带旧的 `Last-Event-ID`；服务端 generation 变化时，页面仍保留旧 generation，`refresh()` 和事件序号过滤都会拒绝新流，重连后页面不再消费事件。
+- **原有认识**　`connectionSeq/source` 可以阻止被替换连接的回调污染页面，同代 `seq` 也需要单调递增；但只刷新状态元数据不足以处理服务端 generation 轮换。
+- **新增认识**　`onopen` 的状态刷新必须先跳过游标写入，等待响应后再次检查连接身份；同代响应继续走原有单调推进，新 generation 只在当前连接仍有效时建立新游标并重建 EventSource。
+- **设计决策**　在 `refresh()` 增加仅供 SSE `onopen` 使用的 `skipEventCursor` 选项，复用 `parseStreamCursor`、`establishStreamCursor`、`advanceStreamCursor` 和 `connectionSeq/source` 防护；检测到新 generation 后以服务端 `event_cursor` 重新连接，不改变后端协议。
+- **消融证据**　Node 页面回归覆盖同代 `onopen` 保持同一 source、游标单调推进，以及新 generation `onopen` 关闭旧 source、使用新游标重连、拒绝迟到旧回调并接受新代序号 2；删除异步后的连接身份检查或 generation 重建断言会失败。
+- **适用边界**　证据来自当前 Node DOM harness 和页面脚本，不是真实浏览器网络重连验收；不覆盖代理缓存、跨进程事件丢失、刷新期间的大量新事件或浏览器重连退避策略。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

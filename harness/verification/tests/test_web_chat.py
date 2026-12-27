@@ -797,6 +797,235 @@ class PageScriptTests(unittest.TestCase):
   closeEvents();
 """)
 
+    def test_page_script_sse_onopen_same_generation_keeps_stream_identity(self):
+        self._assert_page_action(r"""
+  const state = {
+    session_id: 'session-sse-reconnect', busy: false, status: 'idle',
+    messages: [], message_count: 0, events: [],
+    event_cursor: 'generation-sse-reconnect:7',
+    sessions: {active: 'session-sse-reconnect', sessions: [{
+      id: 'session-sse-reconnect', name: 'sse', workspace: 'work/sse',
+      status: 'idle', busy: false, messages: 0
+    }]}
+  };
+  globalThis.fetch = async (url) => {
+    if (url === '/api/state') {
+      return {ok: true, status: 200, json: async () => state};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  resetView();
+  activeHistorySession = 'session-sse-reconnect';
+  connectEvents('generation-sse-reconnect:7');
+  const stream = __sources[__sources.length - 1];
+  stream.onerror();
+  stream.onopen();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (__sources.length !== 1 || source !== stream || stream.closed
+      || sseGeneration !== 'generation-sse-reconnect' || lastSseSeq !== 7
+      || streamCursor !== 'generation-sse-reconnect:7') {
+    throw new Error('same-generation onopen replaced or regressed the stream');
+  }
+  stream.onmessage({data: JSON.stringify({seq: 8, kind: 'log', level: 'info',
+    message: 'SAME_GENERATION_NEXT'}), lastEventId: 'generation-sse-reconnect:8'});
+  if (lastSseSeq !== 8 || streamCursor !== 'generation-sse-reconnect:8'
+      || !eventsPane.textContent.includes('SAME_GENERATION_NEXT')) {
+    throw new Error('same-generation event lost monotonic acceptance after onopen');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_sse_onopen_bare_cursor_reconnects_to_new_generation(self):
+        self._assert_page_action(r"""
+  const state = {
+    session_id: 'session-sse-bare', busy: false, status: 'idle',
+    messages: [], message_count: 0, events: [], event_cursor: 'newgen:1',
+    sessions: {active: 'session-sse-bare', sessions: [{
+      id: 'session-sse-bare', name: 'sse', workspace: 'work/sse',
+      status: 'idle', busy: false, messages: 0
+    }]}
+  };
+  globalThis.fetch = async (url) => {
+    if (url === '/api/state') {
+      return {ok: true, status: 200, json: async () => state};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  resetView();
+  activeHistorySession = 'session-sse-bare';
+  connectEvents('100');
+  const old = __sources[__sources.length - 1];
+  if (old.url !== '/api/events?cursor=100' || sseGeneration !== '' || lastSseSeq !== 100) {
+    throw new Error('bare numeric cursor was not established as the initial stream');
+  }
+  old.onopen();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const fresh = __sources[__sources.length - 1];
+  if (__sources.length !== 2 || !old.closed || source !== fresh || fresh.closed
+      || fresh.url !== '/api/events?cursor=newgen%3A1'
+      || sseGeneration !== 'newgen' || lastSseSeq !== 1
+      || streamCursor !== 'newgen:1') {
+    throw new Error('bare cursor did not reset to the new generation');
+  }
+  fresh.onmessage({data: JSON.stringify({seq: 2, kind: 'log', level: 'info',
+    message: 'BARE_CURSOR_FRESH'}), lastEventId: 'newgen:2'});
+  if (lastSseSeq !== 2 || streamCursor !== 'newgen:2'
+      || !eventsPane.textContent.includes('BARE_CURSOR_FRESH')) {
+    throw new Error('new-generation events were not accepted after bare-cursor reconnect');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_sse_onopen_new_generation_reconnects_with_fresh_cursor(self):
+        self._assert_page_action(r"""
+  const state = {
+    session_id: 'session-sse-restart', busy: false, status: 'idle',
+    messages: [], message_count: 0, events: [],
+    event_cursor: 'generation-sse-old:7',
+    sessions: {active: 'session-sse-restart', sessions: [{
+      id: 'session-sse-restart', name: 'sse', workspace: 'work/sse',
+      status: 'idle', busy: false, messages: 0
+    }]}
+  };
+  globalThis.fetch = async (url) => {
+    if (url === '/api/state') {
+      return {ok: true, status: 200, json: async () => state};
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  resetView();
+  activeHistorySession = 'session-sse-restart';
+  connectEvents('generation-sse-old:7');
+  const old = __sources[__sources.length - 1];
+  const staleMessage = old.onmessage;
+  old.onopen();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (__sources.length !== 1 || source !== old || old.closed
+      || sseGeneration !== 'generation-sse-old' || lastSseSeq !== 7) {
+    throw new Error('initial generation did not establish the live stream');
+  }
+  state.event_cursor = 'generation-sse-new:1';
+  old.onerror();
+  old.onopen();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const fresh = __sources[__sources.length - 1];
+  if (__sources.length !== 2 || !old.closed || source !== fresh || fresh.closed
+      || fresh.url !== '/api/events?cursor=generation-sse-new%3A1'
+      || sseGeneration !== 'generation-sse-new' || lastSseSeq !== 1
+      || streamCursor !== 'generation-sse-new:1') {
+    throw new Error('new-generation onopen did not replace the stale stream');
+  }
+  // 输入：旧连接回调在新连接建立后迟到；失败判据：旧 generation 污染游标或事件面板。
+  staleMessage({data: JSON.stringify({seq: 99, kind: 'log', level: 'error',
+    message: 'STALE_GENERATION'})});
+  if (lastSseSeq !== 1 || eventsPane.textContent.includes('STALE_GENERATION')) {
+    throw new Error('stale connection callback bypassed connection identity guard');
+  }
+  fresh.onmessage({data: JSON.stringify({seq: 2, kind: 'log', level: 'info',
+    message: 'FRESH_GENERATION'}), lastEventId: 'generation-sse-new:2'});
+  if (lastSseSeq !== 2 || streamCursor !== 'generation-sse-new:2'
+      || !eventsPane.textContent.includes('FRESH_GENERATION')) {
+    throw new Error('new-generation events were not accepted after reconnect');
+  }
+  closeEvents();
+""")
+
+    def test_page_script_sse_sequence_filter_accepts_order_and_legacy_events(self):
+        self._assert_page_action(r"""
+  resetView();
+  // 输入：同一 generation 的 seq 10、11、9，9 迟到；失败判据：9 被渲染或游标回退。
+  onEvent({data: JSON.stringify({seq: 10, kind: 'log', level: 'info', message: 'TEN'}),
+    lastEventId: 'generation-order:10'});
+  onEvent({data: JSON.stringify({seq: 11, kind: 'log', level: 'info', message: 'ELEVEN'})});
+  onEvent({data: JSON.stringify({seq: 9, kind: 'log', level: 'info', message: 'NINE'}),
+    lastEventId: 'generation-order:9'});
+  const ordered = eventsPane.querySelectorAll('details');
+  if (ordered.length !== 2 || eventsPane.textContent.includes('NINE')
+      || streamCursor !== 'generation-order:11'
+      || sseGeneration !== 'generation-order' || lastSseSeq !== 11) {
+    throw new Error('same-generation SSE sequence order was not enforced');
+  }
+  // 输入：没有 data.seq 和 lastEventId 的旧离线事件；失败判据：兼容事件被误丢弃。
+  onEvent({data: JSON.stringify({kind: 'log', level: 'info', message: 'LEGACY'})});
+  if (eventsPane.querySelectorAll('details').length !== 3
+      || !eventsPane.textContent.includes('LEGACY')) {
+    throw new Error('legacy sequence-less SSE event was not accepted');
+  }
+  // 输入：只有 lastEventId 提供 generation:seq；失败判据：序号未被解析或游标未推进。
+  onEvent({data: JSON.stringify({kind: 'log', level: 'info', message: 'ID_ONLY'}),
+    lastEventId: 'generation-order:12'});
+  if (eventsPane.querySelectorAll('details').length !== 4
+      || !eventsPane.textContent.includes('ID_ONLY')
+      || streamCursor !== 'generation-order:12' || lastSseSeq !== 12) {
+    throw new Error('lastEventId generation:seq was not consumed');
+  }
+""")
+
+    def test_page_script_sse_run_filter_rejects_late_prior_and_completed_events(self):
+        self._assert_page_action(r"""
+  resetView();
+  const emit = (payload) => onEvent({data: JSON.stringify(payload)});
+  emit({seq: 1, kind: 'run_started', run_id: 'r1', messages: 1});
+  emit({seq: 2, kind: 'run_finished', run_id: 'r1', status: 'completed'});
+  emit({seq: 3, kind: 'run_started', run_id: 'r2', messages: 2});
+  emit({seq: 4, kind: 'model_request_started', run_id: 'r2', attempt: 1, count: 2});
+  // 输入：r2 活动期间迟到的无 run_id state{busy:false,status:'idle'}；失败判据：页面被置为空闲或丢失等待提示。
+  emit({seq: 5, kind: 'state', busy: false, status: 'idle'});
+  if (!busy || statusEl.textContent !== 'waiting for model') {
+    throw new Error('late run-less state polluted the active run');
+  }
+  // 输入：r2 运行期间迟到的 r1 开始、响应和结束，序号仍递增；失败判据：页面切回 r1、出现 OLD 或被置为空闲。
+  emit({seq: 6, kind: 'run_started', run_id: 'r1', messages: 1});
+  emit({seq: 7, kind: 'model_response', run_id: 'r1', finish_reason: 'stop', text: 'OLD'});
+  emit({seq: 8, kind: 'run_finished', run_id: 'r1', status: 'completed'});
+  if (!busy || currentRunId !== 'r2' || chat.textContent.includes('OLD')
+      || statusEl.textContent !== 'waiting for model') {
+    throw new Error('late prior-run events polluted the active run');
+  }
+  emit({seq: 9, kind: 'run_finished', run_id: 'r2', status: 'completed'});
+  const finishedBeforeLate = eventsPane.querySelectorAll('details').filter((row) =>
+    row.textContent.includes('run_finished')).length;
+  // 输入：r2 完成后迟到的同 run_id 响应、结束和无 run_id busy 状态；失败判据：任一项改变完成页面。
+  emit({seq: 10, kind: 'model_response', run_id: 'r2', finish_reason: 'stop', text: 'LATE'});
+  emit({seq: 11, kind: 'run_finished', run_id: 'r2', status: 'completed'});
+  emit({seq: 12, kind: 'state', busy: true, status: 'running'});
+  const finishedAfterLate = eventsPane.querySelectorAll('details').filter((row) =>
+    row.textContent.includes('run_finished')).length;
+  if (busy || chat.textContent.includes('LATE') || statusEl.textContent === 'running'
+      || finishedBeforeLate !== 2 || finishedAfterLate !== 2) {
+    throw new Error('completed-run late events or busy state regressed the page');
+  }
+""")
+
+    def test_page_script_stream_cursor_ignores_older_refresh_and_history(self):
+        self._assert_page_action(r"""
+  resetView();
+  activeHistorySession = 'cursor-session';
+  onEvent({data: JSON.stringify({seq: 10, kind: 'log', level: 'info', message: 'LIVE'}),
+    lastEventId: 'generation-cursor:10'});
+  globalThis.fetch = async (url) => {
+    if (url === '/api/state') return {ok: true, status: 200, json: async () => ({
+      session_id: 'cursor-session', busy: false, status: 'idle', messages: [],
+      message_count: 0, events: [], event_cursor: 'generation-cursor:9',
+      sessions: {active: 'cursor-session', sessions: [{
+        id: 'cursor-session', name: 'cursor', workspace: 'work/cursor',
+        status: 'idle', busy: false, messages: 0
+      }]}
+    })};
+    if (url.startsWith('/api/history')) return {ok: true, status: 200, json: async () => ({
+      session_id: 'cursor-session', messages: [], message_count: 0,
+      event_cursor: 'generation-cursor:8', persistent: true, source: 'journal'
+    })};
+    throw new Error('unexpected fetch: ' + url);
+  };
+  // 输入：refresh/history 返回比已接受 seq 10 更小的 9、8；失败判据：streamCursor 回退。
+  await refresh();
+  await loadFullHistory([], 0, 'cursor-session');
+  if (streamCursor !== 'generation-cursor:10' || lastSseSeq !== 10) {
+    throw new Error('refresh or history regressed the SSE cursor');
+  }
+""")
+
     def test_page_script_recovers_event_gap_once_from_history(self):
         self._assert_page_action(r"""
   let historyCalls = 0;
