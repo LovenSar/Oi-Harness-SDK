@@ -51,6 +51,7 @@ from oi_core.model_capabilities import (
 )
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.presentation import MessageDelta, ToolStarted, present
+from oi_core.storage.atomic import atomic_json
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tools import TOOL_SPECS, ToolSpec
 from harness.tools.local_chat_trace import session_trajectory
@@ -151,7 +152,7 @@ GOAL_FIELDS = (
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
-    "taken_over",
+    "taken_over", "recovering", "recovery_required",
 })
 SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
     "web_chat_session_log_context", default="")
@@ -435,7 +436,7 @@ class ChatSession:
         self._run_output_tokens = 0
         self._run_started = 0.0
         self._log_handler: HubLogHandler | None = None
-        self._goal: dict[str, Any] | None = None
+        self._goal: dict[str, Any] | None = self._load_goal_snapshot()
         self._attach_log_handler()
         if self.store is not None:
             self.pending_approvals = self._pending_approval_records()
@@ -582,6 +583,55 @@ class ChatSession:
         with lock:
             return getattr(self, "active_run_id", "")
 
+    def _goal_path(self) -> Path:
+        return self.journal_dir / "goal.json"
+
+    def _load_goal_snapshot(self) -> dict[str, Any] | None:
+        """Load the bounded Goal projection and fail closed on stale data."""
+        if self.store is None:
+            return None
+        try:
+            payload = json.loads(self._goal_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+        if (not isinstance(payload, dict)
+                or payload.get("schema") != 1
+                or payload.get("session_id") != self.session_id):
+            return None
+        raw_goal = payload.get("goal")
+        if not isinstance(raw_goal, dict) or not raw_goal.get("goal_id"):
+            return None
+        goal = {key: raw_goal.get(key) for key in GOAL_FIELDS}
+        if not isinstance(goal.get("objective"), str) or not goal["objective"].strip():
+            return None
+        if not isinstance(goal.get("acceptance"), str) or not goal["acceptance"].strip():
+            return None
+        goal["beat_count"] = int(goal.get("beat_count") or 0)
+        goal["generation"] = int(goal.get("generation") or 0)
+        goal["evidence_refs"] = [str(item) for item in goal.get("evidence_refs") or []]
+        goal["can_resume"] = bool(goal.get("can_resume"))
+        if str(goal.get("status") or "") in GOAL_ACTIVE_STATUSES:
+            goal.update(
+                status="recovery_required", phase="recovery",
+                next_action="recover", reason="web process restarted",
+                can_resume=True,
+            )
+        return goal
+
+    def _persist_goal_locked(self) -> None:
+        if self.store is None:
+            return
+        try:
+            atomic_json(self._goal_path(), {
+                "schema": 1,
+                "session_id": self.session_id,
+                "goal": self._goal_copy_locked(),
+            })
+        except (OSError, TypeError, ValueError):
+            # The journal remains authoritative for the conversation.  A
+            # failed Goal projection must not crash the model worker thread.
+            return
+
     def _goal_copy_locked(self) -> dict[str, Any] | None:
         if self._goal is None:
             return None
@@ -611,6 +661,7 @@ class ChatSession:
 
     def _publish_goal_state(self) -> dict[str, Any] | None:
         with self.lock:
+            self._persist_goal_locked()
             snapshot = self._goal_snapshot_locked()
         if snapshot["goal"] is None:
             return None
@@ -2050,6 +2101,7 @@ class ChatSession:
             self.queue = []
             self.steers = []
             self._goal = None
+            self._persist_goal_locked()
         self.hub.publish("reset")
         self.hub.publish("queue_updated", queue=[], steers=[])
         self.hub.publish("state", busy=False, status=self.status,

@@ -862,3 +862,13 @@
 - **设计决策**　同一授权工程固定四个小闭环，比较完整意图、必要投影和误删授权/禁止字段三臂。每个小闭环独立验证路径、工具和证据，只有verified且有证据的切片才能合并。
 - **消融证据**　离线夹具中完整意图与必要投影均为4/4完成、4/4合并、工具成功率1。必要投影隐私canary为0，完整意图为1，估算输入Token由1770降至816。误删臂4次均分类`MISSING_AUTHORIZATION`并安全失败，没有工具调用或父Goal合并。
 - **适用边界**　Token是JSON长度除以4的确定性估计，不是真实模型账单；夹具没有执行真实工具，也没有真实SVIP拒答。下一步固定同一任务和验收标准，接入真实SVIP顾问与工程师各跑5次，再验证路径白名单和Goal恢复。
+
+### 2026-12-28　Web进程重启后Goal是否还能继续？
+
+定位　[Web ChatSession](../../harness/tools/web_chat/server.py) · [Goal持久化回归](../../harness/verification/tests/test_web_goal_persistence.py)
+
+- **原始问题**　Web API和Goal SSE已经能展示内存中的Goal，但`ChatSession._goal`没有落盘。进程重启后目标、代次、checkpoint和证据全部消失，长任务无法从同一会话继续。
+- **复用与位置取舍**　复用现有journal目录和`atomic_json`，只保存受限Goal投影，不把消息历史、工具原始输出或模型密钥写入Goal文件。不另造第二套任务账本，SQLite仍负责运行和消息事件。
+- **设计决策**　每次Goal状态发布前原子写入`journal/goal.json`。新进程只接受schema、session_id和字段类型正确的快照，发现上次处于运行中状态时改为`recovery_required`并把下一步设为`recover`，避免静默执行旧代次。
+- **消融证据**　完成态Goal由新`ChatSession`恢复目标和状态；人为留下running快照后重启会进入`recovery_required`，不会伪装成仍在执行。Web Goal、SVIP和相关Web回归111项通过，架构检查7/7通过。
+- **适用边界**　当前持久化的是Web安全投影，恢复动作仍需调用现有`/api/goal` recover流程；Goal JSON与SQLite task的`task_id/generation`一致性门另行实现，不能把本测试写成跨文件事务证明。
