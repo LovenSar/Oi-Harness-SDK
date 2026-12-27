@@ -5,6 +5,7 @@ confined to the workspace; bash runs with the workspace as its cwd.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -31,6 +32,8 @@ except ImportError:
 DEFAULT_TIMEOUT = 300
 OUTPUT_LIMIT = 120_000
 OUTPUT_TAIL = 30_000
+FILE_VIEW_MAX_ITEMS = 500
+FILE_VIEW_MAX_DEPTH = 8
 _SENSITIVE_ENV_PREFIXES = (
     "LLM_", "OI_WEB_", "BENCHMARK_", "CTFY_", "CORTEX_",
     "CTF_PLATFORM_", "PLATFORM_",
@@ -39,6 +42,17 @@ _SENSITIVE_ENV_PARTS = (
     "API_KEY", "PRIVATE_KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD",
     "CREDENTIAL",
 )
+
+
+class FileConflictError(ValueError):
+    """Raised when a conditional file write observes a stale file version."""
+
+    def __init__(self, path: str, expected_sha256: str,
+                 current_sha256: str | None) -> None:
+        self.path = path
+        self.expected_sha256 = expected_sha256
+        self.current_sha256 = current_sha256
+        super().__init__("expected_sha256 does not match")
 
 
 def _child_environment() -> dict[str, str]:
@@ -344,15 +358,185 @@ class WebToolExecutor:
         from .jobs import ShellJobManager
         self.jobs = ShellJobManager(self.workspace)
 
-    def _resolve(self, value: Any) -> Path:
+    def _resolve(self, value: Any, *, workspace_only: bool = False) -> Path:
         candidate = Path(str(value))
         if not candidate.is_absolute():
             candidate = self.workspace / candidate
         resolved = candidate.resolve()
-        if not any(resolved == root or root in resolved.parents
-                   for root in self._allowed_roots):
+        roots = [self.workspace] if workspace_only else self._allowed_roots
+        if not any(resolved == root or root in resolved.parents for root in roots):
             raise ValueError(f"path escapes workspace: {value}")
         return resolved
+
+    def _file_view_path(self, value: Any) -> Path:
+        if value is None or not str(value).strip():
+            raise ValueError("path is required")
+        path = self._resolve(value, workspace_only=True)
+        if self._is_journal_path(path):
+            raise PermissionError("journal paths are protected")
+        return path
+
+    def _is_journal_path(self, path: Path) -> bool:
+        try:
+            relative = path.relative_to(self.workspace)
+        except ValueError:
+            return False
+        return bool(relative.parts) and relative.parts[0].lower() == "journal"
+
+    def _relative_path(self, path: Path) -> str:
+        relative = path.relative_to(self.workspace).as_posix()
+        return relative or "."
+
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def _current_sha256(self, path: Path) -> str | None:
+        if path.is_file():
+            return self._sha256(path)
+        if path.exists():
+            return None
+        return "missing"
+
+    def _check_expected_sha256(self, path: Path, expected: Any) -> None:
+        if not expected:
+            return
+        expected_text = str(expected)
+        current = self._current_sha256(path)
+        if expected_text == "missing":
+            if path.exists():
+                raise FileConflictError(self._relative_path(path), expected_text, current)
+            return
+        if current != expected_text:
+            raise FileConflictError(self._relative_path(path), expected_text, current)
+
+    @staticmethod
+    def _text_limit(max_chars: Any) -> int:
+        try:
+            requested = int(max_chars or 20_000)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("max_chars must be an integer") from exc
+        return min(max(1, min(requested, 100_000)),
+                   TOOL_SPECS["read_file"].max_output_chars)
+
+    def _read_text_limited(self, path: Path, max_chars: Any) -> tuple[str, bool]:
+        limit = self._text_limit(max_chars)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if len(text) <= limit:
+            return text, False
+        footer = (f"\n[output truncated: file has {len(text)} chars, read_file "
+                  f"shows at most {limit} from the start and cannot page forward. "
+                  "Use bash head/tail/sed for later sections.]")
+        if len(footer) < limit:
+            text = text[:limit - len(footer)] + footer
+        else:
+            text = text[:limit]
+        return text, True
+
+    def _file_view_entry(self, path: Path) -> dict[str, Any]:
+        if path.is_dir():
+            item_type = "directory"
+            digest = None
+        elif path.is_file():
+            item_type = "file"
+            digest = self._sha256(path)
+        else:
+            raise ValueError(f"unsupported file type: {self._relative_path(path)}")
+        stat = path.stat()
+        return {
+            "path": self._relative_path(path),
+            "type": item_type,
+            "size": stat.st_size,
+            "mtime": stat.st_mtime,
+            "sha256": digest,
+        }
+
+    def list_files_view(self, path: Any = ".", depth: Any = 1) -> dict[str, Any]:
+        """Return a bounded, relative file tree for the current workspace."""
+        root = self._file_view_path(path)
+        if not root.exists():
+            raise FileNotFoundError(str(path))
+        if not root.is_dir():
+            raise NotADirectoryError(str(path))
+        try:
+            requested_depth = int(depth)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("depth must be an integer") from exc
+        if requested_depth < 0 or requested_depth > FILE_VIEW_MAX_DEPTH:
+            raise ValueError(f"depth must be between 0 and {FILE_VIEW_MAX_DEPTH}")
+
+        root_entry = self._file_view_entry(root)
+        items: list[dict[str, Any]] = []
+        truncated = False
+
+        def visit(directory: Path, level: int) -> None:
+            nonlocal truncated
+            if level >= requested_depth:
+                return
+            try:
+                children = sorted(directory.iterdir(), key=lambda item: item.name.casefold())
+            except OSError:
+                return
+            for candidate in children:
+                try:
+                    resolved = self._resolve(candidate, workspace_only=True)
+                except ValueError:
+                    continue
+                if self._is_journal_path(resolved):
+                    continue
+                if not (resolved.is_file() or resolved.is_dir()):
+                    continue
+                if len(items) >= FILE_VIEW_MAX_ITEMS:
+                    truncated = True
+                    return
+                try:
+                    items.append(self._file_view_entry(resolved))
+                except OSError:
+                    continue
+                if resolved.is_dir():
+                    visit(resolved, level + 1)
+                    if truncated:
+                        return
+
+        visit(root, 0)
+        return {**root_entry, "items": items, "truncated": truncated}
+
+    def read_file_view(self, path: Any, max_chars: Any = None) -> dict[str, Any]:
+        """Read one UTF-8 file with the same bound and replacement policy as read_file."""
+        resolved = self._file_view_path(path)
+        if not resolved.exists():
+            raise FileNotFoundError(str(path))
+        if not resolved.is_file():
+            raise IsADirectoryError(str(path))
+        content, truncated = self._read_text_limited(resolved, max_chars)
+        return {
+            "path": self._relative_path(resolved),
+            "content": content,
+            "sha256": self._sha256(resolved),
+            "size": resolved.stat().st_size,
+            "truncated": truncated,
+        }
+
+    def write_file_view(self, path: Any, content: Any,
+                        expected_sha256: Any) -> dict[str, Any]:
+        """Conditionally write one UTF-8 file and return its new version."""
+        if not self.allow_write:
+            raise PermissionError("writes are disabled")
+        resolved = self._file_view_path(path)
+        if not isinstance(content, str):
+            raise ValueError("content must be a string")
+        if not isinstance(expected_sha256, str) or not expected_sha256:
+            raise ValueError("expected_sha256 is required")
+        if resolved.exists() and not resolved.is_file():
+            raise ValueError("path is not a file")
+        self._check_expected_sha256(resolved, expected_sha256)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(content, encoding="utf-8")
+        return {
+            "path": self._relative_path(resolved),
+            "sha256": self._sha256(resolved),
+            "size": resolved.stat().st_size,
+        }
 
     def execute(self, call: ToolCall) -> ToolResult:
         handler = {
@@ -440,18 +624,7 @@ class WebToolExecutor:
         path = self._resolve(args.get("path"))
         if not path.is_file():
             return _fail(call, f"not a file: {args.get('path')}")
-        max_chars = int(args.get("max_chars") or 20_000)
-        limit = min(max(1, min(max_chars, 100_000)),
-                    TOOL_SPECS["read_file"].max_output_chars)
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if len(text) > limit:
-            footer = (f"\n[output truncated: file has {len(text)} chars, read_file "
-                      f"shows at most {limit} from the start and cannot page forward. "
-                      "Use bash head/tail/sed for later sections.]")
-            if len(footer) < limit:
-                text = text[:limit - len(footer)] + footer
-            else:
-                text = text[:limit]
+        text, _ = self._read_text_limited(path, args.get("max_chars"))
         return ToolResult(call_id=call.id, name=call.name, output=text)
 
     def _write_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:
@@ -467,16 +640,10 @@ class WebToolExecutor:
         if not isinstance(content, str):
             return _fail(call, "content must be a string")
         expected = args.get("expected_sha256")
-        if expected:
-            import hashlib
-            if str(expected) == "missing":
-                if path.exists():
-                    return _fail(call, "expected_sha256 does not match", "rejected")
-            else:
-                current = (hashlib.sha256(path.read_bytes()).hexdigest()
-                           if path.is_file() else "")
-                if current != str(expected):
-                    return _fail(call, "expected_sha256 does not match", "rejected")
+        try:
+            self._check_expected_sha256(path, expected)
+        except FileConflictError:
+            return _fail(call, "expected_sha256 does not match", "rejected")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         return ToolResult(call_id=call.id, name=call.name,

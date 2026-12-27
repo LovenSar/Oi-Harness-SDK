@@ -1,0 +1,244 @@
+"""离线 Web 文件编辑后端契约测试。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from harness.tools.web_chat.server import EventHub, serve
+from harness.tools.web_chat.tools import FileConflictError, WebToolExecutor
+
+
+class _OfflineSession:
+    def __init__(self, workspace: Path, *, allow_write: bool = True) -> None:
+        self.workspace = workspace
+        self.session_id = "session-files"
+        self.executor = WebToolExecutor(workspace, allow_write=allow_write)
+        self.hub = EventHub()
+
+
+class WebChatFileContractTests(unittest.TestCase):
+    def _request(self, base: str, path: str, *, method: str = "GET",
+                 payload: dict | None = None) -> tuple[int, dict]:
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            base + path, data=data, headers=headers, method=method)
+        try:
+            response = urllib.request.urlopen(request, timeout=5)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+        return response.status, json.loads(response.read().decode("utf-8"))
+
+    def _server(self, session: _OfflineSession):
+        server = serve(session, "127.0.0.1", 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_public_tree_and_read_reuse_relative_metadata_and_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "nested").mkdir()
+            (root / "a.txt").write_text("abcdef", encoding="utf-8")
+            (root / "nested" / "b.txt").write_text("子文件", encoding="utf-8")
+            (root / "journal").mkdir()
+            (root / "journal" / "secret.txt").write_text("hidden", encoding="utf-8")
+            executor = WebToolExecutor(root)
+
+            tree = executor.list_files_view(".", depth=2)
+            self.assertEqual(tree["path"], ".")
+            self.assertEqual(tree["type"], "directory")
+            paths = {item["path"] for item in tree["items"]}
+            self.assertIn("a.txt", paths)
+            self.assertIn("nested", paths)
+            self.assertIn("nested/b.txt", paths)
+            self.assertNotIn("journal", " ".join(paths))
+            file_item = next(item for item in tree["items"] if item["path"] == "a.txt")
+            self.assertEqual(file_item["sha256"], hashlib.sha256(b"abcdef").hexdigest())
+            self.assertIsNone(next(item for item in tree["items"]
+                                   if item["path"] == "nested")["sha256"])
+            self.assertNotIn(str(root), json.dumps(tree))
+
+            view = executor.read_file_view("a.txt", max_chars=5)
+            self.assertEqual(view["path"], "a.txt")
+            self.assertTrue(view["truncated"])
+            self.assertLessEqual(len(view["content"]), 5)
+            self.assertEqual(view["size"], 6)
+            self.assertEqual(view["sha256"], file_item["sha256"])
+
+    def test_tree_has_five_hundred_item_cap_and_finite_depth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index in range(505):
+                (root / f"f-{index:03d}.txt").write_text("x", encoding="utf-8")
+            tree = WebToolExecutor(root).list_files_view(".", depth=1)
+            self.assertEqual(len(tree["items"]), 500)
+            self.assertTrue(tree["truncated"])
+            with self.assertRaises(ValueError):
+                WebToolExecutor(root).list_files_view(".", depth=9)
+
+    def test_public_write_missing_matching_and_conflicting_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            executor = WebToolExecutor(root)
+            created = executor.write_file_view("new.txt", "新内容", "missing")
+            self.assertEqual(created["path"], "new.txt")
+            self.assertEqual((root / "new.txt").read_text(encoding="utf-8"), "新内容")
+            current = created["sha256"]
+            updated = executor.write_file_view("new.txt", "覆盖", current)
+            self.assertEqual(updated["sha256"], hashlib.sha256("覆盖".encode()).hexdigest())
+            with self.assertRaises(FileConflictError) as conflict:
+                executor.write_file_view("new.txt", "不应覆盖", current)
+            self.assertEqual(conflict.exception.path, "new.txt")
+            self.assertEqual(conflict.exception.current_sha256, updated["sha256"])
+            self.assertEqual((root / "new.txt").read_text(encoding="utf-8"), "覆盖")
+            with self.assertRaises(ValueError):
+                executor.write_file_view("other.txt", "x", None)
+
+    def test_http_files_reads_writes_conflicts_session_and_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "read.txt").write_text("hello", encoding="utf-8")
+            session = _OfflineSession(root)
+            for base in self._server(session):
+                query = urllib.parse.urlencode({"path": ".", "depth": 1,
+                                                "session_id": session.session_id})
+                status, tree = self._request(base, "/api/files?" + query)
+                self.assertEqual(status, 200)
+                self.assertEqual(tree["session_id"], session.session_id)
+                self.assertNotIn(str(root), json.dumps(tree))
+
+                query = urllib.parse.urlencode({"path": "read.txt", "max_chars": 4,
+                                                "session_id": session.session_id})
+                status, read = self._request(base, "/api/file?" + query)
+                self.assertEqual(status, 200)
+                self.assertEqual(read["path"], "read.txt")
+                self.assertTrue(read["truncated"])
+                self.assertEqual(read["session_id"], session.session_id)
+
+                status, created = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "edited.txt", "content": "first",
+                             "expected_sha256": "missing",
+                             "session_id": session.session_id})
+                self.assertEqual(status, 200)
+                self.assertEqual(created["path"], "edited.txt")
+                saved_events = [event for event in session.hub.snapshot()
+                                if event["kind"] == "file_saved"]
+                self.assertEqual(len(saved_events), 1)
+                event_text = json.dumps(saved_events[0], ensure_ascii=False)
+                self.assertNotIn(str(root), event_text)
+                self.assertNotIn("first", event_text)
+
+                status, missing_hash = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "missing-hash.txt", "content": "x",
+                             "session_id": session.session_id})
+                self.assertEqual(status, 400)
+                self.assertEqual(missing_hash["code"], "invalid_file_request")
+
+                status, overwritten = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "edited.txt", "content": "second",
+                             "expected_sha256": created["sha256"],
+                             "session_id": session.session_id})
+                self.assertEqual(status, 200)
+                status, conflict = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "edited.txt", "content": "stale",
+                             "expected_sha256": created["sha256"],
+                             "session_id": session.session_id})
+                self.assertEqual(status, 409)
+                self.assertEqual(conflict["code"], "file_conflict")
+                self.assertEqual(conflict["path"], "edited.txt")
+                self.assertEqual(conflict["current_sha256"], overwritten["sha256"])
+                self.assertEqual((root / "edited.txt").read_text(encoding="utf-8"), "second")
+
+                status, mismatch = self._request(
+                    base, "/api/files?" + urllib.parse.urlencode({"session_id": "other"}))
+                self.assertEqual(status, 409)
+                self.assertEqual(mismatch["code"], "session_mismatch")
+                status, mismatch = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "x.txt", "content": "x",
+                             "expected_sha256": "missing", "session_id": "other"})
+                self.assertEqual(status, 409)
+                self.assertEqual(mismatch["code"], "session_mismatch")
+
+                status, outside = self._request(
+                    base, "/api/file?" + urllib.parse.urlencode({"path": "../outside.txt"}))
+                self.assertEqual(status, 400)
+                self.assertEqual(outside["code"], "path_outside_workspace")
+                status, outside = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "../outside.txt", "content": "x",
+                             "expected_sha256": "missing"})
+                self.assertEqual(status, 400)
+                self.assertEqual(outside["code"], "path_outside_workspace")
+
+    def test_journal_is_hidden_and_protected_and_disabled_writes_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "journal").mkdir()
+            (root / "journal" / "secret.txt").write_text("hidden", encoding="utf-8")
+            session = _OfflineSession(root)
+            for base in self._server(session):
+                status, tree = self._request(base, "/api/files?path=.&depth=2")
+                self.assertEqual(status, 200)
+                self.assertNotIn("journal", {item["path"] for item in tree["items"]})
+                status, payload = self._request(
+                    base, "/api/file?" + urllib.parse.urlencode({"path": "journal/secret.txt"}))
+                self.assertEqual(status, 403)
+                self.assertEqual(payload["code"], "journal_protected")
+                status, payload = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "journal/new.txt", "content": "x",
+                             "expected_sha256": "missing"})
+                self.assertEqual(status, 403)
+                self.assertEqual(payload["code"], "journal_protected")
+
+            disabled = _OfflineSession(root / "disabled", allow_write=False)
+            for base in self._server(disabled):
+                status, payload = self._request(
+                    base, "/api/file", method="POST",
+                    payload={"path": "new.txt", "content": "x",
+                             "expected_sha256": "missing"})
+                self.assertEqual(status, 403)
+                self.assertEqual(payload["code"], "writes_disabled")
+
+    def test_symlink_outside_workspace_is_rejected_or_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "workspace"
+            root.mkdir()
+            outside = base / "outside.txt"
+            outside.write_text("secret", encoding="utf-8")
+            link = root / "escape.txt"
+            try:
+                link.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink not supported on this Windows configuration")
+            executor = WebToolExecutor(root)
+            with self.assertRaises(ValueError):
+                executor.read_file_view("escape.txt")
+            tree = executor.list_files_view(".", depth=1)
+            self.assertNotIn("escape.txt", {item["path"] for item in tree["items"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

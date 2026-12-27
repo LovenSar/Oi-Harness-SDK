@@ -66,7 +66,7 @@ from .subagents import (
     SUBAGENT_TOOL_SPEC,
     WebSubagentBridge,
 )
-from .tools import WebToolExecutor
+from .tools import FileConflictError, WebToolExecutor
 from .jobs import JOB_TOOL_SPEC
 
 WEB_TOOL_SPECS = {
@@ -1777,6 +1777,62 @@ class ChatHandler(BaseHTTPRequestHandler):
         with manager_lock:
             return build()
 
+    def _file_request(self, requested_session: str,
+                      operation: Any) -> tuple[dict[str, Any], int]:
+        """Run one file operation against the active session under its manager lock."""
+        def build() -> tuple[dict[str, Any], int]:
+            current = self.manager.active
+            actual = str(getattr(current, "session_id", "")
+                         or getattr(self.manager, "active_id", ""))
+            if requested_session and requested_session != actual:
+                return {
+                    "error": "session mismatch",
+                    "code": "session_mismatch",
+                    "requested_session_id": requested_session,
+                    "session_id": actual,
+                }, 409
+            try:
+                payload = dict(operation(current))
+            except FileConflictError as exc:
+                return {
+                    "error": "file hash conflict",
+                    "code": "file_conflict",
+                    "path": exc.path,
+                    "expected_sha256": exc.expected_sha256,
+                    "current_sha256": exc.current_sha256,
+                    "session_id": actual,
+                }, 409
+            except PermissionError as exc:
+                text = str(exc)
+                if "journal" in text.lower():
+                    code, message = "journal_protected", "journal paths are protected"
+                elif "write" in text.lower():
+                    code, message = "writes_disabled", "writes are disabled"
+                else:
+                    code, message = "permission_denied", "file operation is not permitted"
+                return {"error": message, "code": code, "session_id": actual}, 403
+            except FileNotFoundError:
+                return {"error": "file not found", "code": "file_not_found",
+                        "session_id": actual}, 404
+            except (IsADirectoryError, NotADirectoryError):
+                return {"error": "invalid file path", "code": "invalid_file_path",
+                        "session_id": actual}, 400
+            except ValueError as exc:
+                text = str(exc)
+                if "path escapes workspace" in text:
+                    text, code = "path escapes workspace", "path_outside_workspace"
+                else:
+                    code = "invalid_file_request"
+                return {"error": text, "code": code, "session_id": actual}, 400
+            payload["session_id"] = actual
+            return payload, 200
+
+        manager_lock = getattr(self.manager, "_lock", None)
+        if manager_lock is None:
+            return build()
+        with manager_lock:
+            return build()
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/":
@@ -1866,6 +1922,27 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/providers":
             self._json(self.session.providers.snapshot())
             return
+        if path == "/api/files":
+            query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            requested_session = str((query.get("session_id") or [""])[0])
+            requested_path = (query.get("path") or ["."])[0]
+            raw_depth = (query.get("depth") or ["1"])[0]
+            payload, status = self._file_request(
+                requested_session,
+                lambda current: current.executor.list_files_view(requested_path, raw_depth))
+            self._json(payload, status)
+            return
+        if path == "/api/file":
+            query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            requested_session = str((query.get("session_id") or [""])[0])
+            requested_path = (query.get("path") or [""])[0]
+            raw_max_chars = (query.get("max_chars") or [""])[0]
+            max_chars = raw_max_chars or None
+            payload, status = self._file_request(
+                requested_session,
+                lambda current: current.executor.read_file_view(requested_path, max_chars))
+            self._json(payload, status)
+            return
         if path == "/api/events":
             self._stream_events()
             return
@@ -1898,6 +1975,27 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         body = self._read_json() or {}
+        if path == "/api/file":
+            requested_session = str(body.get("session_id") or "")
+            target: dict[str, Any] = {}
+
+            def save(current: Any) -> dict[str, Any]:
+                target["session"] = current
+                return current.executor.write_file_view(
+                    body.get("path"), body.get("content"),
+                    body.get("expected_sha256"))
+
+            payload, status = self._file_request(requested_session, save)
+            if status == 200:
+                target["session"].hub.publish(
+                    "file_saved",
+                    session_id=payload["session_id"],
+                    path=payload["path"],
+                    sha256=payload["sha256"],
+                    size=payload["size"],
+                )
+            self._json(payload, status)
+            return
         if path == "/api/chat":
             text = str(body.get("message") or "").strip()
             if not text:

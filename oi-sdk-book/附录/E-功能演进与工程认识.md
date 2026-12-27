@@ -393,4 +393,15 @@
 - **消融证据**　`test_hooks_b10_b12.py` 定向回归为 `12 passed, 34 subtests passed`，相邻 Hook/journal 回归为 `18 passed, 6 subtests passed`；全量 `harness/verification/tests` 为 `5279 passed, 21 skipped, 1385 subtests passed`。`arch_guard.py` 的 7 条规则、目标文件 `py_compile` 和 `git diff --check` 均通过；测试覆盖成功、格式化失败、journal 启动/完成/commit 失败和工具执行 `break`，并断言 `outcome/status/error`。
 - **适用边界**　**事实**　当前证据是离线替身运行，不涉及真实网络或模型；`post_tool_batch` 观察的是工具批次执行/格式化/提交管线的终态，不替代运行级 `session_end` 或 `task_completed` 事件。
 
+### 2026-12-27　Web文件编辑后端契约
+
+定位　[Web文件工具](../../harness/tools/web_chat/tools.py) · [Web文件路由](../../harness/tools/web_chat/server.py) · [离线契约测试](../../harness/verification/tests/test_web_chat_files.py)
+
+- **原始问题**　Web会话已有受工作区约束的文件工具，却没有供编辑器读取树、读取正文和条件写回的独立HTTP契约。
+- **原有认识**　复用现有工具路径和哈希检查即可由前端自行拼接文件视图，额外的会话绑定和journal边界可以留给调用方处理。
+- **新增认识**　文件视图必须与当前会话同时确定；相对路径、有限树、UTF-8截断、`expected_sha256`冲突、journal保护和写入关闭都需要由后端给出可判定回执。
+- **设计决策**　`WebToolExecutor`新增结构化树、读取和条件写入公共方法，继续通过同一个`_resolve`、UTF-8读取限制和哈希比较；`server.py`新增`GET /api/files`、`GET /api/file`和`POST /api/file`，统一映射400/403/404/409并在成功写入后发布不含正文和绝对路径的`file_saved`事件。
+- **消融证据**　离线契约覆盖正常树、500项上限、有限深度、读取截断、新建、正确哈希覆盖、错误哈希409、越界路径、符号链接越界（环境不支持时跳过）、journal保护、写入关闭、session mismatch和`file_saved`；新增测试首轮为`6 passed`。
+- **适用边界**　**已实现**　后端公共方法、三个HTTP端点、会话绑定、哈希冲突保护和离线测试。**未实现**　前端编辑器、diff/合并界面和真实浏览器压力测试；本条也未证明真实网络抖动、并发外部写入或模型运行期间的浏览器交互性能。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
