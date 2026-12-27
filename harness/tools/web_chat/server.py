@@ -387,10 +387,11 @@ class ChatSession:
                 {"kind": "web-chat", "model": getattr(self.adapter, "model", "")},
                 initial_messages=[{"role": "system", "content": self.system_prompt}])
             return
-        self.status = str(session.get("status") or "idle")
-        if session["status"] not in {"idle", "waiting_approval"}:
+        status = session.get("status") or "idle"
+        self.status = status
+        if status not in {"idle", "waiting_approval"}:
             self.hub.publish("log", level="warning",
-                             message=f"journal session is {session['status']}; "
+                             message=f"journal session is {status}; "
                                      "run may need recovery")
 
     def _load_messages(self) -> list[dict[str, Any]]:

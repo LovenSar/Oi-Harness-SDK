@@ -6,7 +6,6 @@ import io
 import json
 import os
 import re
-import sqlite3
 import shutil
 import subprocess
 import threading
@@ -22,6 +21,7 @@ from unittest.mock import patch
 
 from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
 from oi_core.errors import ModelRequestError
+from oi_core.storage import SQLiteRuntimeStore
 
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
@@ -955,14 +955,14 @@ class SessionTests(unittest.TestCase):
                         session_id = session.session_id
                     finally:
                         session.close()
-                    connection = sqlite3.connect(workspace / "journal" / "runtime.db")
+                    store = SQLiteRuntimeStore(workspace / "journal" / "runtime.db")
                     try:
-                        connection.execute(
-                            "UPDATE sessions SET status=? WHERE id=?",
-                            (durable_status, session_id))
-                        connection.commit()
+                        with store._transaction() as db:
+                            db.execute(
+                                "UPDATE sessions SET status=? WHERE id=?",
+                                (durable_status, session_id))
                     finally:
-                        connection.close()
+                        store.close()
                     reopened = ChatSession(
                         workspace, adapter=FakeModel(), executor=FakeExecutor())
                     try:
