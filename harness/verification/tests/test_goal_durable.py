@@ -566,6 +566,60 @@ def test_driver_checkpoint_ref_is_written_to_goal_state(
     assert restored.checkpoint_ref == saved["checkpoint_ref"]
 
 
+def test_goal_snapshot_binds_current_task_generation(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(
+        tmp_path,
+        _Adapter([GoalDecision(True, "completed", verified=True)]),
+    )
+
+    _runner(controller, runtime_store).run(resume=False)
+
+    task = runtime_store.get_task("task-1")
+    state = controller.load_state()
+    assert task is not None
+    assert state.task_id == task["task_id"]
+    assert state.task_generation == task["generation"]
+
+
+def test_task_generation_mismatch_blocks_resume_before_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_adapter = _Adapter([GoalDecision(False, "paused")])
+    first_controller = _controller(tmp_path, first_adapter)
+    first = _runner(first_controller, runtime_store).run(resume=False)
+    assert first["status"] == "paused"
+    runtime_store.renew_task_generation("task-1", allow_finished=True)
+
+    resumed_adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "task_binding_mismatch"
+    assert resumed_adapter.build_count == 0
+
+
+def test_legacy_goal_snapshot_without_task_binding_loads(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(
+        tmp_path,
+        _Adapter([GoalDecision(True, "completed", verified=True)]),
+    )
+    _runner(controller, runtime_store).run(resume=False)
+    state_path = tmp_path / "goal.json"
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    payload.pop("task_id")
+    payload.pop("task_generation")
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    restored = GoalController(
+        state_path, controller.spec, _Adapter([]),
+    ).load_state()
+
+    assert restored.task_id == ""
+    assert restored.task_generation is None
+
+
 def test_adapter_exception_fails_and_json_state_can_reload(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     controller = _controller(tmp_path, _Adapter([], fail_build=True))

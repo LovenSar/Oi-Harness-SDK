@@ -333,8 +333,41 @@ class DurableGoalRunner:
         return ("reconciliation_required"
                 if status == "needs_reconciliation" else status)
 
+    @staticmethod
+    def _task_binding_mismatch(state: Any,
+                               task: Mapping[str, Any] | None) -> bool:
+        bound_id = getattr(state, "task_id", "")
+        bound_generation = getattr(state, "task_generation", None)
+        if not bound_id and bound_generation is None:
+            return False
+        if task is None:
+            return True
+        return (bound_id != task.get("task_id")
+                or bound_generation != task.get("generation"))
+
+    def _sync_task_binding(self, outcome: Mapping[str, Any] | None = None) -> None:
+        state = self.controller._require_state()
+        task_id = outcome.get("task_id") if outcome is not None else None
+        generation = outcome.get("generation") if outcome is not None else None
+        if not isinstance(task_id, str) or type(generation) is not int:
+            task = self._task()
+            if task is None:
+                return
+            task_id = task.get("task_id")
+            generation = task.get("generation")
+        if isinstance(task_id, str) and type(generation) is int:
+            state.task_id = task_id
+            state.task_generation = generation
+
     def _resume_gate(self, state: Any,
                      task: Mapping[str, Any] | None) -> str | None:
+        if self._task_binding_mismatch(state, task):
+            state.status = "needs_reconciliation"
+            state.reason = "task_binding_mismatch"
+            write_failure = self._write_state_safely(sync_binding=False)
+            if write_failure is not None:
+                self._state_write_failure = write_failure
+            return "needs_reconciliation"
         goal_status_value = _goal_status_value(state.status)
         goal_status = self._blocked_status(goal_status_value)
         task_status_value = task.get("status") if task is not None else None
@@ -465,9 +498,12 @@ class DurableGoalRunner:
         result["reason"] = "goal_state_write_failed"
         return result
 
-    def _write_state_safely(self, outcome: Mapping[str, Any] | None = None
+    def _write_state_safely(self, outcome: Mapping[str, Any] | None = None,
+                            *, sync_binding: bool = True
                             ) -> dict[str, Any] | None:
         try:
+            if sync_binding:
+                self._sync_task_binding(outcome)
             self.controller._write_state()
         except Exception:
             return self._goal_state_write_failure(outcome)

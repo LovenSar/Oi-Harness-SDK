@@ -872,3 +872,13 @@
 - **设计决策**　每次Goal状态发布前原子写入`journal/goal.json`。新进程只接受schema、session_id和字段类型正确的快照，发现上次处于运行中状态时改为`recovery_required`并把下一步设为`recover`，避免静默执行旧代次。
 - **消融证据**　完成态Goal由新`ChatSession`恢复目标和状态；人为留下running快照后重启会进入`recovery_required`，不会伪装成仍在执行。Web Goal、SVIP和相关Web回归111项通过，架构检查7/7通过。
 - **适用边界**　当前持久化的是Web安全投影，恢复动作仍需调用现有`/api/goal` recover流程；Goal JSON与SQLite task的`task_id/generation`一致性门另行实现，不能把本测试写成跨文件事务证明。
+
+### 2026-12-28　Goal JSON如何识别SQLite task的旧代次？
+
+定位　[GoalState绑定](../../harness/src/oi_core/goal.py) · [DurableGoalRunner恢复门](../../harness/src/oi_core/goal_durable.py) · [代次回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　Goal JSON和SQLite task分别有原子写入与条件提交，但恢复前没有证明它们属于同一个`task_id/generation`。跨进程接管后，旧Goal快照可能继续驱动已经被新代次拥有的任务。
+- **复用与位置取舍**　复用TaskDriver现有`task_by_request`、`renew_task_generation`和条件提交，不把两个存储强行放入跨文件事务。只在GoalState增加成对的可选绑定字段，由DurableGoalRunner共同入口做恢复一致性检查。
+- **设计决策**　成功TaskDriver结果写Goal快照时同步当前task绑定。恢复时只要快照绑定与SQLite当前任务不一致，Goal写入`needs_reconciliation/task_binding_mismatch`并在构造runtime前返回，旧代次不执行。旧快照缺少绑定字段时保持兼容，首次成功写入后补齐。
+- **消融证据**　正常运行后Goal快照与task代次一致；外部renew一次后恢复立即进入`needs_reconciliation`且工程师适配器构造次数为0；删除绑定字段的旧快照仍可加载。Goal与持久Goal回归79项、运行时/IntentSlice/交接/信封回归36项通过，架构检查7/7通过。
+- **适用边界**　该门只验证Goal JSON与SQLite task的身份和代次，不覆盖SQLite WAL复制期间的并发写入，也不替代审批、证据和BinaryGrade校验。

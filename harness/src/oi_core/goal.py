@@ -173,6 +173,8 @@ class GoalState:
     intent_hash: str = ""
     envelope_hash: str = ""
     handoff_id: str = ""
+    task_id: str = ""
+    task_generation: int | None = None
 
     def __post_init__(self) -> None:
         if self.status not in _ALLOWED_STATUSES:
@@ -198,6 +200,13 @@ class GoalState:
         _optional_digest("envelope_hash", self.envelope_hash)
         if not isinstance(self.handoff_id, str):
             raise TypeError("handoff_id must be text")
+        if not isinstance(self.task_id, str):
+            raise TypeError("task_id must be text")
+        if self.task_generation is not None and (
+                type(self.task_generation) is not int or self.task_generation < 1):
+            raise ValueError("task_generation must be a positive integer or None")
+        if bool(self.task_id) != (self.task_generation is not None):
+            raise ValueError("task_id and task_generation must be bound together")
 
     def to_dict(self) -> dict[str, Any]:
         """只导出受限快照字段，避免把 raw output 写入状态文件。"""
@@ -220,6 +229,8 @@ class GoalState:
             "intent_hash": self.intent_hash,
             "envelope_hash": self.envelope_hash,
             "handoff_id": self.handoff_id,
+            "task_id": self.task_id,
+            "task_generation": self.task_generation,
         }
 
     @classmethod
@@ -234,6 +245,7 @@ class GoalState:
         }
         allowed_fields = required_fields | {
             "revision", "intent_hash", "envelope_hash", "handoff_id",
+            "task_id", "task_generation",
         }
         if (not required_fields.issubset(payload)
                 or not set(payload).issubset(allowed_fields)):
@@ -257,6 +269,8 @@ class GoalState:
             intent_hash=payload.get("intent_hash", ""),
             envelope_hash=payload.get("envelope_hash", ""),
             handoff_id=payload.get("handoff_id", ""),
+            task_id=payload.get("task_id", ""),
+            task_generation=payload.get("task_generation"),
         )
 
 
