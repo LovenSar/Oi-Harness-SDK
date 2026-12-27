@@ -80,20 +80,35 @@ class DependencyCheckTests(unittest.TestCase):
             (root / ".env").write_text(
                 "LLM_MODEL=deepseek-v4.1-flash\n"
                 "LLM_API_KEY=unit-test-key\n"
+                "SVIP_BASE_URL=https://svip.example/v1\n"
+                "SVIP_API_KEY=svip-placeholder-key\n"
+                "SVIP_MODEL_NAME=from-dotenv-model\n"
                 "CTFY_TOKEN=must-not-be-loaded\n"
+                "SVIP_UNALLOWED=must-not-be-loaded\n"
                 "UNRELATED_SETTING=must-not-be-loaded\n",
                 encoding="utf-8",
             )
             original = launcher.ROOT
             launcher.ROOT = root
             try:
-                with patch.dict(os.environ, {}, clear=True):
+                with patch.dict(os.environ,
+                                {"SVIP_MODEL_NAME": "preexisting-model"},
+                                clear=True):
                     launcher._load_local_env()
                     self.assertEqual(
                         os.environ.get("LLM_MODEL"), "deepseek-v4.1-flash")
                     self.assertEqual(
                         os.environ.get("LLM_API_KEY"), "unit-test-key")
+                    self.assertEqual(
+                        os.environ.get("SVIP_BASE_URL"),
+                        "https://svip.example/v1")
+                    self.assertEqual(
+                        os.environ.get("SVIP_API_KEY"),
+                        "svip-placeholder-key")
+                    self.assertEqual(
+                        os.environ.get("SVIP_MODEL_NAME"), "preexisting-model")
                     self.assertNotIn("CTFY_TOKEN", os.environ)
+                    self.assertNotIn("SVIP_UNALLOWED", os.environ)
                     self.assertNotIn("UNRELATED_SETTING", os.environ)
             finally:
                 launcher.ROOT = original

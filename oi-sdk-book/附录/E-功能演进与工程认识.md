@@ -1225,3 +1225,13 @@
 - **设计决策**　只有`role="engineer"`且`metadata.envelope_hash`为非空字符串时，工程师系统提示词直接使用受限`SUBAGENT_INSTRUCTION`，不调用父会话提示词拼接。普通子代理继续沿用父会话提示词，公共Web工具参数保持不变。
 - **消融证据**　去掉该分支时，可信工程师payload会包含夹具中的`GLOBAL_SECRET`。保留后，可信payload只含`SUBAGENT_INSTRUCTION`，普通请求仍调用父提示词。定向桥接回归24项通过，`git diff --check`通过。测试命令直接执行时缺少项目路径会先导入失败，补充既有`PYTHONPATH=.;harness/src;harness/tools`后通过；multiprocessing收尾仍输出一个EOFError，未改变测试进程的24项通过结果。
 - **适用边界**　该修复只阻止父系统提示词泄漏，不等于已经完成Astra/Fable模型选择、Prompt档案绑定、顾问自动拆分或多工程师并行。`envelope_hash`目前作为可信内部装配标记使用，真实SVIP角色分工因当前进程未发现三项`SVIP_*`变量而未运行。
+
+### 2026-12-28　CLI是否真的会加载文档约定的SVIP环境变量
+
+定位　[CLI环境加载](../../harness/tools/cli.py) · [环境加载回归](../../harness/verification/tests/test_main_launcher.py)
+
+- **原始问题**　Web配置文档要求通过`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`接入远程模型，但CLI的本地`.env`白名单遗漏这三项。只把变量写入`.env`时，Web进程不会收到配置，真实运行会退回不完整配置路径。
+- **复用与位置取舍**　复用现有`parse_env_file`、`_LOCAL_ENV_ALLOWED`和`os.environ.setdefault`，只补三项白名单，不改默认prompt常量、模型循环或凭据处理。
+- **设计决策**　`.env`可以提供三项SVIP配置，但已有进程环境优先。未列入白名单的变量继续丢弃，API Key只在进程环境中使用，不进入测试输出或公共快照。
+- **消融证据**　删除三项白名单时，临时`.env`只能加载旧`LLM_*`变量；保留后，三项SVIP变量可加载，预设`SVIP_MODEL_NAME`保持不变，未允许变量仍不可见。CLI与Web SVIP契约回归35项通过。
+- **适用边界**　本步只修复配置装配，不代表当前进程已经拥有真实SVIP凭据，也不证明DeepSeek顾问到Astra/Fable工程师的双模型路由。默认内联prompt仍保留历史本地网关常量，后续需单独决定是否迁移。
