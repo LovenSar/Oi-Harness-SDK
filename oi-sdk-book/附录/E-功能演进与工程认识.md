@@ -1265,3 +1265,13 @@
 - **设计决策**　Bundle模式只向模型暴露Envelope允许的工具。存在路径白名单时额外移除`bash`、`job`和子代理工具，避免通过命令或子进程绕过文件门。执行器在真正触碰委托执行器前再次检查工具名和`read_file`、`write_file`、`list_dir`路径。OpenAI适配器的工具schema只在该beat绑定受限规格，运行收尾后恢复原规格。
 - **消融证据**　移除包装时，`secret.txt`可以进入执行器；保留后未授权路径返回`rejected`且委托执行器没有收到调用，`workspace/a.txt`仍可执行。Bundle runtime只剩`read_file`，普通无Bundle runtime仍保留完整Web工具集。工具隔离定向回归29项、Web与Goal主回归161项（2项跳过、4个子测试）通过，架构检查7/7通过。
 - **适用边界**　这是主运行时的确定性授权门，不证明模型会主动遵守提示词，也不覆盖公共HTTP入口自动生成Envelope、顾问拆分、多工程师并行或真实SVIP越权尝试。路径白名单下有意移除shell和job，因此需要命令执行的工程师任务必须由顾问拆成可审计的文件工具闭环，或另行设计带命令级授权的契约。
+
+### 2026-12-28　顾问输出能否安全变成多个工程师小闭环
+
+定位　[AdvisorIntentPlanner](../../harness/src/oi_core/orchestration/intent_planner.py) · [顾问计划回归](../../harness/verification/tests/test_orchestration_intent_planner.py)
+
+- **原始问题**　现有`Commander`能完成SVIP请求和通用JSON决策解析，但它不能保证顾问输出同时绑定父Goal哈希、代次、授权工具/路径和Binary Rubric。若直接把模型JSON交给工程师，顾问可能无意扩张权限，或者漏掉验收证据。
+- **复用与位置取舍**　复用`Commander`作为上游模型调用器，复用`IntentSlice`、`EngineerTaskEnvelope`、`BinaryRubric`和`GoalContractBundle`作为唯一契约对象。新增纯校验层`AdvisorIntentPlanner`，由宿主提供父Intent哈希、代次以及已授权工具/路径。它不调用模型、不执行工具、不接入Web循环，也不建立第二份Goal账本。
+- **设计决策**　计划只接受固定顶层和步骤字段，每次最多8个步骤。每个步骤必须有授权范围、禁止事项、工具/路径白名单、Binary Rubric和报告格式。工具、路径和授权范围只能是宿主白名单的子集，报告格式不能由模型改写，task/step ID必须唯一，任何一个步骤非法就拒绝整份计划。
+- **消融证据**　去掉Planner时，越权工具、越权路径和错误代次只能在较晚的Envelope或执行阶段暴露。保留后，同一JSON可生成不可变`GoalContractBundle`，bash、未授权路径、扩大授权范围、错误报告格式、缺字段和重复任务ID均在装配前fail-closed。纯契约回归7项、既有Commander与Goal回归39项通过，架构检查7/7通过。
+- **适用边界**　当前只完成“顾问结构化输出→可信Bundle”的离线契约，不代表DeepSeek已经自动接管Web入口、自动生成真实计划或并行调度Astra/Fable。真实SVIP调用仍由现有`Commander`或Web适配器负责，后续接入必须保留同一父Goal、授权证据和Binary Grading门，不能把模型自述当成计划已通过。

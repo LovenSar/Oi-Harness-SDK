@@ -6,6 +6,7 @@ import importlib
 from .commander import (
     Advice, Commander, CommanderConfig, CommanderError, parse_advice,
 )
+from .intent_planner import AdvisorIntentPlanner, AdvisorPlanError
 from .mailbox import (
     MAX_MESSAGE_CHARS, MESSAGE_KINDS, MailboxError, MailboxStore, send_message,
 )
@@ -50,6 +51,7 @@ def __getattr__(name: str):
 
 __all__ = [
     "Advice", "Commander", "CommanderConfig", "CommanderError",
+    "AdvisorIntentPlanner", "AdvisorPlanError",
     "MAX_MESSAGE_CHARS", "MESSAGE_KINDS", "MailboxError", "MailboxStore",
     "parse_advice", "send_message",
     "SUCCESS_OUTCOMES", "SequentialOrchestrator", "TaskNode",
