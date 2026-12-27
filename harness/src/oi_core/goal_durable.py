@@ -400,6 +400,7 @@ class DurableGoalRunner:
         )
         self.diagnostics = diagnostics
         self._state_write_failure: dict[str, Any] | None = None
+        self._reconciliation_evidence: dict[str, Any] | None = None
         self._goal_lease_active = False
 
     @staticmethod
@@ -440,9 +441,37 @@ class DurableGoalRunner:
             state.task_id = task_id
             state.task_generation = generation
 
+    def _set_reconciliation_evidence(self, state: Any,
+                                     task: Mapping[str, Any] | None,
+                                     reason: str,
+                                     *, checkpoint_ref: str = "") -> None:
+        task_id = task.get("task_id") if task is not None else None
+        task_generation = task.get("generation") if task is not None else None
+        task_status = task.get("status") if task is not None else None
+        self._reconciliation_evidence = {
+            "goal_id": self.controller.spec.goal_id,
+            "task_id": task_id if isinstance(task_id, str) else self.task_id,
+            "generation": {
+                "goal": (state.task_generation
+                          if type(state.task_generation) is int else None),
+                "task": (task_generation
+                          if type(task_generation) is int else None),
+            },
+            "status": {
+                "goal": str(_goal_status_value(state.status) or "")[:64],
+                "task": str(task_status or "")[:64],
+            },
+            "checkpoint_ref": str(
+                checkpoint_ref or state.checkpoint_ref or
+                (task.get("checkpoint_ref") if task is not None else "") or ""
+            )[:512],
+            "reason": str(reason)[:128],
+        }
+
     def _resume_gate(self, state: Any,
                      task: Mapping[str, Any] | None) -> str | None:
         if self._task_binding_mismatch(state, task):
+            self._set_reconciliation_evidence(state, task, "task_binding_mismatch")
             state.status = "needs_reconciliation"
             state.reason = "task_binding_mismatch"
             write_failure = self._write_state_safely(sync_binding=False)
@@ -482,6 +511,10 @@ class DurableGoalRunner:
             blocked_status = "needs_reconciliation"
 
         assert blocked_status is not None
+        if blocked_status == "needs_reconciliation":
+            self._set_reconciliation_evidence(
+                state, task, "status_pair_mismatch", checkpoint_ref=state.checkpoint_ref,
+            )
         checkpoint_ref = state.checkpoint_ref
         if task is None and goal_status is not None:
             self.store.create_task(
@@ -582,6 +615,8 @@ class DurableGoalRunner:
             "generation": generation,
             "task_status": status,
         })
+        if self._reconciliation_evidence is not None:
+            result["reconciliation_evidence"] = dict(self._reconciliation_evidence)
         return result
 
     def _goal_state_write_failure(self, outcome: Mapping[str, Any] | None = None
@@ -843,6 +878,7 @@ class DurableGoalRunner:
                     except Exception:
                         pass
         self._state_write_failure = None
+        self._reconciliation_evidence = None
         if max_beats is not None:
             _check_counter("max_beats", max_beats)
         limit = self.controller.spec.max_beats if max_beats is None else max_beats

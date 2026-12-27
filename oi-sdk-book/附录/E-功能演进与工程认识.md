@@ -1155,3 +1155,13 @@
 - **设计决策**　Goal快照和终态`goal_state`事件新增受限`last_grade`字段，包含task/Goal/generation、Envelope和rubric哈希、逐项0/1分数、证据引用、authority和status。持久化Grade损坏时清空投影并进入`needs_reconciliation`，不会把旧UI缓存当成有效完成证据。
 - **消融证据**　没有该投影时，completed只能看到状态，无法从Web复算Grade。加入投影后，Bundle verifier完成、重启恢复、损坏Grade和损坏Durable文件闭锁四个用例均通过。Web、Goal、Durable和Envelope相关回归共141项通过，架构检查7/7通过。
 - **适用边界**　本步只补安全投影和重启后的当前快照。Goal SSE仍主要依赖进程内EventHub，跨进程旧事件回放、每个beat的持久事件流和SQLite与Goal JSON跨文件原子提交仍未实现。真实SVIP批次证明过预算与桥接路径，未证明模型完成率提升。
+
+### 2026-12-28　跨文件不一致时能否给出可审计的对账证据
+
+定位　[Durable Goal恢复](../../harness/src/oi_core/goal_durable.py) · [对账回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　Goal JSON与SQLite task账本各自具备原子写入，但跨文件提交仍有崩溃窗口。已有恢复逻辑会闭锁为`needs_reconciliation`，返回结果却只有状态和原因，无法直接看出Goal/task的代次、状态和checkpoint差异。
+- **复用与位置取舍**　复用现有`_resume_gate`、task binding和`needs_reconciliation`状态，不新建事务、表或第二套恢复循环。只在Durable结果上增加一个有界`reconciliation_evidence`对象。
+- **设计决策**　对账证据包含Goal ID、task ID、Goal/task generation、Goal/task status、checkpoint_ref和固定原因。文本字段有长度上限，不包含模型回复、工具输出、凭据或未验证推断。状态决策仍保持原有fail-closed，冲突时不调用runtime、不覆盖terminal task。
+- **消融证据**　没有该字段时，task generation mismatch只能看到`task_binding_mismatch`。加入后可直接复算冲突双方和checkpoint，相关Goal/Durable/Web持久化回归104项通过，架构检查7/7通过。重复恢复仍保持闭锁，不自动推断completed。
+- **适用边界**　这只是跨文件冲突的可观测证据，不是跨文件原子提交。当前仍需后续设计单一SQLite事务内的提交意图或确定性对账标记，才能减少而不是隐藏崩溃窗口。

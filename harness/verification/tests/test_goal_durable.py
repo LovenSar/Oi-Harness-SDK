@@ -583,6 +583,8 @@ def test_blocked_goal_and_terminal_task_reconcile_without_overwrite(
     assert task["generation"] == 1
     assert state.status == "needs_reconciliation"
     assert state.beat_count == 0
+    assert result["reconciliation_evidence"]["reason"] == "status_pair_mismatch"
+    assert result["reconciliation_evidence"]["status"]["task"] == task_status
     assert adapter.build_count == 0
 
 
@@ -794,6 +796,14 @@ def test_task_generation_mismatch_blocks_resume_before_runtime(
 
     assert result["status"] == "needs_reconciliation"
     assert result["reason"] == "task_binding_mismatch"
+    assert result["reconciliation_evidence"] == {
+        "goal_id": "goal-1",
+        "task_id": "task-1",
+        "generation": {"goal": 1, "task": 2},
+        "status": {"goal": "paused", "task": "running"},
+        "checkpoint_ref": "1",
+        "reason": "task_binding_mismatch",
+    }
     assert resumed_adapter.build_count == 0
 
 
