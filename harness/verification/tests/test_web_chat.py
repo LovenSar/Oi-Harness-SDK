@@ -424,6 +424,42 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_model_wait_events_show_wait_ms_and_clear_on_finish(self):
+        self._assert_page_action(r"""
+  globalThis.fetch = async () => ({ok: true, status: 200, json: async () => ({
+    session_id: 'wait-session', busy: false, status: 'idle', messages: [],
+    message_count: 0, events: [], event_cursor: 'wait:1',
+    sessions: {active: 'wait-session', sessions: []}
+  })});
+  onEvent({data: JSON.stringify({kind: 'run_started', run_id: 'run-1',
+    messages: 1, ts: 99})});
+  onEvent({data: JSON.stringify({kind: 'model_request_started', run_id: 'run-1',
+    attempt: 2, count: 3, ts: 100})});
+  if (statusEl.textContent !== 'waiting for model'
+      || !eventsPane.textContent.includes('attempt 2')
+      || !eventsPane.textContent.includes('"count": 3')) {
+    throw new Error('model request start was not rendered as waiting');
+  }
+  onEvent({data: JSON.stringify({kind: 'model_response', finish_reason: 'stop',
+    text: '', ts: 101.25})});
+  const responses = eventsPane.querySelectorAll('details').filter((row) =>
+    row.textContent.includes('model_response'));
+  if (responses.length !== 1 || !responses[0].textContent.includes('"wait_ms": 1250')) {
+    throw new Error('model response wait_ms was not calculated from event timestamps');
+  }
+  onEvent({data: JSON.stringify({kind: 'model_request_started', run_id: 'run-1',
+    attempt: 3, count: 3, ts: 200})});
+  onEvent({data: JSON.stringify({kind: 'run_finished', run_id: 'run-1',
+    status: 'completed', ts: 201})});
+  onEvent({data: JSON.stringify({kind: 'model_response', finish_reason: 'stop',
+    text: '', ts: 202})});
+  const finishedResponses = eventsPane.querySelectorAll('details').filter((row) =>
+    row.textContent.includes('model_response'));
+  if (finishedResponses.length !== 2 || finishedResponses[1].textContent.includes('wait_ms')) {
+    throw new Error('run_finished did not clear the pending model wait');
+  }
+""")
+
     def test_page_script_skips_unchanged_history_and_keeps_collapsed_state(self):
         self._assert_page_action(r"""
   resetView();
@@ -824,11 +860,28 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(roles, ["system", "user", "assistant"])
                 self.assertEqual(session.messages[-1]["content"], "你好，我是内核。")
 
-                kinds = [event["kind"] for event in session.hub.snapshot()]
-                for expected in ("user_message", "run_started", "model_response",
+                events = session.hub.snapshot()
+                kinds = [event["kind"] for event in events]
+                for expected in ("user_message", "run_started",
+                                 "model_request_started", "model_response",
                                  "run_finished"):
                     self.assertIn(expected, kinds)
-                finished = [event for event in session.hub.snapshot()
+                positions = {kind: kinds.index(kind) for kind in (
+                    "run_started", "model_request_started", "model_response",
+                    "run_finished")}
+                self.assertLess(positions["run_started"],
+                                positions["model_request_started"])
+                self.assertLess(positions["model_request_started"],
+                                positions["model_response"])
+                self.assertLess(positions["model_response"],
+                                positions["run_finished"])
+                started = next(event for event in events
+                               if event["kind"] == "model_request_started")
+                self.assertTrue(started["run_id"])
+                self.assertEqual(started["attempt"], 1)
+                self.assertIsInstance(started["count"], int)
+                self.assertNotIn("messages", started)
+                finished = [event for event in events
                             if event["kind"] == "run_finished"][-1]
                 self.assertEqual(finished["status"], "completed")
             finally:
@@ -1942,6 +1995,29 @@ class QueueTests(unittest.TestCase):
                 self.assertIn({"role": "user", "content": "go left"},
                               session.messages)
                 self.assertEqual(session.queue_snapshot()["steers"], [])
+            finally:
+                session.close()
+
+    def test_before_model_attempts_increment_and_keep_steer_splicing(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                session.active_run_id = "run-test"
+                session.add_steer("go left")
+                first_messages = []
+                session._before_model(first_messages)
+                second_messages = []
+                session._before_model(second_messages)
+
+                self.assertEqual(first_messages[-1],
+                                 {"role": "user", "content": "go left"})
+                started = [event for event in session.hub.snapshot()
+                           if event["kind"] == "model_request_started"]
+                self.assertEqual([event["attempt"] for event in started], [1, 2])
+                self.assertEqual([event["run_id"] for event in started],
+                                 ["run-test", "run-test"])
+                self.assertEqual([event["count"] for event in started], [1, 0])
             finally:
                 session.close()
 

@@ -364,6 +364,7 @@ class ChatSession:
         self.steers: list[dict[str, str]] = []
         self._restore_pending_inputs()
         self._run_count = 0
+        self._model_attempt = 0
         self._delta_chars = 0
         self._delta_events: deque[tuple[float, int]] = deque()
         self._run_input_tokens = 0
@@ -596,6 +597,7 @@ class ChatSession:
             self._run_input_tokens = 0
             self._run_output_tokens = 0
             self._run_started = time.monotonic()
+            self._model_attempt = 0
         self.messages.append({"role": "user", "content": user_text})
         self.hub.publish("user_message", text=user_text)
         self.thread = threading.Thread(target=self._run_once,
@@ -964,6 +966,23 @@ class ChatSession:
         if items:
             self.hub.publish("queue_updated", **self.queue_snapshot())
 
+    def _before_model(self, messages: list[dict[str, Any]]) -> None:
+        """Inject steers, then observe the start of an actual model request."""
+        self._splice_steers(messages)
+        with self.lock:
+            self._model_attempt += 1
+            attempt = self._model_attempt
+            run_id = self.active_run_id
+        try:
+            self.hub.publish(
+                "model_request_started",
+                run_id=run_id,
+                attempt=attempt,
+                count=len(messages))
+        except Exception:
+            # Observation must not turn a model request into a runtime failure.
+            pass
+
     def stop_run(self) -> dict[str, Any]:
         """Cancel the active run at the kernel's next boundary.
 
@@ -1111,7 +1130,7 @@ class ChatSession:
         hooks = RuntimeHooks(on_event=self._on_event,
                              on_response=self._on_response,
                              on_stop=self._on_stop,
-                             before_model=self._splice_steers,
+                             before_model=self._before_model,
                              before_compact=lambda ctx: self._on_compact("before", ctx),
                              after_compact=lambda ctx: self._on_compact("after", ctx))
         self._register_domain_hooks(hooks)

@@ -426,4 +426,15 @@
 - **消融证据**　新增回归覆盖 `qa-a`/`qa-b` 两会话切换、`close_all` 后分别恢复、旧 index 缺少 `model`、索引不含 `key`/`api_key`/`token`；实现复用既有 `_atomic_write_json`，未引入新的持久化格式或 provider 绑定层。
 - **适用边界**　本轮定向会话/Provider/Web 回归为 `111 passed, 2 skipped`，目标文件 `py_compile`、`arch_guard.py`（7 条规则）和 `git diff --check` 均通过；未验证真实远程模型调用、跨进程并发写索引、provider 格式切换时的历史模型可用性，以及前端对 snapshot 新字段的展示。
 
+### 2026-12-27　模型请求真正开始能否与响应前等待区分？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [Web页面](../../harness/tools/web_chat/page.py) · [定向回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　**事实**　`ChatSession._on_response()` 只在模型响应返回后发布 `model_request`，时间线不能直接定位模型请求真正开始的时刻。**推断**　前端把模型阶段显示成一个连续状态时，无法区分请求前等待与响应处理。
+- **原有认识**　**事实**　已有 `before_model` 钩子会在内核发起模型调用前执行，`model_request` 仍由响应回调发布。**推断**　只保留响应后的事件也足以满足旧消费者，但不能提供等待阶段证据。
+- **新增认识**　**事实**　在 Web 适配层包装 `before_model` 后，可以先复用 `_splice_steers`，再发布只含 `run_id`、`attempt`、`count` 的 `model_request_started`；前端用 started/response 的 Unix 秒 `ts` 差值计算 `wait_ms`。**推断**　等待时长应由同一事件流的时间戳计算，后端不应猜测网络或供应商耗时。
+- **设计决策**　每次 `start_run` 将 attempt 归零，包装回调递增并隔离事件发布异常；保留原 `model_request` 及消息详情，未修改 `oi_core` 或工具顺序。页面收到 started 显示 `waiting for model`，收到 response 记录 `wait_ms`，在 `run_finished`、`stop_requested` 和视图重置时清理等待状态。
+- **消融证据**　离线 `ChatSession` 回归断言 `run_started → model_request_started → model_response → run_finished`、started 字段和多次回调的 attempt/steer 行为；Node 页面 harness 断言等待状态、`wait_ms=1250` 及 `run_finished` 后不沿用旧等待值。未做移除包装回调的性能对照，因该变更的目标是事件语义而非性能收益。
+- **适用边界**　**事实**　当前证据覆盖离线替身、EventHub 时间戳和页面 Node harness。**未验证范围**　真实远程模型的网络排队、浏览器断线重放、事件乱序或跨进程时钟偏差；`wait_ms` 仅表示两个 Web 事件时间戳之间的墙钟差。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

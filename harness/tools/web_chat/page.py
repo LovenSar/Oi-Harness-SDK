@@ -245,6 +245,8 @@ let busy = false;
 let stopping = false;
 let toolCards = {};
 let agentRecords = {};
+let modelWaiting = false;
+let modelWaitStartedAt = null;
 let runStartedAt = 0;
 let runTimer = null;
 const sessionList = document.getElementById('session-list');
@@ -791,8 +793,16 @@ function renderLastRun(info) {
 }
 function tickRunningStatus() {
   if (!busy || stopping || !runStartedAt) return;
+  if (modelWaiting) {
+    statusEl.textContent = 'waiting for model';
+    return;
+  }
   statusEl.textContent = 'running · ' +
     ((Date.now() - runStartedAt) / 1000).toFixed(1) + 's';
+}
+function clearModelWait() {
+  modelWaiting = false;
+  modelWaitStartedAt = null;
 }
 function startRunClock() {
   runStartedAt = Date.now();
@@ -1189,6 +1199,7 @@ function resetView() {
   currentActivity = null;
   activityChars = 0;
   activityTools = 0;
+  clearModelWait();
   document.querySelectorAll('.approval').forEach((node) => node.remove());
   if (typeof renderSubagents === 'function') renderSubagents();
   if (typeof window.oiResetWorkerView === 'function') window.oiResetWorkerView();
@@ -2041,6 +2052,16 @@ function onEvent(event) {
     target.box.querySelector('summary').textContent = thinkLabel(target.chars);
     updateActivitySummary();
   }
+  else if (kind === 'model_request_started') {
+    const startedAt = Number(data.ts);
+    modelWaiting = true;
+    modelWaitStartedAt = Number.isFinite(startedAt) ? startedAt : null;
+    statusEl.textContent = 'waiting for model';
+    addEvent('model_request_started',
+      'attempt ' + data.attempt + ' · ' + data.count + ' messages', {
+        run_id: data.run_id, attempt: data.attempt, count: data.count
+      }, data.ts);
+  }
   else if (kind === 'model_response') {
     draftId = null;
     const hasTools = Number(data.tool_calls || 0) > 0;
@@ -2058,11 +2079,22 @@ function onEvent(event) {
       if (hasTools) ensureActivity().body.appendChild(currentAnswerWrap.wrap);
       else clampBubble(currentAnswerWrap.wrap, currentAnswerWrap.bubble);
     }
+    const responseTs = Number(data.ts);
+    const responseDetails = {
+      input_tokens: data.input_tokens, output_tokens: data.output_tokens,
+      reasoning_chars: data.reasoning_chars, citations: data.citations,
+      metrics: data.metrics
+    };
+    if (modelWaiting && modelWaitStartedAt !== null
+        && Number.isFinite(responseTs)) {
+      responseDetails.wait_ms = Math.max(
+        0, Math.round((responseTs - modelWaitStartedAt) * 1000));
+    }
+    clearModelWait();
+    if (busy && !stopping) statusEl.textContent = 'running';
     addEvent('model_response',
       data.finish_reason + (data.citation_count ? ' · ' + data.citation_count + ' citations' : ''),
-      {input_tokens: data.input_tokens, output_tokens: data.output_tokens,
-       reasoning_chars: data.reasoning_chars, citations: data.citations,
-       metrics: data.metrics}, data.ts);
+      responseDetails, data.ts);
     currentThink = null;
     currentAnswerWrap = null;
   }
@@ -2092,12 +2124,14 @@ function onEvent(event) {
     addEvent('log', data.level || 'info', {message: data.message || ''}, data.ts);
   }
   else if (kind === 'run_started') {
+    clearModelWait();
     setBusy(true, 'running');
     refreshQueue();
     addEvent('run_started', data.run_id, {messages: data.messages,
              workspace: data.workspace, journal: data.journal}, data.ts);
   }
   else if (kind === 'run_finished') {
+    clearModelWait();
     finishActivity(data.status || '');
     refreshQueue();
     if (typeof trajectorySchedule === 'function') trajectorySchedule(0);
@@ -2120,6 +2154,7 @@ function onEvent(event) {
     }
   }
   else if (kind === 'stop_requested') {
+    clearModelWait();
     stopping = true;
     syncComposeAction();
     statusEl.textContent = 'cancelling';
