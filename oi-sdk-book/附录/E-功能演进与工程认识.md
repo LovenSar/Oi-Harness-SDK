@@ -783,3 +783,12 @@
 - **设计决策**　新增frozen `BinaryScore`和`BinaryGrade`，逐条限制score为0/1，要求覆盖完整rubric，自动计算accepted/rejected/needs_reconciliation，并禁止`engineer`作为评分authority。
 - **消融证据**　删除证据门会让“score=1但没有file_sha256”错误进入accepted；删除authority限制会允许工程师自评污染顾问账本。定向回归6项通过，架构检查7/7通过。
 - **适用边界**　当前grade仍是契约层，尚未接入SubtaskReceipt、GoalState或真实文件验证器；下一步把envelope哈希和grade引用写入现有TaskDriver/SQLite检查点，并用一个真实SVIP小闭环验证四项Binary条件。
+
+### 2026-12-28　真实SVIP能否执行顾问到工程师的稀疏切片链路？
+
+定位　[真实探针](_temp/svip-intent-slice-real-probe.json) · [IntentSlice](../../harness/src/oi_core/intent_contract.py) · [EngineerTaskEnvelope](../../harness/src/oi_core/engineer_envelope.py)
+
+- **原始问题**　离线契约通过还不能证明顾问拆分和工程师受限上下文在真实模型请求中成立。
+- **消融证据**　同一SVIP模型完成两次真实请求。第一次顾问请求输入106、输出277Token、耗时约4.008秒。第二次工程师请求只携带IntentSlice投影和当前闭环约束，输入299、输出765Token、耗时约6.858秒。两次均为`stop`，未出现`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或`INCOMPLETE_REASONING`。记录只保存模型名、耗时、Token、分类和响应哈希，没有保存密钥或原始响应正文。
+- **设计结论**　真实请求链能承载“顾问先拆分、工程师后执行”的稀疏投影，但这只是同模型的分工探针。当前没有把工具执行、文件白名单、Goal恢复或Astra/Fable跨模型缓存接入。
+- **适用边界**　SVIP端点可能随时变化，单次探针不代表完成率或性能收益。跨模型切换只能在供应商提供可验证缓存句柄时复用，否则必须走回放或稀疏投影。
