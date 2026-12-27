@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import shutil
 import subprocess
 import threading
@@ -937,6 +938,41 @@ class PageTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
+    def test_reopened_session_restores_durable_status_and_recovery(self):
+        expected = {
+            "interrupted": "interrupted",
+            "running": "stale_running",
+            "waiting_approval": "waiting_approval",
+            "needs_reconciliation": "needs_reconciliation",
+        }
+        for durable_status, recovery_kind in expected.items():
+            with self.subTest(status=durable_status):
+                with _temp_dir() as tmp:
+                    workspace = Path(tmp)
+                    session = ChatSession(
+                        workspace, adapter=FakeModel(), executor=FakeExecutor())
+                    try:
+                        session_id = session.session_id
+                    finally:
+                        session.close()
+                    connection = sqlite3.connect(workspace / "journal" / "runtime.db")
+                    try:
+                        connection.execute(
+                            "UPDATE sessions SET status=? WHERE id=?",
+                            (durable_status, session_id))
+                        connection.commit()
+                    finally:
+                        connection.close()
+                    reopened = ChatSession(
+                        workspace, adapter=FakeModel(), executor=FakeExecutor())
+                    try:
+                        snapshot = reopened.snapshot()
+                        self.assertEqual(snapshot["status"], durable_status)
+                        self.assertFalse(snapshot["busy"])
+                        self.assertEqual(reopened.recovery_state()["kind"], recovery_kind)
+                    finally:
+                        reopened.close()
+
     def test_one_turn_appends_assistant_and_emits_events(self):
         with _temp_dir() as tmp:
             model = FakeModel()

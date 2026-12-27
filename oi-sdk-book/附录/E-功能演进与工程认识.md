@@ -524,4 +524,13 @@
 - **消融证据**　单轮 FakeModel 回归在 `run_finished` 后读取快照并断言 `live.run_seconds == 0.0`；删除清零会使断言回到持续增长的非零值。
 - **适用边界**　只覆盖单进程正常收尾，不覆盖进程被强制终止、系统时钟异常或新队列任务紧接启动的跨运行观测。
 
+### 2026-12-27　重启后活动会话是否保留可恢复状态？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [会话回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　`ChatSession` 读取 journal 后又无条件把内存状态设为 `idle`，重启后的 `interrupted`、`running`、待审批和待对账会话在顶部状态中被伪装成空闲。
+- **设计决策**　在 `_ensure_session()` 前设置默认 `idle`，已有 journal 则恢复其持久化状态；保持 `busy=False`，让 `running` 继续走 `stale_running` 恢复分支，不直接启动新任务。
+- **消融证据**　四种状态分别写入 journal 后重建会话，回归同时断言快照状态、`busy` 和恢复种类；删除 durable status 赋值会使四组状态都回到 `idle`。
+- **适用边界**　只覆盖单进程重建和 SQLite 状态，未覆盖强制终止时的写入竞态、未知状态值或实际恢复动作执行。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

@@ -333,6 +333,7 @@ class ChatSession:
         self._budget_override = compact_budget
         self._model_lock = self.providers.lock if defer_catalog else threading.RLock()
         self._refresh_model_limits()
+        self.status = "idle"
         self._ensure_session()
         self.messages: list[dict[str, Any]] = self._load_messages()
         if approval:
@@ -352,7 +353,6 @@ class ChatSession:
                                    if run_deadline_epoch is not None else None)
         self.lock = threading.Lock()
         self.busy = False
-        self.status = "idle"
         self.thread: threading.Thread | None = None
         # The kernel checks this at every turn/tool boundary. A fresh event is
         # created per run so a previous stop cannot cancel the next message.
@@ -387,6 +387,7 @@ class ChatSession:
                 {"kind": "web-chat", "model": getattr(self.adapter, "model", "")},
                 initial_messages=[{"role": "system", "content": self.system_prompt}])
             return
+        self.status = str(session.get("status") or "idle")
         if session["status"] not in {"idle", "waiting_approval"}:
             self.hub.publish("log", level="warning",
                              message=f"journal session is {session['status']}; "
