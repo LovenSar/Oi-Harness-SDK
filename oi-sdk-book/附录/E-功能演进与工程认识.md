@@ -1006,3 +1006,13 @@
 - **消融证据**　移除桥接时，Goal启动不会创建`goal-state.json`或SQLite task，也无法在同一request_id下恢复代次。保留桥接后，Web Goal启动创建共享任务账本和Goal状态快照，租约预占时不构造runtime，普通模型完成时安全停在验证阶段。Goal、Web和持久化回归共177项通过，2项跳过，4个子测试通过，架构检查7/7通过。
 - **适用边界**　当前桥接已经进入真实Web调用链，但尚未用真实SVIP经`/api/goal`完成五次重复验证，也没有接入确定性验收器、Prompt profile强制校验或工程师子代理隔离。未把这些能力写成已完成。
 - **执行说明**　本轮先由Astra只读审计确定复用边界，再由主进程完成最小桥接和回归。未将未产生的Codex CLI输出或模拟结果当作真实证据。
+
+### 2026-12-28　真实SVIP是否能经过Web Goal并留下可复算证据
+
+定位　[真实五次摘要](../../_temp/web-goal-svip-deepseek-v4.1-flash-1214-20261228-041202/summary.json) · [Web Goal桥接](../../harness/tools/web_chat/goal_bridge.py) · [Web Goal回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **实验口径**　固定`deepseek-v4.1-flash-1214`、同一无工具任务、同一Prompt profile、同一`max_tokens=4096/max_attempts=2`预算，Web `/api/goal`连续运行5次。每次保存Goal JSON、Durable task记录、runtime.db、事件类型、输入输出Token和墙钟耗时。
+- **真实结果**　5/5请求经过Web Goal并到达真实SVIP。5/5进入`paused/awaiting_verification`，没有把模型返回直接判成完成。输入Token均为1792，输出Token分别为22、34、4、4、18，墙钟耗时分别为3.386、2.933、2.879、2.479、2.427秒。Durable task均保留为`running`，等待后续确定性验收或显式恢复。
+- **预算消融**　同一夹具把`max_tokens`降为512后，5/5进入`budget_exceeded/model_tokens`，说明预算已实际传入runtime并被内核阻止继续执行。该批次摘要在`_temp/web-goal-svip-deepseek-v4.1-flash-1214-20261228-041100/summary.json`。
+- **设计结论**　Web Goal、SQLite task、真实SVIP和Token预算已经形成一条可观测链路。`paused/awaiting_verification`是有意保留的安全边界，不能把它计作任务完成率。
+- **适用边界**　本次任务没有工具调用，没有验证工程师权限投影、确定性验收器、跨进程恢复或上下文接管。真实SVIP证据保存于`_temp`，不进入提交。

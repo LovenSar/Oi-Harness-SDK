@@ -1,6 +1,7 @@
 """Bridge the Web Chat runtime into the shared durable Goal driver."""
 from __future__ import annotations
 
+import time
 from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
@@ -23,6 +24,7 @@ class WebGoalTaskAdapter:
         self.prompt = prompt
         self._first_beat = True
         self._last_run_id = ""
+        self._started_at = 0.0
         self._budget = dict(budget or {})
         self.session_id = str(session.session_id)
         self.task_id = f"web-goal-task:{self.session_id}:{goal_id}"
@@ -57,6 +59,7 @@ class WebGoalTaskAdapter:
         )
         self._first_beat = False
         self._last_run_id = str(getattr(runtime, "run_id", "") or "")
+        self._started_at = time.monotonic()
         with self.session.lock:
             self.session.active_run_id = self._last_run_id
         return runtime
@@ -71,16 +74,30 @@ class WebGoalTaskAdapter:
             self.session.status = status
         reason = str(getattr(result, "error", "") or status)[:200]
         turns = int(getattr(result, "turns", 0) or 0)
+        seconds = round(max(0.0, time.monotonic() - self._started_at), 3)
+        input_tokens = getattr(result, "input_tokens", None)
+        output_tokens = getattr(result, "output_tokens", None)
+        with self.session.lock:
+            self.session._run_input_tokens = int(input_tokens or 0)
+            self.session._run_output_tokens = int(output_tokens or 0)
+            self.session.last_run = {
+                "status": status,
+                "seconds": seconds,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "finished_at": time.time(),
+            }
         self.session.hub.publish(
             "run_finished",
             run_id=self._last_run_id,
             status=status,
             turns=turns,
-            input_tokens=getattr(result, "input_tokens", None),
-            output_tokens=getattr(result, "output_tokens", None),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             error=reason,
             error_kind=str(getattr(result, "error_kind", "") or ""),
             goal_id=self.goal_id,
+            seconds=seconds,
         )
         if status == RunStatus.COMPLETED.value:
             return GoalDecision(
