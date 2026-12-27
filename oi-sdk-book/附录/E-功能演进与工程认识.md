@@ -544,4 +544,15 @@
 - **消融证据**　强杀批次记录 `_temp/20261227-process-kill-probe/result-v2.json`；UI事件并发批次记录 `_temp/20261227-journal-concurrency/run-20261227-144614534/result.json`；压力批次记录 `_temp/20261227-journal-concurrency/run-20261227-144633702-stress/result.json`；消息批次记录 `_temp/20261227-journal-concurrency/run-20261227-144810333-messages/result.json`。删除现有 Job Object 或事务边界没有作为生产改动实施，因此没有把假设写成对照结论。
 - **适用边界**　只覆盖本机 Windows、本地文件和现有 `append_ui_event`、`append_messages` 路径，不覆盖 NFS 或多主机共享、进程在事务中途崩溃、断电、磁盘损坏及超大规模长时间压力。
 
+### 2026-12-27　统计弹层在真实浏览器窄屏下是否会横向溢出？
+
+定位　[统计弹层脚本](../../harness/tools/web_chat/page_worker.py) · [主题样式](../../harness/tools/web_chat/page_theme.py) · [初始Chromium证据](_temp/browser-layout-probe/layout-matrix.json) · [阈值修正后的Chromium证据](_temp/browser-layout-probe-fixed-20261227-0712/layout-matrix-threshold-fixed.json)
+
+- **原始问题**　真实 Chromium 1440px 桌面宽度正常，但 768、680、440、390、320px 下隐藏的 `#stats-popover` 绝对定位会把文档撑宽，390px 截图右侧出现明显空白；第一次只覆盖 `<=680px` 后，768px 仍然失败。
+- **原有认识**　把打开状态改成 fixed 并在窗口变化时重定位即可解决窄屏问题，`680px` 断点看起来足够覆盖移动布局。
+- **新增认识**　问题在弹层隐藏时已经存在，关闭时清理内联样式还会恢复 absolute；真实测量证明必须让 `<=920px` 默认使用 fixed。断点附近的 900、920、921、1000px 也必须实测，不能凭主布局断点推断。
+- **设计决策**　在 `page_theme.py` 的 `max-width:920px` media 规则中固定弹层左右边界和宽度，在 `page_worker.py` 中将动态定位清理阈值同步为 `>920px`；`<=680px` 仅保留最大高度和滚动规则，宽屏 `>920px` 继续使用原 absolute 行为。
+- **消融证据**　原始矩阵记录 768px 为 `887/768`；第一次修复后记录 768px 仍失败；阈值修正后的真实 Chromium 矩阵中 1440、1000、921 使用 absolute，920、900、768、680、440、390、320 使用 fixed，所有宽度均满足 `scrollWidth == clientWidth` 且弹层无裁剪。worker 测试35项、8个子测试、Node DOM行为模拟、`py_compile` 和 `git diff --check` 均通过。
+- **适用边界**　证据覆盖当前 Web 页面、当前 Chromium headless 和给定宽度矩阵，不覆盖其他浏览器引擎、系统缩放、动态字体加载、超长本地化文本或真实触控设备；SSE乱序和网络重连另行验证。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

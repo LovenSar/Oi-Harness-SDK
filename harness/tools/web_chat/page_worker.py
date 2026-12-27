@@ -493,6 +493,29 @@ WORKER_VIEW_JS = r"""
     box.innerHTML = '<svg viewBox="0 0 ' + width + ' ' + height + '" preserveAspectRatio="none" role="img"'
       + ' aria-label="性能趋势">' + lines + plot + '</svg>';
   }
+  function clearStatsPopoverPosition() {
+    const popover = $('stats-popover');
+    if (!popover) return;
+    ['position', 'left', 'right', 'bottom', 'width'].forEach((property) => {
+      popover.style.removeProperty(property);
+    });
+  }
+  function syncStatsPopoverPosition() {
+    const popover = $('stats-popover');
+    const stats = $('stats-wrap');
+    const trigger = $('stats-trigger');
+    if (!popover || !stats || !trigger || !stats.classList.contains('open')
+        || window.innerWidth > 920) {
+      clearStatsPopoverPosition();
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    popover.style.position = 'fixed';
+    popover.style.left = '12px';
+    popover.style.right = '12px';
+    popover.style.width = 'auto';
+    popover.style.bottom = (window.innerHeight - rect.top + 12) + 'px';
+  }
   function openTrend() {
     const trend = $('trend');
     if (!trend) return;
@@ -500,6 +523,7 @@ WORKER_VIEW_JS = r"""
     const trigger = $('stats-trigger');
     if (stats) stats.classList.remove('open');
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    clearStatsPopoverPosition();
     trend.hidden = false;
     renderTrend();
   }
@@ -689,6 +713,7 @@ WORKER_VIEW_JS = r"""
         const open = !stats.classList.contains('open');
         stats.classList.toggle('open', open);
         statsTrigger.setAttribute('aria-expanded', String(open));
+        syncStatsPopoverPosition();
       };
     }
     const trendMode_ = $('trend-mode');
@@ -715,6 +740,11 @@ WORKER_VIEW_JS = r"""
       if (stats.contains(event.target) || statsTrigger.contains(event.target)) return;
       stats.classList.remove('open');
       statsTrigger.setAttribute('aria-expanded', 'false');
+      clearStatsPopoverPosition();
+    });
+    window.addEventListener('resize', () => {
+      if (stats && stats.classList.contains('open')) syncStatsPopoverPosition();
+      else clearStatsPopoverPosition();
     });
     load();
     loadRouterSlots();

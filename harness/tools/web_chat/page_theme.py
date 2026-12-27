@@ -906,6 +906,9 @@ button.expand:hover { text-decoration: underline; }
 @media (max-width: 920px) {
   main { grid-template-columns: var(--sessions-w) 5px minmax(0, 1fr); }
   .chip.path { display: none; }
+  .stats-popover {
+    position: fixed; left: 12px; right: 12px; bottom: 0; width: auto;
+  }
 }
 @media (max-width: 680px) {
   header { gap: 8px; padding: 0 10px; }
@@ -922,6 +925,9 @@ button.expand:hover { text-decoration: underline; }
   #chat { padding: 16px 12px 20px; }
   #compose { padding: 8px 12px 10px; }
   #statusbar { padding: 6px 12px; }
+  .stats-popover {
+    max-height: calc(100dvh - 24px); overflow: auto;
+  }
   .stat.last-run { display: none; }
   .msg.user .bubble { max-width: 88%; }
   .modal-body { grid-template-columns: minmax(0, 1fr); }
