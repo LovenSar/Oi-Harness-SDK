@@ -448,4 +448,15 @@
 - **消融证据**　逐项对照 `providers.py` 的 `PROVIDER_SCHEMA_VERSION`、`_load` 和 `save` 局部实现补写；删除本小节会使上述公开契约再次缺项。没有源码行为变化，因此不运行运行时 A/B 或迁移实验；本次只做目标文档的字符串自查和 `git diff --check`。
 - **适用边界**　只覆盖当前实现支持的版本 0/1 读取和版本 1 保存，不承诺未来版本自动迁移；不改变损坏配置的回退逻辑、API Key 内存边界、Web 面板或环境变量的既有运行方式，也不证明真实供应商连接成功。
 
+### 2026-12-27　Web会话工作区是否能安全暴露 Git 元数据？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [Git元数据读取](../../harness/tools/web_chat/worktree.py) · [只读契约回归](../../harness/verification/tests/test_web_chat_worktree.py)
+
+- **原始问题**　**事实**　Web 会话各自使用独立目录，但 API 没有说明当前目录是否位于 Git、分支、HEAD 或 dirty 状态。**推断**　如果直接称其为 Git worktree，容易把普通目录和真实 worktree 的创建、分支管理能力混为一谈。
+- **原有认识**　**事实**　会话目录可作为文件工具的 workspace。**推断**　前端可以从 workspace 路径自行推断 Git 状态，或由接口返回完整仓库路径来辅助判断。
+- **新增认识**　**事实**　`rev-parse`、`status --porcelain --untracked-files=no` 足以在不写入仓库的情况下给出最小元数据；普通目录、Git 命令失败和超时需要分别可判定。**推断**　状态契约必须隐藏绝对路径，并把检查失败降级为不可用，不能阻断聊天。
+- **设计决策**　新增 `GET /api/worktree?session_id=...` 和独立 `worktree.py`，只调用允许的 Git 只读命令，固定返回 `available`、`mode`、`branch`、`head`、`dirty`，`unavailable` 时才附短 `reason`；复用现有活动会话锁与 409 `session_mismatch`，暂不创建真实 Git worktree、分支或管理工作树。
+- **消融证据**　离线回归覆盖普通临时目录、真实本地仓库提交、已跟踪文件修改、Git 缺失/超时替身和会话不匹配；删除 `--untracked-files=no` 会使未跟踪文件语义失去证据，删除会话绑定会使 409 断言失败。
+- **适用边界**　当前证据只覆盖本地离线 Git 与 HTTP fixture，不覆盖真实远程仓库、真实 worktree 生命周期、分支管理、并发外部改写或前端展示；普通目录不会被误称为 Git worktree。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

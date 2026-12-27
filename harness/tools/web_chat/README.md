@@ -421,6 +421,31 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
   实际复制内容包含 `session`、`name`、`workspace`、`journal`、`status` 和 `messages` 六行；
   页头会话信息入口点击后复制同一内容，便于把现场发给排查方。
 
+### Git 工作树元数据（只读）
+
+`GET /api/worktree?session_id=<id>` 只读检查当前活动会话目录是否位于 Git 工作树，
+并返回分支、HEAD 和已跟踪文件的 dirty 状态。这个端点不会创建 Git worktree、分支，
+也不会执行任何 Git 写操作；它不能把普通会话目录变成 Git worktree。
+
+成功响应会附带实际活动会话的 `session_id`，字段如下：
+
+```json
+{
+  "session_id": "session-1",
+  "available": true,
+  "mode": "git",
+  "branch": "main",
+  "head": "0123456789abcdef0123456789abcdef01234567",
+  "dirty": false
+}
+```
+
+`mode` 只有三种值：`git` 表示已读取 Git 元数据，`directory` 表示普通目录（此时
+`available=false`、`branch` 和 `head` 为空、`dirty=false`），`unavailable` 表示 Git
+命令缺失、超时或元数据读取失败。`unavailable` 可带短 `reason`；未跟踪文件被排除，
+不会单独把仓库标记为 dirty。请求的 `session_id` 与当前活动会话不一致时返回 HTTP 409
+和 `code=session_mismatch`，响应只包含会话标识，不包含绝对路径。
+
 ## 供应商与模型
 
 页头 ⚙ 打开配置面板。首次启动默认供应商为 `OpenCode Go`，其地址与模型取适配器默认配置：

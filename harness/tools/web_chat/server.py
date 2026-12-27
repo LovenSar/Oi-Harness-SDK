@@ -7,6 +7,7 @@ Routes:
   GET  /api/trajectory  read-only run/turn/tool projection from the journal
   GET  /api/queue     queued and steer messages for the session
   GET  /api/session/recovery  interrupted / reconciliation state
+  GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
@@ -68,6 +69,7 @@ from .subagents import (
 )
 from .tools import FileConflictError, WebToolExecutor
 from .jobs import JOB_TOOL_SPEC
+from .worktree import inspect_worktree
 
 WEB_TOOL_SPECS = {
     "bash": TOOL_SPECS["bash"],
@@ -1943,6 +1945,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/session/recovery":
             self._json(self.session.recovery_state())
+            return
+        if path == "/api/worktree":
+            query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            requested_session = str((query.get("session_id") or [""])[0])
+            payload, status = self._file_request(
+                requested_session,
+                lambda current: inspect_worktree(current.workspace))
+            self._json(payload, status)
             return
         if path == "/api/sessions":
             self._json(self.manager.snapshot())
