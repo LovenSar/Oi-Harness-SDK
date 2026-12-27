@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from oi_core.contracts import ModelResponse, PromptProfile
+from oi_core.contracts import ModelResponse, PromptProfile, ToolCall, ToolResult
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from oi_core.goal import GoalContractBundle
@@ -21,7 +21,7 @@ from oi_core.intent_contract import IntentSlice
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
 from harness.tools.web_chat.goal_bridge import WebGoalTaskAdapter
-from harness.tools.web_chat.server import ChatSession, EventHub, serve
+from harness.tools.web_chat.server import ChatSession, EventHub, WEB_TOOL_SPECS, serve
 
 
 class _FakeModel:
@@ -365,6 +365,82 @@ class GoalWebContractTests(unittest.TestCase):
                 session.active_run_id = "run-handoff"
                 self.assertTrue(session.stop_run()["ok"])
                 self.assertTrue(target.interrupted)
+            finally:
+                session.close()
+
+    def test_engineer_runtime_enforces_tool_and_path_allowlists(self):
+        class _CapturingExecutor:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, call):
+                self.calls.append(call)
+                return ToolResult(call.id, call.name, "allowed", "completed")
+
+            def execute_with_cancel(self, call, cancel):
+                return self.execute(call)
+
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "workspace").mkdir()
+            (workspace / "workspace" / "a.txt").write_text("ok", encoding="utf-8")
+            (workspace / "secret.txt").write_text("secret", encoding="utf-8")
+            executor = _CapturingExecutor()
+            session = ChatSession(
+                workspace, adapter=_FakeModel(), executor=executor,
+                use_journal=False)
+            try:
+                bridge = WebGoalTaskAdapter(
+                    session, goal_id="goal-web", prompt="engineer prompt",
+                    contract_bundle=self._bundle(),
+                )
+                runtime = bridge.build_runtime(engineer_context="{}")
+                self.assertEqual(set(runtime.tool_specs), {"read_file"})
+                denied = runtime.tools.execute(ToolCall(
+                    "call-denied", "read_file", {"path": "secret.txt"}))
+                self.assertEqual(denied.status, "rejected")
+                self.assertEqual(executor.calls, [])
+                allowed = runtime.tools.execute(ToolCall(
+                    "call-allowed", "read_file", {"path": "workspace/a.txt"}))
+                self.assertEqual(allowed.status, "completed")
+                self.assertEqual([call.id for call in executor.calls], ["call-allowed"])
+            finally:
+                session.close()
+
+    def test_engineer_tool_schema_binding_is_restored_after_runtime(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        with TemporaryDirectory() as tmp:
+            parent = OpenAIChatAdapter(
+                base_url="https://svip.example/v1",
+                model="deepseek-v4.1-flash-1214",
+                api_key="test-only-placeholder",
+                stream=False,
+            )
+            original = set(parent._tool_specs)
+            session = ChatSession(
+                Path(tmp), adapter=parent, executor=_FakeExecutor(),
+                use_journal=False, defer_catalog=True)
+            try:
+                bridge = WebGoalTaskAdapter(
+                    session, goal_id="goal-web", prompt="engineer prompt",
+                    contract_bundle=self._bundle(),
+                )
+                bridge.build_runtime(engineer_context="{}")
+                self.assertEqual(set(parent._tool_specs), {"read_file"})
+                session._restore_runtime_tool_specs()
+                self.assertEqual(set(parent._tool_specs), original)
+            finally:
+                session.close()
+
+    def test_unbound_runtime_keeps_the_public_web_tool_set(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                use_journal=False)
+            try:
+                runtime = session._runtime([])
+                self.assertEqual(set(runtime.tool_specs), set(WEB_TOOL_SPECS))
             finally:
                 session.close()
 

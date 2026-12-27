@@ -1255,3 +1255,13 @@
 - **设计决策**　补充真正`spawn`子进程夹具：持有者进程占用`goal:<session>:<goal>`租约时，第二进程只能得到`False`并不创建任务；持有者释放后，第二进程可以获得租约并正常退出。现有Goal JSON/SQLite不一致仍沿用`needs_reconciliation`与双方代次、状态、checkpoint证据。
 - **消融证据**　去掉运行租约时，同一Goal可被两个进程同时进入`TaskDriver`，测试无法保证旧代次不覆盖新状态；保留后跨进程夹具验证“占用时拒绝、释放后接管”。现有崩溃写入、KeyboardInterrupt、代次冲突和对账证据回归继续作为跨文件不一致的证明，新增跨进程租约测试通过。
 - **适用边界**　这证明同一主机上的进程级互斥和可接管，不证明网络文件系统上的锁语义，也不把Goal JSON与SQLite变成同一事务。SQLite官方文档说明单库同时只有一个写事务，WAL也不提供跨多个数据库文件的原子性；因此跨文件崩溃窗口仍必须闭锁为`needs_reconciliation`，不能自动猜测完成状态。
+
+### 2026-12-28　工程师主运行时是否真的受工具与路径白名单约束
+
+定位　[Web Goal桥接](../../harness/tools/web_chat/goal_bridge.py) · [Web运行时装配](../../harness/tools/web_chat/server.py) · [工具隔离回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　之前的工具和路径白名单只在Web子代理进程Broker生效。带`GoalContractBundle`的主运行时仍装配完整`WEB_TOOL_SPECS`，`WebToolExecutor`也只做工作区边界检查，因此工程师可能看到未列工具，或者读取工作区内未授权文件。
+- **复用与位置取舍**　复用`EngineerTaskEnvelope`、`envelope_path_allowed`和现有Web运行时装配点，在`ChatSession._runtime`构造受限工具规格和执行器包装。不把工程师授权语义写进通用`WebToolExecutor`，普通会话继续使用原执行器。
+- **设计决策**　Bundle模式只向模型暴露Envelope允许的工具。存在路径白名单时额外移除`bash`、`job`和子代理工具，避免通过命令或子进程绕过文件门。执行器在真正触碰委托执行器前再次检查工具名和`read_file`、`write_file`、`list_dir`路径。OpenAI适配器的工具schema只在该beat绑定受限规格，运行收尾后恢复原规格。
+- **消融证据**　移除包装时，`secret.txt`可以进入执行器；保留后未授权路径返回`rejected`且委托执行器没有收到调用，`workspace/a.txt`仍可执行。Bundle runtime只剩`read_file`，普通无Bundle runtime仍保留完整Web工具集。工具隔离定向回归29项、Web与Goal主回归161项（2项跳过、4个子测试）通过，架构检查7/7通过。
+- **适用边界**　这是主运行时的确定性授权门，不证明模型会主动遵守提示词，也不覆盖公共HTTP入口自动生成Envelope、顾问拆分、多工程师并行或真实SVIP越权尝试。路径白名单下有意移除shell和job，因此需要命令执行的工程师任务必须由顾问拆成可审计的文件工具闭环，或另行设计带命令级授权的契约。

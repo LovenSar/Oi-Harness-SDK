@@ -104,6 +104,9 @@ class WebGoalTaskAdapter:
         runtime_adapter = self._handoff_adapter()
         if runtime_adapter is not None:
             runtime_kwargs["adapter"] = runtime_adapter
+        if self.contract_bundle is not None:
+            runtime_kwargs["engineer_envelope"] = (
+                self.contract_bundle.engineer_envelope)
         runtime = self.session._runtime(messages, **runtime_kwargs)
         self._first_beat = False
         self._last_run_id = str(getattr(runtime, "run_id", "") or "")

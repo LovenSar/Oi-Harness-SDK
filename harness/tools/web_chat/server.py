@@ -43,12 +43,14 @@ from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from oi_core.capabilities import DomainCapabilities, default_capabilities
-from oi_core.contracts import PromptProfile
+from oi_core.contracts import PromptProfile, ToolCall, ToolResult
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import GoalContractBundle, GoalController, GoalSpec
-from oi_core.engineer_envelope import BinaryGrade
+from oi_core.engineer_envelope import (
+    BinaryGrade, EngineerTaskEnvelope, envelope_path_allowed,
+)
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -99,6 +101,59 @@ WEB_TOOL_SPECS = {
     "subagent_result": SUBAGENT_RESULT_TOOL_SPEC,
     "subagent_cancel": SUBAGENT_CANCEL_TOOL_SPEC,
 }
+
+_ENGINEER_PATH_BYPASS_TOOLS = frozenset({
+    "bash", "job", "subagent", "subagent_start", "subagent_result",
+    "subagent_cancel",
+})
+
+
+class _EngineerRuntimeExecutor:
+    """Apply one trusted EngineerTaskEnvelope before touching the real executor."""
+
+    _PATH_TOOLS = frozenset({"read_file", "write_file", "list_dir"})
+
+    def __init__(self, delegate: Any, envelope: EngineerTaskEnvelope,
+                 workspace: str) -> None:
+        self._delegate = delegate
+        self._envelope = envelope
+        self._workspace = workspace
+
+    def _rejection(self, call: ToolCall, reason: str) -> ToolResult:
+        return ToolResult(
+            call_id=call.id, name=call.name, output="", status="rejected",
+            error=reason,
+        )
+
+    def _check(self, call: ToolCall) -> ToolResult | None:
+        if call.name not in self._envelope.tool_allowlist:
+            return self._rejection(call, "tool is outside the engineer allowlist")
+        if call.name in self._PATH_TOOLS:
+            path = call.arguments.get("path")
+            if (not isinstance(path, str)
+                    or not envelope_path_allowed(
+                        self._envelope, self._workspace, path)):
+                return self._rejection(
+                    call, "tool path is outside the engineer allowlist")
+        return None
+
+    def execute(self, call: ToolCall) -> ToolResult:
+        rejected = self._check(call)
+        if rejected is not None:
+            return rejected
+        return self._delegate.execute(call)
+
+    def execute_with_cancel(self, call: ToolCall, cancel: Any) -> ToolResult:
+        rejected = self._check(call)
+        if rejected is not None:
+            return rejected
+        method = getattr(self._delegate, "execute_with_cancel", None)
+        if callable(method):
+            return method(call, cancel)
+        return self._delegate.execute(call)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._delegate, name)
 
 def build_system_prompt(*, windows: bool | None = None) -> str:
     """Assemble the default prompt from the host facts instead of hardcoding an OS."""
@@ -517,6 +572,7 @@ class ChatSession:
         # One Goal engineer beat may bind a different adapter. Hooks and
         # cancellation must observe that adapter while the run is live.
         self._active_runtime_adapter: Any | None = None
+        self._active_runtime_tool_restore: tuple[Any, dict[str, Any]] | None = None
         self._reconcile_goal_projection()
         self._attach_log_handler()
         if self.store is not None:
@@ -1159,6 +1215,7 @@ class ChatSession:
                 })
             finally:
                 with self.lock:
+                    self._restore_runtime_tool_specs()
                     self.busy = False
                     self._run_started = 0.0
                     self._active_runtime_adapter = None
@@ -2128,9 +2185,29 @@ class ChatSession:
                  start_messages: Any = (), policy: Any = None,
                  start_input_id: str | None = None, skills=(),
                  request_budget: Any = None,
-                 adapter: Any | None = None) -> AgentRuntime:
+                 adapter: Any | None = None,
+                 engineer_envelope: EngineerTaskEnvelope | None = None) -> AgentRuntime:
         runtime_adapter = adapter if adapter is not None else self.adapter
         self._active_runtime_adapter = runtime_adapter
+        runtime_executor = self.executor
+        runtime_tool_specs = self._runtime_tool_specs
+        if engineer_envelope is not None:
+            if not isinstance(engineer_envelope, EngineerTaskEnvelope):
+                raise TypeError("engineer_envelope must be an EngineerTaskEnvelope")
+            allowed = set(engineer_envelope.tool_allowlist)
+            if engineer_envelope.path_allowlist:
+                allowed.difference_update(_ENGINEER_PATH_BYPASS_TOOLS)
+            runtime_tool_specs = {
+                name: spec for name, spec in self._runtime_tool_specs.items()
+                if name in allowed
+            }
+            runtime_executor = _EngineerRuntimeExecutor(
+                self.executor, engineer_envelope, str(self.workspace))
+            set_tool_specs = getattr(runtime_adapter, "set_tool_specs", None)
+            if callable(set_tool_specs):
+                previous = dict(getattr(runtime_adapter, "_tool_specs", {}) or {})
+                set_tool_specs(runtime_tool_specs)
+                self._active_runtime_tool_restore = (runtime_adapter, previous)
         runtime_model_capabilities = self.capabilities
         runtime_context_window = self.context_window
         runtime_compact_budget = self.compact_budget
@@ -2161,8 +2238,8 @@ class ChatSession:
             deadline = time.monotonic() + max(
                 0.0, self.run_deadline_epoch - time.time())
         return AgentRuntime(
-            runtime_adapter, self.executor, messages,
-            tool_specs=self._runtime_tool_specs, skills=skills,
+            runtime_adapter, runtime_executor, messages,
+            tool_specs=runtime_tool_specs, skills=skills,
             capabilities=self._domain_capabilities(),
             hooks=hooks,
             session_id=self.session_id,
@@ -2187,6 +2264,16 @@ class ChatSession:
                 runtime_adapter.complete,
                 complete_with_context=runtime_adapter.complete_with_context),
         )
+
+    def _restore_runtime_tool_specs(self) -> None:
+        binding = self._active_runtime_tool_restore
+        self._active_runtime_tool_restore = None
+        if binding is None:
+            return
+        adapter, previous = binding
+        restore = getattr(adapter, "set_tool_specs", None)
+        if callable(restore):
+            restore(previous)
 
     def _run_once(self, user_text: str, input_id: str = "", skills=()) -> None:
         log_context_token = SESSION_LOG_CONTEXT.set(self.session_id)
@@ -2278,6 +2365,7 @@ class ChatSession:
                     pass
                 self._cancel_jobs()
                 with self.lock:
+                    self._restore_runtime_tool_specs()
                     self.busy = False
                     self._run_started = 0.0
                     self._active_runtime_adapter = None
@@ -2545,6 +2633,7 @@ class ChatSession:
             return {"error": f"{type(exc).__name__}: {exc}"}
         finally:
             with self.lock:
+                self._restore_runtime_tool_specs()
                 self.busy = False
             self.hub.publish("state", busy=False, status=self.status,
                              messages=len(self.messages))
