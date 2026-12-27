@@ -1137,6 +1137,12 @@ class PageTests(unittest.TestCase):
                        'id="file-tree"', 'id="file-editor"', '/api/files', '/api/file'):
             self.assertIn(marker, PAGE)
 
+    def test_page_projects_goal_state_and_recovery_events(self):
+        for marker in ('id="goal-status"', 'renderGoalState', 'goal_state',
+                       'goal_runner_result', 'goal_recovery_result',
+                       'budget_exceeded', 'needs_reconciliation'):
+            self.assertIn(marker, PAGE)
+
     def test_page_restores_full_history_without_dropping_raw_parts(self):
         for marker in ("/api/history", "loadFullHistory", "renderHistory",
                        "reasoning_content", "tool_calls", "historyToolCall",

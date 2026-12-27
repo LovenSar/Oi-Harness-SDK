@@ -1016,3 +1016,13 @@
 - **预算消融**　同一夹具把`max_tokens`降为512后，5/5进入`budget_exceeded/model_tokens`，说明预算已实际传入runtime并被内核阻止继续执行。该批次摘要在`_temp/web-goal-svip-deepseek-v4.1-flash-1214-20261228-041100/summary.json`。
 - **设计结论**　Web Goal、SQLite task、真实SVIP和Token预算已经形成一条可观测链路。`paused/awaiting_verification`是有意保留的安全边界，不能把它计作任务完成率。
 - **适用边界**　本次任务没有工具调用，没有验证工程师权限投影、确定性验收器、跨进程恢复或上下文接管。真实SVIP证据保存于`_temp`，不进入提交。
+
+### 2026-12-28　前端是否能反映真实Goal控制面状态
+
+定位　[Web页面](../../harness/tools/web_chat/page.py) · [页面回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　后端已经发出`goal_state`、`goal_runner_result`、恢复结果和预算状态，但页面只消费通用运行事件，顶部状态、状态JSON和日志面板看不到Goal阶段与原因。
+- **复用与位置取舍**　复用现有EventSource、事件列表和状态JSON，只增加一个Goal状态投影函数和顶部状态徽标，不新建第二条SSE连接或独立前端状态机。
+- **设计决策**　页面消费Goal状态、恢复结果、租约忙、预算超限和对账事件。徽标标题保留目标、阶段、原因和可恢复性，状态JSON同步保存Goal投影，事件列表保留原始事件摘要。
+- **消融证据**　移除`renderGoalState`时，真实Goal事件仍可到达浏览器但无法在顶部或状态JSON呈现。保留后，页面源码回归命中全部Goal事件标记，Web页面和Goal接口测试共106项通过，2项跳过，4个子测试通过。
+- **适用边界**　本次只验证页面的事件投影和源码契约，没有替代真实浏览器布局测试，也没有实现Goal操作按钮或工程师权限可视化。浏览器端仍需用真实SSE和窄屏布局继续验证。

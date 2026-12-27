@@ -30,6 +30,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
     </button>
     <button id="settings-btn" class="icon" title="供应商与模型" aria-label="供应商与模型">⚙</button>
     <span class="status" id="status">idle</span>
+    <span class="status goal-status" id="goal-status" hidden></span>
   </div>
 </header>
 <div id="target-popover" class="popover" hidden aria-label="进程与 worker">
@@ -214,6 +215,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
 const chat = document.getElementById('chat');
 const empty = document.getElementById('chat-empty');
 const statusEl = document.getElementById('status');
+const goalStatusEl = document.getElementById('goal-status');
 const metaEl = document.getElementById('meta');
 const eventsPane = document.getElementById('event-list');
 const stateEl = document.getElementById('state-json');
@@ -241,6 +243,7 @@ const reconcileClose = document.getElementById('reconcile-close');
 let queueData = {queue: [], steers: []};
 let queueState = {code: 'empty', reason: '', detail: '', can_start: false};
 let recoveryData = {kind: 'none', operations: []};
+let goalState = null;
 let busy = false;
 let stopping = false;
 let toolCards = {};
@@ -1579,6 +1582,7 @@ async function refresh(options) {
       + ' · 压缩预算 ' + (data.compact_budget_tokens ?? '未知');
     renderLastRun(data.last_run);
     applySnapshotStatus(data.busy, data.status);
+    renderGoalState(data.goal);
     if (data.busy && data.live && typeof data.live === 'object') {
       const liveSpeed = Number(data.live.tok_per_s);
       const liveTokens = Number(data.live.est_tokens);
@@ -1598,6 +1602,7 @@ async function refresh(options) {
       reasoning_effort: data.reasoning_effort, journal: data.journal,
       default_model: data.default_model, store_status: data.store_status,
       queue_state: data.queue_state, recovery: data.recovery,
+      goal: data.goal,
       usage: data.usage, live: data.live,
       last_run: data.last_run,
       pending_approvals: data.pending_approvals
@@ -1763,6 +1768,28 @@ function applyRecovery(data) {
     recoveryEl.classList.add('hidden');
     if (reconcileModal) reconcileModal.classList.add('hidden');
   }
+}
+function renderGoalState(goal) {
+  goalState = goal && typeof goal === 'object' ? goal : null;
+  if (!goalStatusEl) return;
+  if (!goalState || !goalState.goal_id) {
+    goalStatusEl.hidden = true;
+    goalStatusEl.textContent = '';
+    goalStatusEl.title = '';
+    return;
+  }
+  const status = String(goalState.status || 'unknown');
+  const phase = String(goalState.phase || '');
+  const reason = String(goalState.reason || '');
+  goalStatusEl.hidden = false;
+  goalStatusEl.textContent = 'Goal · ' + status;
+  goalStatusEl.title = [
+    goalState.objective || '',
+    phase ? '阶段：' + phase : '',
+    reason ? '原因：' + reason : '',
+    goalState.can_resume ? '可继续' : '不可继续',
+  ].filter(Boolean).join(' · ');
+  goalStatusEl.className = 'status goal-status goal-' + status.replace(/[^a-z0-9_-]/gi, '_');
 }
 async function recoverSession() {
   if (recoveryAction.dataset.action === 'reconcile') {
@@ -2151,7 +2178,29 @@ function onEvent(event) {
     });
     return;
   }
-  if (kind === 'user_message') { addUser(data.text); }
+  if (kind === 'goal_state') {
+    renderGoalState(data.goal);
+    addEvent('goal_state', data.goal?.status || '', {
+      goal_id: data.goal?.goal_id, phase: data.goal?.phase,
+      reason: data.goal?.reason, can_resume: data.goal?.can_resume,
+    }, data.ts);
+  }
+  else if (kind === 'goal_runner_result') {
+    renderGoalState(data.goal);
+    addEvent('goal_runner_result', data.result?.status || '', data.result || {}, data.ts);
+  }
+  else if (kind === 'goal_recovery_result') {
+    renderGoalState(data.goal);
+    addEvent('goal_recovery_result', data.ok ? 'ok' : 'failed', {
+      error: data.error, recovery: data.recovery,
+    }, data.ts);
+  }
+  else if (kind === 'budget_exceeded' || kind === 'needs_reconciliation'
+      || kind === 'goal_lease_busy') {
+    renderGoalState(data.goal);
+    addEvent(kind, data.reason || '', {goal: data.goal}, data.ts);
+  }
+  else if (kind === 'user_message') { addUser(data.text); }
   else if (kind === 'token') {
     if (data.message_id && draftId !== data.message_id) {
       retractDraft(draftId);
