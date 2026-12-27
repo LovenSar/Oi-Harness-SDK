@@ -515,4 +515,13 @@
 - **消融证据**　Node 回归用 p1→p2 的两个模型列表触发事件，断言 active provider、当前模型、选择器和事件面板同时切换；删除 active 更新会使跨供应商断言失败。
 - **适用边界**　只覆盖已有 provider 列表和离线事件顺序；事件到达前 provider 列表尚未加载时不会强行改写 active，不覆盖网络重连或真实浏览器布局。
 
+### 2026-12-27　运行结束后实时计时是否归零？
+
+定位　[Web会话服务](../../harness/tools/web_chat/server.py) · [单轮回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　运行开始时记录的 `_run_started` 没有在统一收尾处清零，结束后的 `snapshot.live.run_seconds` 会继续增长，页面状态 JSON 因此保留过期的运行时长。
+- **设计决策**　在已有 `finally` 收尾锁内和 `busy=False` 一起清零，不改变 `last_run.seconds` 或轨迹中的历史耗时。
+- **消融证据**　单轮 FakeModel 回归在 `run_finished` 后读取快照并断言 `live.run_seconds == 0.0`；删除清零会使断言回到持续增长的非零值。
+- **适用边界**　只覆盖单进程正常收尾，不覆盖进程被强制终止、系统时钟异常或新队列任务紧接启动的跨运行观测。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)

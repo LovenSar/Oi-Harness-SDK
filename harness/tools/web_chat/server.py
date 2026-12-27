@@ -1242,6 +1242,7 @@ class ChatSession:
             self._cancel_jobs()
             with self.lock:
                 self.busy = False
+                self._run_started = 0.0
             if input_id and self.store is not None:
                 try:
                     record = self.store.get_session_input(self.session_id, input_id)

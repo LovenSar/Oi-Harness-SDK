@@ -974,6 +974,7 @@ class SessionTests(unittest.TestCase):
                 finished = [event for event in events
                             if event["kind"] == "run_finished"][-1]
                 self.assertEqual(finished["status"], "completed")
+                self.assertEqual(session.snapshot()["live"]["run_seconds"], 0.0)
             finally:
                 session.close()
 
