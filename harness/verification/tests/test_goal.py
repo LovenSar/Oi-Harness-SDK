@@ -8,8 +8,8 @@ import threading
 import pytest
 
 from oi_core import (
-    ContextHandoff, GoalAdapter, GoalContractBundle, GoalController, GoalDecision,
-    GoalSpec,
+    BinaryGrade, BinaryScore, ContextHandoff, GoalAdapter, GoalContractBundle,
+    GoalController, GoalDecision, GoalSpec,
 )
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from oi_core.intent_contract import IntentSlice
@@ -48,13 +48,14 @@ class _ScriptedAdapter:
 
 
 def _contract_bundle(*, goal_id: str = "goal-1", generation: int = 2,
-                     handoff: bool = False) -> GoalContractBundle:
+                     handoff: bool = False, status: str = "active") -> GoalContractBundle:
     intent = IntentSlice(
         intent_id="intent-1", parent_goal_id=goal_id,
         parent_intent_hash="a" * 64, step_id="step-A",
         objective="只读取授权文件", authorization_scope=("workspace/a.txt",),
         prohibitions=("read unauthorized paths",), acceptance="file exists",
-        status="active", generation=generation,
+        status=status, evidence_refs=(("intent_verified",) if status == "verified" else ()),
+        generation=generation,
     )
     envelope = EngineerTaskEnvelope(
         task_id="task-A", goal_id=goal_id, generation=generation,
@@ -491,3 +492,62 @@ def test_contract_bound_goal_rejects_adapter_without_engineer_context(tmp_path: 
     result = controller.run()
     assert result["status"] == "failed"
     assert result["reason"] == "adapter_error"
+
+
+def _accepted_grade(bundle: GoalContractBundle) -> BinaryGrade:
+    return BinaryGrade.from_envelope(
+        bundle.engineer_envelope,
+        (BinaryScore("exists", 1, ("tool_success",)),),
+        "automated_check",
+    )
+
+
+def test_contract_bound_goal_requires_binary_grade_and_verified_intent(tmp_path: Path):
+    bundle = _contract_bundle(status="verified")
+    adapter = _EngineerContextAdapter()
+    adapter.decisions = [
+        GoalDecision(True, "completed", verified=True),
+    ]
+    result = GoalController(
+        tmp_path / "grade-required.json", _spec(contract_bundle=bundle), adapter,
+    ).run()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "binary_grade_required"
+
+
+def test_contract_bound_goal_accepts_grade_and_persists_it(tmp_path: Path):
+    bundle = _contract_bundle(status="verified")
+    grade = _accepted_grade(bundle)
+
+    class _GradedAdapter(_EngineerContextAdapter):
+        def __init__(self):
+            super().__init__()
+            self.decisions = [GoalDecision(
+                True, "completed", verified=True, binary_grade=grade,
+            )]
+
+    path = tmp_path / "grade-accepted.json"
+    result = GoalController(path, _spec(contract_bundle=bundle), _GradedAdapter()).run()
+    assert result["status"] == "completed"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["last_grade"]["status"] == "accepted"
+    restored = GoalController(path, _spec(contract_bundle=bundle), _GradedAdapter()).load_state()
+    assert restored.last_grade == grade
+
+
+def test_rejected_binary_grade_cannot_complete_goal(tmp_path: Path):
+    bundle = _contract_bundle(status="verified")
+    rejected = BinaryGrade.from_envelope(
+        bundle.engineer_envelope,
+        (BinaryScore("exists", 0, ()),),
+        "automated_check",
+    )
+    adapter = _EngineerContextAdapter()
+    adapter.decisions = [GoalDecision(
+        True, "completed", verified=True, binary_grade=rejected,
+    )]
+    result = GoalController(
+        tmp_path / "grade-rejected.json", _spec(contract_bundle=bundle), adapter,
+    ).run()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "binary_grade_rejected"

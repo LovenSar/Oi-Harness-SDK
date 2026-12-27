@@ -1096,3 +1096,13 @@
 - **设计决策**　`GoalSpec.contract_bundle`在装配时验证Goal、代次和交接哈希。显式声明`engineer_context`参数的适配器才会收到只含意图投影、工具/路径白名单、Binary Rubric和交接公共元数据的上下文，旧适配器继续使用原有Goal上下文。
 - **消融证据**　不提供bundle时旧Goal测试保持通过。提供bundle后，授权范围和Rubric能进入工程师投影，`RAW_TOOL_OUTPUT`与`cache_handle`不会进入投影，目标或代次不一致以及交接意图哈希不一致都会在装配阶段失败。Bundle模式不给适配器完整`goal_context`，不接受`engineer_context`的旧适配器会fail closed。Goal与契约定向回归119项通过，20个子测试通过，架构检查7/7通过。
 - **适用边界**　这一步只完成契约绑定和稀疏投影，尚未让Web自动生成Envelope，也未接入Astra/Fable并行工程师、BinaryGrade落账、80%压缩触发或Provider缓存句柄复用。真实SVIP只证明现有Web Goal链路，不能把本步写成多工程师能力。
+
+### 2026-12-28　Binary Grade能否成为Goal完成门
+
+定位　[GoalController](../../harness/src/oi_core/goal.py) · [BinaryGrade契约](../../harness/src/oi_core/engineer_envelope.py) · [Goal回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　请求结束、工具返回或模型自述都不能单独证明小闭环已经满足验收。只依赖`GoalDecision.verified`会把执行结果误当成验收结果。
+- **复用与位置取舍**　复用`BinaryGrade.from_envelope`的全量Rubric覆盖、证据门和哈希校验，不新建第二套评分状态机。GoalState只保存受控的`last_grade`，不保存原始工具输出。
+- **设计决策**　契约模式下，Grade必须与当前Envelope的task、Goal、代次、Rubric哈希完全一致。`accepted`之外的Grade进入`needs_reconciliation`。即使Grade accepted，IntentSlice还必须是`verified`、有证据且没有未解决项，Goal才允许从completed请求写入completed。
+- **消融证据**　删除Grade时，同一verified IntentSlice只能停在`needs_reconciliation/binary_grade_required`。注入全量证据的确定性Grade后，Goal完成并可恢复`last_grade`。rejected Grade不能完成。Goal定向回归30项通过，20个子测试的契约回归保持通过。
+- **适用边界**　当前Grade仍由可信适配器或确定性验证器注入，Web HTTP入口尚未自动生成Grade。模型自评、普通文本响应和单次工具成功都不会被自动升级为accepted。跨文件Goal JSON与SQLite的原子一致性仍依赖现有对账机制。

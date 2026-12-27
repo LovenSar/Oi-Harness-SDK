@@ -17,7 +17,7 @@ import inspect
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
 from .context_handoff import ContextHandoff
-from .engineer_envelope import EngineerTaskEnvelope
+from .engineer_envelope import BinaryGrade, EngineerTaskEnvelope
 from .intent_contract import IntentSlice
 
 
@@ -281,6 +281,7 @@ class GoalState:
     handoff_id: str = ""
     task_id: str = ""
     task_generation: int | None = None
+    last_grade: BinaryGrade | None = None
 
     def __post_init__(self) -> None:
         if self.status not in _ALLOWED_STATUSES:
@@ -313,6 +314,8 @@ class GoalState:
             raise ValueError("task_generation must be a positive integer or None")
         if bool(self.task_id) != (self.task_generation is not None):
             raise ValueError("task_id and task_generation must be bound together")
+        if self.last_grade is not None and not isinstance(self.last_grade, BinaryGrade):
+            raise TypeError("last_grade must be a BinaryGrade or None")
 
     def to_dict(self) -> dict[str, Any]:
         """只导出受限快照字段，避免把 raw output 写入状态文件。"""
@@ -337,6 +340,7 @@ class GoalState:
             "handoff_id": self.handoff_id,
             "task_id": self.task_id,
             "task_generation": self.task_generation,
+            "last_grade": None if self.last_grade is None else self.last_grade.to_dict(),
         }
 
     @classmethod
@@ -352,6 +356,7 @@ class GoalState:
         allowed_fields = required_fields | {
             "revision", "intent_hash", "envelope_hash", "handoff_id",
             "task_id", "task_generation",
+            "last_grade",
         }
         if (not required_fields.issubset(payload)
                 or not set(payload).issubset(allowed_fields)):
@@ -377,6 +382,8 @@ class GoalState:
             handoff_id=payload.get("handoff_id", ""),
             task_id=payload.get("task_id", ""),
             task_generation=payload.get("task_generation"),
+            last_grade=(None if payload.get("last_grade") is None
+                        else BinaryGrade.from_dict(payload["last_grade"])),
         )
 
 
@@ -394,9 +401,12 @@ class GoalDecision:
     evidence_refs: tuple[str, ...] = ()
     checkpoint_ref: str = ""
     failure: bool = False
+    binary_grade: BinaryGrade | None = None
 
     def __post_init__(self) -> None:
         self.evidence_refs = _refs(self.evidence_refs)
+        if self.binary_grade is not None and not isinstance(self.binary_grade, BinaryGrade):
+            raise TypeError("binary_grade must be a BinaryGrade or None")
 
 
 @runtime_checkable
@@ -503,6 +513,13 @@ class GoalController:
                     or (self.spec.envelope_hash and state.envelope_hash != self.spec.envelope_hash)
                     or (self.spec.handoff_id and state.handoff_id != self.spec.handoff_id)):
                 raise ValueError("corrupt goal state: spec does not match snapshot")
+            if state.last_grade is not None:
+                try:
+                    self._validate_grade(state.last_grade)
+                except Exception as exc:
+                    raise ValueError(
+                        "corrupt goal state: binary grade does not match contract"
+                    ) from exc
             self._state = state
             return state
 
@@ -672,9 +689,44 @@ class GoalController:
                     )
         return tuple(merged)
 
+    def _validate_grade(self, grade: BinaryGrade) -> None:
+        bundle = self.contract_bundle
+        if bundle is None:
+            raise ValueError("binary grade requires a contract_bundle")
+        expected = BinaryGrade.from_envelope(
+            bundle.engineer_envelope, grade.item_scores, grade.authority,
+        )
+        if grade.to_dict() != expected.to_dict():
+            raise ValueError("binary grade does not match the current envelope")
+        if grade.task_id != bundle.engineer_envelope.task_id:
+            raise ValueError("binary grade task_id does not match the envelope")
+        if grade.goal_id != self.spec.goal_id:
+            raise ValueError("binary grade goal_id does not match the Goal")
+        if grade.generation != bundle.intent_slice.generation:
+            raise ValueError("binary grade generation does not match the intent")
+
     def _apply_decision(self, decision: GoalDecision) -> bool:
         state = self._require_state()
         status = self._status_value(decision.status)
+        if decision.binary_grade is not None:
+            try:
+                self._validate_grade(decision.binary_grade)
+            except Exception:
+                state.status = "needs_reconciliation"
+                state.reason = "binary_grade_mismatch"
+                return True
+            state.last_grade = decision.binary_grade
+            state.evidence_refs = self._merge_refs(
+                state.evidence_refs, decision.binary_grade.evidence_refs,
+            )
+            if decision.binary_grade.status == "needs_reconciliation":
+                state.status = "needs_reconciliation"
+                state.reason = "binary_grade_needs_reconciliation"
+                return True
+            if decision.binary_grade.status == "rejected":
+                state.status = "needs_reconciliation"
+                state.reason = "binary_grade_rejected"
+                return True
         state.phase = decision.phase or state.phase
         state.next_action = decision.next_action or state.next_action
         state.checkpoint_ref = decision.checkpoint_ref or state.checkpoint_ref
@@ -695,6 +747,16 @@ class GoalController:
         if status in _PAUSE_STATUSES:
             state.status = status
             return True
+        if self.contract_bundle is not None and decision.verified:
+            intent = self.contract_bundle.intent_slice
+            if (decision.binary_grade is None
+                    or decision.binary_grade.status != "accepted"
+                    or intent.status != "verified"
+                    or not intent.evidence_refs
+                    or intent.unresolved):
+                state.status = "needs_reconciliation"
+                state.reason = "binary_grade_required"
+                return True
         if decision.failure and state.failure_count >= self.spec.max_failures:
             state.status = "failed"
             state.reason = "failure_limit"
