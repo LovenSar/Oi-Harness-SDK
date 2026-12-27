@@ -719,4 +719,12 @@
 - **消融证据**　跨实例回归先运行一轮并落盘2个Token，再用新的GoalController恢复，适配器构造时观测到 `tokens_used == 2`，不会从0开始；Goal与DurableGoal回归73项通过，架构检查7/7通过。
 - **适用边界**　恢复依赖Checkpoint存在且可解析，缺失或非法预算字段按安全默认处理；仍不覆盖外部Provider账单与本地账本之间的费用核对。
 
+### 2026-12-28　SVIP配置能否沿着Web Chat真实入口完成一次请求？
+
+定位　[Web在线探针](_temp/svip-web-online-probe.json) · [ChatSession](../../harness/tools/web_chat/server.py)
+
+- **原始问题**　底层适配器的单请求成功还不能证明Web会话装配、后台线程、状态收尾和事件游标都使用了同一套SVIP配置。
+- **消融证据**　通过进程环境注入三项SVIP变量，`ChatSession` 自动装配端点和模型，`start_run` 接受请求并完成一次真实会话。结果为 `status=completed`，模型输入Token 1714、输出Token 2，模型阶段约2.839秒，总墙钟约4.525秒，事件游标正常产生。
+- **适用边界**　这是一次最小文本请求，未覆盖真实工具调用、长Goal、多轮压缩或网络抖动；探针文件只保留安全汇总，不含凭据和原始密钥。
+
 [附录D　术语表](D-术语表.md) · [返回目录](../README.md)
