@@ -248,6 +248,26 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_verifier_is_required_for_completed_status(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_verifier=lambda result: {
+                    "verified": True, "evidence_refs": ["host:response:1"],
+                })
+            try:
+                self.assertTrue(session.goal_action({
+                    "action": "start", "objective": "objective",
+                    "acceptance": "acceptance",
+                })["ok"])
+                _wait_idle(session)
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "completed")
+                self.assertEqual(goal["evidence_refs"], ["host:response:1"])
+                self.assertFalse(goal["can_resume"])
+            finally:
+                session.close()
+
     def test_goal_start_reports_a_busy_durable_lease_without_running_adapter(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

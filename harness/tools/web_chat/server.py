@@ -325,6 +325,7 @@ class ChatSession:
                  run_deadline_epoch: float | None = None,
                  domain: str | None = None,
                  prompt_profile: PromptProfile | None = None,
+                 goal_verifier: Any | None = None,
                  on_model_change: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -338,7 +339,10 @@ class ChatSession:
         self._on_model_change = on_model_change
         if prompt_profile is not None and not isinstance(prompt_profile, PromptProfile):
             raise TypeError("prompt_profile must be a PromptProfile or None")
+        if goal_verifier is not None and not callable(goal_verifier):
+            raise TypeError("goal_verifier must be callable or None")
         self.prompt_profile = prompt_profile
+        self.goal_verifier = goal_verifier
         svip = resolve_svip_config() if adapter is None else {
             "base_url": "", "model": "", "api_key": "", "source": "none",
         }
@@ -955,6 +959,7 @@ class ChatSession:
                 reason=reason, can_resume=can_resume,
                 beat_count=int(result.get("beat_count") or self._goal.get("beat_count") or 0),
                 checkpoint_ref=str(result.get("checkpoint_ref") or self._goal.get("checkpoint_ref") or ""),
+                evidence_refs=[str(item) for item in result.get("evidence_refs") or []],
                 task_id=str(result.get("task_id") or self._goal.get("task_id") or ""),
                 task_status=str(result.get("task_status") or self._goal.get("task_status") or ""),
                 task_generation=(

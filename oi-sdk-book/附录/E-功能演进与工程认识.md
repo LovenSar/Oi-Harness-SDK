@@ -1076,3 +1076,13 @@
 - **设计决策**　新进程读取Durable状态和task代次，若它们不落后于UI投影，就同步beat、checkpoint、task id、task状态和task generation。task进入`needs_reconciliation`时，UI直接显示对账状态。Durable状态损坏或目标不一致时保持原投影并等待显式恢复。
 - **消融证据**　先完成真实桥接，再故意把`goal.json`改回零步和空task字段。新ChatSession启动后能从`goal-state.json`与SQLite恢复beat=1、task generation=1和task状态。相关Goal、Web和持久化回归共84项通过，架构检查7/7通过。
 - **适用边界**　这解决的是启动后的投影修复，不是两个文件的同事务写入。若Durable状态本身写失败，仍由SDK的`needs_reconciliation`闭锁处理，Web层不能自动猜测缺失证据。
+
+### 2026-12-28　Goal何时才允许从paused进入completed
+
+定位　[Web Goal验收桥接](../../harness/tools/web_chat/goal_bridge.py) · [验收回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　真实SVIP和工具调用完成后，模型运行状态只能说明请求结束，不能说明用户验收标准已经满足。若直接映射completed，会把模型自述当作证据。
+- **复用与位置取舍**　复用`GoalDecision`的`verified`和`evidence_refs`字段，在Web桥接处增加可选`goal_verifier`注入。不新增评分状态机，不从模型文本猜测验收结果。
+- **设计决策**　没有验收器或验收器没有返回明确证据时，Goal保持`paused/awaiting_verification`。只有验收器返回`verified=true`且至少一个证据引用时，才写入`completed`和证据引用。验收器异常按未验证处理。
+- **消融证据**　移除验收器时Fake runtime保持paused。注入确定性验收器后同一运行进入completed，并把`host:response:1`写入Goal证据。Goal、Web和持久化回归共85项通过，架构检查7/7通过。
+- **适用边界**　当前Web HTTP入口没有自动生成验收器，真实SVIP工具批次仍按未验证处理。后续应把Binary Grading和文件哈希、测试命令回执等确定性证据接入该注入点。

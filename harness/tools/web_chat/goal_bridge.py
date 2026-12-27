@@ -101,6 +101,29 @@ class WebGoalTaskAdapter:
             seconds=seconds,
         )
         if status == RunStatus.COMPLETED.value:
+            verifier = getattr(self.session, "goal_verifier", None)
+            verdict: Any = None
+            if callable(verifier):
+                try:
+                    verdict = verifier(result)
+                except Exception:
+                    verdict = None
+            verified = False
+            evidence_refs: tuple[str, ...] = ()
+            if isinstance(verdict, Mapping):
+                verified = verdict.get("verified") is True
+                raw_refs = verdict.get("evidence_refs")
+                if isinstance(raw_refs, (list, tuple)):
+                    evidence_refs = tuple(
+                        item for item in raw_refs
+                        if isinstance(item, str) and item.strip())
+            elif verdict is True:
+                verified = True
+            if verified and evidence_refs:
+                return GoalDecision(
+                    stop=True, status="completed", phase="done",
+                    next_action="", reason="verified", progress=turns > 0,
+                    verified=True, evidence_refs=evidence_refs)
             return GoalDecision(
                 stop=True, status="paused", phase="verification",
                 next_action="verify", reason="awaiting_verification",
