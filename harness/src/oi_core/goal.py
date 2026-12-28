@@ -147,6 +147,23 @@ class GoalContractBundle:
         }
         if self.context_handoff is not None:
             handoff = self.context_handoff
+            engineer_context_payload = {
+                "intent_hash": self.intent_slice.intent_hash,
+                "generation": self.intent_slice.generation,
+                "step_id": self.intent_slice.step_id,
+                "checkpoint_ref": self.intent_slice.checkpoint_ref,
+                "next_action": self.intent_slice.next_action,
+                "source_context_digest_sha256": handoff.context_digest_sha256,
+            }
+            engineer_context_digest_text = (
+                "[ENGINEER CONTEXT HANDOFF] "
+                + json.dumps(
+                    engineer_context_payload,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            )
             payload["handoff"] = {
                 "handoff_id": handoff.handoff_id,
                 "source_provider": handoff.source_provider,
@@ -156,6 +173,12 @@ class GoalContractBundle:
                 "source_generation": handoff.source_generation,
                 "sparse_intent_hash": handoff.sparse_intent_hash,
                 "context_digest_sha256": handoff.context_digest_sha256,
+                "source_context_digest_sha256": handoff.context_digest_sha256,
+                "engineer_context_digest_text": engineer_context_digest_text,
+                "engineer_context_digest_sha256": hashlib.sha256(
+                    engineer_context_digest_text.encode("utf-8")
+                ).hexdigest(),
+                "engineer_context_digest_chars": len(engineer_context_digest_text),
                 "handoff_mode": handoff.handoff_mode,
                 "cached_input_tokens": handoff.cached_input_tokens,
                 "uncached_input_tokens": handoff.uncached_input_tokens,
@@ -164,9 +187,6 @@ class GoalContractBundle:
                 "threshold_ratio": handoff.threshold_ratio,
                 "reason": handoff.reason,
             }
-            if handoff.context_digest_text:
-                payload["handoff"]["context_digest_text"] = (
-                    handoff.context_digest_text)
         return payload
 
 

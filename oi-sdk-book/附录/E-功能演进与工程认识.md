@@ -1727,3 +1727,12 @@
 - **最小方案**　复用现有`context_compacted`事件、`GoalController`、`WebGoalTaskAdapter`和Runtime接管路径，不新增第二个压缩器或交接循环。夹具固定授权文件和同一Goal，先由SVIP上的DeepSeek运行，再让窗口溢出触发接管，目标模型仍通过同一SVIP凭据访问。
 - **真实证据**　原始Journal记录`context_compacted=1`、`model_started=4`、`model_completed=3`；新handoff为`replay_prefix`，摘要正文长度为`52`，目标`gpt-6.3-astra`首请求含摘要哈希和`[COMPACTED CONTEXT]`标识，随后完成授权文件读取并返回预期内容。Goal最终停在`paused/awaiting_verification`，没有把一次任务写成已验证的长程完成率。
 - **适用边界**　这证明真实SVIP下的自动压缩、代次切换和有界摘要回放能够串起来，不证明Provider KV Cache跨模型迁移、顾问全局过滤或多次连续接管稳定性。Web EventHub投影只显示`compaction`等归一化事件，细粒度计数以Journal原始事件为准。
+
+### 2026-12-28　为工程师接管摘要建立专属投影
+
+定位　`harness/src/oi_core/goal.py`的`GoalContractBundle.engineer_projection()`、`harness/tools/web_chat/goal_bridge.py`及对应Goal/Web回归
+
+- **原始问题**　顾问运行时的`ContextHandoff.context_digest_text`可能带出全局Goal、其他工程师上下文或未授权路径，原实现把摘要正文原样放进工程师投影和首请求。
+- **最小方案**　保留`ContextHandoff`及顾问侧持久化的原始摘要和源哈希；工程师投影只新增由当前`IntentSlice`五个字段和`source_context_digest_sha256`组成的稳定紧凑JSON，计算专属UTF-8 SHA-256与字符数，Web提示将其标为不可信历史证据并只记录专属指纹。
+- **消融证据**　离线夹具把原始摘要设置为含`GLOBAL GOAL`和`C:\private\secret.txt`的敏感文本；投影与Web首请求均不含两段原文，专属摘要字段集合严格为六项且哈希可复算。保留无摘要正文的兼容路径，指定Goal、Goal Durable和Web回归共161项通过，`arch_guard`与差异检查随后执行。
+- **适用边界**　该证据只覆盖本地确定性投影、首请求装配和旧无摘要快照兼容，不证明真实SVIP收益、顾问摘要在更早阶段已完成权限过滤、Provider内部缓存隔离或多次接管稳定性。
