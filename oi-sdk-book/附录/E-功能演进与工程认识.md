@@ -1451,3 +1451,13 @@
 - **复用与位置取舍**　复用当前SVIP环境变量、`ChatSession`、`WebSubagentBridge`、`ProcessWorkerRuntime`、`read_file`工具和父级`RequestAttemptBudget`。夹具只建立两个授权文件和两个独立Bundle，不改变生产提示词、预算算法或工具注册表。
 - **消融证据**　真实单次夹具中，父顾问模型为`deepseek-v4.1-flash-1214`，两个工程师目标模型为`gpt-6.3-astra`。两个子进程均`completed`，每个2次请求、1次工具调用、约784～790 Token，整体耗时7.553秒，事件各52条。两个IntentSlice分别只允许读取`workspace/a.txt`和`workspace/b.txt`，摘要没有出现越权路径。
 - **适用边界**　本次是一次真实SVIP烟雾样本，不能推导稳定完成率、并行加速比或集合级Binary Grade合并正确性。父预算累计限制已传入，但本夹具未触发预算耗尽分支；跨进程Goal恢复、SQLite与Goal JSON崩溃原子性仍未验证。
+
+### 2026-12-28　Goal JSON与SQLite在崩溃窗口中能否安全对账
+
+定位　`harness/src/oi_core/goal_durable.py`的`_resume_gate`与`_goal_state_write_failure` · `harness/tools/web_chat/server.py`的`_reconcile_goal_projection` · [Web投影恢复回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Goal状态同时存在于核心`goal-state.json`、SQLite任务账本和Web展示用`goal.json`。若把展示投影误当成跨文件事务，JSON与SQLite在进程崩溃时可能被错误拼接，导致错误恢复或误报完成。
+- **复用与位置取舍**　复用现有`DurableGoalRunner`的条件任务写入、Goal/Task状态与代次比较、`needs_reconciliation` fail-closed分支，以及Web启动时的投影重建。`goal.json`继续只承担UI projection，不新增第二套账本或伪造两阶段提交。
+- **设计决策**　核心安全边界是`goal-state.json`与SQLite task ledger的状态对账。任务状态或代次不一致时记录`status_pair_mismatch`或`task_binding_mismatch`并停在`needs_reconciliation`；Goal状态写失败时反向把任务条件写入`needs_reconciliation`。Web投影落后时从Durable Goal与任务记录恢复，不采信过期的展示字段。
+- **消融证据**　已有真实SQLite回归覆盖条件写入和恢复，Web夹具篡改`goal.json`的beat、checkpoint与task绑定后重开，仍恢复到Durable Goal与SQLite任务的`beat_count=1`、`generation=1`和真实task id。去掉对账门会把过期UI字段当成事实，当前方案保持fail-closed。
+- **适用边界**　这证明了崩溃窗口可检测、可对账和可安全阻断，不等于`goal-state.json`与SQLite已经具备跨文件原子提交。真正的两阶段提交仍需要独立的提交标记、恢复协议和崩溃注入实验，本轮不把非事务投影写成已实现能力。
