@@ -352,6 +352,28 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         self.assertIsNone(result.output_tokens)
         self.assertFalse(result.usage_complete)
 
+    def test_model_started_propagates_handoff_binding_fields(self):
+        events = []
+        runtime = run_with_allow_all(
+            ScriptedModel(ModelResponse(text="done")),
+            RecordingTools(), [],
+            hooks=RuntimeHooks(on_event=events.append),
+        )
+        runtime._handoff_event_fields = {
+            "handoff_id": "handoff-1",
+            "generation": 2,
+            "intent_hash": "intent-hash",
+            "envelope_hash": "envelope-hash",
+        }
+
+        runtime.run()
+
+        started = next(event for event in events if event.kind == "model_started")
+        self.assertEqual(
+            {key: started.payload[key] for key in runtime._handoff_event_fields},
+            runtime._handoff_event_fields,
+        )
+
     def test_typed_model_error_keeps_usage_and_request_attempts(self):
         class FailingModel:
             def complete(self, _messages):
