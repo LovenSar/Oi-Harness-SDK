@@ -962,6 +962,8 @@ class GoalController:
         state = self._require_state()
         return {
             "status": state.status,
+            "phase": state.phase,
+            "next_action": state.next_action,
             "goal_id": state.goal_id,
             "beat_count": state.beat_count,
             "progress_revision": state.progress_revision,

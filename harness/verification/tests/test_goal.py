@@ -223,6 +223,8 @@ def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
     )
     result = controller.run()
     assert result["status"] == "paused"
+    assert result["phase"] == "context_handoff"
+    assert result["next_action"] == "takeover"
     handoff = controller.spec.contract_bundle.context_handoff
     assert handoff.handoff_mode == "replay_prefix"
     assert not handoff.cache_handle
