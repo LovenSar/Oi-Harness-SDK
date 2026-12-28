@@ -1080,9 +1080,14 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertTrue(proposed["ok"])
                 proposal = proposed["proposal"]
                 self.assertEqual(proposal["status"], "pending")
+                self.assertEqual(len(proposal["bundle_set_hash"]), 64)
                 persisted = json.loads(
                     (Path(tmp) / "journal" / "goal.json").read_text(encoding="utf-8"))
                 self.assertEqual(persisted["proposal"]["status"], "pending")
+                self.assertEqual(
+                    persisted["proposal"]["bundle_set_hash"],
+                    proposal["bundle_set_hash"],
+                )
                 self.assertIn("engineer_envelope", persisted["proposal"]["bundles"][0])
                 self.assertNotIn(adapter.model, json.dumps(persisted["proposal"]))
 
@@ -1104,12 +1109,22 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+            legacy_path = Path(tmp) / "journal" / "goal.json"
+            legacy_payload = json.loads(legacy_path.read_text(encoding="utf-8"))
+            legacy_payload["proposal"].pop("bundle_set_hash", None)
+            legacy_path.write_text(
+                json.dumps(legacy_payload), encoding="utf-8",
+            )
             reopened = ChatSession(Path(tmp), adapter=_AdvisorFakeModel(),
                                    executor=_FakeExecutor(),
                                    prompt_profile=profile)
             try:
                 self.assertIsNotNone(reopened.goal_contract_bundle)
                 self.assertEqual(reopened._goal_proposal["status"], "approved")
+                self.assertEqual(
+                    reopened._goal_proposal["bundle_set_hash"],
+                    proposal["bundle_set_hash"],
+                )
                 with patch.object(reopened, "_start_durable_goal",
                                   return_value=(True, "")) as start:
                     started = reopened.goal_action({
@@ -1146,6 +1161,10 @@ class GoalWebContractTests(unittest.TestCase):
                 rejected = session.goal_action({"action": "approve_plan", **bad})
                 self.assertFalse(rejected["ok"])
                 self.assertEqual(rejected["error_code"], "proposal_binding_mismatch")
+                bad_set = dict(proposal, bundle_set_hash="0" * 64)
+                rejected_set = session.goal_action({"action": "approve_plan", **bad_set})
+                self.assertFalse(rejected_set["ok"])
+                self.assertEqual(rejected_set["error_code"], "proposal_binding_mismatch")
             finally:
                 session.close()
 

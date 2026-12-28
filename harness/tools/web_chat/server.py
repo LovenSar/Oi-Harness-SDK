@@ -47,7 +47,9 @@ from oi_core.contracts import PromptProfile, ToolCall, ToolResult
 from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
-from oi_core.goal import GoalContractBundle, GoalController, GoalSpec
+from oi_core.goal import (
+    GoalContractBundle, GoalContractBundleSet, GoalController, GoalSpec,
+)
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
     BinaryGrade, EngineerTaskEnvelope, envelope_path_allowed,
@@ -753,7 +755,9 @@ class ChatSession:
             "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
             "status", "bundles",
         }
-        if (set(proposal) != required
+        allowed = required | {"bundle_set_hash"}
+        proposal_keys = set(proposal)
+        if ((proposal_keys != required and proposal_keys != allowed)
                 or proposal.get("session_id") != self.session_id):
             return None
         if proposal.get("status") not in {"pending", "approved"}:
@@ -765,7 +769,13 @@ class ChatSession:
         if (type(proposal.get("generation")) is not int
                 or proposal["generation"] < 0):
             return None
-        return dict(proposal)
+        try:
+            bundle_set = self._proposal_bundle_set(proposal)
+        except (TypeError, ValueError, KeyError):
+            return None
+        normalized = dict(proposal)
+        normalized["bundle_set_hash"] = bundle_set.bundle_set_hash
+        return normalized
 
     @staticmethod
     def _proposal_bundle(record: Mapping[str, Any], task_id: str) -> GoalContractBundle:
@@ -782,12 +792,25 @@ class ChatSession:
         raise ValueError("proposal task_id is not present")
 
     @staticmethod
+    def _proposal_bundle_set(record: Mapping[str, Any]) -> GoalContractBundleSet:
+        bundles = record.get("bundles")
+        if not isinstance(bundles, list):
+            raise ValueError("proposal bundles are missing")
+        parsed = tuple(GoalContractBundle.from_dict(item) for item in bundles)
+        raw_hash = record.get("bundle_set_hash", "")
+        if not isinstance(raw_hash, str):
+            raise ValueError("proposal bundle_set_hash must be text")
+        return GoalContractBundleSet(
+            parsed, bundle_set_hash=raw_hash,
+        )
+
+    @staticmethod
     def _proposal_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
         return {
             key: record.get(key, "") for key in (
                 "proposal_id", "session_id", "goal_id", "generation", "task_id",
                 "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
-                "status",
+                "status", "bundle_set_hash",
             )
         }
 
@@ -1220,6 +1243,7 @@ class ChatSession:
                 return self._goal_error("advisor returned no engineer bundle",
                                         "invalid_plan_result")
             selected = result.bundles[0]
+            bundle_set = GoalContractBundleSet(tuple(result.bundles))
             self._goal_proposal = {
                 "proposal_id": uuid4().hex,
                 "session_id": self.session_id,
@@ -1232,6 +1256,7 @@ class ChatSession:
                 "response_sha256": result.response_sha256,
                 "status": "pending",
                 "bundles": [bundle.to_dict() for bundle in result.bundles],
+                "bundle_set_hash": bundle_set.bundle_set_hash,
             }
             with self.lock:
                 persisted = self._persist_goal_locked()
@@ -1246,6 +1271,7 @@ class ChatSession:
                     "proposal_unavailable")
             try:
                 self._proposal_bundle(stored, str(stored["task_id"]))
+                self._proposal_bundle_set(stored)
             except (KeyError, TypeError, ValueError):
                 self._goal_proposal = None
                 self._proposal_persistence_broken = True
@@ -1280,7 +1306,8 @@ class ChatSession:
             return self._goal_error("proposal is missing or corrupt",
                                     "proposal_unavailable")
         fields = ("proposal_id", "goal_id", "task_id", "intent_hash",
-                  "envelope_hash", "handoff_id", "response_sha256")
+                  "envelope_hash", "handoff_id", "response_sha256",
+                  "bundle_set_hash")
         for field in fields:
             if str(payload.get(field) or "") != str(record.get(field) or ""):
                 return self._goal_error("proposal binding mismatch",
@@ -1301,6 +1328,10 @@ class ChatSession:
                 or bundle.handoff_id != record["handoff_id"]):
             return self._goal_error("proposal bundle hash mismatch",
                                     "proposal_binding_mismatch")
+        try:
+            self._proposal_bundle_set(record)
+        except (KeyError, TypeError, ValueError) as exc:
+            return self._goal_error(str(exc), "proposal_bundle_invalid")
         previous_record = self._goal_proposal
         previous_bundle = self.goal_contract_bundle
         approved_record = dict(record)

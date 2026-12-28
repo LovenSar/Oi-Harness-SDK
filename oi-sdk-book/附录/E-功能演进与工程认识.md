@@ -1412,3 +1412,13 @@
 - **设计决策**　集合要求1到8个Bundle，所有项共享Goal、代次和父Intent哈希，task_id、step_id、intent_hash和envelope_hash分别唯一。`bundle_set_hash`覆盖schema版本与有序canonical Bundle列表，`from_dict`严格拒绝额外字段、错误哈希和非字符串哈希。原有单Bundle的`GoalSpec`、GoalController和Web proposal恢复路径保持不变。
 - **消融证据**　不加集合时，混Goal、重复task或调换计划顺序只能在后续层暴露。保留后，单/双Bundle构造、按task查找、canonical往返、顺序篡改、混绑定、重复绑定和错误哈希均被定向测试覆盖。Goal契约回归34项、Planner相邻回归8项、架构检查7/7通过。
 - **适用边界**　本步只是多Bundle的可信数据边界，尚未把集合接入GoalState、审批选择、并行工程师调度、逐工程师BinaryGrade合并或跨进程恢复。下一步应在集合之上复用现有`ParallelOrchestrator`和`WebSubagentBridge`，逐项补执行与证据账本。
+
+### 2026-12-28　proposal能否完整绑定顾问生成的Bundle集合
+
+定位　`harness/tools/web_chat/server.py`的`_load_goal_proposal`、`plan`和`approve_plan` · [Web Goal审批回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　proposal虽然保存了所有Bundle，但顶层只记录第一个任务的哈希。集合中其他Bundle被篡改、调序或截断时，重启和审批仍可能只看到第一个而无法发现整组变化。
+- **复用与位置取舍**　复用`GoalContractBundleSet`的canonical哈希和现有`goal.json`原子落盘，不新增SQLite表、审批状态机或执行循环。旧proposal缺少集合哈希时按原顺序重算并在内存中归一化，新proposal和审批请求都必须携带明确的`bundle_set_hash`。
+- **设计决策**　`plan`把整组Bundle哈希写入proposal，`_load_goal_proposal`验证整组字段和哈希，`approve_plan`把集合哈希纳入绑定字段。单个选中Bundle仍按原规则装配，其他Bundle暂不执行，保持现有单Bundle状态机兼容。
+- **消融证据**　去掉集合哈希时，改变非首个Bundle或交换顺序不会影响首个任务的审批。保留后，新proposal会保存64位集合哈希，审批篡改集合哈希被拒绝，旧格式proposal仍能恢复并补出相同哈希。Web Goal回归33项、Goal契约与顾问服务相邻回归75项、架构检查7/7通过。
+- **适用边界**　本步只完成proposal的整组完整性，不等于已经支持多工程师审批选择、并行执行、逐Bundle状态或集合级BinaryGrade。下一步仍需把集合映射到现有有界并行调度器，并建立每个工程师独立的恢复与证据状态。
