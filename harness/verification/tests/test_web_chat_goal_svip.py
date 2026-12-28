@@ -1050,6 +1050,7 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertFalse(result["execution_started"])
                 self.assertEqual(result["plan"]["classification"], "accepted")
                 self.assertEqual(adapter.last_context.allow_tool_calls, False)
+                self.assertIsNone(adapter.last_context.response_format)
                 self.assertFalse(session.busy)
                 self.assertIsNone(session.goal_snapshot()["goal"])
             finally:

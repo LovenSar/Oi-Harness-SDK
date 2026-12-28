@@ -182,6 +182,7 @@ class AdvisorPlanService:
             prompt_profile: PromptProfile | None = None,
             system_prompt: str | None = None, prohibitions: Sequence[str] = (),
             max_output_tokens: int | None = None,
+            response_format: str | None = None,
             cancel_event: Any | None = None, deadline: float | None = None,
     ) -> AdvisorPlanResult:
         """Generate and validate one plan.  All failures return zero bundles."""
@@ -194,6 +195,14 @@ class AdvisorPlanService:
             return self._failure("ADVISOR_PLAN_INVALID", started=started,
                                  reason="adapter and PromptProfile model identity mismatch",
                                  profile=profile)
+        if response_format not in (None, "json_object"):
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 reason="unsupported response_format", profile=profile)
+        if (response_format is not None
+                and not bool(getattr(self.adapter, "supports_response_format", False))):
+            return self._failure(
+                "ADVISOR_PLAN_INVALID", started=started,
+                reason="adapter does not support response_format", profile=profile)
         if system_prompt is None:
             system_prompt = _DEFAULT_SYSTEM_PROMPT
         if not isinstance(system_prompt, str) or not system_prompt.strip():
@@ -218,6 +227,7 @@ class AdvisorPlanService:
             cancel_event=cancel_event if cancel_event is not None else threading.Event(),
             reserve_attempt=None, deadline=deadline,
             max_output_tokens=max_output_tokens, allow_tool_calls=False,
+            response_format=response_format,
         )
         try:
             response = self.adapter.complete_with_context(

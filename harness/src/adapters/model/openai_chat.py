@@ -458,6 +458,7 @@ class OpenAIChatAdapter:
     # assembler and discards prestarted read-only tools on stream_reset.
     # Subclasses with a different event schema must opt out.
     supports_midstream_replay = True
+    supports_response_format = True
 
     def __init__(self, *, base_url: str | None = None, model: str | None = None,
                  api_key: str | None = None, timeout: float | None = None,
@@ -1268,6 +1269,7 @@ class OpenAIChatAdapter:
             )
         limit = getattr(request_context, "max_output_tokens", None)
         effort = getattr(request_context, "reasoning_effort", None)
+        response_format = getattr(request_context, "response_format", None)
         allow_tool_calls = getattr(request_context, "allow_tool_calls", True)
         observer = getattr(request_context, "on_observation", None)
         if not callable(observer):
@@ -1285,11 +1287,14 @@ class OpenAIChatAdapter:
         try:
             working_messages = list(messages)
             for empty_attempt in range(MAX_EMPTY_RESPONSE_RETRIES + 1):
-                response = self._complete(
-                    working_messages, limit, effort=effort,
-                    cancel_event=cancel_event,
-                    allow_tool_calls=allow_tool_calls,
-                )
+                complete_kwargs = {
+                    "effort": effort,
+                    "cancel_event": cancel_event,
+                    "allow_tool_calls": allow_tool_calls,
+                }
+                if response_format is not None:
+                    complete_kwargs["response_format"] = response_format
+                response = self._complete(working_messages, limit, **complete_kwargs)
                 replies.append(response)
                 if (response.text.strip() or response.tool_calls
                         or response.blocked or response.incomplete):
@@ -1333,7 +1338,8 @@ class OpenAIChatAdapter:
                   effort: str | None = None,
                   cancel_event: Any | None = None,
                   attempt_guard: Callable[[], bool] | None = None,
-                  allow_tool_calls: bool = True) -> ModelResponse:
+                  allow_tool_calls: bool = True,
+                  response_format: str | None = None) -> ModelResponse:
         def run() -> ModelResponse:
             self._raise_if_cancelled(cancel_event, request_attempts=0)
             started = time.monotonic()
@@ -1363,6 +1369,8 @@ class OpenAIChatAdapter:
             selected_effort = effort if effort is not None else self.reasoning_effort
             if selected_effort and selected_effort != "auto":
                 payload["reasoning_effort"] = selected_effort
+            if response_format is not None:
+                payload["response_format"] = {"type": response_format}
             if not self.stream:
                 return self._blocking_response(
                     payload, started, cancel_event=cancel_event,

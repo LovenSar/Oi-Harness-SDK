@@ -2496,6 +2496,23 @@ class StreamingTests(unittest.TestCase):
 
         self.assertEqual(adapter.captured.get("reasoning_effort"), "high")
 
+    def test_request_context_json_object_reaches_the_payload(self):
+        adapter = ScriptedStream()
+        adapter.captured = {}
+
+        def capture(payload, cancel_event=None):
+            adapter.captured = dict(payload)
+            yield {"choices": [{"delta": {"content": "{}"},
+                                 "finish_reason": "stop"}]}
+            yield {"usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+        adapter._stream_chunks = capture
+        context = ModelRequestContext(None, None, response_format="json_object")
+        adapter.complete_with_context([{"role": "user", "content": "x"}], context)
+
+        self.assertEqual(adapter.captured.get("response_format"),
+                         {"type": "json_object"})
+
     def test_auto_effort_is_not_sent(self):
         adapter = ScriptedStream()
         adapter.reasoning_effort = "auto"

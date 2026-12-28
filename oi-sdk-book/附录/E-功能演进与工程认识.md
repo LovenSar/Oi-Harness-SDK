@@ -1480,11 +1480,12 @@
 - **设计决策**　保留严格合同和fail-closed分类，不把3次无效响应改写成可执行计划，也不通过自动改词、拆题或换模型绕过。后续应优先研究Provider原生结构化输出或模型专属顾问Prompt，而不是放宽授权和字段校验。
 - **适用边界**　当前顾问拆分在真实SVIP上只有40%通过率，不能称为稳定能力，也不能把通过样本外推到复杂长任务。该结果是能力缺口证据，不是性能结论；工程师并行和预算闭环已分别有独立证据。
 
-### 2026-12-28　Provider原生JSON对象是否值得保留
+### 2026-12-28　Provider原生JSON对象能否提高顾问计划稳定性
 
-定位　[结构化输出A/B摘要](../../_temp/real-svip-advisor-plan-structured-5x-20261228-100745/summary.json) · 临时实验改动涉及`ModelRequestContext`、OpenAI兼容适配器和`AdvisorPlanService`
+定位　`harness/src/oi_core/contracts.py`的`ModelRequestContext.response_format` · `harness/src/adapters/model/openai_chat.py`的请求体映射 · `harness/src/oi_core/orchestration/advisor_service.py` · [结构化输出真实A/B](../../_temp/real-svip-advisor-plan-structured-5x-20261228-100745/summary.json)
 
-- **原始问题**　顾问计划的严格字段合同在真实DeepSeek上只有2/5通过，候选方案是给OpenAI兼容请求增加`response_format=json_object`。
-- **消融证据**　同一任务、模型、Prompt版本和2048输出预算各跑5次。无结构化参数基线为2/5通过，加入原生JSON对象后为1/5，通过率从40%降到20%；结构化组输出Token为641～1020，耗时6.426～8.962秒，也没有成本或速度收益。
-- **设计决策**　按消融规则撤回本轮生产代码和Web默认接入，不把无收益的字段留成默认行为。严格Planner、拒答分类和fail-closed边界保持不变。后续只有在某个Provider有独立能力证据时，才重新设计显式适配，不沿用本次SVIP结果外推。
-- **适用边界**　实验只说明当前SVIP与当前Prompt下结构化参数不值得保留，不证明所有Provider都无效。临时实现已撤回，摘要仅作为实验原始证据，不进入运行时配置或Goal状态。
+- **原始问题**　顾问五次基线只有2/5通过，模型输出经常是合法JSON但违反严格字段合同。需要验证Provider原生`response_format=json_object`是否能减少这类契约错误。
+- **复用与位置取舍**　在现有`ModelRequestContext`末尾增加可选字段，OpenAI兼容适配器只有在上游明确选择且适配器声明支持时才映射`response_format`。`AdvisorPlanService`显式请求前检查适配器能力，不支持时直接返回`ADVISOR_PLAN_INVALID`，不伪造成功、不重试、不放宽Planner。Web默认继续传`None`，保持SVIP旧路径。
+- **消融证据**　同一DeepSeek模型、同一任务、Prompt版本1和2048输出预算连续5次，仅打开原生JSON对象模式后为1/5通过（20%），基线为2/5（40%）。结构化组输入Token均376，输出641～1020，耗时6.426～8.962秒，未观察到稳定性收益，反而低于基线。
+- **设计决策**　保留底层显式能力作为适配槽位，但当前Web默认关闭。只有上游明确选择并且适配器声明支持时才可用，不能把该字段写成顾问成功保证。后续优先研究模型专属Prompt或Provider能力探测。
+- **适用边界**　这只证明接口和fail-closed边界可用，不证明所有OpenAI兼容Provider都支持该字段，也不证明结构化模式能提升复杂任务完成率。真实A/B每臂5次，结论仅适用于本任务、模型和Prompt版本。

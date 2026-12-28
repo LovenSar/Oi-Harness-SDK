@@ -183,3 +183,26 @@ def test_advisor_service_does_not_execute_tool_calls_from_adapter():
     assert result.classification == "ADVISOR_PLAN_INVALID"
     assert result.bundles == ()
     assert len(adapter.calls) == 1
+
+
+def test_advisor_service_requests_optional_native_json_object_when_supported():
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_plan()), input_tokens=1, output_tokens=2,
+        finish_reason="stop"))
+    adapter.supports_response_format = True
+
+    result = _run(_service(adapter), response_format="json_object")
+
+    assert result.accepted is True
+    assert adapter.calls[0][1].response_format == "json_object"
+
+
+def test_advisor_service_rejects_native_json_object_without_adapter_support():
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+
+    result = _run(_service(adapter), response_format="json_object")
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "adapter does not support response_format"
+    assert adapter.calls == []
