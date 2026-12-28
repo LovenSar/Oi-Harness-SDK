@@ -1962,3 +1962,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 本地证据（不入库）为 `_temp/real-web-goal-svip-http-20261229-010843/summary.json`。
 这些结果证明 HTTP 三步和 SSE 序号在真实 SVIP 下可观测，但没有证明稳定完成率、验证率或性能收益。
 失败样本均在顾问计划阶段被 `ADVISOR_PLAN_INVALID` 阻断，本条没有把失败样本当成 HTTP 缺陷。
+
+### 2026-12-29　EngineerTaskEnvelope 能否在下游前拒绝不适用的 Prompt profile
+
+定位　`harness/src/oi_core/engineer_envelope.py` 的 `EngineerTaskEnvelope.__post_init__` · [EngineerTaskEnvelope 定向回归](../../harness/verification/tests/test_engineer_envelope.py)
+
+- **原始问题**　`PromptProfile` 已经记录 `task_types`，但 `EngineerTaskEnvelope` 在 profile 非空时只检查对象类型；顾问 profile 即使只有 `goal_advisor` 也能进入工程师下游，错误会延迟到后续装配或执行阶段才暴露。
+- **复用与位置取舍**　复用 `PromptProfile.task_types` 现有值对象和 `EngineerEnvelopeError`，只在 `EngineerTaskEnvelope.__post_init__` 的既有类型检查后增加 `goal_engineer` 成员校验；不修改 `PromptProfile`、序列化字段、Envelope 哈希或下游适配器，也不收紧 `prompt_profile=None` 的 legacy 读取路径。
+- **A/B 证据**　A 为原路径：非空 profile 只要类型正确即可构造，`task_types=("goal_advisor",)` 不会在 Envelope 边界失败。B 为当前路径：同样的 profile 在构造时确定性抛出 `EngineerEnvelopeError`，含 `goal_engineer` 的 profile、profile 哈希绑定和无 profile 的 legacy Envelope 继续沿既有路径处理；新增回归测试覆盖该拒绝分支。
+- **保留理由**　这是工程师契约唯一装配点上的最小 fail-closed 边界，能够在下游使用前发现领域类型错误，同时保持旧 Envelope 的兼容性和现有哈希语义。
+- **未验证边界**　本条只约束 `task_types` 是否包含 `goal_engineer`，未验证具体模板正文、模板哈希对应关系、模型能力或真实 Provider 请求；不据此推出顾问计划质量或工程师闭环完成率。

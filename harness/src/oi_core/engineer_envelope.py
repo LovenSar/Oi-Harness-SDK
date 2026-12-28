@@ -127,6 +127,11 @@ class EngineerTaskEnvelope:
         if (self.prompt_profile is not None
                 and not isinstance(self.prompt_profile, PromptProfile)):
             raise EngineerEnvelopeError("prompt_profile must be a PromptProfile or None")
+        if (self.prompt_profile is not None
+                and "goal_engineer" not in self.prompt_profile.task_types):
+            raise EngineerEnvelopeError(
+                "prompt_profile.task_types must include goal_engineer"
+            )
         if self.intent_slice.parent_goal_id != self.goal_id:
             raise EngineerEnvelopeError("intent_slice parent_goal_id must match goal_id")
         if self.intent_slice.generation != self.generation:

@@ -95,6 +95,19 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertEqual(
             request.metadata["prompt_profile"]["model_id"], "gpt-6.3-astra")
 
+    def test_prompt_profile_requires_goal_engineer_task_type(self):
+        profile = PromptProfile(
+            prompt_id="engineer.authorization_first",
+            prompt_version="1",
+            model_id="gpt-6.3-astra",
+            task_types=("goal_advisor",),
+            template_sha256="c" * 64,
+        )
+        with self.assertRaisesRegex(
+                EngineerEnvelopeError,
+                r"prompt_profile\.task_types.*goal_engineer"):
+            make_envelope(prompt_profile=profile)
+
     def test_prompt_profile_tamper_is_rejected_by_envelope_hash(self):
         payload = make_envelope(prompt_profile=make_prompt_profile()).to_dict()
         payload["prompt_profile"]["prompt_version"] = "2"

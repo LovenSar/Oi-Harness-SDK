@@ -23,7 +23,8 @@ from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import PromptProfile, RunResult, RunStatus, ToolCall
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import (
-    BinaryRubric, EngineerTaskEnvelope, engineer_subagent_request,
+    BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
+    engineer_subagent_request,
 )
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
@@ -227,28 +228,9 @@ def test_control_plane_rejects_engineer_profile_without_goal_engineer_before_chi
         task_types=("advisor",),
         template_sha256="c" * 64,
     )
-    envelope = replace(base.engineer_envelope, envelope_hash="",
-                       prompt_profile=invalid_profile)
-    bundle = GoalContractBundle(base.intent_slice, envelope, base.context_handoff)
-    session = _Session()
-    session.goal_contract_bundle = None
-    session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
-    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
-    child_builds = []
-
-    def build_child(*args):
-        child_builds.append(args)
-        raise AssertionError("child construction must not run")
-
-    bridge._build_child = build_child
-    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
-    try:
-        with pytest.raises(ValueError, match="goal_engineer"):
-            bridge.start_engineer(envelope)
-        assert child_builds == []
-        assert bridge.snapshot() == []
-    finally:
-        bridge.finish_run()
+    with pytest.raises(EngineerEnvelopeError, match="goal_engineer"):
+        replace(base.engineer_envelope, envelope_hash="",
+                prompt_profile=invalid_profile)
 
 
 def test_engineer_prompt_profile_model_mismatch_fails_closed():
