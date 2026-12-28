@@ -326,7 +326,7 @@ class GoalWebContractTests(unittest.TestCase):
                     "acceptance": base.intent_slice.acceptance,
                     "contract_bound": True, "intent_hash": base.intent_hash,
                     "envelope_hash": base.envelope_hash,
-                    "handoff_id": handoff.handoff_id, "execution": {},
+                    "handoff_id": "old-handoff", "execution": {},
                 }
                 with patch("harness.tools.web_chat.server.threading.Thread") as thread:
                     thread.return_value.start = lambda: None

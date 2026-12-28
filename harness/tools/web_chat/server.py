@@ -1537,6 +1537,10 @@ class ChatSession:
             rebound = GoalContractBundle(
                 bundle.intent_slice, bundle.engineer_envelope, handoff)
             self.goal_contract_bundle = rebound
+            if self._goal is not None:
+                self._goal["intent_hash"] = rebound.intent_hash
+                self._goal["envelope_hash"] = rebound.envelope_hash
+                self._goal["handoff_id"] = rebound.handoff_id
             bundle_set = self.goal_contract_bundle_set
             if bundle_set is not None:
                 replaced = tuple(
@@ -1697,6 +1701,12 @@ class ChatSession:
             try:
                 durable = json.loads((self.journal_dir / "goal-state.json").read_text(
                     encoding="utf-8"))
+                if isinstance(durable, dict) and isinstance(
+                        durable.get("context_handoff"), dict):
+                    for key in ("intent_hash", "envelope_hash", "handoff_id"):
+                        value = durable.get(key)
+                        if isinstance(value, str) and value:
+                            self._goal[key] = value
                 grade = self._safe_goal_grade(
                     durable.get("last_grade") if isinstance(durable, dict) else None)
                 if grade is not None:

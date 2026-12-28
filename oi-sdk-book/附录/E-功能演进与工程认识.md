@@ -1624,3 +1624,21 @@
 - **真实服务边界探针**　临时子进程仅加载`SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，对`deepseek-v4.1-flash-1214`发送最小请求并得到`finish_reason=stop`、输入33 Token、输出19 Token。该结果只证明当前适配器和凭据装配可用，不证明自动handoff已经在真实长会话中完成。
 
 - **后续修正**　复核发现`GoalController._result()`原先未返回`phase`，导致Web自动接管条件无法命中。现在结果投影包含`phase`和`next_action`，并补充真实恢复前的handoff快照校验用例。自动接管仍需真实长会话验证。
+
+### 2026-12-28　顾问服务是否把Prompt profile真正写入工程师Envelope
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py`的`AdvisorPlanService.plan` · [顾问服务回归](../../harness/verification/tests/test_orchestration_advisor_service.py)
+
+- **原始问题**　服务已经接收并校验顾问Prompt profile，但构造`AdvisorIntentPlanner`时没有传入它，导致实际工程师Envelope缺少profile身份。
+- **设计决策**　沿用现有Planner参数，把已经通过模型身份校验的profile直接传给Planner。没有让模型自行声明profile，也没有新建注册表。
+- **消融证据**　顾问服务与Planner回归20项通过。接受路径现在能断言Envelope中的profile与服务profile完全一致。
+- **适用边界**　本步只保证profile身份进入Envelope并参与哈希，尚未提供DeepSeek、Astra、Fable的模板注册表，也未把profile正文自动注入普通Web Runtime。
+
+### 2026-12-28　自动接管恢复时能否保持新的handoff绑定
+
+定位　`harness/tools/web_chat/server.py`的`_rebind_persisted_handoff_locked`与`_goal_runner_finished` · [Web接管恢复回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　压缩生成新handoff后，UI Goal投影和内存Bundle仍可能保留旧handoff_id，自动恢复会在绑定校验处被拒绝。
+- **设计决策**　从持久GoalState读取新handoff时，同时同步内存Bundle和UI Goal的Intent、Envelope及handoff哈希。旧状态、损坏状态和无handoff状态仍保持fail-closed。
+- **消融证据**　Web Goal回归36项、Goal与Durable回归通过，新增用例使用旧UI handoff_id验证恢复仍能通过绑定校验，`arch_guard`通过。
+- **适用边界**　当前证明的是控制面绑定一致性，不代表真实SVIP长会话已经触发并完成二次模型接管。
