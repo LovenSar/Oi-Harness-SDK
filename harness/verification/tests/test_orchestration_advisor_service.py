@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from hashlib import sha256
 
 import pytest
 
@@ -31,6 +32,16 @@ def _engineer_profile() -> PromptProfile:
         model_id="gpt-6.3-astra",
         task_types=("goal_engineer",),
         template_sha256="c" * 64,
+    )
+
+
+def _profile_with_template(template: str) -> PromptProfile:
+    return PromptProfile(
+        prompt_id="advisor.resolved",
+        prompt_version="1",
+        model_id="deepseek-v4.1-flash-1214",
+        task_types=("goal_decomposition",),
+        template_sha256=sha256(template.encode("utf-8")).hexdigest(),
     )
 
 
@@ -117,12 +128,69 @@ def test_advisor_service_returns_bounded_bundle_and_disables_tools():
     assert len(adapter.calls) == 1
     messages, context = adapter.calls[0]
     assert messages[0]["role"] == "system"
+    assert messages[0]["content"] == "只输出计划JSON"
     assert json.loads(messages[1]["content"])["authorized_paths"] == ["src/a.txt"]
     assert context.allow_tool_calls is False
     assert context.cancel_event is cancel_event
     assert context.max_output_tokens == 512
     assert context.deadline is not None
     assert raw not in json.dumps(result.to_dict(), ensure_ascii=False)
+
+
+def test_advisor_service_resolves_and_injects_profile_template():
+    template = "你是经过校验的顾问模板。"
+    profile = _profile_with_template(template)
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_plan()), finish_reason="stop"))
+    service = AdvisorPlanService(
+        adapter, profile, prompt_profile_resolver=lambda value: template)
+
+    result = _run(service)
+
+    assert result.accepted is True
+    messages, _ = adapter.calls[0]
+    assert messages[0] == {
+        "role": "system",
+        "content": template + "\n只输出计划JSON",
+    }
+    assert [message["role"] for message in messages].count("system") == 1
+
+
+def test_advisor_service_rejects_resolved_template_hash_before_adapter():
+    template = "你是经过校验的顾问模板。"
+    profile = _profile_with_template(template)
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+    service = AdvisorPlanService(
+        adapter, profile, prompt_profile_resolver=lambda value: template + "篡改")
+
+    result = _run(service)
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "prompt_profile_template_invalid"
+    assert adapter.calls == []
+    assert "篡改" not in json.dumps(result.to_dict(), ensure_ascii=False)
+
+
+def test_advisor_service_rejects_resolver_exception_before_adapter():
+    template = "不可泄露的顾问模板。"
+    profile = _profile_with_template(template)
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+
+    def resolver(_profile):
+        raise RuntimeError("sensitive resolver failure")
+
+    service = AdvisorPlanService(
+        adapter, profile, prompt_profile_resolver=resolver)
+
+    result = _run(service)
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "prompt_profile_template_invalid"
+    assert adapter.calls == []
+    assert "sensitive resolver failure" not in json.dumps(
+        result.to_dict(), ensure_ascii=False)
 
 
 def test_default_advisor_prompt_spells_out_json_field_types_without_changing_gate():

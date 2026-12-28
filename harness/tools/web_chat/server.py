@@ -1508,6 +1508,7 @@ class ChatSession:
             service = AdvisorPlanService(
                 self.adapter, profile,
                 engineer_prompt_profile=engineer_profile,
+                prompt_profile_resolver=self.prompt_profile_resolver,
             )
             result = service.plan(
                 goal_id=goal_id, parent_intent_hash=parent_hash,

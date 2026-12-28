@@ -1912,3 +1912,14 @@
 - **A/B消融**　A 为旧路径：仅 `recovery_required` Goal 会调用恢复标记，`completed` Goal 下的 `running` 批次仍保持 `running/running`。B 为当前路径：只要 `store`、Goal 字典和非空 `goal_id` 合法就调用标记，匹配的 `starting/running` 批次变为 `recovery_required`，仅 `running` 子状态变为 `needs_reconciliation`，`completed/failed/cancelled/timed_out/killed/needs_reconciliation` 保持不变；第二次调用不触碰已恢复行。定向回归为 `89 passed, 48 subtests passed`。
 - **保留理由**　这是启动时对持久元数据的最小 fail-closed 投影：先阻止把可能失联的运行中子任务当成可继续执行，再保留确定终态供后续对账；按 `session_id/goal_id` 过滤并复用现有排序，避免扩大恢复范围。
 - **适用边界**　该实现是 fail-closed metadata projection，不是跨进程重连、重放或对子任务结果的证明；它只改变批次与子状态元数据，不启动子任务，不恢复 dispatcher，不推断任何工程师结果。真实进程崩溃、跨机器文件系统、Provider 状态和后续人工/显式对账仍未由本条目验证。
+
+### 2026-12-28　AdvisorPlanService能否在模型调用前校验并注入模型专属Prompt模板
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py`的`AdvisorPlanService` · `harness/tools/web_chat/server.py`的`_goal_plan` · [顾问服务回归](../../harness/verification/tests/test_orchestration_advisor_service.py) · [Web Goal SVIP离线回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　AdvisorPlanService只记录Prompt profile身份，未解析模板正文；带有合法profile身份但模板不可得、为空、异常或哈希不匹配时，旧路径可能直接调用模型，无法证明实际请求使用了登记模板。
+- **复用与位置取舍**　复用现有`PromptProfile`身份值对象、Web会话的`PromptProfileResolver`和Python `hashlib.sha256`，只在AdvisorPlanService的模型调用前增加一次解析与UTF-8哈希校验；Web入口仅把已有会话resolver传入服务，没有把注册表、模板正文或异常文本写入通用内核、Goal账本或结果投影。
+- **设计决策**　新增可选keyword-only `prompt_profile_resolver`以保持旧调用兼容。resolver可暴露`resolve(profile)`或直接可调用；不可调用、抛异常、返回非字符串/空白模板或哈希不匹配均在adapter调用前返回`ADVISOR_PLAN_INVALID`与固定原因`prompt_profile_template_invalid`。解析成功时把`模板 + "\n" + 现有system_prompt`放入唯一system消息；未提供resolver时继续走原离线system_prompt路径。
+- **A/B结果**　A为旧路径：resolver不参与顾问请求，profile哈希不能约束实际模板，Web Goal也无法证明DeepSeek模板进入请求。B为当前路径：成功用例确认模板前缀和唯一system消息，哈希失败与resolver异常均未调用adapter且结果不含模板或异常；Web Goal使用内置DeepSeek profile确认模板注入，工程师Astra模板断言仍通过。两份定向回归合计`86 passed, 40 subtests passed`。
+- **保留理由**　这是模型调用边界上的单一校验点，能够同时保护离线AdvisorPlanService和Web Goal入口；失败原因固定且不泄露解析细节，旧调用不传resolver时无需注册表即可继续工作。
+- **适用边界**　证据来自本地FakeModel、内置注册表和离线Web会话，不代表真实SVIP请求、Provider计费、长任务成功率或缓存句柄/KV Cache复用能力；模板注册表之外的profile仍会按fail-closed处理，真实服务与缓存句柄能力需要单独验证。

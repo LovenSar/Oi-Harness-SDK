@@ -97,10 +97,12 @@ class AdvisorPlanService:
     """Call one model adapter and convert its plan through the strict planner."""
 
     def __init__(self, adapter: Any, prompt_profile: PromptProfile,
-                 *, engineer_prompt_profile: PromptProfile | None = None) -> None:
+                 *, engineer_prompt_profile: PromptProfile | None = None,
+                 prompt_profile_resolver: Any | None = None) -> None:
         self.adapter = adapter
         self.prompt_profile = prompt_profile
         self.engineer_prompt_profile = engineer_prompt_profile
+        self.prompt_profile_resolver = prompt_profile_resolver
 
     @staticmethod
     def _request_payload(
@@ -239,6 +241,22 @@ class AdvisorPlanService:
         except (AdvisorPlanError, TypeError, ValueError, KeyError):
             return self._failure("ADVISOR_PLAN_INVALID", started=started,
                                  reason="host planning contract is invalid", profile=profile)
+        if self.prompt_profile_resolver is not None:
+            try:
+                resolver = getattr(self.prompt_profile_resolver,
+                                   "resolve", self.prompt_profile_resolver)
+                if not callable(resolver):
+                    raise TypeError("prompt profile resolver is not callable")
+                template = resolver(profile)
+                if not isinstance(template, str) or not template.strip():
+                    raise ValueError("prompt profile template is empty")
+                if sha256(template.encode("utf-8")).hexdigest() != profile.template_sha256:
+                    raise ValueError("prompt profile template hash mismatch")
+            except Exception:
+                return self._failure(
+                    "ADVISOR_PLAN_INVALID", started=started,
+                    reason="prompt_profile_template_invalid", profile=profile)
+            system_prompt = template + "\n" + system_prompt
         request_context = ModelRequestContext(
             cancel_event=cancel_event if cancel_event is not None else threading.Event(),
             reserve_attempt=None, deadline=deadline,

@@ -88,8 +88,10 @@ class _AdvisorFakeModel(_FakeModel):
     def __init__(self):
         super().__init__()
         self.last_context = None
+        self.last_messages = None
 
     def complete_with_context(self, messages, request_context):
+        self.last_messages = list(messages)
         self.last_context = request_context
         return ModelResponse(text=json.dumps({
             "schema_version": 1,
@@ -345,13 +347,10 @@ class GoalWebContractTests(unittest.TestCase):
 
     @staticmethod
     def _advisor_profile(model: str = "deepseek-v4.1-flash-1214") -> PromptProfile:
-        return PromptProfile(
-            prompt_id="advisor.web",
-            prompt_version="1",
-            model_id=model,
-            task_types=("goal_advisor",),
-            template_sha256="b" * 64,
-        )
+        profile = get_builtin_prompt_profile("model_prompt.deepseek.structured")
+        if model != profile.model_id:
+            raise AssertionError("the Web Goal advisor fixture requires DeepSeek")
+        return profile
 
     @staticmethod
     def _engineer_profile() -> PromptProfile:
@@ -2281,6 +2280,9 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(
                     session._goal_proposal["bundles"][0]["engineer_envelope"]
                     ["prompt_profile"]["prompt_id"], engineer_profile.prompt_id)
+                template = get_builtin_prompt_profile_registry().resolve(profile)
+                self.assertTrue(adapter.last_messages[0]["content"].startswith(
+                    template + "\n"))
                 self.assertEqual(adapter.last_context.allow_tool_calls, False)
                 self.assertIsNone(adapter.last_context.response_format)
                 self.assertFalse(session.busy)
