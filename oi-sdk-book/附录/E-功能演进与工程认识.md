@@ -1690,3 +1690,13 @@
 - **最小方案**　复用已有`_hydrate_external_locked`，仅在发现返回序号跨过本地尾部时再次增量hydrate，并要求候选序号已经进入deque后再发布；无法补齐时沿用已有落盘失败闭锁，停止继续使用该store，不引入锁服务或第二账本。
 - **消融证据**　新增模拟外部序号在`append_ui_event`内部交错提交的夹具，返回事件和快照均保持`[1,2]`，无重复、无跳号且`wait(0)`可完整读取。Web Chat回归107项、2项跳过、4项subtests通过。
 - **适用边界**　该修复只覆盖已提交SQLite事件与单进程deque之间的已知竞态，未验证多机部署、高并发写入吞吐或跨文件原子事务。
+
+### 2026-12-28　Durable Goal能否阻止适配器丢弃Token预算
+
+定位　`harness/src/oi_core/goal_durable.py`的`_GoalTaskBridge.build_runtime` · [预算边界回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　Goal和TaskDriver已经把有效Token上限合并成一个`RequestAttemptBudget`并注入适配器，但适配器可以接收参数后构造一个没有该预算的Runtime。此前这种自定义适配器仍可能返回`completed`，预算约束只停留在调用约定。
+- **最小方案**　复用现有单一`RequestAttemptBudget`对象。仅在有有效预算且Runtime返回后检查`runtime.request_budget is injected_budget`，缺失或替换时直接进入`adapter_error`，不运行模型、不放宽上限、不新建第二套计数器。
+- **消融证据**　故意忽略预算的适配器在旧实现中可完成任务，加入身份检查后在Runtime执行前闭锁，Task状态为`failed`；正常共享预算耗尽夹具仍返回`budget_exhausted`。Goal与Durable回归119项、`arch_guard`7/7通过。
+- **真实证据**　使用SVIP环境中的`deepseek-v4.1-flash-1214`运行最小真实请求，Runtime与注入预算对象身份一致，账本记录`33`个Token、上限`256`；一次请求上限触发后结果为`budget_exceeded`。该夹具只证明预算对象确实进入真实Runtime，不把一次请求结果当作长任务性能结论。
+- **适用边界**　该检查覆盖OI内核和Web桥接传入的Runtime对象，不证明第三方Runtime内部不会篡改预算对象字段。Goal JSON与SQLite仍采用各自原子落盘，跨文件提交间隙按`needs_reconciliation`对账，不能称为跨文件原子事务。

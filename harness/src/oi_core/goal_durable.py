@@ -314,6 +314,12 @@ class _GoalTaskBridge(TaskAdapter):
             if runtime_budget is not None:
                 self.request_budget = runtime_budget
                 self.runner.request_budget = runtime_budget
+        if request_budget is not None:
+            runtime_budget = getattr(self.runtime, "request_budget", None)
+            if runtime_budget is not request_budget:
+                raise RuntimeError(
+                    "durable Goal runtime must use the injected request budget"
+                )
         return self.runtime
 
     def _bind_runtime_listener(self, runtime: Any) -> None:

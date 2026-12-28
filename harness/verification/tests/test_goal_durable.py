@@ -84,6 +84,11 @@ class _ExhaustedRuntime:
         "exhausted_reason": "model_tokens",
     }
 
+    def __init__(self, request_budget) -> None:
+        self.request_budget = request_budget
+        self.exhausted = True
+        self.exhausted_reason = "model_tokens"
+
     def run(self) -> str:
         return "model output that must not decide the budget state"
 
@@ -182,7 +187,7 @@ class _ExhaustedAdapter(_Adapter):
                       resume_plan=None, request_budget=None):
         self.build_count += 1
         self.resume_plans.append(resume_plan)
-        return _ExhaustedRuntime()
+        return _ExhaustedRuntime(request_budget)
 
 
 class _BudgetRuntime:
@@ -211,6 +216,15 @@ class _BudgetAdapter(_Adapter):
         self.request_budget = request_budget
         self.request_budget_tokens_at_build = request_budget.tokens_used
         return _BudgetRuntime(request_budget)
+
+
+class _IgnoringBudgetAdapter(_Adapter):
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None, request_budget=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        self.request_budget = request_budget
+        return _Runtime()
 
 
 class _StaleAdapter(_Adapter):
@@ -440,6 +454,22 @@ def test_positive_token_budget_rejects_legacy_adapter_before_runtime_run(
     assert result["reason"] == "adapter_error"
     assert adapter.build_count == 0
     assert adapter.runtime is None
+
+
+def test_budgeted_adapter_that_drops_budget_is_closed_before_runtime_run(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _IgnoringBudgetAdapter([
+        GoalDecision(True, "completed", verified=True),
+    ])
+    controller = _controller(tmp_path, adapter, max_tokens=10)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "failed"
+    assert result["reason"] == "adapter_error"
+    assert adapter.build_count == 1
+    assert adapter.runtime is None
+    assert runtime_store.get_task("task-1")["status"] == "failed"
 
 
 def test_legacy_adapter_without_budget_still_completes(
