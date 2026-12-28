@@ -3048,6 +3048,41 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_monitor_skips_result_only_bridge_without_consuming_receipt(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-monitor-result-only", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _AutoReconcileBridge()
+                bridge.snapshot = None
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                bridge.futures[0].done_state = True
+
+                time.sleep(0.2)
+
+                self.assertEqual(bridge.result_calls, [])
+                batch = session.store.get_engineer_batch(started["batch_id"])
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["status"], "running")
+                self.assertFalse(any(
+                    event.get("kind") == "engineer_batch_reconciled"
+                    and event.get("batch_id") == started["batch_id"]
+                    for event in session.hub.snapshot()))
+            finally:
+                session.close()
+
     def test_engineer_batch_monitor_stops_on_needs_reconciliation_receipt(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

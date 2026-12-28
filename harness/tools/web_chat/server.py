@@ -2012,7 +2012,8 @@ class ChatSession:
         if self.store is None:
             return
         bridge = self.subagent_bridge
-        if not callable(getattr(bridge, "result", None)):
+        if (not callable(getattr(bridge, "result", None))
+                or not callable(getattr(bridge, "snapshot", None))):
             return
         batch_key = str(batch_id or "").strip()
         parent_key = str(parent_run_id or "").strip()
