@@ -1324,3 +1324,12 @@
 - **设计决策**　`plan`要求宿主显式提供目标、验收标准、父Intent哈希、代次、授权工具/路径、禁止事项、报告格式和顾问Prompt profile。服务只执行一次顾问请求，返回`needs_review`、安全元数据和受限计划投影，并发布`goal_plan_proposed`事件。`execution_started`固定为`false`，后续工程师启动仍需经过外部审查和显式Bundle注入。
 - **消融证据**　去掉该动作时，Web只能直接进入工程师执行，无法在HTTP层验证顾问计划。保留后，离线夹具验证一次请求、`allow_tool_calls=False`、返回`needs_review`且`ChatSession.busy`保持`false`。Web Goal回归30项和`arch_guard` 7/7通过。
 - **适用边界**　当前只提供安全的计划提议接口，不持久化顾问原文，不自动启动工程师，不实现顾问并行调度、真实SVIP Web闭环或Provider KV Cache迁移。`PromptProfile`缺失、模型不匹配、拒答、过滤、截断和计划校验失败均保持服务层fail-closed。
+
+### 2026-12-28　真实SVIP Web顾问计划是否会被安全门放行
+
+定位　[真实Web计划摘要](../../_temp/real-svip-goal-route/web-plan-summary.json) · `harness/tools/web_chat/server.py`的`POST /api/goal` `plan`
+
+- **原始问题**　离线夹具只能证明Web动作不会启动工程师，仍需确认真实DeepSeek输出经过同一服务和Planner时，非法或不完整计划会被阻断。
+- **复用与位置取舍**　复用已提交的`AdvisorPlanService`、`AdvisorIntentPlanner`和Web `goal_action`，真实请求只使用SVIP三项环境变量，摘要只保留分类、Token、耗时和响应哈希。
+- **消融证据**　真实请求返回`blocked`，分类为`ADVISOR_PLAN_INVALID`，输入250 Token、输出604 Token、耗时21.069秒，Bundle数量为0，`review_required=true`且`execution_started=false`。因此当前Web控制面能阻断一次未通过契约的真实顾问输出，不能据此评价DeepSeek的拆分质量。
+- **适用边界**　本次为单次真实样本，不能推导稳定成功率。计划仍需人工复核，尚未持久化为可恢复的顾问账本，也未接入多工程师并行调度或Provider缓存句柄迁移。
