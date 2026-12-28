@@ -1,11 +1,13 @@
 """Bridge the Web Chat runtime into the shared durable Goal driver."""
 from __future__ import annotations
 
+import os
 import time
 from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunStatus, ToolCall, ToolResult
+from oi_core.context_handoff import ContextHandoffError
 from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryScore,
@@ -86,6 +88,40 @@ class WebGoalTaskAdapter:
             )
         return profile.model_id
 
+    def _active_provider_id(self) -> str:
+        """Return the session's logical provider identity when available."""
+        bound_provider = getattr(self.session, "_bound_provider", None)
+        provider_id = str(getattr(bound_provider, "id", "") or "").strip()
+        if not provider_id:
+            return ""
+        provider_source = str(
+            getattr(self.session, "_provider_source", "") or ""
+        ).strip()
+        if provider_id == "default" and provider_source:
+            source = provider_source.lower()
+            if source in {"none", "partial"}:
+                return provider_id
+            if source == "svip":
+                configured_base_url = str(
+                    os.environ.get("SVIP_BASE_URL") or ""
+                ).strip().rstrip("/")
+                configured_model = str(
+                    os.environ.get("SVIP_MODEL_NAME") or ""
+                ).strip()
+                current_base_url = str(
+                    getattr(bound_provider, "base_url", "") or ""
+                ).strip().rstrip("/")
+                current_model = str(
+                    getattr(bound_provider, "model", "") or ""
+                ).strip()
+                if (configured_base_url and configured_model
+                        and current_base_url == configured_base_url
+                        and current_model == configured_model):
+                    return provider_source
+                return provider_id
+            return provider_source
+        return provider_id
+
     def _handoff_adapter(self) -> Any | None:
         """Build a target-model adapter only for a compatible OpenAI parent."""
         profile = self._engineer_prompt_profile()
@@ -95,6 +131,16 @@ class WebGoalTaskAdapter:
         parent = getattr(self.session, "adapter", None)
         if not target_model or not isinstance(parent, OpenAIChatAdapter):
             return None
+        handoff = getattr(self.contract_bundle, "context_handoff", None)
+        target_provider = str(
+            getattr(handoff, "target_provider", "") or ""
+        ).strip()
+        active_provider = self._active_provider_id()
+        if (handoff is not None and target_provider and active_provider
+                and target_provider != active_provider):
+            raise ContextHandoffError(
+                "context handoff target provider does not match active provider"
+            )
         if target_model == str(getattr(parent, "model", "") or "").strip():
             return None
         # Import lazily because ``server`` imports this bridge while defining

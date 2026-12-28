@@ -2052,3 +2052,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **评分取舍**　本批不写数值分数，状态为`partial`。顾问只有2/5通过，且未注入独立确定性Goal verifier，不能把工具成功或模型自述当作BinaryGrade完成证据，也不能用历史自评分补齐其余三次。
 - **新增认识与后续**　真实SVIP暴露了两层独立问题：Fable工程师能够在被授予最小切片后执行授权工具，但DeepSeek顾问的计划稳定性和Goal验证闭环仍是瓶颈。下一步应分别测量顾问计划失败分类、独立验证器注入后的工程师完成率和端到端五次成功率，不能把两层结果合并成一个模型分数。
 - **适用边界**　原始证据只覆盖本次固定只读任务、SVIP端点和Fable profile，不代表其他任务、写工具、上下文接管或长期完成率；中断批次 `_temp/real-svip-fable-goal-20261229-061815` 未生成完整 summary，不计入统计。
+
+### 2026-12-29　Provider切换后能否继续复用原ContextHandoff
+
+定位　`harness/tools/web_chat/goal_bridge.py` 的 `WebGoalTaskAdapter._handoff_adapter()` · [Web Goal Provider绑定回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　ContextHandoff 已记录 `target_provider`，但 Web bridge 只按目标模型是否变化决定是否重建适配器。会话在暂停后切换Provider，或更新默认Provider的端点/模型时，旧的 `_provider_source=svip` 仍可能让目标工程师沿用新端点；目标模型与当前模型相同时还会在Provider检查前提前返回，继续使用不一致的运行时。
+- **原有认识**　只要目标模型不同，复制父适配器并替换模型即可完成工程师交接；`ChatSession._bound_provider` 与初始来源标记足以代表当前Provider。
+- **新增认识**　Provider身份是handoff安全边界的一部分，必须在构造目标适配器前验证。默认Provider的当前端点和模型需要与SVIP环境配置重新比对，不能永久信任构造时的来源标记；即使目标模型相同，也要先完成Provider一致性检查。
+- **复用与位置取舍**　复用 `ContextHandoffError`、`ChatSession._bound_provider`、现有 ProviderStore 更新/切换语义和目标适配器构造路径。只在 bridge 增加当前Provider识别与 fail-closed 检查，在现有Web契约测试中补充默认Provider更新和同模型不匹配夹具；不新增Provider账本、不改ProviderStore持久化格式、不把密钥写入比较或日志。
+- **A/B消融证据**　A 为旧路径：默认SVIP会话执行 `provider_action(update, provider_id="default", base_url="https://other.example/v1")` 后，handoff `target_provider="svip"` 仍可构造目标适配器；同模型路径也会直接返回并继续运行。B 为当前路径：更新默认端点或模型后、以及同模型但Provider不一致时，均在 `_runtime` 调用前抛出 `ContextHandoffError`；同Provider、不同目标模型仍按既有路径构造适配器，无 `_bound_provider` 的legacy替身继续兼容。新增3项回归与既有handoff用例共9项通过，完整 `test_web_chat_goal_svip.py` 为 `82 passed, 44 subtests passed`，与子代理相邻回归合计 `95 passed, 44 subtests passed`；`arch_guard.py` 为 `7/7`，`compileall` 和 `git diff --check` 通过。
+- **保留理由**　Provider不一致时提前失败的影响面最小，避免把完整顾问上下文或旧缓存交给错误端点；同模型早退仍保留，但只在Provider已经匹配后生效。
+- **适用边界**　本条只证明离线Web会话在SVIP环境变量和Provider更新夹具下的构造前闭锁，不证明远端请求已经撤回、供应商内部KV缓存可迁移或真实跨进程Provider切换；Provider身份仍依赖可观察的逻辑配置，未覆盖供应商内部不可见的账号轮换。真实SVIP工程师闭环证据仍见上一条，未因本修复改写其评分。

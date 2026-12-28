@@ -20,7 +20,7 @@ from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import (
     ModelResponse, PromptProfile, RunResult, RunStatus, ToolCall, ToolResult,
 )
-from oi_core.context_handoff import ContextHandoff
+from oi_core.context_handoff import ContextHandoff, ContextHandoffError
 from oi_core.engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerTaskEnvelope,
     engineer_subagent_request,
@@ -887,6 +887,157 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(routed.api_key, parent.api_key)
         self.assertEqual(routed.output_token_limit, parent.output_token_limit)
         self.assertEqual(parent.model, "deepseek-v4.1-flash-1214")
+
+    def test_context_handoff_rejects_provider_switch_before_runtime(self):
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-provider-switch",
+            source_provider="svip",
+            source_model_id="svip-source-model",
+            target_provider="svip",
+            target_model_id="svip-target-model",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="b" * 64,
+            handoff_mode="sparse_projection",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="provider switch regression",
+        )
+        bundle = GoalContractBundle(
+            base.intent_slice, base.engineer_envelope, handoff)
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-source-model",
+                "SVIP_API_KEY": "test-svip-key",
+            }, clear=True):
+            session = ChatSession(
+                Path(tmp), adapter=None, defer_catalog=True, use_journal=False)
+            try:
+                first_runtime = type("Runtime", (), {"run_id": "run-svip"})()
+                with patch.object(
+                        session, "_runtime", return_value=first_runtime) as runtime:
+                    WebGoalTaskAdapter(
+                        session, goal_id="goal-web", prompt="engineer prompt",
+                        first_beat=False, contract_bundle=bundle,
+                    ).build_runtime(engineer_context="{}")
+                routed = runtime.call_args.kwargs["adapter"]
+                self.assertIsInstance(routed, OpenAIChatAdapter)
+                self.assertEqual(routed.model, "svip-target-model")
+                self.assertEqual(routed.base_url, "https://svip.example/v1")
+
+                session.add_provider(
+                    "other", "https://other.example/v1", model="other-model")
+                with patch.object(
+                        session, "_runtime", side_effect=AssertionError(
+                            "_runtime must not be called")) as runtime:
+                    with self.assertRaises(ContextHandoffError):
+                        WebGoalTaskAdapter(
+                            session, goal_id="goal-web", prompt="engineer prompt",
+                            first_beat=False, contract_bundle=bundle,
+                        ).build_runtime(engineer_context="{}")
+                runtime.assert_not_called()
+            finally:
+                session.close()
+
+    def test_context_handoff_rejects_updated_default_provider_before_runtime(self):
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-updated-default",
+            source_provider="svip",
+            source_model_id="svip-source-model",
+            target_provider="svip",
+            target_model_id="svip-target-model",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="d" * 64,
+            handoff_mode="sparse_projection",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="updated default provider regression",
+        )
+        bundle = GoalContractBundle(
+            base.intent_slice, base.engineer_envelope, handoff)
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-source-model",
+                "SVIP_API_KEY": "test-only-placeholder",
+            }, clear=True):
+            session = ChatSession(
+                Path(tmp), adapter=None, defer_catalog=True, use_journal=False)
+            try:
+                updated = session.provider_action({
+                    "action": "update",
+                    "provider_id": "default",
+                    "base_url": "https://other.example/v1",
+                    "model": "other-model",
+                })
+                self.assertTrue(updated.get("ok"), updated)
+                self.assertEqual(session.adapter.base_url,
+                                 "https://other.example/v1")
+                with patch.object(
+                        session, "_runtime", side_effect=AssertionError(
+                            "_runtime must not be called")) as runtime:
+                    with self.assertRaises(ContextHandoffError):
+                        WebGoalTaskAdapter(
+                            session, goal_id="goal-web", prompt="engineer prompt",
+                            first_beat=False, contract_bundle=bundle,
+                        ).build_runtime(engineer_context="{}")
+                runtime.assert_not_called()
+            finally:
+                session.close()
+
+    def test_context_handoff_rejects_same_model_provider_mismatch_before_runtime(self):
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-same-model-provider",
+            source_provider="svip",
+            source_model_id="svip-source-model",
+            target_provider="svip",
+            target_model_id="svip-source-model",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="e" * 64,
+            handoff_mode="sparse_projection",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="same model provider mismatch regression",
+        )
+        bundle = GoalContractBundle(
+            base.intent_slice, base.engineer_envelope, handoff)
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-source-model",
+                "SVIP_API_KEY": "test-only-placeholder",
+            }, clear=True):
+            session = ChatSession(
+                Path(tmp), adapter=None, defer_catalog=True, use_journal=False)
+            try:
+                updated = session.provider_action({
+                    "action": "update",
+                    "provider_id": "default",
+                    "base_url": "https://other.example/v1",
+                    "model": "svip-source-model",
+                })
+                self.assertTrue(updated.get("ok"), updated)
+                self.assertEqual(session.adapter.model, handoff.target_model_id)
+                with patch.object(
+                        session, "_runtime", side_effect=AssertionError(
+                            "_runtime must not be called")) as runtime:
+                    with self.assertRaises(ContextHandoffError):
+                        WebGoalTaskAdapter(
+                            session, goal_id="goal-web", prompt="engineer prompt",
+                            first_beat=False, contract_bundle=bundle,
+                        ).build_runtime(engineer_context="{}")
+                runtime.assert_not_called()
+            finally:
+                session.close()
 
     def test_context_handoff_keeps_source_model_on_first_beat(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter
