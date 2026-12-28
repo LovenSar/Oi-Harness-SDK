@@ -1737,3 +1737,12 @@
 - **消融证据**　离线夹具把原始摘要设置为含`GLOBAL GOAL`和`<unauthorized-path>`的敏感文本；投影与Web首请求均不含两段原文，专属摘要字段集合严格为六项且哈希可复算。保留无摘要正文的兼容路径，指定`test_goal.py`、`test_goal_durable.py`和`test_web_chat_goal_svip.py`共161项通过，`arch_guard`与差异检查随后执行。
 - **兼容边界**　这是`engineer_projection`投影契约的安全收紧，`ContextHandoff`/`Goal`原始快照仍兼容读取；依赖`engineer_projection()["handoff"]["context_digest_text"]`的外部消费者需要迁移到`engineer_context_digest_text`，`context_digest_sha256`在当前事件中保留为兼容别名，不能当作工程师正文哈希。
 - **适用边界**　该证据只覆盖本地确定性投影、首请求装配和旧无摘要快照兼容，不证明真实SVIP收益、顾问摘要在更早阶段已完成权限过滤、Provider内部缓存隔离或多次接管稳定性。
+
+### 2026-12-28　真实SVIP是否收到工程师受控投影
+
+定位　证据目录`_temp/real-engineer-projection-20261228-131023/` · 摘要文件[`summary.json`](_temp/real-engineer-projection-20261228-131023/summary.json) · 原始事件[`workspace/journal/events.jsonl`](_temp/real-engineer-projection-20261228-131023/workspace/journal/events.jsonl)
+
+- **原始问题**　工程师专属投影的离线重算一致，还不能证明使用`.env`中的SVIP配置时，真实SVIP控制面和运行时装配确实把受控投影交给了工程师模型；同时不能把一次同模型请求误写成跨模型缓存迁移或长任务完成率结论。
+- **最小方案**　复用现有`GoalContractBundle.engineer_projection()`、`GoalController.engineer_context()`和Web工程师系统前缀，使用`.env`中的SVIP配置，以`deepseek-v4.1-flash-1214`同时作为源模型和目标模型；仅验证真实请求装配，不宣称跨模型缓存迁移；授权夹具只允许读取`allowed.txt`，不保存HTTP原始请求体。
+- **真实证据**　`summary.json`和原始`workspace/journal/events.jsonl`显示真实工具事件中的`read_file`成功返回标记，模型随后返回工程师报告；Goal因等待验收停在`paused/verification`，这不是长任务完成率结论。两个`model_started`事件都携带`engineer_context_digest_sha256=9aa3c2564d33c225115ce01ae6d30d433ba59d4f2a0c4dcdf5688e44e9686f38`和`engineer_context_digest_chars=278`，并与本地`GoalContractBundle.engineer_projection()`重算一致；两个事件的`system_sha256=dc196a31f3fabe1c8508c068055d472e4be9b243b3ac878820b7396424bc60e4`，也与按`GoalController.engineer_context()`和Web工程师系统前缀重算的值一致。原始顾问摘要正文不在工程师投影中，`summary.json`中的`raw_digest_not_in_projection=true`。证据等级为“真实SVIP控制面与运行时装配已验证”。
+- **适用边界**　HTTP原始请求体没有落盘，因此不能声称Provider收到了逐字请求体，也不能声称实现了Provider KV Cache迁移；本次只验证同一模型下的真实请求装配、受限文件读取和投影指纹一致性。
