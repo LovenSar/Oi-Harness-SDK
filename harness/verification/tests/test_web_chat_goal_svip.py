@@ -269,6 +269,30 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_context_handoff_resume_helper_starts_only_target_continuation(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                use_journal=False,
+            )
+            try:
+                session._goal = {
+                    "status": "paused", "phase": "verification",
+                    "next_action": "verify", "can_resume": True,
+                    "reason": "context handoff requires takeover",
+                }
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")) as starter, \
+                        patch.object(session, "_publish_goal_state"):
+                    session._resume_context_handoff("continue handoff")
+                starter.assert_called_once_with("continue handoff", resume=True)
+                self.assertEqual(session._goal["status"], "running")
+                self.assertEqual(session._goal["phase"], "context_handoff")
+                self.assertFalse(session._goal["can_resume"])
+            finally:
+                session.close()
+
     def test_goal_resume_bridge_uses_continuation_instead_of_original_prompt(self):
         class _RecordingSession:
             session_id = "session"

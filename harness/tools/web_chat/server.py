@@ -1610,6 +1610,7 @@ class ChatSession:
             self.cancel_event.clear()
 
         def run_goal() -> None:
+            auto_handoff = False
             try:
                 result = controller.run_durable(
                     self.store,
@@ -1619,6 +1620,10 @@ class ChatSession:
                     task_budget=budget,
                     task_deadline=spec.deadline,
                     resume=resume,
+                )
+                auto_handoff = (
+                    result.get("status") == "paused"
+                    and result.get("phase") == "context_handoff"
                 )
                 self._goal_runner_finished(result)
             except Exception as exc:
@@ -1633,10 +1638,31 @@ class ChatSession:
                     self._active_runtime_adapter = None
                     self.active_run_id = ""
                 self._publish_goal_state()
+                if auto_handoff:
+                    self._resume_context_handoff(
+                        "继续当前Goal接管闭环。只执行已授权的下一步并返回证据。"
+                    )
 
         self.thread = threading.Thread(target=run_goal, name="oi-web-goal", daemon=True)
         self.thread.start()
         return True, ""
+
+    def _resume_context_handoff(self, prompt: str) -> None:
+        """Start the target-model beat after a persisted handoff boundary."""
+        accepted, error = self._start_durable_goal(prompt, resume=True)
+        with self.lock:
+            if self._goal is None:
+                return
+            if accepted:
+                self._goal.update(
+                    status="running", phase="context_handoff",
+                    next_action="model_run", can_resume=False, reason="")
+            else:
+                self._goal.update(
+                    status="paused", phase="context_handoff",
+                    next_action="resume", can_resume=True,
+                    reason=f"automatic handoff resume refused: {error}"[:200])
+        self._publish_goal_state()
 
     def _goal_runner_finished(self, result: Mapping[str, Any]) -> None:
         status = str(result.get("status") or "failed")

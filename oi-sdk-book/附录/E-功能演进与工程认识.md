@@ -1610,3 +1610,13 @@
 - **设计决策**　仅在`resume=True`且状态文件提供合法handoff时重绑定。文件缺失、损坏或类型错误保持原有fail-closed路径，避免用不可信内容覆盖内存契约。
 - **消融证据**　新增持久化handoff重绑定用例，Web Goal回归34项、Web持久化回归5项、`arch_guard`7/7通过。未改变无handoff恢复和契约缺失阻断路径。
 - **适用边界**　本步修复恢复前的契约重绑定，不代表已自动触发目标模型接管，也不代表Provider内部KV Cache可跨模型迁移。真实SVIP长会话仍需单独验证。
+
+### 2026-12-28　达到上下文阈值后能否自动启动目标模型接管
+
+定位　`harness/tools/web_chat/server.py`的`run_goal`、`_resume_context_handoff`和`_start_durable_goal`
+
+- **原始问题**　GoalController在达到阈值后会保存handoff并返回`context_handoff`暂停，但Web层此前把它当普通暂停处理，必须由用户再次调用`resume`，没有实现目标模型自动接管。
+- **复用与位置取舍**　复用已有DurableGoalRunner、`_start_durable_goal(resume=True)`、ContextHandoff持久化和模型路由。只在旧运行结束并完成清理后启动下一代，避免同一会话并发运行，不新建循环或账本。
+- **设计决策**　仅当结果同时满足`status=paused`和`phase=context_handoff`时自动恢复。启动前先重绑定持久化handoff，失败则保持`paused/context_handoff`并记录原因。普通验证暂停、审批暂停和人工恢复不自动触发。
+- **消融证据**　Web Goal回归35项、Web持久化回归5项、`arch_guard`7/7通过，差异检查通过。新增用例验证自动接管入口调用resume并进入running，已有普通暂停路径保持原状。
+- **适用边界**　本步验证的是Web控制面自动转交和恢复入口，还没有用真实SVIP长会话证明目标模型实际完成接管后的任务正确性，也没有Provider内部KV Cache跨模型迁移。
