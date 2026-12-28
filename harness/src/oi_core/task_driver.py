@@ -81,6 +81,11 @@ class TaskAdapter:
     def on_stale_generation(self) -> None:
         """Optional notice when a newer generation has superseded this worker."""
 
+    def before_task_commit(self, task_id: str, expected_generation: int,
+                           decision: TurnDecision) -> TurnDecision | None:
+        """Optional pre-commit hook for adapters that need a safe intent record."""
+        return None
+
     @property
     def subtask_refs(self) -> tuple[str, ...]:
         """Child runs this task dispatched, cited by the checkpoint record."""
@@ -249,6 +254,18 @@ class TaskDriver:
             blocked = self._blocked_status(resume_plan)
             if blocked is not None:
                 stage = "blocked_commit"
+                decision = self._before_task_commit(
+                    adapter,
+                    task_id,
+                    generation,
+                    TurnDecision(
+                        True,
+                        blocked,
+                        ("reconciliation_required"
+                         if blocked == "needs_reconciliation" else "waiting_approval"),
+                        task["checkpoint_ref"],
+                    ),
+                )
                 committed = self.store.commit_task_turn(
                     task_id, generation, blocked, task["checkpoint_ref"])
                 outcome = blocked if committed else "taken_over"
@@ -290,6 +307,9 @@ class TaskDriver:
                         TurnDecision(True, "cancelled", "cancelled", final_ref), None, None)
                     final_ref = decision.checkpoint_ref
                     stage = "cancel_commit"
+                    decision = self._before_task_commit(
+                        adapter, task_id, generation, decision
+                    )
                     committed = self.store.commit_task_turn(
                         task_id, generation, "cancelled", final_ref)
                     finished = "cancelled" if committed else "taken_over"
@@ -332,6 +352,9 @@ class TaskDriver:
                 decision = self._with_checkpoint(decision, runtime, result)
 
                 stage = "task_commit"
+                decision = self._before_task_commit(
+                    adapter, task_id, generation, decision
+                )
                 committed = self.store.commit_task_turn(
                     task_id, generation, decision.task_status,
                     decision.checkpoint_ref)
@@ -396,6 +419,17 @@ class TaskDriver:
         return _TaskDiagnosticEmitter(
             self.store, session_id, task_id, generation,
             enabled=self._diagnostics_enabled)
+
+    @staticmethod
+    def _before_task_commit(adapter: Any, task_id: str,
+                            expected_generation: int,
+                            decision: TurnDecision) -> TurnDecision:
+        hook = getattr(adapter, "before_task_commit", None)
+        if callable(hook):
+            replacement = hook(task_id, expected_generation, decision)
+            if isinstance(replacement, TurnDecision):
+                return replacement
+        return decision
 
     @staticmethod
     def _plan_count(value: Any) -> int:

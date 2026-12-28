@@ -5,6 +5,7 @@ import json
 import hashlib
 import multiprocessing
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,10 +21,16 @@ from oi_core import (
     SQLiteRuntimeStore,
 )
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
-from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.engineer_envelope import (
+    BinaryGrade,
+    BinaryRubric,
+    BinaryScore,
+    EngineerTaskEnvelope,
+)
 from oi_core.goal_durable import _GoalTaskBridge
 from oi_core.intent_contract import IntentSlice
 from oi_core.policy import CapabilityPolicy, PolicyRequest
+from oi_core.task_driver import TurnDecision
 from adapters.ctf.tools import CTF_TOOL_SPECS
 
 
@@ -37,18 +44,25 @@ def _probe_goal_lease(db_path: str, lease_key: str, output_queue) -> None:
 
 
 def _crash_after_task_commit(root: str, db_path: str) -> None:
-    """Hard-exit after SQLite commits and before Goal JSON can be updated."""
+    """Hard-exit after intent plus SQLite commit and before final Goal JSON."""
     store = SQLiteRuntimeStore(db_path)
     try:
         store.create_session("session-1", {})
         adapter = _Adapter([
             GoalDecision(True, "completed", verified=True),
-        ])
+        ], runtime_value="MODEL_SECRET_TEST_ONLY")
         controller = _controller(Path(root), adapter)
         controller.load_state()
         controller._write_state()
 
+        original_write = controller._write_state
+        write_count = 0
+
         def interrupt_write():
+            nonlocal write_count
+            write_count += 1
+            if write_count == 1:
+                return original_write()
             raise KeyboardInterrupt
 
         controller._write_state = interrupt_write
@@ -60,11 +74,148 @@ def _crash_after_task_commit(root: str, db_path: str) -> None:
         store.close()
 
 
-def _resume_after_subprocess_crash(root: str, db_path: str, output_queue) -> None:
-    """Open the same stores in a new process and report reconciliation state."""
+def _crash_before_task_commit(root: str, db_path: str) -> None:
+    """Hard-exit after intent but before SQLite task commit."""
     store = SQLiteRuntimeStore(db_path)
     try:
-        controller = _controller(Path(root), _Adapter([]))
+        store.create_session("session-1", {})
+        adapter = _Adapter([
+            GoalDecision(True, "completed", verified=True),
+        ], runtime_value="MODEL_SECRET_TEST_ONLY")
+        controller = _controller(Path(root), adapter)
+        controller.load_state()
+        controller._write_state()
+
+        def hard_exit_before_commit(*_args, **_kwargs):
+            os._exit(18)
+
+        store.commit_task_turn = hard_exit_before_commit
+        _runner(controller, store).run(resume=False)
+    finally:
+        store.close()
+
+
+def _crash_before_first_running_commit(root: str, db_path: str) -> None:
+    """Hard-exit before the first running TaskDriver commit on max_beats."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        store.create_session("session-1", {})
+        adapter = _Adapter([
+            GoalDecision(False, "running", progress=True),
+        ], runtime_value="MODEL_SECRET_TEST_ONLY")
+        controller = _controller(Path(root), adapter, max_beats=1)
+        controller.load_state()
+        controller._write_state()
+
+        def hard_exit_before_first_commit(*_args, **_kwargs):
+            os._exit(21)
+
+        store.commit_task_turn = hard_exit_before_first_commit
+        _runner(controller, store).run(resume=False)
+    finally:
+        store.close()
+
+
+def _crash_before_max_beats_failed_commit(root: str, db_path: str) -> None:
+    """Hard-exit after the running commit and before max_beats failure commit."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        store.create_session("session-1", {})
+        adapter = _Adapter([
+            GoalDecision(False, "running", progress=True),
+        ], runtime_value="MODEL_SECRET_TEST_ONLY")
+        controller = _controller(Path(root), adapter, max_beats=1)
+        controller.load_state()
+        controller._write_state()
+        calls = 0
+        original_commit = store.commit_task_turn
+
+        def hard_exit_on_failed_commit(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                os._exit(19)
+            return original_commit(*args, **kwargs)
+
+        store.commit_task_turn = hard_exit_on_failed_commit
+        _runner(controller, store).run(resume=False)
+    finally:
+        store.close()
+
+
+def _crash_after_max_beats_failed_commit(root: str, db_path: str) -> None:
+    """Hard-exit after max_beats failure commit and before final Goal JSON."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        store.create_session("session-1", {})
+        adapter = _Adapter([
+            GoalDecision(False, "running", progress=True),
+        ], runtime_value="MODEL_SECRET_TEST_ONLY")
+        controller = _controller(Path(root), adapter, max_beats=1)
+        controller.load_state()
+        controller._write_state()
+        original_write = controller._write_state
+        writes = 0
+
+        def hard_exit_before_final_goal_write():
+            nonlocal writes
+            writes += 1
+            if writes == 3:
+                os._exit(20)
+            return original_write()
+
+        controller._write_state = hard_exit_before_final_goal_write
+        _runner(controller, store).run(resume=False)
+    finally:
+        store.close()
+
+
+def _resume_after_subprocess_crash(root: str, db_path: str, output_queue) -> None:
+    """Open the same stores twice and prove idempotent pending recovery."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        first_adapter = _Adapter([])
+        controller = _controller(Path(root), first_adapter)
+        first = _runner(controller, store).run(resume=True)
+        first_state = controller.load_state()
+        task = store.get_task("task-1")
+        second_adapter = _Adapter([])
+        second_controller = _controller(Path(root), second_adapter)
+        second = _runner(second_controller, store).run(resume=True)
+        second_state = second_controller.load_state()
+        output_queue.put({
+            "status": first["status"],
+            "reason": first.get("reason"),
+            "goal_status": first_state.status,
+            "task_status": task["status"] if task else None,
+            "second_status": second["status"],
+            "second_goal_status": second_state.status,
+            "second_task_status": (
+                store.get_task("task-1")["status"]
+                if store.get_task("task-1") else None
+            ),
+            "first_build_count": first_adapter.build_count,
+            "second_build_count": second_adapter.build_count,
+        })
+    finally:
+        store.close()
+
+
+def _resume_after_precommit_crash(root: str, db_path: str, output_queue) -> None:
+    """Safely retry the same-generation task commit once, without a model run."""
+    store = SQLiteRuntimeStore(db_path)
+    calls = 0
+    original_commit = store.commit_task_turn
+
+    def counted_commit(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_commit(*args, **kwargs)
+
+    store.commit_task_turn = counted_commit
+    try:
+        adapter = _Adapter([])
+        controller = _controller(Path(root), adapter)
         result = _runner(controller, store).run(resume=True)
         state = controller.load_state()
         task = store.get_task("task-1")
@@ -73,6 +224,8 @@ def _resume_after_subprocess_crash(root: str, db_path: str, output_queue) -> Non
             "reason": result.get("reason"),
             "goal_status": state.status,
             "task_status": task["status"] if task else None,
+            "retry_commit_count": calls,
+            "build_count": adapter.build_count,
         })
     finally:
         store.close()
@@ -142,9 +295,11 @@ class _ExhaustedRuntime:
 
 class _Adapter:
     def __init__(self, decisions: list[GoalDecision], *,
-                 fail_build: bool = False) -> None:
+                 fail_build: bool = False,
+                 runtime_value: str = "result") -> None:
         self.decisions = list(decisions)
         self.fail_build = fail_build
+        self.runtime_value = runtime_value
         self.build_count = 0
         self.resume_plans = []
         self.runtime = None
@@ -155,7 +310,7 @@ class _Adapter:
         self.resume_plans.append(resume_plan)
         if self.fail_build:
             raise RuntimeError("synthetic adapter failure")
-        self.runtime = _Runtime()
+        self.runtime = _Runtime(self.runtime_value)
         return self.runtime
 
     def handle_result(self, result):
@@ -379,6 +534,113 @@ def test_two_durable_beats_reuse_task_and_advance_generation(
     assert adapter.build_count == 2
     assert adapter.resume_plans[0] is None
     assert adapter.resume_plans[1] is not None
+
+
+def test_max_beats_preview_keeps_original_task_status_until_apply(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    committed_statuses = []
+    original_commit = runtime_store.commit_task_turn
+
+    def record_commit(task_id, generation, status, checkpoint_ref):
+        committed_statuses.append(status)
+        return original_commit(task_id, generation, status, checkpoint_ref)
+
+    monkeypatch.setattr(runtime_store, "commit_task_turn", record_commit)
+    controller = _controller(
+        tmp_path,
+        _Adapter([GoalDecision(False, "running", progress=True)]),
+        max_beats=1,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    state = controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "budget_exhausted"
+    assert result["reason"] == "max_beats"
+    assert state.status == "budget_exhausted"
+    assert state.reason == "max_beats"
+    assert task["status"] == "failed"
+    assert committed_statuses[0] == "running"
+    assert committed_statuses[-1] == "failed"
+
+
+def test_pending_verified_completion_recovery_preserves_completed_task(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    bundle = _handoff_bundle()
+    verified_intent = replace(
+        bundle.intent_slice,
+        status="verified",
+        evidence_refs=("tool_success",),
+        unresolved=(),
+        intent_hash="",
+    )
+    verified_envelope = replace(
+        bundle.engineer_envelope,
+        intent_slice=verified_intent,
+        envelope_hash="",
+    )
+    bundle = GoalContractBundle(verified_intent, verified_envelope)
+
+    class _ContractAdapter(_Adapter):
+        def build_runtime(self, *, cancel_event=None, goal_context=None,
+                          engineer_context=None, resume_plan=None,
+                          request_budget=None):
+            return super().build_runtime(
+                cancel_event=cancel_event,
+                goal_context=goal_context,
+                resume_plan=resume_plan,
+            )
+
+    adapter = _ContractAdapter([GoalDecision(True, "completed", verified=True)])
+    spec = GoalSpec(
+        goal_id="goal-1", objective="完成目标", acceptance="有证据",
+        max_beats=5, contract_bundle=bundle,
+    )
+    controller = GoalController(tmp_path / "goal.json", spec, adapter)
+    controller.load_state()
+    controller._write_state()
+    original_write = controller._write_state
+    write_count = 0
+
+    def interrupt_after_intent():
+        nonlocal write_count
+        write_count += 1
+        if write_count == 1:
+            return original_write()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(controller, "_write_state", interrupt_after_intent)
+    with pytest.raises(KeyboardInterrupt):
+        _runner(controller, runtime_store).run(resume=False)
+
+    crashed = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert crashed["pending_task_commit"]["task_status"] == "completed"
+    assert runtime_store.get_task("task-1")["status"] == "completed"
+
+    resumed_adapter = _ContractAdapter([])
+    resumed_controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        resumed_adapter,
+    )
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    state = resumed_controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "binary_grade_required"
+    assert result["task_status"] == "completed"
+    assert state.status == "needs_reconciliation"
+    assert state.reason == "binary_grade_required"
+    assert task["status"] == "completed"
+    assert resumed_adapter.build_count == 0
+    assert "pending_task_commit" not in json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )
 
 
 def test_durable_runtime_events_create_and_persist_context_handoff(
@@ -1277,14 +1539,51 @@ def test_goal_state_write_failure_recovers_in_new_process_idempotently(
     assert task_after_second_resume["checkpoint_ref"] == checkpoint
 
 
-def test_keyboard_interrupt_after_task_commit_reconciles_on_resume(
+def test_final_goal_json_write_failure_keeps_committed_intent_on_disk(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    adapter = _Adapter(
+        [GoalDecision(True, "completed", verified=True)],
+        runtime_value="MODEL_SECRET_TEST_ONLY",
+    )
+    controller = _controller(tmp_path, adapter)
+    controller.load_state()
+    controller._write_state()
+    original_write = controller._write_state
+    write_count = 0
+
+    def fail_after_intent():
+        nonlocal write_count
+        write_count += 1
+        if write_count == 1:
+            return original_write()
+        raise IOError("synthetic final Goal JSON failure")
+
+    monkeypatch.setattr(controller, "_write_state", fail_after_intent)
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "goal_state_write_failed"
+    assert runtime_store.get_task("task-1")["status"] == "completed"
+    payload = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert payload["pending_task_commit"]["task_status"] == "completed"
+    assert "MODEL_SECRET_TEST_ONLY" not in json.dumps(payload)
+
+
+def test_keyboard_interrupt_after_task_commit_recovers_pending_intent(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
     adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
     controller = _controller(tmp_path, adapter)
     controller.load_state()
     controller._write_state()
 
+    original_write = controller._write_state
+    write_count = 0
+
     def interrupt_write():
+        nonlocal write_count
+        write_count += 1
+        if write_count == 1:
+            return original_write()
         raise KeyboardInterrupt
 
     monkeypatch.setattr(controller, "_write_state", interrupt_write)
@@ -1293,28 +1592,26 @@ def test_keyboard_interrupt_after_task_commit_reconciles_on_resume(
         _runner(controller, runtime_store).run(resume=False)
 
     assert runtime_store.get_task("task-1")["status"] == "completed"
-    assert json.loads(
-        (tmp_path / "goal.json").read_text(encoding="utf-8")
-    )["status"] == "running"
+    payload = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert payload["status"] == "running"
+    assert payload["pending_task_commit"]["task_status"] == "completed"
 
     resume_adapter = _Adapter([])
     resume_controller = _controller(tmp_path, resume_adapter)
     result = _runner(resume_controller, runtime_store).run(resume=True)
 
-    assert result["status"] == "needs_reconciliation"
+    assert result["status"] == "completed"
     assert resume_adapter.build_count == 0
-    assert resume_controller.load_state().status == "needs_reconciliation"
+    assert resume_controller.load_state().status == "completed"
     assert runtime_store.get_task("task-1")["status"] == "completed"
-    evidence = result["reconciliation_evidence"]
-    assert evidence["goal_id"] == "goal-1"
-    assert evidence["task_id"] == "task-1"
-    assert evidence["status"] == {"goal": "running", "task": "completed"}
-    assert evidence["checkpoint_ref"]
+    assert "pending_task_commit" not in json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )
 
 
-def test_hard_process_exit_after_task_commit_reconciles_in_new_process(
+def test_hard_process_exit_after_task_commit_recovers_in_new_process(
         tmp_path: Path):
-    """A new OS process must stop on the JSON/SQLite mismatch after a crash."""
+    """A new OS process applies the durable intent without rerunning a model."""
     db_path = tmp_path / "runtime.sqlite3"
     context = multiprocessing.get_context("spawn")
     crash = context.Process(
@@ -1326,6 +1623,20 @@ def test_hard_process_exit_after_task_commit_reconciles_in_new_process(
 
     assert not crash.is_alive()
     assert crash.exitcode == 17
+
+    crashed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    crashed_payload = json.loads(crashed_goal)
+    pending = crashed_payload["pending_task_commit"]
+    assert set(pending) == {
+        "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
+    }
+    assert "pending_task_commit" not in pending["desired_state"]
+    assert "MODEL_SECRET_TEST_ONLY" not in crashed_goal
+    pre_resume_store = SQLiteRuntimeStore(db_path)
+    try:
+        assert pre_resume_store.get_task("task-1")["status"] == "completed"
+    finally:
+        pre_resume_store.close()
 
     output_queue = context.Queue()
     resumed = context.Process(
@@ -1339,8 +1650,428 @@ def test_hard_process_exit_after_task_commit_reconciles_in_new_process(
     assert resumed.exitcode == 0
     evidence = output_queue.get(timeout=5)
     assert evidence == {
-        "status": "needs_reconciliation",
-        "reason": "reconciliation_required",
-        "goal_status": "needs_reconciliation",
+        "status": "completed",
+        "reason": "",
+        "goal_status": "completed",
         "task_status": "completed",
+        "second_status": "completed",
+        "second_goal_status": "completed",
+        "second_task_status": "completed",
+        "first_build_count": 0,
+        "second_build_count": 0,
     }
+
+
+def test_hard_process_exit_before_task_commit_uses_one_safe_retry(
+        tmp_path: Path):
+    """An intent without a committed task is retried conditionally once."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_before_task_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+
+    assert not crash.is_alive()
+    assert crash.exitcode == 18
+    crashed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    assert "MODEL_SECRET_TEST_ONLY" not in crashed_goal
+    assert json.loads(crashed_goal)["pending_task_commit"]["task_status"] == "completed"
+    pre_resume_store = SQLiteRuntimeStore(db_path)
+    try:
+        assert pre_resume_store.get_task("task-1")["status"] == "queued"
+    finally:
+        pre_resume_store.close()
+
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_precommit_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+
+    assert not resumed.is_alive()
+    assert resumed.exitcode == 0
+    assert output_queue.get(timeout=5) == {
+        "status": "completed",
+        "reason": "",
+        "goal_status": "completed",
+        "task_status": "completed",
+        "retry_commit_count": 1,
+        "build_count": 0,
+    }
+
+
+def test_hard_process_exit_before_first_running_commit_recovers_failed_task(
+        tmp_path: Path):
+    """A max_beats terminal intent must never recover as Goal terminal + Task running."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_before_first_running_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+
+    assert not crash.is_alive()
+    assert crash.exitcode == 21
+    crashed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    crashed_payload = json.loads(crashed_goal)
+    pending = crashed_payload["pending_task_commit"]
+    assert pending["task_status"] == "running"
+    assert pending["desired_state"]["status"] == "budget_exhausted"
+    assert "MODEL_SECRET_TEST_ONLY" not in crashed_goal
+    pre_resume_store = SQLiteRuntimeStore(db_path)
+    try:
+        assert pre_resume_store.get_task("task-1")["status"] == "queued"
+    finally:
+        pre_resume_store.close()
+
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_subprocess_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+
+    assert not resumed.is_alive()
+    assert resumed.exitcode == 0
+    evidence = output_queue.get(timeout=5)
+    assert evidence["status"] == "budget_exhausted"
+    assert evidence["goal_status"] == "budget_exhausted"
+    assert evidence["task_status"] == "failed"
+    assert evidence["second_status"] == "budget_exhausted"
+    assert evidence["second_goal_status"] == "budget_exhausted"
+    assert evidence["second_task_status"] == "failed"
+    assert evidence["first_build_count"] == 0
+    assert evidence["second_build_count"] == 0
+    resumed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    assert "pending_task_commit" not in json.loads(resumed_goal)
+    assert "MODEL_SECRET_TEST_ONLY" not in resumed_goal
+
+
+def test_pending_terminal_running_match_closes_task_before_goal_apply(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status="running", checkpoint_ref="checkpoint-1",
+    )
+    controller = _controller(tmp_path, _Adapter([]))
+    controller.load_state()
+    controller._write_state()
+    runner = _runner(controller, runtime_store)
+    runner._prepare_pending_task_commit(
+        "task-1",
+        1,
+        TurnDecision(True, "running", checkpoint_ref="checkpoint-1"),
+        GoalDecision(
+            True, "budget_exhausted", reason="max_beats",
+            checkpoint_ref="checkpoint-1",
+        ),
+        5,
+    )
+
+    resumed_adapter = _Adapter([])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = resumed_controller.load_state()
+    assert result["status"] == "budget_exhausted"
+    assert result["task_status"] == "failed"
+    assert state.status == "budget_exhausted"
+    assert task["status"] == "failed"
+    assert state.pending_task_commit is None
+    assert resumed_adapter.build_count == 0
+
+
+def test_max_beats_hard_exit_before_failed_commit_recovers_budget_exhausted(
+        tmp_path: Path):
+    """The rewritten failure intent survives before the second task commit."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_before_max_beats_failed_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+
+    assert not crash.is_alive()
+    assert crash.exitcode == 19
+    crashed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    crashed_payload = json.loads(crashed_goal)
+    pending = crashed_payload["pending_task_commit"]
+    assert crashed_payload["status"] == "budget_exhausted"
+    assert pending["task_status"] == "failed"
+    assert pending["desired_state"]["status"] == "budget_exhausted"
+    assert "MODEL_SECRET_TEST_ONLY" not in crashed_goal
+    pre_resume_store = SQLiteRuntimeStore(db_path)
+    try:
+        assert pre_resume_store.get_task("task-1")["status"] == "running"
+    finally:
+        pre_resume_store.close()
+
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_subprocess_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+
+    assert not resumed.is_alive()
+    assert resumed.exitcode == 0
+    evidence = output_queue.get(timeout=5)
+    assert evidence["status"] == "budget_exhausted"
+    assert evidence["goal_status"] == "budget_exhausted"
+    assert evidence["task_status"] == "failed"
+    assert evidence["second_status"] == "budget_exhausted"
+    assert evidence["second_goal_status"] == "budget_exhausted"
+    assert evidence["second_task_status"] == "failed"
+    assert evidence["first_build_count"] == 0
+    assert evidence["second_build_count"] == 0
+    resumed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    assert "pending_task_commit" not in json.loads(resumed_goal)
+    assert "MODEL_SECRET_TEST_ONLY" not in resumed_goal
+
+
+def test_max_beats_hard_exit_after_failed_commit_recovers_budget_exhausted(
+        tmp_path: Path):
+    """The failed intent also bridges the final Goal JSON write window."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_after_max_beats_failed_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+
+    assert not crash.is_alive()
+    assert crash.exitcode == 20
+    crashed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    crashed_payload = json.loads(crashed_goal)
+    pending = crashed_payload["pending_task_commit"]
+    assert crashed_payload["status"] == "budget_exhausted"
+    assert pending["task_status"] == "failed"
+    assert pending["desired_state"]["status"] == "budget_exhausted"
+    assert "MODEL_SECRET_TEST_ONLY" not in crashed_goal
+    pre_resume_store = SQLiteRuntimeStore(db_path)
+    try:
+        assert pre_resume_store.get_task("task-1")["status"] == "failed"
+    finally:
+        pre_resume_store.close()
+
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_subprocess_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+
+    assert not resumed.is_alive()
+    assert resumed.exitcode == 0
+    evidence = output_queue.get(timeout=5)
+    assert evidence["status"] == "budget_exhausted"
+    assert evidence["goal_status"] == "budget_exhausted"
+    assert evidence["task_status"] == "failed"
+    assert evidence["second_status"] == "budget_exhausted"
+    assert evidence["second_goal_status"] == "budget_exhausted"
+    assert evidence["second_task_status"] == "failed"
+    assert evidence["first_build_count"] == 0
+    assert evidence["second_build_count"] == 0
+    resumed_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    assert "pending_task_commit" not in json.loads(resumed_goal)
+    assert "MODEL_SECRET_TEST_ONLY" not in resumed_goal
+
+
+def test_pending_task_commit_shape_is_strict_and_legacy_goal_remains_readable(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(tmp_path, _Adapter([]))
+    controller.load_state()
+    controller._write_state()
+    runner = _runner(controller, runtime_store)
+    runner._prepare_pending_task_commit(
+        "task-1",
+        1,
+        TurnDecision(True, "completed", checkpoint_ref="checkpoint-1"),
+        GoalDecision(True, "completed", verified=True,
+                     checkpoint_ref="checkpoint-1"),
+        5,
+    )
+
+    state_path = tmp_path / "goal.json"
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    pending = payload["pending_task_commit"]
+    assert set(pending) == {
+        "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
+    }
+    assert set(pending["desired_state"]) == {
+        "status", "goal_id", "objective", "acceptance", "phase", "next_action",
+        "beat_count", "progress_revision", "stagnation_count", "failure_count",
+        "evidence_refs", "checkpoint_ref", "last_verified_at", "reason", "revision",
+        "intent_hash", "envelope_hash", "handoff_id", "context_handoff",
+        "handoff_confirmed", "task_id", "task_generation", "last_grade",
+    }
+
+    legacy = dict(payload)
+    legacy.pop("pending_task_commit")
+    state_path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert _controller(tmp_path, _Adapter([])).load_state().pending_task_commit is None
+
+    payload["pending_task_commit"]["runtime"] = "MODEL_SECRET_TEST_ONLY"
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="pending_task_commit fields"):
+        _controller(tmp_path, _Adapter([])).load_state()
+
+
+@pytest.mark.parametrize("task_status", ("running", "failed"))
+def test_rejected_binary_grade_pending_recovery_preserves_full_desired_state(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, task_status: str):
+    bundle = _handoff_bundle()
+    grade = BinaryGrade.from_envelope(
+        bundle.engineer_envelope,
+        (BinaryScore("exists", 0, ("tool_success",)),),
+        "automated_check",
+    )
+
+    class _ContractAdapter(_Adapter):
+        def build_runtime(self, *, cancel_event=None, goal_context=None,
+                          engineer_context=None, resume_plan=None,
+                          request_budget=None):
+            return super().build_runtime(
+                cancel_event=cancel_event,
+                goal_context=goal_context,
+                resume_plan=resume_plan,
+            )
+
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status=task_status, checkpoint_ref="checkpoint-1",
+    )
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        _ContractAdapter([]),
+    )
+    controller.load_state()
+    controller._write_state()
+    runner = _runner(controller, runtime_store)
+    runner._prepare_pending_task_commit(
+        "task-1",
+        1,
+        TurnDecision(False, task_status, checkpoint_ref="checkpoint-1"),
+        GoalDecision(False, task_status, binary_grade=grade),
+        5,
+    )
+
+    pending = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))[
+        "pending_task_commit"
+    ]
+    assert pending["task_status"] == task_status
+    assert pending["desired_state"]["status"] == "needs_reconciliation"
+    assert pending["desired_state"]["reason"] == "binary_grade_rejected"
+    assert pending["desired_state"]["last_grade"]["status"] == "rejected"
+    assert pending["desired_state"]["evidence_refs"] == ["tool_success"]
+
+    resumed_adapter = _ContractAdapter([])
+    resumed_controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        resumed_adapter,
+    )
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    state = resumed_controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "binary_grade_rejected"
+    assert result["task_status"] == task_status
+    assert state.status == "needs_reconciliation"
+    assert state.reason == "binary_grade_rejected"
+    assert state.last_grade is not None
+    assert state.last_grade.status == "rejected"
+    assert state.last_grade.evidence_refs == ("tool_success",)
+    assert state.evidence_refs == ("tool_success",)
+    assert task["status"] == task_status
+    assert state.pending_task_commit is None
+    assert resumed_adapter.build_count == 0
+    assert "pending_task_commit" not in json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )
+
+
+def test_pending_task_commit_rejects_unsupported_status_pair(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status="queued",
+    )
+    controller = _controller(tmp_path, _Adapter([]))
+    controller.load_state()
+    controller._write_state()
+    runner = _runner(controller, runtime_store)
+    runner._prepare_pending_task_commit(
+        "task-1",
+        1,
+        TurnDecision(True, "running", checkpoint_ref="checkpoint-1"),
+        GoalDecision(
+            True, "completed", verified=True, checkpoint_ref="checkpoint-1",
+        ),
+        5,
+    )
+
+    resumed_adapter = _Adapter([])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    state = resumed_controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["task_status"] == "needs_reconciliation"
+    assert state.status == "needs_reconciliation"
+    assert state.reason == "pending_task_commit_status_pair_unsupported"
+    assert task["status"] == "queued"
+    assert resumed_adapter.build_count == 0
+    assert result["reconciliation_evidence"]["reason"] == (
+        "pending_task_commit_status_pair_unsupported"
+    )
+
+
+def test_pending_reconciliation_evidence_excludes_runtime_text(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    adapter = _Adapter(
+        [GoalDecision(True, "completed", verified=True)],
+        runtime_value="MODEL_SECRET_TEST_ONLY",
+    )
+    controller = _controller(tmp_path, adapter)
+    monkeypatch.setattr(
+        runtime_store,
+        "commit_task_turn",
+        lambda *_args, **_kwargs: False,
+    )
+
+    first = _runner(controller, runtime_store).run(resume=False)
+    assert first["status"] == "needs_reconciliation"
+    resumed_controller = _controller(tmp_path, _Adapter([]))
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    assert result["status"] == "needs_reconciliation"
+    assert "MODEL_SECRET_TEST_ONLY" not in json.dumps(
+        result["reconciliation_evidence"], ensure_ascii=False
+    )
+    goal_json = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    assert "MODEL_SECRET_TEST_ONLY" not in goal_json

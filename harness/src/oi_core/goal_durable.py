@@ -10,6 +10,7 @@ from .budget import RequestAttemptBudget
 from .goal import (
     GoalController,
     GoalDecision,
+    GoalState,
     _PAUSE_STATUSES,
     _TERMINAL_STATUSES,
     _check_counter,
@@ -30,6 +31,30 @@ _GOAL_STATUSES = frozenset({
 })
 
 _TASK_TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed"})
+
+# pending_task_commit 用 ``(desired Goal status, pending task status)`` 表示
+# 两个介质之间的一次预期提交。恢复只接受已经被当前提交路径证明过的组合，
+# 其余组合必须停在对账状态，不能把未知状态当成可重放的任务进展。
+_PENDING_STATUS_PAIRS = frozenset({
+    ("running", "running"),
+    ("paused", "running"),
+    ("waiting_approval", "waiting_approval"),
+    ("needs_reconciliation", "needs_reconciliation"),
+    ("needs_reconciliation", "completed"),
+    ("needs_reconciliation", "running"),
+    ("needs_reconciliation", "failed"),
+    ("completed", "completed"),
+    ("cancelled", "cancelled"),
+    ("failed", "failed"),
+    ("failed", "running"),
+    ("deadline", "failed"),
+    ("deadline", "running"),
+    ("budget_exhausted", "failed"),
+    ("budget_exhausted", "running"),
+})
+_PENDING_FAILURE_GOAL_STATUSES = frozenset({
+    "budget_exhausted", "failed", "deadline",
+})
 
 
 def _goal_status_value(status: Any) -> str | None:
@@ -97,7 +122,8 @@ class _GoalTaskBridge(TaskAdapter):
 
     def __init__(self, runner: "DurableGoalRunner",
                  forced_status: str | None = None,
-                 forced_reason: str = "") -> None:
+                 forced_reason: str = "",
+                 max_beats: int | None = None) -> None:
         self.runner = runner
         self.controller = runner.controller
         self.goal_adapter = runner.controller.adapter
@@ -106,6 +132,7 @@ class _GoalTaskBridge(TaskAdapter):
         self.request_id = runner.request_id
         self._forced_status = forced_status
         self._forced_reason = forced_reason
+        self.max_beats = max_beats
         self._decision: GoalDecision | None = None
         self.runtime: Any = None
         self._listener_runtime: Any = None
@@ -414,6 +441,40 @@ class _GoalTaskBridge(TaskAdapter):
     def on_stale_generation(self) -> None:
         self.stale = True
 
+    def before_task_commit(self, task_id: str, expected_generation: int,
+                           decision: TurnDecision) -> TurnDecision:
+        """在 TaskDriver 提交前写入受限 Goal 提交意图。"""
+        if self._forced_status is not None:
+            goal_decision = GoalDecision(
+                True,
+                self._forced_status,
+                reason=self._forced_reason,
+                checkpoint_ref=decision.checkpoint_ref,
+            )
+        elif self._decision is not None:
+            goal_decision = self._decision
+            if goal_decision.checkpoint_ref != decision.checkpoint_ref:
+                goal_decision = replace(
+                    goal_decision,
+                    checkpoint_ref=decision.checkpoint_ref,
+                )
+        elif decision.task_status == "cancelled":
+            goal_decision = GoalDecision(
+                True, "cancelled", reason="cancelled",
+                checkpoint_ref=decision.checkpoint_ref,
+            )
+        else:
+            # 续跑计划已经在 TaskDriver 内部形成阻塞状态；它不是一次新的
+            # GoalDecision，不应凭空制造提交意图。
+            return
+        return self.runner._prepare_pending_task_commit(
+            task_id,
+            expected_generation,
+            decision,
+            goal_decision,
+            self.max_beats,
+        )
+
 
 class DurableGoalRunner:
     """在 Goal JSON 快照和 TaskDriver 任务账本之间做最小编排。"""
@@ -464,6 +525,7 @@ class DurableGoalRunner:
         self.diagnostics = diagnostics
         self._state_write_failure: dict[str, Any] | None = None
         self._reconciliation_evidence: dict[str, Any] | None = None
+        self._pending_intent_for_write: dict[str, Any] | None = None
         self._goal_lease_active = False
 
     @staticmethod
@@ -503,6 +565,338 @@ class DurableGoalRunner:
         if isinstance(task_id, str) and type(generation) is int:
             state.task_id = task_id
             state.task_generation = generation
+
+    def _preview_goal_state(self, decision: GoalDecision,
+                            task_id: str, generation: int,
+                            limit: int) -> GoalState:
+        """在独立快照上预览一次决策，不触碰当前状态或运行时。"""
+        current = self.controller._require_state()
+        if current.pending_task_commit is not None:
+            raise RuntimeError("another pending task commit is already present")
+        preview_state = GoalState.from_dict(current.to_dict())
+        preview_state.beat_count += 1
+        preview_controller = GoalController(
+            self.controller.state_path,
+            self.controller.spec,
+            self.controller.adapter,
+            clock=self.controller.clock,
+        )
+        preview_controller._state = preview_state
+        preview_controller._handoff_failed = self.controller._handoff_failed
+        preview_controller._handoff_triggered = self.controller._handoff_triggered
+        preview_controller._apply_decision(decision)
+        if (preview_state.status not in _TERMINAL_STATUSES
+                and preview_state.status not in _PAUSE_STATUSES
+                and preview_state.beat_count >= limit):
+            preview_state.status = "budget_exhausted"
+            preview_state.reason = "max_beats"
+        preview_state.task_id = task_id
+        preview_state.task_generation = generation
+        preview_state.checkpoint_ref = decision.checkpoint_ref
+        preview_state.revision = current.revision + 1
+        return preview_state
+
+    def _prepare_pending_task_commit(self, task_id: str,
+                                     expected_generation: int,
+                                     turn: TurnDecision,
+                                     decision: GoalDecision,
+                                     limit: int | None) -> TurnDecision:
+        """在条件任务写入前原子保存安全、可重放的 Goal 意图。"""
+        state = self.controller._require_state()
+        if state.pending_task_commit is not None:
+            raise RuntimeError("pending task commit is not empty")
+        if task_id != self.task_id or type(expected_generation) is not int:
+            raise RuntimeError("pending task commit identity is invalid")
+        effective_limit = self.controller.spec.max_beats if limit is None else limit
+        effective_decision = decision
+        if effective_decision.checkpoint_ref != turn.checkpoint_ref:
+            effective_decision = replace(
+                effective_decision,
+                checkpoint_ref=turn.checkpoint_ref,
+            )
+        desired = self._preview_goal_state(
+            effective_decision,
+            task_id,
+            expected_generation,
+            effective_limit,
+        )
+        pending = {
+            "task_id": task_id,
+            "generation": expected_generation,
+            "task_status": turn.task_status,
+            "checkpoint_ref": turn.checkpoint_ref,
+            "desired_state": desired.to_dict(),
+        }
+        validated = GoalState.from_dict({
+            **state.to_dict(),
+            "pending_task_commit": pending,
+        })
+        if validated.pending_task_commit is None:
+            raise ValueError("pending task commit validation returned no value")
+        pending = validated.pending_task_commit
+        previous_pending = state.pending_task_commit
+        previous_revision = state.revision
+        state.pending_task_commit = pending
+        try:
+            self.controller._write_state()
+        except BaseException:
+            state.pending_task_commit = previous_pending
+            state.revision = previous_revision
+            raise
+        return TurnDecision(
+            turn.stop,
+            turn.task_status,
+            turn.reason,
+            turn.checkpoint_ref,
+        )
+
+    @staticmethod
+    def _pending_matches_task(pending: Mapping[str, Any],
+                              task: Mapping[str, Any] | None) -> bool:
+        task_status = (task.get("status") if task is not None else None)
+        if task is not None and task_status is None:
+            task_status = task.get("task_status")
+        return task is not None and all((
+            task.get("task_id") == pending.get("task_id"),
+            task.get("generation") == pending.get("generation"),
+            task_status == pending.get("task_status"),
+            task.get("checkpoint_ref") == pending.get("checkpoint_ref"),
+        ))
+
+    def _pending_desired_matches_goal(self, state: Any,
+                                      pending: Mapping[str, Any]) -> bool:
+        try:
+            desired = GoalState.from_dict(pending["desired_state"])
+        except Exception:
+            return False
+        for name in (
+                "goal_id", "objective", "acceptance", "intent_hash",
+                "envelope_hash", "handoff_id"):
+            if getattr(desired, name) != getattr(state, name):
+                return False
+        if (desired.context_handoff != state.context_handoff
+                or desired.handoff_confirmed != state.handoff_confirmed):
+            return False
+        bundle = self.controller.contract_bundle
+        if bundle is None or desired.status != "completed":
+            return True
+        grade = desired.last_grade
+        intent = bundle.intent_slice
+        if (grade is None
+                or grade.status != "accepted"
+                or intent.status != "verified"
+                or not intent.evidence_refs
+                or intent.unresolved):
+            return False
+        try:
+            self.controller._validate_grade(grade)
+        except Exception:
+            return False
+        return True
+
+    def _write_pending_reconciliation(self, state: Any,
+                                      task: Mapping[str, Any] | None,
+                                      reason: str) -> str:
+        checkpoint_ref = ""
+        pending = state.pending_task_commit
+        if isinstance(pending, Mapping):
+            checkpoint_ref = str(pending.get("checkpoint_ref") or "")
+        self._set_reconciliation_evidence(
+            state, task, reason, checkpoint_ref=checkpoint_ref,
+        )
+        state.status = "needs_reconciliation"
+        state.reason = reason
+        try:
+            self.controller._write_state()
+        except Exception:
+            self._state_write_failure = self._result(
+                task_status="needs_reconciliation"
+            )
+            self._state_write_failure["status"] = "needs_reconciliation"
+            self._state_write_failure["reason"] = "goal_state_write_failed"
+        return "needs_reconciliation"
+
+    def _apply_pending_desired_state(self, state: Any,
+                                     task: Mapping[str, Any]) -> str | None:
+        pending = state.pending_task_commit
+        if not isinstance(pending, Mapping):
+            return None
+        desired = GoalState.from_dict(pending["desired_state"])
+        desired.revision = max(desired.revision, state.revision)
+        previous = state
+        self._pending_intent_for_write = dict(pending)
+        self.controller._state = desired
+        try:
+            self.controller._write_state()
+        except Exception:
+            self.controller._state = previous
+            previous.status = "needs_reconciliation"
+            previous.reason = "goal_state_write_failed"
+            self._set_reconciliation_evidence(
+                previous, task, "goal_state_write_failed",
+                checkpoint_ref=str(pending.get("checkpoint_ref") or ""),
+            )
+            self._pending_intent_for_write = None
+            self._state_write_failure = self._result(
+                {"task_id": task["task_id"], "generation": task["generation"]},
+                task_status="needs_reconciliation",
+            )
+            self._state_write_failure["status"] = "needs_reconciliation"
+            self._state_write_failure["reason"] = "goal_state_write_failed"
+            return "needs_reconciliation"
+        self._pending_intent_for_write = None
+        return None
+
+    def _resume_pending_task_commit(self, state: Any,
+                                    task: Mapping[str, Any] | None) -> str | None:
+        pending = state.pending_task_commit
+        if pending is None:
+            return None
+        desired_status = GoalState.from_dict(pending["desired_state"]).status
+        pending_task_status = pending.get("task_status")
+        if (desired_status, pending_task_status) not in _PENDING_STATUS_PAIRS:
+            return self._write_pending_reconciliation(
+                state, task, "pending_task_commit_status_pair_unsupported"
+            )
+        if not self._pending_desired_matches_goal(state, pending):
+            return self._write_pending_reconciliation(
+                state, task, "pending_task_commit_goal_mismatch"
+            )
+        if (task is None
+                or task.get("task_id") != pending.get("task_id")
+                or task.get("generation") != pending.get("generation")):
+            return self._write_pending_reconciliation(
+                state, task, "pending_task_commit_binding_mismatch"
+            )
+
+        task_status = task.get("status")
+        if task_status is None:
+            task_status = task.get("task_status")
+
+        # The first TaskDriver commit may have been interrupted while the
+        # pending intent already says that Goal will end in a terminal failure
+        # state.  Never materialize ``running`` for that intent: conditionally
+        # close the task as failed first, then apply the Goal snapshot.  If a
+        # process dies after that conditional write, the failed task plus the
+        # unchanged pending intent is enough to finish recovery on the next run.
+        if (pending_task_status in {"running", "failed"}
+                and desired_status in _PENDING_FAILURE_GOAL_STATUSES):
+            if (task_status == "failed"
+                    and task.get("checkpoint_ref") == pending.get("checkpoint_ref")):
+                applied = self._apply_pending_desired_state(state, task)
+                return applied if applied is not None else "failed"
+            if (task_status == "running"
+                    and task.get("checkpoint_ref") != pending.get("checkpoint_ref")):
+                return self._write_pending_reconciliation(
+                    state, task, "pending_task_commit_status_mismatch"
+                )
+            if task_status not in {"queued", "running"}:
+                return self._write_pending_reconciliation(
+                    state, task, "pending_task_commit_status_mismatch"
+                )
+            try:
+                committed = self.store.commit_task_turn(
+                    pending["task_id"],
+                    pending["generation"],
+                    "failed",
+                    pending["checkpoint_ref"],
+                )
+            except Exception:
+                committed = False
+            retried = self._task()
+            if (not committed
+                    or retried is None
+                    or retried.get("task_id") != pending.get("task_id")
+                    or retried.get("generation") != pending.get("generation")
+                    or retried.get("status") != "failed"
+                    or retried.get("checkpoint_ref") != pending.get("checkpoint_ref")):
+                return self._write_pending_reconciliation(
+                    state, retried, "pending_task_commit_retry_failed"
+                )
+            applied = self._apply_pending_desired_state(state, retried)
+            return applied if applied is not None else "failed"
+
+        if self._pending_matches_task(pending, task):
+            applied = self._apply_pending_desired_state(state, task)
+            if applied is not None or desired_status != "running":
+                return applied if applied is not None else str(task["status"])
+            return None
+        # A non-matching task is retryable only when it is still the untouched
+        # queued row created before the first conditional commit.  Rewriting a
+        # different non-terminal status would silently accept an unproven pair.
+        if task_status != "queued":
+            return self._write_pending_reconciliation(
+                state, task, "pending_task_commit_status_mismatch"
+            )
+        try:
+            committed = self.store.commit_task_turn(
+                pending["task_id"],
+                pending["generation"],
+                pending["task_status"],
+                pending["checkpoint_ref"],
+            )
+        except Exception:
+            committed = False
+        retried = self._task()
+        if not committed or not self._pending_matches_task(pending, retried):
+            return self._write_pending_reconciliation(
+                state, retried, "pending_task_commit_retry_failed"
+            )
+        if retried is None:
+            raise RuntimeError("pending task retry lost its task record")
+        applied = self._apply_pending_desired_state(state, retried)
+        if applied is not None or desired_status != "running":
+            return applied if applied is not None else str(retried["status"])
+        return None
+
+    def _clear_pending_after_commit(self,
+                                    outcome: Mapping[str, Any]) -> bool:
+        state = self.controller._require_state()
+        pending = state.pending_task_commit
+        if (not isinstance(pending, Mapping)
+                or not self._pending_matches_task(pending, outcome)):
+            return False
+        self._pending_intent_for_write = dict(pending)
+        state.pending_task_commit = None
+        return True
+
+    def _rewrite_pending_for_state_commit(self, state: Any,
+                                          task_id: str,
+                                          generation: int,
+                                          task_status: str) -> bool:
+        """把后续领域终态的任务提交替换为新的安全意图。"""
+        if state.pending_task_commit is None:
+            return False
+        payload = state.to_dict()
+        payload.pop("pending_task_commit", None)
+        desired = GoalState.from_dict(payload)
+        desired.task_id = task_id
+        desired.task_generation = generation
+        desired.checkpoint_ref = state.checkpoint_ref
+        desired.revision = state.revision + 1
+        pending = {
+            "task_id": task_id,
+            "generation": generation,
+            "task_status": task_status,
+            "checkpoint_ref": state.checkpoint_ref,
+            "desired_state": desired.to_dict(),
+        }
+        validated = GoalState.from_dict({
+            **payload,
+            "pending_task_commit": pending,
+        })
+        if validated.pending_task_commit is None:
+            raise ValueError("pending task commit validation returned no value")
+        previous_pending = state.pending_task_commit
+        previous_revision = state.revision
+        state.pending_task_commit = validated.pending_task_commit
+        try:
+            self.controller._write_state()
+        except BaseException:
+            state.pending_task_commit = previous_pending
+            state.revision = previous_revision
+            raise
+        return True
 
     def _set_reconciliation_evidence(self, state: Any,
                                      task: Mapping[str, Any] | None,
@@ -573,7 +967,8 @@ class DurableGoalRunner:
         else:
             blocked_status = "needs_reconciliation"
 
-        assert blocked_status is not None
+        if blocked_status is None:
+            raise RuntimeError("blocked status resolution returned no status")
         if blocked_status == "needs_reconciliation":
             self._set_reconciliation_evidence(
                 state, task, "status_pair_mismatch", checkpoint_ref=state.checkpoint_ref,
@@ -700,6 +1095,20 @@ class DurableGoalRunner:
         if (not checkpoint_ref and task is not None
                 and isinstance(task.get("checkpoint_ref"), str)):
             checkpoint_ref = task["checkpoint_ref"]
+        if self._pending_intent_for_write is not None:
+            state.pending_task_commit = dict(self._pending_intent_for_write)
+            self._set_reconciliation_evidence(
+                state, task, "goal_state_write_failed",
+                checkpoint_ref=str(
+                    self._pending_intent_for_write.get("checkpoint_ref")
+                    or checkpoint_ref or ""
+                ),
+            )
+            result = self._result(outcome, task_status="needs_reconciliation")
+            result["status"] = "needs_reconciliation"
+            result["reason"] = "goal_state_write_failed"
+            self._pending_intent_for_write = None
+            return result
         if isinstance(task_id, str) and type(generation) is int:
             try:
                 self.store.commit_task_turn(
@@ -729,6 +1138,7 @@ class DurableGoalRunner:
             self.controller._write_state()
         except Exception:
             return self._goal_state_write_failure(outcome)
+        self._pending_intent_for_write = None
         return None
 
     def _write_adapter_failure(self) -> dict[str, Any] | None:
@@ -834,11 +1244,19 @@ class DurableGoalRunner:
             generation = task["generation"]
         task_status = "failed"
         if isinstance(task_id, str) and type(generation) is int:
+            self._rewrite_pending_for_state_commit(
+                state, task_id, generation, "failed",
+            )
             if not self.store.commit_task_turn(
                     task_id, generation, "failed", state.checkpoint_ref):
                 state.status = "needs_reconciliation"
                 state.reason = "stale_generation"
                 task_status = "needs_reconciliation"
+                state.pending_task_commit = None
+            else:
+                self._clear_pending_after_commit(self._task() or outcome)
+        else:
+            self._clear_pending_after_commit(outcome)
         write_failure = self._write_state_safely(outcome)
         if write_failure is not None:
             self._state_write_failure = write_failure
@@ -881,7 +1299,19 @@ class DurableGoalRunner:
 
         task_status = str(outcome.get("status", "failed"))
         if state.status in {"failed", "budget_exhausted"}:
+            task_id = outcome.get("task_id")
+            generation = outcome.get("generation")
+            if (outcome.get("status") == "running"
+                    and isinstance(task_id, str)
+                    and type(generation) is int):
+                self._rewrite_pending_for_state_commit(
+                    state, task_id, generation, "failed",
+                )
             task_status = self._commit_failed_if_owned(outcome, state)
+            if task_status == "failed":
+                self._clear_pending_after_commit(self._task() or outcome)
+            elif task_status == "needs_reconciliation":
+                state.pending_task_commit = None
         if task_status == "needs_reconciliation":
             state.status = "needs_reconciliation"
             state.reason = "stale_generation"
@@ -890,6 +1320,7 @@ class DurableGoalRunner:
                 self._state_write_failure = write_failure
                 return True, task_status
             return True, task_status
+        self._clear_pending_after_commit(outcome)
         write_failure = self._write_state_safely(outcome)
         if write_failure is not None:
             self._state_write_failure = write_failure
@@ -942,6 +1373,7 @@ class DurableGoalRunner:
                         pass
         self._state_write_failure = None
         self._reconciliation_evidence = None
+        self._pending_intent_for_write = None
         if max_beats is not None:
             _check_counter("max_beats", max_beats)
         limit = self.controller.spec.max_beats if max_beats is None else max_beats
@@ -952,6 +1384,13 @@ class DurableGoalRunner:
         state = self.controller._require_state()
         existing = self._task()
         if resume:
+            pending_status = self._resume_pending_task_commit(state, existing)
+            existing = self._task()
+            state = self.controller._require_state()
+            if self._state_write_failure is not None:
+                return self._state_write_failure
+            if pending_status is not None:
+                return self._result(task_status=pending_status)
             blocked_status = self._resume_gate(state, existing)
             if self._state_write_failure is not None:
                 return self._state_write_failure
@@ -960,6 +1399,13 @@ class DurableGoalRunner:
             budget_block = self._budget_snapshot_resume_block(existing)
             if budget_block is not None:
                 return budget_block
+        elif state.pending_task_commit is not None:
+            pending_status = self._write_pending_reconciliation(
+                state, existing, "pending_task_commit_requires_resume"
+            )
+            if self._state_write_failure is not None:
+                return self._state_write_failure
+            return self._result(task_status=pending_status)
         if state.status in _TERMINAL_STATUSES:
             return self._result()
         driver_resume = bool(existing is not None and resume)
@@ -969,7 +1415,9 @@ class DurableGoalRunner:
                         else self.controller._preflight(limit))
             forced_status = boundary[0] if boundary is not None else None
             forced_reason = boundary[1] if boundary is not None else ""
-            bridge = _GoalTaskBridge(self, forced_status, forced_reason)
+            bridge = _GoalTaskBridge(
+                self, forced_status, forced_reason, max_beats=limit
+            )
             driver = TaskDriver(
                 self.store,
                 bridge,
@@ -985,6 +1433,7 @@ class DurableGoalRunner:
             driver_resume = True
 
             if outcome.get("status") == "cancelled":
+                self._clear_pending_after_commit(outcome)
                 try:
                     self.controller._finish("cancelled", "cancelled")
                 except Exception:
@@ -1034,6 +1483,7 @@ class DurableGoalRunner:
                 return self._result(outcome)
 
             if bridge.synthetic:
+                self._clear_pending_after_commit(outcome)
                 goal_status = forced_status or "failed"
                 checkpoint_ref = outcome.get("checkpoint_ref")
                 if isinstance(checkpoint_ref, str) and checkpoint_ref:

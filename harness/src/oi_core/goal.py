@@ -45,6 +45,20 @@ _MAX_EVIDENCE_REF_LENGTH = 1024
 _CONTEXT_TEXT_FIELDS = (
     "objective", "acceptance", "phase", "next_action", "checkpoint_ref",
 )
+_GOAL_STATE_FIELDS = frozenset({
+    "status", "goal_id", "objective", "acceptance", "phase", "next_action",
+    "beat_count", "progress_revision", "stagnation_count", "failure_count",
+    "evidence_refs", "checkpoint_ref", "last_verified_at", "reason", "revision",
+    "intent_hash", "envelope_hash", "handoff_id", "context_handoff",
+    "handoff_confirmed", "task_id", "task_generation", "last_grade",
+})
+_PENDING_TASK_COMMIT_FIELDS = frozenset({
+    "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
+})
+_PENDING_TASK_STATUSES = frozenset({
+    "running", "waiting_approval", "needs_reconciliation",
+    "completed", "cancelled", "failed",
+})
 
 
 class GoalStateRevisionConflictError(RuntimeError):
@@ -440,6 +454,7 @@ class GoalState:
     task_id: str = ""
     task_generation: int | None = None
     last_grade: BinaryGrade | None = None
+    pending_task_commit: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.status not in _ALLOWED_STATUSES:
@@ -483,10 +498,13 @@ class GoalState:
             _refs(self.last_grade.evidence_refs)
             for score in self.last_grade.item_scores:
                 _refs(score.evidence_refs)
+        self.pending_task_commit = _normalize_pending_task_commit(
+            self.pending_task_commit
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """只导出受限快照字段，避免把 raw output 写入状态文件。"""
-        return {
+        payload = {
             "status": self.status,
             "goal_id": self.goal_id,
             "objective": self.objective,
@@ -514,6 +532,18 @@ class GoalState:
             "task_generation": self.task_generation,
             "last_grade": None if self.last_grade is None else self.last_grade.to_dict(),
         }
+        if self.pending_task_commit is not None:
+            pending = _normalize_pending_task_commit(self.pending_task_commit)
+            if pending is None:
+                raise RuntimeError("pending_task_commit normalization lost a value")
+            payload["pending_task_commit"] = {
+                "task_id": pending["task_id"],
+                "generation": pending["generation"],
+                "task_status": pending["task_status"],
+                "checkpoint_ref": pending["checkpoint_ref"],
+                "desired_state": pending["desired_state"],
+            }
+        return payload
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "GoalState":
@@ -531,6 +561,7 @@ class GoalState:
             "handoff_confirmed",
             "task_id", "task_generation",
             "last_grade",
+            "pending_task_commit",
         }
         if (not required_fields.issubset(payload)
                 or not set(payload).issubset(allowed_fields)):
@@ -563,7 +594,49 @@ class GoalState:
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None
                         else BinaryGrade.from_dict(payload["last_grade"])),
+            pending_task_commit=payload.get("pending_task_commit"),
         )
+
+
+def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
+    """严格规范跨介质任务提交意图，只允许受限 Goal 快照。"""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) != _PENDING_TASK_COMMIT_FIELDS:
+        raise ValueError("pending_task_commit fields do not match its contract")
+    task_id = value["task_id"]
+    generation = value["generation"]
+    task_status = value["task_status"]
+    checkpoint_ref = value["checkpoint_ref"]
+    desired_payload = value["desired_state"]
+    if (not isinstance(task_id, str) or not task_id.strip()
+            or len(task_id) > 256
+            or any(char.isspace() for char in task_id)):
+        raise ValueError("pending task_id must be non-empty whitespace-free text")
+    if type(generation) is not int or generation < 1:
+        raise ValueError("pending generation must be a positive integer")
+    if (type(task_status) is not str
+            or task_status not in _PENDING_TASK_STATUSES):
+        raise ValueError("pending task_status is not supported")
+    if not isinstance(checkpoint_ref, str) or len(checkpoint_ref) > _MAX_EVIDENCE_REF_LENGTH:
+        raise ValueError("pending checkpoint_ref must be bounded text")
+    if (not isinstance(desired_payload, Mapping)
+            or set(desired_payload) != _GOAL_STATE_FIELDS):
+        raise ValueError("pending desired_state must be a complete GoalState snapshot")
+    if "pending_task_commit" in desired_payload:
+        raise ValueError("pending desired_state cannot contain pending_task_commit")
+    desired_state = GoalState.from_dict(desired_payload)
+    if (desired_state.task_id != task_id
+            or desired_state.task_generation != generation
+            or desired_state.checkpoint_ref != checkpoint_ref):
+        raise ValueError("pending task binding does not match desired_state")
+    return {
+        "task_id": task_id,
+        "generation": generation,
+        "task_status": task_status,
+        "checkpoint_ref": checkpoint_ref,
+        "desired_state": desired_state.to_dict(),
+    }
 
 
 @dataclass
