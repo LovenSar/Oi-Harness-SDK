@@ -43,7 +43,7 @@ from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from oi_core.capabilities import DomainCapabilities, default_capabilities
-from oi_core.contracts import PromptProfile, ToolCall, ToolResult
+from oi_core.contracts import PromptProfile, RunStatus, ToolCall, ToolResult
 from oi_core.context import LlmAutoCompactor
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engine import AgentRuntime, RuntimeHooks
@@ -672,6 +672,10 @@ class ChatSession:
         self.run_deadline_epoch = (float(run_deadline_epoch)
                                    if run_deadline_epoch is not None else None)
         self.lock = threading.RLock()
+        self._engineer_batch_monitor_lock = threading.RLock()
+        self._engineer_batch_monitor_events: dict[str, threading.Event] = {}
+        self._engineer_batch_monitor_threads: dict[str, threading.Thread] = {}
+        self._engineer_batch_monitor_parent_runs: dict[str, str] = {}
         self.busy = False
         self.thread: threading.Thread | None = None
         # The kernel checks this at every turn/tool boundary. A fresh event is
@@ -1997,7 +2001,196 @@ class ChatSession:
         except Exception:
             return self._goal_error("engineer batch could not start",
                                     "batch_start_failed")
+        self._start_engineer_batch_monitor(
+            result["batch_id"], active_run_id, futures)
         return result
+
+    def _start_engineer_batch_monitor(
+            self, batch_id: str, parent_run_id: str,
+            futures: tuple[Any, ...]) -> None:
+        """Start at most one live monitor for a durable engineer batch."""
+        if self.store is None:
+            return
+        bridge = self.subagent_bridge
+        if not callable(getattr(bridge, "result", None)):
+            return
+        batch_key = str(batch_id or "").strip()
+        parent_key = str(parent_run_id or "").strip()
+        if not batch_key or not parent_key:
+            return
+        with self._engineer_batch_monitor_lock:
+            existing = self._engineer_batch_monitor_threads.get(batch_key)
+            if existing is not None and existing.is_alive():
+                return
+            stop_event = threading.Event()
+            thread = threading.Thread(
+                target=self._poll_engineer_batch,
+                args=(batch_key, parent_key, tuple(futures), stop_event, bridge),
+                name=f"oi-web-engineer-batch-{batch_key[:12]}",
+                daemon=True,
+            )
+            self._engineer_batch_monitor_events[batch_key] = stop_event
+            self._engineer_batch_monitor_threads[batch_key] = thread
+            self._engineer_batch_monitor_parent_runs[batch_key] = parent_key
+            thread.start()
+
+    def _stop_engineer_batch_monitor(self, batch_id: str,
+                                     *, join_timeout: float = 1.0) -> None:
+        batch_key = str(batch_id or "").strip()
+        if not batch_key:
+            return
+        with self._engineer_batch_monitor_lock:
+            stop_event = self._engineer_batch_monitor_events.get(batch_key)
+            thread = self._engineer_batch_monitor_threads.get(batch_key)
+        if stop_event is not None:
+            stop_event.set()
+        if (thread is not None and thread is not threading.current_thread()
+                and thread.is_alive()):
+            thread.join(max(0.0, float(join_timeout)))
+
+    def _stop_engineer_batch_monitors(self, parent_run_id: str = "",
+                                      *, join_timeout: float = 1.0) -> None:
+        parent_key = str(parent_run_id or "").strip()
+        with self._engineer_batch_monitor_lock:
+            batch_ids = [
+                batch_id for batch_id, owner in
+                self._engineer_batch_monitor_parent_runs.items()
+                if not parent_key or owner == parent_key
+            ]
+        for batch_id in batch_ids:
+            self._stop_engineer_batch_monitor(
+                batch_id, join_timeout=join_timeout)
+
+    def _engineer_batch_monitor_ready(self, parent_run_id: str,
+                                      bridge: Any) -> bool:
+        if self.store is None:
+            return False
+        with self.lock:
+            if (not self.busy
+                    or str(self.active_run_id or "").strip() != parent_run_id):
+                return False
+        if self.subagent_bridge is not bridge:
+            return False
+        try:
+            dispatcher = getattr(bridge, "dispatcher", None)
+            if dispatcher is None:
+                dispatcher = getattr(bridge, "_dispatcher", None)
+            dispatcher_parent_run_id = str(
+                getattr(dispatcher, "_parent_run_id", "") or "").strip()
+        except Exception:
+            return False
+        return dispatcher_parent_run_id == parent_run_id
+
+    def _poll_engineer_batch(self, batch_id: str, parent_run_id: str,
+                             futures: tuple[Any, ...],
+                             stop_event: threading.Event,
+                             bridge: Any) -> None:
+        """Reconcile completed children while their parent run is alive."""
+        processed: set[str] = set()
+        reconcile_pending = False
+        accepted_terminal_statuses = (
+            frozenset(status.value for status in RunStatus)
+            | (set(ENGINEER_CHILD_STATUSES) - {"running"})
+        )
+        terminal_statuses = {"completed", "failed", "recovery_required"}
+        stop_error_codes = {
+            "batch_not_found", "parent_run_mismatch",
+            "batch_reconciliation_unavailable", "snapshot_unavailable",
+            "permission_denied", "binding_mismatch", "goal_binding_mismatch",
+            "proposal_binding_mismatch",
+        }
+        try:
+            while not stop_event.wait(0.1):
+                if not self._engineer_batch_monitor_ready(parent_run_id, bridge):
+                    return
+                try:
+                    batch = self.store.get_engineer_batch(batch_id)
+                except PermissionError:
+                    return
+                except Exception:
+                    continue
+                if batch is None or batch.get("session_id") != self.session_id:
+                    return
+                if str(batch.get("status") or "") in terminal_statuses:
+                    return
+
+                result_method = getattr(bridge, "result", None)
+                if not callable(result_method):
+                    return
+                round_confirmed = True
+                for future in futures:
+                    child_id = str(getattr(future, "child_id", "") or "").strip()
+                    if not child_id:
+                        round_confirmed = False
+                        continue
+                    if child_id in processed:
+                        continue
+                    try:
+                        done = bool(future.done())
+                    except PermissionError:
+                        return
+                    except Exception:
+                        round_confirmed = False
+                        continue
+                    if not done:
+                        round_confirmed = False
+                        continue
+                    try:
+                        result = result_method(child_id)
+                    except PermissionError:
+                        return
+                    except Exception:
+                        # Keep the child pending when the bridge cannot safely
+                        # project its completed record yet.
+                        round_confirmed = False
+                        continue
+                    if not isinstance(result, (tuple, list)) or not result:
+                        round_confirmed = False
+                        continue
+                    result_status = result[0]
+                    if (not isinstance(result_status, str)
+                            or not result_status.strip()
+                            or result_status == "running"
+                            or result_status not in accepted_terminal_statuses):
+                        round_confirmed = False
+                        continue
+                    processed.add(child_id)
+                    reconcile_pending = True
+                if not reconcile_pending or not round_confirmed:
+                    continue
+                if not self._engineer_batch_monitor_ready(parent_run_id, bridge):
+                    return
+                try:
+                    reconciled = self._goal_reconcile_engineer_batch({
+                        "action": "reconcile_engineer_batch",
+                        "batch_id": batch_id,
+                    })
+                except PermissionError:
+                    return
+                except Exception:
+                    continue
+                if (not isinstance(reconciled, Mapping)
+                        or not reconciled.get("ok")):
+                    if (isinstance(reconciled, Mapping)
+                            and reconciled.get("error_code") in stop_error_codes):
+                        return
+                    continue
+                reconcile_pending = False
+                try:
+                    current = self.store.get_engineer_batch(batch_id)
+                except PermissionError:
+                    return
+                except Exception:
+                    continue
+                if current is None or str(current.get("status") or "") in terminal_statuses:
+                    return
+        finally:
+            with self._engineer_batch_monitor_lock:
+                current_thread = self._engineer_batch_monitor_threads.get(batch_id)
+                if current_thread is threading.current_thread():
+                    self._engineer_batch_monitor_threads.pop(batch_id, None)
+                    self._engineer_batch_monitor_events.pop(batch_id, None)
+                    self._engineer_batch_monitor_parent_runs.pop(batch_id, None)
 
     def _goal_reconcile_engineer_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Project current in-memory child statuses into one durable batch."""
@@ -2277,6 +2470,7 @@ class ChatSession:
                 })
             finally:
                 parent_run_id = str(self.active_run_id or "").strip()
+                self._stop_engineer_batch_monitors(parent_run_id)
                 try:
                     self.subagent_bridge.finish_run()
                 except Exception:
@@ -3462,6 +3656,7 @@ class ChatSession:
                                       can_resume=False, reason="")
             self._publish_goal_state()
             result = runtime.run()
+            self._stop_engineer_batch_monitors(run_id)
             self.subagent_bridge.finish_run()
             self._cancel_jobs()
             self.status = str(getattr(result.status, "value", result.status))
@@ -3499,6 +3694,7 @@ class ChatSession:
                 self.status, run_id, getattr(result, "turns", 0),
                 str(getattr(result, "error", "") or result_error_kind or self.status))
         except Exception as exc:
+            self._stop_engineer_batch_monitors(run_id or self.active_run_id)
             self.subagent_bridge.finish_run()
             self._cancel_jobs()
             self.status = "exception"
@@ -3518,6 +3714,7 @@ class ChatSession:
             self._goal_run_finished("exception", run_id, reason=str(exc))
         finally:
             try:
+                self._stop_engineer_batch_monitors(run_id or self.active_run_id)
                 try:
                     self.subagent_bridge.finish_run()
                 except Exception:
@@ -3967,6 +4164,7 @@ class ChatSession:
 
     def close(self) -> None:
         """Release the SQLite journal so the file can be moved or deleted."""
+        self._stop_engineer_batch_monitors()
         handler = self._log_handler
         if handler is not None:
             for name in ("oi_core", "harness.tools.web_chat"):

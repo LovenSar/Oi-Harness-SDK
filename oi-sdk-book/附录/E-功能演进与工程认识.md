@@ -2018,3 +2018,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 消融**　A 为原路径：隐式请求逐个派生，有限父额度可能由首个 child 占满，后续 child 得到 `0`。B 为当前路径：批次先固定显式 quota，双工程师得到 `50/50`，三工程师得到 `34/33/33`，预检与启动参数一致，并继续使用原有回滚。
 - **定向测试结果**　本地离线替身执行 `python -m pytest harness/verification/tests/test_web_chat_subagent_async.py harness/verification/tests/test_subtask_kernel.py`，结果为 `21 passed`；未运行真实 SVIP。
 - **适用边界**　仅适用于 Goal 工程师批次、`None` 加有限非负父 token 且 `N>1`；普通 subagent、显式子预算、无限父预算、`0` 配额闭锁和批次回滚保持不变。
+
+### 2026-12-29　父运行存活期间完成的工程师 Future 能否自动落账
+
+定位　`harness/tools/web_chat/server.py` 的 `ChatSession` engineer batch 启动、监控和收尾路径 · [Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py) · `WebSubagentBridge.result()/snapshot()` · `SQLiteRuntimeStore.reconcile_engineer_batch()`
+
+- **原始问题**　工程师批次在父运行仍存活时只写入 `engineer_batches` 的 children 并发布 `engineer_batch_started`，子 Future 后续完成不会自动复用桥接层结果进行对账；只有手动 reconcile 或父运行结束后的既有 auto-reconcile 才会更新同一批次行。
+- **原有认识**　`WebSubagentBridge.result()` 已经把完成 child 的安全回执状态写入现有 records，`snapshot()`、`ChatSession._goal_reconcile_engineer_batch()` 和 `SQLiteRuntimeStore.reconcile_engineer_batch()` 已经提供安全投影、条件写入和 `engineer_batch_reconciled` 事件，因此无需第二套账本或状态机。
+- **新增认识**　缺口可以收敛为一个按 `batch_id` 去重的轻量监控器：只有 children 成功落盘且 `engineer_batch_started` 发布成功后才启动；每轮固定使用 `stop_event.wait(0.1)`，处理尚未处理且已完成的 Future，调用 `bridge.result(child_id)` 后复用既有 reconcile 链路。`not done` 门会先把本轮 `round_confirmed` 置为 `False`，因此 child-1 已完成而 child-2 未完成时不会用部分 snapshot 触发整批对账；已经成功投影的 child 保持 `processed`，不重复调用。
+- **设计决策**　`ChatSession` 维护每个 batch 的 stop event、thread、parent run 映射和独立锁；监控只在 store 存在、session 仍 busy、active run 与 parent run 一致、dispatcher 的 parent run 一致时对账。`accepted_terminal_statuses` 取全部 `RunStatus.value` 与 `ENGINEER_CHILD_STATUSES - {"running"}` 的并集（`RunStatus` 本身没有 `running`），且只接受非空字符串并显式拒绝 `running`；因此 `unknown`、空串、非法字符串、异常或未完成 child 均保留待重试。已接受但不属于工程子状态的运行终态由现有 SQLite `_normalize_engineer_child_status` 安全映射为 `needs_reconciliation`，使批次进入 `recovery_required` 后停止。`PermissionError` 和绑定/权限错误继续 fail-closed 停止，普通轮询、对账和回执临时异常继续重试。父运行结束、批次不存在、批次进入 `completed`/`failed`/`recovery_required`、桥接绑定不一致或安全元数据不可用时停止；父运行 finally 在 `finish_run` 前停止并有界等待对应监控，`close()` 先停止全部监控再关闭 store。
+- **A/B 消融证据**　A 为原路径：双 Future 中 child-1 已完成、child-2 尚未完成时，`round_confirmed` 未被置假会用 child-1 的部分 snapshot 提前对账并把 child-2 投影为 `needs_reconciliation`。B 为当前路径：`test_engineer_batch_monitor_waits_for_all_done_futures_before_reconcile` 证明 child-2 未完成时批次仍为 `running` 且没有 `engineer_batch_reconciled`，两者完成后为 `completed`，child-1 的 `result()` 只调用一次；`test_engineer_batch_monitor_stops_on_needs_reconciliation_receipt` 证明安全 `needs_reconciliation` 回执只调用一次、批次进入 `recovery_required` 并发布 `engineer_batch_reconciled`，不永久重试。新增用例为 `2 passed, 76 deselected`，目标文件全量为 `78 passed, 44 subtests passed`。
+- **降级与保留理由**　临时 SQLite 读取异常或 `batch_reconcile_failed` 会保留轮询并重试，不把内存状态当成成功；无 store 或 `bridge.result` 不可调用时保持旧行为。批次账本安全投影（以及 `engineer_batch_reconciled` 事件所带的该投影）只保留 allowlist 元数据，不保存回执正文、工具输出和密钥；本条不对普通 `subagent_receipt` 事件的正文作断言。
+- **适用边界**　本次证据来自本地 SQLite 与假 Future/Bridge，未验证真实 Provider、长时间子任务、跨进程文件系统、真实权限拒绝和永久数据库损坏；这只是监控轮次的投影门槛，监控停止与对账复用既有接口，不构成跨文件原子事务。

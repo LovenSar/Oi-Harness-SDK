@@ -183,6 +183,31 @@ class _ReconcileBridge(_BatchBridge):
         return [dict(record) for record in self.snapshot_records]
 
 
+class _AutoReconcileBridge(_ReconcileBridge):
+    def __init__(self, *, parent_run_id: str = "parent-run",
+                 fail_once_child_ids=(), result_status: str = "completed") -> None:
+        super().__init__(parent_run_id=parent_run_id)
+        self.result_calls = []
+        self.records = {}
+        self.fail_once_child_ids = set(fail_once_child_ids)
+        self.failed_child_ids = set()
+        self.result_status = result_status
+
+    def result(self, child_id: str):
+        self.result_calls.append(child_id)
+        if (child_id in self.fail_once_child_ids
+                and child_id not in self.failed_child_ids):
+            self.failed_child_ids.add(child_id)
+            raise RuntimeError("temporary bridge result failure")
+        self.records[child_id] = {
+            "child_id": child_id, "status": self.result_status,
+        }
+        return self.result_status, None, ""
+
+    def snapshot(self):
+        return [dict(record) for record in self.records.values()]
+
+
 class _GoalRoutingHub:
     def __init__(self) -> None:
         self.events = []
@@ -2957,6 +2982,121 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 if first is not None:
                     first.close()
+
+    def test_engineer_batch_monitor_waits_for_all_done_futures_before_reconcile(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle("batch-monitor-first", profile,
+                                 step_id="step-a", path="workspace/a.txt",
+                                 intent_id="intent-a")
+            second = self._bundle("batch-monitor-second", profile,
+                                  step_id="step-b", path="workspace/b.txt",
+                                  intent_id="intent-b")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _AutoReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [
+                        first.engineer_envelope.task_id,
+                        second.engineer_envelope.task_id,
+                    ],
+                })
+                self.assertTrue(started["ok"])
+                child_ids = [child["child_id"] for child in started["children"]]
+                bridge.futures[0].done_state = True
+
+                deadline = time.monotonic() + 1.0
+                while (time.monotonic() < deadline
+                       and bridge.result_calls != [child_ids[0]]):
+                    time.sleep(0.01)
+                self.assertEqual(bridge.result_calls, [child_ids[0]])
+                self.assertEqual(
+                    [record["child_id"] for record in bridge.snapshot()],
+                    [child_ids[0]],
+                )
+                batch = session.store.get_engineer_batch(started["batch_id"])
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["status"], "running")
+                self.assertFalse(any(
+                    event.get("kind") == "engineer_batch_reconciled"
+                    and event.get("batch_id") == started["batch_id"]
+                    for event in session.hub.snapshot()))
+
+                bridge.futures[1].done_state = True
+                deadline = time.monotonic() + 1.0
+                while (time.monotonic() < deadline
+                       and (batch is None or batch["status"] != "completed")):
+                    time.sleep(0.01)
+                    batch = session.store.get_engineer_batch(started["batch_id"])
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["status"], "completed")
+                self.assertEqual(bridge.result_calls.count(child_ids[0]), 1)
+                self.assertEqual(bridge.result_calls.count(child_ids[1]), 1)
+                self.assertTrue(any(
+                    event.get("kind") == "engineer_batch_reconciled"
+                    and event.get("batch_id") == started["batch_id"]
+                    for event in session.hub.snapshot()))
+            finally:
+                session.close()
+
+    def test_engineer_batch_monitor_stops_on_needs_reconciliation_receipt(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-monitor-reconcile", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _AutoReconcileBridge(
+                    result_status="needs_reconciliation")
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                bridge.futures[0].done_state = True
+
+                deadline = time.monotonic() + 1.0
+                batch = session.store.get_engineer_batch(started["batch_id"])
+                while (time.monotonic() < deadline
+                       and (batch is None
+                            or batch["status"] != "recovery_required")):
+                    time.sleep(0.01)
+                    batch = session.store.get_engineer_batch(started["batch_id"])
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["status"], "recovery_required")
+                self.assertEqual(
+                    batch["children"][0]["status"], "needs_reconciliation")
+                self.assertEqual(
+                    bridge.snapshot(), [{
+                        "child_id": child_id,
+                        "status": "needs_reconciliation",
+                    }])
+                self.assertEqual(bridge.result_calls, [child_id])
+                time.sleep(0.2)
+                self.assertEqual(bridge.result_calls, [child_id])
+                self.assertTrue(any(
+                    event.get("kind") == "engineer_batch_reconciled"
+                    and event.get("batch_id") == started["batch_id"]
+                    and event.get("status") == "recovery_required"
+                    for event in session.hub.snapshot()))
+            finally:
+                session.close()
 
     def test_reconcile_engineer_batch_projects_snapshot_and_publishes_safe_event(self):
         with TemporaryDirectory() as tmp:
