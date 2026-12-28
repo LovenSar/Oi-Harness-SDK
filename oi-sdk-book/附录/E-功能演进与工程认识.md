@@ -1314,3 +1314,13 @@
 - **设计决策**　宿主提供Goal标识、父Intent哈希、代次、工具/路径白名单、报告格式、目标、验收条件和系统提示。服务校验PromptProfile的`model_id`必须与适配器模型一致，固定`allow_tool_calls=False`，透传取消、deadline和`max_output_tokens`。响应按`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、`TRANSPORT_ERROR`和`ADVISOR_PLAN_INVALID`分类，拒答或Provider过滤不自动重试换模型。只有通过Planner的完整计划才返回Bundle，结果仅保留Bundle、PromptProfile、模型、Token、耗时和响应SHA-256。
 - **消融证据**　不经过服务时，调用方可以绕过`allow_tool_calls`或把模型原文混入结果；保留服务后成功夹具只调用适配器一次并强制关闭工具调用，拒答、过滤、截断、传输异常、模型档案不匹配和非法JSON均返回空Bundle。服务、Planner与Commander定向回归共22项通过。
 - **适用边界**　当前只提供内部同步调用接口，尚未接入Web API/SSE、真实SVIP顾问自动拆分、持久化计划账本、结构化输出供应商约束或多工程师调度。响应SHA只能用于外部受控证据关联，不能证明Provider内部缓存可跨模型迁移。
+
+### 2026-12-28　Web入口能否安全请求顾问计划
+
+定位　`harness/tools/web_chat/server.py`的`POST /api/goal`与`AdvisorPlanService` · `harness/verification/tests/test_web_chat_goal_svip.py`
+
+- **原始问题**　内部顾问服务已经能把一次模型响应转换成受限Bundle，但Web入口此前只有直接启动Goal的动作，无法在执行前展示顾问计划，调用方容易把顾问输出直接当成工程师指令。
+- **复用与位置取舍**　复用现有`AdvisorPlanService`、`AdvisorIntentPlanner`、`PromptProfile`和Web的`EventHub`，把`plan`作为`/api/goal`的控制面动作。没有新增循环、账本或执行器，也没有把Bundle自动注入`ChatSession`。
+- **设计决策**　`plan`要求宿主显式提供目标、验收标准、父Intent哈希、代次、授权工具/路径、禁止事项、报告格式和顾问Prompt profile。服务只执行一次顾问请求，返回`needs_review`、安全元数据和受限计划投影，并发布`goal_plan_proposed`事件。`execution_started`固定为`false`，后续工程师启动仍需经过外部审查和显式Bundle注入。
+- **消融证据**　去掉该动作时，Web只能直接进入工程师执行，无法在HTTP层验证顾问计划。保留后，离线夹具验证一次请求、`allow_tool_calls=False`、返回`needs_review`且`ChatSession.busy`保持`false`。Web Goal回归30项和`arch_guard` 7/7通过。
+- **适用边界**　当前只提供安全的计划提议接口，不持久化顾问原文，不自动启动工程师，不实现顾问并行调度、真实SVIP Web闭环或Provider KV Cache迁移。`PromptProfile`缺失、模型不匹配、拒答、过滤、截断和计划校验失败均保持服务层fail-closed。

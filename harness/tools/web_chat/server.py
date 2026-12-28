@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "start|checkpoint|takeover|resume|recover|stop", ...}
+  POST /api/goal      {"action": "plan|start|checkpoint|takeover|resume|recover|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -48,6 +48,7 @@ from oi_core.context import LlmAutoCompactor
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import GoalContractBundle, GoalController, GoalSpec
+from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
     BinaryGrade, EngineerTaskEnvelope, envelope_path_allowed,
 )
@@ -206,6 +207,7 @@ GOAL_EVENT_KINDS = frozenset({
     "incomplete_reasoning", "model_error", "event_gap", "goal_lease_busy",
     "budget_exceeded", "needs_reconciliation", "goal_recovery_result",
     "goal_runner_result",
+    "goal_plan_proposed",
 })
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
@@ -1079,6 +1081,77 @@ class ChatSession:
             "budget_enforced": False,
         }
 
+    @staticmethod
+    def _goal_plan_list(payload: Mapping[str, Any], field: str) -> tuple[str, ...]:
+        value = payload.get(field)
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(f"{field} must be an array")
+        items = tuple(item.strip() for item in value
+                      if isinstance(item, str) and item.strip())
+        if len(items) != len(value) or tuple(sorted(set(items))) != items:
+            raise ValueError(f"{field} must contain unique sorted strings")
+        return items
+
+    def _goal_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Propose an advisor plan without starting an engineer runtime."""
+        objective = str(payload.get("objective") or "").strip()
+        acceptance = str(payload.get("acceptance") or "").strip()
+        parent_hash = str(payload.get("parent_intent_hash") or "").strip()
+        report_schema = str(payload.get("report_schema") or "").strip()
+        if not objective or not acceptance or not report_schema:
+            return self._goal_error(
+                "objective, acceptance and report_schema are required",
+                "missing_fields")
+        profile = self.prompt_profile
+        raw_profile = payload.get("prompt_profile")
+        if raw_profile is not None:
+            try:
+                profile = PromptProfile.from_dict(raw_profile)
+            except Exception as exc:
+                return self._goal_error(f"invalid prompt_profile: {exc}",
+                                        "invalid_prompt_profile")
+        if profile is None:
+            return self._goal_error("advisor prompt_profile is required",
+                                    "prompt_profile_required")
+        try:
+            tools = self._goal_plan_list(payload, "authorized_tools")
+            paths = self._goal_plan_list(payload, "authorized_paths")
+            prohibitions = self._goal_plan_list(payload, "prohibitions")
+            generation = payload.get("generation", 1)
+            if type(generation) is not int or generation < 1:
+                raise ValueError("generation must be a positive integer")
+            goal_id = str(payload.get("goal_id") or uuid4().hex).strip()
+            if not goal_id or len(parent_hash) != 64:
+                raise ValueError("goal_id and parent_intent_hash are invalid")
+            service = AdvisorPlanService(self.adapter, profile)
+            result = service.plan(
+                goal_id=goal_id, parent_intent_hash=parent_hash,
+                generation=generation, authorized_tools=tools,
+                authorized_paths=paths, report_schema=report_schema,
+                objective=objective, acceptance=acceptance,
+                prohibitions=prohibitions,
+                max_output_tokens=(payload.get("max_output_tokens")
+                                   if type(payload.get("max_output_tokens")) is int
+                                   else None),
+            )
+        except (TypeError, ValueError) as exc:
+            return self._goal_error(str(exc), "invalid_plan_request")
+        safe = result.to_dict()
+        response = {
+            "ok": bool(result.accepted),
+            "status": "needs_review" if result.accepted else "blocked",
+            "review_required": True,
+            "execution_started": False,
+            "plan": safe,
+        }
+        self.hub.publish(
+            "goal_plan_proposed", status=response["status"],
+            review_required=True, execution_started=False,
+            classification=result.classification,
+            model=result.model, response_sha256=result.response_sha256,
+        )
+        return response
+
     def _goal_start(self, payload: dict[str, Any]) -> dict[str, Any]:
         objective = str(payload.get("objective") or "").strip()
         acceptance = str(payload.get("acceptance") or "").strip()
@@ -1452,6 +1525,8 @@ class ChatSession:
         """Apply one bounded Goal control action and return its safe projection."""
         body = payload if isinstance(payload, dict) else {}
         action = str(body.get("action") or "").strip().lower()
+        if action == "plan":
+            return self._goal_plan(body)
         if action == "start":
             return self._goal_start(body)
         if action == "checkpoint":

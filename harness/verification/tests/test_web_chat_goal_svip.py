@@ -54,6 +54,41 @@ class _FakeModel:
         return []
 
 
+class _AdvisorFakeModel(_FakeModel):
+    model = "deepseek-v4.1-flash-1214"
+
+    def __init__(self):
+        super().__init__()
+        self.last_context = None
+
+    def complete_with_context(self, messages, request_context):
+        self.last_context = request_context
+        return ModelResponse(text=json.dumps({
+            "schema_version": 1,
+            "goal_id": "goal-plan",
+            "generation": 1,
+            "steps": [{
+                "task_id": "goal-plan:step-1",
+                "step_id": "step-1",
+                "objective": "读取授权文件",
+                "authorization_scope": ["workspace/a.txt"],
+                "prohibitions": ["不得读取其他路径"],
+                "acceptance": "返回文件内容",
+                "tool_allowlist": ["read_file"],
+                "path_allowlist": ["workspace/a.txt"],
+                "acceptance_rubric": [{
+                    "rubric_id": "read",
+                    "pass_condition": "工具成功返回内容",
+                    "required_evidence": ["tool_success"],
+                    "rubric_version": 1,
+                }],
+                "required_evidence": ["tool_success"],
+                "report_schema": "oi.engineer.report.v1",
+            }],
+        }, ensure_ascii=False), input_tokens=10, output_tokens=20,
+                                  finish_reason="stop")
+
+
 class _FakeExecutor:
     def execute(self, call):
         return "ok"
@@ -929,7 +964,7 @@ class GoalWebContractTests(unittest.TestCase):
                                 "goal_state", "model_refusal", "provider_content_filter",
                                 "incomplete_reasoning", "model_error", "goal_checkpoint",
                                 "model_takeover", "model_resume", "goal_recovery",
-                                "goal_runner_result",
+                                "goal_runner_result", "goal_plan_proposed",
                             }]
                 response = urllib.request.urlopen(
                     base + "/api/goal/events?cursor="
@@ -947,7 +982,7 @@ class GoalWebContractTests(unittest.TestCase):
                     "goal_state", "goal_checkpoint", "model_takeover", "model_resume",
                     "goal_recovery", "model_refusal", "provider_content_filter",
                     "incomplete_reasoning", "model_error", "event_gap",
-                    "goal_runner_result",
+                    "goal_runner_result", "goal_plan_proposed",
                 } for kind in kinds))
                 terminal = next(event for event in reversed(events)
                                 if event["kind"] == "goal_state")
@@ -981,6 +1016,43 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+                session.close()
+
+    def test_goal_plan_returns_needs_review_without_starting_engineer(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = PromptProfile(
+                prompt_id="advisor.web",
+                prompt_version="1",
+                model_id=adapter.model,
+                task_types=("goal_decomposition",),
+                template_sha256="b" * 64,
+            )
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor(),
+                                  prompt_profile=profile)
+            try:
+                result = session.goal_action({
+                    "action": "plan",
+                    "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64,
+                    "generation": 1,
+                    "objective": "拆分一个授权文件闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["status"], "needs_review")
+                self.assertTrue(result["review_required"])
+                self.assertFalse(result["execution_started"])
+                self.assertEqual(result["plan"]["classification"], "accepted")
+                self.assertEqual(adapter.last_context.allow_tool_calls, False)
+                self.assertFalse(session.busy)
+                self.assertIsNone(session.goal_snapshot()["goal"])
+            finally:
                 session.close()
 
     def test_goal_terminal_budget_and_reconciliation_statuses_are_preserved(self):
