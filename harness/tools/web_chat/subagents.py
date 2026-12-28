@@ -9,7 +9,7 @@ run-scoped handle. Child events are relayed to the parent SSE stream with a
 from __future__ import annotations
 
 import threading
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
 from oi_core.contracts import RuntimeEvent, ToolResult
@@ -399,6 +399,18 @@ class WebSubagentBridge:
         """
         if not isinstance(envelope, EngineerTaskEnvelope):
             raise TypeError("engineer dispatch requires an EngineerTaskEnvelope")
+        self._bound_engineer_bundle(envelope)
+        if self._dispatcher is None:
+            raise RuntimeError("engineer dispatch requires an active parent budget")
+        request = engineer_subagent_request(
+            envelope, max_turns=max_turns,
+            max_request_attempts=max_request_attempts,
+            max_model_tokens=max_model_tokens,
+        )
+        return self.start(request)
+
+    def _bound_engineer_bundle(self, envelope: EngineerTaskEnvelope) -> Any:
+        """Return the unique approved bundle bound to an engineer envelope."""
         bundle_set = getattr(self.session, "goal_contract_bundle_set", None)
         candidates = tuple(getattr(bundle_set, "bundles", ()) or ())
         if not candidates:
@@ -412,14 +424,41 @@ class WebSubagentBridge:
         ]
         if len(matching) != 1:
             raise ValueError("engineer envelope is not bound to this Goal session")
+        return matching[0]
+
+    def start_engineers(self, envelopes: Sequence[EngineerTaskEnvelope], *,
+                        max_turns: int = 0,
+                        max_request_attempts: int | None = None,
+                        max_model_tokens: int | None = None,
+                        ) -> tuple[SubagentFuture, ...]:
+        """Dispatch approved engineer envelopes in input order.
+
+        All envelopes are validated before the first child is started. This
+        prevents a malformed later slice from leaving a partially dispatched
+        batch. Execution and receipt accounting remain owned by the existing
+        dispatcher and :meth:`start_engineer`.
+        """
+        if isinstance(envelopes, (str, bytes)) or not isinstance(envelopes,
+                                                                  Sequence):
+            raise TypeError("engineer envelopes must be a sequence")
+        items = tuple(envelopes)
+        if not items:
+            raise ValueError("engineer envelopes must not be empty")
+        if any(not isinstance(item, EngineerTaskEnvelope) for item in items):
+            raise TypeError("engineer envelopes must contain EngineerTaskEnvelope items")
+        keys = tuple((item.goal_id, item.generation, item.envelope_hash)
+                     for item in items)
+        if len(set(keys)) != len(keys):
+            raise ValueError("engineer envelopes must not repeat")
+        for item in items:
+            self._bound_engineer_bundle(item)
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
-        request = engineer_subagent_request(
-            envelope, max_turns=max_turns,
+        return tuple(self.start_engineer(
+            item, max_turns=max_turns,
             max_request_attempts=max_request_attempts,
             max_model_tokens=max_model_tokens,
-        )
-        return self.start(request)
+        ) for item in items)
 
     def result(self, child_id: str) -> tuple[str, SubagentReceipt | None, str]:
         key = str(child_id or "").strip()

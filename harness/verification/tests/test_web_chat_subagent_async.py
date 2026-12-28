@@ -13,6 +13,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from harness.tools.web_chat.subagents import WebSubagentBridge
 from harness.tools.web_chat.subagents import _trusted_engineer_target_model
 from harness.tools.web_chat.tools import WebToolExecutor
@@ -54,25 +56,27 @@ class _GatedChild:
             1, (), (), run_id="child-run")
 
 
-def _engineer_bundle() -> GoalContractBundle:
+def _engineer_bundle(suffix: str = "") -> GoalContractBundle:
+    label = suffix or ""
     intent = IntentSlice(
-        intent_id="intent-dispatch", parent_goal_id="goal-dispatch",
-        parent_intent_hash="a" * 64, step_id="step-1",
-        objective="只读取授权文件", authorization_scope=("workspace/a.txt",),
+        intent_id=f"intent-dispatch{label}", parent_goal_id="goal-dispatch",
+        parent_intent_hash="a" * 64, step_id=f"step-{label or '1'}",
+        objective="只读取授权文件", authorization_scope=(f"workspace/a{label}.txt",),
         prohibitions=("read unauthorized paths",), acceptance="file exists",
         status="verified", evidence_refs=("intent_verified",), generation=1,
     )
     envelope = EngineerTaskEnvelope(
-        task_id="web-goal-task:web-parent:goal-dispatch",
+        task_id=f"web-goal-task:web-parent:goal-dispatch{label}",
         goal_id="goal-dispatch", generation=1, intent_slice=intent,
-        tool_allowlist=("read_file",), path_allowlist=("workspace/a.txt",),
+        tool_allowlist=("read_file",),
+        path_allowlist=(f"workspace/a{label}.txt",),
         acceptance_rubric=(BinaryRubric(
             "exists", "authorized file is readable", ("tool_success",),
         ),), required_evidence=("tool_success",),
         report_schema="oi.engineer.report.v1",
     )
     handoff = ContextHandoff(
-        handoff_id="handoff-dispatch", source_provider="svip",
+        handoff_id=f"handoff-dispatch{label}", source_provider="svip",
         source_model_id="deepseek-advisor", target_provider="svip",
         target_model_id="gpt-6.3-astra", source_generation=1,
         sparse_intent_hash=intent.intent_hash,
@@ -198,6 +202,67 @@ def test_control_plane_engineer_dispatch_rejects_unbound_or_unbudgeted_request()
             assert "active parent budget" in str(exc)
         else:
             raise AssertionError("unbudgeted engineer dispatch was accepted")
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_dispatches_approved_engineers_in_input_order():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured = []
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(_budget, child_id, request):
+        captured.append(request)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+    try:
+        futures = bridge.start_engineers(
+            (second.engineer_envelope, first.engineer_envelope),
+            max_model_tokens=321,
+        )
+        assert len(futures) == 2
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert [request.metadata["envelope_hash"] for request in captured] == [
+            second.envelope_hash, first.envelope_hash,
+        ]
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_batch_dispatch_validates_before_starting_children():
+    session = _Session()
+    bundle = _engineer_bundle()
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    started = []
+    bridge.start_engineer = lambda envelope, **kwargs: started.append(envelope)  # type: ignore[method-assign]
+    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+    try:
+        with pytest.raises(ValueError, match="must not be empty"):
+            bridge.start_engineers(())
+        with pytest.raises(ValueError, match="must not repeat"):
+            bridge.start_engineers((bundle.engineer_envelope,
+                                    bundle.engineer_envelope))
+        with pytest.raises(ValueError, match="not bound"):
+            bridge.start_engineers((bundle.engineer_envelope,
+                                    _engineer_bundle("-2").engineer_envelope))
+        assert started == []
     finally:
         bridge.finish_run()
 

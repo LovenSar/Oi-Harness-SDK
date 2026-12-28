@@ -1432,3 +1432,13 @@
 - **设计决策**　直接注入单Bundle时由会话构造单元素集合，保持旧调用方兼容。批准proposal时恢复全部Bundle，并在持久化失败、哈希验证失败或损坏时同时清空单值和集合。工程师派发和目标模型解析都要求Goal、代次、Envelope哈希在集合中恰好命中一个Bundle，零个或多个命中都拒绝，避免歧义路由。
 - **消融证据**　去掉集合恢复时，非首个Bundle只能丢失或回落到错误目标模型。保留后，集合注入、审批恢复、关闭重开和集合匹配路径通过定向回归；单元素旧路径仍可用。相关Web Goal与子代理测试65项通过，`arch_guard` 7/7通过，`git diff --check`通过。
 - **适用边界**　本步只把已批准集合接入会话控制面，不代表多工程师已经并行执行、逐Bundle状态已经进入Goal账本、Binary Grade已经聚合，也不证明跨进程SQLite与JSON事务一致性。真实SVIP多工程师验证和集合级恢复仍需单独消融。
+
+### 2026-12-28　控制面能否一次性派发多个已批准工程师
+
+定位　`harness/tools/web_chat/subagents.py`的`WebSubagentBridge.start_engineers` · [Web子代理回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　完整Bundle集合已经能恢复，但控制面只有逐个`start_engineer`入口。顾问若手工连续调用，后一个Envelope在前一个已启动后才被校验，批次中出现坏任务时会留下部分执行。
+- **复用与位置取舍**　复用`GoalContractBundleSet`的唯一绑定检查、现有`start_engineer`和`SubagentDispatcher`，只增加批量控制面方法，不复制并行执行器、权限过滤、账本或回执聚合。
+- **设计决策**　`start_engineers`先拒绝空输入、非Envelope、重复绑定和未在当前Bundle集合中唯一命中的任务，全部校验通过后才按调用方输入顺序复用`start_engineer`返回Future。执行并发和生命周期仍由现有dispatcher负责，单任务入口保持原语义。
+- **消融证据**　不做批次前置校验时，第二个坏Envelope会在第一个子任务已经启动后才暴露。保留后，合法双Envelope按输入顺序返回两个已完成Future，空批次、重复Envelope和未绑定Envelope均在启动前拒绝；子代理定向回归7项通过。
+- **适用边界**　本步只是批量派发原语，不包含Goal级状态持久化、逐任务Binary Grade合并、失败任务补偿或真实SVIP多工程师压力测试。父预算和现有子代理并发上限仍是最终约束。
