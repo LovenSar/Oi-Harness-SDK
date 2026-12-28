@@ -1755,3 +1755,24 @@
 - **复用与位置取舍**　复用现有`PromptProfile`、`EngineerTaskEnvelope`、`engineer_subagent_request`和`_trusted_engineer_target_model`，只在Web显式控制面入口要求非空profile及`goal_engineer`任务类型，并在既有`start`前完成受信`ContextHandoff.target_model_id`匹配；没有新建模板注册表、Prompt正文加载、Provider缓存迁移或执行循环。
 - **消融证据**　去掉入口校验时，绑定但无profile或任务类型不含`goal_engineer`的Envelope仍可进入派发；加入后两类夹具在子运行时构建前被拒绝且没有创建子进程，带profile的元数据传播与目标模型匹配回归继续通过。
 - **兼容边界**　`EngineerTaskEnvelope.from_dict`仍读取无`prompt_profile`的旧Envelope，通用`engineer_subagent_request`仍允许旧调用方生成请求；本收紧只约束已绑定的`WebSubagentBridge.start_engineer`。`profile`仍是版本化模型任务的身份契约，不等于自动加载Prompt模板正文。
+
+### 2026-12-28　让工程师 PromptProfile 进入真实模板装配
+
+定位　`harness/tools/web_chat/prompt_profiles.py`、`harness/tools/web_chat/goal_bridge.py`、`harness/tools/web_chat/server.py` · [Web Goal SVIP 离线回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　工程师 Envelope 已经携带版本化的 `PromptProfile` 身份和模板哈希，但 Web runtime 只使用固定安全边界，profile 没有参与首个 system 消息装配；身份字段也无法证明实际运行时使用了匹配模板。
+- **复用与位置取舍**　复用 `oi_core.contracts.PromptProfile`、现有工程师安全边界和 `ChatSession._runtime`，新增 Web Chat 内部的 `PromptProfileResolver`/`PromptProfileRegistry`。模板正文只在 contract-bound engineer runtime 构建前解析，Goal 快照分别记录顾问与工程师的profile身份，事件记录 `prompt_profile_id`、`prompt_profile_version`、`prompt_profile_model_id` 和 `prompt_profile_template_sha256`，不复制正文；无 profile 的旧 Envelope 继续沿用原路径。
+- **设计决策**　内置三个无敏感信息 profile，解析器按 UTF-8 bytes 计算 SHA-256，并在未知 profile、版本或模型不匹配、空模板和哈希不匹配时闭锁。runtime 构建前先核对实际 adapter 模型、`goal_engineer` 任务类型和 resolver，验证通过后按“模板正文 + 现有工程师安全边界 + `engineer_context`”装配首个 system 消息。
+- **消融证据**　离线夹具对比无 profile 基线、正确 profile、模板改字、缺 resolver 和模型不匹配：正确 profile 进入首个 system 消息且哈希可复算；后三种错误均在调用 `_runtime` 前失败；无 profile 仍保持原安全边界。该对照只证明本地装配和失败边界，没有把模板接入解释成 Provider 缓存行为。
+- **适用边界**　当前证据是离线确定性测试，不宣称 Provider KV Cache 复用、真实 SVIP 成功率提升、跨模型缓存迁移或长任务完成率变化；真实 Provider 请求仍需单独验证，且事件和快照始终不保存模板正文。
+
+### 2026-12-28　修复顾问到工程师的真实计划启动路径
+
+定位　`harness/tools/web_chat/prompt_profiles.py`、`harness/src/oi_core/orchestration/advisor_service.py`、`harness/src/oi_core/orchestration/intent_planner.py`、`harness/tools/web_chat/goal_bridge.py`、`harness/tools/web_chat/server.py` · [Web Goal 离线集成回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　顾问 profile 被复用为工程师 Envelope profile，DeepSeek内置 profile 的任务角色也被错误登记为`goal_engineer`；Web计划返回的planner task ID还会被`web-goal-task:{session}:{goal}`硬校验拦住，导致真实`plan→approve_plan→start`无法进入工程师模板解析。
+- **原有认识**　此前只验证了独立的模板哈希闭锁和无profile旧Envelope兼容，认为profile身份已经足以代表运行时装配；该认识没有覆盖Web持久提案、审批恢复和非固定task ID的连续调用链。
+- **新增认识**　顾问模型身份与工程师执行身份是两份独立契约，不能把顾问profile复制到工程师Envelope；planner生成的Envelope task ID必须成为contract-bound Web Goal的唯一task ID来源，入口层不能再推断固定格式。
+- **设计决策**　`PromptProfileRegistry.resolve`同时比较版本、模型和严格`task_types`；DeepSeek使用`goal_advisor`，Astra使用`goal_engineer`，Fable边界固定为仓库已有的`claude-fable-5-1`。`ChatSession`显式保存`prompt_profile`、`engineer_prompt_profile`和`prompt_profile_resolver`，Web plan优先读取payload工程师profile再读取会话profile，缺失或角色不符立即返回明确错误。模板解析、哈希校验、目标模型校验和事件身份字段只在runtime创建前完成，事件使用`prompt_profile_id`、`prompt_profile_version`、`prompt_profile_model_id`、`prompt_profile_template_sha256`，不保存正文。Goal execution snapshot保留兼容的顾问`prompt_profile`和`model`，并仅从已审批`engineer_envelope.prompt_profile`写入`engineer_prompt_profile`和`engineer_model`；无绑定工程师profile时两字段为`null`，`start` payload不能覆盖审批后的工程师身份。
+- **消融证据**　A为旧路径：顾问profile直接进入Envelope且planner task ID与Web固定ID不一致时，启动被拒或工程师模板不受控；B为当前路径：DeepSeek顾问加Astra工程师通过离线fake模型完成`plan→approve_plan→start`，runtime首个system消息含Astra模板、哈希可复算、目标adapter为Astra且task ID为planner的`planner-task-1`，Goal snapshot同时断言顾问profile/model与Astra工程师profile/model可区分。模板改字、缺resolver、目标模型不匹配、工程师task_types错误均在`_runtime`调用前失败；旧无profile Envelope仍保留原安全边界。
+- **适用边界**　证据仅来自离线fake模型和本地持久化夹具，没有真实SVIP请求、没有Provider KV cache迁移或跨模型缓存收益结论；本次也未扩展Provider缓存、真实SVIP配置或长任务完成率验证。事件和Goal snapshot仍只保留profile身份、模型和哈希，不落模板正文。

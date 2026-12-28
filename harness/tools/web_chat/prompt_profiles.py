@@ -1,0 +1,238 @@
+"""Versioned, secret-free prompt templates for Web Goal model tasks."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import hmac
+from typing import Iterable, Mapping, Protocol, runtime_checkable
+
+from oi_core.contracts import PromptProfile
+
+
+class PromptProfileError(ValueError):
+    """Base error for prompt profile resolution and runtime validation."""
+
+    code = "prompt_profile_error"
+
+
+class PromptProfileResolutionError(PromptProfileError):
+    """A profile cannot be resolved to a verified template."""
+
+    code = "prompt_profile_resolution_error"
+
+
+class UnknownPromptProfileError(PromptProfileResolutionError):
+    code = "unknown_prompt_profile"
+
+
+class PromptProfileVersionMismatchError(PromptProfileResolutionError):
+    code = "prompt_profile_version_mismatch"
+
+
+class PromptProfileModelMismatchError(PromptProfileResolutionError):
+    code = "prompt_profile_model_mismatch"
+
+
+class EmptyPromptTemplateError(PromptProfileResolutionError):
+    code = "empty_prompt_template"
+
+
+class PromptTemplateHashMismatchError(PromptProfileResolutionError):
+    code = "prompt_template_hash_mismatch"
+
+
+class PromptProfileTaskTypeError(PromptProfileResolutionError):
+    code = "prompt_profile_task_type_invalid"
+
+
+class PromptProfileResolverMissingError(PromptProfileError):
+    code = "prompt_profile_resolver_missing"
+
+
+@runtime_checkable
+class PromptProfileResolver(Protocol):
+    """Resolve a profile identity to its exact template正文."""
+
+    def resolve(self, profile: PromptProfile) -> str:
+        ...
+
+
+def sha256_utf8(value: str) -> str:
+    """Return the SHA-256 digest of a string's UTF-8 bytes."""
+    if not isinstance(value, str):
+        raise TypeError("prompt template must be text")
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class _RegisteredPrompt:
+    profile: PromptProfile
+    template: str
+
+
+class PromptProfileRegistry:
+    """In-memory registry that verifies every resolved template before return."""
+
+    def __init__(
+            self,
+            entries: Iterable[tuple[PromptProfile, str]] | None = None,
+            *,
+            mapping: Mapping[str, tuple[PromptProfile, str]] | None = None,
+    ) -> None:
+        self._entries: dict[str, _RegisteredPrompt] = {}
+        if entries is not None:
+            for profile, template in entries:
+                self.register(profile, template)
+        if mapping is not None:
+            for key, value in mapping.items():
+                if not isinstance(value, tuple) or len(value) != 2:
+                    raise TypeError(
+                        "mapping values must be (PromptProfile, template) tuples"
+                    )
+                profile, template = value
+                if key != profile.prompt_id:
+                    raise ValueError("mapping key must equal profile.prompt_id")
+                self.register(profile, template)
+
+    def register(self, profile: PromptProfile, template: str) -> None:
+        """Register one profile identity and its template正文."""
+        if not isinstance(profile, PromptProfile):
+            raise TypeError("profile must be a PromptProfile")
+        if not isinstance(template, str):
+            raise TypeError("prompt template must be text")
+        if profile.prompt_id in self._entries:
+            raise ValueError(f"prompt profile already registered: {profile.prompt_id}")
+        self._entries[profile.prompt_id] = _RegisteredPrompt(profile, template)
+
+    def resolve(self, profile: PromptProfile) -> str:
+        """Return a template only after identity and UTF-8 hash verification."""
+        if not isinstance(profile, PromptProfile):
+            raise TypeError("profile must be a PromptProfile")
+        registered = self._entries.get(profile.prompt_id)
+        if registered is None:
+            raise UnknownPromptProfileError(
+                f"unknown prompt profile: {profile.prompt_id}"
+            )
+        expected = registered.profile
+        if profile.prompt_version != expected.prompt_version:
+            raise PromptProfileVersionMismatchError(
+                f"prompt profile {profile.prompt_id} version mismatch: "
+                f"{profile.prompt_version!r} != {expected.prompt_version!r}"
+            )
+        if profile.model_id != expected.model_id:
+            raise PromptProfileModelMismatchError(
+                f"prompt profile {profile.prompt_id} model mismatch: "
+                f"{profile.model_id!r} != {expected.model_id!r}"
+            )
+        if profile.task_types != expected.task_types:
+            raise PromptProfileTaskTypeError(
+                f"prompt profile {profile.prompt_id} task_types mismatch: "
+                f"{profile.task_types!r} != {expected.task_types!r}"
+            )
+        template = registered.template
+        if not template.strip():
+            raise EmptyPromptTemplateError(
+                f"prompt profile {profile.prompt_id} has an empty template"
+            )
+        actual = sha256_utf8(template)
+        if not hmac.compare_digest(actual, profile.template_sha256):
+            raise PromptTemplateHashMismatchError(
+                f"prompt profile {profile.prompt_id} template hash mismatch"
+            )
+        return template
+
+    def profiles(self) -> tuple[PromptProfile, ...]:
+        """Return registered identities without exposing template正文."""
+        return tuple(item.profile for item in self._entries.values())
+
+
+def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
+                     template: str) -> PromptProfile:
+    return PromptProfile(
+        prompt_id=prompt_id,
+        prompt_version="1",
+        model_id=model_id,
+        task_types=task_types,
+        template_sha256=sha256_utf8(template),
+    )
+
+
+_BUILTIN_TEMPLATES = (
+    (
+        "model_prompt.deepseek.structured",
+        "deepseek-v4.1-flash-1214",
+        ("goal_advisor",),
+        "你是结构化技术顾问。只根据目标、授权范围和验收条件生成受控计划，不执行工程师动作。",
+    ),
+    (
+        "model_prompt.astra.authorization_first",
+        "gpt-6.3-astra",
+        ("goal_engineer",),
+        "你是授权优先的工程师。先核对授权范围，再执行最小必要动作并保留证据。",
+    ),
+    (
+        "model_prompt.fable.privacy_first",
+        "claude-fable-5-1",
+        ("goal_engineer",),
+        "你是隐私优先的工程师。只处理授权数据，避免暴露无关内容并记录必要证据。",
+    ),
+)
+
+_BUILTIN_ENTRIES = tuple(
+    (_builtin_profile(prompt_id, model_id, task_types, template), template)
+    for prompt_id, model_id, task_types, template in _BUILTIN_TEMPLATES
+)
+BUILTIN_PROMPT_PROFILES = tuple(profile for profile, _ in _BUILTIN_ENTRIES)
+_BUILTIN_PROFILE_BY_ID = {
+    profile.prompt_id: profile for profile in BUILTIN_PROMPT_PROFILES
+}
+_BUILTIN_REGISTRY = PromptProfileRegistry(_BUILTIN_ENTRIES)
+
+
+def builtin_prompt_profiles() -> tuple[PromptProfile, ...]:
+    """Return the three public built-in profile identities."""
+    return BUILTIN_PROMPT_PROFILES
+
+
+def get_builtin_prompt_profile(prompt_id: str) -> PromptProfile:
+    """Return one built-in profile identity by ID."""
+    try:
+        return _BUILTIN_PROFILE_BY_ID[prompt_id]
+    except KeyError as exc:
+        raise UnknownPromptProfileError(
+            f"unknown built-in prompt profile: {prompt_id}"
+        ) from exc
+
+
+def get_builtin_prompt_profile_registry() -> PromptProfileRegistry:
+    """Return the process-wide registry of built-in prompt templates."""
+    return _BUILTIN_REGISTRY
+
+
+# Short aliases keep the public helper discoverable without duplicating state.
+get_builtin_profile = get_builtin_prompt_profile
+builtin_profiles = builtin_prompt_profiles
+default_prompt_profile_registry = get_builtin_prompt_profile_registry
+
+
+__all__ = [
+    "BUILTIN_PROMPT_PROFILES",
+    "PromptProfileError",
+    "PromptProfileResolutionError",
+    "UnknownPromptProfileError",
+    "PromptProfileVersionMismatchError",
+    "PromptProfileModelMismatchError",
+    "EmptyPromptTemplateError",
+    "PromptTemplateHashMismatchError",
+    "PromptProfileTaskTypeError",
+    "PromptProfileResolverMissingError",
+    "PromptProfileResolver",
+    "PromptProfileRegistry",
+    "sha256_utf8",
+    "builtin_prompt_profiles",
+    "builtin_profiles",
+    "get_builtin_prompt_profile",
+    "get_builtin_profile",
+    "get_builtin_prompt_profile_registry",
+    "default_prompt_profile_registry",
+]

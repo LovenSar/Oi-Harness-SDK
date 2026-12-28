@@ -24,6 +24,16 @@ def _profile(model: str = "deepseek-v4.1-flash-1214") -> PromptProfile:
     )
 
 
+def _engineer_profile() -> PromptProfile:
+    return PromptProfile(
+        prompt_id="engineer.test",
+        prompt_version="1",
+        model_id="gpt-6.3-astra",
+        task_types=("goal_engineer",),
+        template_sha256="c" * 64,
+    )
+
+
 def _plan() -> dict:
     return {
         "schema_version": 1,
@@ -64,8 +74,11 @@ class _FakeAdapter:
         return self.response
 
 
-def _service(adapter: _FakeAdapter) -> AdvisorPlanService:
-    return AdvisorPlanService(adapter, _profile())
+def _service(adapter: _FakeAdapter,
+             engineer_profile: PromptProfile | None = _engineer_profile()) \
+        -> AdvisorPlanService:
+    return AdvisorPlanService(
+        adapter, _profile(), engineer_prompt_profile=engineer_profile)
 
 
 def _run(service: AdvisorPlanService, **overrides):
@@ -96,7 +109,8 @@ def test_advisor_service_returns_bounded_bundle_and_disables_tools():
     assert result.classification == "accepted"
     assert len(result.bundles) == 1
     assert result.bundles[0].engineer_envelope.path_allowlist == ("src/a.txt",)
-    assert result.bundles[0].engineer_envelope.prompt_profile == _profile()
+    assert result.bundles[0].engineer_envelope.prompt_profile == _engineer_profile()
+    assert result.bundles[0].engineer_envelope.prompt_profile != _profile()
     assert result.input_tokens == 11
     assert result.output_tokens == 23
     assert len(result.response_sha256) == 64

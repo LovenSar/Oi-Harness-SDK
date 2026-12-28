@@ -96,9 +96,11 @@ class AdvisorPlanResult:
 class AdvisorPlanService:
     """Call one model adapter and convert its plan through the strict planner."""
 
-    def __init__(self, adapter: Any, prompt_profile: PromptProfile) -> None:
+    def __init__(self, adapter: Any, prompt_profile: PromptProfile,
+                 *, engineer_prompt_profile: PromptProfile | None = None) -> None:
         self.adapter = adapter
         self.prompt_profile = prompt_profile
+        self.engineer_prompt_profile = engineer_prompt_profile
 
     @staticmethod
     def _request_payload(
@@ -180,6 +182,7 @@ class AdvisorPlanService:
             authorized_tools: Sequence[str], authorized_paths: Sequence[str],
             report_schema: str, objective: str, acceptance: str,
             prompt_profile: PromptProfile | None = None,
+            engineer_prompt_profile: PromptProfile | None = None,
             system_prompt: str | None = None, prohibitions: Sequence[str] = (),
             max_output_tokens: int | None = None,
             response_format: str | None = None,
@@ -188,6 +191,11 @@ class AdvisorPlanService:
         """Generate and validate one plan.  All failures return zero bundles."""
         started = time.monotonic()
         profile = prompt_profile if prompt_profile is not None else self.prompt_profile
+        engineer_profile = (
+            engineer_prompt_profile
+            if engineer_prompt_profile is not None
+            else self.engineer_prompt_profile
+        )
         model = str(getattr(self.adapter, "model", "") or "")
         if (not isinstance(profile, PromptProfile) or
                 not callable(getattr(self.adapter, "complete_with_context", None)) or
@@ -195,6 +203,13 @@ class AdvisorPlanService:
             return self._failure("ADVISOR_PLAN_INVALID", started=started,
                                  reason="adapter and PromptProfile model identity mismatch",
                                  profile=profile)
+        if (engineer_profile is not None
+                and (not isinstance(engineer_profile, PromptProfile)
+                     or "goal_engineer" not in engineer_profile.task_types)):
+            return self._failure(
+                "ADVISOR_PLAN_INVALID", started=started,
+                reason="engineer PromptProfile must include goal_engineer",
+                profile=profile)
         if response_format not in (None, "json_object"):
             return self._failure("ADVISOR_PLAN_INVALID", started=started,
                                  reason="unsupported response_format", profile=profile)
@@ -213,7 +228,7 @@ class AdvisorPlanService:
                 goal_id=goal_id, parent_intent_hash=parent_intent_hash,
                 generation=generation, authorized_tools=authorized_tools,
                 authorized_paths=authorized_paths, report_schema=report_schema,
-                engineer_prompt_profile=profile,
+                engineer_prompt_profile=engineer_profile,
             )
             user_content = self._request_payload(
                 goal_id=goal_id, generation=generation, objective=objective,

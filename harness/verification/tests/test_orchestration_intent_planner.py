@@ -93,6 +93,21 @@ def test_advisor_plan_rejects_invalid_engineer_prompt_profile():
         )
 
 
+
+def test_advisor_plan_rejects_advisor_role_as_engineer_prompt_profile():
+    with pytest.raises(AdvisorPlanError, match="goal_engineer"):
+        AdvisorIntentPlanner(
+            goal_id="goal-1", parent_intent_hash="a" * 64, generation=2,
+            authorized_tools=("read_file",),
+            authorized_paths=("src/a.txt",),
+            engineer_prompt_profile=PromptProfile(
+                prompt_id="advisor.test", prompt_version="1",
+                model_id="deepseek-v4.1-flash-1214",
+                task_types=("goal_advisor",), template_sha256="b" * 64,
+            ),
+        )
+
+
 @pytest.mark.parametrize("field,value", [
     ("tool_allowlist", ["bash"]),
     ("path_allowlist", ["src/secret.txt"]),

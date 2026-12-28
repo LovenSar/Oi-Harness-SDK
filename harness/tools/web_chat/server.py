@@ -72,6 +72,10 @@ from .page import PAGE
 from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
 from .goal_bridge import WebGoalTaskAdapter
+from .prompt_profiles import (
+    PromptProfileResolver,
+    get_builtin_prompt_profile_registry,
+)
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
 from .skill_loader import SkillSelectionError, resolve_skills
@@ -507,6 +511,8 @@ class ChatSession:
                  run_deadline_epoch: float | None = None,
                  domain: str | None = None,
                  prompt_profile: PromptProfile | None = None,
+                 engineer_prompt_profile: PromptProfile | None = None,
+                 prompt_profile_resolver: PromptProfileResolver | Any | None = None,
                  goal_verifier: Any | None = None,
                  goal_contract_bundle: GoalContractBundle | None = None,
                  on_model_change: Any | None = None) -> None:
@@ -522,12 +528,28 @@ class ChatSession:
         self._on_model_change = on_model_change
         if prompt_profile is not None and not isinstance(prompt_profile, PromptProfile):
             raise TypeError("prompt_profile must be a PromptProfile or None")
+        if (engineer_prompt_profile is not None
+                and not isinstance(engineer_prompt_profile, PromptProfile)):
+            raise TypeError(
+                "engineer_prompt_profile must be a PromptProfile or None")
         if goal_verifier is not None and not callable(goal_verifier):
             raise TypeError("goal_verifier must be callable or None")
         if goal_contract_bundle is not None and not isinstance(
                 goal_contract_bundle, GoalContractBundle):
             raise TypeError("goal_contract_bundle must be a GoalContractBundle or None")
         self.prompt_profile = prompt_profile
+        self.engineer_prompt_profile = engineer_prompt_profile
+        default_resolver = get_builtin_prompt_profile_registry().resolve
+        candidate_resolver = (
+            prompt_profile_resolver
+            if prompt_profile_resolver is not None else default_resolver
+        )
+        if hasattr(candidate_resolver, "resolve"):
+            candidate_resolver = candidate_resolver.resolve
+        if not callable(candidate_resolver):
+            raise TypeError(
+                "prompt_profile_resolver must be callable or expose resolve(profile)")
+        self.prompt_profile_resolver = candidate_resolver
         self.goal_verifier = goal_verifier
         self.goal_contract_bundle = goal_contract_bundle
         self.goal_contract_bundle_set = (
@@ -1241,10 +1263,19 @@ class ChatSession:
                 profile = PromptProfile.from_dict(raw_profile)
             except Exception as exc:
                 raise ValueError(f"invalid prompt_profile: {exc}") from exc
+        engineer_profile = None
+        if self.goal_contract_bundle is not None:
+            engineer_profile = self.goal_contract_bundle.engineer_envelope.prompt_profile
         return {
             "provider_source": self._provider_source,
             "model": str(getattr(self.adapter, "model", "") or ""),
             "prompt_profile": (profile.to_dict() if profile is not None else None),
+            "engineer_prompt_profile": (
+                engineer_profile.to_dict() if engineer_profile is not None else None
+            ),
+            "engineer_model": (
+                engineer_profile.model_id if engineer_profile is not None else None
+            ),
             "profile_status": "configured" if profile is not None else "missing",
             "budget": budget,
             "budget_enforced": False,
@@ -1289,6 +1320,23 @@ class ChatSession:
         if profile is None:
             return self._goal_error("advisor prompt_profile is required",
                                     "prompt_profile_required")
+        engineer_profile = self.engineer_prompt_profile
+        raw_engineer_profile = payload.get("engineer_prompt_profile")
+        if raw_engineer_profile is not None:
+            try:
+                engineer_profile = PromptProfile.from_dict(raw_engineer_profile)
+            except Exception as exc:
+                return self._goal_error(
+                    f"invalid engineer_prompt_profile: {exc}",
+                    "invalid_engineer_prompt_profile")
+        if engineer_profile is None:
+            return self._goal_error(
+                "engineer prompt_profile is required",
+                "engineer_prompt_profile_required")
+        if "goal_engineer" not in engineer_profile.task_types:
+            return self._goal_error(
+                "engineer prompt_profile task_types must include goal_engineer",
+                "invalid_engineer_prompt_profile")
         try:
             tools = self._goal_plan_list(payload, "authorized_tools")
             paths = self._goal_plan_list(payload, "authorized_paths")
@@ -1299,13 +1347,17 @@ class ChatSession:
             goal_id = str(payload.get("goal_id") or uuid4().hex).strip()
             if not goal_id or len(parent_hash) != 64:
                 raise ValueError("goal_id and parent_intent_hash are invalid")
-            service = AdvisorPlanService(self.adapter, profile)
+            service = AdvisorPlanService(
+                self.adapter, profile,
+                engineer_prompt_profile=engineer_profile,
+            )
             result = service.plan(
                 goal_id=goal_id, parent_intent_hash=parent_hash,
                 generation=generation, authorized_tools=tools,
                 authorized_paths=paths, report_schema=report_schema,
                 objective=objective, acceptance=acceptance,
                 prohibitions=prohibitions,
+                engineer_prompt_profile=engineer_profile,
                 max_output_tokens=(payload.get("max_output_tokens")
                                    if type(payload.get("max_output_tokens")) is int
                                    else None),
@@ -1488,6 +1540,11 @@ class ChatSession:
                     "proposal_required")
         prompt = str(payload.get("prompt") or "").strip() or objective
         owner = str(payload.get("owner") or "user").strip() or "user"
+        proposal_goal_id = ""
+        if (self._goal_proposal is not None
+                and self._goal_proposal.get("status") == "approved"):
+            proposal_goal_id = str(self._goal_proposal.get("goal_id") or "").strip()
+        goal_id = str(payload.get("goal_id") or "").strip() or proposal_goal_id
         try:
             execution = self._goal_execution_snapshot(payload)
         except ValueError as exc:
@@ -1498,7 +1555,7 @@ class ChatSession:
             if self._goal and str(self._goal.get("status") or "") in GOAL_ACTIVE_STATUSES:
                 return self._goal_error("a Goal is already active", "busy")
             self._goal = {
-                "goal_id": str(payload.get("goal_id") or uuid4().hex),
+                "goal_id": goal_id or uuid4().hex,
                 "objective": objective,
                 "acceptance": acceptance,
                 "status": "starting",
@@ -1618,9 +1675,6 @@ class ChatSession:
                 if any(str(goal.get(key) or "") != value
                        for key, value in expected_refs.items()):
                     return False, "goal contract bundle binding mismatch"
-                expected_task_id = f"web-goal-task:{self.session_id}:{goal_id}"
-                if self.goal_contract_bundle.engineer_envelope.task_id != expected_task_id:
-                    return False, "goal contract bundle task_id mismatch"
             spec = GoalSpec(
                 goal_id=goal_id,
                 objective=str(goal.get("objective") or ""),
@@ -1633,6 +1687,9 @@ class ChatSession:
                 self, goal_id=goal_id, prompt=prompt, budget=budget,
                 first_beat=not resume,
                 contract_bundle=self.goal_contract_bundle)
+            if (self.goal_contract_bundle is not None
+                    and bridge.task_id != self.goal_contract_bundle.engineer_envelope.task_id):
+                return False, "goal contract bundle task_id binding mismatch"
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
                 cancel_event=self.cancel_event)

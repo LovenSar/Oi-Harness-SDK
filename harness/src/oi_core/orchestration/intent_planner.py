@@ -106,6 +106,10 @@ class AdvisorIntentPlanner:
                 and not isinstance(engineer_prompt_profile, PromptProfile)):
             raise AdvisorPlanError(
                 "engineer_prompt_profile must be a PromptProfile or None")
+        if (engineer_prompt_profile is not None
+                and "goal_engineer" not in engineer_prompt_profile.task_types):
+            raise AdvisorPlanError(
+                "engineer_prompt_profile task_types must include goal_engineer")
         self.engineer_prompt_profile = engineer_prompt_profile
 
     def _bundle(self, step: Mapping[str, Any]) -> GoalContractBundle:
