@@ -74,6 +74,36 @@ def _engineer_path_allowlist(request: SubagentRequest) -> tuple[str, ...] | None
         raise ValueError("engineer path_allowlist must contain non-empty paths")
     return tuple(raw_allowlist)
 
+
+def _trusted_engineer_target_model(session: Any,
+                                   request: SubagentRequest) -> str | None:
+    """Return the server-bound handoff model for one engineer request.
+
+    The public Web tools never populate ``SubagentRequest.metadata``.  Internal
+    Goal dispatches still have to prove that their envelope belongs to this
+    session before a handoff model can affect a child adapter.  A missing or
+    mismatched proof fails closed and keeps the parent's model.
+    """
+    if request.role != "engineer" or not isinstance(request.metadata, Mapping):
+        return None
+    bundle = getattr(session, "goal_contract_bundle", None)
+    if bundle is None:
+        return None
+    metadata = request.metadata
+    expected = {
+        "goal_id": getattr(getattr(bundle, "intent_slice", None),
+                           "parent_goal_id", ""),
+        "generation": getattr(getattr(bundle, "intent_slice", None),
+                              "generation", None),
+        "envelope_hash": getattr(bundle, "envelope_hash", ""),
+    }
+    for key, value in expected.items():
+        if value in (None, "") or metadata.get(key) != value:
+            return None
+    handoff = getattr(bundle, "context_handoff", None)
+    target_model = str(getattr(handoff, "target_model_id", "") or "").strip()
+    return target_model or None
+
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
     ("label", "max_turns", "max_request_attempts", "max_model_tokens"),
@@ -411,7 +441,12 @@ class WebSubagentBridge:
                     {"role": "user", "content": request.task}]
         child_specs = _apply_engineer_tool_allowlist(
             child_tool_specs(self._tool_specs), request)
-        child_adapter = session.new_child_adapter()
+        target_model = _trusted_engineer_target_model(session, request)
+        if target_model:
+            child_adapter = session.new_child_adapter(target_model=target_model)
+        else:
+            # Preserve the original extension/test seam for ordinary children.
+            child_adapter = session.new_child_adapter()
         if isinstance(child_adapter, AnthropicMessagesAdapter):
             api_format = "anthropic"
         elif isinstance(child_adapter, OpenAIChatAdapter):

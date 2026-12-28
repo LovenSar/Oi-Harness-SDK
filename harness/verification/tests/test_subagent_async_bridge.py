@@ -21,7 +21,10 @@ from oi_core.tasks.subagent import (
 from oi_core.tasks.process_worker import ProcessWorkerRuntime
 from harness.tools.local_chat import Chat
 from harness.tools.local_chat_subagent import SubagentBridge
-from harness.tools.web_chat.subagents import SUBAGENT_INSTRUCTION, WebSubagentBridge
+from harness.tools.web_chat.server import ChatSession
+from harness.tools.web_chat.subagents import (
+    SUBAGENT_INSTRUCTION, WebSubagentBridge, _trusted_engineer_target_model,
+)
 from harness.tools.web_chat.tools import WebToolExecutor
 
 
@@ -36,6 +39,83 @@ class _Hub:
 
     def publish(self, kind, **payload):
         self.events.append((kind, payload))
+
+
+class TrustedEngineerTargetModelTests(unittest.TestCase):
+    """The ContextHandoff model is usable only with a bound Goal proof."""
+
+    @staticmethod
+    def _session_and_metadata():
+        bundle = SimpleNamespace(
+            intent_slice=SimpleNamespace(
+                parent_goal_id="goal-1", generation=3,
+            ),
+            envelope_hash="e" * 64,
+            context_handoff=SimpleNamespace(target_model_id="gpt-6.3-astra"),
+        )
+        session = SimpleNamespace(goal_contract_bundle=bundle)
+        metadata = {
+            "goal_id": "goal-1", "generation": 3,
+            "envelope_hash": "e" * 64,
+        }
+        return session, metadata
+
+    def test_bound_handoff_model_is_selected(self):
+        session, metadata = self._session_and_metadata()
+        request = SubagentRequest(
+            task="scoped work", role="engineer", metadata=metadata,
+        )
+        self.assertEqual(
+            _trusted_engineer_target_model(session, request), "gpt-6.3-astra",
+        )
+
+    def test_unbound_role_goal_generation_or_hash_keeps_parent_model(self):
+        session, metadata = self._session_and_metadata()
+        cases = (
+            SubagentRequest(task="scoped work", metadata=metadata),
+            SubagentRequest(
+                task="scoped work", role="engineer",
+                metadata={**metadata, "goal_id": "other-goal"},
+            ),
+            SubagentRequest(
+                task="scoped work", role="engineer",
+                metadata={**metadata, "generation": 4},
+            ),
+            SubagentRequest(
+                task="scoped work", role="engineer",
+                metadata={**metadata, "envelope_hash": "f" * 64},
+            ),
+        )
+        for request in cases:
+            with self.subTest(request=request):
+                self.assertIsNone(
+                    _trusted_engineer_target_model(session, request),
+                )
+
+    def test_child_adapter_uses_only_the_trusted_model_override(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1", model="deepseek-advisor",
+            api_key="test-only-placeholder", timeout=42,
+            max_output_tokens=777, max_attempts=2, reasoning_effort="medium",
+            stream=True,
+        )
+        session = SimpleNamespace(
+            adapter=parent, _model_lock=threading.RLock(), capabilities=None,
+        )
+        child = ChatSession.new_child_adapter(
+            session, target_model="gpt-6.3-astra",
+        )
+        self.assertIsInstance(child, OpenAIChatAdapter)
+        self.assertEqual(child.model, "gpt-6.3-astra")
+        self.assertEqual(child.base_url, parent.base_url)
+        self.assertEqual(child.api_key, parent.api_key)
+        self.assertEqual(child.timeout, parent.timeout)
+        self.assertEqual(child.max_attempts, parent.max_attempts)
+        self.assertEqual(child.output_token_limit, parent.output_token_limit)
+        self.assertEqual(child.reasoning_effort, parent.reasoning_effort)
+        self.assertFalse(child.stream)
 
 
 class _NonCooperativeChild:

@@ -2847,14 +2847,18 @@ class ChatSession:
 
     # -- subagents ----------------------------------------------------
     @_with_model_lock
-    def new_child_adapter(self) -> Any:
-        """A non-streaming adapter for a child; tests may inject a fake parent."""
+    def new_child_adapter(self, target_model: str | None = None) -> Any:
+        """Build a non-streaming child adapter with an optional trusted model."""
         adapter = self.adapter
         if not isinstance(adapter, OpenAIChatAdapter):
             return adapter
+        model = str(target_model or "").strip() or adapter.model
         child = type(adapter)(
-            base_url=adapter.base_url, model=adapter.model,
+            base_url=adapter.base_url, model=model,
             api_key=adapter.api_key, timeout=adapter.timeout,
+            max_output_tokens=getattr(adapter, "_configured_output_limit", None),
+            max_attempts=getattr(adapter, "max_attempts", None),
+            reasoning_effort=getattr(adapter, "reasoning_effort", None),
             stream=False,
             tool_specs=child_tool_specs(WEB_TOOL_SPECS))
         if self.capabilities is not None:

@@ -1373,3 +1373,13 @@
 - **设计决策**　`ParallelOrchestrator`按依赖就绪波次执行，`max_workers`限制并发数，结果按原计划顺序返回。失败依赖生成`blocked`回执，异常生成`failed`回执，`fail_fast`只停止后续波次，不把未执行节点伪造成成功。
 - **消融证据**　去掉并行调度时两个独立节点只能串行。保留后，屏障夹具证明两个节点重叠执行，依赖夹具证明下一波等待前置节点，失败夹具证明独立节点可完成且依赖节点被阻断，limits夹具证明每个节点收到自己的预算。编排定向回归33项、架构检查7/7通过。
 - **适用边界**　该类只提供通用调度，不自动创建模型工程师、不持久化Bundle、不合并Binary Grade，也没有接入Web Goal的多Bundle proposal。下一步仍需在显式审批的Bundle集合上接入并行启动和确定性证据合并。
+
+### 2026-12-28　Web工程师子进程是否真的采用ContextHandoff的目标模型
+
+定位　`harness/tools/web_chat/subagents.py`的`WebSubagentBridge` · `harness/tools/web_chat/server.py`的`ChatSession.new_child_adapter` · [子代理桥接回归](../../harness/verification/tests/test_subagent_async_bridge.py)
+
+- **原始问题**　前一阶段的ContextHandoff目标模型只在Web Goal单个beat桥接中生效，Web子代理进程仍从父适配器取模型。顾问已经给出目标模型时，工程师子进程若继续调用DeepSeek，就会出现控制面和执行面不一致。
+- **复用与位置取舍**　复用已有`GoalContractBundle`、`ContextHandoff`、`WebSubagentBridge`和`OpenAIChatAdapter`。目标模型只在子代理builder读取，不新增模型循环、Provider注册表或缓存迁移层。公共Web工具没有写入可信metadata的入口，因此不会得到任意模型切换能力。
+- **设计决策**　只有`role="engineer"`且请求metadata中的`goal_id`、`generation`、`envelope_hash`同时匹配当前会话绑定Bundle时，才读取`context_handoff.target_model_id`。有可信目标模型时，子适配器沿用父端点、凭据来源、超时、重试、输出预算和推理配置，并固定为非流式子进程请求。没有可信目标模型时调用原有无参数`new_child_adapter()`，保持旧扩展和普通子代理兼容。
+- **消融证据**　去掉目标模型覆盖时，绑定Astra的工程师请求仍使用父级DeepSeek模型。保留后，合法Goal证明得到`gpt-6.3-astra`，Goal、代次、Envelope哈希、角色任一不匹配都回落父模型，目标适配器保留端点和预算参数。子代理桥接与Web Goal定向回归为60项通过，6个已有子测试通过，未改变普通子代理路径。
+- **适用边界**　本步只证明内部可信Bundle到Web子进程的单模型路由，不证明DeepSeek自动拆分、不证明Astra/Fable真实可用性、不证明跨Provider KV Cache迁移，也没有进行真实SVIP性能或完成率A/B。目标Provider仍由上游ContextHandoff和同端点装配约束，跨Provider接管需要单独的Provider绑定证据。
