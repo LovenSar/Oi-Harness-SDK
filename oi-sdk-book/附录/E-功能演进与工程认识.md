@@ -1733,6 +1733,7 @@
 定位　`harness/src/oi_core/goal.py`的`GoalContractBundle.engineer_projection()`、`harness/tools/web_chat/goal_bridge.py`及对应Goal/Web回归
 
 - **原始问题**　顾问运行时的`ContextHandoff.context_digest_text`可能带出全局Goal、其他工程师上下文或未授权路径，原实现把摘要正文原样放进工程师投影和首请求。
-- **最小方案**　保留`ContextHandoff`及顾问侧持久化的原始摘要和源哈希；工程师投影只新增由当前`IntentSlice`五个字段和`source_context_digest_sha256`组成的稳定紧凑JSON，计算专属UTF-8 SHA-256与字符数，Web提示将其标为不可信历史证据并只记录专属指纹。
-- **消融证据**　离线夹具把原始摘要设置为含`GLOBAL GOAL`和`C:\private\secret.txt`的敏感文本；投影与Web首请求均不含两段原文，专属摘要字段集合严格为六项且哈希可复算。保留无摘要正文的兼容路径，指定Goal、Goal Durable和Web回归共161项通过，`arch_guard`与差异检查随后执行。
+- **最小方案**　保留`ContextHandoff`及顾问侧持久化的原始摘要和源哈希；工程师投影只新增由当前`IntentSlice`六个字段和`source_context_digest_sha256`组成的稳定紧凑JSON，计算专属UTF-8 SHA-256与字符数，Web提示将其标为不可信历史证据并只记录专属指纹。
+- **消融证据**　离线夹具把原始摘要设置为含`GLOBAL GOAL`和`<unauthorized-path>`的敏感文本；投影与Web首请求均不含两段原文，专属摘要字段集合严格为六项且哈希可复算。保留无摘要正文的兼容路径，指定`test_goal.py`、`test_goal_durable.py`和`test_web_chat_goal_svip.py`共161项通过，`arch_guard`与差异检查随后执行。
+- **兼容边界**　这是`engineer_projection`投影契约的安全收紧，`ContextHandoff`/`Goal`原始快照仍兼容读取；依赖`engineer_projection()["handoff"]["context_digest_text"]`的外部消费者需要迁移到`engineer_context_digest_text`，`context_digest_sha256`在当前事件中保留为兼容别名，不能当作工程师正文哈希。
 - **适用边界**　该证据只覆盖本地确定性投影、首请求装配和旧无摘要快照兼容，不证明真实SVIP收益、顾问摘要在更早阶段已完成权限过滤、Provider内部缓存隔离或多次接管稳定性。
