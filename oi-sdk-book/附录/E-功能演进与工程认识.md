@@ -1577,3 +1577,4 @@
 - **设计决策**　事件达到阈值时，沿用原有来源/目标模型和Intent哈希，生成新的Replay handoff，清空cache handle，更新Goal阶段、下一动作和checkpoint引用。完整handoff序列化进`GoalState.context_handoff`，重启时恢复到`GoalSpec.contract_bundle`。低于阈值不触发，缺少先验handoff时进入`needs_reconciliation`。
 - **消融证据**　离线运行时夹具覆盖阈值触发、低于阈值不触发、无先验handoff阻断和新控制器重启恢复。Goal回归37项、ContextHandoff与Durable恢复回归75项、`arch_guard` 7/7通过。
 - **适用边界**　本步完成控制面生成、持久化Replay handoff，并在当前beat立即暂停，避免旧会话继续提交结果。仍没有自动停止旧Provider会话、自动启动目标模型，也没有实现Provider内部KV Cache迁移。接管执行和真实长会话SVIP验证仍需后续闭环。
+- **后续修正**　阈值事件成功后现在会设置共享`cancel_event`，并在Runtime暴露`model.interrupt()`时尽力中断旧请求。中断接口缺失或抛错不会覆盖已持久化handoff，离线回归覆盖有无interrupt两条路径。

@@ -27,9 +27,10 @@ class _Runtime:
 
 
 class _CompactingRuntime(_Runtime):
-    def __init__(self, payload):
+    def __init__(self, payload, model=None):
         super().__init__()
         self.payload = payload
+        self.model = model
         self.listeners = []
 
     def add_event_listener(self, listener):
@@ -70,13 +71,25 @@ class _ScriptedAdapter:
 
 
 class _CompactionAdapter(_ScriptedAdapter):
-    def __init__(self, payload):
+    def __init__(self, payload, model=None):
         super().__init__([GoalDecision(True, "paused")])
         self.payload = payload
+        self.model = model
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
                       engineer_context=None):
-        return _CompactingRuntime(self.payload)
+        return _CompactingRuntime(self.payload, self.model)
+
+
+class _InterruptingModel:
+    def __init__(self, *, raises=False):
+        self.raises = raises
+        self.calls = 0
+
+    def interrupt(self):
+        self.calls += 1
+        if self.raises:
+            raise RuntimeError("synthetic interrupt failure")
 
 
 def _contract_bundle(*, goal_id: str = "goal-1", generation: int = 2,
@@ -225,6 +238,32 @@ def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
     restored = restarted.load_state()
     assert restored.context_handoff == handoff
     assert restarted.spec.contract_bundle.context_handoff == handoff
+
+
+def test_context_handoff_stops_runtime_with_cancel_and_interrupt(tmp_path: Path):
+    model = _InterruptingModel()
+    cancel_event = threading.Event()
+    controller = GoalController(
+        tmp_path / "handoff-stop.json", _spec(contract_bundle=_contract_bundle(handoff=True)),
+        _CompactionAdapter(_compact_payload(), model), cancel_event,
+    )
+    result = controller.run()
+    assert result["status"] == "paused"
+    assert cancel_event.is_set()
+    assert model.calls == 1
+
+
+def test_context_handoff_survives_interrupt_failure(tmp_path: Path):
+    model = _InterruptingModel(raises=True)
+    controller = GoalController(
+        tmp_path / "handoff-interrupt-failure.json",
+        _spec(contract_bundle=_contract_bundle(handoff=True)),
+        _CompactionAdapter(_compact_payload(), model),
+    )
+    result = controller.run()
+    assert result["status"] == "paused"
+    assert model.calls == 1
+    assert controller.spec.contract_bundle.context_handoff.handoff_mode == "replay_prefix"
 
 
 def test_context_compaction_below_threshold_does_not_create_handoff(tmp_path: Path):

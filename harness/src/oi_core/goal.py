@@ -594,6 +594,7 @@ class GoalController:
         self._cancel_callback_done = False
         self._handoff_failed = False
         self._handoff_triggered = False
+        self._active_runtime: Any | None = None
 
     @property
     def contract_bundle(self) -> GoalContractBundle | None:
@@ -806,6 +807,7 @@ class GoalController:
             state.checkpoint_ref = f"context-handoff:{handoff.handoff_id}"
             self._handoff_triggered = True
             self._write_state()
+            self._stop_runtime_after_handoff()
         except Exception as exc:
             self._handoff_failure(
                 f"context_handoff_failed:{type(exc).__name__}"[:200])
@@ -821,6 +823,25 @@ class GoalController:
             self._write_state()
         except Exception:
             pass
+
+    def _stop_runtime_after_handoff(self) -> None:
+        """Request the current runtime to stop without invalidating the handoff."""
+        cancel = self.cancel_event
+        if cancel is not None:
+            try:
+                cancel.set()
+            except Exception:
+                pass
+        runtime = self._active_runtime
+        model = getattr(runtime, "model", None)
+        interrupt = getattr(model, "interrupt", None)
+        if callable(interrupt):
+            try:
+                interrupt()
+            except Exception:
+                # The persisted replay handoff remains authoritative even if
+                # the provider has no usable interrupt path.
+                pass
 
     def _context_payload(self) -> dict[str, Any]:
         state = self._require_state()
@@ -1080,6 +1101,7 @@ class GoalController:
                 if runtime is None:
                     decision = self.adapter.handle_skip()
                 else:
+                    self._active_runtime = runtime
                     add_listener = getattr(runtime, "add_event_listener", None)
                     remove_listener = getattr(runtime, "remove_event_listener", None)
                     if callable(add_listener):
@@ -1089,6 +1111,7 @@ class GoalController:
                     finally:
                         if callable(remove_listener):
                             remove_listener(self._on_runtime_event)
+                        self._active_runtime = None
                     if self._handoff_failed:
                         self._write_state()
                         return self._result()
