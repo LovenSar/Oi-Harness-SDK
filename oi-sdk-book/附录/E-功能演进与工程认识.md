@@ -1576,4 +1576,4 @@
 - **复用与位置取舍**　复用运行时已有事件监听、压缩事件中的估算Token和阈值、现有`ContextHandoff`、`GoalContractBundle`和Goal原子状态文件。Provider没有真实cache handle，因此只生成`replay_prefix`模式，不新增缓存模拟接口。
 - **设计决策**　事件达到阈值时，沿用原有来源/目标模型和Intent哈希，生成新的Replay handoff，清空cache handle，更新Goal阶段、下一动作和checkpoint引用。完整handoff序列化进`GoalState.context_handoff`，重启时恢复到`GoalSpec.contract_bundle`。低于阈值不触发，缺少先验handoff时进入`needs_reconciliation`。
 - **消融证据**　离线运行时夹具覆盖阈值触发、低于阈值不触发、无先验handoff阻断和新控制器重启恢复。Goal回归37项、ContextHandoff与Durable恢复回归75项、`arch_guard` 7/7通过。
-- **适用边界**　本步只完成控制面生成和持久化Replay handoff，没有自动停止旧Provider会话、自动启动目标模型，也没有实现Provider内部KV Cache迁移。接管执行和真实长会话SVIP验证仍需后续闭环。
+- **适用边界**　本步完成控制面生成、持久化Replay handoff，并在当前beat立即暂停，避免旧会话继续提交结果。仍没有自动停止旧Provider会话、自动启动目标模型，也没有实现Provider内部KV Cache迁移。接管执行和真实长会话SVIP验证仍需后续闭环。

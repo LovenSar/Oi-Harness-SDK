@@ -593,6 +593,7 @@ class GoalController:
         self._state: GoalState | None = None
         self._cancel_callback_done = False
         self._handoff_failed = False
+        self._handoff_triggered = False
 
     @property
     def contract_bundle(self) -> GoalContractBundle | None:
@@ -803,6 +804,7 @@ class GoalController:
             state.phase = "context_handoff"
             state.next_action = "takeover"
             state.checkpoint_ref = f"context-handoff:{handoff.handoff_id}"
+            self._handoff_triggered = True
             self._write_state()
         except Exception as exc:
             self._handoff_failure(
@@ -1055,6 +1057,7 @@ class GoalController:
                 return self._result()
             state.beat_count += 1
             self._handoff_failed = False
+            self._handoff_triggered = False
             try:
                 if self.contract_bundle is not None:
                     if not self._accepts_keyword(self.adapter, "engineer_context"):
@@ -1087,6 +1090,12 @@ class GoalController:
                         if callable(remove_listener):
                             remove_listener(self._on_runtime_event)
                     if self._handoff_failed:
+                        self._write_state()
+                        return self._result()
+                    if self._handoff_triggered:
+                        state = self._require_state()
+                        state.status = "paused"
+                        state.reason = "context handoff requires takeover"
                         self._write_state()
                         return self._result()
                     decision = self.adapter.handle_result(result)
