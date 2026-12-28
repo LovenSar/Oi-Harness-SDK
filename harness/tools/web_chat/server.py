@@ -1684,6 +1684,16 @@ class ChatSession:
     def _goal_start(self, payload: dict[str, Any]) -> dict[str, Any]:
         objective = str(payload.get("objective") or "").strip()
         acceptance = str(payload.get("acceptance") or "").strip()
+        if (
+                self._goal_proposal is not None
+                and self._goal_proposal.get("status") == "approved"
+                and isinstance(self.goal_contract_bundle, GoalContractBundle)
+        ):
+            intent = self.goal_contract_bundle.intent_slice
+            if not objective:
+                objective = intent.objective
+            if not acceptance:
+                acceptance = intent.acceptance
         if not objective or not acceptance:
             return self._goal_error("objective and acceptance are required", "missing_fields")
         if self._proposal_persistence_broken:

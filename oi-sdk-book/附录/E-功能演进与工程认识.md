@@ -1932,5 +1932,22 @@
 - **原有认识**　已有字段类型、排序、授权范围和严格解析器能够约束输出，提示中的数组说明足以让模型区分路径字段与操作描述。
 - **新增认识**　字段类型正确不等于字段语义无歧义；`authorization_scope` 必须明确是路径字符串数组，只能逐字复制本步 `path_allowlist` 的元素，且每个元素属于宿主 `authorized_paths`。`path_allowlist` 与 `authorization_scope` 的关系需要在提示合同中直接写出。
 - **设计决策**　只在 `advisor_service.py` 的默认系统提示和请求 `output_contract` 中补充上述逐字路径约束，说明 `path_allowlist` 是本步路径白名单，禁止写“读取xxx”“修改xxx”这类描述性短语。保留严格解析器、权限边界、排序、拒答分类和单次请求流程；不引入自动改写、重试、换模型或绕过 Provider 安全拒答。
-- **消融证据**　A 为旧提示真实样本：计划通过 0/5。B 为澄清提示真实复验：计划通过 3/5，成功启动 1/5；该 1 次完成了一次真实模型/工具运行，随后进入 `paused`/`verification`/`awaiting_verification`，未得到 `verified completion`。证据在本地（不入库）：`_temp/real-web-goal-svip-builtin-20261229-001554/summary.json`。这些结果仍不能推出稳定成功率或性能收益。
+- **消融证据**　A 为旧提示真实样本：计划通过（`plan_ok`）0/5。B 为澄清提示真实复验：计划通过（`plan_ok`）3/5、审批通过（`approve_ok`）3/5、成功启动（`start_ok`）1/5，`completed` 0/5、`verified` 0/5；其中 1/5 成功启动并完成一次真实模型/工具运行，随后进入 `paused`/`verification`/`awaiting_verification`，未得到 `verified completion`。证据在本地（不入库）：`_temp/real-web-goal-svip-builtin-20261229-001554/summary.json`。这些结果仍不能推出稳定成功率或性能收益。
 - **适用边界**　本条是提示契约澄清，不是放宽解析器。提示澄清不保证合法计划；启动参数必须复用 planner 生成的 `objective`/`acceptance`。本次真实复验另有 2 次 `start` 因 `objective`/`acceptance mismatch` 被安全拒绝；真实工程师闭环和稳定完成率仍未验证。严格解析失败、Provider 拒答、权限边界和其他错误仍按原路径处理。
+
+### 2026-12-29　已批准的持久 Bundle 能否补齐重开会话的启动参数
+
+定位　`harness/tools/web_chat/server.py` 的 `_goal_start` · [Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　真实 SVIP 暴露出 plan→approve 后重开会话的 `start` 仍要求客户端重复提交 `objective` 和 `acceptance`，而服务端已经持久化了同一份 Bundle Intent。
+- **原有认识**　启动参数缺失时统一按必填字段拒绝，能够保持直接 Bundle 注入、未批准 proposal 和严格契约绑定的安全边界，但没有复用服务端已批准的持久 Intent。
+- **新增认识**　缺口只出现在当前 proposal 已批准且服务端已恢复完整 Bundle 的重开路径，补齐缺失字段不需要改变 `_start_durable_goal` 的严格相等校验。
+- **设计决策**　仅允许当前 `_goal_proposal` 的 `status == "approved"` 且 `self.goal_contract_bundle` 是完整 `GoalContractBundle` 时，从 `intent_slice.objective` 和 `intent_slice.acceptance` 补齐各自缺失字段；显式非空字段不被覆盖，也不放宽 proposal_id、绑定哈希、Goal/代次、权限或审批状态校验。
+- **A/B 消融证据**　A 为原路径，重开后只提交 `action=start` 和已批准 `proposal_id` 会因 `objective`/`acceptance` 缺失而拒绝；B 为当前路径，同样的请求复用持久 Bundle Intent 并进入原有 `_start_durable_goal` 校验入口，Goal 快照中的 objective/acceptance 与 Intent 一致。
+- **定向证据**　`GoalWebContractTests` 使用现有 `_AdvisorFakeModel` 完成 plan→approve、关闭并重开会话，patch `_start_durable_goal` 返回 `(True, "")`，验证缺失启动字段被补齐且 prompt 使用持久 Intent objective。
+- **真实 SVIP 五次复验**　模型为 `deepseek-v4.1-flash-1214`，固定任务和预算，`start` payload 省略 `objective`/`acceptance`；5次中 `plan_ok=4/5`、`approve_ok=4/5`、`start_ok=4/5`，失败的1次在顾问计划阶段被 `ADVISOR_PLAN_INVALID` 阻断，没有进入启动。
+- **真实执行证据**　成功启动的4次都没有再出现 `goal contract bundle objective or acceptance mismatch`，最终状态均为 `paused`/`verification`/`awaiting_verification`，`completed=0/5`、`verified=0/5`；4次真实执行的 input/output/total tokens 分别为 `1016/356/1372`、`1024/462/1486`、`1050/346/1396`、`1076/552/1628`，墙钟耗时分别约 `31.957`、`46.089`、`35.315`、`30.342` 秒。
+- 本地证据（不入库）：_temp/real-web-goal-svip-approved-defaults-20261229-004600/summary.json
+- **结论**　这证明了批准Bundle补齐字段的启动契约在真实SVIP下可运行，但没有证明稳定完成率、验证率、性能收益或真实工程师长期闭环。
+- **本地证据（不入库）**　真实 SVIP 暴露样本和复验产物仅作为本地证据保留，不写入仓库文档或提交对象。
+- **适用边界**　只允许 approved proposal 从服务端已持久化 Intent 补齐缺失字段，不放宽显式不一致校验，也未证明真实工程师闭环稳定完成率；真实 Provider 请求、工具回执和长任务完成语义仍需独立验证。

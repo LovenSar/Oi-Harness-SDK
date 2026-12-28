@@ -2515,6 +2515,64 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_goal_start_reuses_persisted_approved_bundle_intent_defaults_after_restart(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = self._advisor_profile(adapter.model)
+            engineer_profile = self._engineer_profile()
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor(),
+                                  prompt_profile=profile,
+                                  engineer_prompt_profile=engineer_profile)
+            try:
+                proposed = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分一个授权文件闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertTrue(proposed["ok"])
+                proposal = proposed["proposal"]
+                approved = session.goal_action({
+                    "action": "approve_plan", **proposal,
+                })
+                self.assertTrue(approved["ok"])
+            finally:
+                session.close()
+
+            reopened = ChatSession(Path(tmp), adapter=_AdvisorFakeModel(),
+                                   executor=_FakeExecutor(),
+                                   prompt_profile=profile,
+                                   engineer_prompt_profile=engineer_profile)
+            try:
+                self.assertEqual(reopened._goal_proposal["status"], "approved")
+                self.assertIsNotNone(reopened.goal_contract_bundle)
+                intent = reopened.goal_contract_bundle.intent_slice
+                captured: dict[str, str] = {}
+
+                def start(prompt: str, **kwargs):
+                    captured["prompt"] = prompt
+                    return True, ""
+
+                with patch.object(reopened, "_start_durable_goal",
+                                  side_effect=start) as start_durable:
+                    started = reopened.goal_action({
+                        "action": "start",
+                        "proposal_id": proposal["proposal_id"],
+                    })
+                self.assertTrue(started["ok"])
+                start_durable.assert_called_once()
+                self.assertEqual(captured["prompt"], intent.objective)
+                snapshot = reopened.goal_snapshot()["goal"]
+                self.assertEqual(snapshot["objective"], intent.objective)
+                self.assertEqual(snapshot["acceptance"], intent.acceptance)
+            finally:
+                reopened.close()
+
     def test_goal_plan_approval_rejects_hash_mismatch_and_corrupt_proposal(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel()
