@@ -205,6 +205,10 @@ class WebGoalTaskAdapter:
             runtime_kwargs["engineer_envelope"] = (
                 self.contract_bundle.engineer_envelope)
         runtime = self.session._runtime(messages, **runtime_kwargs)
+        subagent_bridge = getattr(self.session, "subagent_bridge", None)
+        runtime_budget = getattr(runtime, "request_budget", None)
+        if subagent_bridge is not None and runtime_budget is not None:
+            subagent_bridge.bind(runtime_budget, runtime.run_id)
         handoff = getattr(self.contract_bundle, "context_handoff", None)
         if handoff is not None:
             handoff_projection = self.contract_bundle.engineer_projection()["handoff"]

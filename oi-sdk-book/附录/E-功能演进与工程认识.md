@@ -1806,3 +1806,22 @@
 - **消融证据**　A为原路径：Goal execution只回显budget，`goal_runner_result.result`没有实际用量，重启后的SQLite用量也不进入Goal投影；B为当前路径：FakeModel返回`12/7`且budget为`100`时，Goal usage得到`12/7/19/100/81`和有限seconds，SSE result.usage与Goal execution.usage逐字典相等；同workspace重启后token、预算、剩余量和完成标志从SQLite恢复。无预算时`max_tokens`和`remaining_tokens`为`null`，token不完整时`total_tokens`和`remaining_tokens`按规则降级，JSON不含Prompt正文、API key或工具原文。
 - **实际证据**　新增四个定向回归`4/4`通过；排除既有Windows临时目录清理异常后，`test_web_chat_goal_svip.py`为`53 passed, 1 deselected, 12 subtests passed`。完整`unittest`运行54项时53项通过，唯一错误是既有`test_goal_terminal_budget_and_reconciliation_statuses_are_preserved`退出时的`TemporaryDirectory`清理`WinError 145`；`arch_guard.py`为`7/7`，`git diff --check`和三份Python文件的`py_compile`均通过。
 - **适用边界**　首轮bridge的wall-clock seconds与重启时SQLite的`duration_seconds`可能有小数差异，重启回归因此比较其余字段并核对恢复值来自`second.last_run`；证据来自本地FakeModel和SQLite，不代表真实SVIP请求、Provider计费口径或跨进程并发恢复，也未处理那个既有Windows临时目录清理问题。
+
+### 2026-12-28　Web控制面能否在一个父运行内启动已审批的工程师批次
+
+定位　`harness/tools/web_chat/server.py`的`ChatSession._goal_start_engineer_batch`与`goal_action` · [Web Goal SVIP离线回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　`GoalContractBundleSet`和`WebSubagentBridge.start_engineers`已经具备持久集合与批量派发原语，但Web控制面没有把已审批proposal、请求任务顺序和父运行资格收紧到同一个动作；客户端若自行提交Envelope、权限或Prompt profile，会破坏服务端合同边界。
+- **复用与位置取舍**　复用`_load_goal_proposal`、`_proposal_bundle_set`、当前会话的已绑定集合和`WebSubagentBridge.start_engineers`，只在`ChatSession`增加前置校验、批次安全投影和一个`engineer_batch_started`事件；没有创建第二个dispatcher、ledger、`GoalController`、执行循环或客户端可控的Envelope元数据。
+- **设计决策**　动作只接受proposal/hash、已批准集合的非空且无重复task ID子集及三个可选预算整数，重建并核对已批准持久集合后按请求顺序派发一次。派发前还要求当前`_goal`为字典、`contract_bound`为真、`goal_id`与`generation`分别匹配stored proposal，`status`属于批次专用`ENGINEER_BATCH_PARENT_GOAL_STATUSES`（仅`starting`、`running`、`resuming`、`taken_over`），并同时绑定`busy`、非空`active_run_id`和非空dispatcher；最终再次从当前`_goal`读取状态，并在同一个会话`self.lock`内重新读取父运行条件、dispatcher和调用`start_engineers`，只有四状态和父run匹配才继续；事件仍在解锁后发布。`GOAL_ACTIVE_STATUSES`的全局语义保持不变，暂停、审批、恢复和取消状态不能派发工程师。dispatcher带有非空`_parent_run_id`时也必须与该运行一致。返回和事件只含内部`batch_id`、`parent_run_only`、proposal/hash及child ID、task ID、Envelope哈希、Prompt profile ID和有限状态，`engineer_batch_started`额外记录`run_id=active_run_id`；父运行不存在、proposal损坏或桥接异常均fail-closed并返回稳定错误码。
+- **消融证据**　A为错误的完整集合校验：双Bundle proposal请求单任务子集时被误拒，无法按请求子集派发；在旧的锁外最终检查路径中，最终读取dispatcher的可控bridge可将当前Goal改为`paused`，但批次仍会调用桥接。B为本次修正：离线fake夹具验证单任务子集只调用一次桥接且仅返回所选child，仍拒绝空、重复、未知或额外task ID、错误proposal/hash、无Goal或不匹配Goal绑定、`paused/safety`、`waiting_approval`、`recovery_required`、`recovering`、`cancelling`及其他非四种可执行状态、非busy父运行和dispatcher父运行错；新增回归在最终派发前把当前Goal置为`paused`，断言返回`goal_not_active`且`bridge.calls`为空；子Future随后单独失败不改写已返回元数据，异常文本不进入公开响应。
+- **适用边界**　当前耐久性明确为`parent_run_only`：批次没有独立持久账本，不提供跨重启或跨进程恢复，不把Goal标记为完成，不提供集合级Binary Grade或聚合评分，也没有真实SVIP证据。证据只覆盖本地确定性校验、桥接调用和安全投影；部分派发失败回滚、事件发布失败和跨进程恢复仍未解决，父dispatcher自身的异常派发仍遵循既有桥接语义。
+
+### 2026-12-28　durable Goal 父运行是否绑定同一请求预算到 WebSubagentBridge
+
+定位　`harness/tools/web_chat/goal_bridge.py`的`WebGoalTaskAdapter.build_runtime`与`harness/tools/web_chat/server.py`的durable Goal收尾 · [Web Goal SVIP离线集成](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　durable Goal创建的runtime虽然持有`RequestAttemptBudget`，但没有把同一个预算绑定到会话的`WebSubagentBridge`；父运行可以在未绑定子代理调度器的状态下继续，收尾也可能直接释放运行状态而遗漏子代理收束。
+- **复用与位置取舍**　复用`runtime.request_budget`、`runtime.run_id`和现有`WebSubagentBridge.bind`，在`WebGoalTaskAdapter.build_runtime`构造runtime后先完成绑定，再写入`session.active_run_id`；复用`WebSubagentBridge.finish_run`，在durable Goal的`run_goal finally`中异常隔离调用并继续既有工具规格、busy和运行ID清理，不改变普通`_run_once`收尾。
+- **设计决策**　会话或测试runtime替身缺少`subagent_bridge`、`request_budget`时沿用兼容路径；真实桥接存在且预算非空时，`bind`异常直接向上抛出，禁止生成未绑定父运行。新增离线集成用例使用真实`ChatSession`、`WebGoalTaskAdapter`、`FakeModel`和临时目录，断言dispatcher存在且`_parent_run_id`等于runtime.run_id，随后显式`finish_run`并关闭会话。
+- **证据与适用边界**　绑定集成测试`1/1`、`start_engineer_batch`定向测试`5/5`（包含`17`个subtests）、`test_web_chat_subagent_async.py`与`test_subagent_async_bridge.py`回归`37/37`（包含`6`个subtests）、完整Goal测试`60 passed`（包含`29`个subtests）、`py_compile`、`arch_guard.py`和`git diff --check`均通过；这些是本地离线证据，不等于真实SVIP请求或Provider计费证据。部分派发失败回滚、事件发布失败和跨进程恢复仍未解决，桥接绑定只覆盖当前父运行生命周期。

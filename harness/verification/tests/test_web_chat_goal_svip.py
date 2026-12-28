@@ -15,15 +15,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import (
     ModelResponse, PromptProfile, RunResult, RunStatus, ToolCall, ToolResult,
 )
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerTaskEnvelope,
+    engineer_subagent_request,
 )
 from oi_core.errors import ModelResponseErrorKind
-from oi_core.goal import GoalContractBundle
+from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
@@ -39,7 +41,9 @@ from harness.tools.web_chat.prompt_profiles import (
     get_builtin_prompt_profile_registry,
     sha256_utf8,
 )
-from harness.tools.web_chat.server import ChatSession, EventHub, WEB_TOOL_SPECS, serve
+from harness.tools.web_chat.server import (
+    GOAL_EVENT_KINDS, ChatSession, EventHub, WEB_TOOL_SPECS, serve,
+)
 
 
 class _FakeModel:
@@ -116,6 +120,48 @@ class _AdvisorFakeModel(_FakeModel):
 class _FakeExecutor:
     def execute(self, call):
         return "ok"
+
+
+class _BatchFuture:
+    def __init__(self, child_id: str) -> None:
+        self.child_id = child_id
+        self.done_state = False
+
+    def done(self) -> bool:
+        return self.done_state
+
+
+class _BatchBridge:
+    def __init__(self, *, before_dispatch=None) -> None:
+        self._dispatcher = object()
+        self._before_dispatch = before_dispatch
+        self.calls = []
+        self.metadata = []
+        self.futures = []
+
+    @property
+    def dispatcher(self):
+        callback = self._before_dispatch
+        if callback is not None:
+            self._before_dispatch = None
+            callback()
+        return self._dispatcher
+
+    @dispatcher.setter
+    def dispatcher(self, value):
+        self._dispatcher = value
+
+    def start_engineers(self, envelopes, **kwargs):
+        items = tuple(envelopes)
+        self.calls.append((items, dict(kwargs)))
+        self.metadata.append([
+            engineer_subagent_request(item).metadata for item in items
+        ])
+        self.futures = [
+            _BatchFuture(f"child-{index + 1}")
+            for index in range(len(items))
+        ]
+        return tuple(self.futures)
 
 
 class _GoalRoutingHub:
@@ -258,18 +304,20 @@ class SvitConfigTests(unittest.TestCase):
 class GoalWebContractTests(unittest.TestCase):
     @staticmethod
     def _bundle(task_id: str = "web-goal-task:web-chat:goal-web",
-                prompt_profile: PromptProfile | None = None) -> GoalContractBundle:
+                prompt_profile: PromptProfile | None = None, *,
+                step_id: str = "step-1", path: str = "workspace/a.txt",
+                intent_id: str = "intent-web") -> GoalContractBundle:
         intent = IntentSlice(
-            intent_id="intent-web", parent_goal_id="goal-web",
-            parent_intent_hash="a" * 64, step_id="step-1",
-            objective="只读取授权文件", authorization_scope=("workspace/a.txt",),
+            intent_id=intent_id, parent_goal_id="goal-web",
+            parent_intent_hash="a" * 64, step_id=step_id,
+            objective="只读取授权文件", authorization_scope=(path,),
             prohibitions=("read unauthorized paths",), acceptance="file exists",
             status="verified", evidence_refs=("intent_verified",), generation=1,
         )
         envelope = EngineerTaskEnvelope(
             task_id=task_id, goal_id="goal-web", generation=1,
             intent_slice=intent, tool_allowlist=("read_file",),
-            path_allowlist=("workspace/a.txt",),
+            path_allowlist=(path,),
             acceptance_rubric=(BinaryRubric(
                 "exists", "authorized file is readable", ("tool_success",),
             ),), required_evidence=("tool_success",),
@@ -291,6 +339,55 @@ class GoalWebContractTests(unittest.TestCase):
     @staticmethod
     def _engineer_profile() -> PromptProfile:
         return get_builtin_prompt_profile("model_prompt.astra.authorization_first")
+
+    def _persist_approved_batch_proposal(self, session: ChatSession,
+                                         bundles: tuple[GoalContractBundle, ...]) -> dict:
+        bundle_set = GoalContractBundleSet(bundles)
+        first = bundles[0]
+        proposal = {
+            "proposal_id": "proposal-batch",
+            "session_id": session.session_id,
+            "goal_id": first.engineer_envelope.goal_id,
+            "generation": first.engineer_envelope.generation,
+            "task_id": first.engineer_envelope.task_id,
+            "intent_hash": first.intent_hash,
+            "envelope_hash": first.envelope_hash,
+            "handoff_id": first.handoff_id,
+            "response_sha256": "c" * 64,
+            "status": "approved",
+            "bundles": [bundle.to_dict() for bundle in bundles],
+            "bundle_set_hash": bundle_set.bundle_set_hash,
+        }
+        session._goal_proposal = proposal
+        session.goal_contract_bundle = first
+        session.goal_contract_bundle_set = bundle_set
+        session._goal = {
+            "goal_id": proposal["goal_id"],
+            "generation": proposal["generation"],
+            "contract_bound": True,
+            "status": "running",
+        }
+        with session.lock:
+            self.assertTrue(session._persist_goal_locked())
+        return proposal
+
+    def test_goal_adapter_build_runtime_binds_subagent_bridge_to_parent_budget(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                budget = RequestAttemptBudget(max_attempts=2, max_tokens=64)
+                adapter = WebGoalTaskAdapter(
+                    session, goal_id="goal-web", prompt="完成当前Goal")
+                runtime = adapter.build_runtime(request_budget=budget)
+                dispatcher = session.subagent_bridge.dispatcher
+                self.assertIsNotNone(dispatcher)
+                self.assertEqual(dispatcher._parent_run_id, runtime.run_id)
+            finally:
+                try:
+                    session.subagent_bridge.finish_run()
+                finally:
+                    session.close()
 
     def test_prompt_profile_registry_rejects_task_type_mismatch(self):
         self.assertEqual(
@@ -2257,6 +2354,264 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertTrue(session._proposal_persistence_broken)
                 self.assertIsNone(session._goal_proposal)
                 self.assertIsNone(session.goal_contract_bundle)
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_accepts_single_task_subset_in_request_order(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle(
+                "batch-first", profile, step_id="step-a",
+                path="workspace/a.txt", intent_id="intent-a")
+            second = self._bundle(
+                "batch-second", profile, step_id="step-b",
+                path="workspace/b.txt", intent_id="intent-b")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [second.engineer_envelope.task_id],
+                    "max_turns": 2,
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["durability"], "parent_run_only")
+                self.assertEqual(len(bridge.calls), 1)
+                self.assertEqual(
+                    [item.task_id for item in bridge.calls[0][0]],
+                    [second.engineer_envelope.task_id],
+                )
+                self.assertEqual(
+                    [child["task_id"] for child in result["children"]],
+                    [second.engineer_envelope.task_id],
+                )
+                self.assertEqual(
+                    [child["envelope_hash"] for child in result["children"]],
+                    [second.envelope_hash],
+                )
+                self.assertEqual(
+                    [child["prompt_profile_id"] for child in result["children"]],
+                    [profile.prompt_id],
+                )
+                self.assertEqual(
+                    bridge.metadata[0][0]["path_allowlist"], ["workspace/b.txt"])
+                event = next(item for item in session.hub.snapshot()
+                             if item["kind"] == "engineer_batch_started")
+                self.assertEqual(event["children"], result["children"])
+                self.assertEqual(event["run_id"], "parent-run")
+                self.assertIn("engineer_batch_started", GOAL_EVENT_KINDS)
+                bridge.futures[0].done_state = True
+                self.assertEqual(result["children"][0]["status"], "running")
+                serialized = json.dumps(result, ensure_ascii=False)
+                for forbidden in (
+                        "只读取授权文件", "authorized-file-body", "tool-output",
+                        "sk-live-1234567890"):
+                    self.assertNotIn(forbidden, serialized)
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_rejects_goal_and_parent_binding_errors_before_start(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-only", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                valid = {
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                }
+
+                def matching_goal() -> dict:
+                    return {
+                        "goal_id": proposal["goal_id"],
+                        "generation": proposal["generation"],
+                        "contract_bound": True,
+                        "status": "running",
+                    }
+
+                cases = (
+                    ("no_goal", None, True, "parent-run", "no_goal"),
+                    ("goal_id", dict(matching_goal(), goal_id="wrong"),
+                     True, "parent-run", "goal_binding_mismatch"),
+                    ("generation", dict(matching_goal(), generation=2),
+                     True, "parent-run", "goal_generation_mismatch"),
+                    ("contract_bound", dict(matching_goal(), contract_bound=False),
+                     True, "parent-run", "goal_contract_required"),
+                    ("inactive", dict(matching_goal(), status="completed"),
+                     True, "parent-run", "goal_not_active"),
+                    ("paused_safety", dict(
+                        matching_goal(), status="paused", phase="safety"),
+                     True, "parent-run", "goal_not_active"),
+                    ("waiting_approval", dict(
+                        matching_goal(), status="waiting_approval"),
+                     True, "parent-run", "goal_not_active"),
+                    ("recovery_required", dict(
+                        matching_goal(), status="recovery_required"),
+                     True, "parent-run", "goal_not_active"),
+                    ("recovering", dict(matching_goal(), status="recovering"),
+                     True, "parent-run", "goal_not_active"),
+                    ("cancelling", dict(matching_goal(), status="cancelling"),
+                     True, "parent-run", "goal_not_active"),
+                    ("not_busy", matching_goal(), False, "parent-run",
+                     "parent_run_required"),
+                )
+                for name, goal, busy, run_id, code in cases:
+                    with self.subTest(name=name):
+                        session._goal = goal
+                        session.busy = busy
+                        session.active_run_id = run_id
+                        bridge.dispatcher = object()
+                        rejected = session.goal_action(valid)
+                        self.assertFalse(rejected["ok"])
+                        self.assertEqual(rejected["error_code"], code)
+                        self.assertEqual(bridge.calls, [])
+
+                session._goal = matching_goal()
+                session.busy = True
+                session.active_run_id = "parent-run"
+
+                class _MismatchedDispatcher:
+                    _parent_run_id = "other-run"
+
+                bridge.dispatcher = _MismatchedDispatcher()
+                rejected = session.goal_action(valid)
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"], "parent_run_mismatch")
+                self.assertEqual(bridge.calls, [])
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_rechecks_goal_status_inside_final_dispatch_lock(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-paused-race", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+
+                def pause_goal() -> None:
+                    with session.lock:
+                        session._goal = dict(session._goal or {}, status="paused")
+
+                bridge = _BatchBridge(before_dispatch=pause_goal)
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "goal_not_active")
+                self.assertEqual(bridge.calls, [])
+                self.assertEqual(session._goal["status"], "paused")
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_rejects_binding_task_and_parent_errors_before_start(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle(
+                "batch-first", profile, step_id="step-a",
+                path="workspace/a.txt", intent_id="intent-a")
+            second = self._bundle(
+                "batch-second", profile, step_id="step-b",
+                path="workspace/b.txt", intent_id="intent-b")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                valid = {
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                }
+                cases = (
+                    (dict(valid, proposal_id="wrong"),
+                     "proposal_binding_mismatch"),
+                    (dict(valid, bundle_set_hash="0" * 64),
+                     "proposal_binding_mismatch"),
+                    (dict(valid, task_ids=[first.engineer_envelope.task_id,
+                                           first.engineer_envelope.task_id]),
+                     "invalid_task_ids"),
+                    (dict(valid, task_ids=[first.engineer_envelope.task_id,
+                                           "unknown-task"]),
+                     "invalid_task_ids"),
+                    (dict(valid, task_ids=[]), "invalid_task_ids"),
+                    (dict(valid, engineer_envelopes=[]),
+                     "invalid_batch_request"),
+                )
+                for request, code in cases:
+                    with self.subTest(code=code, request=request):
+                        rejected = session.goal_action(request)
+                        self.assertFalse(rejected["ok"])
+                        self.assertEqual(rejected["error_code"], code)
+                        self.assertEqual(bridge.calls, [])
+                bridge.dispatcher = None
+                no_parent = session.goal_action(valid)
+                self.assertFalse(no_parent["ok"])
+                self.assertEqual(no_parent["error_code"], "parent_run_required")
+                self.assertEqual(bridge.calls, [])
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_start_failure_is_generic(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-only", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+
+                class _FailingBridge(_BatchBridge):
+                    def start_engineers(self, envelopes, **kwargs):
+                        raise RuntimeError("prompt secret and raw tool output")
+
+                bridge = _FailingBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "batch_start_failed")
+                self.assertEqual(result["error"], "engineer batch could not start")
+                self.assertNotIn("prompt secret", json.dumps(result))
+                self.assertFalse(any(
+                    item["kind"] == "engineer_batch_started"
+                    for item in session.hub.snapshot()))
             finally:
                 session.close()
 

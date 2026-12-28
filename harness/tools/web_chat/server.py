@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|approve_plan|start|checkpoint|takeover|resume|recover|stop", ...}
+  POST /api/goal      {"action": "plan|approve_plan|start|start_engineer_batch|checkpoint|takeover|resume|recover|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -215,6 +215,7 @@ GOAL_EVENT_KINDS = frozenset({
     "budget_exceeded", "needs_reconciliation", "goal_recovery_result",
     "goal_runner_result",
     "goal_plan_proposed", "goal_plan_approved",
+    "engineer_batch_started",
 })
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
@@ -226,6 +227,9 @@ GOAL_FIELDS = (
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
     "taken_over", "recovering", "recovery_required", "paused",
+})
+ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
+    "starting", "running", "resuming", "taken_over",
 })
 _SAFE_GOAL_PAUSE_PHASES = frozenset({"safety", "incomplete"})
 _SAFE_GOAL_CLASSIFICATIONS = frozenset({
@@ -1712,6 +1716,168 @@ class ChatSession:
             return self._goal_result(False, error=error, error_code="start_refused")
         return self._goal_result(True, accepted=True, prompt=prompt)
 
+    def _goal_start_engineer_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Start the approved engineer Bundle set under the active parent run."""
+        allowed = {
+            "action", "proposal_id", "bundle_set_hash", "task_ids",
+            "max_model_tokens", "max_turns", "max_request_attempts",
+        }
+        if set(payload) - allowed:
+            return self._goal_error("invalid batch request", "invalid_batch_request")
+        proposal_id = payload.get("proposal_id")
+        bundle_set_hash = payload.get("bundle_set_hash")
+        task_ids = payload.get("task_ids")
+        if (not isinstance(proposal_id, str) or not proposal_id.strip()
+                or not isinstance(bundle_set_hash, str)
+                or not bundle_set_hash.strip()):
+            return self._goal_error("proposal binding is required",
+                                    "proposal_required")
+        if (not isinstance(task_ids, list) or not task_ids
+                or any(not isinstance(task_id, str) or not task_id.strip()
+                       for task_id in task_ids)):
+            return self._goal_error("task_ids must be a non-empty list",
+                                    "invalid_task_ids")
+        normalized_task_ids = [task_id.strip() for task_id in task_ids]
+        if len(set(normalized_task_ids)) != len(normalized_task_ids):
+            return self._goal_error("task_ids must not repeat", "invalid_task_ids")
+        limits: dict[str, int | None] = {}
+        for field in ("max_model_tokens", "max_turns", "max_request_attempts"):
+            value = payload.get(field)
+            if value is not None:
+                if type(value) is not int or value < 0:
+                    return self._goal_error("batch limits must be non-negative integers",
+                                            "invalid_batch_request")
+                limits[field] = value
+
+        stored = self._load_goal_proposal()
+        if stored is None:
+            return self._goal_error("approved proposal is unavailable",
+                                    "proposal_unavailable")
+        if stored.get("status") != "approved":
+            return self._goal_error("an approved proposal is required",
+                                    "proposal_required")
+        if (stored.get("proposal_id") != proposal_id.strip()
+                or stored.get("bundle_set_hash") != bundle_set_hash.strip()):
+            return self._goal_error("proposal binding mismatch",
+                                    "proposal_binding_mismatch")
+        try:
+            bundle_set = self._proposal_bundle_set(stored)
+        except (KeyError, TypeError, ValueError):
+            return self._goal_error("proposal bundle is invalid",
+                                    "proposal_bundle_invalid")
+        if bundle_set.bundle_set_hash != bundle_set_hash.strip():
+            return self._goal_error("proposal bundle is stale",
+                                    "proposal_bundle_stale")
+        current = self._goal_proposal
+        current_set = self.goal_contract_bundle_set
+        if (not isinstance(current, Mapping)
+                or current.get("status") != "approved"
+                or current.get("proposal_id") != stored.get("proposal_id")
+                or current.get("bundle_set_hash") != stored.get("bundle_set_hash")
+                or not isinstance(current_set, GoalContractBundleSet)
+                or current_set.bundle_set_hash != bundle_set.bundle_set_hash):
+            return self._goal_error("approved proposal is stale",
+                                    "proposal_bundle_stale")
+        with self.lock:
+            goal = dict(self._goal) if isinstance(self._goal, dict) else None
+            busy = bool(self.busy)
+            active_run_id = str(self.active_run_id or "").strip()
+        if goal is None:
+            return self._goal_error("an active Goal is required", "no_goal")
+        if not goal.get("contract_bound"):
+            return self._goal_error("Goal contract binding is required",
+                                    "goal_contract_required")
+        if goal.get("goal_id") != stored.get("goal_id"):
+            return self._goal_error("Goal and proposal do not match",
+                                    "goal_binding_mismatch")
+        if goal.get("generation") != stored.get("generation"):
+            return self._goal_error("Goal generation does not match proposal",
+                                    "goal_generation_mismatch")
+        if goal.get("status") not in ENGINEER_BATCH_PARENT_GOAL_STATUSES:
+            return self._goal_error("Goal is not active", "goal_not_active")
+        by_task = {
+            bundle.engineer_envelope.task_id: bundle
+            for bundle in bundle_set.bundles
+        }
+        requested = set(normalized_task_ids)
+        known = set(by_task)
+        if not requested.issubset(known):
+            return self._goal_error("task_ids do not match approved bundles",
+                                    "invalid_task_ids")
+        bundles = tuple(by_task[task_id] for task_id in normalized_task_ids)
+        envelopes = tuple(bundle.engineer_envelope for bundle in bundles)
+        with self.lock:
+            dispatcher = getattr(self.subagent_bridge, "dispatcher", None)
+            if dispatcher is None:
+                dispatcher = getattr(self.subagent_bridge, "_dispatcher", None)
+            current_goal = (dict(self._goal)
+                            if isinstance(self._goal, dict) else None)
+            busy = bool(self.busy)
+            active_run_id = str(self.active_run_id or "").strip()
+            if current_goal is None:
+                return self._goal_error("an active Goal is required", "no_goal")
+            if current_goal.get("status") not in ENGINEER_BATCH_PARENT_GOAL_STATUSES:
+                return self._goal_error("Goal is not active", "goal_not_active")
+            if not busy or not active_run_id or dispatcher is None:
+                return self._goal_error("an active parent run is required",
+                                        "parent_run_required")
+            dispatcher_parent_run_id = str(
+                getattr(dispatcher, "_parent_run_id", "") or "").strip()
+            if dispatcher_parent_run_id and dispatcher_parent_run_id != active_run_id:
+                return self._goal_error(
+                    "dispatcher parent run does not match active run",
+                    "parent_run_mismatch")
+            try:
+                futures = tuple(self.subagent_bridge.start_engineers(
+                    envelopes,
+                    max_turns=limits.get("max_turns", 0) or 0,
+                    max_request_attempts=limits.get("max_request_attempts"),
+                    max_model_tokens=limits.get("max_model_tokens"),
+                ))
+                if len(futures) != len(bundles):
+                    raise ValueError("unexpected engineer batch size")
+                children = []
+                for bundle, future in zip(bundles, futures):
+                    child_id = str(getattr(future, "child_id", "") or "").strip()
+                    profile = bundle.engineer_envelope.prompt_profile
+                    profile_id = str(getattr(profile, "prompt_id", "") or "").strip()
+                    if not child_id or not profile_id:
+                        raise ValueError("engineer child metadata is incomplete")
+                    done = bool(getattr(future, "done", lambda: False)())
+                    children.append({
+                        "child_id": child_id,
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "envelope_hash": bundle.envelope_hash,
+                        "prompt_profile_id": profile_id,
+                        "status": "done" if done else "running",
+                    })
+            except Exception:
+                return self._goal_error("engineer batch could not start",
+                                        "batch_start_failed")
+        result = {
+            "ok": True,
+            "batch_id": uuid4().hex,
+            "durability": "parent_run_only",
+            "proposal_id": proposal_id.strip(),
+            "bundle_set_hash": bundle_set.bundle_set_hash,
+            "children": children,
+        }
+        try:
+            self.hub.publish(
+                "engineer_batch_started",
+                batch_id=result["batch_id"],
+                durability=result["durability"],
+                proposal_id=result["proposal_id"],
+                bundle_set_hash=result["bundle_set_hash"],
+                children=children,
+                run_id=active_run_id,
+                session_id=self.session_id,
+            )
+        except Exception:
+            return self._goal_error("engineer batch could not start",
+                                    "batch_start_failed")
+        return result
+
     def _rebind_persisted_handoff_locked(self) -> None:
         """Rebind a durable handoff before a Web Goal resume.
 
@@ -1835,6 +2001,10 @@ class ChatSession:
                     "status": "failed", "reason": f"{type(exc).__name__}: {exc}",
                 })
             finally:
+                try:
+                    self.subagent_bridge.finish_run()
+                except Exception:
+                    pass
                 with self.lock:
                     self._restore_runtime_tool_specs()
                     self.busy = False
@@ -2155,6 +2325,8 @@ class ChatSession:
             return self._goal_plan(body)
         if action == "approve_plan":
             return self._goal_approve_plan(body)
+        if action == "start_engineer_batch":
+            return self._goal_start_engineer_batch(body)
         if action == "start":
             return self._goal_start(body)
         if action == "checkpoint":
@@ -2165,7 +2337,7 @@ class ChatSession:
             return self._goal_recover(body)
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be plan/approve_plan/start/checkpoint/takeover/resume/recover/stop",
+        return self._goal_error("action must be plan/approve_plan/start/start_engineer_batch/checkpoint/takeover/resume/recover/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,
@@ -3908,7 +4080,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             result = self.session.goal_action(body)
             if not result.get("ok"):
                 status = 409 if result.get("error_code") == "busy" else 400
-            elif action == "start":
+            elif action in {"start", "start_engineer_batch"}:
                 status = 202
             else:
                 status = 200
