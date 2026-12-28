@@ -1884,6 +1884,38 @@ class EventHubTests(unittest.TestCase):
                 reader_store.close()
                 writer_store.close()
 
+    def test_event_hub_publish_hydrates_racing_external_gap(self):
+        class RacingStore:
+            def __init__(self):
+                self.events = []
+
+            def latest_ui_event_sequence(self, _session_id):
+                return max((event["sequence"] for event in self.events), default=0)
+
+            def ui_events_after(self, _session_id, *, after, limit):
+                events = [event for event in self.events
+                          if event["sequence"] > after]
+                return {"events": events[:limit]}
+
+            def append_ui_event(self, _session_id, event):
+                self.events.append({"sequence": 1, "kind": "external_ui"})
+                stored = {**event, "sequence": 2}
+                self.events.append(stored)
+                return stored
+
+        hub = EventHub(store=RacingStore(), session_id="session-1")
+
+        returned = hub.publish("local_ui", index=1)
+        snapshot = hub.snapshot()
+        waited = hub.wait(0, timeout=0)
+        sequences = [item["seq"] for item in snapshot]
+
+        self.assertEqual(sequences, [1, 2])
+        self.assertEqual([item["seq"] for item in waited], [1, 2])
+        self.assertEqual(len(sequences), len(set(sequences)))
+        self.assertEqual(sequences, sorted(sequences))
+        self.assertEqual(returned["seq"], 2)
+
     def test_event_hub_bind_store_uses_hydrated_tail_after_interleaved_commit(self):
         with _temp_dir() as tmp:
             db_path = Path(tmp) / "runtime.db"

@@ -279,26 +279,49 @@ class EventHub:
         with self._condition:
             body = {"ts": round(time.time(), 3), "kind": kind, **payload}
             sequence = None
+            item = None
             if self._store is not None and self._session_id:
                 try:
                     self._hydrate_external_locked()
+                    previous = self._sequence
                     stored = self._store.append_ui_event(self._session_id, body)
                     candidate = int(stored["sequence"])
                     if candidate <= self._sequence:
                         raise ValueError("durable UI event sequence moved backwards")
-                    sequence = candidate
+                    if candidate > previous + 1:
+                        while self._sequence < candidate:
+                            before_hydrate = self._sequence
+                            self._hydrate_external_locked()
+                            if self._sequence <= before_hydrate:
+                                break
+                        if self._sequence < candidate:
+                            raise ValueError(
+                                "durable UI event sequence gap could not be hydrated")
+                        item = next(
+                            (entry for entry in self._items
+                             if entry.get("seq") == candidate),
+                            None,
+                        )
+                        if item is None:
+                            raise ValueError(
+                                "durable UI event candidate was not hydrated")
+                        sequence = candidate
+                    else:
+                        sequence = candidate
                 except Exception:
                     # Stop retrying a broken ledger in this process. Retrying
                     # could reuse a SQLite sequence after the in-memory
                     # fallback has already emitted the same number.
                     sequence = None
+                    item = None
                     self._store = None
                     self._session_id = ""
             if sequence is None:
                 sequence = self._sequence + 1
             self._sequence = max(self._sequence, sequence)
-            item = {"seq": sequence, **body}
-            self._items.append(item)
+            if item is None:
+                item = {"seq": sequence, **body}
+                self._items.append(item)
             self._condition.notify_all()
             return item
 

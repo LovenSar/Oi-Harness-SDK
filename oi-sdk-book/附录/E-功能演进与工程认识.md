@@ -1681,3 +1681,13 @@
 - **设计决策**　保持单个`Condition`和现有bounded deque语义，外部事件仍由durable查询导入，本地事件仍由原有append返回。该处理只覆盖已提交且可读的SQLite事件，不把跨文件操作宣称为原子事务。
 - **消融证据**　新增确定性竞态夹具先制造外部序号1再返回本地序号2，验证publish返回序号2、快照和wait均为`[1,2]`且无重复；EventHub 13项、Web Chat全量107项（2项跳过、4项子测试）和`arch_guard`7/7通过。
 - **适用边界**　已验证同一SQLite库的双连接、真实双OS进程SSE和该交错窗口。高并发多写者、多机部署、进程崩溃恢复及跨文件原子性仍未验证。
+
+### 2026-12-28　外部提交夹在本地hydrate与append之间时能否保持事件连续
+
+定位　`harness/tools/web_chat/server.py`的`EventHub.publish` · [EventHub跨进程竞态回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　本地发布前的hydrate完成后，另一进程可能在durable append期间提交序号1，本地append拿到序号2。若只接受本地返回值，内存事件流会留下序号间隙，外部事件无法在同一次发布路径中进入快照。
+- **复用与位置取舍**　复用现有`_hydrate_external_locked`和SQLite序号，不新增锁、消息总线或第二套账本。仅在发现durable返回序号跨过本地旧尾部时再次hydrate，并复用已导入的候选事件；无法补齐时沿用现有落盘失败闭锁，避免伪造连续序号。
+- **设计决策**　保持单个`Condition`和现有bounded deque语义，外部事件仍由durable查询导入，本地事件仍由原有append返回。该处理只覆盖已提交且可读的SQLite事件，不把跨文件操作宣称为原子事务。
+- **消融证据**　新增确定性竞态夹具先制造外部序号1再返回本地序号2，验证publish返回序号2、快照和wait均为`[1,2]`且无重复；EventHub 13项、Web Chat全量107项（2项跳过、4项子测试）和`arch_guard`7/7通过。
+- **适用边界**　已验证同一SQLite库的双连接、真实双OS进程SSE和该交错窗口。高并发多写者、多机部署、进程崩溃恢复及跨文件原子性仍未验证。
