@@ -1642,3 +1642,12 @@
 - **设计决策**　从持久GoalState读取新handoff时，同时同步内存Bundle和UI Goal的Intent、Envelope及handoff哈希。旧状态、损坏状态和无handoff状态仍保持fail-closed。
 - **消融证据**　Web Goal回归36项、Goal与Durable回归通过，新增用例使用旧UI handoff_id验证恢复仍能通过绑定校验，`arch_guard`通过。
 - **适用边界**　当前证明的是控制面绑定一致性，不代表真实SVIP长会话已经触发并完成二次模型接管。
+
+### 2026-12-28　EventHub本地发布能否保留已提交外部序号并驱动真实跨进程SSE
+
+定位　`harness/tools/web_chat/server.py`的`EventHub.publish`、`_hydrate_external_locked`与`_stream_events` · [Web Chat跨进程事件回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　本地`publish`可能跳过已经提交的外部序号：reader Hub未先读取writer提交的序号1时，reader自己的`publish`会直接落盘并拿到序号2，从而把序号1漏出。已有跨进程测试只是同进程的两个SQLite连接，未覆盖真正的OS进程边界。
+- **新增认识与设计决策**　复用现有durable查询`latest_ui_event_sequence`和`ui_events_after`，在`publish`持有现有condition时、分配本地序号前先调用`_hydrate_external_locked`，让已提交外部事件进入内存deque后再由SQLite分配下一个序号。SSE仍通过100毫秒轮询外部账本，调用方继续使用15秒`wait`截止；不新增事件账本、消息总线、任务循环或跨文件原子事务。
+- **消融证据**　确定性跨连接回归验证reader先看到外部序号1、再发布本地序号2，返回和快照均为`[1,2]`且事件各一次、顺序正确；真实子进程SSE夹具验证连续3个事件的序号`[1,2,3]`、事件ID和payload；现有落盘失败闭锁与同进程连接回归继续通过。
+- **适用边界**　事实是SQLite已提交事件可由现有查询被另一进程的Hub在轮询中导入，推断是本地发布前hydrate可避免已知的序号跳过窗口。高并发发布竞态、多机部署和更广泛的故障注入仍未验证；本步不能声称实现跨文件原子事务。

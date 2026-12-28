@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -1859,6 +1860,58 @@ class EventHubTests(unittest.TestCase):
                 reader_store.close()
                 writer_store.close()
 
+    def test_event_hub_publish_hydrates_external_tail_before_local_append(self):
+        with _temp_dir() as tmp:
+            db_path = Path(tmp) / "runtime.db"
+            writer_store = SQLiteRuntimeStore(db_path)
+            writer_store.create_session("session-1", {"kind": "web-chat"})
+            reader_store = SQLiteRuntimeStore(db_path)
+            writer = EventHub(store=writer_store, session_id="session-1")
+            reader = EventHub(store=reader_store, session_id="session-1")
+            try:
+                writer.publish("external_ui", index=0)
+                local = reader.publish("local_ui", index=1)
+                delivered = reader.wait(0, timeout=0)
+                snapshot = reader.snapshot()
+
+                self.assertEqual(local["seq"], 2)
+                self.assertEqual([item["seq"] for item in delivered], [1, 2])
+                self.assertEqual([item["seq"] for item in snapshot], [1, 2])
+                self.assertEqual([item["kind"] for item in snapshot],
+                                 ["external_ui", "local_ui"])
+                self.assertEqual([item["index"] for item in snapshot], [0, 1])
+            finally:
+                reader_store.close()
+                writer_store.close()
+
+    def test_event_hub_bind_store_uses_hydrated_tail_after_interleaved_commit(self):
+        with _temp_dir() as tmp:
+            db_path = Path(tmp) / "runtime.db"
+            writer_store = SQLiteRuntimeStore(db_path)
+            writer_store.create_session("session-1", {"kind": "web-chat"})
+            reader_store = SQLiteRuntimeStore(db_path)
+
+            class InterleavedStore:
+                def latest_ui_event_sequence(self, session_id):
+                    return reader_store.latest_ui_event_sequence(session_id)
+
+                def ui_events_after(self, session_id, *, after, limit):
+                    writer_store.append_ui_event(
+                        session_id, {"kind": "interleaved_ui"})
+                    return reader_store.ui_events_after(
+                        session_id, after=after, limit=limit)
+
+            try:
+                hub = EventHub()
+                hub.bind_store(InterleavedStore(), "session-1")
+
+                self.assertEqual([item["seq"] for item in hub.snapshot()], [1])
+                self.assertEqual(hub.current_sequence(), 1)
+                self.assertEqual(hub.wait(1, timeout=0), [])
+            finally:
+                reader_store.close()
+                writer_store.close()
+
     def test_sse_receives_event_committed_by_another_process_connection(self):
         """SSE wakes from durable UI events written through another connection."""
         with _temp_dir() as tmp:
@@ -1895,6 +1948,125 @@ class EventHubTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 writer_store.close()
+                session.close()
+
+    def test_sse_receives_three_ui_events_from_real_subprocess(self):
+        with _temp_dir() as tmp:
+            workspace = Path(tmp)
+            session = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="cross-process-sse")
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            response = None
+            child = None
+            reader = None
+            read_result = {"blocks": [], "error": None}
+            try:
+                response = urllib.request.urlopen(
+                    f"http://127.0.0.1:{server.server_address[1]}/api/events?cursor="
+                    + urllib.parse.quote(session.hub.event_id(0)), timeout=3)
+
+                child_source = """
+from pathlib import Path
+import sys
+
+from oi_core.storage import SQLiteRuntimeStore
+from harness.tools.web_chat.server import EventHub
+
+store = SQLiteRuntimeStore(Path(sys.argv[1]))
+try:
+    hub = EventHub(store=store, session_id=sys.argv[2])
+    for index in range(3):
+        hub.publish("subprocess_ui", index=index)
+finally:
+    store.close()
+"""
+                repo_root = Path(__file__).resolve().parents[3]
+                child_env = os.environ.copy()
+                source_path = str(repo_root / "harness" / "src")
+                inherited_path = child_env.get("PYTHONPATH", "")
+                child_env["PYTHONPATH"] = os.pathsep.join(
+                    path for path in (source_path, inherited_path) if path)
+                child = subprocess.Popen(
+                    [sys.executable, "-c", child_source,
+                     str(session.journal_dir / "runtime.db"), session.session_id],
+                    cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", env=child_env)
+
+                def read_blocks() -> None:
+                    event_id = None
+                    data = None
+                    deadline = time.monotonic() + 6.0
+                    try:
+                        while len(read_result["blocks"]) < 3:
+                            if time.monotonic() >= deadline:
+                                raise AssertionError(
+                                    "SSE did not deliver three complete data blocks")
+                            line = response.readline()
+                            if not line:
+                                raise AssertionError(
+                                    "SSE stream closed before three data blocks")
+                            text = line.decode("utf-8").rstrip("\r\n")
+                            if text.startswith("id: "):
+                                event_id = text[4:]
+                            elif text.startswith("data: "):
+                                data = json.loads(text[6:])
+                            elif not text:
+                                if event_id is None or data is None:
+                                    continue
+                                read_result["blocks"].append((event_id, data))
+                                event_id = None
+                                data = None
+                    except BaseException as exc:
+                        read_result["error"] = exc
+
+                reader = threading.Thread(target=read_blocks, daemon=True)
+                reader.start()
+                try:
+                    stdout, stderr = child.communicate(timeout=5)
+                except subprocess.TimeoutExpired as exc:
+                    child.kill()
+                    stdout, stderr = child.communicate(timeout=2)
+                    raise AssertionError(
+                        f"event writer subprocess timed out; stdout={stdout!r}; "
+                        f"stderr={stderr!r}") from exc
+                self.assertEqual(
+                    child.returncode, 0,
+                    f"event writer subprocess failed; stdout={stdout!r}; "
+                    f"stderr={stderr!r}")
+
+                reader.join(7)
+                self.assertFalse(reader.is_alive(),
+                                 "SSE reader exceeded its bounded wait")
+                if read_result["error"] is not None:
+                    raise read_result["error"]
+                blocks = read_result["blocks"]
+                self.assertEqual(len(blocks), 3)
+                sequences = [int(data["seq"]) for _, data in blocks]
+                self.assertEqual(sequences, [1, 2, 3])
+                self.assertEqual(len(set(sequences)), 3)
+                self.assertEqual(sequences, sorted(sequences))
+                for index, (event_id, data) in enumerate(blocks):
+                    sequence = index + 1
+                    self.assertEqual(event_id, session.hub.event_id(sequence))
+                    self.assertEqual(data["seq"], sequence)
+                    self.assertEqual(data["kind"], "subprocess_ui")
+                    self.assertEqual(data["index"], index)
+            finally:
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    try:
+                        child.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if response is not None:
+                    response.close()
+                if reader is not None:
+                    reader.join(1)
+                server.shutdown()
+                server.server_close()
                 session.close()
 
     def test_chat_session_rebinds_hub_from_ui_events_after_restart(self):

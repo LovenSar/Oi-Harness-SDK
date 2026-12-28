@@ -264,7 +264,11 @@ class EventHub:
                     hydrated.append(item)
                 self._items.clear()
                 self._items.extend(hydrated)
-                self._sequence = latest
+                hydrated_tail = max(
+                    (int(item["seq"]) for item in hydrated),
+                    default=latest,
+                )
+                self._sequence = max(latest, hydrated_tail)
             except Exception:
                 # Memory delivery remains available if the optional ledger is
                 # corrupt or unavailable. Future publishes still try the store.
@@ -277,6 +281,7 @@ class EventHub:
             sequence = None
             if self._store is not None and self._session_id:
                 try:
+                    self._hydrate_external_locked()
                     stored = self._store.append_ui_event(self._session_id, body)
                     candidate = int(stored["sequence"])
                     if candidate <= self._sequence:
