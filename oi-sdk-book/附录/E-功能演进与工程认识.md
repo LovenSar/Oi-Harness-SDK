@@ -1489,3 +1489,12 @@
 - **消融证据**　同一DeepSeek模型、同一任务、Prompt版本1和2048输出预算连续5次，仅打开原生JSON对象模式后为1/5通过（20%），基线为2/5（40%）。结构化组输入Token均376，输出641～1020，耗时6.426～8.962秒，未观察到稳定性收益，反而低于基线。
 - **设计决策**　保留底层显式能力作为适配槽位，但当前Web默认关闭。只有上游明确选择并且适配器声明支持时才可用，不能把该字段写成顾问成功保证。后续优先研究模型专属Prompt或Provider能力探测。
 - **适用边界**　这只证明接口和fail-closed边界可用，不证明所有OpenAI兼容Provider都支持该字段，也不证明结构化模式能提升复杂任务完成率。真实A/B每臂5次，结论仅适用于本任务、模型和Prompt版本。
+
+### 2026-12-28　DeepSeek专属顾问Prompt能否提高拆分稳定性
+
+定位　[DeepSeek Prompt五次摘要](../../_temp/real-svip-advisor-plan-5x-deepseek-profile-20261228-101500/summary.json) · `AdvisorPlanService.plan(system_prompt=...)`
+
+- **原始问题**　基线Prompt在同一任务上只有2/5通过，候选方案是给DeepSeek使用更短、更明确的纯JSON和字段排序指令。
+- **消融证据**　只替换顾问系统Prompt，任务、模型`deepseek-v4.1-flash-1214`、授权范围、严格Planner和2048输出预算不变。五次均未生成可执行Bundle，`accepted_count=0`；其中3次为`ADVISOR_PLAN_INVALID`，2次为`INCOMPLETE_REASONING`。输入Token降到293，但输出Token达到962～2048，耗时8.782～18.109秒，稳定性和效率都差于40%基线。
+- **设计决策**　不把这版Prompt写入生产档案，不通过增加提示长度或改写任务绕过严格合同。当前应保留基线Prompt和阻断分类，后续优先研究可复算的结构化生成或模型能力探测。
+- **适用边界**　本次只否定这一版Prompt候选，不能代表所有DeepSeek Prompt都无效。该实验没有改变源码，也没有把失败响应写入Goal状态。
