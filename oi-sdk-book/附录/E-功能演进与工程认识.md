@@ -1333,3 +1333,13 @@
 - **复用与位置取舍**　复用已提交的`AdvisorPlanService`、`AdvisorIntentPlanner`和Web `goal_action`，真实请求只使用SVIP三项环境变量，摘要只保留分类、Token、耗时和响应哈希。
 - **消融证据**　真实请求返回`blocked`，分类为`ADVISOR_PLAN_INVALID`，输入250 Token、输出604 Token、耗时21.069秒，Bundle数量为0，`review_required=true`且`execution_started=false`。因此当前Web控制面能阻断一次未通过契约的真实顾问输出，不能据此评价DeepSeek的拆分质量。
 - **适用边界**　本次为单次真实样本，不能推导稳定成功率。计划仍需人工复核，尚未持久化为可恢复的顾问账本，也未接入多工程师并行调度或Provider缓存句柄迁移。
+
+### 2026-12-28　顾问计划审批能否安全进入工程师执行
+
+定位　`harness/tools/web_chat/server.py`的`plan`动作 · `GoalContractBundle` · `harness/tools/web_chat/goal_bridge.py`
+
+- **原始问题**　Web计划提议接口已经能返回受限投影，但当前没有完整Bundle的可恢复序列化。若让客户端直接回传投影并启动工程师，会丢失父Intent哈希、禁止项、代次和交接哈希的可信边界。
+- **复用与位置取舍**　复用现有`GoalContractBundle`、`IntentSlice.from_dict`、`EngineerTaskEnvelope.from_dict`、`ContextHandoff.from_dict`以及`_start_durable_goal`的绑定检查。审批状态应由服务端控制面持有，不让客户端重建权限对象。
+- **设计决策**　后续若实现审批闭环，应分成两个显式动作。第一步由服务端按`response_sha256`保存受控proposal并返回不透明标识，第二步只接受同一会话、Goal、代次、task和哈希均匹配的`approve_plan`，绑定完整Bundle但不自动执行，另一个显式`start`再复用现有启动路径。跨进程恢复必须先把完整Bundle按规范写入Goal账本或SQLite，不能只保存projection，也不能再次调用顾问生成不同计划替代原计划。
+- **消融证据**　保持当前review-only时，真实和离线夹具都证明`execution_started=false`。直接接受客户端投影的方案会绕开不可变Bundle和运行时白名单，收益只有少一个审批请求，安全语义明显变差，因此暂不实现内存字典式审批。
+- **适用边界**　当前只记录设计边界，尚未新增proposal账本、审批接口或跨进程Bundle恢复。后续实现必须先补持久化格式、崩溃恢复和错误proposal拒绝测试。
