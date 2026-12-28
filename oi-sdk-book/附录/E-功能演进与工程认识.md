@@ -1383,3 +1383,13 @@
 - **设计决策**　只有`role="engineer"`且请求metadata中的`goal_id`、`generation`、`envelope_hash`同时匹配当前会话绑定Bundle时，才读取`context_handoff.target_model_id`。有可信目标模型时，子适配器沿用父端点、凭据来源、超时、重试、输出预算和推理配置，并固定为非流式子进程请求。没有可信目标模型时调用原有无参数`new_child_adapter()`，保持旧扩展和普通子代理兼容。
 - **消融证据**　去掉目标模型覆盖时，绑定Astra的工程师请求仍使用父级DeepSeek模型。保留后，合法Goal证明得到`gpt-6.3-astra`，Goal、代次、Envelope哈希、角色任一不匹配都回落父模型，目标适配器保留端点和预算参数。子代理桥接与Web Goal定向回归为60项通过，6个已有子测试通过，未改变普通子代理路径。
 - **适用边界**　本步只证明内部可信Bundle到Web子进程的单模型路由，不证明DeepSeek自动拆分、不证明Astra/Fable真实可用性、不证明跨Provider KV Cache迁移，也没有进行真实SVIP性能或完成率A/B。目标Provider仍由上游ContextHandoff和同端点装配约束，跨Provider接管需要单独的Provider绑定证据。
+
+### 2026-12-28　顾问能否从控制面派发一个受信工程师闭环
+
+定位　`harness/tools/web_chat/subagents.py`的`WebSubagentBridge.start_engineer` · [Web子代理回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　目标模型路由已经存在，但生产代码没有调用`engineer_subagent_request`，顾问无法把已批准的`EngineerTaskEnvelope`安全送入现有子进程桥。让模型通过公共`subagent`参数自行填写Goal或权限字段会破坏顾问掌握全貌、工程师只拿阶段切片的边界。
+- **复用与位置取舍**　复用`EngineerTaskEnvelope`、`engineer_subagent_request`和`WebSubagentBridge.start`，只增加控制面入口，不放宽工程师运行时的`subagent`工具过滤，不新增循环、账本或模型注册表。入口要求调用方先绑定现有父运行预算，继续由`SubagentDispatcher`负责并发、取消和回执。
+- **设计决策**　`start_engineer`只接受服务端的完整Envelope，并核对当前会话Bundle的Envelope哈希、Goal和代次。请求的`role`、Goal metadata、工具白名单、路径白名单和报告格式全部从Envelope生成，调用方不能覆盖。没有父预算时立即拒绝，避免产生无账本的子进程。
+- **消融证据**　去掉入口时，只有普通`start`可用，顾问只能手工拼接metadata。保留后，合法Envelope生成`role="engineer"`请求并触发ContextHandoff目标模型解析，未绑定Envelope和未绑定父预算分别在派发前拒绝。Web子代理定向回归32项通过，未改变公共工具异步提交路径。
+- **适用边界**　本步只提供顾问控制面的单工程师派发原语，尚未把它接入多Bundle调度、Web API审批动作或真实SVIP顾问输出。绑定Goal的工程师仍是叶子执行者，不能通过公共工具继续派生工程师。多工程师并行和跨进程Goal恢复要在这个入口之上另做单因素接入。

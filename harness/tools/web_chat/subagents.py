@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from oi_core.contracts import RuntimeEvent, ToolResult
+from oi_core.engineer_envelope import EngineerTaskEnvelope, engineer_subagent_request
 from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.tasks.kernel import RoleProfile, filter_tools_for_profile
@@ -375,6 +376,36 @@ class WebSubagentBridge:
 
     def start(self, request: SubagentRequest) -> SubagentFuture:
         return self._start(request, unique_label=True)
+
+    def start_engineer(self, envelope: EngineerTaskEnvelope, *,
+                       max_turns: int = 0,
+                       max_request_attempts: int | None = None,
+                       max_model_tokens: int | None = None) -> SubagentFuture:
+        """Dispatch one server-bound EngineerTaskEnvelope.
+
+        This is a control-plane seam.  It deliberately requires an already
+        bound parent budget and derives the request metadata from the envelope
+        instead of accepting caller-supplied role, Goal or permission fields.
+        Public Web tools continue to use :meth:`start` and cannot call this
+        method through model arguments.
+        """
+        if not isinstance(envelope, EngineerTaskEnvelope):
+            raise TypeError("engineer dispatch requires an EngineerTaskEnvelope")
+        bundle = getattr(self.session, "goal_contract_bundle", None)
+        bound = getattr(bundle, "engineer_envelope", None)
+        if (bound is None
+                or bound.envelope_hash != envelope.envelope_hash
+                or bound.goal_id != envelope.goal_id
+                or bound.generation != envelope.generation):
+            raise ValueError("engineer envelope is not bound to this Goal session")
+        if self._dispatcher is None:
+            raise RuntimeError("engineer dispatch requires an active parent budget")
+        request = engineer_subagent_request(
+            envelope, max_turns=max_turns,
+            max_request_attempts=max_request_attempts,
+            max_model_tokens=max_model_tokens,
+        )
+        return self.start(request)
 
     def result(self, child_id: str) -> tuple[str, SubagentReceipt | None, str]:
         key = str(child_id or "").strip()
