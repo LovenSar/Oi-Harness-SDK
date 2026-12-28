@@ -30,7 +30,14 @@ _BUDGET_REQUEST = ModelErrorKind.BUDGET_EXCEEDED.value
 
 _DEFAULT_SYSTEM_PROMPT = (
     "你是受控的技术顾问。请只根据宿主提供的目标、授权范围和验收条件，"
-    "输出符合 output_contract 的 JSON。不要调用工具，不要扩大授权范围，"
+    "输出符合 output_contract 的纯 JSON。字段类型必须严格遵守合同："
+    "schema_version 和 generation 是整数，steps 是数组；每个 step 的 "
+    "authorization_scope、prohibitions、tool_allowlist、path_allowlist、"
+    "required_evidence 是按字典序排列且无重复的字符串数组；"
+    "acceptance_rubric 是对象数组，每个对象只含 rubric_id、pass_condition、"
+    "required_evidence、rubric_version，其中 rubric_version 为整数1，"
+    "required_evidence 同样是按字典序排列且无重复的字符串数组。"
+    "不要把数组写成对象或字符串，不要增加合同字段。不要调用工具，不要扩大授权范围，"
     "无法形成完整计划时直接返回空响应。"
 )
 

@@ -110,6 +110,20 @@ def test_advisor_service_returns_bounded_bundle_and_disables_tools():
     assert raw not in json.dumps(result.to_dict(), ensure_ascii=False)
 
 
+def test_default_advisor_prompt_spells_out_json_field_types_without_changing_gate():
+    raw = json.dumps(_plan(), ensure_ascii=False)
+    adapter = _FakeAdapter(ModelResponse(
+        text=raw, input_tokens=3, output_tokens=4, finish_reason="stop"))
+    result = _run(_service(adapter), system_prompt=None)
+
+    assert result.accepted is True
+    messages, context = adapter.calls[0]
+    prompt = messages[0]["content"]
+    assert "字段类型必须严格遵守合同" in prompt
+    assert "不要把数组写成对象或字符串" in prompt
+    assert context.allow_tool_calls is False
+
+
 @pytest.mark.parametrize(("error_kind", "expected"), [
     (ModelResponseErrorKind.MODEL_REFUSAL.value, "MODEL_REFUSAL"),
     (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value, "PROVIDER_CONTENT_FILTER"),

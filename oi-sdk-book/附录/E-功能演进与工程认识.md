@@ -1353,3 +1353,13 @@
 - **设计决策**　`plan`成功后写入服务端proposal，绑定session、Goal、generation、task、intent/envelope/handoff哈希、响应哈希和完整Bundle列表，只向API返回元数据与稀疏投影。`approve_plan`必须提交同一绑定字段，服务端重建并绑定完整Bundle但不启动工程师。`start`在存在proposal时必须显式携带已批准的proposal_id，重启时从完整canonical Bundle恢复，缺失或损坏则fail-closed。
 - **消融证据**　去掉服务端proposal时，审批只能接受客户端投影或重新询问顾问，都会破坏原计划的哈希和代次连续性。保留后，离线回归验证pending持久化、错误哈希拒绝、审批不启动、关闭重开恢复approved Bundle、损坏proposal拒绝以及写盘失败不虚报成功，Web Goal定向测试33项通过，架构检查7/7通过。
 - **适用边界**　proposal与SQLite任务账本仍不是单事务提交。当前跨进程恢复依赖Goal JSON中的完整Bundle，若该文件不可读就保持拒绝，不把SQLite任务状态推断成可执行Bundle。多Bundle并行执行和真正的proposal审批UI仍未接入。
+
+### 2026-12-28　字段类型提示能否减少真实顾问计划的契约错误
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py`默认顾问提示 · [真实A/B摘要](../../_temp/real-svip-goal-route/advisor-prompt-ablation-summary.json) · [顾问服务回归](../../harness/verification/tests/test_orchestration_advisor_service.py)
+
+- **原始问题**　真实DeepSeek曾返回合法JSON，但把`authorization_scope`写成对象，把`acceptance_rubric`写成字符串数组，导致严格Planner拒绝。需要验证增加字段类型、排序和对象字段说明是否能减少这种错误。
+- **复用与位置取舍**　只增强AdvisorPlanService的默认系统提示，保留Planner字段集合、授权子集、Binary Rubric和`allow_tool_calls=False`不变。没有把模型输出放宽成兼容格式，也没有增加重试或工具调用。
+- **设计决策**　提示补充数组必须是按字典序排列且无重复的字符串数组，`acceptance_rubric`必须是固定字段对象数组，禁止把数组写成对象或字符串。该约束只影响顾问表达，不改变宿主判定权。
+- **消融证据**　同一任务、同一DeepSeek模型、同一4096输出预算各运行一次。旧提示A为`ADVISOR_PLAN_INVALID`，输入254、输出443、耗时10.484秒。类型提示B仍为`ADVISOR_PLAN_INVALID`，输入377、输出2109、耗时14.433秒。两臂Bundle数量均为0，未观察到成功率收益，B的Token和耗时更高。保留提示的理由是合同可读性更好，不能宣称它提升了真实计划成功率，也不继续堆叠提示。
+- **适用边界**　每臂只有一次真实样本，不能推导稳定成功率或性能结论。严格Planner仍是最终安全门，真实模型能力不足时必须返回阻断，后续应优先研究结构化输出或更匹配的顾问模型，而非放宽校验。
