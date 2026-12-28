@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from oi_core.contracts import PromptProfile
 from oi_core.goal import GoalContractBundle
 from oi_core.orchestration.intent_planner import AdvisorIntentPlanner, AdvisorPlanError
 
@@ -61,6 +62,35 @@ def test_advisor_plan_builds_immutable_contract_bundle_from_json():
     assert bundle.engineer_envelope.tool_allowlist == ("read_file",)
     assert bundle.engineer_envelope.path_allowlist == ("src/a.txt",)
     assert bundle.engineer_envelope.envelope_hash
+
+
+def test_advisor_plan_binds_explicit_engineer_prompt_profile_to_each_envelope():
+    profile = PromptProfile(
+        prompt_id="engineer.authorization_first",
+        prompt_version="1",
+        model_id="gpt-6.3-astra",
+        task_types=("goal_engineer",),
+        template_sha256="c" * 64,
+    )
+    planner = AdvisorIntentPlanner(
+        goal_id="goal-1", parent_intent_hash="a" * 64, generation=2,
+        authorized_tools=("read_file", "write_file"),
+        authorized_paths=("src/a.txt", "src/b.txt"),
+        engineer_prompt_profile=profile,
+    )
+    bundle = planner.parse(_plan(_step()))[0]
+    assert bundle.engineer_envelope.prompt_profile == profile
+    assert profile.to_dict() == bundle.engineer_envelope.to_dict()["prompt_profile"]
+
+
+def test_advisor_plan_rejects_invalid_engineer_prompt_profile():
+    with pytest.raises(AdvisorPlanError, match="PromptProfile"):
+        AdvisorIntentPlanner(
+            goal_id="goal-1", parent_intent_hash="a" * 64, generation=2,
+            authorized_tools=("read_file",),
+            authorized_paths=("src/a.txt",),
+            engineer_prompt_profile="wrong",
+        )
 
 
 @pytest.mark.parametrize("field,value", [

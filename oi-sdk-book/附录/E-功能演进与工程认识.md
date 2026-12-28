@@ -1527,3 +1527,23 @@
 - **设计决策**　带profile的Envelope把完整身份写入canonical哈希和子代理请求metadata，启动与回执事件只传播这组身份字段。若profile缺失、被篡改，或其`model_id`与受信任`ContextHandoff.target_model_id`不一致，子代理目标模型解析直接fail-closed。旧单Bundle仍可运行，但不宣称具备专属Prompt可追溯性。
 - **消融证据**　新增profile往返、哈希篡改、旧Envelope兼容和目标模型不匹配用例，工程师Envelope与Web子代理定向回归58项通过。去掉profile绑定时，metadata可被替换而不影响Envelope哈希，模型身份无法审计。
 - **适用边界**　当前只绑定Prompt身份并记录其哈希，没有实现Provider内部KV Cache迁移，也没有根据profile自动加载不同模板。真实SVIP工程师A/B仍需在固定任务和预算下单独验证。
+
+### 2026-12-28　顾问生成的工程师任务能否实际携带Prompt profile
+
+定位　`harness/src/oi_core/orchestration/intent_planner.py`的`AdvisorIntentPlanner` · [顾问Planner回归](../../harness/verification/tests/test_orchestration_intent_planner.py)
+
+- **原始问题**　工程师Envelope已经支持可选Prompt profile，但顾问解析器仍只生成空profile。这样契约层虽然能记录身份，实际顾问到工程师的默认路径仍无法复算专属Prompt。
+- **复用与位置取舍**　复用已有`PromptProfile`类型和`EngineerTaskEnvelope`字段，在Planner构造时显式注入一个经宿主选择的profile。计划JSON继续只描述任务步骤，不让模型自行声明或篡改Prompt身份。
+- **设计决策**　`engineer_prompt_profile`是Planner的可选参数。传入时每个Bundle都绑定同一profile并纳入Envelope哈希，类型错误在Planner构造阶段拒绝。未传入时保持旧计划兼容，避免隐式猜测模型或Prompt。
+- **消融证据**　未传profile时旧单步计划仍能解析。传入合法profile后Envelope序列化包含完整身份，10项Planner回归通过。错误类型输入被明确阻断，未改变工具、路径和授权范围校验。
+- **适用边界**　本步只完成顾问输出到工程师契约的身份传递，profile内容仍由宿主装配，尚未实现按任务自动选择档案或真实SVIP A/B收益验证。
+
+### 2026-12-28　顾问生成的工程师Envelope能否实际携带Prompt profile
+
+定位　`harness/src/oi_core/orchestration/intent_planner.py`的`AdvisorIntentPlanner` · [Planner回归](../../harness/verification/tests/test_orchestration_intent_planner.py)
+
+- **原始问题**　工程师Envelope已经支持Prompt profile，但顾问Planner默认始终生成`None`，导致profile契约可能停留在手工装配层。
+- **复用与位置取舍**　复用已有`PromptProfile`类型和Envelope字段，在Planner构造参数增加可选的`engineer_prompt_profile`，由顾问控制面显式注入，不把profile内容塞进每个步骤JSON，也不新建模型注册表。
+- **设计决策**　传入合法profile时，Planner为每个生成的工程师Envelope绑定同一profile，profile继续参与Envelope哈希和后续目标模型匹配。未传入时保持旧调用方兼容，错误类型在Planner入口fail-closed。
+- **消融证据**　未注入时旧Planner输出仍无profile，显式注入后Envelope序列化包含完整身份且与profile对象相等，非法字符串在构造阶段被拒绝。Planner定向回归通过。
+- **适用边界**　本步只完成显式注入，不代表Planner已经自动选择最优模型或Prompt，也没有改变真实SVIP请求。模型选择仍需由上层顾问策略和可信ContextHandoff决定。

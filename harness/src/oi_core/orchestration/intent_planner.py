@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 import json
 from typing import Any
 
+from ..contracts import PromptProfile
 from ..engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from ..goal import GoalContractBundle
 from ..intent_contract import IntentSlice
@@ -86,7 +87,8 @@ class AdvisorIntentPlanner:
 
     def __init__(self, *, goal_id: str, parent_intent_hash: str, generation: int,
                  authorized_tools: Sequence[str], authorized_paths: Sequence[str],
-                 report_schema: str = "oi.engineer.report.v1") -> None:
+                 report_schema: str = "oi.engineer.report.v1",
+                 engineer_prompt_profile: PromptProfile | None = None) -> None:
         self.goal_id = _text("goal_id", goal_id)
         self.parent_intent_hash = _text("parent_intent_hash", parent_intent_hash)
         if (len(self.parent_intent_hash) != 64
@@ -100,6 +102,11 @@ class AdvisorIntentPlanner:
         self.authorized_paths = frozenset(_ordered_items(
             "authorized_paths", authorized_paths, required=True))
         self.report_schema = _text("report_schema", report_schema)
+        if (engineer_prompt_profile is not None
+                and not isinstance(engineer_prompt_profile, PromptProfile)):
+            raise AdvisorPlanError(
+                "engineer_prompt_profile must be a PromptProfile or None")
+        self.engineer_prompt_profile = engineer_prompt_profile
 
     def _bundle(self, step: Mapping[str, Any]) -> GoalContractBundle:
         task_id = _text("task_id", step["task_id"])
@@ -155,6 +162,7 @@ class AdvisorIntentPlanner:
             required_evidence=_ordered_items(
                 "required_evidence", step["required_evidence"], required=True),
             report_schema=step_report_schema,
+            prompt_profile=self.engineer_prompt_profile,
         )
         return GoalContractBundle(intent, envelope)
 
