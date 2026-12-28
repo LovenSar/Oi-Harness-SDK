@@ -228,6 +228,47 @@ class GoalWebContractTests(unittest.TestCase):
         )
         return GoalContractBundle(intent, envelope)
 
+    def test_resume_rebinds_persisted_context_handoff_before_validation(self):
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-persisted",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="gpt-6.3-astra",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="c" * 64,
+            handoff_mode="replay_prefix",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="persisted context handoff",
+        )
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=base,
+            )
+            try:
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps({"context_handoff": handoff.to_dict()},
+                               ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                with session.lock:
+                    session._rebind_persisted_handoff_locked()
+                self.assertEqual(
+                    session.goal_contract_bundle.context_handoff.handoff_id,
+                    "handoff-persisted",
+                )
+                self.assertEqual(
+                    session.goal_contract_bundle_set.bundles[0].context_handoff.handoff_id,
+                    "handoff-persisted",
+                )
+            finally:
+                session.close()
+
     def test_goal_resume_bridge_uses_continuation_instead_of_original_prompt(self):
         class _RecordingSession:
             session_id = "session"

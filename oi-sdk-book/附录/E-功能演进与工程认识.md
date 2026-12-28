@@ -1600,3 +1600,13 @@
 - **适用边界**　本步只闭合Web到Goal控制面的字段传播，尚未用真实SVIP长会话证明新模型实际回传确认事件，也没有实现Provider内部KV Cache跨模型迁移。仓库已有未跟踪临时文件未纳入提交。
 
 - **复核补强**　只读审查指出原用例只检查Runtime内部字段。补充事件级回归后，`model_started`真实事件中的`handoff_id`、`generation`、`intent_hash`和`envelope_hash`均与接管绑定一致。该回归只验证事件传播，不代表Provider已经确认接管。
+
+### 2026-12-28　Web恢复能否重新绑定已持久化的ContextHandoff
+
+定位　`harness/tools/web_chat/server.py`的`_start_durable_goal`与`_rebind_persisted_handoff_locked` · [Web Goal恢复回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　上下文压缩后，GoalController会把新`ContextHandoff`写入`goal-state.json`，但长生命周期的Web会话仍保留旧Bundle。恢复入口在校验handoff绑定时会把有效检查点误判为不匹配。
+- **复用与位置取舍**　复用`GoalContractBundle`、`GoalContractBundleSet`和`ContextHandoff.from_dict`。恢复前只替换持久化的handoff，保留顾问IntentSlice、工程师Envelope和工具权限，不重建计划或放宽校验。
+- **设计决策**　仅在`resume=True`且状态文件提供合法handoff时重绑定。文件缺失、损坏或类型错误保持原有fail-closed路径，避免用不可信内容覆盖内存契约。
+- **消融证据**　新增持久化handoff重绑定用例，Web Goal回归34项、Web持久化回归5项、`arch_guard`7/7通过。未改变无handoff恢复和契约缺失阻断路径。
+- **适用边界**　本步修复恢复前的契约重绑定，不代表已自动触发目标模型接管，也不代表Provider内部KV Cache可跨模型迁移。真实SVIP长会话仍需单独验证。

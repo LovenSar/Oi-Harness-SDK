@@ -45,6 +45,7 @@ from uuid import uuid4
 from oi_core.capabilities import DomainCapabilities, default_capabilities
 from oi_core.contracts import PromptProfile, ToolCall, ToolResult
 from oi_core.context import LlmAutoCompactor
+from oi_core.context_handoff import ContextHandoff
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import (
@@ -1511,6 +1512,42 @@ class ChatSession:
             return self._goal_result(False, error=error, error_code="start_refused")
         return self._goal_result(True, accepted=True, prompt=prompt)
 
+    def _rebind_persisted_handoff_locked(self) -> None:
+        """Rebind a durable handoff before a Web Goal resume.
+
+        The Goal controller persists the new handoff atomically, while the
+        long-lived Web session still holds the prior in-memory bundle. Reload
+        only the handoff portion and keep the advisor-approved intent and
+        engineer envelope unchanged.
+        """
+        bundle = self.goal_contract_bundle
+        if bundle is None:
+            return
+        try:
+            payload = json.loads(
+                (self.journal_dir / "goal-state.json").read_text(encoding="utf-8")
+            )
+            raw_handoff = payload.get("context_handoff")
+            if not isinstance(raw_handoff, Mapping):
+                return
+            handoff = ContextHandoff.from_dict(raw_handoff)
+            if bundle.context_handoff is not None and (
+                    bundle.context_handoff.handoff_id == handoff.handoff_id):
+                return
+            rebound = GoalContractBundle(
+                bundle.intent_slice, bundle.engineer_envelope, handoff)
+            self.goal_contract_bundle = rebound
+            bundle_set = self.goal_contract_bundle_set
+            if bundle_set is not None:
+                replaced = tuple(
+                    rebound if item.engineer_envelope.task_id ==
+                    bundle.engineer_envelope.task_id else item
+                    for item in bundle_set.bundles
+                )
+                self.goal_contract_bundle_set = GoalContractBundleSet(replaced)
+        except (OSError, TypeError, ValueError, KeyError):
+            return
+
     def _start_durable_goal(self, prompt: str, *, resume: bool = False) -> tuple[bool, str]:
         """Start one Goal through the shared durable runner on a worker thread."""
         if self.store is None:
@@ -1519,6 +1556,8 @@ class ChatSession:
             goal = self._goal_copy_locked()
             if self.busy or goal is None:
                 return False, "run could not start"
+            if resume:
+                self._rebind_persisted_handoff_locked()
             execution = goal.get("execution") or {}
             budget = execution.get("budget") if isinstance(execution, dict) else {}
             if not isinstance(budget, dict):
