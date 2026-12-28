@@ -19,6 +19,7 @@ from oi_core.contracts import (
 )
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle
 from oi_core.intent_contract import IntentSlice
 
@@ -106,6 +107,30 @@ class _AdvisorFakeModel(_FakeModel):
 class _FakeExecutor:
     def execute(self, call):
         return "ok"
+
+
+class _GoalRoutingHub:
+    def __init__(self) -> None:
+        self.events = []
+
+    def publish(self, kind: str, **payload) -> None:
+        self.events.append({"kind": kind, **payload})
+
+
+class _GoalRoutingSession:
+    def __init__(self) -> None:
+        self.session_id = "goal-routing-session"
+        self.messages = []
+        self.status = ""
+        self.lock = threading.RLock()
+        self.hub = _GoalRoutingHub()
+        self.last_run = {}
+        self._run_input_tokens = 0
+        self._run_output_tokens = 0
+        self.goal_verifier = None
+        self.adapter = type(
+            "_NoOpAdapter", (), {"model_switches": 0, "retry_calls": 0}
+        )()
 
 
 def _wait_idle(session: ChatSession) -> None:
@@ -938,6 +963,186 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(snapshot["last_grade"]["status"], "accepted")
                 self.assertEqual(snapshot["last_grade"]["item_scores"][0]["score"], 1)
                 self.assertNotIn("raw", json.dumps(snapshot["last_grade"]))
+            finally:
+                session.close()
+
+    def test_goal_safe_error_routes_accept_enum_or_string_without_recovery(self):
+        routes = (
+            (ModelResponseErrorKind.MODEL_REFUSAL, RunStatus.BLOCKED,
+             "safety", "report_refusal"),
+            (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER, RunStatus.BLOCKED,
+             "safety", "report_provider_filter"),
+            (ModelResponseErrorKind.INCOMPLETE_REASONING, RunStatus.INCOMPLETE,
+             "incomplete", "review_or_retry"),
+        )
+        for kind, status, phase, next_action in routes:
+            for raw_kind in (kind, kind.value):
+                with self.subTest(kind=kind.value, raw_type=type(raw_kind).__name__):
+                    session = _GoalRoutingSession()
+                    bridge = WebGoalTaskAdapter(
+                        session, goal_id="goal-safe", prompt="prompt")
+                    bridge._last_run_id = "run-safe"
+                    result = RunResult(
+                        status=status, messages=[], turns=1,
+                        tool_calls=(), tool_results=(),
+                        error="raw model text must not be routed",
+                        error_kind=raw_kind,
+                    )
+
+                    decision = bridge.handle_result(result)
+
+                    self.assertTrue(decision.stop)
+                    self.assertEqual(decision.status, "paused")
+                    self.assertEqual(decision.phase, phase)
+                    self.assertEqual(decision.next_action, next_action)
+                    self.assertEqual(decision.reason, kind.value)
+                    self.assertFalse(decision.failure)
+                    self.assertEqual(session.adapter.model_switches, 0)
+                    self.assertEqual(session.adapter.retry_calls, 0)
+                    event = session.hub.events[-1]
+                    self.assertEqual(event["kind"], "run_finished")
+                    self.assertEqual(event["error_kind"], kind.value)
+                    self.assertEqual(event["classification"], kind.value)
+                    self.assertEqual(event["route_action"], next_action)
+                    self.assertEqual(event["error"], kind.value)
+                    self.assertNotIn("raw model text", json.dumps(event))
+
+    def test_goal_safe_error_routes_precede_completed_status(self):
+        routes = (
+            (ModelResponseErrorKind.MODEL_REFUSAL, "safety", "report_refusal"),
+            (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER,
+             "safety", "report_provider_filter"),
+            (ModelResponseErrorKind.INCOMPLETE_REASONING,
+             "incomplete", "review_or_retry"),
+        )
+        for kind, phase, next_action in routes:
+            for raw_kind in (kind, kind.value):
+                with self.subTest(kind=kind.value, raw_type=type(raw_kind).__name__):
+                    session = _GoalRoutingSession()
+                    bridge = WebGoalTaskAdapter(
+                        session, goal_id="goal-safe-completed", prompt="prompt")
+                    bridge._last_run_id = "run-safe-completed"
+                    result = RunResult(
+                        status=RunStatus.COMPLETED, messages=[], turns=1,
+                        tool_calls=(), tool_results=(), error="",
+                        error_kind=raw_kind,
+                    )
+
+                    decision = bridge.handle_result(result)
+
+                    self.assertEqual(decision.status, "paused")
+                    self.assertEqual(decision.phase, phase)
+                    self.assertEqual(decision.next_action, next_action)
+                    self.assertEqual(decision.reason, kind.value)
+                    self.assertFalse(decision.failure)
+                    event = session.hub.events[-1]
+                    self.assertEqual(event["classification"], kind.value)
+                    self.assertEqual(event["route_action"], next_action)
+                    self.assertEqual(event["error"], kind.value)
+
+    def test_goal_transport_error_keeps_failed_recovery_and_empty_route_fields(self):
+        session = _GoalRoutingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-transport", prompt="prompt")
+        bridge._last_run_id = "run-transport"
+        result = RunResult(
+            status=RunStatus.MODEL_ERROR, messages=[], turns=2,
+            tool_calls=(), tool_results=(), error="transport unavailable",
+            error_kind="TRANSPORT_ERROR", input_tokens=3, output_tokens=4,
+        )
+
+        decision = bridge.handle_result(result)
+
+        self.assertTrue(decision.stop)
+        self.assertEqual(decision.status, "failed")
+        self.assertEqual(decision.phase, "error")
+        self.assertEqual(decision.next_action, "recover")
+        self.assertEqual(decision.reason, "transport unavailable")
+        self.assertTrue(decision.failure)
+        event = session.hub.events[-1]
+        self.assertEqual(event["status"], RunStatus.MODEL_ERROR.value)
+        self.assertEqual(event["run_id"], "run-transport")
+        self.assertEqual(event["goal_id"], "goal-transport")
+        self.assertEqual(event["turns"], 2)
+        self.assertEqual(event["input_tokens"], 3)
+        self.assertEqual(event["output_tokens"], 4)
+        self.assertIn("seconds", event)
+        self.assertEqual(event["error"], "transport unavailable")
+        self.assertEqual(event["error_kind"], "TRANSPORT_ERROR")
+        self.assertEqual(event["classification"], "")
+        self.assertEqual(event["route_action"], "")
+
+    def test_persistent_goal_runner_preserves_safe_and_verification_pauses(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                use_journal=False)
+            try:
+                session._goal = {
+                    "goal_id": "goal-safe", "objective": "objective",
+                    "acceptance": "acceptance", "status": "running",
+                    "phase": "run", "next_action": "await_model",
+                    "beat_count": 0, "generation": 1, "checkpoint_ref": "",
+                    "evidence_refs": [], "owner": "user", "run_id": "",
+                    "reason": "", "can_resume": False, "execution": None,
+                    "task_id": "", "task_status": "", "task_generation": None,
+                    "contract_bound": False, "intent_hash": "",
+                    "envelope_hash": "", "handoff_id": "", "last_grade": None,
+                }
+                session.last_run = {
+                    "classification": "MODEL_REFUSAL",
+                    "route_action": "report_refusal",
+                }
+                session._goal_runner_finished({
+                    "status": "paused", "phase": "safety",
+                    "next_action": "report_provider_filter",
+                    "reason": "PROVIDER_CONTENT_FILTER",
+                })
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["phase"], "safety")
+                self.assertEqual(goal["next_action"], "report_provider_filter")
+                self.assertEqual(goal["reason"], "PROVIDER_CONTENT_FILTER")
+                event = next(
+                    event for event in reversed(session.hub.snapshot())
+                    if event["kind"] == "goal_runner_result")
+                self.assertEqual(
+                    event["result"]["classification"],
+                    "PROVIDER_CONTENT_FILTER")
+                self.assertEqual(
+                    event["result"]["route_action"],
+                    "report_provider_filter")
+
+                session._goal_runner_finished({
+                    "status": "paused", "phase": "safety",
+                    "next_action": "report_refusal", "reason": "MODEL_REFUSAL",
+                    "classification": "MODEL_REFUSAL",
+                    "route_action": "report_refusal", "task_id": "task-safe",
+                    "task_status": "running", "generation": 1,
+                })
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["phase"], "safety")
+                self.assertEqual(goal["next_action"], "report_refusal")
+                self.assertEqual(goal["reason"], "MODEL_REFUSAL")
+                event = next(
+                    event for event in reversed(session.hub.snapshot())
+                    if event["kind"] == "goal_runner_result")
+                self.assertEqual(event["result"]["classification"], "MODEL_REFUSAL")
+                self.assertEqual(event["result"]["route_action"], "report_refusal")
+                self.assertEqual(event["result"]["phase"], "safety")
+                self.assertEqual(event["result"]["next_action"], "report_refusal")
+
+                session._goal_runner_finished({
+                    "status": "paused", "phase": "verification",
+                    "next_action": "verify", "reason": "awaiting_verification",
+                    "classification": "", "route_action": "",
+                })
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["phase"], "verification")
+                self.assertEqual(goal["next_action"], "verify")
+                self.assertEqual(goal["reason"], "awaiting_verification")
             finally:
                 session.close()
 

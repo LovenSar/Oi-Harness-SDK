@@ -7,6 +7,7 @@ from typing import Any, Mapping
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunStatus
 from oi_core.engineer_envelope import BinaryGrade, BinaryScore, evidence_ref_satisfies
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle, GoalDecision
 
 from .model import OpenAIChatAdapter
@@ -18,6 +19,15 @@ from .prompt_profiles import (
     PromptTemplateHashMismatchError,
     sha256_utf8,
 )
+
+
+_SAFE_ERROR_ROUTES = {
+    ModelResponseErrorKind.MODEL_REFUSAL.value: ("safety", "report_refusal"),
+    ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value: (
+        "safety", "report_provider_filter"),
+    ModelResponseErrorKind.INCOMPLETE_REASONING.value: (
+        "incomplete", "review_or_retry"),
+}
 
 
 class WebGoalTaskAdapter:
@@ -236,12 +246,16 @@ class WebGoalTaskAdapter:
     def handle_result(self, result: Any) -> GoalDecision:
         status = getattr(getattr(result, "status", ""), "value", result.status)
         status = str(status or "failed")
+        raw_error_kind = getattr(result, "error_kind", "")
+        error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "").strip()
+        route = _SAFE_ERROR_ROUTES.get(error_kind)
         with self.session.lock:
             messages = getattr(result, "messages", None)
             if isinstance(messages, list):
                 self.session.messages = messages
             self.session.status = status
-        reason = str(getattr(result, "error", "") or status)[:200]
+        reason = (error_kind if route is not None
+                  else str(getattr(result, "error", "") or status)[:200])
         turns = int(getattr(result, "turns", 0) or 0)
         seconds = round(max(0.0, time.monotonic() - self._started_at), 3)
         input_tokens = getattr(result, "input_tokens", None)
@@ -254,6 +268,8 @@ class WebGoalTaskAdapter:
                 "seconds": seconds,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "classification": (error_kind if route is not None else ""),
+                "route_action": (route[1] if route is not None else ""),
                 "finished_at": time.time(),
             }
         self.session.hub.publish(
@@ -264,10 +280,17 @@ class WebGoalTaskAdapter:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             error=reason,
-            error_kind=str(getattr(result, "error_kind", "") or ""),
+            error_kind=error_kind,
+            classification=(error_kind if route is not None else ""),
+            route_action=(route[1] if route is not None else ""),
             goal_id=self.goal_id,
             seconds=seconds,
         )
+        if route is not None:
+            phase, next_action = route
+            return GoalDecision(
+                stop=True, status="paused", phase=phase,
+                next_action=next_action, reason=error_kind, failure=False)
         if status == RunStatus.COMPLETED.value:
             verifier = getattr(self.session, "goal_verifier", None)
             verdict: Any = None

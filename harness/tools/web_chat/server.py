@@ -227,6 +227,13 @@ GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
     "taken_over", "recovering", "recovery_required", "paused",
 })
+_SAFE_GOAL_PAUSE_PHASES = frozenset({"safety", "incomplete"})
+_SAFE_GOAL_CLASSIFICATIONS = frozenset({
+    "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
+})
+_SAFE_GOAL_ROUTE_ACTIONS = frozenset({
+    "report_refusal", "report_provider_filter", "review_or_retry",
+})
 SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
     "web_chat_session_log_context", default="")
 
@@ -1755,17 +1762,42 @@ class ChatSession:
 
     def _goal_runner_finished(self, result: Mapping[str, Any]) -> None:
         status = str(result.get("status") or "failed")
+        result_phase = str(result.get("phase") or "").strip()
+        result_next_action = str(result.get("next_action") or "").strip()
         reason = str(result.get("reason") or status)[:200]
-        mapping = {
-            "paused": ("paused", "verification", "verify", True),
-            "waiting_approval": ("waiting_approval", "approval", "approve_or_reject", True),
-            "needs_reconciliation": ("needs_reconciliation", "reconciliation", "reconcile", True),
-            "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
-            "cancelled": ("cancelled", "stopped", "resume", True),
-            "completed": ("completed", "done", "", False),
-        }
-        goal_status, phase, next_action, can_resume = mapping.get(
-            status, ("failed", "error", "recover", True))
+        classification = str(result.get("classification") or "").strip()
+        route_action = str(result.get("route_action") or "").strip()
+        if not classification and reason in _SAFE_GOAL_CLASSIFICATIONS:
+            classification = reason
+        if not route_action and result_next_action in _SAFE_GOAL_ROUTE_ACTIONS:
+            route_action = result_next_action
+        safe_pause = status == "paused" and (
+            result_phase in _SAFE_GOAL_PAUSE_PHASES
+            or classification in _SAFE_GOAL_CLASSIFICATIONS
+            or route_action in _SAFE_GOAL_ROUTE_ACTIONS
+        )
+        if safe_pause:
+            fallback_phase = (
+                "incomplete"
+                if classification == "INCOMPLETE_REASONING"
+                or route_action == "review_or_retry"
+                else "safety"
+            )
+            goal_status, phase, next_action, can_resume = (
+                "paused", result_phase or fallback_phase,
+                result_next_action or route_action or "verify", True,
+            )
+        else:
+            mapping = {
+                "paused": ("paused", "verification", "verify", True),
+                "waiting_approval": ("waiting_approval", "approval", "approve_or_reject", True),
+                "needs_reconciliation": ("needs_reconciliation", "reconciliation", "reconcile", True),
+                "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
+                "cancelled": ("cancelled", "stopped", "resume", True),
+                "completed": ("completed", "done", "", False),
+            }
+            goal_status, phase, next_action, can_resume = mapping.get(
+                status, ("failed", "error", "recover", True))
         with self.lock:
             if self._goal is None:
                 return
@@ -1806,6 +1838,8 @@ class ChatSession:
                 }
         self.hub.publish("goal_runner_result", result={
             "status": status, "reason": reason,
+            "phase": phase, "next_action": next_action,
+            "classification": classification, "route_action": route_action,
             "task_id": result.get("task_id"),
             "task_status": result.get("task_status"),
         }, goal=self.goal_snapshot().get("goal"), session_id=self.session_id)
