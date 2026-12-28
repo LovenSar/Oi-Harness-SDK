@@ -1245,8 +1245,7 @@ class ChatSession:
 
     def _mark_restarted_engineer_batches(self) -> None:
         """Discover unfinished engineer batches after a Goal restart."""
-        if (self.store is None or not isinstance(self._goal, dict)
-                or self._goal.get("status") != "recovery_required"):
+        if self.store is None or not isinstance(self._goal, dict):
             return
         goal_id = self._goal.get("goal_id")
         if not isinstance(goal_id, str) or not goal_id:

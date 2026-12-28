@@ -449,19 +449,73 @@ class EngineerBatchStorageTests(unittest.TestCase):
             try:
                 self._create_session(store)
                 self._create(store, batch_id="starting", goal_id="goal-1")
-                self._create(store, batch_id="running", goal_id="goal-1", status="running")
+                statuses = (
+                    "running", "completed", "failed", "cancelled", "timed_out",
+                    "killed", "needs_reconciliation",
+                )
+                task_ids = [f"task-{index}" for index in range(1, len(statuses) + 1)]
+                children = [{
+                    "child_id": f"child-{index}",
+                    "task_id": task_id,
+                    "envelope_hash": f"envelope-{index}",
+                    "prompt_profile_id": f"profile-{index}",
+                    "status": status,
+                } for index, (task_id, status) in enumerate(
+                    zip(task_ids, statuses), 1)]
+                store.create_engineer_batch(
+                    "web-chat", "running", "goal-1", "run-1", "proposal-1",
+                    "bundle-1", task_ids,
+                )
+                store.update_engineer_batch(
+                    "web-chat", "running", "running", children=children,
+                    expected_status="starting",
+                )
                 self._create(store, batch_id="completed", goal_id="goal-1", status="completed")
                 self._create(store, batch_id="other-goal", goal_id="goal-2", status="running")
+                completed_before = store.get_engineer_batch("completed")
+                other_goal_before = store.get_engineer_batch("other-goal")
                 marked = store.mark_engineer_batches_recovery("web-chat", "goal-1")
-                states = {item["batch_id"]: item["status"] for item in marked}
-                self.assertEqual(states["starting"], "recovery_required")
-                self.assertEqual(states["running"], "recovery_required")
-                self.assertEqual(states["completed"], "completed")
-                self.assertEqual(states["other-goal"], "running")
+                records = {item["batch_id"]: item for item in marked}
+                self.assertEqual(records["starting"]["status"], "recovery_required")
+                self.assertEqual(records["starting"]["children"], [])
+                self.assertEqual(records["running"]["status"], "recovery_required")
+                self.assertEqual(
+                    [child["status"] for child in records["running"]["children"]],
+                    ["needs_reconciliation", "completed", "failed", "cancelled",
+                     "timed_out", "killed", "needs_reconciliation"],
+                )
+                self.assertEqual(records["completed"]["status"], "completed")
+                self.assertEqual(records["completed"]["children"], completed_before["children"])
+                self.assertEqual(records["completed"]["updated_at"], completed_before["updated_at"])
+                self.assertEqual(records["other-goal"]["status"], "running")
+                self.assertEqual(records["other-goal"]["children"], other_goal_before["children"])
+                self.assertEqual(
+                    records["other-goal"]["recovery_reason"],
+                    other_goal_before["recovery_reason"],
+                )
+                self.assertEqual(
+                    records["other-goal"]["updated_at"], other_goal_before["updated_at"])
                 self.assertEqual(
                     store.get_engineer_batch("starting")["recovery_reason"],
                     "restarted_before_engineer_recovery",
                 )
+                first_fields = {
+                    batch_id: {
+                        key: records[batch_id][key]
+                        for key in ("status", "children", "recovery_reason", "updated_at")
+                    }
+                    for batch_id in records
+                }
+                repeated = store.mark_engineer_batches_recovery("web-chat", "goal-1")
+                repeated_records = {item["batch_id"]: item for item in repeated}
+                second_fields = {
+                    batch_id: {
+                        key: repeated_records[batch_id][key]
+                        for key in ("status", "children", "recovery_reason", "updated_at")
+                    }
+                    for batch_id in first_fields
+                }
+                self.assertEqual(second_fields, first_fields)
             finally:
                 store.close()
 

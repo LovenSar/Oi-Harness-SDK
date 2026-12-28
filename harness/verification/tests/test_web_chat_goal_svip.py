@@ -2726,6 +2726,8 @@ class GoalWebContractTests(unittest.TestCase):
                     batch = snapshot["engineer_batches"][0]
                     self.assertEqual(batch["status"], "recovery_required")
                     self.assertEqual(
+                        batch["children"][0]["status"], "needs_reconciliation")
+                    self.assertEqual(
                         batch["recovery_reason"],
                         "restarted_before_engineer_recovery",
                     )
@@ -2736,6 +2738,71 @@ class GoalWebContractTests(unittest.TestCase):
                         "recovery_required",
                     )
                     self.assertNotIn("raw_prompt", json.dumps(snapshot))
+                finally:
+                    second.close()
+            finally:
+                if first is not None:
+                    first.close()
+
+    def test_completed_goal_restart_marks_running_engineer_batch_without_starting_children(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-completed-goal-restart", profile)
+            first = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(first, (bundle,))
+                child = {
+                    "child_id": "child-1",
+                    "task_id": bundle.engineer_envelope.task_id,
+                    "envelope_hash": bundle.envelope_hash,
+                    "prompt_profile_id": profile.prompt_id,
+                    "status": "running",
+                }
+                first.store.create_engineer_batch(
+                    first.session_id, "batch-completed-goal", proposal["goal_id"],
+                    "parent-run", proposal["proposal_id"],
+                    proposal["bundle_set_hash"], [bundle.engineer_envelope.task_id],
+                )
+                first.store.update_engineer_batch(
+                    first.session_id, "batch-completed-goal", "running",
+                    children=[child], expected_status="starting",
+                )
+                with first.lock:
+                    first._goal.update(
+                        objective="completed Goal with a running engineer batch",
+                        acceptance="batch metadata is recovered",
+                        status="completed", phase="done", next_action="",
+                        generation=1, beat_count=1, checkpoint_ref="",
+                        evidence_refs=[], owner="advisor", run_id="parent-run",
+                        reason="", can_resume=False, execution=None, task_id="",
+                        task_status="", task_generation=None,
+                        intent_hash=bundle.intent_hash,
+                        envelope_hash=bundle.envelope_hash,
+                        handoff_id=bundle.handoff_id, last_grade=None,
+                    )
+                    self.assertTrue(first._persist_goal_locked())
+                    (first.journal_dir / "goal-state.json").write_text(
+                        json.dumps(first._goal_copy_locked(), ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                first.close()
+                first = None
+
+                with patch(
+                        "harness.tools.web_chat.server.WebSubagentBridge.start_engineers"
+                ) as start_engineers:
+                    second = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                         executor=_FakeExecutor())
+                try:
+                    snapshot = second.goal_snapshot()
+                    self.assertEqual(snapshot["goal"]["status"], "completed")
+                    batch = snapshot["engineer_batches"][0]
+                    self.assertEqual(batch["status"], "recovery_required")
+                    self.assertEqual(
+                        batch["children"][0]["status"], "needs_reconciliation")
+                    self.assertFalse(second.busy)
+                    start_engineers.assert_not_called()
                 finally:
                     second.close()
             finally:

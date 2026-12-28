@@ -426,15 +426,39 @@ class EngineerBatchStorageMixin:
         goal_id = _required_text("goal_id", goal_id)
         now = time.time()
         with self._transaction() as db:
-            db.execute(
-                """UPDATE engineer_batches
-                   SET status='recovery_required',
-                       recovery_reason='restarted_before_engineer_recovery',
-                       updated_at=?
+            rows = db.execute(
+                """SELECT * FROM engineer_batches
                    WHERE session_id=? AND goal_id=?
                      AND status IN ('starting','running')""",
-                (now, session_id, goal_id),
-            )
+                (session_id, goal_id),
+            ).fetchall()
+            for row in rows:
+                children = _safe_children(
+                    _decode_json(row["children_json"], "children", list),
+                    allow_none=False,
+                ) or []
+                projected_children = [
+                    {
+                        **child,
+                        "status": (
+                            "needs_reconciliation"
+                            if child["status"] == "running" else child["status"]
+                        ),
+                    }
+                    for child in children
+                ]
+                db.execute(
+                    """UPDATE engineer_batches
+                       SET children_json=?, status='recovery_required',
+                           recovery_reason='restarted_before_engineer_recovery',
+                           updated_at=?
+                       WHERE batch_id=? AND session_id=? AND goal_id=?
+                         AND status IN ('starting','running')""",
+                    (
+                        encode_json(projected_children), now, row["batch_id"],
+                        session_id, goal_id,
+                    ),
+                )
             rows = db.execute(
                 "SELECT * FROM engineer_batches WHERE session_id=? "
                 "ORDER BY created_at,batch_id", (session_id,)
