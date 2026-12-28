@@ -48,6 +48,23 @@ class _CompactingRuntime(_Runtime):
         return self.value
 
 
+class _MismatchedHandoffRuntime(_CompactingRuntime):
+    def __init__(self, payload, model, cancel_event):
+        super().__init__(payload, model)
+        self.cancel_event = cancel_event
+        self.interrupt_calls_before_mismatch = 0
+        self.interrupt_calls_after_mismatch = 0
+
+    def run(self) -> str:
+        super().run()
+        self.interrupt_calls_before_mismatch = self.model.calls
+        event = SimpleNamespace(kind="model_started", payload={})
+        for listener in tuple(self.listeners):
+            listener(event)
+        self.interrupt_calls_after_mismatch = self.model.calls
+        return self.value
+
+
 class _ScriptedAdapter:
     def __init__(self, decisions: list[GoalDecision], *, fail_build: bool = False) -> None:
         self.decisions = decisions
@@ -80,6 +97,24 @@ class _CompactionAdapter(_ScriptedAdapter):
     def build_runtime(self, *, cancel_event=None, goal_context=None,
                       engineer_context=None):
         return _CompactingRuntime(self.payload, self.model)
+
+
+class _MismatchedHandoffAdapter(_CompactionAdapter):
+    def __init__(self, payload):
+        super().__init__(payload)
+        self.handle_result_calls = 0
+        self.runtime = None
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None):
+        self.runtime = _MismatchedHandoffRuntime(
+            self.payload, _InterruptingModel(), cancel_event,
+        )
+        return self.runtime
+
+    def handle_result(self, result):
+        self.handle_result_calls += 1
+        return super().handle_result(result)
 
 
 class _InterruptingModel:
@@ -358,6 +393,30 @@ def test_model_started_event_confirms_pending_handoff(tmp_path: Path):
         },
     ))
     assert controller.load_state().handoff_confirmed is True
+
+
+def test_model_started_mismatch_keeps_recovery_required_and_skips_result(
+        tmp_path: Path):
+    adapter = _MismatchedHandoffAdapter(_compact_payload())
+    cancel_event = threading.Event()
+    state_path = tmp_path / "event-mismatch-run.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=_contract_bundle(handoff=True)),
+        adapter, cancel_event,
+    )
+
+    result = controller.run()
+
+    assert adapter.runtime is not None
+    assert adapter.runtime.interrupt_calls_after_mismatch == (
+        adapter.runtime.interrupt_calls_before_mismatch + 1
+    )
+    assert cancel_event.is_set()
+    assert result["status"] == "recovery_required"
+    state = controller.load_state()
+    assert state.status == "recovery_required"
+    assert state.phase == "context_handoff"
+    assert adapter.handle_result_calls == 0
 
 
 def test_handoff_confirmation_mismatch_requires_recovery(tmp_path: Path):

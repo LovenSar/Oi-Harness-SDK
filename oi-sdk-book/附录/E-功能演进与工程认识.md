@@ -2030,3 +2030,14 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 消融证据**　A 为原路径：双 Future 中 child-1 已完成、child-2 尚未完成时，`round_confirmed` 未被置假会用 child-1 的部分 snapshot 提前对账并把 child-2 投影为 `needs_reconciliation`。B 为当前路径：`test_engineer_batch_monitor_waits_for_all_done_futures_before_reconcile` 证明 child-2 未完成时批次仍为 `running` 且没有 `engineer_batch_reconciled`，两者完成后为 `completed`，child-1 的 `result()` 只调用一次；`test_engineer_batch_monitor_stops_on_needs_reconciliation_receipt` 证明安全 `needs_reconciliation` 回执只调用一次、批次进入 `recovery_required` 并发布 `engineer_batch_reconciled`，不永久重试。新增回归 `test_engineer_batch_monitor_skips_result_only_bridge_without_consuming_receipt` 覆盖旧 Bridge 只有可调用 `result`、`snapshot` 不可调用时不启动监控，Future 完成后 `result_calls` 仍为空、批次仍为 `running` 且没有 `engineer_batch_reconciled` 事件；正常监控和部分完成用例继续保留。
 - **降级与保留理由**　临时 SQLite 读取异常或 `batch_reconcile_failed` 会保留轮询并重试，不把内存状态当成成功；无 store 或 `bridge.result`、`bridge.snapshot` 任一不可调用时不启动监控，保持既有手动对账或父运行收尾对账路径。尤其是旧 Bridge 只有可调用 `result` 而缺少 `snapshot` 时，不会消费 Future 回执，后续仍需手动对账或父运行收尾对账。批次账本安全投影（以及 `engineer_batch_reconciled` 事件所带的该投影）只保留 allowlist 元数据，不保存回执正文、工具输出和密钥；本条不对普通 `subagent_receipt` 事件的正文作断言。
 - **适用边界**　本次证据来自本地 SQLite 与假 Future/Bridge，未验证真实 Provider、长时间子任务、跨进程文件系统、真实权限拒绝和永久数据库损坏；这只是监控轮次的投影门槛，监控停止与对账复用既有接口，不构成跨文件原子事务。
+
+### 2026-12-29　handoff 绑定失败能否阻止未确认会话继续运行
+
+定位　`harness/src/oi_core/goal.py` 的 `GoalController._on_runtime_event` 与 `run` · [GoalController 定向回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　`model_started` 事件的 handoff 标识、代次、意图哈希或 Envelope 哈希不匹配时，`confirm_handoff` 已经把快照写成 `recovery_required`，但事件处理器吞掉异常且没有通知当前运行停止；旧路径可能继续执行一次模型请求，并让后续结果处理覆盖恢复状态。
+- **原有认识**　`run` 已经存在 `_handoff_failed` 早退门，`confirm_handoff` 也已有 fail-closed 的 `recovery_required` 写入；缺口集中在事件边界没有把确认失败传递给运行循环。
+- **新增认识**　确认失败必须同时置位 `_handoff_failed` 并调用已有 `_stop_runtime_after_handoff`，让取消事件和模型中断尽快生效。中断实现本身可能抛异常，因此停止调用在嵌套保护中执行，不能覆盖已持久化的恢复状态。运行返回后沿用既有早退门，不调用 `adapter.handle_result`。
+- **复用与位置取舍**　复用 `confirm_handoff` 的绑定校验和状态写入、`_stop_runtime_after_handoff` 的取消/中断语义以及 `run` 的 `_handoff_failed` 早退；只在 `model_started` 失败边界增加闭锁传递，没有新增状态机、重试循环或 Provider 接口。
+- **消融证据**　A 为原路径：错误 `model_started` 事件后，离线夹具仍可继续运行，且模型中断调用不会增加。B 为当前路径：同一夹具在确认失败后 `_handoff_failed=True`，`cancel_event` 被置位，`interrupt` 调用增加一次，结果保持 `recovery_required`，`adapter.handle_result` 调用次数为0。`python -m pytest harness/verification/tests/test_goal.py -q` 为 `46 passed`，错误事件定向回归为 `1 passed`，`git diff --check` 通过。
+- **适用边界**　证据覆盖 GoalController 的事件闭锁、取消请求和离线模型中断替身，不证明底层 Provider 已经撤回网络请求，也不覆盖真实模型在中断竞态下已经产生的远端副作用。Provider 绑定切换、拒答后的人工改写锁以及旧 CTF 客户端的 `content_filter` 归一化仍需独立验证。

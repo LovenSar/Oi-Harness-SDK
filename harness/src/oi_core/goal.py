@@ -929,7 +929,11 @@ class GoalController:
                     envelope_hash=str(payload.get("envelope_hash") or ""),
                 )
             except Exception:
-                pass
+                self._handoff_failed = True
+                try:
+                    self._stop_runtime_after_handoff()
+                except Exception:
+                    pass
             return
         if kind != "context_compacted":
             return
