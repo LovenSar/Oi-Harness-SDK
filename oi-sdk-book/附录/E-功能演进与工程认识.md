@@ -1923,3 +1923,14 @@
 - **A/B结果**　A为旧路径：resolver不参与顾问请求，profile哈希不能约束实际模板，Web Goal也无法证明DeepSeek模板进入请求。B为当前路径：成功用例确认模板前缀和唯一system消息，哈希失败与resolver异常均未调用adapter且结果不含模板或异常；Web Goal使用内置DeepSeek profile确认模板注入，工程师Astra模板断言仍通过。两份定向回归合计`86 passed, 40 subtests passed`。
 - **保留理由**　这是模型调用边界上的单一校验点，能够同时保护离线AdvisorPlanService和Web Goal入口；失败原因固定且不泄露解析细节，旧调用不传resolver时无需注册表即可继续工作。
 - **适用边界**　证据来自本地FakeModel、内置注册表和离线Web会话，不代表真实SVIP请求、Provider计费、长任务成功率或缓存句柄/KV Cache复用能力；模板注册表之外的profile仍会按fail-closed处理，真实服务与缓存句柄能力需要单独验证。
+
+### 2026-12-29　顾问路径授权字段能否避免提示契约歧义
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py` 的 `_DEFAULT_SYSTEM_PROMPT` 与 `_request_payload` · [顾问服务回归](../../harness/verification/tests/test_orchestration_advisor_service.py) · 本地证据（不入库）：_temp/real-advisor-raw-20261229-000118/response.txt
+
+- **原始问题**　真实 SVIP 顾问响应的 JSON 结构完整，但 `step.authorization_scope` 写成“读取workspace/artifact-A”；严格解析器要求它逐字等于 `path_allowlist` 中的路径值，结果被 `ADVISOR_PLAN_INVALID` 拒绝。
+- **原有认识**　已有字段类型、排序、授权范围和严格解析器能够约束输出，提示中的数组说明足以让模型区分路径字段与操作描述。
+- **新增认识**　字段类型正确不等于字段语义无歧义；`authorization_scope` 必须明确是路径字符串数组，只能逐字复制本步 `path_allowlist` 的元素，且每个元素属于宿主 `authorized_paths`。`path_allowlist` 与 `authorization_scope` 的关系需要在提示合同中直接写出。
+- **设计决策**　只在 `advisor_service.py` 的默认系统提示和请求 `output_contract` 中补充上述逐字路径约束，说明 `path_allowlist` 是本步路径白名单，禁止写“读取xxx”“修改xxx”这类描述性短语。保留严格解析器、权限边界、排序、拒答分类和单次请求流程；不引入自动改写、重试、换模型或绕过 Provider 安全拒答。
+- **消融证据**　A 为旧提示真实样本：计划通过 0/5。B 为澄清提示真实复验：计划通过 3/5，成功启动 1/5；该 1 次完成了一次真实模型/工具运行，随后进入 `paused`/`verification`/`awaiting_verification`，未得到 `verified completion`。证据在本地（不入库）：`_temp/real-web-goal-svip-builtin-20261229-001554/summary.json`。这些结果仍不能推出稳定成功率或性能收益。
+- **适用边界**　本条是提示契约澄清，不是放宽解析器。提示澄清不保证合法计划；启动参数必须复用 planner 生成的 `objective`/`acceptance`。本次真实复验另有 2 次 `start` 因 `objective`/`acceptance mismatch` 被安全拒绝；真实工程师闭环和稳定完成率仍未验证。严格解析失败、Provider 拒答、权限边界和其他错误仍按原路径处理。

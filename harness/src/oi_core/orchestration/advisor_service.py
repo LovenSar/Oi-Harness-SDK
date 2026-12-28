@@ -28,6 +28,13 @@ _INCOMPLETE_REQUEST = ModelErrorKind.INCOMPLETE_RESPONSE.value
 _DEADLINE_REQUEST = ModelErrorKind.DEADLINE_EXCEEDED.value
 _BUDGET_REQUEST = ModelErrorKind.BUDGET_EXCEEDED.value
 
+_AUTHORIZATION_SCOPE_CONTRACT = (
+    "authorization_scope 是路径字符串数组；每个元素必须逐字复制同一步 "
+    "path_allowlist 的元素，且必须是宿主 authorized_paths 中的值。"
+    "path_allowlist 是本步的路径白名单，authorization_scope 只能使用其中的路径元素；"
+    "禁止写“读取xxx”“修改xxx”这类描述性短语。"
+)
+
 _DEFAULT_SYSTEM_PROMPT = (
     "你是受控的技术顾问。请只根据宿主提供的目标、授权范围和验收条件，"
     "输出符合 output_contract 的纯 JSON。字段类型必须严格遵守合同："
@@ -37,6 +44,7 @@ _DEFAULT_SYSTEM_PROMPT = (
     "acceptance_rubric 是对象数组，每个对象只含 rubric_id、pass_condition、"
     "required_evidence、rubric_version，其中 rubric_version 为整数1，"
     "required_evidence 同样是按字典序排列且无重复的字符串数组。"
+    f"{_AUTHORIZATION_SCOPE_CONTRACT}"
     "不要把数组写成对象或字符串，不要增加合同字段。不要调用工具，不要扩大授权范围，"
     "无法形成完整计划时直接返回空响应。"
 )
@@ -130,6 +138,14 @@ class AdvisorPlanService:
                     "path_allowlist", "acceptance_rubric", "required_evidence",
                     "report_schema",
                 ],
+                "field_constraints": {
+                    "authorization_scope": _AUTHORIZATION_SCOPE_CONTRACT,
+                    "path_allowlist": (
+                        "path_allowlist 是本步的路径白名单，必须使用宿主 "
+                        "authorized_paths 中的路径值；authorization_scope 只能使用 "
+                        "其中的路径元素。"
+                    ),
+                },
             },
         }
         return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

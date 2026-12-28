@@ -207,6 +207,27 @@ def test_default_advisor_prompt_spells_out_json_field_types_without_changing_gat
     assert context.allow_tool_calls is False
 
 
+def test_default_advisor_prompt_and_output_contract_require_literal_authorized_paths():
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+
+    result = _run(_service(adapter), system_prompt=None)
+
+    assert result.accepted is True
+    messages, _ = adapter.calls[0]
+    prompt = messages[0]["content"]
+    output_contract = json.loads(messages[1]["content"])["output_contract"]
+    contract_text = json.dumps(output_contract, ensure_ascii=False)
+    for fragment in (
+        "authorization_scope 是路径字符串数组",
+        "逐字复制同一步 path_allowlist 的元素",
+        "必须是宿主 authorized_paths 中的值",
+        "禁止写“读取xxx”“修改xxx”这类描述性短语",
+    ):
+        assert fragment in prompt
+        assert fragment in contract_text
+    assert "authorization_scope 只能使用其中的路径元素" in contract_text
+
+
 @pytest.mark.parametrize(("error_kind", "expected"), [
     (ModelResponseErrorKind.MODEL_REFUSAL.value, "MODEL_REFUSAL"),
     (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value, "PROVIDER_CONTENT_FILTER"),
