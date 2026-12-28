@@ -366,12 +366,14 @@ class GoalWebContractTests(unittest.TestCase):
             reason="same model replay",
         )
         session = _RecordingSession()
-        WebGoalTaskAdapter(
+        runtime = WebGoalTaskAdapter(
             session, goal_id="goal-web", prompt="engineer prompt",
             contract_bundle=GoalContractBundle(
                 base.intent_slice, base.engineer_envelope, same_model_handoff),
         ).build_runtime(engineer_context="{}")
         self.assertNotIn("adapter", session.runtime_kwargs)
+        self.assertEqual(runtime._handoff_event_fields["handoff_id"], "handoff-same")
+        self.assertEqual(runtime._handoff_event_fields["generation"], 1)
 
         session = _RecordingSession()
         WebGoalTaskAdapter(

@@ -1760,7 +1760,8 @@ class RunLoopMixin:
             output_token_limit=(output_limit_probe
                                 if type(output_limit_probe) is int else None),
             micro_compacted=micro_compacted,
-            compacted=compacted)
+            compacted=compacted,
+            **(getattr(self, "_handoff_event_fields", {}) or {}))
         if micro_compacted or context_event_payload is not None or micro_meta is not None:
             compaction_payload = dict(context_event_payload or {})
             compaction_payload.setdefault(

@@ -108,6 +108,14 @@ class WebGoalTaskAdapter:
             runtime_kwargs["engineer_envelope"] = (
                 self.contract_bundle.engineer_envelope)
         runtime = self.session._runtime(messages, **runtime_kwargs)
+        handoff = getattr(self.contract_bundle, "context_handoff", None)
+        if handoff is not None:
+            runtime._handoff_event_fields = {
+                "handoff_id": handoff.handoff_id,
+                "generation": self.contract_bundle.intent_slice.generation,
+                "intent_hash": self.contract_bundle.intent_slice.intent_hash,
+                "envelope_hash": self.contract_bundle.engineer_envelope.envelope_hash,
+            }
         self._first_beat = False
         self._last_run_id = str(getattr(runtime, "run_id", "") or "")
         self._started_at = time.monotonic()

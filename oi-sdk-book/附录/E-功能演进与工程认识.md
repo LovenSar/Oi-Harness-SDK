@@ -1588,3 +1588,13 @@
 - **消融证据**　完整绑定确认通过并持久化，Intent哈希篡改被拒绝且状态可恢复读取。Goal回归41项、Durable恢复回归71项、`arch_guard` 7/7通过。
 - **适用边界**　当前已具备确定性确认契约，Web worker和Runtime事件尚未自动调用该入口。下一步需把新会话首个`model_started`事件映射到这些绑定字段，再做真实SVIP接管验证。
 - **后续修正**　GoalController现在会在待接管阶段消费首个`model_started`事件，并把事件中的四个绑定字段交给`confirm_handoff`。普通无handoff运行忽略该事件，字段缺失或不匹配沿用`recovery_required`。
+
+### 2026-12-28　Web新会话能否向Goal控制面证明接管绑定
+
+定位　`harness/tools/web_chat/goal_bridge.py`的`WebGoalTaskAdapter.build_runtime` · `harness/src/oi_core/engine/loop.py`的`model_started`事件 · [Web Goal回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　GoalController已经能在待接管阶段校验`handoff_id`、`generation`、`intent_hash`和`envelope_hash`，但Web新Runtime此前没有把这四个绑定值放进首个`model_started`事件，真实入口无法完成自动确认。
+- **复用与位置取舍**　复用现有`ContextHandoff`、`GoalContractBundle`和Runtime生命周期事件。Web装配层只在存在handoff时把四个值挂到Runtime实例，通用Runtime事件生成器统一透传；普通运行不生成伪造字段，也没有新增第二套确认通道。
+- **设计决策**　`model_started`事件携带接管绑定字段，交由GoalController现有`confirm_handoff`做确定性校验。缺字段或不匹配仍进入`recovery_required`，成功后才允许恢复运行。
+- **消融证据**　Web Goal定向回归33项、Runtime回归53项（含2个subtests）、Goal回归42项通过，`arch_guard`为7/7通过，差异检查通过。新增用例确认同模型handoff会注入`handoff_id`和`generation`，无handoff路径保持原行为。
+- **适用边界**　本步只闭合Web到Goal控制面的字段传播，尚未用真实SVIP长会话证明新模型实际回传确认事件，也没有实现Provider内部KV Cache跨模型迁移。仓库已有未跟踪临时文件未纳入提交。
