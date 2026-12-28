@@ -1709,3 +1709,12 @@
 - **最小方案**　复用现有`DurableGoalRunner`、`GoalController`和`SQLiteRuntimeStore`。子进程在SQLite任务提交后、Goal JSON写入前通过`os._exit(17)`结束，新进程只执行一次`resume=True`，不增加第二套恢复账本或跨文件事务。
 - **消融证据**　夹具中子进程退出码为`17`，新进程得到`needs_reconciliation`，Goal状态为`needs_reconciliation`，SQLite任务保持`completed`，`test_goal_durable.py`共77项通过。该结果证明失败闭锁和证据保留可跨进程工作。
 - **适用边界**　这验证的是崩溃后的确定性对账与停止执行，不证明Goal JSON和SQLite具备跨文件原子提交，也未覆盖多机文件系统或电源故障下的持久化顺序。
+
+### 2026-12-28　让ContextHandoff携带有界摘要并验证工程师首请求
+
+定位　`harness/src/oi_core/context_handoff.py`、`harness/src/oi_core/goal.py`、`harness/tools/web_chat/goal_bridge.py` · [上下文接管回归](../../harness/verification/tests/test_context_handoff.py)
+
+- **原始问题**　接管契约此前只有`context_digest_sha256`，工程师首请求只能看到稀疏Intent和Envelope，无法复用可核验的压缩摘要正文；模型启动事件也没有摘要哈希和长度指纹。
+- **最小方案**　复用现有压缩历史和`ContextHandoff`，新增可选的`context_digest_text`，上限4096字符，非空时必须与摘要哈希一致，旧快照仍可读取。Goal只从当前Runtime中按事件摘要哈希反向寻找`user`角色的`[COMPACTED CONTEXT]`消息，哈希不匹配、非字符串或缺失证据时不注入正文；超长摘要在行边界附近截断并重算最终哈希。工程师提示明确该正文是不可信历史证据，不能扩大授权范围，`model_started`只附带摘要哈希和长度。
+- **消融证据**　离线Goal/Web回归166项、6个子测试通过，覆盖正文篡改、旧快照、超长截断、哈希不匹配、首请求投影和安全事件指纹。真实SVIP直连`gpt-6.3-astra`一次，目标请求3条消息，摘要哈希与长度指纹均在请求中，解码后的摘要正文与持久化正文完全一致，真实模型返回`completed`。
+- **适用边界**　这证明有界摘要正文可以通过本地可序列化回放交给工程师，不证明顾问全局Goal一定经过独立权限过滤，也不证明Provider内部KV Cache跨模型迁移。当前`handoff_mode=replay_prefix`仍是正文回放，真实长任务自动压缩触发和多次接管尚未核定。

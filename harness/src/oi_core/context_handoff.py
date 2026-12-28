@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import math
 from typing import Any, Mapping
 
@@ -63,6 +64,7 @@ class ContextHandoff:
     observed_ratio: float = 1.0
     threshold_ratio: float = 0.8
     reason: str = ""
+    context_digest_text: str = ""
 
     def __post_init__(self) -> None:
         for name in (
@@ -85,6 +87,13 @@ class ContextHandoff:
         if observed < threshold:
             raise ContextHandoffError("observed_ratio must reach threshold_ratio")
         _text("reason", self.reason)
+        _text("context_digest_text", self.context_digest_text, allow_empty=True)
+        if (self.context_digest_text and
+                hashlib.sha256(self.context_digest_text.encode("utf-8")).hexdigest()
+                != self.context_digest_sha256):
+            raise ContextHandoffError(
+                "context_digest_text does not match context_digest_sha256"
+            )
         same_model = (
             self.source_provider == self.target_provider
             and self.source_model_id == self.target_model_id
@@ -123,6 +132,7 @@ class ContextHandoff:
             "observed_ratio": self.observed_ratio,
             "threshold_ratio": self.threshold_ratio,
             "reason": self.reason,
+            "context_digest_text": self.context_digest_text,
         }
 
     @classmethod
@@ -130,7 +140,8 @@ class ContextHandoff:
         if not isinstance(value, Mapping):
             raise ContextHandoffError("context handoff must be an object")
         expected = set(cls.__dataclass_fields__)
-        if set(value) != expected:
+        legacy = expected - {"context_digest_text"}
+        if set(value) not in (expected, legacy):
             raise ContextHandoffError("context handoff fields do not match its contract")
         try:
             return cls(**dict(value))

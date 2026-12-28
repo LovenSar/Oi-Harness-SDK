@@ -1,6 +1,7 @@
 """ContextHandoff contract tests."""
 from __future__ import annotations
 
+import hashlib
 import unittest
 
 from oi_core.context_handoff import (
@@ -57,6 +58,33 @@ class ContextHandoffTests(unittest.TestCase):
                 self.assertNotIn("raw_tokens", payload)
                 self.assertNotIn("messages", payload)
                 self.assertNotIn("content", payload)
+
+    def test_bounded_digest_round_trips_and_rejects_tampering(self):
+        digest_text = "[COMPACTED CONTEXT]\n已完成读取授权文件。下一步检查校验结果。"
+        handoff = make_handoff(
+            handoff_mode="replay_prefix",
+            cache_handle="",
+            context_digest_sha256=hashlib.sha256(
+                digest_text.encode("utf-8")).hexdigest(),
+            context_digest_text=digest_text,
+        )
+        payload = handoff.to_dict()
+        self.assertEqual(
+            ContextHandoff.from_dict(payload).context_digest_text,
+            digest_text,
+        )
+        tampered = dict(payload)
+        tampered["context_digest_text"] = "[COMPACTED CONTEXT]\n篡改"
+        with self.assertRaises(ContextHandoffError):
+            ContextHandoff.from_dict(tampered)
+
+    def test_legacy_payload_without_digest_text_remains_readable(self):
+        payload = make_handoff().to_dict()
+        payload.pop("context_digest_text")
+        self.assertEqual(
+            ContextHandoff.from_dict(payload).context_digest_text,
+            "",
+        )
 
     def test_invalid_ratio_digest_and_counter_are_rejected(self):
         for update in (

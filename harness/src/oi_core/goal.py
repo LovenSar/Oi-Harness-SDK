@@ -164,6 +164,9 @@ class GoalContractBundle:
                 "threshold_ratio": handoff.threshold_ratio,
                 "reason": handoff.reason,
             }
+            if handoff.context_digest_text:
+                payload["handoff"]["context_digest_text"] = (
+                    handoff.context_digest_text)
         return payload
 
 
@@ -635,6 +638,35 @@ class GoalController:
             for item in signature.parameters.values()
         )
 
+    def _active_compaction_digest(self, source_digest: str) -> str:
+        """按事件哈希提取当前Runtime的有界摘要，不读取完整历史。"""
+        if (not isinstance(source_digest, str) or len(source_digest) != 64 or
+                any(char not in "0123456789abcdef" for char in source_digest)):
+            return ""
+        runtime = self._active_runtime
+        messages = getattr(runtime, "messages", ()) if runtime is not None else ()
+        if not isinstance(messages, Sequence):
+            return ""
+        for message in reversed(messages):
+            if not isinstance(message, Mapping):
+                continue
+            content = message.get("content")
+            if (message.get("role") != "user" or
+                    not isinstance(content, str) or
+                    not content.startswith("[COMPACTED CONTEXT]") or
+                    hashlib.sha256(content.encode("utf-8")).hexdigest()
+                    != source_digest):
+                continue
+            if len(content) <= 4096:
+                return content
+            suffix = "\n[TRUNCATED]"
+            limit = 4096 - len(suffix)
+            cut = content.rfind("\n", 0, limit)
+            if cut <= len("[COMPACTED CONTEXT]"):
+                cut = limit
+            return content[:cut] + suffix
+        return ""
+
     def _new_state(self) -> GoalState:
         return GoalState(
             status="running",
@@ -837,10 +869,21 @@ class GoalController:
             return
         try:
             digest = str(payload.get("summary_sha256") or "")
-            if len(digest) != 64:
+            context_digest_text = self._active_compaction_digest(digest)
+            valid_digest = (
+                len(digest) == 64 and
+                not any(char not in "0123456789abcdef" for char in digest)
+            )
+            if not valid_digest:
+                raw_summary = payload.get("summary")
+                if (not isinstance(raw_summary, str) or
+                        not raw_summary.startswith("[COMPACTED CONTEXT]")):
+                    self._handoff_failure("context_handoff_missing_summary_digest")
+                    return
+                digest = hashlib.sha256(raw_summary.encode("utf-8")).hexdigest()
+            if context_digest_text:
                 digest = hashlib.sha256(
-                    str(payload.get("summary") or "").encode("utf-8")
-                ).hexdigest()
+                    context_digest_text.encode("utf-8")).hexdigest()
             handoff_id = hashlib.sha256(
                 f"{prior.handoff_id}:{digest}:{self._require_state().beat_count}".encode()
             ).hexdigest()[:32]
@@ -856,6 +899,7 @@ class GoalController:
                 threshold_ratio=min(1.0, max(0.000001, threshold)),
                 context_digest_sha256=digest,
                 reason="runtime context_compacted threshold reached",
+                context_digest_text=context_digest_text,
             )
             self.spec.contract_bundle = GoalContractBundle(
                 bundle.intent_slice, bundle.engineer_envelope, handoff)

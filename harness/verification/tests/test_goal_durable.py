@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import multiprocessing
 import os
 from pathlib import Path
@@ -93,6 +94,9 @@ class _CompactingRuntime:
         self.listeners = []
         self.remove_count = 0
         self.model = None
+        digest_text = str(payload.get("context_digest_text") or "")
+        self.messages = ([{"role": "user", "content": digest_text}]
+                         if digest_text else [])
 
     def add_event_listener(self, listener) -> None:
         self.listeners.append(listener)
@@ -379,10 +383,13 @@ def test_two_durable_beats_reuse_task_and_advance_generation(
 
 def test_durable_runtime_events_create_and_persist_context_handoff(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    digest_text = "[COMPACTED CONTEXT]\n已完成授权读取，下一步检查证据。"
     payload = {
         "original_estimated_request_tokens": 900,
         "context_window_tokens": 1000,
-        "summary_sha256": "c" * 64,
+        "summary_sha256": hashlib.sha256(
+            digest_text.encode("utf-8")).hexdigest(),
+        "context_digest_text": digest_text,
     }
     adapter = _CompactingDurableAdapter(payload)
     bundle = _handoff_bundle()
@@ -406,9 +413,64 @@ def test_durable_runtime_events_create_and_persist_context_handoff(
     assert state.phase == "context_handoff"
     assert state.context_handoff is not None
     assert state.context_handoff.handoff_mode == "replay_prefix"
+    assert state.context_handoff.context_digest_text == digest_text
+    assert state.context_handoff.context_digest_sha256 == hashlib.sha256(
+        digest_text.encode("utf-8")).hexdigest()
     assert task["status"] == "running"
     assert adapter.engineer_context is not None
     assert adapter.handle_result_calls == 0
+
+
+def test_runtime_compaction_digest_is_bounded_before_engineer_projection(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    raw_digest = "[COMPACTED CONTEXT]\n" + ("x" * 5000)
+    adapter = _CompactingDurableAdapter({
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(raw_digest.encode("utf-8")).hexdigest(),
+        "context_digest_text": raw_digest,
+    })
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=_handoff_bundle(),
+        ),
+        adapter,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "paused"
+    digest = controller.load_state().context_handoff.context_digest_text
+    assert len(digest) == 4096
+    assert digest.startswith("[COMPACTED CONTEXT]")
+    assert controller.load_state().context_handoff.context_digest_sha256 == (
+        hashlib.sha256(digest.encode("utf-8")).hexdigest())
+
+
+def test_runtime_compaction_digest_hash_mismatch_is_not_projected(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    expected = "[COMPACTED CONTEXT]\nexpected summary"
+    adapter = _CompactingDurableAdapter({
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(expected.encode("utf-8")).hexdigest(),
+        "context_digest_text": "[COMPACTED CONTEXT]\nwrong summary",
+    })
+    controller = GoalController(
+        tmp_path / "goal-mismatch.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=_handoff_bundle(),
+        ),
+        adapter,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "paused"
+    assert controller.load_state().context_handoff.context_digest_text == ""
     assert adapter.runtime.listeners == []
     assert adapter.runtime.remove_count == 1
     assert controller._active_runtime is None

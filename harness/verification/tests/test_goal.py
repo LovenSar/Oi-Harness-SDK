@@ -261,6 +261,21 @@ def test_context_compaction_accepts_runtime_original_estimate_field(tmp_path: Pa
     assert controller.spec.contract_bundle.context_handoff.observed_ratio == 0.9
 
 
+def test_context_compaction_without_summary_digest_fails_closed(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    payload = _compact_payload()
+    payload.pop("summary_sha256")
+    controller = GoalController(
+        tmp_path / "handoff-no-digest.json", _spec(contract_bundle=bundle),
+        _CompactionAdapter(payload),
+    )
+    result = controller.run()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "context_handoff_missing_summary_digest"
+    assert controller.spec.contract_bundle.context_handoff.handoff_id == (
+        bundle.handoff_id)
+
+
 def test_context_handoff_stops_runtime_with_cancel_and_interrupt(tmp_path: Path):
     model = _InterruptingModel()
     cancel_event = threading.Event()

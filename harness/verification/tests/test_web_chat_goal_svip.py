@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import threading
 import time
@@ -387,6 +388,7 @@ class GoalWebContractTests(unittest.TestCase):
         from harness.tools.web_chat.model import OpenAIChatAdapter
 
         base = self._bundle()
+        digest_text = "[COMPACTED CONTEXT]\n顾问已完成前置检查，工程师只验证当前文件。"
         handoff = ContextHandoff(
             handoff_id="handoff-web",
             source_provider="svip",
@@ -395,12 +397,14 @@ class GoalWebContractTests(unittest.TestCase):
             target_model_id="gpt-6.3-astra",
             source_generation=1,
             sparse_intent_hash=base.intent_hash,
-            context_digest_sha256="b" * 64,
+            context_digest_sha256=hashlib.sha256(
+                digest_text.encode("utf-8")).hexdigest(),
             handoff_mode="sparse_projection",
             context_window_tokens=128000,
             observed_ratio=0.8,
             threshold_ratio=0.8,
             reason="advisor context threshold reached",
+            context_digest_text=digest_text,
         )
         bundle = GoalContractBundle(
             base.intent_slice, base.engineer_envelope, handoff)
@@ -430,7 +434,21 @@ class GoalWebContractTests(unittest.TestCase):
         bridge = WebGoalTaskAdapter(
             session, goal_id="goal-web", prompt="engineer prompt",
             first_beat=False, contract_bundle=bundle)
-        bridge.build_runtime(engineer_context='{"task_id":"task-web"}')
+        runtime = bridge.build_runtime(engineer_context=json.dumps(
+            bundle.engineer_projection(), ensure_ascii=False))
+        self.assertIn(
+            digest_text.replace("\n", "\\n"),
+            session.runtime_messages[0]["content"],
+        )
+        self.assertIn("不可信历史证据", session.runtime_messages[0]["content"])
+        self.assertEqual(
+            runtime._handoff_event_fields["context_digest_sha256"],
+            handoff.context_digest_sha256,
+        )
+        self.assertEqual(
+            runtime._handoff_event_fields["context_digest_chars"],
+            len(digest_text),
+        )
         routed = session.runtime_kwargs.get("adapter")
         self.assertIsInstance(routed, OpenAIChatAdapter)
         self.assertEqual(routed.model, "gpt-6.3-astra")
