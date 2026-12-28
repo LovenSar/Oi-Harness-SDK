@@ -229,6 +229,8 @@ SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
 class EventHub:
     """A bounded in-memory event log with a cursor-based blocking read."""
 
+    _EXTERNAL_POLL_INTERVAL = 0.1
+
     def __init__(self, limit: int = 6000, *, store: Any | None = None,
                  session_id: str = "") -> None:
         self._items: deque[dict[str, Any]] = deque(maxlen=limit)
@@ -296,9 +298,49 @@ class EventHub:
 
     def wait(self, cursor: int, timeout: float = 15.0) -> list[dict[str, Any]]:
         with self._condition:
-            if self._sequence <= cursor:
-                self._condition.wait(timeout)
-            return [item for item in self._items if item["seq"] > cursor]
+            deadline = time.monotonic() + max(0.0, float(timeout))
+            while True:
+                self._hydrate_external_locked()
+                events = [item for item in self._items if item["seq"] > cursor]
+                if events:
+                    return events
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return []
+                self._condition.wait(min(remaining, self._EXTERNAL_POLL_INTERVAL))
+
+    def _hydrate_external_locked(self) -> bool:
+        """Import durable UI events committed by another process.
+
+        The caller holds ``_condition``.  SQLite is the shared sequence source,
+        while this bounded deque remains the live delivery cache.  Read errors
+        are transient for this path, so the store stays attached for a later
+        poll instead of switching the hub to an in-memory sequence.
+        """
+        if self._store is None or not self._session_id:
+            return False
+        try:
+            latest = int(self._store.latest_ui_event_sequence(self._session_id))
+            if latest <= self._sequence:
+                return False
+            page = self._store.ui_events_after(
+                self._session_id, after=self._sequence,
+                limit=min(self._items.maxlen or 2000, 2000),
+            )
+            imported = False
+            for event in page.get("events", []):
+                sequence = int(event["sequence"])
+                if sequence <= self._sequence:
+                    continue
+                item = {key: value for key, value in event.items()
+                        if key not in {"session_id", "sequence"}}
+                item["seq"] = sequence
+                self._items.append(item)
+                self._sequence = sequence
+                imported = True
+            return imported
+        except Exception:
+            return False
 
     def snapshot(self, limit: int = 300) -> list[dict[str, Any]]:
         with self._condition:

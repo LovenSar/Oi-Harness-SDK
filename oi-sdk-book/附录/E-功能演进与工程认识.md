@@ -1507,3 +1507,13 @@
 - **消融证据**　同一DeepSeek模型、默认顾问Prompt、同一授权范围连续解析5次，4次通过本地Planner，1次被明确阻断为`goal-advisor-parse expands the authorized scope`。该失败不是缺少逗号或字段排序，而是模型提出了超出授权路径的语义。
 - **设计决策**　不增加自动格式修复或重写往返。`ADVISOR_PLAN_INVALID`必须保持fail-closed，由顾问或用户重新给出真实授权范围，不能把语义越权当成格式问题修补。
 - **适用边界**　这组原始解析与前一组服务级五次统计使用了不同随机样本，不能合并成新的通过率。它只用于判定失败类型和安全路由，不改变当前40%服务级基线结论。
+
+### 2026-12-28　跨进程SQLite写入能否及时到达已有SSE连接
+
+定位　`harness/tools/web_chat/server.py`的`EventHub.wait`与`_stream_events` · [Web Chat跨进程事件回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　同一会话的SQLite UI事件虽然可在重启时hydrate，但已有进程的EventHub只等待本地Condition。另一个进程提交事件后，SSE连接可能只能收到ping，直到重绑或本进程再次发布事件。
+- **复用与位置取舍**　复用现有`latest_ui_event_sequence`和`ui_events_after`，在EventHub等待路径做有界短轮询增量hydrate，不增加广播服务、第二账本或新的序号来源。SQLite仍负责持久序号，内存deque仍负责实时投递和有界回放。
+- **设计决策**　`wait`每次先读取外部高水位，随后按100毫秒上限等待并重复增量读取。读取失败保留store连接，允许后续轮询恢复；已存在或倒退序号跳过，避免重复投递和序号回退。
+- **消融证据**　加入前，两个独立SQLite连接的reader Hub在writer发布后返回空事件；加入后，reader在0.5秒预算内拿到连续序号1、2，真实HTTP SSE夹具也收到另一连接提交的`goal_checkpoint`。EventHub与SSE相关回归20项通过。
+- **适用边界**　这是SQLite共享账本上的短轮询可见性，不是跨进程推送广播。轮询延迟受100毫秒上限和SQLite读取可用性影响，仍未证明高并发下的吞吐或多机部署语义。

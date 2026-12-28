@@ -1836,6 +1836,67 @@ class EventHubTests(unittest.TestCase):
             self.assertEqual(restarted.snapshot()[1]["checkpoint_ref"], "cp-1")
             store.close()
 
+    def test_event_hub_wait_hydrates_events_from_another_store_connection(self):
+        """A live hub observes a UI event committed by a separate connection."""
+        with _temp_dir() as tmp:
+            db_path = Path(tmp) / "runtime.db"
+            writer_store = SQLiteRuntimeStore(db_path)
+            writer_store.create_session("session-1", {"kind": "web-chat"})
+            reader_store = SQLiteRuntimeStore(db_path)
+            writer = EventHub(store=writer_store, session_id="session-1")
+            reader = EventHub(store=reader_store, session_id="session-1")
+            try:
+                writer.publish("goal_state", status="running")
+                first = reader.wait(0, timeout=0.5)
+                self.assertEqual([item["seq"] for item in first], [1])
+                self.assertEqual(reader.current_sequence(), 1)
+
+                writer.publish("goal_checkpoint", checkpoint_ref="cp-2")
+                second = reader.wait(1, timeout=0.5)
+                self.assertEqual([item["seq"] for item in second], [2])
+                self.assertEqual(reader.snapshot()[-1]["checkpoint_ref"], "cp-2")
+            finally:
+                reader_store.close()
+                writer_store.close()
+
+    def test_sse_receives_event_committed_by_another_process_connection(self):
+        """SSE wakes from durable UI events written through another connection."""
+        with _temp_dir() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor())
+            writer_store = SQLiteRuntimeStore(session.journal_dir / "runtime.db")
+            writer_hub = EventHub(store=writer_store, session_id=session.session_id)
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            response = None
+            try:
+                response = urllib.request.urlopen(
+                    f"http://127.0.0.1:{server.server_address[1]}/api/events?cursor="
+                    + urllib.parse.quote(session.hub.event_id(0)), timeout=3)
+                writer_hub.publish("goal_checkpoint", checkpoint_ref="cross-process")
+                event_id = data = None
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if line.startswith("id: "):
+                        event_id = line[4:]
+                    elif line.startswith("data: "):
+                        data = json.loads(line[6:])
+                    elif not line and data is not None:
+                        break
+                self.assertIsNotNone(data)
+                self.assertEqual(data["kind"], "goal_checkpoint")
+                self.assertEqual(data["checkpoint_ref"], "cross-process")
+                self.assertEqual(event_id, session.hub.event_id(data["seq"]))
+            finally:
+                if response is not None:
+                    response.close()
+                server.shutdown()
+                server.server_close()
+                writer_store.close()
+                session.close()
+
     def test_chat_session_rebinds_hub_from_ui_events_after_restart(self):
         with _temp_dir() as tmp:
             workspace = Path(tmp)
