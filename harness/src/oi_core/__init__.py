@@ -66,7 +66,8 @@ from .contracts import (
 )
 from .task_driver import TaskAdapter, TaskDriver, TurnDecision
 from .goal import (
-    GoalAdapter, GoalContractBundle, GoalController, GoalDecision, GoalSpec, GoalState,
+    GoalAdapter, GoalContractBundle, GoalContractBundleSet, GoalController,
+    GoalDecision, GoalSpec, GoalState,
 )
 from .goal_durable import DurableGoalRunner
 from .context_handoff import ContextHandoff, ContextHandoffError, can_reuse_provider_cache
@@ -218,7 +219,7 @@ __all__ = [
     "Verifier", "VerifierDecision", "LocalVerifier", "ReproductionVerifier",
     "select_verifier", "completion_label", "COMPLETION_LABELS",
     "TaskAdapter", "TaskDriver", "TurnDecision",
-    "GoalAdapter", "GoalContractBundle", "GoalController", "GoalDecision",
+    "GoalAdapter", "GoalContractBundle", "GoalContractBundleSet", "GoalController", "GoalDecision",
     "GoalSpec", "GoalState", "DurableGoalRunner",
     "ContextHandoff", "ContextHandoffError", "can_reuse_provider_cache",
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError", "EngineerTaskEnvelope",

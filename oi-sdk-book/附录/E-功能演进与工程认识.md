@@ -1402,3 +1402,13 @@
 - **复用与位置取舍**　复用刚提交的`start_engineer`、`WebSubagentBridge`、`ParentSubagentBroker`和`read_file`执行器。夹具从`.env`加载`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`，只向摘要写模型名、状态、Token、耗时和工具次数，不写凭据或完整响应。
 - **消融证据**　真实单次夹具中，顾问侧模型为`deepseek-v4.1-flash-1214`，ContextHandoff目标模型为`gpt-6.3-astra`。工程师状态为`completed`，2次模型请求、739 Token、约7.626秒、1次`read_file`，读取路径为唯一授权的`workspace/artifact-A`，回执记录为`completed`。同一夹具把子请求输出上限从512提高到2048后才完成，512上限两次均在工具后返回`budget_exceeded`，因此当前已看到输出预算对真实闭环的影响。
 - **适用边界**　这是单次真实SVIP烟雾证据，不能推导完成率、速度优势或Astra稳定性。它证明控制面入口、目标模型路由和工具白名单在真实Provider上可达，不证明多Bundle并行、Goal级合并评分、跨进程恢复或Provider内部缓存迁移。
+
+### 2026-12-28　顾问的多个小闭环能否先形成一个不可变集合
+
+定位　`harness/src/oi_core/goal.py`的`GoalContractBundleSet` · [Goal契约回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　AdvisorIntentPlanner已经能返回多个Bundle，proposal也保存了`bundles`列表，但Goal和Web运行时仍只保存第一个Bundle。若直接把列表交给并行执行器，Goal、代次、父Intent和每个工程师任务的唯一性没有共同校验。
+- **复用与位置取舍**　复用现有`GoalContractBundle.to_dict/from_dict`和Planner的最多8步边界，在`oi_core/goal.py`同层增加冻结的`GoalContractBundleSet`。集合只负责有序契约、唯一性和哈希，不创建第二套账本，不参与执行、评分或恢复。
+- **设计决策**　集合要求1到8个Bundle，所有项共享Goal、代次和父Intent哈希，task_id、step_id、intent_hash和envelope_hash分别唯一。`bundle_set_hash`覆盖schema版本与有序canonical Bundle列表，`from_dict`严格拒绝额外字段、错误哈希和非字符串哈希。原有单Bundle的`GoalSpec`、GoalController和Web proposal恢复路径保持不变。
+- **消融证据**　不加集合时，混Goal、重复task或调换计划顺序只能在后续层暴露。保留后，单/双Bundle构造、按task查找、canonical往返、顺序篡改、混绑定、重复绑定和错误哈希均被定向测试覆盖。Goal契约回归34项、Planner相邻回归8项、架构检查7/7通过。
+- **适用边界**　本步只是多Bundle的可信数据边界，尚未把集合接入GoalState、审批选择、并行工程师调度、逐工程师BinaryGrade合并或跨进程恢复。下一步应在集合之上复用现有`ParallelOrchestrator`和`WebSubagentBridge`，逐项补执行与证据账本。

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import threading
 
@@ -9,7 +10,7 @@ import pytest
 
 from oi_core import (
     BinaryGrade, BinaryScore, ContextHandoff, GoalAdapter, GoalContractBundle,
-    GoalController, GoalDecision, GoalSpec,
+    GoalContractBundleSet, GoalController, GoalDecision, GoalSpec,
 )
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from oi_core.intent_contract import IntentSlice
@@ -77,6 +78,63 @@ def _contract_bundle(*, goal_id: str = "goal-1", generation: int = 2,
         observed_ratio=0.8, threshold_ratio=0.8, reason="threshold",
     )
     return GoalContractBundle(intent, envelope, context_handoff)
+
+
+def _second_contract_bundle() -> GoalContractBundle:
+    first = _contract_bundle()
+    intent = replace(
+        first.intent_slice, intent_id="intent-2", step_id="step-B",
+        objective="只读取另一个授权文件",
+        authorization_scope=("workspace/b.txt",),
+        intent_hash="",
+    )
+    envelope = replace(
+        first.engineer_envelope, task_id="task-B", intent_slice=intent,
+        path_allowlist=("workspace/b.txt",),
+        envelope_hash="",
+    )
+    return GoalContractBundle(intent, envelope)
+
+
+def test_goal_contract_bundle_set_is_ordered_and_round_trips_canonically():
+    first = _contract_bundle()
+    second = _second_contract_bundle()
+    bundle_set = GoalContractBundleSet((first, second))
+
+    assert bundle_set.for_task("task-A") is first
+    assert bundle_set.for_task("task-B") is second
+    assert len(bundle_set.bundle_set_hash) == 64
+    assert GoalContractBundleSet((first,)).for_task("task-A") is first
+    restored = GoalContractBundleSet.from_dict(bundle_set.to_dict())
+    assert restored == bundle_set
+    assert restored.bundles == (first, second)
+
+    reversed_payload = bundle_set.to_dict()
+    reversed_payload["bundles"] = list(reversed(reversed_payload["bundles"]))
+    with pytest.raises(ValueError, match="bundle_set_hash"):
+        GoalContractBundleSet.from_dict(reversed_payload)
+
+
+def test_goal_contract_bundle_set_rejects_mixed_or_duplicate_bindings():
+    first = _contract_bundle()
+    second = _second_contract_bundle()
+    with pytest.raises(ValueError, match="duplicate bundle"):
+        GoalContractBundleSet((first, first))
+    with pytest.raises(ValueError, match="share goal"):
+        GoalContractBundleSet((first, _contract_bundle(goal_id="other-goal")))
+    with pytest.raises(ValueError, match="share goal"):
+        GoalContractBundleSet((first, _contract_bundle(generation=3)))
+    with pytest.raises(ValueError, match="tuple"):
+        GoalContractBundleSet([first, second])
+    with pytest.raises(ValueError, match="at most 8"):
+        GoalContractBundleSet((first,) * 9)
+    with pytest.raises(ValueError, match="bundle_set_hash"):
+        GoalContractBundleSet(
+            (first, second), bundle_set_hash="0" * 64,
+        )
+    for invalid in (None, False, 0, []):
+        with pytest.raises(ValueError, match="bundle_set_hash"):
+            GoalContractBundleSet((first, second), bundle_set_hash=invalid)
 
 
 class _EngineerContextAdapter(_ScriptedAdapter):

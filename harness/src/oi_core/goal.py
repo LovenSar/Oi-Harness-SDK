@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import os
@@ -163,6 +164,107 @@ class GoalContractBundle:
                 "reason": handoff.reason,
             }
         return payload
+
+
+_MAX_BUNDLE_SET_SIZE = 8
+
+
+@dataclass(frozen=True)
+class GoalContractBundleSet:
+    """Immutable ordered collection of advisor-approved engineer bundles.
+
+    This is a contract container only. Execution, grading and persistence
+    remain owned by the existing Goal and task layers.
+    """
+
+    bundles: tuple[GoalContractBundle, ...]
+    schema_version: int = 1
+    bundle_set_hash: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.schema_version) is not int or self.schema_version != 1:
+            raise ValueError("unsupported GoalContractBundleSet schema_version")
+        if (not isinstance(self.bundles, tuple)
+                or not 0 < len(self.bundles) <= _MAX_BUNDLE_SET_SIZE):
+            raise ValueError(
+                f"bundles must be a non-empty tuple of at most {_MAX_BUNDLE_SET_SIZE} items"
+            )
+        for bundle in self.bundles:
+            if not isinstance(bundle, GoalContractBundle):
+                raise TypeError("bundles must contain GoalContractBundle values")
+        first = self.bundles[0].intent_slice
+        seen: dict[str, set[str]] = {
+            "task_id": set(), "step_id": set(),
+            "intent_hash": set(), "envelope_hash": set(),
+        }
+        for bundle in self.bundles:
+            intent = bundle.intent_slice
+            if (intent.parent_goal_id != first.parent_goal_id
+                    or intent.generation != first.generation
+                    or intent.parent_intent_hash != first.parent_intent_hash):
+                raise ValueError(
+                    "all bundles must share goal, generation and parent intent hash"
+                )
+            values = {
+                "task_id": bundle.engineer_envelope.task_id,
+                "step_id": intent.step_id,
+                "intent_hash": bundle.intent_hash,
+                "envelope_hash": bundle.envelope_hash,
+            }
+            for name, value in values.items():
+                if value in seen[name]:
+                    raise ValueError(f"duplicate bundle {name}: {value}")
+                seen[name].add(value)
+        computed = self._compute_hash()
+        if not isinstance(self.bundle_set_hash, str):
+            raise ValueError("bundle_set_hash must be text")
+        if self.bundle_set_hash:
+            if (len(self.bundle_set_hash) != 64
+                    or any(char not in "0123456789abcdef"
+                           for char in self.bundle_set_hash)
+                    or self.bundle_set_hash != computed):
+                raise ValueError("bundle_set_hash does not match bundles")
+        else:
+            object.__setattr__(self, "bundle_set_hash", computed)
+
+    def _compute_hash(self) -> str:
+        payload = {
+            "schema_version": self.schema_version,
+            "bundles": [bundle.to_dict() for bundle in self.bundles],
+        }
+        canonical = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "bundles": [bundle.to_dict() for bundle in self.bundles],
+            "bundle_set_hash": self.bundle_set_hash,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "GoalContractBundleSet":
+        if not isinstance(value, Mapping):
+            raise ValueError("GoalContractBundleSet must be an object")
+        if set(value) != {"schema_version", "bundles", "bundle_set_hash"}:
+            raise ValueError("GoalContractBundleSet fields do not match its contract")
+        raw_bundles = value["bundles"]
+        if not isinstance(raw_bundles, list):
+            raise ValueError("GoalContractBundleSet bundles must be a list")
+        bundles = tuple(GoalContractBundle.from_dict(item) for item in raw_bundles)
+        return cls(
+            bundles=bundles,
+            schema_version=value["schema_version"],
+            bundle_set_hash=value["bundle_set_hash"],
+        )
+
+    def for_task(self, task_id: str) -> GoalContractBundle:
+        for bundle in self.bundles:
+            if bundle.engineer_envelope.task_id == task_id:
+                return bundle
+        raise KeyError(task_id)
 
 
 @contextmanager
@@ -909,6 +1011,7 @@ class GoalController:
 
 
 __all__ = [
-    "GoalContractBundle", "GoalSpec", "GoalState", "GoalStateRevisionConflictError", "GoalDecision",
+    "GoalContractBundle", "GoalContractBundleSet", "GoalSpec", "GoalState",
+    "GoalStateRevisionConflictError", "GoalDecision",
     "GoalAdapter", "GoalController",
 ]
