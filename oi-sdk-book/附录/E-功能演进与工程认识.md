@@ -1786,3 +1786,13 @@
 - **设计决策**　`MODEL_REFUSAL`进入`paused/safety/report_refusal`，`PROVIDER_CONTENT_FILTER`进入`paused/safety/report_provider_filter`，`INCOMPLETE_REASONING`进入`paused/incomplete/review_or_retry`，并在`completed`分支之前判定；枚举先归一化为`.value`，路由原因和新增事件字段只保存稳定分类与动作，不保存原始模型文本。持久Goal收尾仅对安全/不完整暂停保留`phase`、`next_action`、`reason`，优先使用当前结果显式的`classification`、`route_action`，缺失时只按当前`reason`、`next_action`推导，禁止读取上一轮`last_run`；推导字段带入`goal_runner_result`。其他错误（含`TRANSPORT_ERROR`）继续`failed/error/recover`，普通verification paused、`completed`和BinaryGrade路径不变。
 - **消融证据**　A为旧普通恢复路径：三类安全错误均落入`failed/error/recover`，或在不一致的`COMPLETED + error_kind`下进入验收，持久暂停也被改成`verification/verify`；B为当前安全暂停路径：定向`RunResult`用例覆盖三类路由、枚举/字符串兼容及`COMPLETED + error_kind`优先级，持久Goal入口覆盖安全暂停字段和事件传播，同时保留`TRANSPORT_ERROR`原路径、普通verification paused和空的普通路由字段。新增消融固定上一轮`last_run=MODEL_REFUSAL/report_refusal`，当前结果为`PROVIDER_CONTENT_FILTER/report_provider_filter`且不带两字段：A会把旧拒答回填到当前事件，B禁止从上一轮`last_run`回填，按当前结果推导并保持Provider过滤的Goal action与事件字段。
 - **适用边界**　当前证据是本地确定性适配器与持久收尾集成测试，不代表真实SVIP拒答或Provider过滤的发生率、供应商原始字段一致性、跨进程事件持久化或模型服务端的重试语义；当前推导只覆盖三类`reason`和三类`next_action`，显式非空字段不被覆盖；也未验证`paused`后的人工复核与后续恢复结果。
+
+### 2026-12-28　Web Goal投影中的BinaryGrade能否绑定当前Envelope
+
+定位　`harness/tools/web_chat/server.py`的`ChatSession._safe_goal_grade`、`_load_goal_snapshot`与`_reconcile_goal_projection` · [Web Goal SVIP离线回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　`GoalController._validate_grade`会校验当前Envelope、Goal、generation和rubric hash，但Web投影层此前只做`BinaryGrade.from_dict`结构解析；另一个Envelope生成的合法accepted grade，或只存在于`goal.json`而未进入durable `goal-state.json`的grade，可能被页面显示。
+- **复用与位置取舍**　复用现有`BinaryGrade.from_envelope`和当前`self.goal_contract_bundle`，把Web层的安全解析改为“结构解析后按当前工程师Envelope重建并比较完整`to_dict`”；跨文件一致性仍放在`_load_goal_snapshot`与既有`_reconcile_goal_projection`的投影对账处，不修改`oi_core/goal.py`、不新增评分算法或第二账本。无当前Bundle时保留结构兼容，并保持`contract_missing`闭锁。
+- **消融证据**　A仅校验UI projection：foreign grade或只写入UI的grade仍可通过结构解析并显示；B增加当前Envelope绑定和durable同Goal同grade对账：当前合法grade重启仍保留，foreign grade只写入`goal.json`的回归清空`last_grade`并进入`needs_reconciliation/reconciliation/reconcile`，reason为`invalid binary grade`，损坏durable grade继续fail closed；新增durable-only回归把foreign grade仅写入`journal/goal-state.json`、保持`goal.json`的`last_grade=None`并设durable status为`completed`，同样闭锁到上述对账状态。
+- **证据**　离线回归覆盖foreign Bundle、当前Bundle grade重启、损坏durable grade，以及durable-only foreign grade回归，四个指定定向用例4/4通过；完整`test_web_chat_goal_svip`运行50项时仅记录既有Windows `TemporaryDirectory`清理`WinError 145`；`test_web_chat`运行109项、跳过2项并通过，`arch_guard.py`为7/7，`git diff --check`通过。
+- **适用边界**　证据覆盖本地同进程重启和JSON/SQLite投影对账，不证明跨机器文件系统、并发写入或进程崩溃时两个文件的原子提交；未验证真实SVIP模型请求对grade投影的影响。

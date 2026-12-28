@@ -18,7 +18,9 @@ from oi_core.contracts import (
     ModelResponse, PromptProfile, RunResult, RunStatus, ToolCall, ToolResult,
 )
 from oi_core.context_handoff import ContextHandoff
-from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.engineer_envelope import (
+    BinaryGrade, BinaryRubric, BinaryScore, EngineerTaskEnvelope,
+)
 from oi_core.errors import ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle
 from oi_core.intent_contract import IntentSlice
@@ -1176,6 +1178,103 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(snapshot["status"], "completed")
                 self.assertEqual(snapshot["evidence_refs"], ["tool_success"])
                 self.assertEqual(snapshot["last_grade"]["status"], "accepted")
+            finally:
+                second.close()
+
+    def test_web_goal_projection_rejects_foreign_grade(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            bundle = self._bundle()
+            foreign_bundle = self._bundle(task_id="foreign-task")
+            first = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                result = first.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertTrue(result["ok"])
+                _wait_idle(first)
+            finally:
+                first.close()
+
+            durable_path = workspace / "journal" / "goal-state.json"
+            durable = json.loads(durable_path.read_text(encoding="utf-8"))
+            self.assertIsNone(durable.get("last_grade"))
+            foreign_grade = BinaryGrade.from_envelope(
+                foreign_bundle.engineer_envelope,
+                (BinaryScore("exists", 1, ("tool_success",)),),
+                "advisor",
+            )
+            projection_path = workspace / "journal" / "goal.json"
+            projection = json.loads(projection_path.read_text(encoding="utf-8"))
+            projection["goal"]["last_grade"] = foreign_grade.to_dict()
+            projection_path.write_text(
+                json.dumps(projection, ensure_ascii=False), encoding="utf-8")
+
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                snapshot = second.goal_snapshot()["goal"]
+                self.assertIsNone(snapshot["last_grade"])
+                self.assertEqual(snapshot["status"], "needs_reconciliation")
+                self.assertEqual(snapshot["phase"], "reconciliation")
+                self.assertEqual(snapshot["reason"], "invalid binary grade")
+            finally:
+                second.close()
+
+    def test_web_goal_projection_rejects_foreign_grade_only_in_durable_state(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            bundle = self._bundle()
+            foreign_bundle = self._bundle(task_id="foreign-task")
+            first = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                result = first.goal_action({
+                    "action": "start", "goal_id": "goal-web",
+                    "objective": "只读取授权文件", "acceptance": "file exists",
+                    "prompt": "Respond with exactly READY",
+                })
+                self.assertTrue(result["ok"])
+                _wait_idle(first)
+            finally:
+                first.close()
+
+            foreign_grade = BinaryGrade.from_envelope(
+                foreign_bundle.engineer_envelope,
+                (BinaryScore("exists", 1, ("tool_success",)),),
+                "advisor",
+            )
+            state_path = workspace / "journal" / "goal-state.json"
+            durable = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertIsNone(durable.get("last_grade"))
+            durable["last_grade"] = foreign_grade.to_dict()
+            durable["status"] = "completed"
+            state_path.write_text(
+                json.dumps(durable, ensure_ascii=False), encoding="utf-8")
+
+            projection_path = workspace / "journal" / "goal.json"
+            projection = json.loads(projection_path.read_text(encoding="utf-8"))
+            self.assertIsNone(projection["goal"].get("last_grade"))
+
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                snapshot = second.goal_snapshot()["goal"]
+                self.assertIsNone(snapshot["last_grade"])
+                self.assertEqual(snapshot["status"], "needs_reconciliation")
+                self.assertEqual(snapshot["phase"], "reconciliation")
+                self.assertEqual(snapshot["reason"], "invalid binary grade")
             finally:
                 second.close()
 

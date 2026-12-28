@@ -687,6 +687,7 @@ class ChatSession:
         self._run_output_tokens = 0
         self._run_started = 0.0
         self._log_handler: HubLogHandler | None = None
+        self._goal_projection_grade_invalid = False
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
@@ -921,12 +922,19 @@ class ChatSession:
             )
         }
 
-    @staticmethod
-    def _safe_goal_grade(value: Any) -> dict[str, Any] | None:
+    def _safe_goal_grade(self, value: Any) -> dict[str, Any] | None:
         if value is None:
             return None
         try:
-            return BinaryGrade.from_dict(value).to_dict()
+            grade = BinaryGrade.from_dict(value)
+            bundle = self.goal_contract_bundle
+            if bundle is not None:
+                expected = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope, grade.item_scores, grade.authority,
+                )
+                if grade.to_dict() != expected.to_dict():
+                    return None
+            return grade.to_dict()
         except Exception:
             return None
 
@@ -1020,15 +1028,19 @@ class ChatSession:
         for field in ("intent_hash", "envelope_hash", "handoff_id"):
             goal[field] = str(goal.get(field) or "")
         raw_grade = goal.get("last_grade")
-        goal["last_grade"] = self._safe_goal_grade(raw_grade)
-        invalid_grade = raw_grade is not None and goal["last_grade"] is None
+        projection_grade = self._safe_goal_grade(raw_grade)
+        goal["last_grade"] = projection_grade
+        invalid_grade = raw_grade is not None and projection_grade is None
+        durable: dict[str, Any] | None = None
         durable_refs: dict[str, str] = {}
         try:
-            durable = json.loads((self.journal_dir / "goal-state.json").read_text(
+            candidate = json.loads((self.journal_dir / "goal-state.json").read_text(
                 encoding="utf-8"))
-            if isinstance(durable, dict) and durable.get("goal_id") == goal["goal_id"]:
+            if (isinstance(candidate, dict)
+                    and candidate.get("goal_id") == goal["goal_id"]):
+                durable = candidate
                 for field in ("intent_hash", "envelope_hash", "handoff_id"):
-                    value = durable.get(field)
+                    value = candidate.get(field)
                     if isinstance(value, str) and value:
                         durable_refs[field] = value
         except (OSError, ValueError, TypeError):
@@ -1038,6 +1050,15 @@ class ChatSession:
             for field, value in durable_refs.items():
                 if not goal[field]:
                     goal[field] = value
+        durable_grade = self._safe_goal_grade(
+            durable.get("last_grade") if durable is not None else None)
+        if (raw_grade is not None
+                and (projection_grade is None
+                     or durable_grade is None
+                     or projection_grade != durable_grade)):
+            goal["last_grade"] = None
+            invalid_grade = True
+            self._goal_projection_grade_invalid = True
         if goal["contract_bound"] and self.goal_contract_bundle is None:
             goal.update(
                 status="needs_reconciliation", phase="reconciliation",
@@ -1119,10 +1140,17 @@ class ChatSession:
         }
         contract_missing = bool(self._goal.get("contract_bound")) and (
             self.goal_contract_bundle is None)
+        projection_grade_invalid = bool(
+            getattr(self, "_goal_projection_grade_invalid", False))
         with self.lock:
-            if durable_status in mapping and str(self._goal.get("status") or "") not in {
-                    "recovery_required", "running", "starting", "resuming"} \
-                    and not contract_missing:
+            if (
+                    not projection_grade_invalid
+                    and durable_status in mapping
+                    and str(self._goal.get("status") or "") not in {
+                        "recovery_required", "running", "starting", "resuming"
+                    }
+                    and not contract_missing
+            ):
                 status, phase, next_action, can_resume = mapping[durable_status]
                 self._goal.update(
                     status=status, phase=phase, next_action=next_action,
@@ -1148,7 +1176,9 @@ class ChatSession:
                         status="needs_reconciliation", phase="reconciliation",
                         next_action="reconcile", reason="task_needs_reconciliation",
                         can_resume=True)
-            if durable_grade is not None:
+            if projection_grade_invalid:
+                self._goal["last_grade"] = None
+            elif durable_grade is not None:
                 self._goal["last_grade"] = durable_grade
             elif invalid_grade:
                 self._goal["last_grade"] = None
@@ -1157,7 +1187,7 @@ class ChatSession:
                     str(item) for item in payload["evidence_refs"]
                     if isinstance(item, str) and item.strip()
                 ][:32]
-            if invalid_grade and not contract_missing:
+            if (projection_grade_invalid or invalid_grade) and not contract_missing:
                 self._goal.update(
                     status="needs_reconciliation", phase="reconciliation",
                     next_action="reconcile", reason="invalid binary grade",
