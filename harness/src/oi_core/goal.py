@@ -6,7 +6,7 @@ runtime 或工具原始输出。每个 beat 都由适配器重新装配一个 ru
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -411,6 +411,7 @@ class GoalState:
     intent_hash: str = ""
     envelope_hash: str = ""
     handoff_id: str = ""
+    context_handoff: ContextHandoff | None = None
     task_id: str = ""
     task_generation: int | None = None
     last_grade: BinaryGrade | None = None
@@ -439,6 +440,9 @@ class GoalState:
         _optional_digest("envelope_hash", self.envelope_hash)
         if not isinstance(self.handoff_id, str):
             raise TypeError("handoff_id must be text")
+        if (self.context_handoff is not None
+                and not isinstance(self.context_handoff, ContextHandoff)):
+            raise TypeError("context_handoff must be a ContextHandoff or None")
         if not isinstance(self.task_id, str):
             raise TypeError("task_id must be text")
         if self.task_generation is not None and (
@@ -474,6 +478,10 @@ class GoalState:
             "intent_hash": self.intent_hash,
             "envelope_hash": self.envelope_hash,
             "handoff_id": self.handoff_id,
+            "context_handoff": (
+                None if self.context_handoff is None
+                else self.context_handoff.to_dict()
+            ),
             "task_id": self.task_id,
             "task_generation": self.task_generation,
             "last_grade": None if self.last_grade is None else self.last_grade.to_dict(),
@@ -491,6 +499,7 @@ class GoalState:
         }
         allowed_fields = required_fields | {
             "revision", "intent_hash", "envelope_hash", "handoff_id",
+            "context_handoff",
             "task_id", "task_generation",
             "last_grade",
         }
@@ -516,6 +525,10 @@ class GoalState:
             intent_hash=payload.get("intent_hash", ""),
             envelope_hash=payload.get("envelope_hash", ""),
             handoff_id=payload.get("handoff_id", ""),
+            context_handoff=(
+                None if payload.get("context_handoff") is None
+                else ContextHandoff.from_dict(payload["context_handoff"])
+            ),
             task_id=payload.get("task_id", ""),
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None
@@ -579,6 +592,7 @@ class GoalController:
         self.clock = clock
         self._state: GoalState | None = None
         self._cancel_callback_done = False
+        self._handoff_failed = False
 
     @property
     def contract_bundle(self) -> GoalContractBundle | None:
@@ -621,6 +635,10 @@ class GoalController:
             intent_hash=self.spec.intent_hash,
             envelope_hash=self.spec.envelope_hash,
             handoff_id=self.spec.handoff_id,
+            context_handoff=(
+                None if self.contract_bundle is None
+                else self.contract_bundle.context_handoff
+            ),
         )
 
     def _lock_path(self) -> Path:
@@ -642,6 +660,18 @@ class GoalController:
                 raise ValueError(
                     f"corrupt goal state at {self.state_path}: {exc}"
                 ) from exc
+            if state.context_handoff is not None and self.contract_bundle is not None:
+                try:
+                    self.spec.contract_bundle = GoalContractBundle(
+                        self.contract_bundle.intent_slice,
+                        self.contract_bundle.engineer_envelope,
+                        state.context_handoff,
+                    )
+                    self.spec.handoff_id = state.context_handoff.handoff_id
+                except Exception as exc:
+                    raise ValueError(
+                        "corrupt goal state: context handoff does not match contract"
+                    ) from exc
             if (state.goal_id != self.spec.goal_id
                     or state.objective != self.spec.objective
                     or state.acceptance != self.spec.acceptance
@@ -710,6 +740,85 @@ class GoalController:
         if self._state is None:
             self._state = self._new_state()
         return self._state
+
+    def _on_runtime_event(self, event: Any) -> None:
+        """Turn a threshold-crossing compaction event into a replay handoff.
+
+        The runtime remains responsible for compaction.  The Goal controller
+        only records a provider-neutral handoff after the runtime has emitted
+        its authoritative ``context_compacted`` event.
+        """
+        if getattr(event, "kind", "") != "context_compacted":
+            return
+        payload = getattr(event, "payload", {})
+        if not isinstance(payload, Mapping):
+            return
+        window = payload.get("context_window_tokens")
+        trigger = payload.get("trigger_estimated_tokens",
+                              payload.get("trigger_tokens"))
+        if type(window) is not int or window <= 0 or type(trigger) is not int:
+            return
+        observed = min(1.0, max(0.0, trigger / window))
+        threshold_tokens = payload.get("trigger_threshold_tokens")
+        threshold = (
+            float(threshold_tokens) / window
+            if type(threshold_tokens) is int and threshold_tokens > 0
+            else float(payload.get("auto_compact_ratio", 0.8))
+        )
+        if observed < threshold:
+            return
+        bundle = self.contract_bundle
+        prior = None if bundle is None else bundle.context_handoff
+        if prior is None:
+            self._handoff_failure("context_handoff_missing_prior_contract")
+            return
+        try:
+            digest = str(payload.get("summary_sha256") or "")
+            if len(digest) != 64:
+                digest = hashlib.sha256(
+                    str(payload.get("summary") or "").encode("utf-8")
+                ).hexdigest()
+            handoff_id = hashlib.sha256(
+                f"{prior.handoff_id}:{digest}:{self._require_state().beat_count}".encode()
+            ).hexdigest()[:32]
+            handoff = replace(
+                prior,
+                handoff_id=handoff_id,
+                handoff_mode="replay_prefix",
+                cache_handle="",
+                cached_input_tokens=0,
+                uncached_input_tokens=trigger,
+                context_window_tokens=window,
+                observed_ratio=observed,
+                threshold_ratio=min(1.0, max(0.000001, threshold)),
+                context_digest_sha256=digest,
+                reason="runtime context_compacted threshold reached",
+            )
+            self.spec.contract_bundle = GoalContractBundle(
+                bundle.intent_slice, bundle.engineer_envelope, handoff)
+            self.spec.handoff_id = handoff.handoff_id
+            state = self._require_state()
+            state.handoff_id = handoff.handoff_id
+            state.context_handoff = handoff
+            state.phase = "context_handoff"
+            state.next_action = "takeover"
+            state.checkpoint_ref = f"context-handoff:{handoff.handoff_id}"
+            self._write_state()
+        except Exception as exc:
+            self._handoff_failure(
+                f"context_handoff_failed:{type(exc).__name__}"[:200])
+
+    def _handoff_failure(self, reason: str) -> None:
+        self._handoff_failed = True
+        state = self._require_state()
+        state.status = "needs_reconciliation"
+        state.phase = "context_handoff"
+        state.next_action = "recover"
+        state.reason = reason[:200]
+        try:
+            self._write_state()
+        except Exception:
+            pass
 
     def _context_payload(self) -> dict[str, Any]:
         state = self._require_state()
@@ -945,6 +1054,7 @@ class GoalController:
                 self._finish(*boundary)
                 return self._result()
             state.beat_count += 1
+            self._handoff_failed = False
             try:
                 if self.contract_bundle is not None:
                     if not self._accepts_keyword(self.adapter, "engineer_context"):
@@ -967,7 +1077,18 @@ class GoalController:
                 if runtime is None:
                     decision = self.adapter.handle_skip()
                 else:
-                    result = runtime.run()
+                    add_listener = getattr(runtime, "add_event_listener", None)
+                    remove_listener = getattr(runtime, "remove_event_listener", None)
+                    if callable(add_listener):
+                        add_listener(self._on_runtime_event)
+                    try:
+                        result = runtime.run()
+                    finally:
+                        if callable(remove_listener):
+                            remove_listener(self._on_runtime_event)
+                    if self._handoff_failed:
+                        self._write_state()
+                        return self._result()
                     decision = self.adapter.handle_result(result)
                 if not isinstance(decision, GoalDecision):
                     raise TypeError("adapter must return GoalDecision")

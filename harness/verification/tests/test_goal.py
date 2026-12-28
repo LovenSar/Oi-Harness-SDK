@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,26 @@ class _Runtime:
         self.value = value
 
     def run(self) -> str:
+        return self.value
+
+
+class _CompactingRuntime(_Runtime):
+    def __init__(self, payload):
+        super().__init__()
+        self.payload = payload
+        self.listeners = []
+
+    def add_event_listener(self, listener):
+        self.listeners.append(listener)
+
+    def remove_event_listener(self, listener):
+        self.listeners.remove(listener)
+        return True
+
+    def run(self) -> str:
+        event = SimpleNamespace(kind="context_compacted", payload=self.payload)
+        for listener in tuple(self.listeners):
+            listener(event)
         return self.value
 
 
@@ -46,6 +67,16 @@ class _ScriptedAdapter:
 
     def on_cancelled(self):
         self.cancelled = True
+
+
+class _CompactionAdapter(_ScriptedAdapter):
+    def __init__(self, payload):
+        super().__init__([GoalDecision(True, "paused")])
+        self.payload = payload
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None):
+        return _CompactingRuntime(self.payload)
 
 
 def _contract_bundle(*, goal_id: str = "goal-1", generation: int = 2,
@@ -159,6 +190,61 @@ def _spec(**changes) -> GoalSpec:
     }
     values.update(changes)
     return GoalSpec(**values)
+
+
+def _compact_payload(trigger: int = 800, threshold: int = 800) -> dict:
+    return {
+        "trigger_estimated_tokens": trigger,
+        "trigger_threshold_tokens": threshold,
+        "context_window_tokens": 1000,
+        "auto_compact_ratio": 0.8,
+        "summary_sha256": "c" * 64,
+    }
+
+
+def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _CompactionAdapter(_compact_payload())
+    controller = GoalController(
+        tmp_path / "handoff.json", _spec(contract_bundle=bundle), adapter,
+    )
+    result = controller.run()
+    assert result["status"] == "paused"
+    handoff = controller.spec.contract_bundle.context_handoff
+    assert handoff.handoff_mode == "replay_prefix"
+    assert not handoff.cache_handle
+    assert handoff.observed_ratio == 0.8
+    state = controller.load_state()
+    assert state.handoff_id == handoff.handoff_id
+    assert state.context_handoff == handoff
+
+    restarted = GoalController(
+        tmp_path / "handoff.json", _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+    )
+    restored = restarted.load_state()
+    assert restored.context_handoff == handoff
+    assert restarted.spec.contract_bundle.context_handoff == handoff
+
+
+def test_context_compaction_below_threshold_does_not_create_handoff(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _CompactionAdapter(_compact_payload(trigger=700))
+    controller = GoalController(
+        tmp_path / "handoff-low.json", _spec(contract_bundle=bundle), adapter,
+    )
+    controller.run()
+    assert controller.spec.contract_bundle.context_handoff.handoff_id == "handoff-1"
+
+
+def test_context_compaction_without_prior_handoff_requires_reconciliation(tmp_path: Path):
+    adapter = _CompactionAdapter(_compact_payload())
+    controller = GoalController(
+        tmp_path / "handoff-missing.json", _spec(contract_bundle=_contract_bundle()), adapter,
+    )
+    result = controller.run()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "context_handoff_missing_prior_contract"
 
 
 def test_verified_completion_rejects_unverified_completed(tmp_path: Path):

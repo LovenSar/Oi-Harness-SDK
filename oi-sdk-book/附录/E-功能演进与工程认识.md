@@ -1548,6 +1548,16 @@
 - **消融证据**　未注入时旧Planner输出仍无profile，显式注入后Envelope序列化包含完整身份且与profile对象相等，非法字符串在构造阶段被拒绝。Planner定向回归通过。
 - **适用边界**　本步只完成显式注入，不代表Planner已经自动选择最优模型或Prompt，也没有改变真实SVIP请求。模型选择仍需由上层顾问策略和可信ContextHandoff决定。
 
+### 2026-12-28　80%压缩阈值能否自动形成可恢复ContextHandoff
+
+定位　`harness/src/oi_core/goal.py`的`GoalController`与`GoalState` · [Goal接管回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　运行时已经发出`context_compacted`事件，但Goal控制面没有消费它，80%阈值只能触发压缩，不能形成下一代接管契约。此前即使内存中生成handoff，重启也只保留`handoff_id`，无法重建完整内容。
+- **复用与位置取舍**　复用运行时已有事件监听、现有`ContextHandoff`和Goal状态落盘。GoalController只在事件比例达到阈值时生成provider-neutral的`replay_prefix` handoff，清空cache handle，并把完整handoff序列化进GoalState。没有新增压缩器、缓存账本或Provider内部状态迁移。
+- **设计决策**　低于阈值不触发。缺少既有契约或构造失败时进入`needs_reconciliation`并停止本轮。重启时从GoalState恢复完整handoff并重绑定当前Goal bundle，旧状态没有该字段时继续兼容。
+- **消融证据**　达到800/1000 Token时生成`replay_prefix`并持久化，700/1000时保持原handoff；无先验handoff时进入`needs_reconciliation`。自动接管、低于阈值、缺少契约和重启恢复用例与Goal持久化回归共108项通过，`arch_guard` 7/7通过。
+- **适用边界**　本步完成的是离线控制面闭环，不代表已自动启动目标模型新会话，也不代表Provider cache复用。真实SVIP接管仍需验证新会话确认、失败回滚和多进程恢复。
+
 ### 2026-12-28　工程师Prompt profile能否在真实SVIP闭环中保持可追溯
 
 定位　[基线五次原始摘要](../../_temp/real-svip-engineer-dispatch-v2-20261228-103332/summary.json)及同目录后续四次 · [profile五次原始摘要](../../_temp/real-svip-engineer-profile-v1-20261228-103418/summary.json)及同目录后续四次
@@ -1557,3 +1567,13 @@
 - **消融证据**　基线与profile各5次均`completed`，每次1次工具调用。基线平均约811.4 Token、9.941秒，profile组平均约812.4 Token、8.304秒。两组都保留了profile外的授权路径约束，未观察到越权读取。
 - **设计决策**　保留profile的运行时记录和模型绑定。当前样本规模小且服务波动明显，不把8.304秒与9.941秒解释为稳定加速，也不把Token差异解释为收益。
 - **适用边界**　这是真实SVIP单任务五次A/B，尚未覆盖多任务、Fable、拒答、上下文接管或不同Prompt模板。原始摘要保留在`_temp`，未将凭据写入日志或提交。
+
+### 2026-12-28　80%压缩事件能否生成可恢复的Replay handoff
+
+定位　`harness/src/oi_core/goal.py`的`GoalController`与`GoalState` · [Goal接管回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　运行时已经发出`context_compacted`事件，但Goal控制面没有消费它。ContextHandoff只存在于手工装配和测试路径，达到上下文阈值后不会自动形成接管检查点。
+- **复用与位置取舍**　复用运行时已有事件监听、压缩事件中的估算Token和阈值、现有`ContextHandoff`、`GoalContractBundle`和Goal原子状态文件。Provider没有真实cache handle，因此只生成`replay_prefix`模式，不新增缓存模拟接口。
+- **设计决策**　事件达到阈值时，沿用原有来源/目标模型和Intent哈希，生成新的Replay handoff，清空cache handle，更新Goal阶段、下一动作和checkpoint引用。完整handoff序列化进`GoalState.context_handoff`，重启时恢复到`GoalSpec.contract_bundle`。低于阈值不触发，缺少先验handoff时进入`needs_reconciliation`。
+- **消融证据**　离线运行时夹具覆盖阈值触发、低于阈值不触发、无先验handoff阻断和新控制器重启恢复。Goal回归37项、ContextHandoff与Durable恢复回归75项、`arch_guard` 7/7通过。
+- **适用边界**　本步只完成控制面生成和持久化Replay handoff，没有自动停止旧Provider会话、自动启动目标模型，也没有实现Provider内部KV Cache迁移。接管执行和真实长会话SVIP验证仍需后续闭环。
