@@ -1746,3 +1746,12 @@
 - **最小方案**　复用现有`GoalContractBundle.engineer_projection()`、`GoalController.engineer_context()`和Web工程师系统前缀，使用`.env`中的SVIP配置，以`deepseek-v4.1-flash-1214`同时作为源模型和目标模型；仅验证真实请求装配，不宣称跨模型缓存迁移；授权夹具只允许读取`allowed.txt`，不保存HTTP原始请求体。
 - **真实证据**　`summary.json`和原始`workspace/journal/events.jsonl`显示真实工具事件中的`read_file`成功返回标记，模型随后返回工程师报告；Goal因等待验收停在`paused/verification`，这不是长任务完成率结论。两个`model_started`事件都携带`engineer_context_digest_sha256=9aa3c2564d33c225115ce01ae6d30d433ba59d4f2a0c4dcdf5688e44e9686f38`和`engineer_context_digest_chars=278`，并与本地`GoalContractBundle.engineer_projection()`重算一致；两个事件的`system_sha256=dc196a31f3fabe1c8508c068055d472e4be9b243b3ac878820b7396424bc60e4`，也与按`GoalController.engineer_context()`和Web工程师系统前缀重算的值一致。原始顾问摘要正文不在工程师投影中，`summary.json`中的`raw_digest_not_in_projection=true`。证据等级为“真实SVIP控制面与运行时装配已验证”。
 - **适用边界**　HTTP原始请求体没有落盘，因此不能声称Provider收到了逐字请求体，也不能声称实现了Provider KV Cache迁移；本次只验证同一模型下的真实请求装配、受限文件读取和投影指纹一致性。
+
+### 2026-12-28　显式工程师派发能否在启动前收紧Prompt profile契约
+
+定位　`harness/tools/web_chat/subagents.py`的`WebSubagentBridge.start_engineer` · [Web工程师派发回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　已绑定的工程师Envelope可以没有`prompt_profile`，也可以携带不适用于工程师任务的`task_types`；若等到异步子运行时构建阶段才发现模型身份问题，显式派发就缺少启动前的可追溯闭锁。
+- **复用与位置取舍**　复用现有`PromptProfile`、`EngineerTaskEnvelope`、`engineer_subagent_request`和`_trusted_engineer_target_model`，只在Web显式控制面入口要求非空profile及`goal_engineer`任务类型，并在既有`start`前完成受信`ContextHandoff.target_model_id`匹配；没有新建模板注册表、Prompt正文加载、Provider缓存迁移或执行循环。
+- **消融证据**　去掉入口校验时，绑定但无profile或任务类型不含`goal_engineer`的Envelope仍可进入派发；加入后两类夹具在子运行时构建前被拒绝且没有创建子进程，带profile的元数据传播与目标模型匹配回归继续通过。
+- **兼容边界**　`EngineerTaskEnvelope.from_dict`仍读取无`prompt_profile`的旧Envelope，通用`engineer_subagent_request`仍允许旧调用方生成请求；本收紧只约束已绑定的`WebSubagentBridge.start_engineer`。`profile`仍是版本化模型任务的身份契约，不等于自动加载Prompt模板正文。

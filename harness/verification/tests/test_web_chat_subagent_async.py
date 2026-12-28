@@ -77,6 +77,13 @@ def _engineer_bundle(suffix: str = "") -> GoalContractBundle:
             "exists", "authorized file is readable", ("tool_success",),
         ),), required_evidence=("tool_success",),
         report_schema="oi.engineer.report.v1",
+        prompt_profile=PromptProfile(
+            prompt_id="engineer.authorization_first",
+            prompt_version="1",
+            model_id="gpt-6.3-astra",
+            task_types=("goal_engineer",),
+            template_sha256="c" * 64,
+        ),
     )
     handoff = ContextHandoff(
         handoff_id=f"handoff-dispatch{label}", source_provider="svip",
@@ -177,9 +184,69 @@ def test_control_plane_engineer_dispatch_derives_bound_metadata_and_target_model
             "tool_allowlist": ["read_file"],
             "path_allowlist": ["workspace/a.txt"],
             "report_schema": "oi.engineer.report.v1",
+            "prompt_profile": bundle.engineer_envelope.prompt_profile.to_dict(),
         }
         assert request.max_model_tokens == 321
         assert _trusted_engineer_target_model(session, request) == "gpt-6.3-astra"
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_rejects_bound_engineer_without_prompt_profile_before_child_start():
+    base = _engineer_bundle()
+    envelope = replace(base.engineer_envelope, envelope_hash="",
+                       prompt_profile=None)
+    bundle = GoalContractBundle(base.intent_slice, envelope, base.context_handoff)
+    session = _Session()
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    child_builds = []
+
+    def build_child(*args):
+        child_builds.append(args)
+        raise AssertionError("child construction must not run")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+    try:
+        with pytest.raises(ValueError, match="prompt_profile"):
+            bridge.start_engineer(envelope)
+        assert child_builds == []
+        assert bridge.snapshot() == []
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_rejects_engineer_profile_without_goal_engineer_before_child_start():
+    base = _engineer_bundle()
+    invalid_profile = PromptProfile(
+        prompt_id="engineer.authorization_first",
+        prompt_version="1",
+        model_id="gpt-6.3-astra",
+        task_types=("advisor",),
+        template_sha256="c" * 64,
+    )
+    envelope = replace(base.engineer_envelope, envelope_hash="",
+                       prompt_profile=invalid_profile)
+    bundle = GoalContractBundle(base.intent_slice, envelope, base.context_handoff)
+    session = _Session()
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    child_builds = []
+
+    def build_child(*args):
+        child_builds.append(args)
+        raise AssertionError("child construction must not run")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+    try:
+        with pytest.raises(ValueError, match="goal_engineer"):
+            bridge.start_engineer(envelope)
+        assert child_builds == []
+        assert bridge.snapshot() == []
     finally:
         bridge.finish_run()
 
@@ -205,6 +272,23 @@ def test_engineer_prompt_profile_model_mismatch_fails_closed():
     with pytest.raises(ValueError, match="does not match envelope"):
         _trusted_engineer_target_model(
             session, replace(request, metadata=missing_profile))
+
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    child_builds = []
+
+    def build_child(*args):
+        child_builds.append(args)
+        raise AssertionError("child construction must not run")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+    try:
+        with pytest.raises(ValueError, match="does not match handoff"):
+            bridge.start_engineer(envelope)
+        assert child_builds == []
+        assert bridge.snapshot() == []
+    finally:
+        bridge.finish_run()
 
 
 def test_control_plane_engineer_dispatch_rejects_unbound_or_unbudgeted_request():

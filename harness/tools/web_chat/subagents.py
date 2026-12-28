@@ -437,6 +437,7 @@ class WebSubagentBridge:
         if not isinstance(envelope, EngineerTaskEnvelope):
             raise TypeError("engineer dispatch requires an EngineerTaskEnvelope")
         self._bound_engineer_bundle(envelope)
+        self._validate_engineer_prompt_profile(envelope)
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
         request = engineer_subagent_request(
@@ -444,6 +445,7 @@ class WebSubagentBridge:
             max_request_attempts=max_request_attempts,
             max_model_tokens=max_model_tokens,
         )
+        _trusted_engineer_target_model(self.session, request)
         return self.start(request)
 
     def _bound_engineer_bundle(self, envelope: EngineerTaskEnvelope) -> Any:
@@ -462,6 +464,20 @@ class WebSubagentBridge:
         if len(matching) != 1:
             raise ValueError("engineer envelope is not bound to this Goal session")
         return matching[0]
+
+    @staticmethod
+    def _validate_engineer_prompt_profile(
+            envelope: EngineerTaskEnvelope) -> None:
+        """Require the explicit control-plane identity for engineer dispatch."""
+        profile = envelope.prompt_profile
+        if profile is None:
+            raise ValueError(
+                "bound engineer envelope requires a non-empty prompt_profile"
+            )
+        if "goal_engineer" not in profile.task_types:
+            raise ValueError(
+                "engineer prompt_profile task_types must include goal_engineer"
+            )
 
     def start_engineers(self, envelopes: Sequence[EngineerTaskEnvelope], *,
                         max_turns: int = 0,
@@ -489,8 +505,16 @@ class WebSubagentBridge:
             raise ValueError("engineer envelopes must not repeat")
         for item in items:
             self._bound_engineer_bundle(item)
+            self._validate_engineer_prompt_profile(item)
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
+        for item in items:
+            request = engineer_subagent_request(
+                item, max_turns=max_turns,
+                max_request_attempts=max_request_attempts,
+                max_model_tokens=max_model_tokens,
+            )
+            _trusted_engineer_target_model(self.session, request)
         return tuple(self.start_engineer(
             item, max_turns=max_turns,
             max_request_attempts=max_request_attempts,
