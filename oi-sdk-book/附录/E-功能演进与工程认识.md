@@ -1996,15 +1996,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **定向测试证据**　新增批次回滚夹具，`test_web_chat_subagent_async.py` 定向回归为 `11 passed`；相邻 `test_web_chat_subagent_async.py`、`test_subagent_async.py`、`test_subagent_dispatch.py` 合计 `43 passed, 2 subtests passed`；Web/Goal与事件回归合计 `182 passed, 2 skipped, 44 subtests passed`；`arch_guard.py` 为 `7/7`，`compileall` 和 `git diff --check` 通过。
 - **适用边界**　证据来自本地受控 child runtime 和 Web/Goal 离线回归，不代表真实 SVIP 工程师启动失败率、跨进程子进程强杀或 Provider 事务状态；`scoped_cancel` 只约束 dispatcher 取消范围，不改变父运行整体 `finish_run` 的全量收尾契约。
 
-### 2026-12-29　损坏预算快照能否阻止 pending task commit 提前恢复
+### 2026-12-29　预算快照与runtime完成状态能否避免错误覆盖决策
 
 定位　`harness/src/oi_core/goal_durable.py` 的 `DurableGoalRunner.run` · [Goal durable 定向回归](../../harness/verification/tests/test_goal_durable.py)
 
-- **原始问题**　预算检查无条件前移后，缺少 `budget.tokens_used` 的 checkpoint 可以阻止 pending task commit 继续恢复，但也改变了无 pending 时 `_resume_gate` 的原有优先级，可能用预算原因覆盖 `waiting_approval` 或已有 `needs_reconciliation`。
-- **复用与位置取舍**　复用已有 `_budget_snapshot_resume_block(existing)` 与 `_resume_pending_task_commit(state, existing)`，只按 `pending_task_commit` 是否存在分流调用位置；不新增第二套预算检查、账本或状态转换。
-- **设计决策**　`resume=True` 且存在 pending 时，先调用预算 helper；缺失 `tokens_used` 则写入 SQLite `needs_reconciliation`、持久化 `budget_snapshot_incomplete` 并立即返回，保留 pending intent 供后续人工对账。无 pending 时保持 `_resume_pending_task_commit` 空操作、刷新 `state/existing`、`_resume_gate` 及其阻塞返回的原顺序，只有 gate 未阻塞才检查预算快照。
-- **A/B 消融证据**　A 为无条件前置预算检查：本地夹具删除最新 checkpoint 的 `budget.tokens_used` 后，已是 `waiting_approval` 的 Goal 会先返回 `needs_reconciliation`。B 为按 pending 分流：`test_incomplete_budget_snapshot_blocks_pending_task_commit_resume` 仍断言 pending 路径返回 `needs_reconciliation`、generation 不前进、adapter 未构建且 pending 保持不变；新增 `test_resume_gate_precedes_incomplete_budget_snapshot_without_pending` 断言无 pending 时仍返回 `waiting_approval`、task generation 不前进且 adapter 未构建。证据来自本地 pytest，不含真实 Provider 或网络执行。
-- **适用边界**　该修复只约束 `resume=True` 且存在 task 记录时的预算快照闭锁；没有 checkpoint、没有 task 或存储不提供 `build_resume_plan` 时仍按 helper 原有降级路径处理，未覆盖物理断电、跨机器文件系统和真实模型请求。
+- **原始问题**　预算检查无条件前移后，缺少 `budget.tokens_used` 的 checkpoint 可以阻止 pending task commit 继续恢复，但也改变了无 pending 时 `_resume_gate` 的原有优先级，可能用预算原因覆盖 `waiting_approval` 或已有 `needs_reconciliation`；同时，runtime 已明确返回 `status=completed` 且 `request_attempts` 恰好耗尽时，预算分支会先于 adapter 的 `GoalDecision`，错误覆盖 `paused` 或 `completed`。
+- **复用与位置取舍**　复用已有 `_budget_snapshot_resume_block(existing)`、`_resume_pending_task_commit(state, existing)` 和 `_apply_decision`，只按 `pending_task_commit` 及 runtime 结果分流调用位置；在 `_GoalTaskBridge` 记录 `runtime.run()` 返回对象的显式 `status`，只接受 `completed`，不从模型文本推断；不新增第二套预算检查、账本或状态转换。
+- **设计决策**　`resume=True` 且存在 pending 时，先调用预算 helper；缺失 `tokens_used` 则写入 SQLite `needs_reconciliation`、持久化 `budget_snapshot_incomplete` 并立即返回，保留 pending intent 供后续人工对账。无 pending 时保持 `_resume_pending_task_commit` 空操作、刷新 `state/existing`、`_resume_gate` 及其阻塞返回的原顺序，只有 gate 未阻塞才检查预算快照。预算耗尽时，仅当 runtime 显式 `status=completed` 且已有非失败决策状态为 `completed`、`paused`、`waiting_approval`、`needs_reconciliation` 或 `cancelled` 时继续 `_apply_decision`，否则保持原 `budget_exhausted` 行为。
+- **A/B 消融证据**　A 为无条件前置预算检查：本地夹具删除最新 checkpoint 的 `budget.tokens_used` 后，已是 `waiting_approval` 的 Goal 会先返回 `needs_reconciliation`；同一路径在 request attempts 耗尽且 runtime 明确完成时也会把 adapter 的 `paused`/`completed` 覆盖为预算耗尽。B 为按 pending 分流并保留显式完成决策：`test_incomplete_budget_snapshot_blocks_pending_task_commit_resume` 仍断言 pending 路径返回 `needs_reconciliation`、generation 不前进、adapter 未构建且 pending 保持不变；`test_resume_gate_precedes_incomplete_budget_snapshot_without_pending` 仍断言无 pending 时返回 `waiting_approval`；新增 `test_request_attempts_exhaustion_preserves_explicit_runtime_completion` 覆盖 `paused` 与 `completed`，`test_request_attempts_exhaustion_without_runtime_status_stays_budget_exhausted` 证明没有 status 时仍返回 `budget_exhausted/request_attempts`。证据来自本地 pytest，不含真实 Provider 或网络执行。
+- **适用边界**　该修复只约束 `resume=True` 且存在 task 记录时的预算快照闭锁，以及 runtime 明确返回 `status=completed` 的预算耗尽 beat；没有 checkpoint、没有 task 或存储不提供 `build_resume_plan` 时仍按 helper 原有降级路径处理，模型文本和缺失/其他 runtime status 不能放宽预算闭锁，未覆盖物理断电、跨机器文件系统和真实模型请求。
 
 ### 2026-12-29　Web Goal 多工程师批次能否独立均分有限父 Token 上限
 

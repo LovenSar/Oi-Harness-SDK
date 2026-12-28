@@ -392,6 +392,32 @@ class _ExhaustedAdapter(_Adapter):
         return _ExhaustedRuntime(request_budget)
 
 
+class _RequestAttemptsRuntime:
+    def __init__(self, request_budget, result_status=None) -> None:
+        self.request_budget = request_budget
+        self.result_status = result_status
+
+    def run(self):
+        assert self.request_budget.reserve_attempt()
+        if self.result_status is None:
+            return "completed"
+        return SimpleNamespace(status=self.result_status)
+
+
+class _RequestAttemptsAdapter(_Adapter):
+    def __init__(self, decisions, *, result_status=None) -> None:
+        super().__init__(decisions)
+        self.result_status = result_status
+        self.request_budget = None
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None, request_budget=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        self.request_budget = request_budget
+        return _RequestAttemptsRuntime(request_budget, self.result_status)
+
+
 class _BudgetRuntime:
     def __init__(self, request_budget) -> None:
         self.request_budget = request_budget
@@ -793,6 +819,45 @@ def test_exhausted_runtime_budget_sets_goal_and_task_status(
     assert task["budget"]["max_tokens"] == 1
     assert state.status == "budget_exhausted"
     assert state.reason == "model_tokens"
+
+
+@pytest.mark.parametrize(
+    ("decision", "expected_task_status"),
+    [
+        (GoalDecision(True, "paused", reason="manual_pause"), "running"),
+        (GoalDecision(True, "completed", verified=True), "completed"),
+    ],
+    ids=["paused", "completed"],
+)
+def test_request_attempts_exhaustion_preserves_explicit_runtime_completion(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        decision: GoalDecision, expected_task_status: str):
+    adapter = _RequestAttemptsAdapter([decision], result_status="completed")
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(
+        controller, runtime_store, task_budget={"max_attempts": 1}
+    ).run(resume=False)
+
+    assert result["status"] == decision.status
+    assert result["reason"] == decision.reason
+    assert runtime_store.get_task("task-1")["status"] == expected_task_status
+
+
+def test_request_attempts_exhaustion_without_runtime_status_stays_budget_exhausted(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _RequestAttemptsAdapter([
+        GoalDecision(True, "completed", verified=True),
+    ])
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(
+        controller, runtime_store, task_budget={"max_attempts": 1}
+    ).run(resume=False)
+
+    assert result["status"] == "budget_exhausted"
+    assert result["reason"] == "request_attempts"
+    assert runtime_store.get_task("task-1")["status"] == "failed"
 
 
 def test_shared_request_budget_exhaustion_sets_failed_task(

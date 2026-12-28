@@ -31,6 +31,10 @@ _GOAL_STATUSES = frozenset({
 })
 
 _TASK_TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed"})
+_BUDGET_PRESERVED_DECISION_STATUSES = frozenset({
+    "completed", "paused", "waiting_approval", "needs_reconciliation",
+    "cancelled",
+})
 
 # pending_task_commit 用 ``(desired Goal status, pending task status)`` 表示
 # 两个介质之间的一次预期提交。恢复只接受已经被当前提交路径证明过的组合，
@@ -134,6 +138,7 @@ class _GoalTaskBridge(TaskAdapter):
         self._forced_reason = forced_reason
         self.max_beats = max_beats
         self._decision: GoalDecision | None = None
+        self.runtime_status: str | None = None
         self.runtime: Any = None
         self._listener_runtime: Any = None
         self._listener_attached = False
@@ -417,6 +422,14 @@ class _GoalTaskBridge(TaskAdapter):
                 stop=True, status="paused", phase="context_handoff",
                 next_action="takeover", reason="context handoff requires takeover",
             ))
+        runtime_status = (
+            result.get("status") if isinstance(result, Mapping)
+            else getattr(result, "status", None)
+        )
+        self.runtime_status = (
+            "completed" if _goal_status_value(runtime_status) == "completed"
+            else None
+        )
         decision = self.goal_adapter.handle_result(result)
         if not isinstance(decision, GoalDecision):
             raise TypeError("adapter must return GoalDecision")
@@ -1459,7 +1472,17 @@ class DurableGoalRunner:
                 return result
 
             budget_reason = self._budget_exhaustion_reason(bridge, outcome)
-            if budget_reason is not None:
+            decision_status = (
+                _goal_status_value(bridge.decision.status)
+                if bridge.decision is not None else None
+            )
+            preserve_decision = (
+                bridge.runtime_status == "completed"
+                and bridge.decision is not None
+                and not bridge.decision.failure
+                and decision_status in _BUDGET_PRESERVED_DECISION_STATUSES
+            )
+            if budget_reason is not None and not preserve_decision:
                 try:
                     _, task_status = self._apply_budget_exhaustion(
                         outcome, budget_reason
