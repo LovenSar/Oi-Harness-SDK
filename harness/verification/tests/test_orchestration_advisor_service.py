@@ -96,6 +96,7 @@ def test_advisor_service_returns_bounded_bundle_and_disables_tools():
     assert result.classification == "accepted"
     assert len(result.bundles) == 1
     assert result.bundles[0].engineer_envelope.path_allowlist == ("src/a.txt",)
+    assert result.bundles[0].engineer_envelope.prompt_profile == _profile()
     assert result.input_tokens == 11
     assert result.output_tokens == 23
     assert len(result.response_sha256) == 64
