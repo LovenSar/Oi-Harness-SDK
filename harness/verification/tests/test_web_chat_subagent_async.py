@@ -20,7 +20,7 @@ from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunResult, RunStatus, ToolCall
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
-from oi_core.goal import GoalContractBundle
+from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks import ChildRuntime
 
@@ -137,7 +137,9 @@ def test_subagent_tool_submits_without_blocking_and_receipt_comes_from_future(tm
 
 def test_control_plane_engineer_dispatch_derives_bound_metadata_and_target_model():
     session = _Session()
-    session.goal_contract_bundle = _engineer_bundle()
+    bundle = _engineer_bundle()
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
     captured = {}
     bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
 
@@ -156,7 +158,7 @@ def test_control_plane_engineer_dispatch_derives_bound_metadata_and_target_model
     bridge.bind(RequestAttemptBudget(None, None), "parent-run")
     try:
         future = bridge.start_engineer(
-            session.goal_contract_bundle.engineer_envelope,
+            bundle.engineer_envelope,
             max_model_tokens=321,
         )
         assert future.result(timeout=2).status == RunStatus.COMPLETED.value
@@ -164,7 +166,7 @@ def test_control_plane_engineer_dispatch_derives_bound_metadata_and_target_model
         assert request.role == "engineer"
         assert request.metadata == {
             "goal_id": "goal-dispatch", "generation": 1,
-            "envelope_hash": session.goal_contract_bundle.envelope_hash,
+            "envelope_hash": bundle.envelope_hash,
             "tool_allowlist": ["read_file"],
             "path_allowlist": ["workspace/a.txt"],
             "report_schema": "oi.engineer.report.v1",
@@ -179,6 +181,7 @@ def test_control_plane_engineer_dispatch_rejects_unbound_or_unbudgeted_request()
     bundle = _engineer_bundle()
     session = _Session()
     session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = None
     bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
     try:
         try:
@@ -188,7 +191,7 @@ def test_control_plane_engineer_dispatch_rejects_unbound_or_unbudgeted_request()
         else:
             raise AssertionError("unbound engineer envelope was accepted")
 
-        session.goal_contract_bundle = bundle
+        session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
         try:
             bridge.start_engineer(bundle.engineer_envelope)
         except RuntimeError as exc:

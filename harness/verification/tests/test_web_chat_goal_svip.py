@@ -1105,6 +1105,8 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(approved["approval_status"], "approved")
                 self.assertFalse(approved["execution_started"])
                 self.assertIsNotNone(session.goal_contract_bundle)
+                self.assertIsNotNone(session.goal_contract_bundle_set)
+                self.assertEqual(len(session.goal_contract_bundle_set.bundles), 1)
                 self.assertEqual(session._goal_proposal["status"], "approved")
             finally:
                 session.close()
@@ -1120,6 +1122,7 @@ class GoalWebContractTests(unittest.TestCase):
                                    prompt_profile=profile)
             try:
                 self.assertIsNotNone(reopened.goal_contract_bundle)
+                self.assertIsNotNone(reopened.goal_contract_bundle_set)
                 self.assertEqual(reopened._goal_proposal["status"], "approved")
                 self.assertEqual(
                     reopened._goal_proposal["bundle_set_hash"],

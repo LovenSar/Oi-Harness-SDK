@@ -459,6 +459,10 @@ class ChatSession:
         self.prompt_profile = prompt_profile
         self.goal_verifier = goal_verifier
         self.goal_contract_bundle = goal_contract_bundle
+        self.goal_contract_bundle_set = (
+            GoalContractBundleSet((goal_contract_bundle,))
+            if goal_contract_bundle is not None else None
+        )
         svip = resolve_svip_config() if adapter is None else {
             "base_url": "", "model": "", "api_key": "", "source": "none",
         }
@@ -474,11 +478,14 @@ class ChatSession:
         if self.goal_contract_bundle is None and self._goal_proposal is not None:
             if self._goal_proposal.get("status") == "approved":
                 try:
+                    self.goal_contract_bundle_set = self._proposal_bundle_set(
+                        self._goal_proposal)
                     self.goal_contract_bundle = self._proposal_bundle(
                         self._goal_proposal,
                         str(self._goal_proposal["task_id"]))
                 except (KeyError, TypeError, ValueError):
                     self._goal_proposal = None
+                    self.goal_contract_bundle_set = None
         if adapter is not None:
             self.adapter = adapter
             if reasoning_effort is not None and hasattr(
@@ -1334,6 +1341,7 @@ class ChatSession:
             return self._goal_error(str(exc), "proposal_bundle_invalid")
         previous_record = self._goal_proposal
         previous_bundle = self.goal_contract_bundle
+        previous_bundle_set = self.goal_contract_bundle_set
         approved_record = dict(record)
         approved_record["status"] = "approved"
         with self.lock:
@@ -1346,6 +1354,7 @@ class ChatSession:
             with self.lock:
                 self._goal_proposal = previous_record
                 self.goal_contract_bundle = previous_bundle
+                self.goal_contract_bundle_set = previous_bundle_set
                 restored_ok = self._persist_goal_locked()
             restored = self._load_goal_proposal() if restored_ok else None
             if (not restored_ok or restored is None
@@ -1353,27 +1362,32 @@ class ChatSession:
                 self._proposal_persistence_broken = True
                 self._goal_proposal = None
                 self.goal_contract_bundle = None
+                self.goal_contract_bundle_set = None
             return self._goal_error(
                 "approved proposal persistence could not be verified",
                 "proposal_unavailable")
         try:
+            restored_set = self._proposal_bundle_set(stored)
             restored = self._proposal_bundle(stored, str(stored["task_id"]))
         except (KeyError, TypeError, ValueError):
             with self.lock:
                 self._goal_proposal = previous_record
                 self.goal_contract_bundle = previous_bundle
+                self.goal_contract_bundle_set = previous_bundle_set
                 restored_ok = self._persist_goal_locked()
             restored = self._load_goal_proposal() if restored_ok else None
             if not restored_ok or restored is None or restored.get("status") != "pending":
                 self._proposal_persistence_broken = True
                 self._goal_proposal = None
                 self.goal_contract_bundle = None
+                self.goal_contract_bundle_set = None
             return self._goal_error(
                 "approved proposal bundle could not be verified",
                 "proposal_unavailable")
         with self.lock:
             self._goal_proposal = stored
             self.goal_contract_bundle = restored
+            self.goal_contract_bundle_set = restored_set
         record = stored
         self.hub.publish(
             "goal_plan_approved", proposal=self._proposal_metadata(record),

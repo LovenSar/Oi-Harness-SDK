@@ -1422,3 +1422,13 @@
 - **设计决策**　`plan`把整组Bundle哈希写入proposal，`_load_goal_proposal`验证整组字段和哈希，`approve_plan`把集合哈希纳入绑定字段。单个选中Bundle仍按原规则装配，其他Bundle暂不执行，保持现有单Bundle状态机兼容。
 - **消融证据**　去掉集合哈希时，改变非首个Bundle或交换顺序不会影响首个任务的审批。保留后，新proposal会保存64位集合哈希，审批篡改集合哈希被拒绝，旧格式proposal仍能恢复并补出相同哈希。Web Goal回归33项、Goal契约与顾问服务相邻回归75项、架构检查7/7通过。
 - **适用边界**　本步只完成proposal的整组完整性，不等于已经支持多工程师审批选择、并行执行、逐Bundle状态或集合级BinaryGrade。下一步仍需把集合映射到现有有界并行调度器，并建立每个工程师独立的恢复与证据状态。
+
+### 2026-12-28　已批准Bundle集合能否在会话控制面恢复并按任务选择
+
+定位　`harness/tools/web_chat/server.py`的`ChatSession`与`approve_plan` · `harness/tools/web_chat/subagents.py`的`start_engineer`和目标模型解析 · [Web Goal与子代理回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　proposal已经持久化整组Bundle及集合哈希，但会话重开后仍只恢复单个Bundle。控制面若继续按单值查找，集合中的其他工程师无法安全派发，也无法确定交接时应使用哪一个目标模型。
+- **复用与位置取舍**　复用已存在的`GoalContractBundleSet`、proposal原子落盘、`WebSubagentBridge.start_engineer`和`ContextHandoff`目标模型路由。只在`ChatSession`保存完整集合，在桥接入口按Envelope绑定选择唯一Bundle，不新增Goal循环、第二套账本或新的权限注册表。
+- **设计决策**　直接注入单Bundle时由会话构造单元素集合，保持旧调用方兼容。批准proposal时恢复全部Bundle，并在持久化失败、哈希验证失败或损坏时同时清空单值和集合。工程师派发和目标模型解析都要求Goal、代次、Envelope哈希在集合中恰好命中一个Bundle，零个或多个命中都拒绝，避免歧义路由。
+- **消融证据**　去掉集合恢复时，非首个Bundle只能丢失或回落到错误目标模型。保留后，集合注入、审批恢复、关闭重开和集合匹配路径通过定向回归；单元素旧路径仍可用。相关Web Goal与子代理测试65项通过，`arch_guard` 7/7通过，`git diff --check`通过。
+- **适用边界**　本步只把已批准集合接入会话控制面，不代表多工程师已经并行执行、逐Bundle状态已经进入Goal账本、Binary Grade已经聚合，也不证明跨进程SQLite与JSON事务一致性。真实SVIP多工程师验证和集合级恢复仍需单独消融。

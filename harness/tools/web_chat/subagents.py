@@ -88,20 +88,28 @@ def _trusted_engineer_target_model(session: Any,
     if request.role != "engineer" or not isinstance(request.metadata, Mapping):
         return None
     bundle = getattr(session, "goal_contract_bundle", None)
-    if bundle is None:
-        return None
     metadata = request.metadata
-    expected = {
-        "goal_id": getattr(getattr(bundle, "intent_slice", None),
-                           "parent_goal_id", ""),
-        "generation": getattr(getattr(bundle, "intent_slice", None),
-                              "generation", None),
-        "envelope_hash": getattr(bundle, "envelope_hash", ""),
-    }
-    for key, value in expected.items():
-        if value in (None, "") or metadata.get(key) != value:
-            return None
-    handoff = getattr(bundle, "context_handoff", None)
+    bundle_set = getattr(session, "goal_contract_bundle_set", None)
+    candidates = tuple(getattr(bundle_set, "bundles", ()) or ())
+    if not candidates and bundle is not None:
+        candidates = (bundle,)
+    if not candidates:
+        return None
+    matched = []
+    for candidate in candidates:
+        expected = {
+            "goal_id": getattr(getattr(candidate, "intent_slice", None),
+                               "parent_goal_id", ""),
+            "generation": getattr(getattr(candidate, "intent_slice", None),
+                                  "generation", None),
+            "envelope_hash": getattr(candidate, "envelope_hash", ""),
+        }
+        if all(value not in (None, "") and metadata.get(key) == value
+               for key, value in expected.items()):
+            matched.append(candidate)
+    if len(matched) != 1:
+        return None
+    handoff = getattr(matched[0], "context_handoff", None)
     target_model = str(getattr(handoff, "target_model_id", "") or "").strip()
     return target_model or None
 
@@ -391,12 +399,18 @@ class WebSubagentBridge:
         """
         if not isinstance(envelope, EngineerTaskEnvelope):
             raise TypeError("engineer dispatch requires an EngineerTaskEnvelope")
-        bundle = getattr(self.session, "goal_contract_bundle", None)
-        bound = getattr(bundle, "engineer_envelope", None)
-        if (bound is None
-                or bound.envelope_hash != envelope.envelope_hash
-                or bound.goal_id != envelope.goal_id
-                or bound.generation != envelope.generation):
+        bundle_set = getattr(self.session, "goal_contract_bundle_set", None)
+        candidates = tuple(getattr(bundle_set, "bundles", ()) or ())
+        if not candidates:
+            bundle = getattr(self.session, "goal_contract_bundle", None)
+            candidates = (bundle,) if bundle is not None else ()
+        matching = [
+            bundle for bundle in candidates
+            if bundle.engineer_envelope.envelope_hash == envelope.envelope_hash
+            and bundle.engineer_envelope.goal_id == envelope.goal_id
+            and bundle.engineer_envelope.generation == envelope.generation
+        ]
+        if len(matching) != 1:
             raise ValueError("engineer envelope is not bound to this Goal session")
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
