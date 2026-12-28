@@ -334,8 +334,9 @@ class EngineerBatchStorageMixin:
             current_status = str(row["status"] or "")
             if expected_status is not None and expected_status != current_status:
                 raise RuntimeStoreError("engineer batch expected status mismatch")
+            stored_children_json = row["children_json"]
             stored_children = _safe_children(
-                _decode_json(row["children_json"], "children", list),
+                _decode_json(stored_children_json, "children", list),
                 allow_none=False,
             ) or []
             stored_ids = {child["child_id"] for child in stored_children}
@@ -387,10 +388,11 @@ class EngineerBatchStorageMixin:
             cursor = db.execute(
                 """UPDATE engineer_batches
                    SET status=?,children_json=?,updated_at=?
-                   WHERE batch_id=? AND session_id=? AND status=?""",
+                   WHERE batch_id=? AND session_id=? AND status=?
+                     AND children_json=?""",
                 (
                     target_status, encode_json(merged_children), now,
-                    batch_id, session_id, current_status,
+                    batch_id, session_id, current_status, stored_children_json,
                 ),
             )
             if cursor.rowcount != 1:

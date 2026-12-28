@@ -1858,3 +1858,14 @@
 - **保留理由**　这是单一、确定性的边界不变量，放在 Envelope 唯一构造校验点可同时覆盖直接构造和 `from_dict`，无需新增接口或重复路径判断。
 - **适用边界**　测试只证明本地数据结构和序列化契约的离线拒绝与哈希稳定性，不验证真实文件系统权限、平台提交或真实 SVIP 请求；`path_allowlist_allowed` 的运行时路径解析和其他旧行为仍由原有实现负责。
 - **证据性质**　以上是确定性离线契约证据，不含真实 SVIP 验证；本次定向回归为`53 passed, 14 subtests passed`，`arch_guard.py`为`7/7`，`py_compile`与`git diff --check`通过。
+
+### 2026-12-28　Engineer 批次同状态陈旧快照能否覆盖部分完成结果
+
+定位　`harness/src/oi_core/storage/engineer_batches.py` 的 `EngineerBatchStorageMixin.reconcile_engineer_batch` · [Engineer batch storage 定向回归](../../harness/verification/tests/test_engineer_batch_storage.py)
+
+- **原始问题**　`reconcile_engineer_batch` 的条件更新只比较 `batch_id`、`session_id` 和 `status`；两个连接在同一状态下基于不同 `children_json` 快照写入时，后写请求可以覆盖先写请求的部分完成结果。
+- **复用与位置取舍**　复用现有 `_transaction`、SQLite `rowcount`、`RuntimeStoreError` 和 `merged_children == stored_children` 幂等提前返回，只在存储混入层增加快照条件；没有改 schema、增加 revision 表、处理 `recovery_reason` 或修改 `server.py`。
+- **设计决策**　在事务读取行时保存原始 `row["children_json"]` 字符串，并仅把 `AND children_json=?` 追加到现有 `batch_id/session_id/status` 条件后，形成按 children 快照的 CAS；条件不命中继续抛出 `engineer batch expected status mismatch`。同快照合并结果保持原提前返回，避免幂等请求因 CAS 无谓失败。
+- **消融证据**　A 为原 status-only 条件：第二连接的陈旧快照可以把第一连接已写入的 `completed/running` 子状态覆盖成另一份结果；B 为当前 children-json CAS：第二连接的实际 SQLite UPDATE 影响行数为 0，被稳定拒绝，第一份 children 和 status 保留。真实 `running` 与 `recovery_required` 同状态回归均覆盖该对照；同快照请求仍返回原记录。
+- **定向测试证据**　双 `SQLiteRuntimeStore` 真实连接的陈旧快照回归`1/1`通过（包含`running`和`recovery_required`两个子场景），同快照幂等回归`1/1`通过；测试代理只固定第二连接首次读取的行，UPDATE 和事务仍使用真实 SQLite 连接。
+- **适用边界**　证据仅覆盖本地真实 SQLite 双连接和定向回归，不宣称跨进程恢复、进程崩溃时序、文件系统故障下的恢复语义或真实服务性能；本次也未引入 schema/revision 级并发协议。

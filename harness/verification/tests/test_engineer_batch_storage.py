@@ -1,12 +1,36 @@
 """Focused tests for the SQLite engineer batch metadata ledger."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
+
+
+class _FixedSnapshotCursor:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _FixedSnapshotConnection:
+    def __init__(self, db, row):
+        self._db = db
+        self._row = row
+        self._served = False
+
+    def execute(self, sql, parameters=()):
+        if (not self._served
+                and sql.lstrip().startswith(
+                    "SELECT * FROM engineer_batches WHERE batch_id=?")):
+            self._served = True
+            return _FixedSnapshotCursor(self._row)
+        return self._db.execute(sql, parameters)
 
 
 class EngineerBatchStorageTests(unittest.TestCase):
@@ -213,6 +237,94 @@ class EngineerBatchStorageTests(unittest.TestCase):
                 self.assertNotEqual(record["status"], "completed")
             finally:
                 store.close()
+
+    def test_reconcile_rejects_stale_children_snapshot_across_sqlite_connections(self):
+        for initial_status in ("running", "recovery_required"):
+            with self.subTest(initial_status=initial_status):
+                with TemporaryDirectory() as root:
+                    database = Path(root) / "runtime.sqlite3"
+                    first = SQLiteRuntimeStore(database)
+                    second = None
+                    original_transaction = None
+                    try:
+                        self._create_session(first)
+                        batch_status = (
+                            "starting" if initial_status == "running"
+                            else "recovery_required"
+                        )
+                        self._create_two(first, status=batch_status)
+                        if initial_status == "running":
+                            first.update_engineer_batch(
+                                "web-chat", "batch-2", "running",
+                                children=self._children("running", "running"),
+                                expected_status="starting",
+                            )
+                        else:
+                            first.update_engineer_batch(
+                                "web-chat", "batch-2", "recovery_required",
+                                children=self._children("running", "running"),
+                                expected_status="recovery_required",
+                            )
+
+                        second = SQLiteRuntimeStore(database)
+                        stale_row = second._db.execute(
+                            "SELECT * FROM engineer_batches WHERE batch_id=?",
+                            ("batch-2",),
+                        ).fetchone()
+                        first_partial = first.reconcile_engineer_batch(
+                            "web-chat", "batch-2",
+                            self._reconcile_children("completed", "running"),
+                            expected_status=initial_status,
+                        )
+                        self.assertEqual(first_partial["status"], initial_status)
+                        self.assertEqual(
+                            [child["status"] for child in first_partial["children"]],
+                            ["completed", "running"],
+                        )
+                        self.assertNotEqual(
+                            stale_row["children_json"],
+                            first._db.execute(
+                                "SELECT children_json FROM engineer_batches "
+                                "WHERE batch_id=?", ("batch-2",)
+                            ).fetchone()[0],
+                        )
+
+                        same_snapshot = first.reconcile_engineer_batch(
+                            "web-chat", "batch-2",
+                            self._reconcile_children("completed", "running"),
+                            expected_status=initial_status,
+                        )
+                        self.assertEqual(same_snapshot, first_partial)
+
+                        original_transaction = second._transaction
+
+                        @contextmanager
+                        def stale_transaction():
+                            with original_transaction() as db:
+                                yield _FixedSnapshotConnection(db, stale_row)
+
+                        second._transaction = stale_transaction
+                        with self.assertRaisesRegex(
+                                RuntimeStoreError,
+                                "^engineer batch expected status mismatch$"):
+                            second.reconcile_engineer_batch(
+                                "web-chat", "batch-2",
+                                self._reconcile_children("running", "completed"),
+                                expected_status=initial_status,
+                            )
+
+                        preserved = first.get_engineer_batch("batch-2")
+                        self.assertEqual(preserved["status"], initial_status)
+                        self.assertEqual(
+                            [child["status"] for child in preserved["children"]],
+                            ["completed", "running"],
+                        )
+                    finally:
+                        if second is not None:
+                            if original_transaction is not None:
+                                second._transaction = original_transaction
+                            second.close()
+                        first.close()
 
     def test_reconcile_cas_rejects_old_state_and_terminal_is_idempotent(self):
         with TemporaryDirectory() as root:
