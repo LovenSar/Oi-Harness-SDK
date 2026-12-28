@@ -1587,3 +1587,4 @@
 - **设计决策**　增加可持久化的`handoff_confirmed`状态和显式`confirm_handoff`入口。确认必须同时匹配`handoff_id`、generation、intent_hash和envelope_hash，成功后才进入`running`；任一字段缺失或不匹配都写入`recovery_required`并要求恢复。旧Goal没有handoff时仍保持原路径。
 - **消融证据**　完整绑定确认通过并持久化，Intent哈希篡改被拒绝且状态可恢复读取。Goal回归41项、Durable恢复回归71项、`arch_guard` 7/7通过。
 - **适用边界**　当前已具备确定性确认契约，Web worker和Runtime事件尚未自动调用该入口。下一步需把新会话首个`model_started`事件映射到这些绑定字段，再做真实SVIP接管验证。
+- **后续修正**　GoalController现在会在待接管阶段消费首个`model_started`事件，并把事件中的四个绑定字段交给`confirm_handoff`。普通无handoff运行忽略该事件，字段缺失或不匹配沿用`recovery_required`。

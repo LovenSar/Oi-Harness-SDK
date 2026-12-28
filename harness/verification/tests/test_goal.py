@@ -303,6 +303,26 @@ def test_handoff_confirmation_requires_all_current_bindings(tmp_path: Path):
     assert state.status == "running"
 
 
+def test_model_started_event_confirms_pending_handoff(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / "event-confirm.json", _spec(contract_bundle=bundle),
+        _CompactionAdapter(_compact_payload()),
+    )
+    controller.run()
+    handoff = controller.spec.contract_bundle.context_handoff
+    controller._on_runtime_event(SimpleNamespace(
+        kind="model_started",
+        payload={
+            "handoff_id": handoff.handoff_id,
+            "generation": bundle.intent_slice.generation,
+            "intent_hash": bundle.intent_slice.intent_hash,
+            "envelope_hash": bundle.engineer_envelope.envelope_hash,
+        },
+    ))
+    assert controller.load_state().handoff_confirmed is True
+
+
 def test_handoff_confirmation_mismatch_requires_recovery(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(

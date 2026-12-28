@@ -788,7 +788,25 @@ class GoalController:
         only records a provider-neutral handoff after the runtime has emitted
         its authoritative ``context_compacted`` event.
         """
-        if getattr(event, "kind", "") != "context_compacted":
+        kind = getattr(event, "kind", "")
+        if kind == "model_started":
+            state = self._require_state()
+            if state.phase != "context_handoff":
+                return
+            payload = getattr(event, "payload", {})
+            if not isinstance(payload, Mapping):
+                payload = {}
+            try:
+                self.confirm_handoff(
+                    handoff_id=str(payload.get("handoff_id") or ""),
+                    generation=payload.get("generation"),
+                    intent_hash=str(payload.get("intent_hash") or ""),
+                    envelope_hash=str(payload.get("envelope_hash") or ""),
+                )
+            except Exception:
+                pass
+            return
+        if kind != "context_compacted":
             return
         payload = getattr(event, "payload", {})
         if not isinstance(payload, Mapping):
