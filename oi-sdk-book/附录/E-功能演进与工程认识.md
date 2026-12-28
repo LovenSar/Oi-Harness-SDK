@@ -1682,12 +1682,11 @@
 - **消融证据**　新增确定性竞态夹具先制造外部序号1再返回本地序号2，验证publish返回序号2、快照和wait均为`[1,2]`且无重复；EventHub 13项、Web Chat全量107项（2项跳过、4项子测试）和`arch_guard`7/7通过。
 - **适用边界**　已验证同一SQLite库的双连接、真实双OS进程SSE和该交错窗口。高并发多写者、多机部署、进程崩溃恢复及跨文件原子性仍未验证。
 
-### 2026-12-28　外部提交夹在本地hydrate与append之间时能否保持事件连续
+### 2026-12-28　外部事件在本地发布竞态中能否保持连续序号
 
-定位　`harness/tools/web_chat/server.py`的`EventHub.publish` · [EventHub跨进程竞态回归](../../harness/verification/tests/test_web_chat.py)
+定位　`harness/tools/web_chat/server.py`的`EventHub.publish` · [事件序号竞态回归](../../harness/verification/tests/test_web_chat.py)
 
-- **原始问题**　本地发布前的hydrate完成后，另一进程可能在durable append期间提交序号1，本地append拿到序号2。若只接受本地返回值，内存事件流会留下序号间隙，外部事件无法在同一次发布路径中进入快照。
-- **复用与位置取舍**　复用现有`_hydrate_external_locked`和SQLite序号，不新增锁、消息总线或第二套账本。仅在发现durable返回序号跨过本地旧尾部时再次hydrate，并复用已导入的候选事件；无法补齐时沿用现有落盘失败闭锁，避免伪造连续序号。
-- **设计决策**　保持单个`Condition`和现有bounded deque语义，外部事件仍由durable查询导入，本地事件仍由原有append返回。该处理只覆盖已提交且可读的SQLite事件，不把跨文件操作宣称为原子事务。
-- **消融证据**　新增确定性竞态夹具先制造外部序号1再返回本地序号2，验证publish返回序号2、快照和wait均为`[1,2]`且无重复；EventHub 13项、Web Chat全量107项（2项跳过、4项子测试）和`arch_guard`7/7通过。
-- **适用边界**　已验证同一SQLite库的双连接、真实双OS进程SSE和该交错窗口。高并发多写者、多机部署、进程崩溃恢复及跨文件原子性仍未验证。
+- **原始问题**　reader已经读到旧高水位后，writer可能在reader本地追加期间提交更高序号。若本地追加返回的SQLite序号跨过内存序号，直接把本地事件塞进deque会形成缺口，SSE可能看不到中间事件。
+- **最小方案**　复用已有`_hydrate_external_locked`，仅在发现返回序号跨过本地尾部时再次增量hydrate，并要求候选序号已经进入deque后再发布；无法补齐时沿用已有落盘失败闭锁，停止继续使用该store，不引入锁服务或第二账本。
+- **消融证据**　新增模拟外部序号在`append_ui_event`内部交错提交的夹具，返回事件和快照均保持`[1,2]`，无重复、无跳号且`wait(0)`可完整读取。Web Chat回归107项、2项跳过、4项subtests通过。
+- **适用边界**　该修复只覆盖已提交SQLite事件与单进程deque之间的已知竞态，未验证多机部署、高并发写入吞吐或跨文件原子事务。
