@@ -1,0 +1,270 @@
+"""One-shot, fail-closed advisor planning service.
+
+The service is an internal boundary between a trusted Goal host and the
+existing :class:`AdvisorIntentPlanner`.  It sends one prose-to-JSON request,
+classifies the normalized response, and only then produces bounded engineer
+bundles.  It never executes tools, retries a refusal or persists raw output.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from ..contracts import ModelRequestContext, ModelResponse, PromptProfile
+from ..errors import ModelErrorKind, ModelRequestError, ModelResponseErrorKind
+from ..goal import GoalContractBundle
+from .intent_planner import AdvisorIntentPlanner, AdvisorPlanError
+
+
+_REFUSAL = ModelResponseErrorKind.MODEL_REFUSAL.value
+_FILTER = ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value
+_INCOMPLETE = ModelResponseErrorKind.INCOMPLETE_REASONING.value
+_INCOMPLETE_REQUEST = ModelErrorKind.INCOMPLETE_RESPONSE.value
+_DEADLINE_REQUEST = ModelErrorKind.DEADLINE_EXCEEDED.value
+_BUDGET_REQUEST = ModelErrorKind.BUDGET_EXCEEDED.value
+
+_DEFAULT_SYSTEM_PROMPT = (
+    "你是受控的技术顾问。请只根据宿主提供的目标、授权范围和验收条件，"
+    "输出符合 output_contract 的 JSON。不要调用工具，不要扩大授权范围，"
+    "无法形成完整计划时直接返回空响应。"
+)
+
+
+@dataclass(frozen=True)
+class AdvisorPlanResult:
+    """A safe projection of one advisor attempt.
+
+    ``bundles`` contain only the planner's already bounded engineer contracts.
+    The model's response text is intentionally absent.  ``response_sha256``
+    allows an external evidence store to correlate a separately retained,
+    access-controlled response without putting that response in Goal state.
+    """
+
+    accepted: bool
+    classification: str
+    bundles: tuple[GoalContractBundle, ...] = ()
+    prompt_profile: PromptProfile | None = None
+    model: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    duration_seconds: float | None = None
+    response_sha256: str = ""
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.accepted) is not bool:
+            raise TypeError("accepted must be a boolean")
+        if not isinstance(self.classification, str) or not self.classification.strip():
+            raise TypeError("classification must be non-empty text")
+        if not isinstance(self.bundles, tuple) or any(
+                not isinstance(item, GoalContractBundle) for item in self.bundles):
+            raise TypeError("bundles must be a tuple of GoalContractBundle")
+        if not self.accepted and self.bundles:
+            raise ValueError("failed advisor result cannot contain bundles")
+        if self.accepted and not self.bundles:
+            raise ValueError("accepted advisor result must contain bundles")
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return metadata and sparse bundles, never the raw model response."""
+        return {
+            "accepted": self.accepted,
+            "classification": self.classification,
+            "bundles": [item.engineer_projection() for item in self.bundles],
+            "prompt_profile": (None if self.prompt_profile is None
+                                else self.prompt_profile.to_dict()),
+            "model": self.model,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "duration_seconds": self.duration_seconds,
+            "response_sha256": self.response_sha256,
+            "reason": self.reason,
+        }
+
+
+class AdvisorPlanService:
+    """Call one model adapter and convert its plan through the strict planner."""
+
+    def __init__(self, adapter: Any, prompt_profile: PromptProfile) -> None:
+        self.adapter = adapter
+        self.prompt_profile = prompt_profile
+
+    @staticmethod
+    def _request_payload(
+            *, goal_id: str, generation: int, objective: str, acceptance: str,
+            prohibitions: Sequence[str], authorized_tools: Sequence[str],
+            authorized_paths: Sequence[str], report_schema: str) -> str:
+        payload = {
+            "schema_version": 1,
+            "goal_id": goal_id,
+            "generation": generation,
+            "objective": objective,
+            "acceptance": acceptance,
+            "prohibitions": list(prohibitions),
+            "authorized_tools": list(authorized_tools),
+            "authorized_paths": list(authorized_paths),
+            "report_schema": report_schema,
+            "output_contract": {
+                "schema_version": 1,
+                "goal_id": goal_id,
+                "generation": generation,
+                "steps": "array of 1-8 exact step objects",
+                "step_fields": [
+                    "task_id", "step_id", "objective", "authorization_scope",
+                    "prohibitions", "acceptance", "tool_allowlist",
+                    "path_allowlist", "acceptance_rubric", "required_evidence",
+                    "report_schema",
+                ],
+            },
+        }
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    @staticmethod
+    def _hash_text(response: Any) -> str:
+        text = getattr(response, "text", "")
+        if not isinstance(text, str):
+            return ""
+        return sha256(text.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _tokens(value: Any) -> int | None:
+        return value if type(value) is int and value >= 0 else None
+
+    def _failure(
+            self, classification: str, *, started: float, response: Any = None,
+            reason: str = "", input_tokens: int | None = None,
+            output_tokens: int | None = None,
+            profile: PromptProfile | None = None) -> AdvisorPlanResult:
+        return AdvisorPlanResult(
+            accepted=False,
+            classification=classification,
+            prompt_profile=(profile if isinstance(profile, PromptProfile)
+                            else (self.prompt_profile
+                                  if isinstance(self.prompt_profile, PromptProfile)
+                                  else None)),
+            model=str(getattr(self.adapter, "model", "") or ""),
+            input_tokens=self._tokens(input_tokens if input_tokens is not None
+                                      else getattr(response, "input_tokens", None)),
+            output_tokens=self._tokens(output_tokens if output_tokens is not None
+                                       else getattr(response, "output_tokens", None)),
+            duration_seconds=round(max(0.0, time.monotonic() - started), 3),
+            response_sha256=self._hash_text(response),
+            reason=reason,
+        )
+
+    @staticmethod
+    def _request_error_classification(exc: ModelRequestError) -> tuple[str, str]:
+        """Map normalized transport errors without exposing provider text."""
+        kind = getattr(exc, "kind", "")
+        value = getattr(kind, "value", kind)
+        value = str(value or "").strip().lower()
+        if value == _INCOMPLETE_REQUEST:
+            return "INCOMPLETE_REASONING", "plan_incomplete"
+        if value in {_DEADLINE_REQUEST, _BUDGET_REQUEST}:
+            return "TRANSPORT_ERROR", value
+        return "TRANSPORT_ERROR", "model request failed"
+
+    def plan(
+            self, *, goal_id: str, parent_intent_hash: str, generation: int,
+            authorized_tools: Sequence[str], authorized_paths: Sequence[str],
+            report_schema: str, objective: str, acceptance: str,
+            prompt_profile: PromptProfile | None = None,
+            system_prompt: str | None = None, prohibitions: Sequence[str] = (),
+            max_output_tokens: int | None = None,
+            cancel_event: Any | None = None, deadline: float | None = None,
+    ) -> AdvisorPlanResult:
+        """Generate and validate one plan.  All failures return zero bundles."""
+        started = time.monotonic()
+        profile = prompt_profile if prompt_profile is not None else self.prompt_profile
+        model = str(getattr(self.adapter, "model", "") or "")
+        if (not isinstance(profile, PromptProfile) or
+                not callable(getattr(self.adapter, "complete_with_context", None)) or
+                not model or profile.model_id != model):
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 reason="adapter and PromptProfile model identity mismatch",
+                                 profile=profile)
+        if system_prompt is None:
+            system_prompt = _DEFAULT_SYSTEM_PROMPT
+        if not isinstance(system_prompt, str) or not system_prompt.strip():
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 reason="system_prompt must be non-empty", profile=profile)
+        try:
+            planner = AdvisorIntentPlanner(
+                goal_id=goal_id, parent_intent_hash=parent_intent_hash,
+                generation=generation, authorized_tools=authorized_tools,
+                authorized_paths=authorized_paths, report_schema=report_schema,
+            )
+            user_content = self._request_payload(
+                goal_id=goal_id, generation=generation, objective=objective,
+                acceptance=acceptance, prohibitions=prohibitions,
+                authorized_tools=authorized_tools, authorized_paths=authorized_paths,
+                report_schema=report_schema,
+            )
+        except (AdvisorPlanError, TypeError, ValueError, KeyError):
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 reason="host planning contract is invalid", profile=profile)
+        request_context = ModelRequestContext(
+            cancel_event=cancel_event if cancel_event is not None else threading.Event(),
+            reserve_attempt=None, deadline=deadline,
+            max_output_tokens=max_output_tokens, allow_tool_calls=False,
+        )
+        try:
+            response = self.adapter.complete_with_context(
+                [{"role": "system", "content": system_prompt},
+                 {"role": "user", "content": user_content}],
+                request_context,
+            )
+        except ModelRequestError as exc:
+            classification, reason = self._request_error_classification(exc)
+            return self._failure(
+                classification, started=started, reason=reason,
+                input_tokens=getattr(exc, "input_tokens", None),
+                output_tokens=getattr(exc, "output_tokens", None),
+                profile=profile,
+            )
+        except Exception:
+            return self._failure("TRANSPORT_ERROR", started=started,
+                                 reason="model request failed", profile=profile)
+
+        if not isinstance(response, ModelResponse):
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 response=response, reason="adapter returned invalid response",
+                                 profile=profile)
+        response_kind = (response.error_kind or "").strip()
+        finish_reason = (response.finish_reason or "").strip().lower()
+        if response_kind == _FILTER or finish_reason == "content_filter":
+            return self._failure(_FILTER, started=started, response=response,
+                                 reason=_FILTER, profile=profile)
+        if response_kind == _REFUSAL or response.blocked or finish_reason == "refusal":
+            return self._failure(_REFUSAL, started=started, response=response,
+                                 reason=_REFUSAL, profile=profile)
+        if (response_kind == _INCOMPLETE or response.incomplete or
+                finish_reason in {"length", "max_tokens", "incomplete"} or
+                not response.text.strip()):
+            return self._failure("INCOMPLETE_REASONING", started=started,
+                                 response=response, reason="plan_incomplete", profile=profile)
+        if response.tool_calls:
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 response=response, reason="advisor returned tool calls",
+                                 profile=profile)
+        try:
+            bundles = planner.parse(response.text)
+        except AdvisorPlanError:
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 response=response, reason="advisor plan failed validation",
+                                 profile=profile)
+        return AdvisorPlanResult(
+            accepted=True, classification="accepted", bundles=tuple(bundles),
+            prompt_profile=profile, model=model,
+            input_tokens=self._tokens(response.input_tokens),
+            output_tokens=self._tokens(response.output_tokens),
+            duration_seconds=round(max(0.0, time.monotonic() - started), 3),
+            response_sha256=self._hash_text(response),
+        )
+
+
+__all__ = ["AdvisorPlanResult", "AdvisorPlanService"]

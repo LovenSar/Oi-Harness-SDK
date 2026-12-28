@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+import pytest
+
+from oi_core.contracts import ModelResponse, PromptProfile, ToolCall
+from oi_core.errors import ModelRequestError, ModelResponseErrorKind
+from oi_core.orchestration import AdvisorPlanService
+
+
+PARENT_HASH = "a" * 64
+
+
+def _profile(model: str = "deepseek-v4.1-flash-1214") -> PromptProfile:
+    return PromptProfile(
+        prompt_id="advisor.test",
+        prompt_version="1",
+        model_id=model,
+        task_types=("goal_decomposition",),
+        template_sha256="b" * 64,
+    )
+
+
+def _plan() -> dict:
+    return {
+        "schema_version": 1,
+        "goal_id": "goal-1",
+        "generation": 2,
+        "steps": [{
+            "task_id": "goal-1:step-1",
+            "step_id": "step-1",
+            "objective": "读取一个授权文件",
+            "authorization_scope": ["src/a.txt"],
+            "prohibitions": ["不得读取其他路径"],
+            "acceptance": "返回文件内容和工具证据",
+            "tool_allowlist": ["read_file"],
+            "path_allowlist": ["src/a.txt"],
+            "acceptance_rubric": [{
+                "rubric_id": "content",
+                "pass_condition": "工具成功返回文件内容",
+                "required_evidence": ["tool_success:read_file"],
+                "rubric_version": 1,
+            }],
+            "required_evidence": ["tool_success:read_file"],
+            "report_schema": "oi.engineer.report.v1",
+        }],
+    }
+
+
+class _FakeAdapter:
+    def __init__(self, response=None, error: Exception | None = None):
+        self.model = "deepseek-v4.1-flash-1214"
+        self.response = response
+        self.error = error
+        self.calls: list[tuple[list[dict], object]] = []
+
+    def complete_with_context(self, messages, request_context):
+        self.calls.append((list(messages), request_context))
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+def _service(adapter: _FakeAdapter) -> AdvisorPlanService:
+    return AdvisorPlanService(adapter, _profile())
+
+
+def _run(service: AdvisorPlanService, **overrides):
+    args = {
+        "goal_id": "goal-1",
+        "parent_intent_hash": PARENT_HASH,
+        "generation": 2,
+        "authorized_tools": ("read_file",),
+        "authorized_paths": ("src/a.txt",),
+        "report_schema": "oi.engineer.report.v1",
+        "objective": "把大目标拆成一个文件闭环",
+        "acceptance": "得到一个受限的工程师计划",
+        "system_prompt": "只输出计划JSON",
+    }
+    args.update(overrides)
+    return service.plan(**args)
+
+
+def test_advisor_service_returns_bounded_bundle_and_disables_tools():
+    raw = json.dumps(_plan(), ensure_ascii=False, indent=2)
+    adapter = _FakeAdapter(ModelResponse(
+        text=raw, input_tokens=11, output_tokens=23, finish_reason="stop"))
+    cancel_event = threading.Event()
+    result = _run(_service(adapter), cancel_event=cancel_event,
+                  deadline=time.monotonic() + 10, max_output_tokens=512)
+
+    assert result.accepted is True
+    assert result.classification == "accepted"
+    assert len(result.bundles) == 1
+    assert result.bundles[0].engineer_envelope.path_allowlist == ("src/a.txt",)
+    assert result.input_tokens == 11
+    assert result.output_tokens == 23
+    assert len(result.response_sha256) == 64
+    assert len(adapter.calls) == 1
+    messages, context = adapter.calls[0]
+    assert messages[0]["role"] == "system"
+    assert json.loads(messages[1]["content"])["authorized_paths"] == ["src/a.txt"]
+    assert context.allow_tool_calls is False
+    assert context.cancel_event is cancel_event
+    assert context.max_output_tokens == 512
+    assert context.deadline is not None
+    assert raw not in json.dumps(result.to_dict(), ensure_ascii=False)
+
+
+@pytest.mark.parametrize(("error_kind", "expected"), [
+    (ModelResponseErrorKind.MODEL_REFUSAL.value, "MODEL_REFUSAL"),
+    (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value, "PROVIDER_CONTENT_FILTER"),
+])
+def test_advisor_service_preserves_refusal_and_provider_filter(error_kind, expected):
+    adapter = _FakeAdapter(ModelResponse(
+        text="blocked response", error_kind=error_kind, finish_reason="stop"))
+    result = _run(_service(adapter))
+
+    assert result.accepted is False
+    assert result.classification == expected
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1
+
+
+def test_advisor_service_classifies_incomplete_plan_without_retry():
+    adapter = _FakeAdapter(ModelResponse(
+        text='{"schema_version": 1', incomplete=True, finish_reason="length"))
+    result = _run(_service(adapter))
+
+    assert result.classification == "INCOMPLETE_REASONING"
+    assert result.reason == "plan_incomplete"
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1
+
+
+def test_advisor_service_classifies_transport_error_without_retry():
+    adapter = _FakeAdapter(error=ModelRequestError("connection failed"))
+    result = _run(_service(adapter))
+
+    assert result.classification == "TRANSPORT_ERROR"
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1
+
+
+def test_advisor_service_rejects_invalid_plan_and_model_profile_before_execution():
+    invalid = _FakeAdapter(ModelResponse(text="{}"))
+    invalid_result = _run(_service(invalid))
+    assert invalid_result.classification == "ADVISOR_PLAN_INVALID"
+    assert invalid_result.bundles == ()
+    assert len(invalid.calls) == 1
+
+    mismatch = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+    mismatch_result = _run(
+        AdvisorPlanService(mismatch, _profile("other-model")))
+    assert mismatch_result.classification == "ADVISOR_PLAN_INVALID"
+    assert mismatch_result.bundles == ()
+    assert mismatch.calls == []
+
+
+def test_advisor_service_does_not_execute_tool_calls_from_adapter():
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_plan()),
+        tool_calls=(ToolCall(id="call-1", name="read_file", arguments={}),),
+        input_tokens=1, output_tokens=1, finish_reason="tool_calls"))
+    result = _run(_service(adapter))
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1

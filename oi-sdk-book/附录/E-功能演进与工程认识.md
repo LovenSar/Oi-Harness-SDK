@@ -1304,3 +1304,13 @@
 - **设计决策**　授权范围必须是本步骤路径白名单的子集，所有列表最多128项且单项最多1024字符。这样顾问可以缩小闭环，不能用文字把闭环扩大。
 - **消融证据**　未加该门时，`authorization_scope=[src/a.txt,src/b.txt]`而`path_allowlist=[src/a.txt]`可以构造Bundle。加入后同一夹具在装配前拒绝，原有通过、越权工具、越权路径和错误代次测试仍保持通过。
 - **适用边界**　这是Planner输入契约的收紧，不替代运行时工具/path强制，也不让模型获得新的授权。HTTP接入和真实SVIP顾问拆分仍未接线。
+
+### 2026-12-28　顾问计划请求能否在进入Web前形成一个安全内部边界
+
+定位　[AdvisorPlanService](../../harness/src/oi_core/orchestration/advisor_service.py) · [顾问服务回归](../../harness/verification/tests/test_orchestration_advisor_service.py) · [AdvisorIntentPlanner](../../harness/src/oi_core/orchestration/intent_planner.py)
+
+- **原始问题**　Planner已经能严格校验计划，但此前没有一个受控的模型请求边界把PromptProfile、请求取消、截止时间、输出Token预算和响应分类接到Planner。直接在Web入口调用模型会混淆模型拒答、Provider过滤、计划截断和计划字段错误，也可能把原始响应写进Goal状态。
+- **复用与位置取舍**　复用现有`OpenAIChatAdapter.complete_with_context`、`ModelRequestContext`、`ModelResponse`、`PromptProfile`和`AdvisorIntentPlanner`。新增服务放在`oi_core/orchestration`，只负责一次顾问请求和安全投影，不接公开HTTP、不创建第二个循环、不执行工具、不保存raw response。
+- **设计决策**　宿主提供Goal标识、父Intent哈希、代次、工具/路径白名单、报告格式、目标、验收条件和系统提示。服务校验PromptProfile的`model_id`必须与适配器模型一致，固定`allow_tool_calls=False`，透传取消、deadline和`max_output_tokens`。响应按`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、`TRANSPORT_ERROR`和`ADVISOR_PLAN_INVALID`分类，拒答或Provider过滤不自动重试换模型。只有通过Planner的完整计划才返回Bundle，结果仅保留Bundle、PromptProfile、模型、Token、耗时和响应SHA-256。
+- **消融证据**　不经过服务时，调用方可以绕过`allow_tool_calls`或把模型原文混入结果；保留服务后成功夹具只调用适配器一次并强制关闭工具调用，拒答、过滤、截断、传输异常、模型档案不匹配和非法JSON均返回空Bundle。服务、Planner与Commander定向回归共22项通过。
+- **适用边界**　当前只提供内部同步调用接口，尚未接入Web API/SSE、真实SVIP顾问自动拆分、持久化计划账本、结构化输出供应商约束或多工程师调度。响应SHA只能用于外部受控证据关联，不能证明Provider内部缓存可跨模型迁移。
