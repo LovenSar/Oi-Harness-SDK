@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from oi_core.contracts import ToolCall, ToolResult
+from oi_core.contracts import PromptProfile, ToolCall, ToolResult
 from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryRubric,
@@ -46,12 +46,44 @@ def make_envelope(**overrides):
     return EngineerTaskEnvelope(**values)
 
 
+def make_prompt_profile(model_id="gpt-6.3-astra"):
+    return PromptProfile(
+        prompt_id="engineer.authorization_first",
+        prompt_version="1",
+        model_id=model_id,
+        task_types=("goal_engineer",),
+        template_sha256="c" * 64,
+    )
+
+
 class EngineerEnvelopeTests(unittest.TestCase):
     def test_round_trip_and_hash(self):
         envelope = make_envelope()
         restored = EngineerTaskEnvelope.from_dict(envelope.to_dict())
         self.assertEqual(restored, envelope)
         self.assertEqual(len(envelope.envelope_hash), 64)
+
+    def test_prompt_profile_is_bound_to_hash_and_request_metadata(self):
+        plain = make_envelope()
+        profiled = make_envelope(prompt_profile=make_prompt_profile())
+        self.assertNotEqual(profiled.envelope_hash, plain.envelope_hash)
+        restored = EngineerTaskEnvelope.from_dict(profiled.to_dict())
+        self.assertEqual(restored, profiled)
+        request = engineer_subagent_request(profiled)
+        self.assertEqual(
+            request.metadata["prompt_profile"]["model_id"], "gpt-6.3-astra")
+
+    def test_prompt_profile_tamper_is_rejected_by_envelope_hash(self):
+        payload = make_envelope(prompt_profile=make_prompt_profile()).to_dict()
+        payload["prompt_profile"]["prompt_version"] = "2"
+        with self.assertRaises(EngineerEnvelopeError):
+            EngineerTaskEnvelope.from_dict(payload)
+
+    def test_legacy_envelope_without_prompt_profile_remains_readable(self):
+        payload = make_envelope().to_dict()
+        self.assertNotIn("prompt_profile", payload)
+        restored = EngineerTaskEnvelope.from_dict(payload)
+        self.assertIsNone(restored.prompt_profile)
 
     def test_engineer_only_receives_allowlisted_contract(self):
         payload = make_envelope().to_dict()

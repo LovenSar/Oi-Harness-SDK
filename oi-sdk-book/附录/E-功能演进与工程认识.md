@@ -1517,3 +1517,13 @@
 - **设计决策**　`wait`每次先读取外部高水位，随后按100毫秒上限等待并重复增量读取。读取失败保留store连接，允许后续轮询恢复；已存在或倒退序号跳过，避免重复投递和序号回退。
 - **消融证据**　加入前，两个独立SQLite连接的reader Hub在writer发布后返回空事件；加入后，reader在0.5秒预算内拿到连续序号1、2，真实HTTP SSE夹具也收到另一连接提交的`goal_checkpoint`。EventHub与SSE相关回归20项通过。
 - **适用边界**　这是SQLite共享账本上的短轮询可见性，不是跨进程推送广播。轮询延迟受100毫秒上限和SQLite读取可用性影响，仍未证明高并发下的吞吐或多机部署语义。
+
+### 2026-12-28　工程师模型专属Prompt身份能否进入执行契约
+
+定位　`harness/src/oi_core/engineer_envelope.py`的`EngineerTaskEnvelope`与`engineer_subagent_request` · `harness/tools/web_chat/subagents.py`的目标模型校验 · [工程师契约回归](../../harness/verification/tests/test_engineer_envelope.py) · [Web子代理回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　顾问侧已有`PromptProfile`，工程师Envelope和子代理回执却没有记录工程师使用的Prompt身份。这样即使模型切换成功，也无法从任务哈希和运行事件复算`prompt_id`、版本、模板哈希及适用模型。
+- **复用与位置取舍**　复用现有`PromptProfile`类型和`EngineerTaskEnvelope` canonical哈希，把可选的`prompt_profile`放在Envelope边界。旧Envelope没有该字段时继续按旧canonical内容读取，避免另造注册表、缓存或完整Prompt注入工程师。
+- **设计决策**　带profile的Envelope把完整身份写入canonical哈希和子代理请求metadata，启动与回执事件只传播这组身份字段。若profile缺失、被篡改，或其`model_id`与受信任`ContextHandoff.target_model_id`不一致，子代理目标模型解析直接fail-closed。旧单Bundle仍可运行，但不宣称具备专属Prompt可追溯性。
+- **消融证据**　新增profile往返、哈希篡改、旧Envelope兼容和目标模型不匹配用例，工程师Envelope与Web子代理定向回归58项通过。去掉profile绑定时，metadata可被替换而不影响Envelope哈希，模型身份无法审计。
+- **适用边界**　当前只绑定Prompt身份并记录其哈希，没有实现Provider内部KV Cache迁移，也没有根据profile自动加载不同模板。真实SVIP工程师A/B仍需在固定任务和预算下单独验证。

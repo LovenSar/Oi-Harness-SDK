@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from .contracts import ToolCall, ToolResult
+from .contracts import PromptProfile, ToolCall, ToolResult
 from .file_versions import resolve_workspace_path
 from .intent_contract import IntentSlice
 
@@ -96,6 +96,9 @@ class EngineerTaskEnvelope:
     report_schema: str
     schema_version: int = 1
     envelope_hash: str = ""
+    # Optional for legacy envelopes. New advisor-produced envelopes can bind
+    # the engineer to a versioned model-specific prompt identity.
+    prompt_profile: PromptProfile | None = None
 
     def __post_init__(self) -> None:
         _text("task_id", self.task_id)
@@ -117,6 +120,9 @@ class EngineerTaskEnvelope:
         _text("report_schema", self.report_schema)
         if type(self.schema_version) is not int or self.schema_version != 1:
             raise EngineerEnvelopeError("unsupported envelope schema version")
+        if (self.prompt_profile is not None
+                and not isinstance(self.prompt_profile, PromptProfile)):
+            raise EngineerEnvelopeError("prompt_profile must be a PromptProfile or None")
         if self.intent_slice.parent_goal_id != self.goal_id:
             raise EngineerEnvelopeError("intent_slice parent_goal_id must match goal_id")
         if self.intent_slice.generation != self.generation:
@@ -129,7 +135,7 @@ class EngineerTaskEnvelope:
             object.__setattr__(self, "envelope_hash", expected)
 
     def _canonical_payload(self) -> dict[str, Any]:
-        return {
+        payload = {
             "task_id": self.task_id,
             "goal_id": self.goal_id,
             "generation": self.generation,
@@ -141,6 +147,9 @@ class EngineerTaskEnvelope:
             "report_schema": self.report_schema,
             "schema_version": self.schema_version,
         }
+        if self.prompt_profile is not None:
+            payload["prompt_profile"] = self.prompt_profile.to_dict()
+        return payload
 
     def _digest(self) -> str:
         data = json.dumps(
@@ -158,7 +167,8 @@ class EngineerTaskEnvelope:
         if not isinstance(value, Mapping):
             raise EngineerEnvelopeError("engineer task envelope must be an object")
         expected = set(cls.__dataclass_fields__)
-        if set(value) != expected:
+        legacy = expected - {"prompt_profile"}
+        if set(value) != expected and set(value) != legacy:
             raise EngineerEnvelopeError("engineer task envelope fields do not match its contract")
         intent = IntentSlice.from_dict(value["intent_slice"])
         rubric = value["acceptance_rubric"]
@@ -169,6 +179,13 @@ class EngineerTaskEnvelope:
             if not isinstance(items, (list, tuple)):
                 raise EngineerEnvelopeError(f"{name} must be an array")
             return tuple(items)
+        raw_profile = value.get("prompt_profile")
+        profile = None
+        if raw_profile is not None:
+            try:
+                profile = PromptProfile.from_dict(raw_profile)
+            except Exception as exc:
+                raise EngineerEnvelopeError("prompt_profile is invalid") from exc
         return cls(
             task_id=value["task_id"], goal_id=value["goal_id"], generation=value["generation"],
             intent_slice=intent,
@@ -177,6 +194,7 @@ class EngineerTaskEnvelope:
             acceptance_rubric=tuple(BinaryRubric.from_dict(item) for item in rubric),
             required_evidence=sequence("required_evidence"),
             report_schema=value["report_schema"], envelope_hash=value["envelope_hash"],
+            prompt_profile=profile,
         )
 
 
@@ -410,6 +428,16 @@ def engineer_subagent_request(envelope: EngineerTaskEnvelope, *, max_turns: int 
     if not isinstance(envelope, EngineerTaskEnvelope):
         raise EngineerEnvelopeError("envelope must be an EngineerTaskEnvelope")
     from .tasks.subagent import SubagentRequest
+    metadata = {
+        "goal_id": envelope.goal_id,
+        "generation": envelope.generation,
+        "envelope_hash": envelope.envelope_hash,
+        "tool_allowlist": list(envelope.tool_allowlist),
+        "path_allowlist": list(envelope.path_allowlist),
+        "report_schema": envelope.report_schema,
+    }
+    if envelope.prompt_profile is not None:
+        metadata["prompt_profile"] = envelope.prompt_profile.to_dict()
     return SubagentRequest(
         task=json.dumps(envelope.intent_slice.sparse_projection(),
                         ensure_ascii=False, sort_keys=True),
@@ -418,14 +446,7 @@ def engineer_subagent_request(envelope: EngineerTaskEnvelope, *, max_turns: int 
         max_request_attempts=max_request_attempts,
         max_model_tokens=max_model_tokens,
         role="engineer",
-        metadata={
-            "goal_id": envelope.goal_id,
-            "generation": envelope.generation,
-            "envelope_hash": envelope.envelope_hash,
-            "tool_allowlist": list(envelope.tool_allowlist),
-            "path_allowlist": list(envelope.path_allowlist),
-            "report_schema": envelope.report_schema,
-        },
+        metadata=metadata,
     )
 
 

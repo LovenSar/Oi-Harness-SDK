@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -19,9 +20,11 @@ from harness.tools.web_chat.subagents import WebSubagentBridge
 from harness.tools.web_chat.subagents import _trusted_engineer_target_model
 from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import RunResult, RunStatus, ToolCall
+from oi_core.contracts import PromptProfile, RunResult, RunStatus, ToolCall
 from oi_core.context_handoff import ContextHandoff
-from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.engineer_envelope import (
+    BinaryRubric, EngineerTaskEnvelope, engineer_subagent_request,
+)
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks import ChildRuntime
@@ -179,6 +182,29 @@ def test_control_plane_engineer_dispatch_derives_bound_metadata_and_target_model
         assert _trusted_engineer_target_model(session, request) == "gpt-6.3-astra"
     finally:
         bridge.finish_run()
+
+
+def test_engineer_prompt_profile_model_mismatch_fails_closed():
+    base = _engineer_bundle()
+    wrong_profile = PromptProfile(
+        prompt_id="engineer.authorization_first", prompt_version="1",
+        model_id="gpt-6.3-fable", task_types=("goal_engineer",),
+        template_sha256="c" * 64,
+    )
+    envelope = replace(base.engineer_envelope, envelope_hash="",
+                       prompt_profile=wrong_profile)
+    bundle = GoalContractBundle(base.intent_slice, envelope, base.context_handoff)
+    session = _Session()
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+    request = engineer_subagent_request(envelope)
+    with pytest.raises(ValueError, match="does not match handoff"):
+        _trusted_engineer_target_model(session, request)
+    missing_profile = dict(request.metadata)
+    missing_profile.pop("prompt_profile")
+    with pytest.raises(ValueError, match="does not match envelope"):
+        _trusted_engineer_target_model(
+            session, replace(request, metadata=missing_profile))
 
 
 def test_control_plane_engineer_dispatch_rejects_unbound_or_unbudgeted_request():

@@ -111,6 +111,28 @@ def _trusted_engineer_target_model(session: Any,
         return None
     handoff = getattr(matched[0], "context_handoff", None)
     target_model = str(getattr(handoff, "target_model_id", "") or "").strip()
+    raw_profile = metadata.get("prompt_profile")
+    bound_profile = getattr(
+        getattr(matched[0], "engineer_envelope", None), "prompt_profile", None
+    )
+    if bound_profile is not None:
+        expected_profile = bound_profile.to_dict()
+        if not isinstance(raw_profile, Mapping) or dict(raw_profile) != expected_profile:
+            raise ValueError("engineer prompt_profile does not match envelope")
+    elif raw_profile is not None:
+        raise ValueError("engineer prompt_profile is not bound to envelope")
+    if raw_profile is not None:
+        if not isinstance(raw_profile, Mapping):
+            raise ValueError("engineer prompt_profile must be an object")
+        profile_model = str(raw_profile.get("model_id") or "").strip()
+        if not profile_model:
+            raise ValueError("engineer prompt_profile must declare model_id")
+        if not target_model:
+            raise ValueError(
+                "engineer prompt_profile requires a trusted target model handoff"
+            )
+        if profile_model != target_model:
+            raise ValueError("engineer prompt_profile model does not match handoff")
     return target_model or None
 
 SUBAGENT_TOOL_SPEC = ToolSpec(
@@ -319,6 +341,7 @@ class WebSubagentBridge:
             record = self.records.setdefault(
                 receipt.child_id, {"child_id": receipt.child_id})
             publish = not record.get("receipt_published", False)
+            prompt_profile = record.get("prompt_profile")
             record.update({
                 "status": receipt.status, "turns": receipt.turns,
                 "usage": dict(receipt.usage or {}),
@@ -330,7 +353,9 @@ class WebSubagentBridge:
                 "subagent_receipt", child_id=receipt.child_id,
                 status=receipt.status, turns=receipt.turns,
                 usage=dict(receipt.usage or {}),
-                summary=receipt.summary[:500], run_id=receipt.run_id)
+                summary=receipt.summary[:500], run_id=receipt.run_id,
+                **({"prompt_profile": prompt_profile}
+                   if isinstance(prompt_profile, Mapping) else {}))
 
     def _record_failure(self, child_id: str, error: BaseException) -> None:
         text = f"{type(error).__name__}: {error}"[:1000]
@@ -367,13 +392,25 @@ class WebSubagentBridge:
             if self.session.cancel_event.is_set():
                 raise RuntimeError("parent run is cancelling")
             with self._lock:
+                raw_profile = (
+                    request.metadata.get("prompt_profile")
+                    if isinstance(request.metadata, Mapping)
+                    else None
+                )
+                prompt_profile = (
+                    dict(raw_profile) if isinstance(raw_profile, Mapping) else None
+                )
                 self.records[child_id] = {
                     "child_id": child_id, "task": request.task,
                     "status": "running", "turns": 0, "usage": {},
                     "summary": "", "events": 0,
+                    **({"prompt_profile": prompt_profile}
+                       if prompt_profile is not None else {}),
                 }
                 self.session.hub.publish("subagent_started", child_id=child_id,
-                                         task=request.task[:500])
+                                         task=request.task[:500],
+                                         **({"prompt_profile": prompt_profile}
+                                            if prompt_profile is not None else {}))
                 try:
                     future = dispatcher.dispatch_async(effective)
                 except Exception as exc:
