@@ -429,7 +429,7 @@ class GoalWebContractTests(unittest.TestCase):
         session = _RecordingSession()
         bridge = WebGoalTaskAdapter(
             session, goal_id="goal-web", prompt="engineer prompt",
-            contract_bundle=bundle)
+            first_beat=False, contract_bundle=bundle)
         bridge.build_runtime(engineer_context='{"task_id":"task-web"}')
         routed = session.runtime_kwargs.get("adapter")
         self.assertIsInstance(routed, OpenAIChatAdapter)
@@ -438,6 +438,52 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(routed.api_key, parent.api_key)
         self.assertEqual(routed.output_token_limit, parent.output_token_limit)
         self.assertEqual(parent.model, "deepseek-v4.1-flash-1214")
+
+    def test_context_handoff_keeps_source_model_on_first_beat(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-source-first",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="gpt-6.3-astra",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="e" * 64,
+            handoff_mode="sparse_projection",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="source beat routing",
+        )
+        bundle = GoalContractBundle(base.intent_slice, base.engineer_envelope, handoff)
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1",
+            model="deepseek-v4.1-flash-1214",
+            api_key="test-only-placeholder",
+            stream=False,
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+            adapter = parent
+
+            def _runtime(self, messages, **kwargs):
+                self.runtime_kwargs = kwargs
+                return type("Runtime", (), {"run_id": "run-source"})()
+
+        session = _RecordingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=bundle)
+        bridge.build_runtime(engineer_context='{"task_id":"task-web"}')
+        self.assertNotIn("adapter", session.runtime_kwargs)
 
     def test_context_handoff_does_not_rebuild_same_model_or_unbound_runtime(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter

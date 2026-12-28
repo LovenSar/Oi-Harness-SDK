@@ -242,6 +242,25 @@ def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
     assert restarted.spec.contract_bundle.context_handoff == handoff
 
 
+def test_context_compaction_accepts_runtime_original_estimate_field(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    payload = {
+        "original_estimated_request_tokens": 900,
+        "original_message_count": 4,
+        "compacted_message_count": 3,
+        "context_window_tokens": 1000,
+        "summary_sha256": "d" * 64,
+    }
+    controller = GoalController(
+        tmp_path / "handoff-runtime-shape.json", _spec(contract_bundle=bundle),
+        _CompactionAdapter(payload),
+    )
+    result = controller.run()
+    assert result["status"] == "paused"
+    assert controller.spec.contract_bundle.context_handoff.handoff_mode == "replay_prefix"
+    assert controller.spec.contract_bundle.context_handoff.observed_ratio == 0.9
+
+
 def test_context_handoff_stops_runtime_with_cancel_and_interrupt(tmp_path: Path):
     model = _InterruptingModel()
     cancel_event = threading.Event()

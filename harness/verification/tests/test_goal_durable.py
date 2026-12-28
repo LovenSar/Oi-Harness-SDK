@@ -4,17 +4,23 @@ from __future__ import annotations
 import json
 import multiprocessing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from oi_core import (
+    ContextHandoff,
     DurableGoalRunner,
+    GoalContractBundle,
     GoalController,
     GoalDecision,
     GoalSpec,
     SQLiteRuntimeStore,
 )
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
+from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.goal_durable import _GoalTaskBridge
+from oi_core.intent_contract import IntentSlice
 from oi_core.policy import CapabilityPolicy, PolicyRequest
 from adapters.ctf.tools import CTF_TOOL_SPECS
 
@@ -36,6 +42,40 @@ class _Runtime:
     def run(self) -> str:
         self.run_count += 1
         return self.value
+
+
+class _CompactingRuntime:
+    def __init__(self, payload) -> None:
+        self.payload = payload
+        self.listeners = []
+        self.remove_count = 0
+        self.model = None
+
+    def add_event_listener(self, listener) -> None:
+        self.listeners.append(listener)
+
+    def remove_event_listener(self, listener) -> bool:
+        self.listeners.remove(listener)
+        self.remove_count += 1
+        return True
+
+    def run(self) -> str:
+        event = SimpleNamespace(kind="context_compacted", payload=self.payload)
+        for listener in tuple(self.listeners):
+            listener(event)
+        return "compacted"
+
+
+class _NoListenerRuntime:
+    pass
+
+
+class _RaisingListenerRuntime:
+    def add_event_listener(self, listener) -> None:
+        raise RuntimeError("synthetic listener failure")
+
+    def remove_event_listener(self, listener) -> bool:
+        return True
 
 
 class _ExhaustedRuntime:
@@ -71,6 +111,70 @@ class _Adapter:
 
     def handle_skip(self):
         return self.decisions.pop(0)
+
+
+class _CompactingDurableAdapter:
+    def __init__(self, payload) -> None:
+        self.payload = payload
+        self.runtime = None
+        self.engineer_context = None
+        self.handle_result_calls = 0
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None, resume_plan=None,
+                      request_budget=None):
+        self.engineer_context = engineer_context
+        self.runtime = _CompactingRuntime(self.payload)
+        return self.runtime
+
+    def handle_result(self, result):
+        self.handle_result_calls += 1
+        return GoalDecision(True, "completed", verified=True)
+
+    def handle_skip(self):
+        return GoalDecision(True, "paused", reason="skipped")
+
+
+def _handoff_bundle() -> GoalContractBundle:
+    intent = IntentSlice(
+        intent_id="intent-durable-handoff",
+        parent_goal_id="goal-1",
+        parent_intent_hash="a" * 64,
+        step_id="step-1",
+        objective="只读取授权文件",
+        authorization_scope=("workspace/a.txt",),
+        prohibitions=("read unauthorized paths",),
+        acceptance="file exists",
+        status="active",
+        generation=1,
+    )
+    envelope = EngineerTaskEnvelope(
+        task_id="task-1", goal_id="goal-1", generation=1,
+        intent_slice=intent,
+        tool_allowlist=("read_file",),
+        path_allowlist=("workspace/a.txt",),
+        acceptance_rubric=(BinaryRubric(
+            "exists", "authorized file is readable", ("tool_success",),
+        ),),
+        required_evidence=("tool_success",),
+        report_schema="oi.engineer.report.v1",
+    )
+    handoff = ContextHandoff(
+        handoff_id="handoff-durable",
+        source_provider="svip",
+        source_model_id="deepseek-v4.1-flash-1214",
+        target_provider="svip",
+        target_model_id="gpt-6.3-astra",
+        source_generation=1,
+        sparse_intent_hash=intent.intent_hash,
+        context_digest_sha256="b" * 64,
+        handoff_mode="sparse_projection",
+        context_window_tokens=1000,
+        observed_ratio=0.8,
+        threshold_ratio=0.8,
+        reason="threshold",
+    )
+    return GoalContractBundle(intent, envelope, handoff)
 
 
 class _ExhaustedAdapter(_Adapter):
@@ -214,6 +318,80 @@ def test_two_durable_beats_reuse_task_and_advance_generation(
     assert adapter.build_count == 2
     assert adapter.resume_plans[0] is None
     assert adapter.resume_plans[1] is not None
+
+
+def test_durable_runtime_events_create_and_persist_context_handoff(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    payload = {
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": "c" * 64,
+    }
+    adapter = _CompactingDurableAdapter(payload)
+    bundle = _handoff_bundle()
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    state = controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "paused"
+    assert result["phase"] == "context_handoff"
+    assert result["next_action"] == "takeover"
+    assert state.handoff_id != bundle.handoff_id
+    assert state.phase == "context_handoff"
+    assert state.context_handoff is not None
+    assert state.context_handoff.handoff_mode == "replay_prefix"
+    assert task["status"] == "running"
+    assert adapter.engineer_context is not None
+    assert adapter.handle_result_calls == 0
+    assert adapter.runtime.listeners == []
+    assert adapter.runtime.remove_count == 1
+    assert controller._active_runtime is None
+
+
+def test_durable_runtime_listener_clears_active_runtime_when_next_beat_skips(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(tmp_path, _Adapter([
+        GoalDecision(True, "completed", verified=True),
+    ]))
+    bridge = _GoalTaskBridge(_runner(controller, runtime_store))
+    runtime = _CompactingRuntime({})
+
+    bridge._bind_runtime_listener(runtime)
+    assert controller._active_runtime is runtime
+    bridge._bind_runtime_listener(None)
+
+    assert runtime.listeners == []
+    assert runtime.remove_count == 1
+    assert controller._active_runtime is None
+
+
+@pytest.mark.parametrize("runtime", [_NoListenerRuntime(), _RaisingListenerRuntime()])
+def test_durable_runtime_listener_failure_does_not_leave_active_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, runtime):
+    controller = _controller(tmp_path, _Adapter([
+        GoalDecision(True, "completed", verified=True),
+    ]))
+    bridge = _GoalTaskBridge(_runner(controller, runtime_store))
+
+    if isinstance(runtime, _RaisingListenerRuntime):
+        with pytest.raises(RuntimeError, match="listener registration failed"):
+            bridge._bind_runtime_listener(runtime)
+    else:
+        bridge._bind_runtime_listener(runtime)
+    bridge.cleanup_runtime_listener()
+
+    assert controller._active_runtime is None
+    assert bridge._listener_runtime is None
+    assert bridge._listener_attached is False
 
 
 def test_exhausted_runtime_budget_sets_goal_and_task_status(

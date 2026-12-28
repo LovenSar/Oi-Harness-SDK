@@ -812,8 +812,13 @@ class GoalController:
         if not isinstance(payload, Mapping):
             return
         window = payload.get("context_window_tokens")
-        trigger = payload.get("trigger_estimated_tokens",
-                              payload.get("trigger_tokens"))
+        trigger = payload.get(
+            "trigger_estimated_tokens",
+            payload.get(
+                "trigger_tokens",
+                payload.get("original_estimated_request_tokens"),
+            ),
+        )
         if type(window) is not int or window <= 0 or type(trigger) is not int:
             return
         observed = min(1.0, max(0.0, trigger / window))

@@ -108,6 +108,8 @@ class _GoalTaskBridge(TaskAdapter):
         self._forced_reason = forced_reason
         self._decision: GoalDecision | None = None
         self.runtime: Any = None
+        self._listener_runtime: Any = None
+        self._listener_attached = False
         self.request_budget: Any = None
         self.synthetic = forced_status is not None
         self.stale = False
@@ -306,12 +308,56 @@ class _GoalTaskBridge(TaskAdapter):
             kwargs["request_budget"] = request_budget
         # 不用捕获 TypeError 回退；适配器内部 TypeError 必须进入失败快照。
         self.runtime = self.goal_adapter.build_runtime(**kwargs)
+        self._bind_runtime_listener(self.runtime)
         if self.request_budget is None and self.runtime is not None:
             runtime_budget = getattr(self.runtime, "request_budget", None)
             if runtime_budget is not None:
                 self.request_budget = runtime_budget
                 self.runner.request_budget = runtime_budget
         return self.runtime
+
+    def _bind_runtime_listener(self, runtime: Any) -> None:
+        """让 Durable beat 复用 GoalController 的现有运行时事件边界。"""
+        self._unbind_runtime_listener()
+        self.runtime = runtime
+        if runtime is None:
+            return
+        add_listener = getattr(runtime, "add_event_listener", None)
+        if not callable(add_listener):
+            return
+        try:
+            add_listener(self.controller._on_runtime_event)
+        except Exception:
+            remove_listener = getattr(runtime, "remove_event_listener", None)
+            if callable(remove_listener):
+                try:
+                    remove_listener(self.controller._on_runtime_event)
+                except Exception:
+                    pass
+            raise RuntimeError(
+                "durable Goal runtime event listener registration failed"
+            )
+        self.controller._active_runtime = runtime
+        self._listener_runtime = runtime
+        self._listener_attached = True
+
+    def _unbind_runtime_listener(self) -> None:
+        runtime = self._listener_runtime
+        if runtime is not None and self._listener_attached:
+            remove_listener = getattr(runtime, "remove_event_listener", None)
+            if callable(remove_listener):
+                try:
+                    remove_listener(self.controller._on_runtime_event)
+                except Exception:
+                    pass
+        self._listener_runtime = None
+        self._listener_attached = False
+        if getattr(self.controller, "_active_runtime", None) is runtime:
+            self.controller._active_runtime = None
+
+    def cleanup_runtime_listener(self) -> None:
+        """在一个 TaskDriver work unit 完成后释放临时事件绑定。"""
+        self._unbind_runtime_listener()
 
     @property
     def decision(self) -> GoalDecision | None:
@@ -327,6 +373,17 @@ class _GoalTaskBridge(TaskAdapter):
         )
 
     def handle_result(self, result: Any) -> TurnDecision:
+        if self.controller._handoff_failed:
+            return self._turn_for_decision(GoalDecision(
+                stop=True, status="needs_reconciliation",
+                phase="context_handoff", next_action="recover",
+                reason=self.controller._require_state().reason,
+            ))
+        if self.controller._handoff_triggered:
+            return self._turn_for_decision(GoalDecision(
+                stop=True, status="paused", phase="context_handoff",
+                next_action="takeover", reason="context handoff requires takeover",
+            ))
         decision = self.goal_adapter.handle_result(result)
         if not isinstance(decision, GoalDecision):
             raise TypeError("adapter must return GoalDecision")
@@ -917,6 +974,8 @@ class DurableGoalRunner:
                 outcome = driver.run(resume=driver_resume)
             except Exception:
                 return self._handle_exception()
+            finally:
+                bridge.cleanup_runtime_listener()
             driver_resume = True
 
             if outcome.get("status") == "cancelled":

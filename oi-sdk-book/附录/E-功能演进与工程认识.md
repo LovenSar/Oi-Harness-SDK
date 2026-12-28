@@ -1651,3 +1651,33 @@
 - **新增认识与设计决策**　复用现有durable查询`latest_ui_event_sequence`和`ui_events_after`，在`publish`持有现有condition时、分配本地序号前先调用`_hydrate_external_locked`，让已提交外部事件进入内存deque后再由SQLite分配下一个序号。SSE仍通过100毫秒轮询外部账本，调用方继续使用15秒`wait`截止；不新增事件账本、消息总线、任务循环或跨文件原子事务。
 - **消融证据**　确定性跨连接回归验证reader先看到外部序号1、再发布本地序号2，返回和快照均为`[1,2]`且事件各一次、顺序正确；真实子进程SSE夹具验证连续3个事件的序号`[1,2,3]`、事件ID和payload；现有落盘失败闭锁与同进程连接回归继续通过。
 - **适用边界**　事实是SQLite已提交事件可由现有查询被另一进程的Hub在轮询中导入，推断是本地发布前hydrate可避免已知的序号跳过窗口。高并发发布竞态、多机部署和更广泛的故障注入仍未验证；本步不能声称实现跨文件原子事务。
+
+### 2026-12-28　Durable Goal能否收到真实Runtime的压缩事件
+
+定位　`harness/src/oi_core/goal_durable.py`的`_GoalTaskBridge` · `GoalController._on_runtime_event` · [Durable Goal回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　普通`GoalController.run()`会绑定运行时监听器，但Web入口调用`run_durable()`时由`TaskDriver`直接运行Runtime，`context_compacted`只落入Journal和SSE，未进入Goal控制器。因此真实压缩后不会生成新的Replay handoff，`handoff_confirmed`也无法沿控制面推进。
+- **复用与位置取舍**　复用现有`AgentRuntime.add_event_listener/remove_event_listener`和`GoalController._on_runtime_event`，只在`_GoalTaskBridge`装配一个beat的Runtime时绑定，work unit结束后解绑。没有让`ChatSession._on_event`全局转发，也没有另造事件账本或第二套Goal循环。
+- **设计决策**　绑定期间同步设置`GoalController._active_runtime`，使既有取消和`model.interrupt()`路径有效。压缩事件成功生成handoff后，桥接层不再调用领域`handle_result`，由控制器的`paused/context_handoff`结果驱动Web恢复。没有事件监听接口的旧Runtime保持兼容降级，已有接口但注册失败则闭锁当前Durable beat，避免静默丢失接管事件；解绑是best-effort，不覆盖已落盘的接管状态。
+- **消融证据**　离线Durable夹具发出`original_estimated_request_tokens=900/1000`事件后，Goal状态进入`phase=context_handoff`，生成新的`replay_prefix` handoff，Task仍保持可恢复的`running`，旧结果未被提交；runtime→None的连续装配回归确认监听器和`_active_runtime`均清理。Goal与Durable回归116项、Web Goal回归39项、Web全量回归106项通过，`arch_guard`7/7通过。
+- **适用边界**　真实SVIP已观察到DeepSeek首拍和真实`context_compacted`事件，但在本修复前Goal控制器未收到该事件。修复后的真实DeepSeek→Astra自动接管、目标会话看到的ContextDigest/replay-prefix内容、Provider内部KV Cache复用仍需单独复测，不能把事件链闭合写成完整上下文迁移。
+
+### 2026-12-28　真实SVIP能否完成DeepSeek到Astra的Durable Goal接管
+
+定位　[_temp/real-durable-handoff-v11/journal/events.jsonl](_temp/real-durable-handoff-v11/journal/events.jsonl) · [_temp/real-durable-handoff-v11/journal/goal-state.json](_temp/real-durable-handoff-v11/journal/goal-state.json) · `GoalController`与`_GoalTaskBridge`
+
+- **原始问题**　离线事件链通过后，仍需证明真实Provider的源模型压缩事件能进入Durable Goal，并由控制面启动目标模型，不把模型切换事件误当作上下文接管成功。
+- **消融条件**　同一SVIP环境、同一DeepSeek源模型`deepseek-v4.1-flash-1214`、同一Astra目标模型`gpt-6.3-astra`、同一授权`allowed.txt`、同一工具白名单和同一预算。唯一实现变量是Durable bridge是否绑定现有Runtime事件监听器。
+- **真实证据**　v11的`events.jsonl`记录DeepSeek `model_completed`，随后记录`context_compacted`，`goal-state.json`中的handoff从`handoff-real-durable`变为新Replay handoff，`observed_ratio=0.9163`。Web随后自动启动Astra，Astra两次`model_completed`的`metrics.model`为`gpt-6.3-astra`，其首个`model_started`携带新handoff_id、generation、intent_hash和envelope_hash。最终`goal-state.json`为`phase=verification`、`handoff_confirmed=true`，两代工具调用均为授权的`read_file`。
+- **设计决策**　保留事件监听器绑定和自动接管。该结果证明了控制面事件链、模型切换和绑定确认的真实闭环，但不宣称Provider内部KV Cache跨模型迁移，当前handoff仍是`replay_prefix`，目标会话的完整ContextDigest回放仍需独立验收。
+- **适用边界**　这是单个授权夹具的一次真实SVIP闭环，目标模型最终停在`awaiting_verification`而不是已验证完成。尚未覆盖多工程师并行、进程崩溃恢复、Provider过滤和5次重复统计。
+
+### 2026-12-28　外部提交夹在本地hydrate与append之间时能否保持事件连续
+
+定位　`harness/tools/web_chat/server.py`的`EventHub.publish` · [EventHub跨进程竞态回归](../../harness/verification/tests/test_web_chat.py)
+
+- **原始问题**　本地发布前的hydrate完成后，另一进程可能在durable append期间提交序号1，本地append拿到序号2。若只接受本地返回值，内存事件流会留下序号间隙，外部事件无法在同一次发布路径中进入快照。
+- **复用与位置取舍**　复用现有`_hydrate_external_locked`和SQLite序号，不新增锁、消息总线或第二套账本。仅在发现durable返回序号跨过本地旧尾部时再次hydrate，并复用已导入的候选事件；无法补齐时沿用现有落盘失败闭锁，避免伪造连续序号。
+- **设计决策**　保持单个`Condition`和现有bounded deque语义，外部事件仍由durable查询导入，本地事件仍由原有append返回。该处理只覆盖已提交且可读的SQLite事件，不把跨文件操作宣称为原子事务。
+- **消融证据**　新增确定性竞态夹具先制造外部序号1再返回本地序号2，验证publish返回序号2、快照和wait均为`[1,2]`且无重复；EventHub 13项、Web Chat全量107项（2项跳过、4项子测试）和`arch_guard`7/7通过。
+- **适用边界**　已验证同一SQLite库的双连接、真实双OS进程SSE和该交错窗口。高并发多写者、多机部署、进程崩溃恢复及跨文件原子性仍未验证。

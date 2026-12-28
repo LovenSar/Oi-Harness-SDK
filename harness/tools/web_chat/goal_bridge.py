@@ -41,6 +41,8 @@ class WebGoalTaskAdapter:
 
     def _handoff_adapter(self) -> Any | None:
         """Build a target-model adapter only for a compatible OpenAI parent."""
+        if self._first_beat:
+            return None
         bundle = self.contract_bundle
         handoff = getattr(bundle, "context_handoff", None)
         target_model = str(getattr(handoff, "target_model_id", "") or "").strip()
