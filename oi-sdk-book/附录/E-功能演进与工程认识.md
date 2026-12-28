@@ -1718,3 +1718,12 @@
 - **最小方案**　复用现有压缩历史和`ContextHandoff`，新增可选的`context_digest_text`，上限4096字符，非空时必须与摘要哈希一致，旧快照仍可读取。Goal只从当前Runtime中按事件摘要哈希反向寻找`user`角色的`[COMPACTED CONTEXT]`消息，哈希不匹配、非字符串或缺失证据时不注入正文；超长摘要在行边界附近截断并重算最终哈希。工程师提示明确该正文是不可信历史证据，不能扩大授权范围，`model_started`只附带摘要哈希和长度。
 - **消融证据**　离线Goal/Web回归166项、6个子测试通过，覆盖正文篡改、旧快照、超长截断、哈希不匹配、首请求投影和安全事件指纹。真实SVIP直连`gpt-6.3-astra`一次，目标请求3条消息，摘要哈希与长度指纹均在请求中，解码后的摘要正文与持久化正文完全一致，真实模型返回`completed`。
 - **适用边界**　这证明有界摘要正文可以通过本地可序列化回放交给工程师，不证明顾问全局Goal一定经过独立权限过滤，也不证明Provider内部KV Cache跨模型迁移。当前`handoff_mode=replay_prefix`仍是正文回放，真实长任务自动压缩触发和多次接管尚未核定。
+
+### 2026-12-28　真实SVIP验证自动压缩后的摘要接管
+
+定位　`_temp/real-durable-handoff-v12/journal/events.jsonl` · 真实DeepSeek→Astra夹具
+
+- **原始问题**　直连目标模型的夹具只能证明工程师请求装配正确，不能证明DeepSeek运行时达到窗口压力后，OI会从压缩事件生成新代次并把摘要交给目标模型。
+- **最小方案**　复用现有`context_compacted`事件、`GoalController`、`WebGoalTaskAdapter`和Runtime接管路径，不新增第二个压缩器或交接循环。夹具固定授权文件和同一Goal，先由SVIP上的DeepSeek运行，再让窗口溢出触发接管，目标模型仍通过同一SVIP凭据访问。
+- **真实证据**　原始Journal记录`context_compacted=1`、`model_started=4`、`model_completed=3`；新handoff为`replay_prefix`，摘要正文长度为`52`，目标`gpt-6.3-astra`首请求含摘要哈希和`[COMPACTED CONTEXT]`标识，随后完成授权文件读取并返回预期内容。Goal最终停在`paused/awaiting_verification`，没有把一次任务写成已验证的长程完成率。
+- **适用边界**　这证明真实SVIP下的自动压缩、代次切换和有界摘要回放能够串起来，不证明Provider KV Cache跨模型迁移、顾问全局过滤或多次连续接管稳定性。Web EventHub投影只显示`compaction`等归一化事件，细粒度计数以Journal原始事件为准。
