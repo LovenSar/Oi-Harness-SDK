@@ -1553,11 +1553,11 @@ class ChatSession:
         if self.store is None:
             return False, "journal disabled"
         with self.lock:
-            goal = self._goal_copy_locked()
-            if self.busy or goal is None:
+            if self.busy or self._goal is None:
                 return False, "run could not start"
             if resume:
                 self._rebind_persisted_handoff_locked()
+            goal = self._goal_copy_locked()
             execution = goal.get("execution") or {}
             budget = execution.get("budget") if isinstance(execution, dict) else {}
             if not isinstance(budget, dict):

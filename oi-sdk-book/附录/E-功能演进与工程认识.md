@@ -1622,3 +1622,5 @@
 - **适用边界**　本步验证的是Web控制面自动转交和恢复入口，还没有用真实SVIP长会话证明目标模型实际完成接管后的任务正确性，也没有Provider内部KV Cache跨模型迁移。
 
 - **真实服务边界探针**　临时子进程仅加载`SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，对`deepseek-v4.1-flash-1214`发送最小请求并得到`finish_reason=stop`、输入33 Token、输出19 Token。该结果只证明当前适配器和凭据装配可用，不证明自动handoff已经在真实长会话中完成。
+
+- **后续修正**　复核发现`GoalController._result()`原先未返回`phase`，导致Web自动接管条件无法命中。现在结果投影包含`phase`和`next_action`，并补充真实恢复前的handoff快照校验用例。自动接管仍需真实长会话验证。

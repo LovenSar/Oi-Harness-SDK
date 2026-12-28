@@ -293,6 +293,53 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_durable_resume_validates_against_rebound_handoff_snapshot(self):
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-resume",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="deepseek-v4.1-flash-1214",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="d" * 64,
+            handoff_mode="replay_prefix",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="resume binding test",
+        )
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=base,
+            )
+            try:
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps({"context_handoff": handoff.to_dict()},
+                               ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                session._goal = {
+                    "goal_id": "goal-web", "objective": base.intent_slice.objective,
+                    "acceptance": base.intent_slice.acceptance,
+                    "contract_bound": True, "intent_hash": base.intent_hash,
+                    "envelope_hash": base.envelope_hash,
+                    "handoff_id": handoff.handoff_id, "execution": {},
+                }
+                with patch("harness.tools.web_chat.server.threading.Thread") as thread:
+                    thread.return_value.start = lambda: None
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                self.assertTrue(accepted, error)
+                self.assertEqual(
+                    session.goal_contract_bundle.context_handoff.handoff_id,
+                    "handoff-resume",
+                )
+            finally:
+                session.close()
+
     def test_goal_resume_bridge_uses_continuation_instead_of_original_prompt(self):
         class _RecordingSession:
             session_id = "session"
