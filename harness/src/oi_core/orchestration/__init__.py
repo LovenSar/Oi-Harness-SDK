@@ -12,7 +12,7 @@ from .mailbox import (
     MAX_MESSAGE_CHARS, MESSAGE_KINDS, MailboxError, MailboxStore, send_message,
 )
 from .tasks import (
-    SUCCESS_OUTCOMES, SequentialOrchestrator, TaskNode, TaskOrchestrator,
+    SUCCESS_OUTCOMES, ParallelOrchestrator, SequentialOrchestrator, TaskNode, TaskOrchestrator,
     TaskPlan, TaskRunner,
 )
 
@@ -56,7 +56,7 @@ __all__ = [
     "AdvisorPlanResult", "AdvisorPlanService",
     "MAX_MESSAGE_CHARS", "MESSAGE_KINDS", "MailboxError", "MailboxStore",
     "parse_advice", "send_message",
-    "SUCCESS_OUTCOMES", "SequentialOrchestrator", "TaskNode",
+    "SUCCESS_OUTCOMES", "ParallelOrchestrator", "SequentialOrchestrator", "TaskNode",
     "TaskOrchestrator", "TaskPlan", "TaskRunner",
     "ForkCacheStats", "ForkPrefixCache", "fork_prefix_digest",
     "BUILTIN_ROLES", "BUILTIN_ROLE_NAMES", "RoleRegistry", "SubagentFactory",

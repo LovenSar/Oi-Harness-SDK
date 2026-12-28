@@ -1363,3 +1363,13 @@
 - **设计决策**　提示补充数组必须是按字典序排列且无重复的字符串数组，`acceptance_rubric`必须是固定字段对象数组，禁止把数组写成对象或字符串。该约束只影响顾问表达，不改变宿主判定权。
 - **消融证据**　同一任务、同一DeepSeek模型、同一4096输出预算各运行一次。旧提示A为`ADVISOR_PLAN_INVALID`，输入254、输出443、耗时10.484秒。类型提示B仍为`ADVISOR_PLAN_INVALID`，输入377、输出2109、耗时14.433秒。两臂Bundle数量均为0，未观察到成功率收益，B的Token和耗时更高。保留提示的理由是合同可读性更好，不能宣称它提升了真实计划成功率，也不继续堆叠提示。
 - **适用边界**　每臂只有一次真实样本，不能推导稳定成功率或性能结论。严格Planner仍是最终安全门，真实模型能力不足时必须返回阻断，后续应优先研究结构化输出或更匹配的顾问模型，而非放宽校验。
+
+### 2026-12-28　领域无关编排器能否把独立小闭环并行执行
+
+定位　`harness/src/oi_core/orchestration/tasks.py`的`ParallelOrchestrator` · [编排回归](../../harness/verification/tests/test_orchestration_tasks.py)
+
+- **原始问题**　现有`SequentialOrchestrator`只能逐节点执行，无法把顾问拆出的互不依赖小闭环并行推进。Web子代理已有并行能力，但它属于上层运行时，不能替代SDK通用编排契约。
+- **复用与位置取舍**　复用`TaskNode`、`TaskPlan`、`SubtaskGrant`和`SubtaskReceipt`，只在`oi_core/orchestration`增加有界并行调度，不复制WebSubagentBridge、模型适配器或Goal账本。
+- **设计决策**　`ParallelOrchestrator`按依赖就绪波次执行，`max_workers`限制并发数，结果按原计划顺序返回。失败依赖生成`blocked`回执，异常生成`failed`回执，`fail_fast`只停止后续波次，不把未执行节点伪造成成功。
+- **消融证据**　去掉并行调度时两个独立节点只能串行。保留后，屏障夹具证明两个节点重叠执行，依赖夹具证明下一波等待前置节点，失败夹具证明独立节点可完成且依赖节点被阻断，limits夹具证明每个节点收到自己的预算。编排定向回归33项、架构检查7/7通过。
+- **适用边界**　该类只提供通用调度，不自动创建模型工程师、不持久化Bundle、不合并Binary Grade，也没有接入Web Goal的多Bundle proposal。下一步仍需在显式审批的Bundle集合上接入并行启动和确定性证据合并。

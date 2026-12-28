@@ -19,6 +19,7 @@ without inheriting kernel decisions:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import time
 from typing import Any, Callable, Mapping, Protocol, Sequence
@@ -178,8 +179,95 @@ class SequentialOrchestrator:
         return receipts
 
 
+class ParallelOrchestrator(SequentialOrchestrator):
+    """Run dependency-ready nodes in bounded parallel waves."""
+
+    def __init__(self, runner: TaskRunner, *, parent_id: str = "orchestrator",
+                 depth: int = 1, max_workers: int = 4, fail_fast: bool = False,
+                 emit: Callable[[str, Mapping[str, Any]], None] | None = None) -> None:
+        super().__init__(runner, parent_id=parent_id, depth=depth,
+                         fail_fast=fail_fast, emit=emit)
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("max_workers must be a positive integer")
+        self._max_workers = max_workers
+
+    def _blocked_receipt(self, plan: TaskPlan, node: TaskNode,
+                         dependency: str) -> SubtaskReceipt:
+        grant = self.grant_for(plan, node)
+        return SubtaskReceipt(
+            contract_version=SUBTASK_CONTRACT_VERSION,
+            child_id=grant.child_id, parent_id=self._parent_id,
+            run_id=f"blocked:{grant.child_id}", outcome="blocked",
+            reason=f"dependency {dependency} did not complete"[:500],
+            summary="blocked by dependency", limits=grant.limits,
+        )
+
+    def _run_one(self, plan: TaskPlan, node: TaskNode) -> SubtaskReceipt:
+        grant = self.grant_for(plan, node)
+        started = time.monotonic()
+        self._emit("task_node_started", plan_id=plan.plan_id,
+                   task_id=node.task_id, adapter=node.adapter)
+        try:
+            receipt = self._runner(node, grant)
+            if not isinstance(receipt, SubtaskReceipt):
+                raise TypeError("task runner must return a SubtaskReceipt")
+        except Exception as exc:
+            receipt = SubtaskReceipt(
+                contract_version=SUBTASK_CONTRACT_VERSION,
+                child_id=grant.child_id, parent_id=self._parent_id,
+                run_id=f"failed:{grant.child_id}", outcome="failed",
+                reason=f"{type(exc).__name__}: {exc}"[:500],
+                limits=grant.limits,
+            )
+        self._emit("task_node_finished", plan_id=plan.plan_id,
+                   task_id=node.task_id, adapter=node.adapter,
+                   outcome=receipt.outcome, child_id=grant.child_id,
+                   duration_seconds=round(max(0.0, time.monotonic() - started), 3))
+        return receipt
+
+    def run(self, plan: TaskPlan) -> list[SubtaskReceipt]:
+        if not isinstance(plan, TaskPlan):
+            raise TypeError("plan must be a TaskPlan")
+        plan.order()
+        pending = list(plan.nodes)
+        receipts: dict[str, SubtaskReceipt] = {}
+        while pending:
+            ready = [node for node in pending
+                     if all(dep in receipts for dep in node.depends_on)]
+            if not ready:
+                raise ValueError("plan dependency graph contains a cycle")
+            runnable: list[TaskNode] = []
+            for node in ready:
+                failed = next((dep for dep in node.depends_on
+                               if receipts[dep].outcome not in SUCCESS_OUTCOMES), None)
+                if failed is None:
+                    runnable.append(node)
+                else:
+                    receipts[node.task_id] = self._blocked_receipt(plan, node, failed)
+                    self._emit("task_node_blocked", plan_id=plan.plan_id,
+                               task_id=node.task_id,
+                               reason=receipts[node.task_id].reason)
+            if runnable:
+                with ThreadPoolExecutor(
+                        max_workers=min(self._max_workers, len(runnable))) as pool:
+                    futures = {pool.submit(self._run_one, plan, node): node
+                               for node in runnable}
+                    for future in as_completed(futures):
+                        node = futures[future]
+                        receipts[node.task_id] = future.result()
+            pending = [node for node in pending
+                       if node.task_id not in receipts]
+            if self._fail_fast and any(
+                    receipts[node.task_id].outcome not in SUCCESS_OUTCOMES
+                    for node in ready):
+                break
+        return [receipts[node.task_id] for node in plan.nodes
+                if node.task_id in receipts]
+
+
 __all__ = [
     "SUCCESS_OUTCOMES",
+    "ParallelOrchestrator",
     "SequentialOrchestrator",
     "TaskNode",
     "TaskOrchestrator",

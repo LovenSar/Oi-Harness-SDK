@@ -1,9 +1,12 @@
 """编排器契约：计划校验、依赖排序、逐节点派发与回执收集。"""
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from oi_core.orchestration import (
+    ParallelOrchestrator,
     SequentialOrchestrator,
     TaskNode,
     TaskPlan,
@@ -168,3 +171,69 @@ def test_emit_failure_does_not_stop_the_plan():
     receipts = orchestrator.run(_plan(TaskNode("a", "echo")))
 
     assert [receipt.child_id for receipt in receipts] == ["p1:a"]
+
+
+def test_parallel_orchestrator_overlaps_independent_nodes():
+    barrier = threading.Barrier(2)
+
+    def runner(node, grant):
+        barrier.wait(timeout=2)
+        return _receipt(grant.child_id)
+
+    receipts = ParallelOrchestrator(runner, max_workers=2).run(
+        _plan(TaskNode("a", "echo"), TaskNode("b", "echo")))
+
+    assert [receipt.outcome for receipt in receipts] == ["completed", "completed"]
+
+
+def test_parallel_orchestrator_waits_for_dependency_wave():
+    finished: list[str] = []
+    lock = threading.Lock()
+
+    def runner(node, grant):
+        with lock:
+            if node.task_id == "c":
+                assert set(finished) == {"a", "b"}
+            finished.append(node.task_id)
+        return _receipt(grant.child_id)
+
+    plan = _plan(TaskNode("c", "echo", depends_on=("a", "b")),
+                 TaskNode("a", "echo"), TaskNode("b", "echo"))
+    receipts = ParallelOrchestrator(runner, max_workers=2).run(plan)
+
+    assert [receipt.child_id for receipt in receipts] == ["p1:c", "p1:a", "p1:b"]
+    assert finished[-1] == "c"
+
+
+def test_parallel_orchestrator_blocks_failed_dependencies_without_faking_success():
+    def runner(node, grant):
+        return _receipt(grant.child_id, "failed" if node.task_id == "a" else "completed")
+
+    plan = _plan(TaskNode("a", "echo"), TaskNode("b", "echo"),
+                 TaskNode("c", "echo", depends_on=("a",)))
+    receipts = ParallelOrchestrator(runner, max_workers=2, fail_fast=False).run(plan)
+
+    by_id = {receipt.child_id: receipt for receipt in receipts}
+    assert by_id["p1:a"].outcome == "failed"
+    assert by_id["p1:b"].outcome == "completed"
+    assert by_id["p1:c"].outcome == "blocked"
+
+
+def test_parallel_orchestrator_keeps_limits_and_converts_runner_errors():
+    grants = {}
+
+    def runner(node, grant):
+        grants[node.task_id] = grant
+        if node.task_id == "bad":
+            raise RuntimeError("boom")
+        return _receipt(grant.child_id)
+
+    plan = _plan(
+        TaskNode("bad", "echo", limits=SubtaskLimits(max_model_tokens=11)),
+        TaskNode("good", "echo", limits=SubtaskLimits(max_model_tokens=22)),
+    )
+    receipts = ParallelOrchestrator(runner, max_workers=2).run(plan)
+
+    assert [receipt.outcome for receipt in receipts] == ["failed", "completed"]
+    assert grants["bad"].limits.max_model_tokens == 11
+    assert grants["good"].limits.max_model_tokens == 22
