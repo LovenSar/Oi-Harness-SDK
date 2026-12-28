@@ -2383,7 +2383,8 @@ class GoalWebContractTests(unittest.TestCase):
                     "max_turns": 2,
                 })
                 self.assertTrue(result["ok"])
-                self.assertEqual(result["durability"], "parent_run_only")
+                self.assertEqual(result["durability"], "sqlite_batch_metadata")
+                self.assertEqual(result["recovery_scope"], "metadata_discovery_only")
                 self.assertEqual(len(bridge.calls), 1)
                 self.assertEqual(
                     [item.task_id for item in bridge.calls[0][0]],
@@ -2406,6 +2407,8 @@ class GoalWebContractTests(unittest.TestCase):
                 event = next(item for item in session.hub.snapshot()
                              if item["kind"] == "engineer_batch_started")
                 self.assertEqual(event["children"], result["children"])
+                self.assertEqual(event["durability"], "sqlite_batch_metadata")
+                self.assertEqual(event["recovery_scope"], "metadata_discovery_only")
                 self.assertEqual(event["run_id"], "parent-run")
                 self.assertIn("engineer_batch_started", GOAL_EVENT_KINDS)
                 bridge.futures[0].done_state = True
@@ -2415,6 +2418,108 @@ class GoalWebContractTests(unittest.TestCase):
                         "只读取授权文件", "authorized-file-body", "tool-output",
                         "sk-live-1234567890"):
                     self.assertNotIn(forbidden, serialized)
+                ledger = session.store.get_engineer_batch(result["batch_id"])
+                self.assertIsNotNone(ledger)
+                self.assertEqual(ledger["status"], "running")
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_restart_discovers_batch(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-restart", profile)
+            first = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(first, (bundle,))
+                with first.lock:
+                    first._goal.update(
+                        objective="restart engineer batch",
+                        acceptance="batch metadata is discoverable",
+                        phase="run", next_action="model_run", generation=1,
+                        beat_count=1, checkpoint_ref="", evidence_refs=[],
+                        owner="advisor", run_id="parent-run", reason="",
+                        can_resume=False, execution=None, task_id="",
+                        task_status="", task_generation=None,
+                        intent_hash=bundle.intent_hash,
+                        envelope_hash=bundle.envelope_hash,
+                        handoff_id=bundle.handoff_id,
+                        last_grade=None,
+                    )
+                    self.assertTrue(first._persist_goal_locked())
+                    (first.journal_dir / "goal-state.json").write_text(
+                        json.dumps(first._goal_copy_locked(), ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                bridge = _BatchBridge()
+                first.subagent_bridge = bridge
+                first.busy = True
+                first.active_run_id = "parent-run"
+                started = first.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                self.assertEqual(started["durability"], "sqlite_batch_metadata")
+                self.assertEqual(started["recovery_scope"], "metadata_discovery_only")
+                self.assertEqual(
+                    first.goal_snapshot()["engineer_batches"][0]["status"],
+                    "running",
+                )
+                first.close()
+                first = None
+
+                second = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                     executor=_FakeExecutor())
+                try:
+                    snapshot = second.goal_snapshot()
+                    self.assertEqual(snapshot["goal"]["status"], "recovery_required")
+                    self.assertEqual(len(snapshot["engineer_batches"]), 1)
+                    batch = snapshot["engineer_batches"][0]
+                    self.assertEqual(batch["status"], "recovery_required")
+                    self.assertEqual(
+                        batch["recovery_reason"],
+                        "restarted_before_engineer_recovery",
+                    )
+                    recovered = second.recover_session()
+                    self.assertIn("engineer_batches", recovered)
+                    self.assertEqual(
+                        recovered["engineer_batches"][0]["status"],
+                        "recovery_required",
+                    )
+                    self.assertNotIn("raw_prompt", json.dumps(snapshot))
+                finally:
+                    second.close()
+            finally:
+                if first is not None:
+                    first.close()
+
+    def test_start_engineer_batch_refuses_dispatch_when_ledger_write_fails(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-ledger-failure", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                with patch.object(session.store, "create_engineer_batch",
+                                  side_effect=RuntimeError("disk full")):
+                    rejected = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [bundle.engineer_envelope.task_id],
+                    })
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"], "batch_start_failed")
+                self.assertEqual(bridge.calls, [])
+                self.assertEqual(session.store.list_engineer_batches(session.session_id), [])
             finally:
                 session.close()
 
@@ -2612,6 +2717,9 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertFalse(any(
                     item["kind"] == "engineer_batch_started"
                     for item in session.hub.snapshot()))
+                batches = session.store.list_engineer_batches(session.session_id)
+                self.assertEqual(len(batches), 1)
+                self.assertEqual(batches[0]["status"], "failed")
             finally:
                 session.close()
 

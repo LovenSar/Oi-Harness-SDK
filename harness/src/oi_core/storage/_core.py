@@ -25,6 +25,7 @@ from .checkpoints import (
     CheckpointMixin,
     validate_checkpoint_state,
 )
+from .engineer_batches import EngineerBatchStorageMixin
 from .message_ledger import MessageLedgerMixin
 from .recovery import RecoveryMixin
 from .reset import SessionResetMixin
@@ -43,7 +44,8 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                          DomainEventStorageMixin,
                          DomainApprovalStorageMixin, DomainReceiptStorageMixin,
                          ReconciliationStorageMixin, ApprovalStorageMixin,
-                         SessionInputStorageMixin, TaskStorageMixin):
+                         SessionInputStorageMixin, TaskStorageMixin,
+                         EngineerBatchStorageMixin):
     """Single-user durable store; one connection is serialized across worker threads."""
 
     def __init__(self, path: str | Path):
@@ -334,6 +336,27 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                     archived_at REAL NOT NULL,
                     PRIMARY KEY(run_id, call_id)
                 )""",
+                # Web Goal engineer batch ledger.  This is an append-only table
+                # addition: do not raise SCHEMA_VERSION or alter existing
+                # columns/semantics when an older runtime opens the database.
+                """CREATE TABLE IF NOT EXISTS engineer_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                    goal_id TEXT NOT NULL,
+                    parent_run_id TEXT NOT NULL,
+                    proposal_id TEXT NOT NULL,
+                    bundle_set_hash TEXT NOT NULL,
+                    task_ids_json TEXT NOT NULL,
+                    children_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN
+                        ('starting','running','completed','failed','recovery_required')),
+                    outcome_json TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    recovery_reason TEXT NOT NULL DEFAULT ''
+                )""",
+                """CREATE INDEX IF NOT EXISTS engineer_batches_by_session
+                    ON engineer_batches(session_id, created_at, batch_id)""",
             )
             for statement in schema:
                 db.execute(statement)

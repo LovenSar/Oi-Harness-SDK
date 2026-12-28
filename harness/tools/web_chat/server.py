@@ -693,6 +693,7 @@ class ChatSession:
         self._log_handler: HubLogHandler | None = None
         self._goal_projection_grade_invalid = False
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
+        self._mark_restarted_engineer_batches()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
         # One Goal engineer beat may bind a different adapter. Hooks and
@@ -1240,6 +1241,39 @@ class ChatSession:
         goal["last_grade"] = self._safe_goal_grade(goal.get("last_grade"))
         return goal
 
+    def _mark_restarted_engineer_batches(self) -> None:
+        """Discover unfinished engineer batches after a Goal restart."""
+        if (self.store is None or not isinstance(self._goal, dict)
+                or self._goal.get("status") != "recovery_required"):
+            return
+        goal_id = self._goal.get("goal_id")
+        if not isinstance(goal_id, str) or not goal_id:
+            return
+        try:
+            self.store.mark_engineer_batches_recovery(self.session_id, goal_id)
+        except Exception:
+            # Goal recovery remains available even if the optional batch
+            # discovery write cannot be completed on this startup.
+            self.hub.publish(
+                "log", level="warning",
+                message="engineer batch recovery discovery was unavailable",
+            )
+
+    def _engineer_batches_projection(self) -> list[dict[str, Any]]:
+        if self.store is None:
+            return []
+        try:
+            return self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            try:
+                self.hub.publish(
+                    "log", level="warning",
+                    message="engineer batch projection was unavailable",
+                )
+            except Exception:
+                pass
+            return []
+
     def _goal_snapshot_locked(self) -> dict[str, Any]:
         goal = self._goal_copy_locked()
         active = bool(goal and (
@@ -1255,7 +1289,9 @@ class ChatSession:
     def goal_snapshot(self) -> dict[str, Any]:
         """Return a JSON-safe Goal projection without transcript/tool payloads."""
         with self.lock:
-            return self._goal_snapshot_locked()
+            snapshot = self._goal_snapshot_locked()
+        snapshot["engineer_batches"] = self._engineer_batches_projection()
+        return snapshot
 
     def _publish_goal_state(self) -> dict[str, Any] | None:
         with self.lock:
@@ -1263,6 +1299,7 @@ class ChatSession:
             snapshot = self._goal_snapshot_locked()
         if snapshot["goal"] is None:
             return None
+        snapshot["engineer_batches"] = self._engineer_batches_projection()
         return self.hub.publish("goal_state", **snapshot)
 
     def _goal_result(self, ok: bool, **extra: Any) -> dict[str, Any]:
@@ -1283,6 +1320,7 @@ class ChatSession:
             error=str(result.get("error") or "")[:200],
             recovery=safe_recovery,
             goal=self.goal_snapshot().get("goal"),
+            engineer_batches=self._engineer_batches_projection(),
             session_id=self.session_id,
         )
 
@@ -1827,6 +1865,22 @@ class ChatSession:
                 return self._goal_error(
                     "dispatcher parent run does not match active run",
                     "parent_run_mismatch")
+            batch_id = uuid4().hex
+            if self.store is not None:
+                try:
+                    self.store.create_engineer_batch(
+                        self.session_id,
+                        batch_id,
+                        str(current_goal.get("goal_id") or ""),
+                        active_run_id,
+                        proposal_id.strip(),
+                        bundle_set.bundle_set_hash,
+                        normalized_task_ids,
+                        status="starting",
+                    )
+                except Exception:
+                    return self._goal_error("engineer batch could not start",
+                                            "batch_start_failed")
             try:
                 futures = tuple(self.subagent_bridge.start_engineers(
                     envelopes,
@@ -1852,27 +1906,61 @@ class ChatSession:
                         "status": "done" if done else "running",
                     })
             except Exception:
+                if self.store is not None:
+                    try:
+                        self.store.update_engineer_batch(
+                            self.session_id, batch_id, "failed",
+                            outcome={"error_code": "batch_start_failed"},
+                            expected_status="starting",
+                        )
+                    except Exception:
+                        pass
                 return self._goal_error("engineer batch could not start",
                                         "batch_start_failed")
+            if self.store is not None:
+                try:
+                    self.store.update_engineer_batch(
+                        self.session_id, batch_id, "running", children=children,
+                        expected_status="starting",
+                    )
+                except Exception:
+                    try:
+                        self.store.update_engineer_batch(
+                            self.session_id, batch_id, "failed",
+                            outcome={"error_code": "batch_ledger_update_failed"},
+                            expected_status="starting",
+                        )
+                    except Exception:
+                        pass
+                    return self._goal_error("engineer batch could not start",
+                                            "batch_start_failed")
+        durability = (
+            "sqlite_batch_metadata" if self.store is not None else "parent_run_only"
+        )
         result = {
             "ok": True,
-            "batch_id": uuid4().hex,
-            "durability": "parent_run_only",
+            "batch_id": batch_id,
+            "durability": durability,
             "proposal_id": proposal_id.strip(),
             "bundle_set_hash": bundle_set.bundle_set_hash,
             "children": children,
         }
+        if self.store is not None:
+            result["recovery_scope"] = "metadata_discovery_only"
+        result["engineer_batches"] = self._engineer_batches_projection()
+        event = {
+            "batch_id": result["batch_id"],
+            "durability": result["durability"],
+            "proposal_id": result["proposal_id"],
+            "bundle_set_hash": result["bundle_set_hash"],
+            "children": children,
+            "run_id": active_run_id,
+            "session_id": self.session_id,
+        }
+        if self.store is not None:
+            event["recovery_scope"] = "metadata_discovery_only"
         try:
-            self.hub.publish(
-                "engineer_batch_started",
-                batch_id=result["batch_id"],
-                durability=result["durability"],
-                proposal_id=result["proposal_id"],
-                bundle_set_hash=result["bundle_set_hash"],
-                children=children,
-                run_id=active_run_id,
-                session_id=self.session_id,
-            )
+            self.hub.publish("engineer_batch_started", **event)
         except Exception:
             return self._goal_error("engineer batch could not start",
                                     "batch_start_failed")
@@ -2574,8 +2662,10 @@ class ChatSession:
         """Recover a stale running or interrupted session back to a runnable state."""
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
+            blocked["engineer_batches"] = self._engineer_batches_projection()
             return blocked
         def finish(result: dict[str, Any]) -> dict[str, Any]:
+            result["engineer_batches"] = self._engineer_batches_projection()
             self._publish_goal_recovery_result(result)
             return result
 

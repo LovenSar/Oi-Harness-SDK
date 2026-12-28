@@ -3,5 +3,6 @@ from __future__ import annotations
 
 from ..storage_common import RuntimeStoreError
 from ._core import SQLiteRuntimeStore
+from .engineer_batches import EngineerBatchStorageMixin
 
-__all__ = ["SQLiteRuntimeStore", "RuntimeStoreError"]
+__all__ = ["SQLiteRuntimeStore", "EngineerBatchStorageMixin", "RuntimeStoreError"]

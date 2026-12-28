@@ -239,6 +239,16 @@
 
 ## E.9 后续迭代
 
+### 2026-12-28　Web 工程师批次需要什么样的重启边界？
+
+- **原始问题**　`harness/tools/web_chat/server.py` 只在内存中生成 `batch_id` 和 `children`，返回 `durability=parent_run_only`；Web 进程重启后，Goal 可以被标记为恢复所需，却没有批次记录可供前端发现。
+- **原有认识**　父运行账本和 Goal 快照足以说明一次批次已经启动，子任务细节可以继续留在当前进程。
+- **新增认识**　批次身份、绑定关系和受限子元数据需要单独的 SQLite 追加账本，才能跨连接读取并在重启时把 `starting/running` 变成 `recovery_required`；恢复发现不等于重放。
+- **设计决策**　复用 `SQLiteRuntimeStore` 的 `_transaction`、条件写入和现有 Goal 恢复路径，新增职责单一的 `EngineerBatchStorageMixin` 及 `engineer_batches` 表；Web 启动在同一把会话锁内依次写入 `starting`、调用 `start_engineers`、以 `expected_status=starting` 条件更新 `failed/running`，账本写失败则拒绝启动。安全投影只保留批次绑定和 child id/task id/hash/profile/status，不写入 Prompt、工具输出或凭据。
+- **消融证据**　A 为移除批次账本的旧路径：仍可启动，但只能返回 `parent_run_only`，跨 SQLite 连接和重启没有发现记录。B 为本次路径：`test_engineer_batch_storage.py` 验证创建幂等、绑定冲突、条件更新、终态闭锁、跨连接读取、恢复标记和安全投影；Web 定向用例验证 `starting → running/failed`、`sqlite_batch_metadata`、`recovery_scope=metadata_discovery_only` 和重启后的 `recovery_required`。无 journal 时继续返回 `parent_run_only`，不强制携带恢复范围。该消融只证明元数据可见性与发现行为，没有测量性能或真实模型收益。
+- **保留理由**　保留 SQLite 元数据账本是为了让 Web 前端能看见待恢复批次，同时保持 Goal 主状态机、EventHub、Prompt profile 和父运行语义不变；`recovery_required` 只提示人工恢复边界，不自动再次执行旧子任务。
+- **适用边界**　本轮只验证 SQLite 批次元数据的跨连接可见性和重启发现；`_engineer_batches_projection` 读取异常时通过现有 Hub 发布 warning log 并返回空列表，这是显式降级边界，不阻断 Goal 返回；未实现子进程重放、跨文件原子提交（2PC）和真实 SVIP 证据，也不声称已证明外部副作用的恰好一次执行。
+
 ### 2026-12-27　先把跨 beat Goal 约束收进 SDK 内核边界
 
 - **原始问题**　TaskDriver 负责一次任务的持久生命周期，但跨 beat 的目标、验收门和停滞策略还没有一个场景无关的最小承载点。
