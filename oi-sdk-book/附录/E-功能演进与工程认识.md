@@ -2041,3 +2041,14 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **复用与位置取舍**　复用 `confirm_handoff` 的绑定校验和状态写入、`_stop_runtime_after_handoff` 的取消/中断语义以及 `run` 的 `_handoff_failed` 早退；只在 `model_started` 失败边界增加闭锁传递，没有新增状态机、重试循环或 Provider 接口。
 - **消融证据**　A 为原路径：错误 `model_started` 事件后，离线夹具仍可继续运行，且模型中断调用不会增加。B 为当前路径：同一夹具在确认失败后 `_handoff_failed=True`，`cancel_event` 被置位，`interrupt` 调用增加一次，结果保持 `recovery_required`，`adapter.handle_result` 调用次数为0。`python -m pytest harness/verification/tests/test_goal.py -q` 为 `46 passed`，错误事件定向回归为 `1 passed`，`git diff --check` 通过。
 - **适用边界**　证据覆盖 GoalController 的事件闭锁、取消请求和离线模型中断替身，不证明底层 Provider 已经撤回网络请求，也不覆盖真实模型在中断竞态下已经产生的远端副作用。Provider 绑定切换、拒答后的人工改写锁以及旧 CTF 客户端的 `content_filter` 归一化仍需独立验证。
+
+### 2026-12-29　Fable 工程师 Prompt profile 能否在真实 SVIP Goal 中完成授权只读闭环
+
+定位　真实运行批次 `_temp/real-svip-fable-goal-20261229-061453/summary.normalized.json` · 每次原始日志位于同目录 `run-01..05/run.json` 与 `events.json`
+
+- **原始问题**　内置 `model_prompt.fable.privacy_first` 已通过离线契约校验，但此前没有同一任务、同一顾问、同一授权范围下的五次真实 SVIP 证据，无法区分 Prompt profile 已装配和真实长程闭环完成。
+- **实验条件**　固定授权任务只允许 `read_file` 读取 `workspace/seed.txt`，禁止读取其他路径和写文件；顾问使用 `deepseek-v4.1-flash-1214` 与 `model_prompt.deepseek.structured`，工程师使用 `claude-fable-5-1`、`model_prompt.fable.privacy_first`、版本`1`，模板哈希为`3cc8915f18e44cb345b704f2f92c6776dc04110d043e969038b777e970a14522`，工程师预算为4096 tokens。
+- **真实结果**　5次中顾问计划 accepted 2/5、`INCOMPLETE_REASONING` 2/5、`ADVISOR_PLAN_INVALID` 1/5；只有2次进入Fable工程师，均产生唯一授权`read_file`调用并返回`completed`，工具调用耗时均约0.003秒。两次工程师模型消耗分别为4123和4333 tokens，模型耗时约13.133和14.589秒，但Goal均停在`paused/awaiting_verification`。
+- **评分取舍**　本批不写数值分数，状态为`partial`。顾问只有2/5通过，且未注入独立确定性Goal verifier，不能把工具成功或模型自述当作BinaryGrade完成证据，也不能用历史自评分补齐其余三次。
+- **新增认识与后续**　真实SVIP暴露了两层独立问题：Fable工程师能够在被授予最小切片后执行授权工具，但DeepSeek顾问的计划稳定性和Goal验证闭环仍是瓶颈。下一步应分别测量顾问计划失败分类、独立验证器注入后的工程师完成率和端到端五次成功率，不能把两层结果合并成一个模型分数。
+- **适用边界**　原始证据只覆盖本次固定只读任务、SVIP端点和Fable profile，不代表其他任务、写工具、上下文接管或长期完成率；中断批次 `_temp/real-svip-fable-goal-20261229-061815` 未生成完整 summary，不计入统计。
