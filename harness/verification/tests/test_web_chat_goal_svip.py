@@ -437,8 +437,24 @@ class GoalWebContractTests(unittest.TestCase):
             ("goal_advisor",),
         )
         self.assertEqual(
+            get_builtin_prompt_profile("model_prompt.deepseek.structured").prompt_version,
+            "2",
+        )
+        self.assertEqual(
+            get_builtin_prompt_profile("model_prompt.deepseek.structured").model_id,
+            "deepseek-v4.1-flash-1214",
+        )
+        self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").task_types,
             ("goal_engineer",),
+        )
+        self.assertEqual(
+            get_builtin_prompt_profile("model_prompt.astra.authorization_first").prompt_version,
+            "1",
+        )
+        self.assertEqual(
+            get_builtin_prompt_profile("model_prompt.astra.authorization_first").model_id,
+            "gpt-6.3-astra",
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.fable.privacy_first").model_id,
@@ -447,6 +463,10 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.fable.privacy_first").task_types,
             ("goal_engineer",),
+        )
+        self.assertEqual(
+            get_builtin_prompt_profile("model_prompt.fable.privacy_first").prompt_version,
+            "1",
         )
         template = "受控顾问模板"
         registered = PromptProfile(

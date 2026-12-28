@@ -150,7 +150,9 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
                      template: str) -> PromptProfile:
     return PromptProfile(
         prompt_id=prompt_id,
-        prompt_version="1",
+        prompt_version=(
+            "2" if prompt_id == "model_prompt.deepseek.structured" else "1"
+        ),
         model_id=model_id,
         task_types=task_types,
         template_sha256=sha256_utf8(template),
@@ -162,7 +164,12 @@ _BUILTIN_TEMPLATES = (
         "model_prompt.deepseek.structured",
         "deepseek-v4.1-flash-1214",
         ("goal_advisor",),
-        "你是结构化技术顾问。只根据目标、授权范围和验收条件生成受控计划，不执行工程师动作。",
+        "只输出一个纯 JSON 对象；不要 Markdown 或解释。严格复制宿主 goal_id 和 generation。"
+        "steps 优先只生成一个最小闭环。每个 step 必须包含合同字段：task_id、step_id、"
+        "objective、authorization_scope、prohibitions、acceptance、tool_allowlist、"
+        "path_allowlist、acceptance_rubric、required_evidence、report_schema。"
+        "数组按字典序且无重复。authorization_scope 只能使用宿主 path_allowlist 中的授权路径。"
+        "不调用工具，不扩大授权。",
     ),
     (
         "model_prompt.astra.authorization_first",

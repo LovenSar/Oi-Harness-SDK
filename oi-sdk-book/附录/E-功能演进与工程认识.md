@@ -2064,3 +2064,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A 为旧路径：默认SVIP会话执行 `provider_action(update, provider_id="default", base_url="https://other.example/v1")` 后，handoff `target_provider="svip"` 仍可构造目标适配器；同模型路径也会直接返回并继续运行。B 为当前路径：更新默认端点或模型后、以及同模型但Provider不一致时，均在 `_runtime` 调用前抛出 `ContextHandoffError`；同Provider、不同目标模型仍按既有路径构造适配器，无 `_bound_provider` 的legacy替身继续兼容。新增3项回归与既有handoff用例共9项通过，完整 `test_web_chat_goal_svip.py` 为 `82 passed, 44 subtests passed`，与子代理相邻回归合计 `95 passed, 44 subtests passed`；`arch_guard.py` 为 `7/7`，`compileall` 和 `git diff --check` 通过。
 - **保留理由**　Provider不一致时提前失败的影响面最小，避免把完整顾问上下文或旧缓存交给错误端点；同模型早退仍保留，但只在Provider已经匹配后生效。
 - **适用边界**　本条只证明离线Web会话在SVIP环境变量和Provider更新夹具下的构造前闭锁，不证明远端请求已经撤回、供应商内部KV缓存可迁移或真实跨进程Provider切换；Provider身份仍依赖可观察的逻辑配置，未覆盖供应商内部不可见的账号轮换。真实SVIP工程师闭环证据仍见上一条，未因本修复改写其评分。
+
+### 2026-12-29　DeepSeek顾问的结构化 Prompt profile v2 能否减少计划无效往返
+
+定位　`harness/tools/web_chat/prompt_profiles.py` 的内置 `model_prompt.deepseek.structured` · [Web Goal SVIP Prompt profile 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py) · 候选真实批次 [`_temp/real-svip-advisor-profile-v2-retry3-20261229-070643/summary.normalized.json`](../../_temp/real-svip-advisor-profile-v2-retry3-20261229-070643/summary.normalized.json) · 基线真实批次 [`_temp/real-svip-fable-goal-20261229-061453/summary.normalized.json`](../../_temp/real-svip-fable-goal-20261229-061453/summary.normalized.json)
+
+- **原始问题**　真实SVIP固定只读任务中，DeepSeek顾问使用版本`1`的一句话模板时，5次只有2次通过计划解析，另有2次`INCOMPLETE_REASONING`和1次`ADVISOR_PLAN_INVALID`；工程师没有稳定进入闭环，顾问阶段的无效往返成为前置瓶颈。
+- **原有认识**　既有系统提示已经描述了输出合同，顾问 profile 只需声明“根据目标、授权范围和验收条件生成受控计划”即可。离线注册表和哈希校验通过，被视为足以代表真实稳定性。
+- **新增认识**　真实模型需要把高频结构约束压缩到模型专属 profile 中，尤其是纯 JSON、宿主代次复制、最小闭环、合同字段、数组排序去重、路径白名单投影和禁止工具调用。该改变只作用于顾问输入投影，不能改写解析器、任务验收或工程师权限。
+- **复用与位置取舍**　复用现有 `PromptProfile`、注册表解析和模板哈希机制，只把 DeepSeek 内置版本从`1`升为`2`并替换模板；Astra/Fable仍为版本`1`，模型标识不变。测试只增加三档版本与模型身份断言，不新增第二套计划器或重试循环。
+- **A/B消融证据**　A为已有版本`1`基线，任务、模型、授权范围、验收条件和顾问上限均为同一组，5次接受`2/5`，平均输入`626` tokens、输出`1556.6` tokens、顾问耗时`12.0222`秒。B为版本`2`，同一任务与模型、上限`2048` tokens、`stream=true`、适配器默认重试上限`3`，5次接受`5/5`，`INCOMPLETE_REASONING`、`ADVISOR_PLAN_INVALID`、拒答和Provider过滤均为`0/5`，平均输入`711` tokens、输出`946.2` tokens、顾问耗时`8.9626`秒。候选批次的五个结果均由现有 `AdvisorIntentPlanner` 解析接受，未保存原始模型正文，只保存脱敏字段与响应哈希。
+- **保留理由**　在本固定任务上，v2把顾问计划接受率从`40%`提高到`100%`，同时输出Token平均下降约`39.2%`、顾问耗时平均下降约`25.5%`；增加的输入约`85` tokens属于明确合同约束，收益足以保留。该结果只支持“该任务上的顾问计划稳定性改善”，不把它写成端到端Goal完成率提升。
+- **适用边界**　A/B基线来自此前同口径SVIP批次，但旧批次没有完整记录适配器重试参数，候选批次按当前默认上限`3`复测，因此仍需在统一运行器中复测以消除运行器差异。实验只覆盖一个只读任务、一个DeepSeek模型和顾问阶段，没有启动Fable工程师、独立确定性验收、上下文接管、长会话或拒答安全边界；计划接受不等于Goal最终完成。另有一组`max_attempts=1`的探索批次，仅作诊断，不计入本条A/B结论。
