@@ -1963,6 +1963,18 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 这些结果证明 HTTP 三步和 SSE 序号在真实 SVIP 下可观测，但没有证明稳定完成率、验证率或性能收益。
 失败样本均在顾问计划阶段被 `ADVISOR_PLAN_INVALID` 阻断，本条没有把失败样本当成 HTTP 缺陷。
 
+### 2026-12-29　工程师批次能否持久化可复算的 Prompt profile 指纹
+
+定位　`harness/src/oi_core/storage/engineer_batches.py` 的安全 children 投影 · `harness/tools/web_chat/server.py` 的 `_goal_start_engineer_batch` · [Engineer batch storage 与 Web Goal 定向回归](../../harness/verification/tests/test_engineer_batch_storage.py) · [Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　工程师批次账本的安全投影只保留 `prompt_profile_id`，重开或对账时无法从 `children_json` 复算 profile 的版本、目标模型和模板哈希；同时不能把提示正文、工具输出或凭据写入账本。
+- **原有认识**　现有 allowlist、SQLite JSON 文本列和 Web 返回投影已经提供了 secret-free 的 child 元数据边界，旧 child 只含五个必需字段也能被读取和对账。
+- **新增认识**　旧 child 的五个字段仍是可读写的必需闭包，其中 `prompt_profile_id` 不能缺失；新增 `prompt_profile_version`、`prompt_profile_model_id`、`prompt_profile_template_sha256` 只能三者同时出现或同时缺省，模板哈希在存储边界仍按 64 位小写十六进制校验。Web 批次启动对四个 profile 字段采用与 `_required_text` 一致的非空、无前后或内部空白及长度上限校验，保留原值写入，缺失或含空白直接 fail-closed。
+- **复用与位置取舍**　复用现有 `_safe_children` 的 allowlist、文本校验、`encode_json`、批次重开与对账路径，以及 Web 已有的 `bundle.engineer_envelope.prompt_profile`；只在存储安全投影和批次 children 构造处增加字段，不改 SQLite schema，不重复修改跨进程 EventHub/SSE，不保存模板正文或模型输出。
+- **A/B 消融证据**　A 为收紧前路径：存储会接受三个可选指纹字段的部分集合，Web 只检查 `.strip()` 后是否为空，非空空白值可能在子任务启动后才失败。B 为当前路径：部分集合被 `RuntimeStoreError` 拒绝，五字段 legacy child 重开并完成对账；四个 profile 字段含前后或内部空白时，Web 在批次落盘和子任务启动前返回固定 `batch_start_failed`，无 `engineer_batch_started` 事件和批次行，回归断言返回、事件和账本投影不含测试夹具中的正文、原始输出或凭据字符串。带 `-k` 的定向命令为 `38 passed, 58 deselected, 32 subtests passed`，两文件全量为 `96 passed, 55 subtests passed`；未运行真实 SVIP。
+- **保留理由**　指纹字段是重建 profile 身份所需的最小闭包；allowlist 继续丢弃未知字段，模板正文、工具输出和凭据没有新的落盘或客户端暴露路径。
+- **适用边界**　本条由本地 SQLite 重开/对账和离线 Web Goal 替身覆盖，包含 legacy 五字段、可选指纹组合、模板哈希格式和四字段空白拒绝；不证明真实 SVIP 请求、Provider 回执、模板注册表外 profile、跨机器文件系统或长期运行完成率。带空白哈希的 Web 回归使用独立副本和内存 proposal 夹具，未改写 builtin PromptProfile，也没有真实 SVIP 数字。
+
 ### 2026-12-29　EngineerTaskEnvelope 能否在下游前拒绝不适用的 Prompt profile
 
 定位　`harness/src/oi_core/engineer_envelope.py` 的 `EngineerTaskEnvelope.__post_init__` · [EngineerTaskEnvelope 定向回归](../../harness/verification/tests/test_engineer_envelope.py)

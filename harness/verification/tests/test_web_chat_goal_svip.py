@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -2784,6 +2785,19 @@ class GoalWebContractTests(unittest.TestCase):
                     [profile.prompt_id],
                 )
                 self.assertEqual(
+                    [child["prompt_profile_version"] for child in result["children"]],
+                    [profile.prompt_version],
+                )
+                self.assertEqual(
+                    [child["prompt_profile_model_id"] for child in result["children"]],
+                    [profile.model_id],
+                )
+                self.assertEqual(
+                    [child["prompt_profile_template_sha256"]
+                     for child in result["children"]],
+                    [profile.template_sha256],
+                )
+                self.assertEqual(
                     bridge.metadata[0][0]["path_allowlist"], ["workspace/b.txt"])
                 event = next(item for item in session.hub.snapshot()
                              if item["kind"] == "engineer_batch_started")
@@ -3512,6 +3526,72 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(batches[0]["status"], "failed")
             finally:
                 session.close()
+
+    def test_start_engineer_batch_rejects_whitespace_in_profile_fingerprints(self):
+        base = self._engineer_profile()
+        cases = (
+            ("prompt_id", f"{base.prompt_id} PROMPT_SECRET"),
+            ("prompt_version", f"\tRAW_OUTPUT_SECRET{base.prompt_version}"),
+            ("model_id", f"{base.model_id}\nCREDENTIAL_SECRET"),
+            ("template_sha256",
+             f"{base.template_sha256[:32]} PROMPT_SECRET "
+             f"{base.template_sha256[32:]}"),
+        )
+        for field, value in cases:
+            with self.subTest(field=field):
+                profile = copy(base)
+                object.__setattr__(profile, field, value)
+                self.assertEqual(self._engineer_profile(), base)
+                with TemporaryDirectory() as tmp:
+                    task_id = f"batch-whitespace-{field}"
+                    session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                          executor=_FakeExecutor())
+                    try:
+                        persisted_bundle = self._bundle(task_id, base)
+                        proposal = self._persist_approved_batch_proposal(
+                            session, (persisted_bundle,))
+                        bundle = self._bundle(task_id, profile)
+                        bundle_set = GoalContractBundleSet((bundle,))
+                        stored = dict(
+                            proposal, bundle_set_hash=bundle_set.bundle_set_hash)
+                        session._goal_proposal = stored
+                        session.goal_contract_bundle = bundle
+                        session.goal_contract_bundle_set = bundle_set
+                        bridge = _BatchBridge()
+                        session.subagent_bridge = bridge
+                        session.busy = True
+                        session.active_run_id = "parent-run"
+                        request = {
+                            "action": "start_engineer_batch",
+                            "proposal_id": stored["proposal_id"],
+                            "bundle_set_hash": bundle_set.bundle_set_hash,
+                            "task_ids": [bundle.engineer_envelope.task_id],
+                        }
+                        with patch.object(session, "_load_goal_proposal",
+                                          return_value=stored), \
+                                patch.object(session, "_proposal_bundle_set",
+                                             return_value=bundle_set):
+                            result = session.goal_action(request)
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(result["error_code"], "batch_start_failed")
+                        self.assertEqual(bridge.calls, [])
+                        self.assertFalse(any(
+                            item["kind"] == "engineer_batch_started"
+                            for item in session.hub.snapshot()))
+                        self.assertEqual(
+                            session.store.list_engineer_batches(session.session_id), [])
+                        for forbidden in (
+                                "PROMPT_SECRET", "RAW_OUTPUT_SECRET",
+                                "CREDENTIAL_SECRET"):
+                            self.assertNotIn(forbidden, json.dumps(result))
+                            self.assertNotIn(
+                                forbidden, json.dumps(session.hub.snapshot()))
+                            self.assertNotIn(
+                                forbidden,
+                                json.dumps(session.store.list_engineer_batches(
+                                    session.session_id)))
+                    finally:
+                        session.close()
 
     def test_goal_terminal_budget_and_reconciliation_statuses_are_preserved(self):
         with TemporaryDirectory() as tmp:

@@ -443,6 +443,98 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_prompt_profile_fingerprint_fields_round_trip_after_reopen(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "runtime.sqlite3"
+            first = SQLiteRuntimeStore(database)
+            self._create_session(first)
+            self._create(first)
+            child = {
+                "child_id": "child-1",
+                "task_id": "task-1",
+                "envelope_hash": "envelope-1",
+                "prompt_profile_id": "profile-1",
+                "prompt_profile_version": "7",
+                "prompt_profile_model_id": "model-1",
+                "prompt_profile_template_sha256": "a" * 64,
+                "status": "running",
+            }
+            first.update_engineer_batch(
+                "web-chat", "batch-1", "running", children=[child],
+                expected_status="starting")
+            first.close()
+
+            second = SQLiteRuntimeStore(database)
+            try:
+                loaded = second.get_engineer_batch("batch-1")
+                self.assertEqual(loaded["children"], [child])
+            finally:
+                second.close()
+
+    def test_prompt_profile_template_hash_must_be_lowercase_sha256(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                child = self._children("running")[0]
+                child["prompt_profile_template_sha256"] = "G" * 64
+                with self.assertRaises(RuntimeStoreError):
+                    store.update_engineer_batch(
+                        "web-chat", "batch-1", "running", children=[child],
+                        expected_status="starting")
+                self.assertEqual(store.get_engineer_batch("batch-1")["children"], [])
+            finally:
+                store.close()
+
+    def test_prompt_profile_optional_fingerprint_fields_must_appear_together(self):
+        for field, value in (
+                ("prompt_profile_version", "7"),
+                ("prompt_profile_model_id", "model-1"),
+                ("prompt_profile_template_sha256", "a" * 64),
+        ):
+            with self.subTest(field=field):
+                with TemporaryDirectory() as root:
+                    store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+                    try:
+                        self._create_session(store)
+                        self._create(store)
+                        child = self._children("running")[0]
+                        child[field] = value
+                        with self.assertRaises(RuntimeStoreError):
+                            store.update_engineer_batch(
+                                "web-chat", "batch-1", "running",
+                                children=[child], expected_status="starting")
+                        record = store.get_engineer_batch("batch-1")
+                        self.assertEqual(record["status"], "starting")
+                        self.assertEqual(record["children"], [])
+                    finally:
+                        store.close()
+
+    def test_legacy_child_without_prompt_profile_fingerprint_remains_reconcilable(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "runtime.sqlite3"
+            first = SQLiteRuntimeStore(database)
+            self._create_session(first)
+            self._create(first)
+            first.update_engineer_batch(
+                "web-chat", "batch-1", "running",
+                children=self._children("running"), expected_status="starting")
+            first.close()
+
+            second = SQLiteRuntimeStore(database)
+            try:
+                loaded = second.get_engineer_batch("batch-1")
+                self.assertNotIn("prompt_profile_version", loaded["children"][0])
+                reconciled = second.reconcile_engineer_batch(
+                    "web-chat", "batch-1",
+                    self._reconcile_children("completed"),
+                    expected_status="running")
+                self.assertEqual(reconciled["status"], "completed")
+                self.assertEqual(reconciled["children"][0]["status"], "completed")
+            finally:
+                second.close()
+
     def test_recovery_marks_only_starting_and_running_batches(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")

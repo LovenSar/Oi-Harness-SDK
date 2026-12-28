@@ -1877,6 +1877,23 @@ class ChatSession:
                 return self._goal_error(
                     "dispatcher parent run does not match active run",
                     "parent_run_mismatch")
+            profile_metadata = []
+            for bundle in bundles:
+                profile = bundle.engineer_envelope.prompt_profile
+                values = (
+                    getattr(profile, "prompt_id", None),
+                    getattr(profile, "prompt_version", None),
+                    getattr(profile, "model_id", None),
+                    getattr(profile, "template_sha256", None),
+                )
+                if any(
+                        not isinstance(value, str) or not value
+                        or value != value.strip() or len(value) > 256
+                        or any(char.isspace() for char in value)
+                        for value in values):
+                    return self._goal_error(
+                        "engineer batch could not start", "batch_start_failed")
+                profile_metadata.append(values)
             batch_id = uuid4().hex
             if self.store is not None:
                 try:
@@ -1903,11 +1920,12 @@ class ChatSession:
                 if len(futures) != len(bundles):
                     raise ValueError("unexpected engineer batch size")
                 children = []
-                for bundle, future in zip(bundles, futures):
+                for bundle, future, profile_values in zip(
+                        bundles, futures, profile_metadata):
                     child_id = str(getattr(future, "child_id", "") or "").strip()
-                    profile = bundle.engineer_envelope.prompt_profile
-                    profile_id = str(getattr(profile, "prompt_id", "") or "").strip()
-                    if not child_id or not profile_id:
+                    (profile_id, profile_version, profile_model_id,
+                     profile_template_sha256) = profile_values
+                    if not child_id:
                         raise ValueError("engineer child metadata is incomplete")
                     done = bool(getattr(future, "done", lambda: False)())
                     children.append({
@@ -1915,6 +1933,9 @@ class ChatSession:
                         "task_id": bundle.engineer_envelope.task_id,
                         "envelope_hash": bundle.envelope_hash,
                         "prompt_profile_id": profile_id,
+                        "prompt_profile_version": profile_version,
+                        "prompt_profile_model_id": profile_model_id,
+                        "prompt_profile_template_sha256": profile_template_sha256,
                         "status": "completed" if done else "running",
                     })
             except Exception:

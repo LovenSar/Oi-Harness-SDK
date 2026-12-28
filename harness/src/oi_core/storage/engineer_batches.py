@@ -36,7 +36,16 @@ _SAFE_OUTCOME_KEYS = frozenset({
     "reason_code", "result_code", "kind", "retryable",
 })
 _SAFE_CHILD_KEYS = frozenset({
+    "child_id", "task_id", "envelope_hash", "prompt_profile_id",
+    "prompt_profile_version", "prompt_profile_model_id",
+    "prompt_profile_template_sha256", "status",
+})
+_REQUIRED_CHILD_KEYS = frozenset({
     "child_id", "task_id", "envelope_hash", "prompt_profile_id", "status",
+})
+_OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS = frozenset({
+    "prompt_profile_version", "prompt_profile_model_id",
+    "prompt_profile_template_sha256",
 })
 
 
@@ -46,6 +55,18 @@ def _required_text(name: str, value: Any, *, limit: int = 256) -> str:
         raise RuntimeStoreError(
             f"{name} must be non-empty whitespace-free text up to {limit} characters")
     return value
+
+
+def _required_child_text(key: str, value: Any) -> str:
+    limit = 64 if key == "prompt_profile_template_sha256" else 256
+    text = _required_text(f"engineer child {key}", value, limit=limit)
+    if (key == "prompt_profile_template_sha256"
+            and (len(text) != 64
+                 or any(char not in "0123456789abcdef" for char in text))):
+        raise RuntimeStoreError(
+            "engineer child prompt_profile_template_sha256 must be a "
+            "64-character lowercase SHA-256 digest")
+    return text
 
 
 def _safe_task_ids(task_ids: Any) -> list[str]:
@@ -72,15 +93,20 @@ def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, 
     for child in children:
         if not isinstance(child, Mapping):
             raise RuntimeStoreError("engineer batch child must be an object")
+        present_optional = _OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS & set(child)
+        if (present_optional
+                and present_optional != _OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS):
+            raise RuntimeStoreError(
+                "engineer child prompt profile fingerprint fields must appear together")
         # Allowlist the launch metadata.  Unknown keys are deliberately
         # discarded so prompts, tool output, and credentials cannot enter the
         # ledger even when a caller passes a larger in-memory child object.
         projected = {
-            key: _required_text(f"engineer child {key}", child.get(key), limit=256)
+            key: _required_child_text(key, child.get(key))
             for key in _SAFE_CHILD_KEYS
             if key in child
         }
-        missing = _SAFE_CHILD_KEYS - set(projected)
+        missing = _REQUIRED_CHILD_KEYS - set(projected)
         if missing:
             raise RuntimeStoreError(
                 "engineer batch child metadata is incomplete: "
@@ -91,9 +117,15 @@ def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, 
             raise RuntimeStoreError("engineer batch child task_id must not repeat")
         child_ids.add(projected["child_id"])
         task_ids.add(projected["task_id"])
-        result.append({key: projected[key] for key in (
-            "child_id", "task_id", "envelope_hash", "prompt_profile_id", "status"
-        )})
+        result.append({
+            key: projected[key]
+            for key in (
+                "child_id", "task_id", "envelope_hash", "prompt_profile_id",
+                "prompt_profile_version", "prompt_profile_model_id",
+                "prompt_profile_template_sha256", "status",
+            )
+            if key in projected
+        })
     return result
 
 
