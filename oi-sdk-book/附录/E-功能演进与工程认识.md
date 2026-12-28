@@ -1343,3 +1343,13 @@
 - **设计决策**　后续若实现审批闭环，应分成两个显式动作。第一步由服务端按`response_sha256`保存受控proposal并返回不透明标识，第二步只接受同一会话、Goal、代次、task和哈希均匹配的`approve_plan`，绑定完整Bundle但不自动执行，另一个显式`start`再复用现有启动路径。跨进程恢复必须先把完整Bundle按规范写入Goal账本或SQLite，不能只保存projection，也不能再次调用顾问生成不同计划替代原计划。
 - **消融证据**　保持当前review-only时，真实和离线夹具都证明`execution_started=false`。直接接受客户端投影的方案会绕开不可变Bundle和运行时白名单，收益只有少一个审批请求，安全语义明显变差，因此暂不实现内存字典式审批。
 - **适用边界**　当前只记录设计边界，尚未新增proposal账本、审批接口或跨进程Bundle恢复。后续实现必须先补持久化格式、崩溃恢复和错误proposal拒绝测试。
+
+### 2026-12-28　顾问计划能否经过服务端审批后恢复为完整Bundle
+
+定位　`harness/src/oi_core/goal.py`的`GoalContractBundle.to_dict/from_dict` · `harness/tools/web_chat/server.py`的`plan/approve_plan/start` · [Web Goal回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　顾问计划此前只返回稀疏投影，审批后没有服务端持久化的完整Bundle。客户端若自行重建，会丢失父Intent、交接和代次绑定，重启后也无法安全恢复。
+- **复用与位置取舍**　复用`IntentSlice`、`EngineerTaskEnvelope`和`ContextHandoff`的严格`to_dict/from_dict`，只在`GoalContractBundle`补充完整canonical序列化。proposal复用现有Goal JSON的`atomic_json`持久层，暂不增加第二套SQLite账本。
+- **设计决策**　`plan`成功后写入服务端proposal，绑定session、Goal、generation、task、intent/envelope/handoff哈希、响应哈希和完整Bundle列表，只向API返回元数据与稀疏投影。`approve_plan`必须提交同一绑定字段，服务端重建并绑定完整Bundle但不启动工程师。`start`在存在proposal时必须显式携带已批准的proposal_id，重启时从完整canonical Bundle恢复，缺失或损坏则fail-closed。
+- **消融证据**　去掉服务端proposal时，审批只能接受客户端投影或重新询问顾问，都会破坏原计划的哈希和代次连续性。保留后，离线回归验证pending持久化、错误哈希拒绝、审批不启动、关闭重开恢复approved Bundle、损坏proposal拒绝以及写盘失败不虚报成功，Web Goal定向测试33项通过，架构检查7/7通过。
+- **适用边界**　proposal与SQLite任务账本仍不是单事务提交。当前跨进程恢复依赖Goal JSON中的完整Bundle，若该文件不可读就保持拒绝，不把SQLite任务状态推断成可执行Bundle。多Bundle并行执行和真正的proposal审批UI仍未接入。

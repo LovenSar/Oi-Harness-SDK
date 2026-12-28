@@ -1055,6 +1055,160 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_plan_approval_persists_full_bundle_and_reopens_bound(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = PromptProfile(
+                prompt_id="advisor.web", prompt_version="1",
+                model_id=adapter.model, task_types=("goal_decomposition",),
+                template_sha256="b" * 64,
+            )
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor(),
+                                  prompt_profile=profile)
+            try:
+                proposed = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分一个授权文件闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertTrue(proposed["ok"])
+                proposal = proposed["proposal"]
+                self.assertEqual(proposal["status"], "pending")
+                persisted = json.loads(
+                    (Path(tmp) / "journal" / "goal.json").read_text(encoding="utf-8"))
+                self.assertEqual(persisted["proposal"]["status"], "pending")
+                self.assertIn("engineer_envelope", persisted["proposal"]["bundles"][0])
+                self.assertNotIn(adapter.model, json.dumps(persisted["proposal"]))
+
+                missing = session.goal_action({
+                    "action": "start", "proposal_id": proposal["proposal_id"],
+                    "objective": "拆分一个授权文件闭环", "acceptance": "得到受限工程师计划",
+                })
+                self.assertFalse(missing["ok"])
+                self.assertEqual(missing["error_code"], "proposal_required")
+
+                approved = session.goal_action({
+                    "action": "approve_plan", **proposal,
+                })
+                self.assertTrue(approved["ok"])
+                self.assertEqual(approved["approval_status"], "approved")
+                self.assertFalse(approved["execution_started"])
+                self.assertIsNotNone(session.goal_contract_bundle)
+                self.assertEqual(session._goal_proposal["status"], "approved")
+            finally:
+                session.close()
+
+            reopened = ChatSession(Path(tmp), adapter=_AdvisorFakeModel(),
+                                   executor=_FakeExecutor(),
+                                   prompt_profile=profile)
+            try:
+                self.assertIsNotNone(reopened.goal_contract_bundle)
+                self.assertEqual(reopened._goal_proposal["status"], "approved")
+                with patch.object(reopened, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    started = reopened.goal_action({
+                        "action": "start", "proposal_id": proposal["proposal_id"],
+                        "objective": "读取授权文件", "acceptance": "返回文件内容",
+                    })
+                self.assertTrue(started["ok"])
+                start.assert_called_once()
+            finally:
+                reopened.close()
+
+    def test_goal_plan_approval_rejects_hash_mismatch_and_corrupt_proposal(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = PromptProfile(
+                prompt_id="advisor.web", prompt_version="1",
+                model_id=adapter.model, task_types=("goal_decomposition",),
+                template_sha256="b" * 64,
+            )
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor(), prompt_profile=profile)
+            try:
+                proposed = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分一个授权文件闭环", "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                proposal = proposed["proposal"]
+                bad = dict(proposal, envelope_hash="f" * 64)
+                rejected = session.goal_action({"action": "approve_plan", **bad})
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"], "proposal_binding_mismatch")
+            finally:
+                session.close()
+
+            goal_path = Path(tmp) / "journal" / "goal.json"
+            goal_path.write_text(json.dumps({
+                "schema": 1, "session_id": "web-chat", "proposal": {"broken": True},
+            }), encoding="utf-8")
+            reopened = ChatSession(Path(tmp), adapter=_AdvisorFakeModel(),
+                                   executor=_FakeExecutor(), prompt_profile=profile)
+            try:
+                unavailable = reopened.goal_action({
+                    "action": "approve_plan", "proposal_id": "x",
+                })
+                self.assertFalse(unavailable["ok"])
+                self.assertEqual(unavailable["error_code"], "proposal_unavailable")
+            finally:
+                reopened.close()
+
+    def test_goal_proposal_write_failure_never_reports_success(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = PromptProfile(
+                prompt_id="advisor.web", prompt_version="1",
+                model_id=adapter.model, task_types=("goal_decomposition",),
+                template_sha256="b" * 64,
+            )
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor(), prompt_profile=profile)
+            request = {
+                "action": "plan", "goal_id": "goal-plan",
+                "parent_intent_hash": "a" * 64, "generation": 1,
+                "objective": "拆分一个授权文件闭环", "acceptance": "得到受限工程师计划",
+                "authorized_tools": ["read_file"],
+                "authorized_paths": ["workspace/a.txt"],
+                "prohibitions": ["不得读取其他路径"],
+                "report_schema": "oi.engineer.report.v1",
+            }
+            try:
+                with patch("harness.tools.web_chat.server.atomic_json",
+                           side_effect=OSError("disk full")):
+                    failed = session.goal_action(request)
+                self.assertFalse(failed["ok"])
+                self.assertEqual(failed["error_code"], "proposal_unavailable")
+                self.assertIsNone(session._goal_proposal)
+            finally:
+                session.close()
+
+            session = ChatSession(Path(tmp), adapter=_AdvisorFakeModel(),
+                                  executor=_FakeExecutor(), prompt_profile=profile)
+            try:
+                proposed = session.goal_action(request)
+                proposal = proposed["proposal"]
+                with patch("harness.tools.web_chat.server.atomic_json",
+                           side_effect=OSError("disk full")):
+                    failed = session.goal_action({"action": "approve_plan", **proposal})
+                self.assertFalse(failed["ok"])
+                self.assertEqual(failed["error_code"], "proposal_unavailable")
+                self.assertTrue(session._proposal_persistence_broken)
+                self.assertIsNone(session._goal_proposal)
+                self.assertIsNone(session.goal_contract_bundle)
+            finally:
+                session.close()
+
     def test_goal_terminal_budget_and_reconciliation_statuses_are_preserved(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

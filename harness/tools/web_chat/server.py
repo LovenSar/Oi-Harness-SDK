@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|start|checkpoint|takeover|resume|recover|stop", ...}
+  POST /api/goal      {"action": "plan|approve_plan|start|checkpoint|takeover|resume|recover|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -207,7 +207,7 @@ GOAL_EVENT_KINDS = frozenset({
     "incomplete_reasoning", "model_error", "event_gap", "goal_lease_busy",
     "budget_exceeded", "needs_reconciliation", "goal_recovery_result",
     "goal_runner_result",
-    "goal_plan_proposed",
+    "goal_plan_proposed", "goal_plan_approved",
 })
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
@@ -467,6 +467,16 @@ class ChatSession:
         self.journal_dir = self.workspace / "journal"
         self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
                       if use_journal else None)
+        self._proposal_persistence_broken = False
+        self._goal_proposal: dict[str, Any] | None = self._load_goal_proposal()
+        if self.goal_contract_bundle is None and self._goal_proposal is not None:
+            if self._goal_proposal.get("status") == "approved":
+                try:
+                    self.goal_contract_bundle = self._proposal_bundle(
+                        self._goal_proposal,
+                        str(self._goal_proposal["task_id"]))
+                except (KeyError, TypeError, ValueError):
+                    self._goal_proposal = None
         if adapter is not None:
             self.adapter = adapter
             if reasoning_effort is not None and hasattr(
@@ -725,6 +735,62 @@ class ChatSession:
     def _goal_path(self) -> Path:
         return self.journal_dir / "goal.json"
 
+    def _load_goal_proposal(self) -> dict[str, Any] | None:
+        """Load a complete server-owned proposal, failing closed on corruption."""
+        if self.store is None:
+            return None
+        try:
+            payload = json.loads(self._goal_path().read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict) or payload.get("schema") != 1:
+            return None
+        proposal = payload.get("proposal")
+        if not isinstance(proposal, dict):
+            return None
+        required = {
+            "proposal_id", "session_id", "goal_id", "generation", "task_id",
+            "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
+            "status", "bundles",
+        }
+        if (set(proposal) != required
+                or proposal.get("session_id") != self.session_id):
+            return None
+        if proposal.get("status") not in {"pending", "approved"}:
+            return None
+        if (not isinstance(proposal.get("bundles"), list)
+                or not proposal["bundles"]
+                or any(not isinstance(item, Mapping) for item in proposal["bundles"])):
+            return None
+        if (type(proposal.get("generation")) is not int
+                or proposal["generation"] < 0):
+            return None
+        return dict(proposal)
+
+    @staticmethod
+    def _proposal_bundle(record: Mapping[str, Any], task_id: str) -> GoalContractBundle:
+        bundles = record.get("bundles")
+        if not isinstance(bundles, list):
+            raise ValueError("proposal bundles are missing")
+        for raw in bundles:
+            try:
+                bundle = GoalContractBundle.from_dict(raw)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if bundle.engineer_envelope.task_id == task_id:
+                return bundle
+        raise ValueError("proposal task_id is not present")
+
+    @staticmethod
+    def _proposal_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            key: record.get(key, "") for key in (
+                "proposal_id", "session_id", "goal_id", "generation", "task_id",
+                "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
+                "status",
+            )
+        }
+
     @staticmethod
     def _safe_goal_grade(value: Any) -> dict[str, Any] | None:
         if value is None:
@@ -862,19 +928,21 @@ class ChatSession:
             )
         return goal
 
-    def _persist_goal_locked(self) -> None:
+    def _persist_goal_locked(self) -> bool:
         if self.store is None:
-            return
+            return False
         try:
             atomic_json(self._goal_path(), {
                 "schema": 1,
                 "session_id": self.session_id,
                 "goal": self._goal_copy_locked(),
+                "proposal": self._goal_proposal,
             })
         except (OSError, TypeError, ValueError):
             # The journal remains authoritative for the conversation.  A
             # failed Goal projection must not crash the model worker thread.
-            return
+            return False
+        return True
 
     def _reconcile_goal_projection(self) -> None:
         """Rebuild the UI projection from the durable Goal and task records."""
@@ -1094,6 +1162,13 @@ class ChatSession:
 
     def _goal_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Propose an advisor plan without starting an engineer runtime."""
+        if self._proposal_persistence_broken:
+            return self._goal_error("proposal persistence is unavailable",
+                                    "proposal_unavailable")
+        if self._goal_proposal is not None:
+            return self._goal_error(
+                "an existing proposal must be approved or resolved first",
+                "proposal_state_invalid")
         objective = str(payload.get("objective") or "").strip()
         acceptance = str(payload.get("acceptance") or "").strip()
         parent_hash = str(payload.get("parent_intent_hash") or "").strip()
@@ -1136,6 +1211,47 @@ class ChatSession:
             )
         except (TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "invalid_plan_request")
+        if result.accepted:
+            if self.store is None:
+                return self._goal_error(
+                    "durable journal is required for a plan proposal",
+                    "proposal_unavailable")
+            if not result.bundles:
+                return self._goal_error("advisor returned no engineer bundle",
+                                        "invalid_plan_result")
+            selected = result.bundles[0]
+            self._goal_proposal = {
+                "proposal_id": uuid4().hex,
+                "session_id": self.session_id,
+                "goal_id": goal_id,
+                "generation": generation,
+                "task_id": selected.engineer_envelope.task_id,
+                "intent_hash": selected.intent_hash,
+                "envelope_hash": selected.envelope_hash,
+                "handoff_id": selected.handoff_id,
+                "response_sha256": result.response_sha256,
+                "status": "pending",
+                "bundles": [bundle.to_dict() for bundle in result.bundles],
+            }
+            with self.lock:
+                persisted = self._persist_goal_locked()
+            stored = self._load_goal_proposal() if persisted else None
+            if (stored is None
+                    or stored.get("proposal_id") != self._goal_proposal["proposal_id"]
+                    or stored.get("status") != "pending"):
+                self._goal_proposal = None
+                self._proposal_persistence_broken = True
+                return self._goal_error(
+                    "proposal persistence could not be verified",
+                    "proposal_unavailable")
+            try:
+                self._proposal_bundle(stored, str(stored["task_id"]))
+            except (KeyError, TypeError, ValueError):
+                self._goal_proposal = None
+                self._proposal_persistence_broken = True
+                return self._goal_error(
+                    "proposal bundle persistence could not be verified",
+                    "proposal_unavailable")
         safe = result.to_dict()
         response = {
             "ok": bool(result.accepted),
@@ -1144,6 +1260,8 @@ class ChatSession:
             "execution_started": False,
             "plan": safe,
         }
+        if result.accepted:
+            response["proposal"] = self._proposal_metadata(self._goal_proposal)
         self.hub.publish(
             "goal_plan_proposed", status=response["status"],
             review_required=True, execution_started=False,
@@ -1152,11 +1270,106 @@ class ChatSession:
         )
         return response
 
+    def _goal_approve_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Bind one server-persisted proposal without starting execution."""
+        if self._proposal_persistence_broken:
+            return self._goal_error("proposal persistence is unavailable",
+                                    "proposal_unavailable")
+        record = self._goal_proposal
+        if record is None:
+            return self._goal_error("proposal is missing or corrupt",
+                                    "proposal_unavailable")
+        fields = ("proposal_id", "goal_id", "task_id", "intent_hash",
+                  "envelope_hash", "handoff_id", "response_sha256")
+        for field in fields:
+            if str(payload.get(field) or "") != str(record.get(field) or ""):
+                return self._goal_error("proposal binding mismatch",
+                                        "proposal_binding_mismatch")
+        generation = payload.get("generation")
+        if type(generation) is not int or generation != record.get("generation"):
+            return self._goal_error("proposal generation mismatch",
+                                    "proposal_binding_mismatch")
+        if record.get("status") != "pending":
+            return self._goal_error("proposal is not pending",
+                                    "proposal_state_invalid")
+        try:
+            bundle = self._proposal_bundle(record, str(payload["task_id"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            return self._goal_error(str(exc), "proposal_bundle_invalid")
+        if (bundle.intent_hash != record["intent_hash"]
+                or bundle.envelope_hash != record["envelope_hash"]
+                or bundle.handoff_id != record["handoff_id"]):
+            return self._goal_error("proposal bundle hash mismatch",
+                                    "proposal_binding_mismatch")
+        previous_record = self._goal_proposal
+        previous_bundle = self.goal_contract_bundle
+        approved_record = dict(record)
+        approved_record["status"] = "approved"
+        with self.lock:
+            self._goal_proposal = approved_record
+            persisted = self._persist_goal_locked()
+        stored = self._load_goal_proposal() if persisted else None
+        if (stored is None
+                or stored.get("proposal_id") != approved_record["proposal_id"]
+                or stored.get("status") != "approved"):
+            with self.lock:
+                self._goal_proposal = previous_record
+                self.goal_contract_bundle = previous_bundle
+                restored_ok = self._persist_goal_locked()
+            restored = self._load_goal_proposal() if restored_ok else None
+            if (not restored_ok or restored is None
+                    or restored.get("status") != "pending"):
+                self._proposal_persistence_broken = True
+                self._goal_proposal = None
+                self.goal_contract_bundle = None
+            return self._goal_error(
+                "approved proposal persistence could not be verified",
+                "proposal_unavailable")
+        try:
+            restored = self._proposal_bundle(stored, str(stored["task_id"]))
+        except (KeyError, TypeError, ValueError):
+            with self.lock:
+                self._goal_proposal = previous_record
+                self.goal_contract_bundle = previous_bundle
+                restored_ok = self._persist_goal_locked()
+            restored = self._load_goal_proposal() if restored_ok else None
+            if not restored_ok or restored is None or restored.get("status") != "pending":
+                self._proposal_persistence_broken = True
+                self._goal_proposal = None
+                self.goal_contract_bundle = None
+            return self._goal_error(
+                "approved proposal bundle could not be verified",
+                "proposal_unavailable")
+        with self.lock:
+            self._goal_proposal = stored
+            self.goal_contract_bundle = restored
+        record = stored
+        self.hub.publish(
+            "goal_plan_approved", proposal=self._proposal_metadata(record),
+            execution_started=False,
+        )
+        return self._goal_result(
+            True, approval_status="approved", review_required=False,
+            execution_started=False, proposal=self._proposal_metadata(record),
+            plan={"bundles": [bundle.engineer_projection()]},
+        )
+
     def _goal_start(self, payload: dict[str, Any]) -> dict[str, Any]:
         objective = str(payload.get("objective") or "").strip()
         acceptance = str(payload.get("acceptance") or "").strip()
         if not objective or not acceptance:
             return self._goal_error("objective and acceptance are required", "missing_fields")
+        if self._proposal_persistence_broken:
+            return self._goal_error("proposal persistence is unavailable",
+                                    "proposal_unavailable")
+        if self._goal_proposal is not None:
+            proposal_id = str(payload.get("proposal_id") or "")
+            if (self._goal_proposal.get("status") != "approved"
+                    or proposal_id != self._goal_proposal.get("proposal_id")
+                    or self.goal_contract_bundle is None):
+                return self._goal_error(
+                    "an approved proposal_id and complete bundle are required",
+                    "proposal_required")
         prompt = str(payload.get("prompt") or "").strip() or objective
         owner = str(payload.get("owner") or "user").strip() or "user"
         try:
@@ -1527,6 +1740,8 @@ class ChatSession:
         action = str(body.get("action") or "").strip().lower()
         if action == "plan":
             return self._goal_plan(body)
+        if action == "approve_plan":
+            return self._goal_approve_plan(body)
         if action == "start":
             return self._goal_start(body)
         if action == "checkpoint":
@@ -1537,7 +1752,7 @@ class ChatSession:
             return self._goal_recover(body)
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be start/checkpoint/takeover/resume/recover/stop",
+        return self._goal_error("action must be plan/approve_plan/start/checkpoint/takeover/resume/recover/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,

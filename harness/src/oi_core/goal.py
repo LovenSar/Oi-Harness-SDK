@@ -90,6 +90,36 @@ class GoalContractBundle:
     def handoff_id(self) -> str:
         return "" if self.context_handoff is None else self.context_handoff.handoff_id
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return the complete canonical bundle for trusted persistence.
+
+        This is intentionally separate from :meth:`engineer_projection`.
+        The latter is a sparse view for an engineer or UI, while this payload
+        retains the parent intent and handoff hashes needed to re-bind a
+        proposal after a process restart.
+        """
+        return {
+            "intent_slice": self.intent_slice.to_dict(),
+            "engineer_envelope": self.engineer_envelope.to_dict(),
+            "context_handoff": (
+                None if self.context_handoff is None
+                else self.context_handoff.to_dict()
+            ),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "GoalContractBundle":
+        """Rebuild a bundle only from its complete canonical contract."""
+        if not isinstance(value, Mapping):
+            raise ValueError("goal contract bundle must be an object")
+        if set(value) != {"intent_slice", "engineer_envelope", "context_handoff"}:
+            raise ValueError("goal contract bundle fields do not match its contract")
+        intent = IntentSlice.from_dict(value["intent_slice"])
+        envelope = EngineerTaskEnvelope.from_dict(value["engineer_envelope"])
+        handoff_value = value["context_handoff"]
+        handoff = None if handoff_value is None else ContextHandoff.from_dict(handoff_value)
+        return cls(intent, envelope, handoff)
+
     def engineer_projection(self) -> dict[str, Any]:
         """只返回当前闭环的稀疏授权和验收边界。"""
         envelope = self.engineer_envelope
