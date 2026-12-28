@@ -1700,3 +1700,12 @@
 - **消融证据**　故意忽略预算的适配器在旧实现中可完成任务，加入身份检查后在Runtime执行前闭锁，Task状态为`failed`；正常共享预算耗尽夹具仍返回`budget_exhausted`。Goal与Durable回归119项、`arch_guard`7/7通过。
 - **真实证据**　使用SVIP环境中的`deepseek-v4.1-flash-1214`运行最小真实请求，Runtime与注入预算对象身份一致，账本记录`33`个Token、上限`256`；一次请求上限触发后结果为`budget_exceeded`。该夹具只证明预算对象确实进入真实Runtime，不把一次请求结果当作长任务性能结论。
 - **适用边界**　该检查覆盖OI内核和Web桥接传入的Runtime对象，不证明第三方Runtime内部不会篡改预算对象字段。Goal JSON与SQLite仍采用各自原子落盘，跨文件提交间隙按`needs_reconciliation`对账，不能称为跨文件原子事务。
+
+### 2026-12-28　用真实子进程退出验证Goal跨文件崩溃对账
+
+定位　`harness/verification/tests/test_goal_durable.py`的`test_hard_process_exit_after_task_commit_reconciles_in_new_process`
+
+- **原始问题**　已有测试用`KeyboardInterrupt`模拟同进程中断，尚未证明操作系统进程异常退出后，新进程能按相同规则读取Goal JSON和SQLite并停止继续执行。
+- **最小方案**　复用现有`DurableGoalRunner`、`GoalController`和`SQLiteRuntimeStore`。子进程在SQLite任务提交后、Goal JSON写入前通过`os._exit(17)`结束，新进程只执行一次`resume=True`，不增加第二套恢复账本或跨文件事务。
+- **消融证据**　夹具中子进程退出码为`17`，新进程得到`needs_reconciliation`，Goal状态为`needs_reconciliation`，SQLite任务保持`completed`，`test_goal_durable.py`共77项通过。该结果证明失败闭锁和证据保留可跨进程工作。
+- **适用边界**　这验证的是崩溃后的确定性对账与停止执行，不证明Goal JSON和SQLite具备跨文件原子提交，也未覆盖多机文件系统或电源故障下的持久化顺序。

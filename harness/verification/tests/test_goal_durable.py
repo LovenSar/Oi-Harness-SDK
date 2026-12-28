@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,48 @@ def _probe_goal_lease(db_path: str, lease_key: str, output_queue) -> None:
     store = SQLiteRuntimeStore(db_path)
     try:
         output_queue.put(store.try_acquire_run_lease(lease_key))
+    finally:
+        store.close()
+
+
+def _crash_after_task_commit(root: str, db_path: str) -> None:
+    """Hard-exit after SQLite commits and before Goal JSON can be updated."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        store.create_session("session-1", {})
+        adapter = _Adapter([
+            GoalDecision(True, "completed", verified=True),
+        ])
+        controller = _controller(Path(root), adapter)
+        controller.load_state()
+        controller._write_state()
+
+        def interrupt_write():
+            raise KeyboardInterrupt
+
+        controller._write_state = interrupt_write
+        _runner(controller, store).run(resume=False)
+    except KeyboardInterrupt:
+        # Deliberately skip finally to model an abrupt process termination.
+        os._exit(17)
+    finally:
+        store.close()
+
+
+def _resume_after_subprocess_crash(root: str, db_path: str, output_queue) -> None:
+    """Open the same stores in a new process and report reconciliation state."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        controller = _controller(Path(root), _Adapter([]))
+        result = _runner(controller, store).run(resume=True)
+        state = controller.load_state()
+        task = store.get_task("task-1")
+        output_queue.put({
+            "status": result["status"],
+            "reason": result.get("reason"),
+            "goal_status": state.status,
+            "task_status": task["status"] if task else None,
+        })
     finally:
         store.close()
 
@@ -1205,3 +1248,37 @@ def test_keyboard_interrupt_after_task_commit_reconciles_on_resume(
     assert evidence["task_id"] == "task-1"
     assert evidence["status"] == {"goal": "running", "task": "completed"}
     assert evidence["checkpoint_ref"]
+
+
+def test_hard_process_exit_after_task_commit_reconciles_in_new_process(
+        tmp_path: Path):
+    """A new OS process must stop on the JSON/SQLite mismatch after a crash."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_after_task_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+
+    assert not crash.is_alive()
+    assert crash.exitcode == 17
+
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_subprocess_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+
+    assert not resumed.is_alive()
+    assert resumed.exitcode == 0
+    evidence = output_queue.get(timeout=5)
+    assert evidence == {
+        "status": "needs_reconciliation",
+        "reason": "reconciliation_required",
+        "goal_status": "needs_reconciliation",
+        "task_status": "completed",
+    }
