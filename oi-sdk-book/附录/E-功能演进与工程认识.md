@@ -1393,3 +1393,12 @@
 - **设计决策**　`start_engineer`只接受服务端的完整Envelope，并核对当前会话Bundle的Envelope哈希、Goal和代次。请求的`role`、Goal metadata、工具白名单、路径白名单和报告格式全部从Envelope生成，调用方不能覆盖。没有父预算时立即拒绝，避免产生无账本的子进程。
 - **消融证据**　去掉入口时，只有普通`start`可用，顾问只能手工拼接metadata。保留后，合法Envelope生成`role="engineer"`请求并触发ContextHandoff目标模型解析，未绑定Envelope和未绑定父预算分别在派发前拒绝。Web子代理定向回归32项通过，未改变公共工具异步提交路径。
 - **适用边界**　本步只提供顾问控制面的单工程师派发原语，尚未把它接入多Bundle调度、Web API审批动作或真实SVIP顾问输出。绑定Goal的工程师仍是叶子执行者，不能通过公共工具继续派生工程师。多工程师并行和跨进程Goal恢复要在这个入口之上另做单因素接入。
+
+### 2026-12-28　真实SVIP能否执行受信工程师派发闭环
+
+定位　[真实SVIP摘要](../../_temp/real-svip-engineer-dispatch-v2-20261228-092156/summary.json) · `WebSubagentBridge.start_engineer`
+
+- **原始问题**　离线测试只能证明Envelope metadata和目标模型解析存在，不能证明真实Provider会收到目标模型请求并完成授权工具闭环。
+- **复用与位置取舍**　复用刚提交的`start_engineer`、`WebSubagentBridge`、`ParentSubagentBroker`和`read_file`执行器。夹具从`.env`加载`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`，只向摘要写模型名、状态、Token、耗时和工具次数，不写凭据或完整响应。
+- **消融证据**　真实单次夹具中，顾问侧模型为`deepseek-v4.1-flash-1214`，ContextHandoff目标模型为`gpt-6.3-astra`。工程师状态为`completed`，2次模型请求、739 Token、约7.626秒、1次`read_file`，读取路径为唯一授权的`workspace/artifact-A`，回执记录为`completed`。同一夹具把子请求输出上限从512提高到2048后才完成，512上限两次均在工具后返回`budget_exceeded`，因此当前已看到输出预算对真实闭环的影响。
+- **适用边界**　这是单次真实SVIP烟雾证据，不能推导完成率、速度优势或Astra稳定性。它证明控制面入口、目标模型路由和工具白名单在真实Provider上可达，不证明多Bundle并行、Goal级合并评分、跨进程恢复或Provider内部缓存迁移。
