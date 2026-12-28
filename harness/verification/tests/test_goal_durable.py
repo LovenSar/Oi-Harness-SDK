@@ -978,6 +978,116 @@ def test_incomplete_budget_snapshot_blocks_cross_process_resume(
     assert resumed_adapter.build_count == 0
 
 
+def test_incomplete_budget_snapshot_blocks_pending_task_commit_resume(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "completed", verified=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "completed"
+    task_before = runtime_store.get_task("task-1")
+    assert task_before is not None
+    assert task_before["status"] == "completed"
+    checkpoint = runtime_store.load_latest_checkpoint("session-1")
+    assert checkpoint is not None
+    checkpoint_ref = task_before["checkpoint_ref"]
+
+    pending_runner = _runner(first_controller, runtime_store)
+    pending_runner._prepare_pending_task_commit(
+        "task-1",
+        task_before["generation"],
+        TurnDecision(True, "completed", checkpoint_ref=checkpoint_ref),
+        GoalDecision(
+            True, "completed", verified=True, checkpoint_ref=checkpoint_ref,
+        ),
+        5,
+    )
+    pending_before = json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )["pending_task_commit"]
+    assert pending_before["task_status"] == "completed"
+    assert pending_before["desired_state"]["status"] == "completed"
+
+    payload = json.loads(
+        runtime_store._db.execute(
+            "SELECT state_json FROM checkpoints WHERE session_id=? "
+            "ORDER BY version DESC LIMIT 1", ("session-1",)
+        ).fetchone()["state_json"]
+    )
+    payload["budget"].pop("tokens_used")
+    runtime_store._db.execute(
+        "UPDATE checkpoints SET state_json=? WHERE session_id=? AND version=?",
+        (json.dumps(payload), "session-1", checkpoint["version"]),
+    )
+    runtime_store._db.commit()
+
+    resumed_adapter = _BudgetAdapter()
+    resumed_controller = _controller(tmp_path, resumed_adapter, max_tokens=10)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task_after = runtime_store.get_task("task-1")
+    resumed_state = resumed_controller.load_state()
+    pending_after = json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )["pending_task_commit"]
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "budget_snapshot_incomplete"
+    assert task_after["status"] == "needs_reconciliation"
+    assert task_after["generation"] == task_before["generation"]
+    assert resumed_adapter.build_count == 0
+    assert resumed_state.pending_task_commit is not None
+    assert pending_after == pending_before
+
+
+def test_resume_gate_precedes_incomplete_budget_snapshot_without_pending(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "running", progress=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "running"
+    task_before = runtime_store.get_task("task-1")
+    assert task_before is not None
+    assert task_before["status"] == "running"
+    state = first_controller.load_state()
+    state.status = "waiting_approval"
+    state.reason = "approval_required"
+    assert state.pending_task_commit is None
+    first_controller._write_state()
+    checkpoint = runtime_store.load_latest_checkpoint("session-1")
+    assert checkpoint is not None
+
+    payload = json.loads(
+        runtime_store._db.execute(
+            "SELECT state_json FROM checkpoints WHERE session_id=? "
+            "ORDER BY version DESC LIMIT 1", ("session-1",)
+        ).fetchone()["state_json"]
+    )
+    payload["budget"].pop("tokens_used")
+    assert "tokens_used" not in payload["budget"]
+    runtime_store._db.execute(
+        "UPDATE checkpoints SET state_json=? WHERE session_id=? AND version=?",
+        (json.dumps(payload), "session-1", checkpoint["version"]),
+    )
+    runtime_store._db.commit()
+
+    resumed_adapter = _BudgetAdapter()
+    resumed_controller = _controller(tmp_path, resumed_adapter, max_tokens=10)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task_after = runtime_store.get_task("task-1")
+    resumed_state = resumed_controller.load_state()
+    assert result["status"] == "waiting_approval"
+    assert task_after["status"] == "waiting_approval"
+    assert task_after["generation"] == task_before["generation"]
+    assert resumed_state.status == "waiting_approval"
+    assert resumed_adapter.build_count == 0
+
+
 def test_goal_lease_busy_does_not_create_state_or_task(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     adapter = _Adapter([GoalDecision(True, "completed", verified=True)])

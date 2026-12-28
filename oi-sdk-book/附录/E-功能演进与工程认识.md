@@ -1983,3 +1983,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A 为旧路径：第二项启动失败时第一项仍在 `_futures` 中运行，且直接复用关闭梯子会触发全局取消。B 为当前路径：同一受控夹具中第二项抛出原始 `RuntimeError`，第一项收到取消并进入非 running 终态，批次外长运行 child 未被取消；正常两项仍按输入顺序启动。
 - **定向测试证据**　新增批次回滚夹具，`test_web_chat_subagent_async.py` 定向回归为 `11 passed`；相邻 `test_web_chat_subagent_async.py`、`test_subagent_async.py`、`test_subagent_dispatch.py` 合计 `43 passed, 2 subtests passed`；Web/Goal与事件回归合计 `182 passed, 2 skipped, 44 subtests passed`；`arch_guard.py` 为 `7/7`，`compileall` 和 `git diff --check` 通过。
 - **适用边界**　证据来自本地受控 child runtime 和 Web/Goal 离线回归，不代表真实 SVIP 工程师启动失败率、跨进程子进程强杀或 Provider 事务状态；`scoped_cancel` 只约束 dispatcher 取消范围，不改变父运行整体 `finish_run` 的全量收尾契约。
+
+### 2026-12-29　损坏预算快照能否阻止 pending task commit 提前恢复
+
+定位　`harness/src/oi_core/goal_durable.py` 的 `DurableGoalRunner.run` · [Goal durable 定向回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　预算检查无条件前移后，缺少 `budget.tokens_used` 的 checkpoint 可以阻止 pending task commit 继续恢复，但也改变了无 pending 时 `_resume_gate` 的原有优先级，可能用预算原因覆盖 `waiting_approval` 或已有 `needs_reconciliation`。
+- **复用与位置取舍**　复用已有 `_budget_snapshot_resume_block(existing)` 与 `_resume_pending_task_commit(state, existing)`，只按 `pending_task_commit` 是否存在分流调用位置；不新增第二套预算检查、账本或状态转换。
+- **设计决策**　`resume=True` 且存在 pending 时，先调用预算 helper；缺失 `tokens_used` 则写入 SQLite `needs_reconciliation`、持久化 `budget_snapshot_incomplete` 并立即返回，保留 pending intent 供后续人工对账。无 pending 时保持 `_resume_pending_task_commit` 空操作、刷新 `state/existing`、`_resume_gate` 及其阻塞返回的原顺序，只有 gate 未阻塞才检查预算快照。
+- **A/B 消融证据**　A 为无条件前置预算检查：本地夹具删除最新 checkpoint 的 `budget.tokens_used` 后，已是 `waiting_approval` 的 Goal 会先返回 `needs_reconciliation`。B 为按 pending 分流：`test_incomplete_budget_snapshot_blocks_pending_task_commit_resume` 仍断言 pending 路径返回 `needs_reconciliation`、generation 不前进、adapter 未构建且 pending 保持不变；新增 `test_resume_gate_precedes_incomplete_budget_snapshot_without_pending` 断言无 pending 时仍返回 `waiting_approval`、task generation 不前进且 adapter 未构建。证据来自本地 pytest，不含真实 Provider 或网络执行。
+- **适用边界**　该修复只约束 `resume=True` 且存在 task 记录时的预算快照闭锁；没有 checkpoint、没有 task 或存储不提供 `build_resume_plan` 时仍按 helper 原有降级路径处理，未覆盖物理断电、跨机器文件系统和真实模型请求。

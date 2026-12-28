@@ -1384,6 +1384,10 @@ class DurableGoalRunner:
         state = self.controller._require_state()
         existing = self._task()
         if resume:
+            if state.pending_task_commit is not None:
+                budget_block = self._budget_snapshot_resume_block(existing)
+                if budget_block is not None:
+                    return budget_block
             pending_status = self._resume_pending_task_commit(state, existing)
             existing = self._task()
             state = self.controller._require_state()
