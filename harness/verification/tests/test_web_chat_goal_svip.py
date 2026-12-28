@@ -1204,7 +1204,9 @@ class GoalWebContractTests(unittest.TestCase):
                     proposal["bundle_set_hash"],
                 )
                 self.assertIn("engineer_envelope", persisted["proposal"]["bundles"][0])
-                self.assertNotIn(adapter.model, json.dumps(persisted["proposal"]))
+                profile_payload = persisted["proposal"]["bundles"][0][
+                    "engineer_envelope"]["prompt_profile"]
+                self.assertEqual(profile_payload["model_id"], adapter.model)
 
                 missing = session.goal_action({
                     "action": "start", "proposal_id": proposal["proposal_id"],

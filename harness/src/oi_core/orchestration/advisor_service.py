@@ -213,6 +213,7 @@ class AdvisorPlanService:
                 goal_id=goal_id, parent_intent_hash=parent_intent_hash,
                 generation=generation, authorized_tools=authorized_tools,
                 authorized_paths=authorized_paths, report_schema=report_schema,
+                engineer_prompt_profile=profile,
             )
             user_content = self._request_payload(
                 goal_id=goal_id, generation=generation, objective=objective,
