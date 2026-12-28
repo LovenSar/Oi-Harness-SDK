@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import os
 import threading
 import time
@@ -44,9 +45,13 @@ from harness.tools.web_chat.server import ChatSession, EventHub, WEB_TOOL_SPECS,
 class _FakeModel:
     output_token_limit = 4096
 
-    def __init__(self, text: str = "done", delay: float = 0.0) -> None:
+    def __init__(self, text: str = "done", delay: float = 0.0,
+                 input_tokens: int | None = None,
+                 output_tokens: int | None = None) -> None:
         self.text = text
         self.delay = delay
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
         self.calls = 0
 
     def complete(self, messages):
@@ -62,6 +67,8 @@ class _FakeModel:
         return ModelResponse(
             text=self.text,
             history_items=({"role": "assistant", "content": self.text},),
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
         )
 
     def estimate_request_tokens(self, messages, output_tokens: int = 0) -> int:
@@ -1519,6 +1526,148 @@ class GoalWebContractTests(unittest.TestCase):
                     session.session_id,
                     "web-goal-request:web-chat:goal-durable")
                 self.assertIsNotNone(task)
+            finally:
+                session.close()
+
+    def test_goal_usage_projection_is_mirrored_in_goal_runner_result(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp),
+                adapter=_FakeModel(input_tokens=12, output_tokens=7),
+                executor=_FakeExecutor(),
+            )
+            try:
+                started = session.goal_action({
+                    "action": "start", "goal_id": "goal-usage",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "budget": {"max_tokens": 100},
+                })
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+
+                goal = session.goal_snapshot()["goal"]
+                usage = goal["execution"]["usage"]
+                self.assertEqual(usage["input_tokens"], 12)
+                self.assertEqual(usage["output_tokens"], 7)
+                self.assertEqual(usage["total_tokens"], 19)
+                self.assertEqual(usage["max_tokens"], 100)
+                self.assertEqual(usage["remaining_tokens"], 81)
+                self.assertTrue(usage["usage_complete"])
+                self.assertTrue(math.isfinite(usage["seconds"]))
+                event = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "goal_runner_result")
+                self.assertEqual(event["result"]["usage"], usage)
+                self.assertEqual(event["goal"]["execution"]["usage"], usage)
+            finally:
+                session.close()
+
+    def test_goal_usage_is_restored_from_sqlite_on_workspace_restart(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            first = ChatSession(
+                workspace,
+                adapter=_FakeModel(input_tokens=12, output_tokens=7),
+                executor=_FakeExecutor(),
+            )
+            try:
+                self.assertTrue(first.goal_action({
+                    "action": "start", "goal_id": "goal-usage-restart",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "budget": {"max_tokens": 100},
+                })["ok"])
+                _wait_idle(first)
+                expected = first.goal_snapshot()["goal"]["execution"]["usage"]
+            finally:
+                first.close()
+
+            second = ChatSession(
+                workspace, adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                restored = second.goal_snapshot()["goal"]["execution"]["usage"]
+                self.assertEqual(
+                    {key: restored[key] for key in restored if key != "seconds"},
+                    {key: expected[key] for key in expected if key != "seconds"},
+                )
+                self.assertEqual(restored["seconds"], second.last_run["seconds"])
+                self.assertTrue(math.isfinite(restored["seconds"]))
+            finally:
+                second.close()
+
+    def test_goal_usage_projection_handles_missing_budget_and_incomplete_tokens(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                use_journal=False,
+            )
+            try:
+                session.last_run = {
+                    "run_id": "ordinary-chat-run", "seconds": 1.0,
+                    "input_tokens": 99, "output_tokens": 1,
+                    "accounted_model_tokens": 100, "max_model_tokens": 100,
+                    "usage_complete": True,
+                }
+                start_execution = session._goal_execution_snapshot(
+                    {"budget": {"max_tokens": 100}})
+                self.assertIsNone(start_execution["usage"])
+
+                complete_without_budget = session._goal_usage_projection(
+                    {"budget": {}},
+                    {
+                        "input_tokens": 12, "output_tokens": 7,
+                        "accounted_model_tokens": None,
+                        "seconds": 0.25, "usage_complete": True,
+                    },
+                )
+                self.assertIsNotNone(complete_without_budget)
+                self.assertIsNone(complete_without_budget["max_tokens"])
+                self.assertIsNone(complete_without_budget["remaining_tokens"])
+                self.assertTrue(complete_without_budget["usage_complete"])
+
+                incomplete = session._goal_usage_projection(
+                    {"budget": {"max_tokens": 100}},
+                    {
+                        "input_tokens": 12, "output_tokens": None,
+                        "accounted_model_tokens": None,
+                        "seconds": 0.25, "usage_complete": False,
+                    },
+                )
+                self.assertIsNotNone(incomplete)
+                self.assertIsNone(incomplete["total_tokens"])
+                self.assertIsNone(incomplete["remaining_tokens"])
+                self.assertFalse(incomplete["usage_complete"])
+            finally:
+                session.close()
+
+    def test_goal_usage_json_excludes_prompt_api_key_and_tool_output(self):
+        prompt_secret = "PROMPT-SECRET-DO-NOT-PERSIST"
+        api_key_secret = "API-KEY-SECRET-DO-NOT-PERSIST"
+        tool_secret = "TOOL-RAW-SECRET-DO-NOT-PERSIST"
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            session = ChatSession(
+                workspace,
+                adapter=_FakeModel(input_tokens=12, output_tokens=7),
+                executor=_FakeExecutor(),
+            )
+            try:
+                session.adapter.api_key = api_key_secret
+                self.assertTrue(session.goal_action({
+                    "action": "start", "goal_id": "goal-usage-secret",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "prompt": prompt_secret,
+                    "budget": {"max_tokens": 100},
+                })["ok"])
+                _wait_idle(session)
+                with session.lock:
+                    session.messages.append({"role": "tool", "content": tool_secret})
+                    session.last_run["tool_output"] = tool_secret
+                session._publish_goal_state()
+                goal_json = (workspace / "journal" / "goal.json").read_text(
+                    encoding="utf-8")
+                self.assertNotIn(prompt_secret, goal_json)
+                self.assertNotIn(api_key_secret, goal_json)
+                self.assertNotIn(tool_secret, goal_json)
             finally:
                 session.close()
 

@@ -1796,3 +1796,13 @@
 - **消融证据**　A仅校验UI projection：foreign grade或只写入UI的grade仍可通过结构解析并显示；B增加当前Envelope绑定和durable同Goal同grade对账：当前合法grade重启仍保留，foreign grade只写入`goal.json`的回归清空`last_grade`并进入`needs_reconciliation/reconciliation/reconcile`，reason为`invalid binary grade`，损坏durable grade继续fail closed；新增durable-only回归把foreign grade仅写入`journal/goal-state.json`、保持`goal.json`的`last_grade=None`并设durable status为`completed`，同样闭锁到上述对账状态。
 - **证据**　离线回归覆盖foreign Bundle、当前Bundle grade重启、损坏durable grade，以及durable-only foreign grade回归，四个指定定向用例4/4通过；完整`test_web_chat_goal_svip`运行50项时仅记录既有Windows `TemporaryDirectory`清理`WinError 145`；`test_web_chat`运行109项、跳过2项并通过，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界**　证据覆盖本地同进程重启和JSON/SQLite投影对账，不证明跨机器文件系统、并发写入或进程崩溃时两个文件的原子提交；未验证真实SVIP模型请求对grade投影的影响。
+
+### 2026-12-28　闭合 Web Goal 实际用量的投影、SSE 与 SQLite 恢复
+
+定位　`harness/tools/web_chat/goal_bridge.py`的`WebGoalTaskAdapter.handle_result`、`harness/tools/web_chat/server.py`的用量投影与`_goal_runner_finished` · [Web Goal SVIP定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　`WebGoalTaskAdapter.handle_result`已经把本轮`seconds`、`input_tokens`和`output_tokens`写入`session.last_run`并发布`run_finished`，但Goal execution只有声明预算，Goal-only SSE的`goal_runner_result`看不到实际用量；`_load_last_run`虽从SQLite outcome恢复旧字段，也没有把它投影到已有Goal的execution。
+- **复用与位置取舍**　复用`RunResult`现有的`run_id`、`accounted_model_tokens`、`max_model_tokens`、`usage_complete`和SQLite outcome，只在Web bridge补充受限`last_run`字段，在`ChatSession`增加固定七字段的私有确定性投影。用当前Goal run_id匹配`last_run`，Goal start把`usage`初始化为`null`，不把普通聊天用量带入新Goal；没有改内核、TaskDriver、状态分类、BinaryGrade或安全路由。
+- **消融证据**　A为原路径：Goal execution只回显budget，`goal_runner_result.result`没有实际用量，重启后的SQLite用量也不进入Goal投影；B为当前路径：FakeModel返回`12/7`且budget为`100`时，Goal usage得到`12/7/19/100/81`和有限seconds，SSE result.usage与Goal execution.usage逐字典相等；同workspace重启后token、预算、剩余量和完成标志从SQLite恢复。无预算时`max_tokens`和`remaining_tokens`为`null`，token不完整时`total_tokens`和`remaining_tokens`按规则降级，JSON不含Prompt正文、API key或工具原文。
+- **实际证据**　新增四个定向回归`4/4`通过；排除既有Windows临时目录清理异常后，`test_web_chat_goal_svip.py`为`53 passed, 1 deselected, 12 subtests passed`。完整`unittest`运行54项时53项通过，唯一错误是既有`test_goal_terminal_budget_and_reconciliation_statuses_are_preserved`退出时的`TemporaryDirectory`清理`WinError 145`；`arch_guard.py`为`7/7`，`git diff --check`和三份Python文件的`py_compile`均通过。
+- **适用边界**　首轮bridge的wall-clock seconds与重启时SQLite的`duration_seconds`可能有小数差异，重启回归因此比较其余字段并核对恢复值来自`second.last_run`；证据来自本地FakeModel和SQLite，不代表真实SVIP请求、Provider计费口径或跨进程并发恢复，也未处理那个既有Windows临时目录清理问题。

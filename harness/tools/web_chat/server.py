@@ -783,9 +783,13 @@ class ChatSession:
         outcome = last.get("outcome") or {}
         return {
             "status": str(last.get("status") or ""),
+            "run_id": last.get("run_id"),
             "seconds": outcome.get("duration_seconds"),
             "input_tokens": outcome.get("input_tokens"),
             "output_tokens": outcome.get("output_tokens"),
+            "accounted_model_tokens": outcome.get("accounted_model_tokens"),
+            "max_model_tokens": outcome.get("max_model_tokens"),
+            "usage_complete": outcome.get("usage_complete"),
             "finished_at": last.get("ended_at"),
         }
 
@@ -1016,8 +1020,18 @@ class ChatSession:
         else:
             goal["evidence_refs"] = list(raw_evidence)
         goal["can_resume"] = bool(goal.get("can_resume"))
+        goal["run_id"] = str(goal.get("run_id") or "")
         execution = goal.get("execution")
         goal["execution"] = execution if isinstance(execution, dict) else None
+        if (isinstance(execution, dict)
+                and goal["run_id"]
+                and isinstance(getattr(self, "last_run", None), Mapping)
+                and self.last_run.get("run_id") == goal["run_id"]):
+            usage = self._goal_usage_projection(execution, self.last_run)
+            if usage is not None:
+                execution = dict(execution)
+                execution["usage"] = usage
+                goal["execution"] = execution
         goal["task_id"] = str(goal.get("task_id") or "")
         goal["task_status"] = str(goal.get("task_status") or "")
         raw_task_generation = goal.get("task_generation")
@@ -1209,6 +1223,7 @@ class ChatSession:
         goal["can_resume"] = bool(goal.get("can_resume"))
         if not isinstance(goal.get("execution"), dict):
             goal["execution"] = None
+        goal["run_id"] = str(goal.get("run_id") or "")
         goal["task_id"] = str(goal.get("task_id") or "")
         goal["task_status"] = str(goal.get("task_status") or "")
         raw_task_generation = goal.get("task_generation")
@@ -1271,6 +1286,68 @@ class ChatSession:
     def _goal_error(message: str, code: str = "invalid_goal") -> dict[str, Any]:
         return {"ok": False, "error": message, "error_code": code}
 
+    @staticmethod
+    def _goal_usage_projection(execution: Any,
+                               last_run: Any) -> dict[str, Any] | None:
+        """Project bounded run usage without transcript or tool payloads."""
+        if not isinstance(last_run, Mapping):
+            return None
+        if not any(last_run.get(key) is not None for key in (
+                "seconds", "input_tokens", "output_tokens",
+                "accounted_model_tokens", "max_model_tokens", "usage_complete")):
+            return None
+
+        def token(value: Any) -> int | None:
+            return value if type(value) is int and value >= 0 else None
+
+        def seconds(value: Any) -> float | None:
+            if type(value) not in (int, float):
+                return None
+            try:
+                number = float(value)
+            except (OverflowError, TypeError, ValueError):
+                return None
+            if not math.isfinite(number) or number < 0:
+                return None
+            return number
+
+        input_tokens = token(last_run.get("input_tokens"))
+        output_tokens = token(last_run.get("output_tokens"))
+        accounted = token(last_run.get("accounted_model_tokens"))
+        total_tokens = accounted
+        if total_tokens is None and input_tokens is not None and output_tokens is not None:
+            total_tokens = input_tokens + output_tokens
+        run_seconds = seconds(last_run.get("seconds"))
+
+        budget = execution.get("budget") if isinstance(execution, Mapping) else None
+        raw_budget_max = budget.get("max_tokens") if isinstance(budget, Mapping) else None
+        if raw_budget_max is None:
+            max_tokens = token(last_run.get("max_model_tokens"))
+        else:
+            max_tokens = token(raw_budget_max)
+        remaining_tokens = (
+            max(0, max_tokens - total_tokens)
+            if max_tokens is not None and total_tokens is not None else None
+        )
+        raw_complete = last_run.get("usage_complete")
+        if type(raw_complete) is bool:
+            usage_complete = (
+                raw_complete and input_tokens is not None and output_tokens is not None
+            )
+        elif "usage_complete" not in last_run:
+            usage_complete = input_tokens is not None and output_tokens is not None
+        else:
+            usage_complete = False
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "seconds": run_seconds,
+            "max_tokens": max_tokens,
+            "remaining_tokens": remaining_tokens,
+            "usage_complete": usage_complete,
+        }
+
     def _goal_execution_snapshot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Build a secret-free execution projection for a Goal snapshot."""
         raw_budget = payload.get("budget")
@@ -1316,6 +1393,7 @@ class ChatSession:
             "profile_status": "configured" if profile is not None else "missing",
             "budget": budget,
             "budget_enforced": False,
+            "usage": None,
         }
 
     @staticmethod
@@ -1828,9 +1906,26 @@ class ChatSession:
             }
             goal_status, phase, next_action, can_resume = mapping.get(
                 status, ("failed", "error", "recover", True))
+        current_run_id = str(result.get("run_id") or "")
+        if not current_run_id:
+            current_run_id = str(getattr(self._goal_adapter, "_last_run_id", "") or "")
+        if not current_run_id:
+            current_run_id = str(getattr(self, "active_run_id", "") or "")
         with self.lock:
             if self._goal is None:
                 return
+            last_run = self.last_run if isinstance(self.last_run, Mapping) else {}
+            usage = (
+                self._goal_usage_projection(self._goal.get("execution"), last_run)
+                if current_run_id and last_run.get("run_id") == current_run_id else None
+            )
+            if current_run_id:
+                self._goal["run_id"] = current_run_id
+            if usage is not None:
+                execution = self._goal.get("execution")
+                if not isinstance(execution, dict):
+                    execution = {}
+                self._goal["execution"] = {**execution, "usage": usage}
             self._goal.update(
                 status=goal_status, phase=phase, next_action=next_action,
                 reason=reason, can_resume=can_resume,
@@ -1843,7 +1938,7 @@ class ChatSession:
                     int(result["generation"]) if type(result.get("generation")) is int
                     and result["generation"] >= 1 else self._goal.get("task_generation")
                 ),
-                run_id=str(result.get("run_id") or self._goal.get("run_id") or ""),
+                run_id=current_run_id or str(self._goal.get("run_id") or ""),
             )
             try:
                 durable = json.loads((self.journal_dir / "goal-state.json").read_text(
@@ -1866,13 +1961,20 @@ class ChatSession:
                     "budget_enforced": bool(self._goal.get("execution", {}).get(
                         "budget_enforced", False)),
                 }
+        goal_snapshot = self.goal_snapshot().get("goal")
+        published_usage = (
+            goal_snapshot.get("execution", {}).get("usage")
+            if isinstance(goal_snapshot, dict)
+            and isinstance(goal_snapshot.get("execution"), dict) else None
+        )
         self.hub.publish("goal_runner_result", result={
             "status": status, "reason": reason,
             "phase": phase, "next_action": next_action,
             "classification": classification, "route_action": route_action,
             "task_id": result.get("task_id"),
             "task_status": result.get("task_status"),
-        }, goal=self.goal_snapshot().get("goal"), session_id=self.session_id)
+            "usage": published_usage,
+        }, goal=goal_snapshot, session_id=self.session_id)
 
     @staticmethod
     def _goal_evidence_refs(value: Any) -> list[str] | None:

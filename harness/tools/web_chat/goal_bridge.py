@@ -258,23 +258,32 @@ class WebGoalTaskAdapter:
                   else str(getattr(result, "error", "") or status)[:200])
         turns = int(getattr(result, "turns", 0) or 0)
         seconds = round(max(0.0, time.monotonic() - self._started_at), 3)
+        run_id = str(self._last_run_id or getattr(result, "run_id", "") or "")
+        self._last_run_id = run_id
         input_tokens = getattr(result, "input_tokens", None)
         output_tokens = getattr(result, "output_tokens", None)
+        accounted_model_tokens = getattr(result, "accounted_model_tokens", None)
+        max_model_tokens = getattr(result, "max_model_tokens", None)
+        usage_complete = getattr(result, "usage_complete", None)
         with self.session.lock:
             self.session._run_input_tokens = int(input_tokens or 0)
             self.session._run_output_tokens = int(output_tokens or 0)
             self.session.last_run = {
                 "status": status,
+                "run_id": run_id,
                 "seconds": seconds,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "accounted_model_tokens": accounted_model_tokens,
+                "max_model_tokens": max_model_tokens,
+                "usage_complete": usage_complete,
                 "classification": (error_kind if route is not None else ""),
                 "route_action": (route[1] if route is not None else ""),
                 "finished_at": time.time(),
             }
         self.session.hub.publish(
             "run_finished",
-            run_id=self._last_run_id,
+            run_id=run_id,
             status=status,
             turns=turns,
             input_tokens=input_tokens,
