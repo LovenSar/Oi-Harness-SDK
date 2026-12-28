@@ -239,6 +239,18 @@
 
 ## E.9 后续迭代
 
+### 2026-12-28　Web 工程师批次如何只对账运行态元数据？
+
+定位　`harness/src/oi_core/storage/engineer_batches.py` · `harness/tools/web_chat/server.py` · `test_engineer_batch_storage.py` · `test_web_chat_goal_svip.py`
+
+- **原始问题**　账本已经记录批次启动元数据并能在重启时发现未完成批次，但没有从仍在内存中的 `WebSubagentBridge.snapshot()` 受限回写 child 运行态的入口；旧对账结果晚到时也不能覆盖 `recovery_required` 或终态。
+- **原有认识**　批次启动和重启标记足以提供恢复提示，child 状态可以由调用方直接提交。
+- **新增认识**　运行态对账必须只匹配账本中已持久化的 `child_id`，只投影 allowlisted status；缺失或未知状态归一为 `needs_reconciliation`，并按全集确定性聚合批次状态。
+- **设计决策**　新增 `reconcile_engineer_batch` 受限存储入口和同名 Goal action，客户端只能提交 `action` 与 `batch_id`；服务端校验当前 dispatcher 的 `parent_run_id`，读取 bridge snapshot 后将安全状态通过 CAS 写入 `children_json`。聚合规则固定为 `completed` 全集完成、`needs_reconciliation/timed_out/killed` 优先进入 `recovery_required`、`failed/cancelled` 进入 `failed`、其余为 `running`；`starting` 对账即使 child 全完成也先进入 `running`。新增 `engineer_batch_reconciled` Goal 事件只携带批次安全投影，并保持 `recovery_scope=metadata_discovery_only`。
+- **消融证据**　A 为不增加对账入口：批次只能保留启动时的 `running` child 状态，无法利用当前内存快照完成跨连接元数据更新。B 为本次路径：存储测试覆盖聚合优先级、未知状态、CAS、终态幂等与变更拒绝、敏感字段剔除和跨连接读取；Web 测试覆盖安全事件投影、缺失 child、parent run 不匹配、无 snapshot 错误及重启发现不重放。
+- **保留理由**　保留 metadata-only 对账可以补足当前进程仍可见的运行态证据，同时复用现有批次账本、状态闭锁和重启发现边界，不把子任务原文、summary、工具输出、凭据、child `run_id` 或 usage 写入 SQLite、Goal 快照或该事件。
+- **适用边界**　本轮尚未实现子进程回接、跨进程重放、usage/token 账本、2PC 或 exactly-once；重启路径仍只标记 `recovery_required`，不会自动恢复或重放。snapshot 缺失、parent run 不一致和账本记录缺失只返回明确错误，未验证真实模型或外部副作用的最终状态。当前 CAS 仅按批次 `status` 条件写入，尚未覆盖同状态并发对账可能覆盖子状态；`recovery_required` 只保持阻塞，不会自动降级，本轮新产生的 `recovery_required` 尚未写入 `recovery_reason`；子状态快照缺失或未知状态保守归一为 `needs_reconciliation`。
+
 ### 2026-12-28　Web 工程师批次需要什么样的重启边界？
 
 - **原始问题**　`harness/tools/web_chat/server.py` 只在内存中生成 `batch_id` 和 `children`，返回 `durability=parent_run_only`；Web 进程重启后，Goal 可以被标记为恢复所需，却没有批次记录可供前端发现。

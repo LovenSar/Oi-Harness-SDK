@@ -131,6 +131,11 @@ class _BatchFuture:
         return self.done_state
 
 
+class _BatchDispatcher:
+    def __init__(self, parent_run_id: str) -> None:
+        self._parent_run_id = parent_run_id
+
+
 class _BatchBridge:
     def __init__(self, *, before_dispatch=None) -> None:
         self._dispatcher = object()
@@ -162,6 +167,17 @@ class _BatchBridge:
             for index in range(len(items))
         ]
         return tuple(self.futures)
+
+
+class _ReconcileBridge(_BatchBridge):
+    def __init__(self, *, parent_run_id: str = "parent-run",
+                 snapshot_records=()) -> None:
+        super().__init__()
+        self._dispatcher = _BatchDispatcher(parent_run_id)
+        self.snapshot_records = list(snapshot_records)
+
+    def snapshot(self):
+        return [dict(record) for record in self.snapshot_records]
 
 
 class _GoalRoutingHub:
@@ -2495,6 +2511,161 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 if first is not None:
                     first.close()
+
+    def test_reconcile_engineer_batch_projects_snapshot_and_publishes_safe_event(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-reconcile", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "completed",
+                    "task": "PROMPT_SECRET",
+                    "summary": "SUMMARY_SECRET",
+                    "tool_output": "TOOL_OUTPUT_SECRET",
+                    "credential": "TOKEN_SECRET",
+                    "run_id": "CHILD_RUN_SECRET",
+                    "usage": {"tokens": 99},
+                }]
+                rejected = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                    "children": [{"child_id": child_id, "status": "failed"}],
+                })
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"],
+                                 "invalid_batch_reconcile_request")
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["recovery_scope"], "metadata_discovery_only")
+                batch = next(item for item in result["engineer_batches"]
+                             if item["batch_id"] == started["batch_id"])
+                self.assertEqual(batch["status"], "completed")
+                self.assertEqual(batch["children"][0]["status"], "completed")
+                event = next(item for item in reversed(session.hub.snapshot())
+                             if item["kind"] == "engineer_batch_reconciled")
+                self.assertIn("engineer_batch_reconciled", GOAL_EVENT_KINDS)
+                self.assertEqual(event["batch_id"], started["batch_id"])
+                self.assertEqual(event["batch"]["status"], "completed")
+                self.assertEqual(event["status"], "completed")
+                self.assertEqual(event["children"], event["batch"]["children"])
+                serialized = json.dumps(event, ensure_ascii=False)
+                for secret in (
+                        "PROMPT_SECRET", "SUMMARY_SECRET", "TOOL_OUTPUT_SECRET",
+                        "TOKEN_SECRET", "CHILD_RUN_SECRET", '"run_id":',
+                ):
+                    self.assertNotIn(secret, serialized)
+            finally:
+                session.close()
+
+    def test_reconcile_engineer_batch_missing_child_requires_recovery(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle("batch-reconcile-first", profile,
+                                 step_id="step-a", path="workspace/a.txt",
+                                 intent_id="intent-a")
+            second = self._bundle("batch-reconcile-second", profile,
+                                  step_id="step-b", path="workspace/b.txt",
+                                  intent_id="intent-b")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [
+                        first.engineer_envelope.task_id,
+                        second.engineer_envelope.task_id,
+                    ],
+                })
+                self.assertTrue(started["ok"])
+                bridge.snapshot_records = [{
+                    "child_id": started["children"][0]["child_id"],
+                    "status": "completed",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertTrue(result["ok"])
+                batch = next(item for item in result["engineer_batches"]
+                             if item["batch_id"] == started["batch_id"])
+                self.assertEqual(batch["status"], "recovery_required")
+                self.assertEqual(
+                    [child["status"] for child in batch["children"]],
+                    ["completed", "needs_reconciliation"],
+                )
+            finally:
+                session.close()
+
+    def test_reconcile_engineer_batch_rejects_parent_mismatch_and_missing_snapshot(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-reconcile-binding", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                bridge.dispatcher._parent_run_id = "other-run"
+                mismatch = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertFalse(mismatch["ok"])
+                self.assertEqual(mismatch["error_code"], "parent_run_mismatch")
+                bridge.dispatcher._parent_run_id = "parent-run"
+
+                class _NoSnapshotBridge:
+                    dispatcher = _BatchDispatcher("parent-run")
+
+                session.subagent_bridge = _NoSnapshotBridge()
+                unavailable = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertFalse(unavailable["ok"])
+                self.assertEqual(unavailable["error_code"], "snapshot_unavailable")
+                self.assertEqual(
+                    session.store.get_engineer_batch(started["batch_id"])["status"],
+                    "running")
+            finally:
+                session.close()
 
     def test_start_engineer_batch_refuses_dispatch_when_ledger_write_fails(self):
         with TemporaryDirectory() as tmp:

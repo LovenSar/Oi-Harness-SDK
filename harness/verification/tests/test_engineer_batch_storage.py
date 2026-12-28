@@ -22,6 +22,33 @@ class EngineerBatchStorageTests(unittest.TestCase):
             ["task-1"], status=status,
         )
 
+    @staticmethod
+    def _create_two(store: SQLiteRuntimeStore, *, status: str = "starting") -> dict:
+        return store.create_engineer_batch(
+            "web-chat", "batch-2", "goal-1", "run-1", "proposal-1", "bundle-1",
+            ["task-1", "task-2"], status=status,
+        )
+
+    @staticmethod
+    def _children(*statuses: str) -> list[dict[str, str]]:
+        return [
+            {
+                "child_id": f"child-{index}",
+                "task_id": f"task-{index}",
+                "envelope_hash": f"envelope-{index}",
+                "prompt_profile_id": f"profile-{index}",
+                "status": "running",
+            }
+            for index, _status in enumerate(statuses, 1)
+        ]
+
+    @staticmethod
+    def _reconcile_children(*statuses: str) -> list[dict[str, str]]:
+        return [
+            {"child_id": f"child-{index}", "status": status}
+            for index, status in enumerate(statuses, 1)
+        ]
+
     def test_create_is_idempotent_and_binding_conflicts_are_rejected(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
@@ -120,6 +147,117 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_reconcile_aggregates_failed_recovery_and_completed_states(self):
+        cases = (
+            (("running", "completed"), "running"),
+            (("completed", "failed"), "failed"),
+            (("completed", "cancelled"), "failed"),
+            (("unknown", "completed"), "recovery_required"),
+            (("timed_out", "completed"), "recovery_required"),
+            (("killed", "completed"), "recovery_required"),
+        )
+        for statuses, expected in cases:
+            with self.subTest(statuses=statuses):
+                with TemporaryDirectory() as root:
+                    store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+                    try:
+                        self._create_session(store)
+                        self._create_two(store)
+                        store.update_engineer_batch(
+                            "web-chat", "batch-2", "running",
+                            children=self._children(*statuses),
+                            expected_status="starting",
+                        )
+                        record = store.reconcile_engineer_batch(
+                            "web-chat", "batch-2",
+                            self._reconcile_children(*statuses),
+                            expected_status="running",
+                        )
+                        self.assertEqual(record["status"], expected)
+                        self.assertEqual(
+                            [child["status"] for child in record["children"]],
+                            [status if status in {
+                                "running", "completed", "failed", "cancelled",
+                                "timed_out", "killed", "needs_reconciliation",
+                            } else "needs_reconciliation" for status in statuses],
+                        )
+                    finally:
+                        store.close()
+
+    def test_reconcile_all_completed_reaches_completed(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running",
+                    children=self._children("running"), expected_status="starting")
+                first = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1", self._reconcile_children("completed"),
+                    expected_status="running",
+                )
+                self.assertEqual(first["status"], "completed")
+            finally:
+                store.close()
+
+    def test_reconcile_starting_without_persisted_children_cannot_complete(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                record = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1", [], expected_status="starting")
+                self.assertEqual(record["status"], "recovery_required")
+                self.assertNotEqual(record["status"], "completed")
+            finally:
+                store.close()
+
+    def test_reconcile_cas_rejects_old_state_and_terminal_is_idempotent(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running",
+                    children=self._children("running"), expected_status="starting")
+                with self.assertRaises(RuntimeStoreError):
+                    store.reconcile_engineer_batch(
+                        "web-chat", "batch-1", self._reconcile_children("completed"),
+                        expected_status="starting")
+                completed = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1", self._reconcile_children("completed"),
+                    expected_status="running")
+                self.assertEqual(completed["status"], "completed")
+                same = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1", self._reconcile_children("completed"),
+                    expected_status="completed")
+                self.assertEqual(same, completed)
+                with self.assertRaises(RuntimeStoreError):
+                    store.reconcile_engineer_batch(
+                        "web-chat", "batch-1", self._reconcile_children("failed"),
+                        expected_status="completed")
+                self.assertEqual(
+                    store.get_engineer_batch("batch-1")["children"][0]["status"],
+                    "completed")
+                self._create(store, batch_id="batch-recovery", status="recovery_required")
+                store.update_engineer_batch(
+                    "web-chat", "batch-recovery", "recovery_required",
+                    children=self._children("running"),
+                    expected_status="recovery_required",
+                )
+                preserved = store.reconcile_engineer_batch(
+                    "web-chat", "batch-recovery",
+                    self._reconcile_children("completed"),
+                    expected_status="recovery_required",
+                )
+                self.assertEqual(preserved["status"], "recovery_required")
+                self.assertEqual(preserved["children"][0]["status"], "completed")
+            finally:
+                store.close()
+
     def test_child_task_ids_must_match_batch_task_ids(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
@@ -172,6 +310,27 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_reconciled_status_is_visible_after_a_new_sqlite_connection(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "runtime.sqlite3"
+            first = SQLiteRuntimeStore(database)
+            self._create_session(first)
+            self._create(first)
+            first.update_engineer_batch(
+                "web-chat", "batch-1", "running",
+                children=self._children("running"), expected_status="starting")
+            first.reconcile_engineer_batch(
+                "web-chat", "batch-1", self._reconcile_children("failed"),
+                expected_status="running")
+            first.close()
+            second = SQLiteRuntimeStore(database)
+            try:
+                loaded = second.get_engineer_batch("batch-1")
+                self.assertEqual(loaded["status"], "failed")
+                self.assertEqual(loaded["children"][0]["status"], "failed")
+            finally:
+                second.close()
+
     def test_recovery_marks_only_starting_and_running_batches(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
@@ -221,6 +380,32 @@ class EngineerBatchStorageTests(unittest.TestCase):
                     self.assertNotIn(secret, serialized)
                 self.assertNotIn("raw_prompt", record["children"][0])
                 self.assertNotIn("tool_output", record["outcome"])
+            finally:
+                store.close()
+
+    def test_reconcile_projection_drops_snapshot_sensitive_fields(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running",
+                    children=self._children("running"), expected_status="starting")
+                record = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1", [{
+                        "child_id": "child-1", "status": "completed",
+                        "task": "PROMPT_SECRET", "summary": "SUMMARY_SECRET",
+                        "tool_output": "TOOL_OUTPUT_SECRET", "credential": "TOKEN_SECRET",
+                        "run_id": "CHILD_RUN_SECRET", "usage": {"tokens": 9},
+                    }], expected_status="running")
+                serialized = json.dumps(record, ensure_ascii=False)
+                for secret in (
+                        "PROMPT_SECRET", "SUMMARY_SECRET", "TOOL_OUTPUT_SECRET",
+                        "TOKEN_SECRET", "CHILD_RUN_SECRET"):
+                    self.assertNotIn(secret, serialized)
+                self.assertEqual(record["children"][0]["status"], "completed")
+                self.assertNotIn("task", record["children"][0])
             finally:
                 store.close()
 

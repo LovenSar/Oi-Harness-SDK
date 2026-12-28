@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|approve_plan|start|start_engineer_batch|checkpoint|takeover|resume|recover|stop", ...}
+  POST /api/goal      {"action": "plan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -63,6 +63,7 @@ from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.presentation import MessageDelta, ToolStarted, present
 from oi_core.storage.atomic import atomic_json
 from oi_core.storage import SQLiteRuntimeStore
+from oi_core.storage.engineer_batches import ENGINEER_CHILD_STATUSES
 from oi_core.tools import TOOL_SPECS, ToolSpec
 from harness.tools.local_chat_trace import session_trajectory
 
@@ -216,6 +217,7 @@ GOAL_EVENT_KINDS = frozenset({
     "goal_runner_result",
     "goal_plan_proposed", "goal_plan_approved",
     "engineer_batch_started",
+    "engineer_batch_reconciled",
 })
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
@@ -1903,7 +1905,7 @@ class ChatSession:
                         "task_id": bundle.engineer_envelope.task_id,
                         "envelope_hash": bundle.envelope_hash,
                         "prompt_profile_id": profile_id,
-                        "status": "done" if done else "running",
+                        "status": "completed" if done else "running",
                     })
             except Exception:
                 if self.store is not None:
@@ -1965,6 +1967,113 @@ class ChatSession:
             return self._goal_error("engineer batch could not start",
                                     "batch_start_failed")
         return result
+
+    def _goal_reconcile_engineer_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Project current in-memory child statuses into one durable batch."""
+        if set(payload) != {"action", "batch_id"}:
+            return self._goal_error(
+                "reconcile_engineer_batch accepts only action and batch_id",
+                "invalid_batch_reconcile_request",
+            )
+        batch_id = payload.get("batch_id")
+        if not isinstance(batch_id, str) or not batch_id.strip():
+            return self._goal_error("batch_id is required", "invalid_batch_id")
+        if self.store is None:
+            return self._goal_error(
+                "engineer batch reconciliation requires durable metadata",
+                "batch_reconciliation_unavailable",
+            )
+        batch = self.store.get_engineer_batch(batch_id.strip())
+        if batch is None or batch.get("session_id") != self.session_id:
+            return self._goal_error("engineer batch was not found", "batch_not_found")
+        try:
+            dispatcher = getattr(self.subagent_bridge, "dispatcher", None)
+            if dispatcher is None:
+                dispatcher = getattr(self.subagent_bridge, "_dispatcher", None)
+            dispatcher_parent_run_id = str(
+                getattr(dispatcher, "_parent_run_id", "") or "").strip()
+        except Exception:
+            dispatcher_parent_run_id = ""
+        if (not dispatcher_parent_run_id
+                or dispatcher_parent_run_id != str(batch.get("parent_run_id") or "")):
+            return self._goal_error(
+                "dispatcher parent run does not match engineer batch",
+                "parent_run_mismatch",
+            )
+        snapshot_method = getattr(self.subagent_bridge, "snapshot", None)
+        if not callable(snapshot_method):
+            return self._goal_error(
+                "subagent bridge snapshot is unavailable", "snapshot_unavailable")
+        try:
+            snapshot = snapshot_method()
+        except Exception:
+            return self._goal_error(
+                "subagent bridge snapshot is unavailable", "snapshot_unavailable")
+        if not isinstance(snapshot, (list, tuple)):
+            return self._goal_error(
+                "subagent bridge snapshot is unavailable", "snapshot_unavailable")
+        stored_children = batch.get("children")
+        if not isinstance(stored_children, list):
+            return self._goal_error(
+                "engineer batch children metadata is corrupt",
+                "batch_reconciliation_unavailable",
+            )
+        known_child_ids = {
+            child.get("child_id") for child in stored_children
+            if isinstance(child, Mapping) and isinstance(child.get("child_id"), str)
+        }
+        if len(known_child_ids) != len(stored_children):
+            return self._goal_error(
+                "engineer batch children metadata is corrupt",
+                "batch_reconciliation_unavailable",
+            )
+        snapshot_statuses: dict[str, str] = {}
+        for record in snapshot:
+            if not isinstance(record, Mapping):
+                continue
+            child_id = record.get("child_id")
+            if not isinstance(child_id, str) or child_id not in known_child_ids:
+                continue
+            raw_status = record.get("status")
+            snapshot_statuses[child_id] = (
+                raw_status if isinstance(raw_status, str)
+                and raw_status in ENGINEER_CHILD_STATUSES
+                else "needs_reconciliation"
+            )
+        projected_children = [
+            {
+                "child_id": child["child_id"],
+                "status": snapshot_statuses.get(
+                    child["child_id"], "needs_reconciliation"),
+            }
+            for child in stored_children
+        ]
+        try:
+            reconciled = self.store.reconcile_engineer_batch(
+                self.session_id,
+                batch_id.strip(),
+                children=projected_children,
+                expected_status=str(batch.get("status") or ""),
+            )
+        except Exception:
+            return self._goal_error(
+                "engineer batch could not be reconciled", "batch_reconcile_failed")
+        recovery_scope = "metadata_discovery_only"
+        self.hub.publish(
+            "engineer_batch_reconciled",
+            batch=reconciled,
+            batch_id=reconciled["batch_id"],
+            status=reconciled["status"],
+            children=reconciled["children"],
+            recovery_scope=recovery_scope,
+            session_id=self.session_id,
+        )
+        return self._goal_result(
+            True,
+            batch_id=batch_id.strip(),
+            recovery_scope=recovery_scope,
+            reconciled=True,
+        )
 
     def _rebind_persisted_handoff_locked(self) -> None:
         """Rebind a durable handoff before a Web Goal resume.
@@ -2415,6 +2524,8 @@ class ChatSession:
             return self._goal_approve_plan(body)
         if action == "start_engineer_batch":
             return self._goal_start_engineer_batch(body)
+        if action == "reconcile_engineer_batch":
+            return self._goal_reconcile_engineer_batch(body)
         if action == "start":
             return self._goal_start(body)
         if action == "checkpoint":
@@ -2425,7 +2536,7 @@ class ChatSession:
             return self._goal_recover(body)
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be plan/approve_plan/start/start_engineer_batch/checkpoint/takeover/resume/recover/stop",
+        return self._goal_error("action must be plan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,

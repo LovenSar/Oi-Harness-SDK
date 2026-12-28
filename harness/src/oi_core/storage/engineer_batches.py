@@ -24,6 +24,13 @@ ENGINEER_BATCH_STATUS_TRANSITIONS = {
     "completed": frozenset(),
     "failed": frozenset(),
 }
+ENGINEER_CHILD_STATUSES = frozenset({
+    "running", "completed", "failed", "cancelled", "timed_out", "killed",
+    "needs_reconciliation",
+})
+_ENGINEER_CHILD_RECOVERY_STATUSES = frozenset({
+    "needs_reconciliation", "timed_out", "killed",
+})
 _SAFE_OUTCOME_KEYS = frozenset({
     "status", "code", "error_code", "classification", "route_action",
     "reason_code", "result_code", "kind", "retryable",
@@ -88,6 +95,57 @@ def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, 
             "child_id", "task_id", "envelope_hash", "prompt_profile_id", "status"
         )})
     return result
+
+
+def _normalize_engineer_child_status(value: Any) -> str:
+    if isinstance(value, str) and value in ENGINEER_CHILD_STATUSES:
+        return value
+    return "needs_reconciliation"
+
+
+def _safe_reconcile_children(children: Any) -> list[dict[str, str]]:
+    """Project an in-memory child snapshot down to child id and status only."""
+    if isinstance(children, Mapping):
+        if "child_id" in children or "status" in children:
+            children = [children]
+        else:
+            children = [
+                {"child_id": child_id, "status": status}
+                for child_id, status in children.items()
+            ]
+    if not isinstance(children, (list, tuple)):
+        raise RuntimeStoreError("engineer batch reconciliation children must be a list")
+    if len(children) > 128:
+        raise RuntimeStoreError("engineer batch reconciliation children exceed the limit")
+    result: list[dict[str, str]] = []
+    child_ids: set[str] = set()
+    for child in children:
+        if not isinstance(child, Mapping):
+            raise RuntimeStoreError("engineer batch reconciliation child must be an object")
+        child_id = _required_text(
+            "engineer reconciliation child_id", child.get("child_id"))
+        if child_id in child_ids:
+            raise RuntimeStoreError(
+                "engineer batch reconciliation child_id must not repeat")
+        child_ids.add(child_id)
+        result.append({
+            "child_id": child_id,
+            "status": _normalize_engineer_child_status(child.get("status")),
+        })
+    return result
+
+
+def _aggregate_engineer_batch_status(
+        statuses: Sequence[str], *, metadata_complete: bool) -> str:
+    if not metadata_complete or not statuses:
+        return "recovery_required"
+    if all(status == "completed" for status in statuses):
+        return "completed"
+    if any(status in _ENGINEER_CHILD_RECOVERY_STATUSES for status in statuses):
+        return "recovery_required"
+    if any(status in {"failed", "cancelled"} for status in statuses):
+        return "failed"
+    return "running"
 
 
 def _safe_outcome(outcome: Any) -> dict[str, Any] | None:
@@ -245,6 +303,98 @@ class EngineerBatchStorageMixin:
                 if expected_status is not None:
                     raise RuntimeStoreError("engineer batch expected status mismatch")
                 raise RuntimeStoreError("engineer batch update lost its ownership")
+            updated = db.execute(
+                "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
+            ).fetchone()
+        return self._engineer_batch_row(updated)
+
+    def reconcile_engineer_batch(
+        self,
+        session_id: str,
+        batch_id: str,
+        children: Any,
+        expected_status: str | None = None,
+    ) -> dict[str, Any]:
+        """Reconcile child statuses without accepting any child payload data."""
+        session_id = _required_text("session_id", session_id)
+        batch_id = _required_text("batch_id", batch_id)
+        if (expected_status is not None
+                and (not isinstance(expected_status, str)
+                     or expected_status not in ENGINEER_BATCH_STATUSES)):
+            raise RuntimeStoreError("engineer batch expected status is not supported")
+        updates = _safe_reconcile_children(children)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError("unknown engineer batch")
+            if row["session_id"] != session_id:
+                raise RuntimeStoreError("engineer batch session binding mismatch")
+            current_status = str(row["status"] or "")
+            if expected_status is not None and expected_status != current_status:
+                raise RuntimeStoreError("engineer batch expected status mismatch")
+            stored_children = _safe_children(
+                _decode_json(row["children_json"], "children", list),
+                allow_none=False,
+            ) or []
+            stored_ids = {child["child_id"] for child in stored_children}
+            update_ids = {child["child_id"] for child in updates}
+            unknown_ids = update_ids - stored_ids
+            if unknown_ids:
+                raise RuntimeStoreError(
+                    "engineer batch reconciliation child_id is not persisted")
+            updates_by_id = {child["child_id"]: child for child in updates}
+            merged_children = [
+                {
+                    **child,
+                    "status": _normalize_engineer_child_status(
+                        updates_by_id[child["child_id"]]["status"]
+                        if child["child_id"] in updates_by_id else None
+                    ),
+                }
+                for child in stored_children
+            ]
+            task_ids = _decode_json(row["task_ids_json"], "task_ids", list)
+            metadata_complete = (
+                len(stored_children) == len(task_ids)
+                and {child["task_id"] for child in stored_children} == set(task_ids)
+            )
+            desired_status = _aggregate_engineer_batch_status(
+                [child["status"] for child in merged_children],
+                metadata_complete=metadata_complete,
+            )
+            if current_status in ENGINEER_BATCH_TERMINAL_STATUSES:
+                if merged_children != stored_children:
+                    raise RuntimeStoreError(
+                        "a terminal engineer batch cannot be reconciled with changed children")
+                return self._engineer_batch_row(row)
+            target_status = (
+                current_status if current_status == "recovery_required"
+                else desired_status
+            )
+            if current_status == "starting" and target_status == "completed":
+                target_status = "running"
+            if target_status != current_status:
+                allowed_statuses = ENGINEER_BATCH_STATUS_TRANSITIONS.get(
+                    current_status, frozenset())
+                if target_status not in allowed_statuses:
+                    raise RuntimeStoreError(
+                        "engineer batch status transition is not allowed")
+            elif merged_children == stored_children:
+                return self._engineer_batch_row(row)
+            now = time.time()
+            cursor = db.execute(
+                """UPDATE engineer_batches
+                   SET status=?,children_json=?,updated_at=?
+                   WHERE batch_id=? AND session_id=? AND status=?""",
+                (
+                    target_status, encode_json(merged_children), now,
+                    batch_id, session_id, current_status,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeStoreError("engineer batch expected status mismatch")
             updated = db.execute(
                 "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
             ).fetchone()
