@@ -1951,3 +1951,14 @@
 - **结论**　这证明了批准Bundle补齐字段的启动契约在真实SVIP下可运行，但没有证明稳定完成率、验证率、性能收益或真实工程师长期闭环。
 - **本地证据（不入库）**　真实 SVIP 暴露样本和复验产物仅作为本地证据保留，不写入仓库文档或提交对象。
 - **适用边界**　只允许 approved proposal 从服务端已持久化 Intent 补齐缺失字段，不放宽显式不一致校验，也未证明真实工程师闭环稳定完成率；真实 Provider 请求、工具回执和长任务完成语义仍需独立验证。
+
+### 2026-12-29　真实SVIP经HTTP完成Goal计划审批启动与SSE观测
+
+实验模型为 `deepseek-v4.1-flash-1214`，使用五次固定任务和预算。
+HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段被 `ADVISOR_PLAN_INVALID` 阻断，未进入审批和启动。
+五次实验中 SSE 连接成功 5/5，事件 ID 严格递增 5/5。
+成功启动的两次最终均为 `paused`/`verification`/`awaiting_verification`，`completed=0/5`、`verified=0/5`。
+两次实际执行的 input/output/total tokens 分别为 `984/473/1457` 和 `1072/293/1365`，墙钟耗时约为 `42.797` 秒和 `40.860` 秒。
+本地证据（不入库）为 `_temp/real-web-goal-svip-http-20261229-010843/summary.json`。
+这些结果证明 HTTP 三步和 SSE 序号在真实 SVIP 下可观测，但没有证明稳定完成率、验证率或性能收益。
+失败样本均在顾问计划阶段被 `ADVISOR_PLAN_INVALID` 阻断，本条没有把失败样本当成 HTTP 缺陷。

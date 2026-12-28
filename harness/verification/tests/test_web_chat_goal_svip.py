@@ -2573,6 +2573,81 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_goal_plan_approve_start_and_get_persisted_intent_over_http(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = self._advisor_profile(adapter.model)
+            engineer_profile = self._engineer_profile()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=profile,
+                engineer_prompt_profile=engineer_profile,
+            )
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                status, planned = _post(base, "/api/goal", {
+                    "action": "plan",
+                    "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64,
+                    "generation": 1,
+                    "objective": "拆分一个授权文件闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(planned["ok"])
+                proposal = planned["proposal"]
+
+                status, approved = _post(base, "/api/goal", {
+                    "action": "approve_plan", **proposal,
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(approved["ok"])
+                self.assertEqual(approved["approval_status"], "approved")
+
+                start_payload = {
+                    "action": "start",
+                    "proposal_id": proposal["proposal_id"],
+                    "prompt": "拆分一个授权文件闭环",
+                    "budget": {"max_tokens": 64},
+                }
+                self.assertEqual(
+                    set(start_payload), {"action", "proposal_id", "prompt", "budget"})
+                with patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")):
+                    status, started = _post(base, "/api/goal", start_payload)
+                self.assertEqual(status, 202)
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+
+                with urllib.request.urlopen(base + "/api/goal", timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                    snapshot = json.loads(response.read().decode("utf-8"))
+                persisted = json.loads(
+                    (session.journal_dir / "goal.json").read_text(encoding="utf-8"))
+                intent = persisted["proposal"]["bundles"][0]["intent_slice"]
+                goal = snapshot["goal"]
+                self.assertEqual(goal["objective"], intent["objective"])
+                self.assertEqual(goal["acceptance"], intent["acceptance"])
+                self.assertNotEqual(
+                    goal.get("reason"),
+                    "goal contract bundle objective or acceptance mismatch",
+                )
+                self.assertEqual(
+                    goal["objective"], session.goal_contract_bundle.intent_slice.objective)
+                self.assertEqual(
+                    goal["acceptance"], session.goal_contract_bundle.intent_slice.acceptance)
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
     def test_goal_plan_approval_rejects_hash_mismatch_and_corrupt_proposal(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel()
