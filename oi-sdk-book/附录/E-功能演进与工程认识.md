@@ -1461,3 +1461,12 @@
 - **设计决策**　核心安全边界是`goal-state.json`与SQLite task ledger的状态对账。任务状态或代次不一致时记录`status_pair_mismatch`或`task_binding_mismatch`并停在`needs_reconciliation`；Goal状态写失败时反向把任务条件写入`needs_reconciliation`。Web投影落后时从Durable Goal与任务记录恢复，不采信过期的展示字段。
 - **消融证据**　已有真实SQLite回归覆盖条件写入和恢复，Web夹具篡改`goal.json`的beat、checkpoint与task绑定后重开，仍恢复到Durable Goal与SQLite任务的`beat_count=1`、`generation=1`和真实task id。去掉对账门会把过期UI字段当成事实，当前方案保持fail-closed。
 - **适用边界**　这证明了崩溃窗口可检测、可对账和可安全阻断，不等于`goal-state.json`与SQLite已经具备跨文件原子提交。真正的两阶段提交仍需要独立的提交标记、恢复协议和崩溃注入实验，本轮不把非事务投影写成已实现能力。
+
+### 2026-12-28　低Token预算能否阻止工程师继续往返
+
+定位　[真实低预算摘要](../../_temp/real-svip-multi-engineer-budget128-20261228-095730/summary.json) · `WebSubagentBridge.start_engineers` · `RequestAttemptBudget`
+
+- **原始问题**　真实双工程师闭环已经能完成，但还需确认每个工程师的Token上限是硬门，而不是只在结果统计里显示预算。
+- **消融证据**　保持上一组夹具、模型、IntentSlice、工具和并行入口不变，只把每个工程师的`max_model_tokens`从900降到128，并把父级累计上限从2400降到700。两个工程师均在首轮返回`budget_exceeded`，事件各13条，工具调用为0，Token为0，未发生越权或额外往返。预算门在模型请求前生效，父级仍能收集两个明确的终态。
+- **设计决策**　继续复用现有`RequestAttemptBudget`和`SubagentDispatcher`，不在Goal层新增第二套Token计数器。预算耗尽应作为可观测终态向上汇报，由顾问决定暂停、调整预算或重规划，不能静默重试。
+- **适用边界**　本次是一次低预算真实烟雾样本，只证明硬停止和终态传播，不代表不同预算档位的最优值，也未覆盖“工具后耗尽”的第二个窗口。上一组900 Token夹具证明正常闭环，二者构成单因素A/B。
