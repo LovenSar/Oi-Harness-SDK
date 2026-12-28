@@ -1972,3 +1972,14 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 证据**　A 为原路径：非空 profile 只要类型正确即可构造，`task_types=("goal_advisor",)` 不会在 Envelope 边界失败。B 为当前路径：同样的 profile 在构造时确定性抛出 `EngineerEnvelopeError`，含 `goal_engineer` 的 profile、profile 哈希绑定和无 profile 的 legacy Envelope 继续沿既有路径处理；新增回归测试覆盖该拒绝分支。
 - **保留理由**　这是工程师契约唯一装配点上的最小 fail-closed 边界，能够在下游使用前发现领域类型错误，同时保持旧 Envelope 的兼容性和现有哈希语义。
 - **未验证边界**　本条只约束 `task_types` 是否包含 `goal_engineer`，未验证具体模板正文、模板哈希对应关系、模型能力或真实 Provider 请求；不据此推出顾问计划质量或工程师闭环完成率。
+
+### 2026-12-29　多工程师批次部分启动失败能否只回滚本批子任务
+
+定位　`harness/tools/web_chat/subagents.py` 的 `WebSubagentBridge.start_engineers` 与 `_finish_futures` · `harness/src/oi_core/tasks/subagent.py` 的 `SubagentDispatcher.close_children` · [Web subagent 定向回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　批量工程师按顺序启动时，第 N 项若抛出启动异常，前面已经返回的 future 仍留在 bridge 中，可能继续占用子预算、写日志或接收父会话事件。直接调用既有 `close_children` 又会使用全局 `cancel_all`，会误取消同一 dispatcher 中与本批无关的工程师。
+- **复用与位置取舍**　复用 `finish_run` 已有的终态回填、`SubagentDispatcher.close_children` 关闭阶梯和 `cancel`/`interrupt`/`abandon` 语义。只给 `close_children` 增加显式 `scoped_cancel` 开关，桥接层抽出 `_finish_futures` 共享收尾逻辑；批次失败时仅传入已启动 futures 并按 child id 清理映射，不新增调度器、账本或重试循环。
+- **设计决策**　`start_engineers` 改为显式顺序循环，捕获后续异常后对已启动子任务执行 scoped close，吞掉清理异常后继续抛出原始启动异常。正常 `finish_run` 仍使用全量关闭路径，保持原有全局收尾语义；已完成 child 保留原终态，仍运行 child 继续按既有 killed/needs_reconciliation 记录。
+- **A/B消融证据**　A 为旧路径：第二项启动失败时第一项仍在 `_futures` 中运行，且直接复用关闭梯子会触发全局取消。B 为当前路径：同一受控夹具中第二项抛出原始 `RuntimeError`，第一项收到取消并进入非 running 终态，批次外长运行 child 未被取消；正常两项仍按输入顺序启动。
+- **定向测试证据**　新增批次回滚夹具，`test_web_chat_subagent_async.py` 定向回归为 `11 passed`；相邻 `test_web_chat_subagent_async.py`、`test_subagent_async.py`、`test_subagent_dispatch.py` 合计 `43 passed, 2 subtests passed`；Web/Goal与事件回归合计 `182 passed, 2 skipped, 44 subtests passed`；`arch_guard.py` 为 `7/7`，`compileall` 和 `git diff --check` 通过。
+- **适用边界**　证据来自本地受控 child runtime 和 Web/Goal 离线回归，不代表真实 SVIP 工程师启动失败率、跨进程子进程强杀或 Provider 事务状态；`scoped_cancel` 只约束 dispatcher 取消范围，不改变父运行整体 `finish_run` 的全量收尾契约。

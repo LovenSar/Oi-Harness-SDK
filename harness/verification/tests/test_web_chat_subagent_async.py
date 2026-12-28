@@ -60,6 +60,26 @@ class _GatedChild:
             1, (), (), run_id="child-run")
 
 
+class _CancellableChild:
+    """子代理运行时：收到 dispatcher 取消事件后立即结束。"""
+
+    def __init__(self, cancel_event: threading.Event,
+                 started: threading.Event, task: str) -> None:
+        self.cancel_event = cancel_event
+        self.started = started
+        self.task = task
+
+    def run(self):
+        self.started.set()
+        self.cancel_event.wait(timeout=10)
+        status = (RunStatus.CANCELLED
+                  if self.cancel_event.is_set() else RunStatus.COMPLETED)
+        return RunResult(
+            status,
+            [{"role": "assistant", "content": f"已处理：{self.task}"}],
+            1, (), (), run_id="cancellable-child-run")
+
+
 def _engineer_bundle(suffix: str = "") -> GoalContractBundle:
     label = suffix or ""
     intent = IntentSlice(
@@ -332,6 +352,58 @@ def test_control_plane_dispatches_approved_engineers_in_input_order():
         assert [request.metadata["envelope_hash"] for request in captured] == [
             second.envelope_hash, first.envelope_hash,
         ]
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_batch_dispatch_rolls_back_only_started_batch_children():
+    session = _Session()
+    outside = _engineer_bundle("-outside")
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet(
+        (outside, first, second))
+    started_events = {}
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    def build_child(_budget, child_id, request):
+        started = threading.Event()
+        started_events[child_id] = started
+        return ChildRuntime(
+            _CancellableChild(request.cancel_event, started, request.task),
+            f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, None), "parent-run")
+    outside_future = bridge.start_engineer(outside.engineer_envelope)
+    assert started_events[outside_future.child_id].wait(timeout=2)
+
+    original_start_engineer = bridge.start_engineer
+    first_futures = []
+
+    def start_engineer_with_failure(envelope, **kwargs):
+        if envelope is second.engineer_envelope:
+            raise RuntimeError("injected engineer start failure")
+        future = original_start_engineer(envelope, **kwargs)
+        first_futures.append(future)
+        return future
+
+    bridge.start_engineer = start_engineer_with_failure  # type: ignore[method-assign]
+    try:
+        with pytest.raises(RuntimeError, match="^injected engineer start failure$"):
+            bridge.start_engineers((first.engineer_envelope,
+                                    second.engineer_envelope))
+        first_future = first_futures[0]
+        assert first_future.cancelled
+        assert first_future.done()
+        first_status, _receipt, _error = bridge.result(first_future.child_id)
+        assert first_status != "running"
+        first_snapshot = next(record for record in bridge.snapshot()
+                              if record["child_id"] == first_future.child_id)
+        assert first_snapshot["status"] != "running"
+        assert bridge.result(outside_future.child_id)[0] == "running"
+        assert not outside_future.cancelled
     finally:
         bridge.finish_run()
 

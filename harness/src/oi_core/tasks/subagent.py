@@ -675,7 +675,8 @@ class SubagentDispatcher:
 
     def close_children(self, futures: list[SubagentFuture] | tuple[SubagentFuture, ...],
                        *, cooperative_grace: float = _COOPERATIVE_GRACE_SECONDS,
-                       forced_grace: float = _FORCED_GRACE_SECONDS) -> None:
+                       forced_grace: float = _FORCED_GRACE_SECONDS,
+                       scoped_cancel: bool = False) -> None:
         """Close a run's children on an escalating ladder, then return.
 
         职责：请求取消 → 有界等协作退出 → 强制中断并回收 OS worker → 有界再等 →
@@ -687,7 +688,11 @@ class SubagentDispatcher:
         pending = [future for future in futures if not future.done()]
         if not pending:
             return
-        self.cancel_all()
+        if scoped_cancel:
+            for future in pending:
+                self.cancel(future.child_id)
+        else:
+            self.cancel_all()
         pending = [future for future in pending
                    if not self._wait_future(future, cooperative_grace)]
         if not pending:

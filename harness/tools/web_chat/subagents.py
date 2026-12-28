@@ -278,10 +278,20 @@ class WebSubagentBridge:
         with self._lock:
             futures = list(self._futures.items())
             dispatcher = self._dispatcher
+        self._finish_futures(futures, dispatcher=dispatcher,
+                             scoped_cancel=False, clear_all=True)
+
+    def _finish_futures(self, futures: Sequence[tuple[str, SubagentFuture]], *,
+                        dispatcher: SubagentDispatcher | None,
+                        scoped_cancel: bool, clear_all: bool) -> None:
+        """按 ``finish_run`` 规则收敛指定 futures 并清理其桥接映射。"""
         pending = [(child_id, future) for child_id, future in futures
                    if not future.done()]
         if dispatcher is not None:
-            dispatcher.close_children([future for _child_id, future in pending])
+            dispatcher.close_children(
+                [future for _child_id, future in pending],
+                scoped_cancel=scoped_cancel,
+            )
         for child_id, future in futures:
             try:
                 receipt = future.result(timeout=0)
@@ -300,9 +310,16 @@ class WebSubagentBridge:
                 else:
                     self._record_receipt(receipt)
         with self._lock:
-            self._futures.clear()
-            self._child_adapters.clear()
-            self._child_workers.clear()
+            if clear_all:
+                self._futures.clear()
+                self._child_adapters.clear()
+                self._child_workers.clear()
+            else:
+                for child_id, future in futures:
+                    if self._futures.get(child_id) is future:
+                        self._futures.pop(child_id, None)
+                    self._child_adapters.pop(child_id, None)
+                    self._child_workers.pop(child_id, None)
 
     def _record_abandoned(self, child_id: str) -> None:
         """Close the UI record for a child the parent gave up on.
@@ -515,11 +532,25 @@ class WebSubagentBridge:
                 max_model_tokens=max_model_tokens,
             )
             _trusted_engineer_target_model(self.session, request)
-        return tuple(self.start_engineer(
-            item, max_turns=max_turns,
-            max_request_attempts=max_request_attempts,
-            max_model_tokens=max_model_tokens,
-        ) for item in items)
+        started: list[SubagentFuture] = []
+        try:
+            for item in items:
+                started.append(self.start_engineer(
+                    item, max_turns=max_turns,
+                    max_request_attempts=max_request_attempts,
+                    max_model_tokens=max_model_tokens,
+                ))
+        except BaseException:
+            try:
+                self._finish_futures(
+                    [(future.child_id, future) for future in started],
+                    dispatcher=self._dispatcher, scoped_cancel=True,
+                    clear_all=False,
+                )
+            except BaseException:
+                pass
+            raise
+        return tuple(started)
 
     def result(self, child_id: str) -> tuple[str, SubagentReceipt | None, str]:
         key = str(child_id or "").strip()
