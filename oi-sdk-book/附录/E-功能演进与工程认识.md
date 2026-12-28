@@ -1880,3 +1880,13 @@
 - **A/B离线证据**　A为无bundle或存在外部verifier的旧路径：无bundle仍等待验证，外部verifier仍按原证据引用完成；B为bundle加无verifier的新路径：唯一授权的`read_file`成功回执得到`accepted`，写工具及失败、越权和结构异常回执均不完成。该A/B是确定性行为对照，不是性能消融。
 - **定向测试证据**　`pytest -q harness/verification/tests/test_web_chat_goal_svip.py`为`70 passed, 40 subtests passed`；新增投影断言确认`goal_snapshot`和`goal_runner_result`不含工具原文或模型自评。`py_compile`与`git diff --check`作为本轮验收项执行。
 - **适用边界**　证据仅来自本地离线`RunResult`、Web会话和FakeModel夹具，未验证真实SVIP请求、真实Provider工具回执、外部verifier服务、并发回执或跨进程恢复；没有把离线自动接受率外推为真实服务完成率。
+
+### 2026-12-28　durable Goal 父运行收尾能否自动对账未终态 Engineer 批次
+
+定位　`harness/tools/web_chat/server.py`的`ChatSession._start_durable_goal`、`run_goal finally`与`_auto_reconcile_engineer_batches` · [Web Goal SVIP定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　父运行收尾只调用`subagent_bridge.finish_run`，没有把同一父`run_id`对应的`starting/running` Engineer 批次从桥接快照对账到SQLite；客户端必须再次调用`reconcile_engineer_batch`，父运行结束后仍可能留下运行态批次。
+- **复用与位置取舍**　复用现有`_goal_reconcile_engineer_batch`作为唯一对账入口；自动helper只读取本会话批次，筛选同一`parent_run_id`且状态为`starting/running`的候选，逐批使用既有`{action,batch_id}`请求形状调用入口，并在异常或非`ok`结果时至多发布一次固定warning。dispatcher父run校验、snapshot读取、未知状态归一化、children白名单投影、状态聚合、CAS和安全事件全部留在既有入口及存储层，不复制第二套校验或写入逻辑。
+- **消融证据**　A为原路径：没有自动对账时批次在父运行结束后仍保持`running`，只能依赖客户端补调；B为当前路径：真实`_start_durable_goal`线程收尾通过既有入口把`completed`、`failed`和未知状态分别聚合为`completed`、`failed`和`recovery_required`，父run不匹配的批次保持`running`，无候选时不读取snapshot且不误发warning。入口异常或非`ok`结果只产生一次固定warning，测试同时确认工具输出、摘要、Prompt、凭据和子run id不进入账本。
+- **定向证据**　`python -m pytest -q harness/verification/tests/test_web_chat_goal_svip.py -k "reconcile_engineer_batch or durable_goal_finish_reconciles_engineer_batches_after_parent_close"`为`5 passed, 67 deselected`；`py_compile`与`git diff --check`通过。
+- **未验证边界**　证据来自本地FakeModel、受控bridge和真实SQLite存储，不代表真实SVIP请求、Provider状态语义或长任务完成率；未验证进程崩溃点、跨进程dispatcher切换和多父run并发收尾。CAS失败只证明保持已有存储不变量并安全降级，没有把自动对账解释为跨进程恢复保证。

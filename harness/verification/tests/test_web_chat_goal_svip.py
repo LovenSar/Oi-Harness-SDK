@@ -2897,6 +2897,193 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_auto_reconcile_engineer_batches_has_safe_boundary_degradation(self):
+        """证明无批次、父 run 不匹配和 snapshot 异常不改 Goal 终态。"""
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp) / "empty", adapter=_FakeModel(),
+                executor=_FakeExecutor())
+            try:
+                class _NoSnapshotBridge:
+                    dispatcher = _BatchDispatcher("parent-run")
+
+                    def snapshot(self):
+                        raise RuntimeError("SNAPSHOT_SECRET")
+
+                session.subagent_bridge = _NoSnapshotBridge()
+                session._auto_reconcile_engineer_batches("parent-run")
+                self.assertFalse(any(
+                    event.get("kind") == "log"
+                    and event.get("message") == (
+                        "engineer batch auto reconciliation was unavailable")
+                    for event in session.hub.snapshot()))
+            finally:
+                session.close()
+
+            session = ChatSession(
+                Path(tmp) / "mismatch", adapter=_FakeModel(),
+                executor=_FakeExecutor())
+            try:
+                profile = self._engineer_profile()
+                bundle = self._bundle(
+                    "batch-auto-mismatch", profile, intent_id="intent-auto-mismatch")
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge(parent_run_id="parent-run")
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                bridge.dispatcher._parent_run_id = "other-parent"
+                session._auto_reconcile_engineer_batches("parent-run")
+                self.assertEqual(
+                    session.store.get_engineer_batch(started["batch_id"])["status"],
+                    "running")
+                warning = [event for event in session.hub.snapshot()
+                           if event.get("kind") == "log"
+                           and event.get("message") == (
+                               "engineer batch auto reconciliation was unavailable")]
+                self.assertEqual(len(warning), 1)
+            finally:
+                session.close()
+
+            session = ChatSession(
+                Path(tmp) / "snapshot-error", adapter=_FakeModel(),
+                executor=_FakeExecutor())
+            try:
+                profile = self._engineer_profile()
+                bundle = self._bundle(
+                    "batch-auto-snapshot-error", profile,
+                    intent_id="intent-auto-snapshot-error")
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge(parent_run_id="parent-run")
+                bridge.snapshot = lambda: (_ for _ in ()).throw(
+                    RuntimeError("SNAPSHOT_SECRET"))
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                session._goal["status"] = "running"
+                session._auto_reconcile_engineer_batches("parent-run")
+                self.assertEqual(
+                    session.store.get_engineer_batch(started["batch_id"])["status"],
+                    "running")
+                self.assertEqual(session._goal["status"], "running")
+                warning = [event for event in session.hub.snapshot()
+                           if event.get("kind") == "log"
+                           and event.get("message") == (
+                               "engineer batch auto reconciliation was unavailable")]
+                self.assertEqual(len(warning), 1)
+                self.assertNotIn("SNAPSHOT_SECRET", json.dumps(warning))
+            finally:
+                session.close()
+
+    def test_durable_goal_finish_reconciles_engineer_batches_after_parent_close(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-auto-complete", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                with session.lock:
+                    session._goal.update(
+                        objective=bundle.intent_slice.objective,
+                        acceptance=bundle.intent_slice.acceptance,
+                        generation=1, intent_hash=bundle.intent_hash,
+                        envelope_hash=bundle.envelope_hash,
+                        handoff_id=bundle.handoff_id, execution={},
+                        status="running")
+
+                parent_run_id = "parent-run"
+                bridge = _ReconcileBridge(parent_run_id=parent_run_id)
+                bridge.finished = False
+                bridge.finish_run = lambda: setattr(bridge, "finished", True)
+                session.subagent_bridge = bridge
+                session.active_run_id = parent_run_id
+                cases = (
+                    ("batch-auto-complete", "child-complete", "task-complete",
+                     "completed", "completed"),
+                    ("batch-auto-failed", "child-failed", "task-failed",
+                     "failed", "failed"),
+                    ("batch-auto-reconcile", "child-reconcile", "task-reconcile",
+                     "unknown-status", "recovery_required"),
+                )
+                for batch_id, child_id, task_id, snapshot_status, _expected in cases:
+                    session.store.create_engineer_batch(
+                        session.session_id, batch_id, "goal-web", parent_run_id,
+                        proposal["proposal_id"], proposal["bundle_set_hash"],
+                        [task_id], status="starting")
+                    session.store.update_engineer_batch(
+                        session.session_id, batch_id, "running", children=[{
+                            "child_id": child_id, "task_id": task_id,
+                            "envelope_hash": bundle.envelope_hash,
+                            "prompt_profile_id": profile.prompt_id,
+                            "status": "running",
+                        }], expected_status="starting")
+                session.store.create_engineer_batch(
+                    session.session_id, "batch-auto-foreign", "goal-web",
+                    "other-parent", proposal["proposal_id"],
+                    proposal["bundle_set_hash"], ["task-foreign"], status="starting")
+                session.store.update_engineer_batch(
+                    session.session_id, "batch-auto-foreign", "running", children=[{
+                        "child_id": "child-foreign", "task_id": "task-foreign",
+                        "envelope_hash": bundle.envelope_hash,
+                        "prompt_profile_id": profile.prompt_id,
+                        "status": "running",
+                    }], expected_status="starting")
+                bridge.snapshot_records = [
+                    {"child_id": child_id, "status": snapshot_status,
+                     "summary": "SUMMARY_SECRET", "tool_output": "TOOL_OUTPUT_SECRET",
+                     "run_id": "CHILD_RUN_SECRET"}
+                    for _batch_id, child_id, _task_id, snapshot_status, _expected
+                    in cases
+                ]
+
+                with patch(
+                        "harness.tools.web_chat.server.GoalController.run_durable",
+                        return_value={
+                            "status": "completed", "run_id": parent_run_id,
+                            "phase": "done", "next_action": "", "reason": "",
+                        }):
+                    accepted, error = session._start_durable_goal("parent prompt")
+                self.assertTrue(accepted, error)
+                _wait_idle(session)
+
+                self.assertTrue(bridge.finished)
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "completed")
+                expected = {
+                    "batch-auto-complete": ("completed", "completed"),
+                    "batch-auto-failed": ("failed", "failed"),
+                    "batch-auto-reconcile": ("recovery_required",
+                                              "needs_reconciliation"),
+                    "batch-auto-foreign": ("running", "running"),
+                }
+                batches = session.store.list_engineer_batches(session.session_id)
+                self.assertEqual(len(batches), len(expected))
+                for batch in batches:
+                    batch_status, child_status = expected[batch["batch_id"]]
+                    self.assertEqual(batch["status"], batch_status)
+                    self.assertEqual(batch["children"][0]["status"], child_status)
+                serialized = json.dumps(batches, ensure_ascii=False)
+                for forbidden in (
+                        "SUMMARY_SECRET", "TOOL_OUTPUT_SECRET", "CHILD_RUN_SECRET"):
+                    self.assertNotIn(forbidden, serialized)
+            finally:
+                session.close()
+
     def test_start_engineer_batch_refuses_dispatch_when_ledger_write_fails(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

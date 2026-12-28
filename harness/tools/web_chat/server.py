@@ -2075,6 +2075,53 @@ class ChatSession:
             reconciled=True,
         )
 
+    def _auto_reconcile_engineer_batches(self, parent_run_id: str) -> None:
+        """Reconcile unfinished batches owned by one parent run at shutdown."""
+        if self.store is None:
+            return
+        parent_run_id = str(parent_run_id or "").strip()
+        if not parent_run_id:
+            return
+
+        warning_published = False
+
+        def warn() -> None:
+            nonlocal warning_published
+            if warning_published:
+                return
+            warning_published = True
+            try:
+                self.hub.publish(
+                    "log", level="warning",
+                    message="engineer batch auto reconciliation was unavailable",
+                )
+            except Exception:
+                pass
+
+        try:
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            warn()
+            return
+        if not isinstance(batches, (list, tuple)):
+            warn()
+            return
+        for batch in batches:
+            if (not isinstance(batch, Mapping)
+                    or batch.get("parent_run_id") != parent_run_id
+                    or batch.get("status") not in {"starting", "running"}):
+                continue
+            try:
+                result = self._goal_reconcile_engineer_batch({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch.get("batch_id"),
+                })
+            except Exception:
+                warn()
+                continue
+            if not isinstance(result, Mapping) or not result.get("ok"):
+                warn()
+
     def _rebind_persisted_handoff_locked(self) -> None:
         """Rebind a durable handoff before a Web Goal resume.
 
@@ -2198,8 +2245,13 @@ class ChatSession:
                     "status": "failed", "reason": f"{type(exc).__name__}: {exc}",
                 })
             finally:
+                parent_run_id = str(self.active_run_id or "").strip()
                 try:
                     self.subagent_bridge.finish_run()
+                except Exception:
+                    pass
+                try:
+                    self._auto_reconcile_engineer_batches(parent_run_id)
                 except Exception:
                     pass
                 with self.lock:
