@@ -28,6 +28,7 @@ _ALLOWED_STATUSES = frozenset({
     "paused",
     "waiting_approval",
     "needs_reconciliation",
+    "recovery_required",
     "failed",
     "cancelled",
     "deadline",
@@ -37,7 +38,7 @@ _TERMINAL_STATUSES = frozenset({
     "completed", "failed", "cancelled", "deadline", "budget_exhausted",
 })
 _PAUSE_STATUSES = frozenset({
-    "paused", "waiting_approval", "needs_reconciliation",
+    "paused", "waiting_approval", "needs_reconciliation", "recovery_required",
 })
 _MAX_EVIDENCE_REFS = 64
 _MAX_EVIDENCE_REF_LENGTH = 1024
@@ -412,6 +413,7 @@ class GoalState:
     envelope_hash: str = ""
     handoff_id: str = ""
     context_handoff: ContextHandoff | None = None
+    handoff_confirmed: bool = False
     task_id: str = ""
     task_generation: int | None = None
     last_grade: BinaryGrade | None = None
@@ -440,6 +442,8 @@ class GoalState:
         _optional_digest("envelope_hash", self.envelope_hash)
         if not isinstance(self.handoff_id, str):
             raise TypeError("handoff_id must be text")
+        if type(self.handoff_confirmed) is not bool:
+            raise TypeError("handoff_confirmed must be boolean")
         if (self.context_handoff is not None
                 and not isinstance(self.context_handoff, ContextHandoff)):
             raise TypeError("context_handoff must be a ContextHandoff or None")
@@ -482,6 +486,7 @@ class GoalState:
                 None if self.context_handoff is None
                 else self.context_handoff.to_dict()
             ),
+            "handoff_confirmed": self.handoff_confirmed,
             "task_id": self.task_id,
             "task_generation": self.task_generation,
             "last_grade": None if self.last_grade is None else self.last_grade.to_dict(),
@@ -500,6 +505,7 @@ class GoalState:
         allowed_fields = required_fields | {
             "revision", "intent_hash", "envelope_hash", "handoff_id",
             "context_handoff",
+            "handoff_confirmed",
             "task_id", "task_generation",
             "last_grade",
         }
@@ -529,6 +535,7 @@ class GoalState:
                 None if payload.get("context_handoff") is None
                 else ContextHandoff.from_dict(payload["context_handoff"])
             ),
+            handoff_confirmed=bool(payload.get("handoff_confirmed", False)),
             task_id=payload.get("task_id", ""),
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None
@@ -704,6 +711,37 @@ class GoalController:
     def resume(self) -> GoalState:
         """显式恢复最近一次原子快照。"""
         return self.load_state()
+
+    def confirm_handoff(self, *, handoff_id: str, generation: int,
+                        intent_hash: str, envelope_hash: str) -> GoalState:
+        """确认新运行已绑定当前Replay handoff后再恢复执行。"""
+        state = self.load_state()
+        bundle = self.contract_bundle
+        handoff = None if bundle is None else bundle.context_handoff
+        if handoff is None:
+            raise ValueError("no pending context handoff")
+        matches = (
+            handoff_id == handoff.handoff_id
+            and type(generation) is int
+            and generation == bundle.intent_slice.generation
+            and intent_hash == bundle.intent_slice.intent_hash
+            and envelope_hash == bundle.engineer_envelope.envelope_hash
+        )
+        if not matches:
+            state.status = "recovery_required"
+            state.phase = "context_handoff"
+            state.next_action = "recover"
+            state.reason = "handoff confirmation binding mismatch"
+            state.handoff_confirmed = False
+            self._write_state()
+            raise ValueError("handoff confirmation binding mismatch")
+        state.handoff_confirmed = True
+        state.status = "running"
+        state.phase = "takeover_confirmed"
+        state.next_action = "continue"
+        state.reason = ""
+        self._write_state()
+        return state
 
     def _write_state(self) -> None:
         state = self._require_state()

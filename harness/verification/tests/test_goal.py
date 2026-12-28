@@ -286,6 +286,39 @@ def test_context_compaction_without_prior_handoff_requires_reconciliation(tmp_pa
     assert result["reason"] == "context_handoff_missing_prior_contract"
 
 
+def test_handoff_confirmation_requires_all_current_bindings(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / "confirm.json", _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+    )
+    controller.run()
+    state = controller.confirm_handoff(
+        handoff_id=bundle.handoff_id,
+        generation=bundle.intent_slice.generation,
+        intent_hash=bundle.intent_slice.intent_hash,
+        envelope_hash=bundle.engineer_envelope.envelope_hash,
+    )
+    assert state.handoff_confirmed is True
+    assert state.status == "running"
+
+
+def test_handoff_confirmation_mismatch_requires_recovery(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / "confirm-mismatch.json", _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+    )
+    controller.run()
+    with pytest.raises(ValueError, match="binding mismatch"):
+        controller.confirm_handoff(
+            handoff_id=bundle.handoff_id, generation=bundle.intent_slice.generation,
+            intent_hash="f" * 64,
+            envelope_hash=bundle.engineer_envelope.envelope_hash,
+        )
+    assert controller.load_state().status == "recovery_required"
+
+
 def test_verified_completion_rejects_unverified_completed(tmp_path: Path):
     completed = _ScriptedAdapter([
         GoalDecision(True, "completed", progress=True, verified=True, evidence_refs=("e1",)),

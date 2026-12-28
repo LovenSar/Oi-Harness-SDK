@@ -1578,3 +1578,12 @@
 - **消融证据**　离线运行时夹具覆盖阈值触发、低于阈值不触发、无先验handoff阻断和新控制器重启恢复。Goal回归37项、ContextHandoff与Durable恢复回归75项、`arch_guard` 7/7通过。
 - **适用边界**　本步完成控制面生成、持久化Replay handoff，并在当前beat立即暂停，避免旧会话继续提交结果。仍没有自动停止旧Provider会话、自动启动目标模型，也没有实现Provider内部KV Cache迁移。接管执行和真实长会话SVIP验证仍需后续闭环。
 - **后续修正**　阈值事件成功后现在会设置共享`cancel_event`，并在Runtime暴露`model.interrupt()`时尽力中断旧请求。中断接口缺失或抛错不会覆盖已持久化handoff，离线回归覆盖有无interrupt两条路径。
+
+### 2026-12-28　新运行能否证明自己接管了当前Handoff
+
+定位　`harness/src/oi_core/goal.py`的`GoalState`与`GoalController.confirm_handoff` · [接管确认回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　resume接口只能说明新Runtime启动，不能证明它绑定了当前handoff、代次、Intent和Envelope。缺少绑定证明时，旧会话或错误代次可能被误认为接管成功。
+- **设计决策**　增加可持久化的`handoff_confirmed`状态和显式`confirm_handoff`入口。确认必须同时匹配`handoff_id`、generation、intent_hash和envelope_hash，成功后才进入`running`；任一字段缺失或不匹配都写入`recovery_required`并要求恢复。旧Goal没有handoff时仍保持原路径。
+- **消融证据**　完整绑定确认通过并持久化，Intent哈希篡改被拒绝且状态可恢复读取。Goal回归41项、Durable恢复回归71项、`arch_guard` 7/7通过。
+- **适用边界**　当前已具备确定性确认契约，Web worker和Runtime事件尚未自动调用该入口。下一步需把新会话首个`model_started`事件映射到这些绑定字段，再做真实SVIP接管验证。
