@@ -1620,3 +1620,5 @@
 - **设计决策**　仅当结果同时满足`status=paused`和`phase=context_handoff`时自动恢复。启动前先重绑定持久化handoff，失败则保持`paused/context_handoff`并记录原因。普通验证暂停、审批暂停和人工恢复不自动触发。
 - **消融证据**　Web Goal回归35项、Web持久化回归5项、`arch_guard`7/7通过，差异检查通过。新增用例验证自动接管入口调用resume并进入running，已有普通暂停路径保持原状。
 - **适用边界**　本步验证的是Web控制面自动转交和恢复入口，还没有用真实SVIP长会话证明目标模型实际完成接管后的任务正确性，也没有Provider内部KV Cache跨模型迁移。
+
+- **真实服务边界探针**　临时子进程仅加载`SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`，对`deepseek-v4.1-flash-1214`发送最小请求并得到`finish_reason=stop`、输入33 Token、输出19 Token。该结果只证明当前适配器和凭据装配可用，不证明自动handoff已经在真实长会话中完成。
