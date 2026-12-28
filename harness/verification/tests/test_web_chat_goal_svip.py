@@ -322,7 +322,8 @@ class GoalWebContractTests(unittest.TestCase):
     def _bundle(task_id: str = "web-goal-task:web-chat:goal-web",
                 prompt_profile: PromptProfile | None = None, *,
                 step_id: str = "step-1", path: str = "workspace/a.txt",
-                intent_id: str = "intent-web") -> GoalContractBundle:
+                intent_id: str = "intent-web",
+                tool_name: str = "read_file") -> GoalContractBundle:
         intent = IntentSlice(
             intent_id=intent_id, parent_goal_id="goal-web",
             parent_intent_hash="a" * 64, step_id=step_id,
@@ -332,7 +333,7 @@ class GoalWebContractTests(unittest.TestCase):
         )
         envelope = EngineerTaskEnvelope(
             task_id=task_id, goal_id="goal-web", generation=1,
-            intent_slice=intent, tool_allowlist=("read_file",),
+            intent_slice=intent, tool_allowlist=(tool_name,),
             path_allowlist=(path,),
             acceptance_rubric=(BinaryRubric(
                 "exists", "authorized file is readable", ("tool_success",),
@@ -1085,6 +1086,235 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(snapshot["last_grade"]["status"], "accepted")
                 self.assertEqual(snapshot["last_grade"]["item_scores"][0]["score"], 1)
                 self.assertNotIn("raw", json.dumps(snapshot["last_grade"]))
+            finally:
+                session.close()
+
+    def test_bundle_without_verifier_auto_grades_one_read_only_tool_receipt(self):
+        with TemporaryDirectory() as tmp:
+            session = _GoalRoutingSession()
+            session.workspace = Path(tmp)
+            session._runtime_tool_specs = {"read_file": WEB_TOOL_SPECS["read_file"]}
+            bridge = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="engineer prompt",
+                contract_bundle=self._bundle(),
+            )
+            call = ToolCall(
+                "call-1", "read_file", {"path": "workspace/a.txt"},
+            )
+            result = RunResult(
+                status=RunStatus.COMPLETED,
+                messages=[{"role": "assistant", "content": "MODEL_SELF_EVAL"}],
+                turns=1, tool_calls=(call,), tool_results=(ToolResult(
+                    call_id="call-1", name="read_file", output="RAW_TOOL_OUTPUT",
+                ),), run_id="run-auto",
+            )
+
+            decision = bridge.handle_result(result)
+
+            self.assertEqual(decision.status, "completed")
+            self.assertTrue(decision.verified)
+            self.assertIsNotNone(decision.binary_grade)
+            self.assertEqual(decision.binary_grade.status, "accepted")
+            self.assertEqual(decision.binary_grade.authority, "automated_check")
+            self.assertEqual(decision.binary_grade.item_scores[0].score, 1)
+            self.assertIn("tool_success", decision.evidence_refs)
+
+    def test_auto_binary_grade_rejects_write_failed_and_unauthorized_receipts(self):
+        cases = (
+            (
+                "write_tool",
+                self._bundle(tool_name="write_file"),
+                {"write_file": WEB_TOOL_SPECS["write_file"]},
+                ToolCall("write-1", "write_file", {
+                    "path": "workspace/a.txt", "content": "mutate",
+                }),
+                ToolResult("write-1", "write_file", "", "completed"),
+            ),
+            (
+                "failed_status",
+                self._bundle(),
+                {"read_file": WEB_TOOL_SPECS["read_file"]},
+                ToolCall("failed-1", "read_file", {"path": "workspace/a.txt"}),
+                ToolResult("failed-1", "read_file", "", "failed"),
+            ),
+            (
+                "error",
+                self._bundle(),
+                {"read_file": WEB_TOOL_SPECS["read_file"]},
+                ToolCall("error-1", "read_file", {"path": "workspace/a.txt"}),
+                ToolResult(
+                    "error-1", "read_file", "", "completed", error="denied",
+                ),
+            ),
+            (
+                "unknown_side_effect",
+                self._bundle(),
+                {"read_file": WEB_TOOL_SPECS["read_file"]},
+                ToolCall("unknown-1", "read_file", {"path": "workspace/a.txt"}),
+                ToolResult(
+                    "unknown-1", "read_file", "ok", side_effect_unknown=True,
+                ),
+            ),
+            (
+                "nonzero_exit",
+                self._bundle(),
+                {"read_file": WEB_TOOL_SPECS["read_file"]},
+                ToolCall("exit-1", "read_file", {"path": "workspace/a.txt"}),
+                ToolResult("exit-1", "read_file", "ok", exit_code=1),
+            ),
+            (
+                "unauthorized_tool",
+                self._bundle(),
+                {"bash": WEB_TOOL_SPECS["bash"]},
+                ToolCall("bash-1", "bash", {"command": "cat workspace/a.txt"}),
+                ToolResult("bash-1", "bash", "ok"),
+            ),
+        )
+        for name, bundle, specs, call, receipt in cases:
+            with self.subTest(name=name):
+                with TemporaryDirectory() as tmp:
+                    session = _GoalRoutingSession()
+                    session.workspace = Path(tmp)
+                    session._runtime_tool_specs = specs
+                    bridge = WebGoalTaskAdapter(
+                        session, goal_id="goal-web", prompt="engineer prompt",
+                        contract_bundle=bundle,
+                    )
+                    decision = bridge.handle_result(RunResult(
+                        status=RunStatus.COMPLETED, messages=[], turns=1,
+                        tool_calls=(call,), tool_results=(receipt,),
+                    ))
+                    self.assertEqual(decision.status, "paused")
+                    self.assertEqual(decision.phase, "verification")
+                    self.assertEqual(decision.next_action, "verify")
+                    self.assertEqual(decision.reason, "awaiting_verification")
+                    self.assertIsNone(decision.binary_grade)
+
+    def test_auto_binary_grade_rejects_empty_mismatched_duplicate_and_extra_receipts(self):
+        bundle = self._bundle()
+        call = ToolCall("call-1", "read_file", {"path": "workspace/a.txt"})
+        receipt = ToolResult("call-1", "read_file", "ok")
+        cases = (
+            ("empty", (), ()),
+            ("mismatched_id", (call,), (ToolResult("call-2", "read_file", "ok"),)),
+            ("mismatched_name", (call,), (ToolResult("call-1", "list_dir", "ok"),)),
+            ("duplicate_call", (call, call), (receipt,)),
+            ("duplicate_result", (call,), (receipt, receipt)),
+        )
+        for name, calls, results in cases:
+            with self.subTest(name=name):
+                with TemporaryDirectory() as tmp:
+                    session = _GoalRoutingSession()
+                    session.workspace = Path(tmp)
+                    session._runtime_tool_specs = {
+                        "read_file": WEB_TOOL_SPECS["read_file"],
+                        "list_dir": WEB_TOOL_SPECS["list_dir"],
+                    }
+                    bridge = WebGoalTaskAdapter(
+                        session, goal_id="goal-web", prompt="engineer prompt",
+                        contract_bundle=bundle,
+                    )
+                    decision = bridge.handle_result(RunResult(
+                        status=RunStatus.COMPLETED, messages=[], turns=1,
+                        tool_calls=calls, tool_results=results,
+                    ))
+                    self.assertEqual(decision.status, "paused")
+                    self.assertEqual(decision.phase, "verification")
+                    self.assertEqual(decision.next_action, "verify")
+                    self.assertEqual(decision.reason, "awaiting_verification")
+                    self.assertIsNone(decision.binary_grade)
+
+    def test_auto_binary_grading_preserves_legacy_no_bundle_and_external_verifier_paths(self):
+        with TemporaryDirectory() as tmp:
+            no_bundle = _GoalRoutingSession()
+            no_bundle.workspace = Path(tmp)
+            no_bundle._runtime_tool_specs = {
+                "read_file": WEB_TOOL_SPECS["read_file"],
+            }
+            call = ToolCall("legacy-1", "read_file", {"path": "workspace/a.txt"})
+            receipt = ToolResult("legacy-1", "read_file", "ok")
+            no_bundle_decision = WebGoalTaskAdapter(
+                no_bundle, goal_id="goal-web", prompt="prompt",
+            ).handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(call,), tool_results=(receipt,),
+            ))
+            self.assertEqual(no_bundle_decision.status, "paused")
+            self.assertEqual(no_bundle_decision.reason, "awaiting_verification")
+
+            external = _GoalRoutingSession()
+            external.workspace = Path(tmp)
+            external._runtime_tool_specs = {}
+            external.goal_verifier = lambda result: {
+                "verified": True, "evidence_refs": ["tool_success"],
+            }
+            external_decision = WebGoalTaskAdapter(
+                external, goal_id="goal-web", prompt="prompt",
+                contract_bundle=self._bundle(),
+            ).handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(), tool_results=(),
+            ))
+            self.assertEqual(external_decision.status, "completed")
+            self.assertTrue(external_decision.verified)
+            self.assertEqual(external_decision.binary_grade.status, "accepted")
+
+    def test_goal_snapshot_and_runner_result_exclude_tool_output_and_model_self_evaluation(self):
+        raw_tool_output = "RAW_TOOL_OUTPUT_SHOULD_NOT_BE_PROJECTED"
+        model_self_evaluation = "MODEL_SELF_EVALUATION_SHOULD_NOT_BE_PROJECTED"
+        bundle = self._bundle()
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                use_journal=False, goal_contract_bundle=bundle,
+            )
+            try:
+                session._goal = {
+                    "goal_id": "goal-web", "objective": "只读取授权文件",
+                    "acceptance": "file exists", "status": "running",
+                    "phase": "run", "next_action": "model_run",
+                    "beat_count": 0, "generation": 1, "checkpoint_ref": "",
+                    "evidence_refs": [], "owner": "", "run_id": "",
+                    "reason": "", "can_resume": False, "execution": None,
+                    "task_id": "", "task_status": "", "task_generation": None,
+                    "contract_bound": True, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id, "last_grade": None,
+                }
+                bridge = WebGoalTaskAdapter(
+                    session, goal_id="goal-web", prompt="prompt",
+                    contract_bundle=bundle,
+                )
+                decision = bridge.handle_result(RunResult(
+                    status=RunStatus.COMPLETED,
+                    messages=[{"role": "assistant", "content": model_self_evaluation}],
+                    turns=1,
+                    tool_calls=(ToolCall(
+                        "projection-1", "read_file", {"path": "workspace/a.txt"},
+                    ),),
+                    tool_results=(ToolResult(
+                        "projection-1", "read_file", raw_tool_output,
+                    ),),
+                    run_id="run-projection",
+                ))
+                session._goal_runner_finished({
+                    "status": decision.status, "phase": decision.phase,
+                    "next_action": decision.next_action, "reason": decision.reason,
+                    "evidence_refs": list(decision.evidence_refs),
+                    "run_id": "run-projection",
+                    "tool_output": raw_tool_output,
+                    "model_self_evaluation": model_self_evaluation,
+                })
+                snapshot_text = json.dumps(
+                    session.goal_snapshot(), ensure_ascii=False, sort_keys=True,
+                )
+                event = next(item for item in reversed(session.hub.snapshot())
+                             if item["kind"] == "goal_runner_result")
+                event_text = json.dumps(event, ensure_ascii=False, sort_keys=True)
+                self.assertNotIn(raw_tool_output, snapshot_text)
+                self.assertNotIn(model_self_evaluation, snapshot_text)
+                self.assertNotIn(raw_tool_output, event_text)
+                self.assertNotIn(model_self_evaluation, event_text)
             finally:
                 session.close()
 

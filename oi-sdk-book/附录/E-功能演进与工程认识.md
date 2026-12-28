@@ -1869,3 +1869,14 @@
 - **消融证据**　A 为原 status-only 条件：第二连接的陈旧快照可以把第一连接已写入的 `completed/running` 子状态覆盖成另一份结果；B 为当前 children-json CAS：第二连接的实际 SQLite UPDATE 影响行数为 0，被稳定拒绝，第一份 children 和 status 保留。真实 `running` 与 `recovery_required` 同状态回归均覆盖该对照；同快照请求仍返回原记录。
 - **定向测试证据**　双 `SQLiteRuntimeStore` 真实连接的陈旧快照回归`1/1`通过（包含`running`和`recovery_required`两个子场景），同快照幂等回归`1/1`通过；测试代理只固定第二连接首次读取的行，UPDATE 和事务仍使用真实 SQLite 连接。
 - **适用边界**　证据仅覆盖本地真实 SQLite 双连接和定向回归，不宣称跨进程恢复、进程崩溃时序、文件系统故障下的恢复语义或真实服务性能；本次也未引入 schema/revision 级并发协议。
+
+### 2026-12-28　Web Goal 能否用单个只读工具回执自动闭合 BinaryGrade
+
+定位　`harness/tools/web_chat/goal_bridge.py`的`WebGoalTaskAdapter.handle_result` · [Web Goal SVIP定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　Contract bundle 已经给出工程师工具和Rubric，但没有外部`goal_verifier`时，成功的只读工具回执仍只能停在`paused/awaiting_verification`；若直接读取模型文本或放行写工具，又会把自述或不明确副作用变成完成证据。
+- **复用与位置取舍**　复用`session._runtime_tool_specs`、`session.workspace`、`tool_evidence_refs`、`BinaryScore`和`BinaryGrade.from_envelope`，只在Web桥接层增加单调用单回执的自动评分分支；不导入`server`，不复制路径判定，不保存工具原文或模型自评。
+- **设计决策**　仅当存在bundle且外部verifier不可调用时接受一个`ToolCall`和一个`ToolResult`，严格匹配调用ID和工具名，并要求运行时工具规格`read_only=True`且`effect=ToolEffect.READ`。回执不完整、重复或额外、错配、失败、错误、未知副作用、非零退出和空证据均保持`paused/verification/awaiting_verification`；逐条Rubric生成`automated_check` grade，只有`accepted`才返回`completed/verified`。
+- **A/B离线证据**　A为无bundle或存在外部verifier的旧路径：无bundle仍等待验证，外部verifier仍按原证据引用完成；B为bundle加无verifier的新路径：唯一授权的`read_file`成功回执得到`accepted`，写工具及失败、越权和结构异常回执均不完成。该A/B是确定性行为对照，不是性能消融。
+- **定向测试证据**　`pytest -q harness/verification/tests/test_web_chat_goal_svip.py`为`70 passed, 40 subtests passed`；新增投影断言确认`goal_snapshot`和`goal_runner_result`不含工具原文或模型自评。`py_compile`与`git diff --check`作为本轮验收项执行。
+- **适用边界**　证据仅来自本地离线`RunResult`、Web会话和FakeModel夹具，未验证真实SVIP请求、真实Provider工具回执、外部verifier服务、并发回执或跨进程恢复；没有把离线自动接受率外推为真实服务完成率。

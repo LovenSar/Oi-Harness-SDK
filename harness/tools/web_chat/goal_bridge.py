@@ -5,10 +5,16 @@ import time
 from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import RunStatus
-from oi_core.engineer_envelope import BinaryGrade, BinaryScore, evidence_ref_satisfies
+from oi_core.contracts import RunStatus, ToolCall, ToolResult
+from oi_core.engineer_envelope import (
+    BinaryGrade,
+    BinaryScore,
+    evidence_ref_satisfies,
+    tool_evidence_refs,
+)
 from oi_core.errors import ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle, GoalDecision
+from oi_core.tools import ToolEffect
 
 from .model import OpenAIChatAdapter
 from .prompt_profiles import (
@@ -247,6 +253,70 @@ class WebGoalTaskAdapter:
             self.session.active_run_id = self._last_run_id
         return runtime
 
+    def _automatic_binary_grade(self, result: Any) -> BinaryGrade | None:
+        """Grade one strictly bounded read-only tool receipt, if possible."""
+        bundle = self.contract_bundle
+        if bundle is None:
+            return None
+        calls = getattr(result, "tool_calls", None)
+        results = getattr(result, "tool_results", None)
+        if (not isinstance(calls, (tuple, list))
+                or not isinstance(results, (tuple, list))
+                or len(calls) != 1 or len(results) != 1):
+            return None
+        call, receipt = calls[0], results[0]
+        if not isinstance(call, ToolCall) or not isinstance(receipt, ToolResult):
+            return None
+        if call.id != receipt.call_id or call.name != receipt.name:
+            return None
+        if (not isinstance(receipt.output, str)
+                or not isinstance(receipt.status, str)
+                or not isinstance(receipt.error, str)
+                or type(receipt.side_effect_unknown) is not bool
+                or (receipt.exit_code is not None
+                    and type(receipt.exit_code) is not int)):
+            return None
+        specs = getattr(self.session, "_runtime_tool_specs", None)
+        if not isinstance(specs, Mapping):
+            return None
+        spec = specs.get(call.name)
+        if (spec is None or getattr(spec, "read_only", False) is not True
+                or getattr(spec, "effect", None) is not ToolEffect.READ):
+            return None
+        try:
+            refs = tool_evidence_refs(
+                bundle.engineer_envelope, call, receipt, self.session.workspace,
+            )
+        except Exception:
+            return None
+        if not refs:
+            return None
+        available = set(refs)
+        scores = []
+        for rubric in bundle.engineer_envelope.acceptance_rubric:
+            matching_set = {
+                ref for ref in refs
+                if ref in rubric.required_evidence
+                or any(ref.startswith(required + ":")
+                       for required in rubric.required_evidence)
+            }
+            matching_set.update(
+                required for required in rubric.required_evidence
+                if evidence_ref_satisfies(required, available)
+            )
+            matching = tuple(sorted(matching_set))
+            score = int(all(
+                evidence_ref_satisfies(required, available)
+                for required in rubric.required_evidence
+            ))
+            scores.append(BinaryScore(rubric.rubric_id, score, matching))
+        try:
+            return BinaryGrade.from_envelope(
+                bundle.engineer_envelope, tuple(scores), "automated_check",
+            )
+        except Exception:
+            return None
+
     def handle_result(self, result: Any) -> GoalDecision:
         status = getattr(getattr(result, "status", ""), "value", result.status)
         status = str(status or "failed")
@@ -306,6 +376,22 @@ class WebGoalTaskAdapter:
                 next_action=next_action, reason=error_kind, failure=False)
         if status == RunStatus.COMPLETED.value:
             verifier = getattr(self.session, "goal_verifier", None)
+            if self.contract_bundle is not None and not callable(verifier):
+                binary_grade = self._automatic_binary_grade(result)
+                if binary_grade is not None and binary_grade.status == "accepted":
+                    return GoalDecision(
+                        stop=True, status="completed", phase="done",
+                        next_action="", reason="verified", progress=turns > 0,
+                        verified=True,
+                        evidence_refs=binary_grade.evidence_refs,
+                        binary_grade=binary_grade,
+                    )
+                return GoalDecision(
+                    stop=True, status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_verification",
+                    progress=turns > 0, verified=False,
+                    binary_grade=None,
+                )
             verdict: Any = None
             if callable(verifier):
                 try:
