@@ -1547,3 +1547,13 @@
 - **设计决策**　传入合法profile时，Planner为每个生成的工程师Envelope绑定同一profile，profile继续参与Envelope哈希和后续目标模型匹配。未传入时保持旧调用方兼容，错误类型在Planner入口fail-closed。
 - **消融证据**　未注入时旧Planner输出仍无profile，显式注入后Envelope序列化包含完整身份且与profile对象相等，非法字符串在构造阶段被拒绝。Planner定向回归通过。
 - **适用边界**　本步只完成显式注入，不代表Planner已经自动选择最优模型或Prompt，也没有改变真实SVIP请求。模型选择仍需由上层顾问策略和可信ContextHandoff决定。
+
+### 2026-12-28　工程师Prompt profile能否在真实SVIP闭环中保持可追溯
+
+定位　[基线五次原始摘要](../../_temp/real-svip-engineer-dispatch-v2-20261228-103332/summary.json)及同目录后续四次 · [profile五次原始摘要](../../_temp/real-svip-engineer-profile-v1-20261228-103418/summary.json)及同目录后续四次
+
+- **原始问题**　离线测试只能证明profile进入Envelope和事件，尚不能证明真实Provider上的工程师仍能按同一授权夹具完成工具闭环。
+- **消融条件**　DeepSeek顾问模型`deepseek-v4.1-flash-1214`、Astra工程师模型`gpt-6.3-astra`、同一授权文件、同一工具白名单、同一预算和同一验收标准。唯一变量是工程师Envelope是否携带`engineer.authorization_first` profile，版本1，模板哈希`c`重复值仅作测试身份。
+- **消融证据**　基线与profile各5次均`completed`，每次1次工具调用。基线平均约811.4 Token、9.941秒，profile组平均约812.4 Token、8.304秒。两组都保留了profile外的授权路径约束，未观察到越权读取。
+- **设计决策**　保留profile的运行时记录和模型绑定。当前样本规模小且服务波动明显，不把8.304秒与9.941秒解释为稳定加速，也不把Token差异解释为收益。
+- **适用边界**　这是真实SVIP单任务五次A/B，尚未覆盖多任务、Fable、拒答、上下文接管或不同Prompt模板。原始摘要保留在`_temp`，未将凭据写入日志或提交。
