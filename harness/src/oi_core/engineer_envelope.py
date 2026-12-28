@@ -108,7 +108,11 @@ class EngineerTaskEnvelope:
         if not isinstance(self.intent_slice, IntentSlice):
             raise EngineerEnvelopeError("intent_slice must be an IntentSlice")
         _items("tool_allowlist", self.tool_allowlist, allow_empty=True)
-        _items("path_allowlist", self.path_allowlist)
+        path_allowlist = _items("path_allowlist", self.path_allowlist)
+        if not set(self.intent_slice.authorization_scope).issubset(path_allowlist):
+            raise EngineerEnvelopeError(
+                "authorization_scope must be a subset of path_allowlist"
+            )
         if (not isinstance(self.acceptance_rubric, tuple)
                 or not self.acceptance_rubric
                 or any(not isinstance(item, BinaryRubric) for item in self.acceptance_rubric)):

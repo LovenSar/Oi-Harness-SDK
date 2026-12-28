@@ -1,6 +1,7 @@
 """EngineerTaskEnvelope and BinaryRubric contract tests."""
 from __future__ import annotations
 
+from dataclasses import replace
 import unittest
 
 from oi_core.contracts import PromptProfile, ToolCall, ToolResult
@@ -62,6 +63,27 @@ class EngineerEnvelopeTests(unittest.TestCase):
         restored = EngineerTaskEnvelope.from_dict(envelope.to_dict())
         self.assertEqual(restored, envelope)
         self.assertEqual(len(envelope.envelope_hash), 64)
+
+    def test_authorization_scope_must_be_subset_of_path_allowlist(self):
+        intent = replace(
+            make_intent(), authorization_scope=("workspace/missing",), intent_hash="",
+        )
+        with self.assertRaisesRegex(
+                EngineerEnvelopeError,
+                r"authorization_scope.*must be a subset of.*path_allowlist"):
+            make_envelope(intent_slice=intent)
+
+    def test_forged_path_allowlist_is_rejected_and_round_trip_keeps_hash(self):
+        envelope = make_envelope()
+        restored = EngineerTaskEnvelope.from_dict(envelope.to_dict())
+        self.assertEqual(restored.envelope_hash, envelope.envelope_hash)
+
+        payload = envelope.to_dict()
+        payload["path_allowlist"] = ["workspace/parts/A.json"]
+        with self.assertRaisesRegex(
+                EngineerEnvelopeError,
+                r"authorization_scope.*must be a subset of.*path_allowlist"):
+            EngineerTaskEnvelope.from_dict(payload)
 
     def test_prompt_profile_is_bound_to_hash_and_request_metadata(self):
         plain = make_envelope()

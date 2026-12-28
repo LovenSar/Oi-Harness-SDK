@@ -1825,3 +1825,14 @@
 - **复用与位置取舍**　复用`runtime.request_budget`、`runtime.run_id`和现有`WebSubagentBridge.bind`，在`WebGoalTaskAdapter.build_runtime`构造runtime后先完成绑定，再写入`session.active_run_id`；复用`WebSubagentBridge.finish_run`，在durable Goal的`run_goal finally`中异常隔离调用并继续既有工具规格、busy和运行ID清理，不改变普通`_run_once`收尾。
 - **设计决策**　会话或测试runtime替身缺少`subagent_bridge`、`request_budget`时沿用兼容路径；真实桥接存在且预算非空时，`bind`异常直接向上抛出，禁止生成未绑定父运行。新增离线集成用例使用真实`ChatSession`、`WebGoalTaskAdapter`、`FakeModel`和临时目录，断言dispatcher存在且`_parent_run_id`等于runtime.run_id，随后显式`finish_run`并关闭会话。
 - **证据与适用边界**　绑定集成测试`1/1`、`start_engineer_batch`定向测试`5/5`（包含`17`个subtests）、`test_web_chat_subagent_async.py`与`test_subagent_async_bridge.py`回归`37/37`（包含`6`个subtests）、完整Goal测试`60 passed`（包含`29`个subtests）、`py_compile`、`arch_guard.py`和`git diff --check`均通过；这些是本地离线证据，不等于真实SVIP请求或Provider计费证据。部分派发失败回滚、事件发布失败和跨进程恢复仍未解决，桥接绑定只覆盖当前父运行生命周期。
+
+### 2026-12-28　让 EngineerTaskEnvelope 拒绝越界授权路径
+
+定位　`harness/src/oi_core/engineer_envelope.py` 的 `EngineerTaskEnvelope.__post_init__` · [工程师 Envelope 契约测试](../../harness/verification/tests/test_engineer_envelope.py)
+
+- **原始问题**　Envelope 已校验 `path_allowlist` 的类型、排序和唯一性，但没有约束 `intent_slice.authorization_scope` 必须被其覆盖；直接构造和 `from_dict` 因而可能接受授权范围之外的路径。
+- **复用与位置取舍**　复用现有 `_items("path_allowlist", self.path_allowlist)` 的标准化结果，将结果保存在局部 `path_allowlist`，并在 `EngineerTaskEnvelope.__post_init__` 立即检查 `set(self.intent_slice.authorization_scope).issubset(path_allowlist)`；不改 `schema_version`、canonical hash、path gate、Planner、`from_dict` 或 legacy `prompt_profile` 行为。
+- **消融证据**　A 的输入是授权范围含 `workspace/missing` 而 allowlist 只有 `workspace/artifact-A` 的直接构造，以及序列化后伪造同样缺失该路径的 `path_allowlist`；A 的结果是旧逻辑仍可构造或只能落到哈希不一致，不能表达该契约。B 在相同输入下均抛出包含 `authorization_scope`、`must be a subset of` 和 `path_allowlist` 的 `EngineerEnvelopeError`；合法序列化 round trip 的 `envelope_hash` 保持不变。
+- **保留理由**　这是单一、确定性的边界不变量，放在 Envelope 唯一构造校验点可同时覆盖直接构造和 `from_dict`，无需新增接口或重复路径判断。
+- **适用边界**　测试只证明本地数据结构和序列化契约的离线拒绝与哈希稳定性，不验证真实文件系统权限、平台提交或真实 SVIP 请求；`path_allowlist_allowed` 的运行时路径解析和其他旧行为仍由原有实现负责。
+- **证据性质**　以上是确定性离线契约证据，不含真实 SVIP 验证；本次定向回归为`53 passed, 14 subtests passed`，`arch_guard.py`为`7/7`，`py_compile`与`git diff --check`通过。
