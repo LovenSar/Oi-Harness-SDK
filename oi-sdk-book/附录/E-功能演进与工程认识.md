@@ -2005,3 +2005,16 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **设计决策**　`resume=True` 且存在 pending 时，先调用预算 helper；缺失 `tokens_used` 则写入 SQLite `needs_reconciliation`、持久化 `budget_snapshot_incomplete` 并立即返回，保留 pending intent 供后续人工对账。无 pending 时保持 `_resume_pending_task_commit` 空操作、刷新 `state/existing`、`_resume_gate` 及其阻塞返回的原顺序，只有 gate 未阻塞才检查预算快照。
 - **A/B 消融证据**　A 为无条件前置预算检查：本地夹具删除最新 checkpoint 的 `budget.tokens_used` 后，已是 `waiting_approval` 的 Goal 会先返回 `needs_reconciliation`。B 为按 pending 分流：`test_incomplete_budget_snapshot_blocks_pending_task_commit_resume` 仍断言 pending 路径返回 `needs_reconciliation`、generation 不前进、adapter 未构建且 pending 保持不变；新增 `test_resume_gate_precedes_incomplete_budget_snapshot_without_pending` 断言无 pending 时仍返回 `waiting_approval`、task generation 不前进且 adapter 未构建。证据来自本地 pytest，不含真实 Provider 或网络执行。
 - **适用边界**　该修复只约束 `resume=True` 且存在 task 记录时的预算快照闭锁；没有 checkpoint、没有 task 或存储不提供 `build_resume_plan` 时仍按 helper 原有降级路径处理，未覆盖物理断电、跨机器文件系统和真实模型请求。
+
+### 2026-12-29　Web Goal 多工程师批次能否独立均分有限父 Token 上限
+
+定位　`harness/tools/web_chat/subagents.py` 的 `WebSubagentBridge.start_engineers()` · [Web subagent 定向回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　未显式 `max_model_tokens` 时，首个 child 会吃掉有限父 `tokens_remaining`，后续 child 得到 `0`。
+- **原有认识**　`SubtaskKernel` 已能把显式 `requested_tokens` 派生为受父剩余额度约束的 child 预算，批次入口只需沿用现有请求和预留路径。
+- **新增认识**　批次入口若逐个让内核从剩余值派生，首个 child 的隐式请求会获得全部当时余额；必须在任何 child 启动前读取一次父 `tokens_remaining`，先按输入顺序确定整组显式 quota，再让预检和实际启动共同复用这组 quota。
+- **复用与位置取舍**　只放在 `WebSubagentBridge.start_engineers()` 批次入口，复用 `SubtaskKernel` 的显式请求派生和现有批次回滚；不修改内核通用派生语义，不影响普通 subagent，也不扩展 metadata。
+- **设计决策**　显式 `max_model_tokens` 沿用同一显式值；仅当它为 `None`、父 `tokens_remaining` 是有限非负整数且批次大于 1 时，用 `divmod(total, len(items))` 计算 quota，余数从输入顺序前端依次加一；无限父预算继续给每个 child 传 `None`，`0` 配额交给既有预算闭锁。
+- **A/B 消融**　A 为原路径：隐式请求逐个派生，有限父额度可能由首个 child 占满，后续 child 得到 `0`。B 为当前路径：批次先固定显式 quota，双工程师得到 `50/50`，三工程师得到 `34/33/33`，预检与启动参数一致，并继续使用原有回滚。
+- **定向测试结果**　本地离线替身执行 `python -m pytest harness/verification/tests/test_web_chat_subagent_async.py harness/verification/tests/test_subtask_kernel.py`，结果为 `21 passed`；未运行真实 SVIP。
+- **适用边界**　仅适用于 Goal 工程师批次、`None` 加有限非负父 token 且 `N>1`；普通 subagent、显式子预算、无限父预算、`0` 配额闭锁和批次回滚保持不变。

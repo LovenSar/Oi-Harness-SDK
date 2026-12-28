@@ -356,6 +356,97 @@ def test_control_plane_dispatches_approved_engineers_in_input_order():
         bridge.finish_run()
 
 
+def test_control_plane_batch_splits_finite_parent_tokens_evenly():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_budgets = []
+    captured_requests = []
+    parent_reservations = []
+    parent = RequestAttemptBudget(
+        10, 100,
+        on_reserve=lambda _attempts, _used, reserved: parent_reservations.append(
+            reserved))
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, request):
+        captured_budgets.append(budget.max_tokens)
+        captured_requests.append(request.max_model_tokens)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(parent, "parent-run")
+    try:
+        futures = bridge.start_engineers((
+            first.engineer_envelope, second.engineer_envelope))
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_budgets == [50, 50]
+        assert captured_requests == [50, 50]
+        assert sum(captured_budgets) == 100
+        assert parent_reservations
+        assert max(parent_reservations) <= 100
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_batch_splits_remainder_by_input_order():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    third = _engineer_bundle("-3")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second, third))
+    captured_budgets = []
+    captured_requests = []
+    parent_reservations = []
+    parent = RequestAttemptBudget(
+        10, 100,
+        on_reserve=lambda _attempts, _used, reserved: parent_reservations.append(
+            reserved))
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, request):
+        captured_budgets.append(budget.max_tokens)
+        captured_requests.append(request.max_model_tokens)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(parent, "parent-run")
+    try:
+        futures = bridge.start_engineers((
+            first.engineer_envelope, second.engineer_envelope,
+            third.engineer_envelope))
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+            RunStatus.COMPLETED.value,
+        ]
+        assert captured_budgets == [34, 33, 33]
+        assert captured_requests == [34, 33, 33]
+        assert sum(captured_budgets) == 100
+        assert parent_reservations
+        assert max(parent_reservations) <= 100
+    finally:
+        bridge.finish_run()
+
+
 def test_control_plane_batch_dispatch_rolls_back_only_started_batch_children():
     session = _Session()
     outside = _engineer_bundle("-outside")

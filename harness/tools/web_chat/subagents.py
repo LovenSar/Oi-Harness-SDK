@@ -525,20 +525,33 @@ class WebSubagentBridge:
             self._validate_engineer_prompt_profile(item)
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
-        for item in items:
+        quotas: tuple[int | None, ...]
+        if max_model_tokens is None and len(items) > 1:
+            total = self._budget.tokens_remaining
+            if type(total) is int and total >= 0:
+                base, remainder = divmod(total, len(items))
+                quotas = tuple(
+                    base + 1 if index < remainder else base
+                    for index in range(len(items))
+                )
+            else:
+                quotas = (None,) * len(items)
+        else:
+            quotas = (max_model_tokens,) * len(items)
+        for item, quota in zip(items, quotas):
             request = engineer_subagent_request(
                 item, max_turns=max_turns,
                 max_request_attempts=max_request_attempts,
-                max_model_tokens=max_model_tokens,
+                max_model_tokens=quota,
             )
             _trusted_engineer_target_model(self.session, request)
         started: list[SubagentFuture] = []
         try:
-            for item in items:
+            for item, quota in zip(items, quotas):
                 started.append(self.start_engineer(
                     item, max_turns=max_turns,
                     max_request_attempts=max_request_attempts,
-                    max_model_tokens=max_model_tokens,
+                    max_model_tokens=quota,
                 ))
         except BaseException:
             try:
