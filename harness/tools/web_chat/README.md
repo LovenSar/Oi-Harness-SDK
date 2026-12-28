@@ -414,11 +414,11 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段和受控接管。接口不把完整工具输出或凭据放入响应。
 
 - `GET /api/goal` 返回当前会话的Goal安全投影。
-- `POST /api/goal` 接受 `start`、`checkpoint`、`takeover`、`resume`、`recover`、`stop` 六类动作。
+- `POST /api/goal` 接受 `start`、`start_engineer_batch`、`checkpoint`、`takeover`、`resume`、`recover`、`stop` 七类动作。
 - `GET /api/goal/events` 只推送Goal状态、检查点、接管、恢复和模型拒答分类事件，沿用普通SSE的游标与断线恢复参数。
 - 普通 `GET /api/events` 仍推送完整会话事件。页面需要按事件的 `seq`、generation 和 `run_id` 过滤迟到事件。
 
-Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供。Web `EventHub`会把UI/SSE事件写入现有`ui_events`并在会话重启后恢复最近有界尾部，因此Goal事件具备重启后的持久回放。这个能力不等于多个独立Web进程之间的实时广播，也不等于Goal JSON与SQLite之间已经具备跨文件原子提交。
+Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供。Web `EventHub`会把UI/SSE事件写入现有`ui_events`并在会话重启后恢复最近有界尾部，因此Goal事件具备重启后的持久回放。跨进程接收依赖有界轮询，轮询间隔取 `EventHub._EXTERNAL_POLL_INTERVAL`，当前值为 `0.1` 秒；事件顺序以 SQLite 序号为准，服务端进程内仍是内存条件唤醒。这不等于跨文件 Goal JSON 与 SQLite 的原子提交，也不宣称跨文件事务。
 
 ## 会话与工作区
 
