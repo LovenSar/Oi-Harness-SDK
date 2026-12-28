@@ -1442,3 +1442,12 @@
 - **设计决策**　`start_engineers`先拒绝空输入、非Envelope、重复绑定和未在当前Bundle集合中唯一命中的任务，全部校验通过后才按调用方输入顺序复用`start_engineer`返回Future。执行并发和生命周期仍由现有dispatcher负责，单任务入口保持原语义。
 - **消融证据**　不做批次前置校验时，第二个坏Envelope会在第一个子任务已经启动后才暴露。保留后，合法双Envelope按输入顺序返回两个已完成Future，空批次、重复Envelope和未绑定Envelope均在启动前拒绝；子代理定向回归7项通过。
 - **适用边界**　本步只是批量派发原语，不包含Goal级状态持久化、逐任务Binary Grade合并、失败任务补偿或真实SVIP多工程师压力测试。父预算和现有子代理并发上限仍是最终约束。
+
+### 2026-12-28　真实SVIP能否并行完成两个隔离工程师闭环
+
+定位　[真实多工程师摘要](../../_temp/real-svip-multi-engineer-20261228-095317/summary.json) · `WebSubagentBridge.start_engineers`
+
+- **原始问题**　离线回归只能证明批量入口按顺序创建Future，不能证明两个工程师会在真实Provider上使用各自目标模型、各自工具白名单并同时完成。
+- **复用与位置取舍**　复用当前SVIP环境变量、`ChatSession`、`WebSubagentBridge`、`ProcessWorkerRuntime`、`read_file`工具和父级`RequestAttemptBudget`。夹具只建立两个授权文件和两个独立Bundle，不改变生产提示词、预算算法或工具注册表。
+- **消融证据**　真实单次夹具中，父顾问模型为`deepseek-v4.1-flash-1214`，两个工程师目标模型为`gpt-6.3-astra`。两个子进程均`completed`，每个2次请求、1次工具调用、约784～790 Token，整体耗时7.553秒，事件各52条。两个IntentSlice分别只允许读取`workspace/a.txt`和`workspace/b.txt`，摘要没有出现越权路径。
+- **适用边界**　本次是一次真实SVIP烟雾样本，不能推导稳定完成率、并行加速比或集合级Binary Grade合并正确性。父预算累计限制已传入，但本夹具未触发预算耗尽分支；跨进程Goal恢复、SQLite与Goal JSON崩溃原子性仍未验证。
