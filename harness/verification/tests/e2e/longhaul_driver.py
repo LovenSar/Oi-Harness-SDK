@@ -1448,6 +1448,9 @@ def _resolve_svip_config(args: argparse.Namespace) -> tuple[str, str, str]:
 def run_driver(args: argparse.Namespace) -> int:
     try:
         endpoint, model_name, api_key = _resolve_svip_config(args)
+        context_window_tokens = int(args.context_window_tokens)
+        if context_window_tokens < 1:
+            raise RuntimeError("--context-window-tokens must be positive")
     except RuntimeError as exc:
         print(f"[LONGHAUL] {exc}", file=sys.stderr)
         return 2
@@ -1527,7 +1530,7 @@ def run_driver(args: argparse.Namespace) -> int:
             session_id=child_sid,
             max_turns=request.max_turns or CHILD_MAX_TURNS,
             request_budget=budget, policy=AllowAllPolicy(), journal=store,
-            context_window_tokens=CONTEXT_WINDOW_TOKENS,
+            context_window_tokens=context_window_tokens,
             compact_budget_tokens=CHILD_CONTEXT_BUDGET_TOKENS,
             start_messages=[child_messages[-1]], workspace=str(run_dir),
             deadline=runtime_deadline)
@@ -1594,7 +1597,7 @@ def run_driver(args: argparse.Namespace) -> int:
                 tool_specs=LOCAL_SPECS, hooks=hooks, session_id=session_id,
                 max_turns=args.beat_max_turns, request_budget=parent_budget,
                 policy=AllowAllPolicy(), journal=store,
-                context_window_tokens=CONTEXT_WINDOW_TOKENS,
+                context_window_tokens=context_window_tokens,
                 compact_budget_tokens=None,
                 auto_compact_ratio=AUTO_COMPACT_RATIO,
                 micro_compact_window_ratio=MICRO_COMPACT_WINDOW_RATIO,
@@ -1649,6 +1652,7 @@ def run_driver(args: argparse.Namespace) -> int:
             "notes": summary["notes"],
             "model": model_name,
             "endpoint": endpoint,
+            "context_window_tokens": context_window_tokens,
             "calib_seconds": args.calib_seconds,
             "summary": summary,
         })
@@ -1659,6 +1663,7 @@ def run_driver(args: argparse.Namespace) -> int:
             toolchain_setup = summarize_toolchain_setup(run_dir)
             calibration = {
                 "calib_seconds": args.calib_seconds,
+                "context_window_tokens": context_window_tokens,
                 "thresholds": {"E3_notes": E3_NOTE_TARGET, "E18_calls": E18_CALL_TARGET,
                                "prompt_peak_min": PROMPT_PEAK_MIN,
                                "prompt_peak_max": PROMPT_PEAK_MAX,
@@ -1715,6 +1720,9 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
                         help="单个 beat 内的最大轮数；调大可在同一 runtime 内跑完长压测")
     parser.add_argument("--max-model-tokens", type=int, default=MAX_MODEL_TOKENS,
                         help="父运行时模型 token 总预算；长压测需按轮数×上下文规模放大")
+    parser.add_argument("--context-window-tokens", type=int,
+                        default=CONTEXT_WINDOW_TOKENS,
+                        help="校准用上下文窗口；默认保持模型物理窗口")
     return parser.parse_args(argv)
 
 

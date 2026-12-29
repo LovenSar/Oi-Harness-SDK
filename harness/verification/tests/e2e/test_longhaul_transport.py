@@ -26,6 +26,26 @@ def _set_svip_env(monkeypatch) -> None:
     monkeypatch.setenv("SVIP_API_KEY", TEST_API_KEY)
 
 
+def test_context_window_argument_defaults_and_overrides():
+    default_args = driver._parse_args(["--run-dir", "unused"])
+    assert default_args.context_window_tokens == driver.CONTEXT_WINDOW_TOKENS
+
+    custom_args = driver._parse_args([
+        "--run-dir", "unused", "--context-window-tokens", "4096",
+    ])
+    assert custom_args.context_window_tokens == 4096
+
+
+def test_context_window_argument_rejects_non_positive(monkeypatch, tmp_path):
+    _set_svip_env(monkeypatch)
+    run_dir = tmp_path / "invalid-window"
+    args = driver._parse_args([
+        "--run-dir", str(run_dir), "--context-window-tokens", "0",
+    ])
+    assert driver.run_driver(args) == 2
+    assert not run_dir.exists()
+
+
 def _rate_limit(retry_after: str | None) -> HTTPError:
     headers = Message()
     if retry_after is not None:
