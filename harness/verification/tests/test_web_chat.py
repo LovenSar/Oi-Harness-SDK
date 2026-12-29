@@ -446,6 +446,39 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_goal_plan_proposed_route_is_visible_without_retry(self):
+        self._assert_page_action(r"""
+  const fetchUrls = [];
+  globalThis.fetch = async (url) => {
+    fetchUrls.push(String(url));
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+  onEvent({data: JSON.stringify({
+    kind: 'goal_plan_proposed', status: 'blocked',
+    classification: 'INCOMPLETE_REASONING', phase: 'incomplete',
+    next_action: 'review_or_retry', route_action: 'review_or_retry',
+    reason: 'plan_incomplete', review_required: true,
+    execution_started: false, ts: 101
+  })});
+  const text = eventsPane.textContent;
+  const expected = [
+    ['status', 'blocked'],
+    ['classification', 'INCOMPLETE_REASONING'],
+    ['phase', 'incomplete'],
+    ['next_action', 'review_or_retry'],
+    ['route_action', 'review_or_retry'],
+    ['reason', 'plan_incomplete'],
+    ['review_required', 'true'],
+    ['execution_started', 'false']
+  ];
+  if (statusEl.textContent !== '顾问计划未完整 · 复核后重试'
+      || !text.includes('goal_plan_proposed')
+      || expected.some(([key, value]) => !text.includes(key) || !text.includes(value))
+      || fetchUrls.filter((url) => url.includes('/api/goal')).length !== 0) {
+    throw new Error('goal_plan_proposed route was not shown safely without retry');
+  }
+""")
+
     def test_page_model_selection_failure_is_visible(self):
         self._assert_page_action(r"""
   globalThis.fetch = async () => ({ok: true, status: 200,

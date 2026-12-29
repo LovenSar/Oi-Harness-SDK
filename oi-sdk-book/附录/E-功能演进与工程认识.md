@@ -2230,3 +2230,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融**　A 是为 `INCOMPLETE_REASONING` 另造自动重试循环；B 是复用现有 `plan` 动作，让调用方按受控路由再次提交。B 在真实SVIP同会话夹具中已完成从不完整规划到 proposal 的恢复，且不自动执行工程师。不能据此声称自然失败率下降或长任务稳定性提升。
 - **保留理由**　复用已有计划入口和 proposal 持久化，避免新增循环、重试计数器和第二套预算语义。自动重试仍被排除，Provider过滤和明确拒答不能走该路径。
 - **适用边界**　第一次失败是人为低预算触发，不代表自然失败分布；未验证前端是否已把 `next_action` 映射为按钮、review/retry 的用户确认审计、多步Goal、工程师执行、Provider过滤、拒答、跨进程恢复或缓存迁移。原始记录不含模型正文、密钥或个人路径。
+
+### 2026-12-29　Web页面能否实时展示顾问计划安全路由
+
+- **原始问题**　后端已经发布 `goal_plan_proposed` 的受控路由字段，但页面 `onEvent` 没有对应分支，实时事件会被忽略，调用方看不到顾问计划处于何种安全状态。
+- **原有认识**　已有 `/api/goal` 计划动作和事件日志可以承载后续复核，页面不需要保存或展示顾问原文。
+- **新增认识**　页面只需展示后端安全投影中的 `status`、`classification`、`phase`、`next_action`、`route_action`、`reason`、`review_required`、`execution_started` 八个字段；当路由动作要求 `review_or_retry` 时，状态栏应明确提示复核后重试。
+- **复用与位置取舍**　复用现有 `onEvent`、`addEvent` 和 `statusEl`，在页面事件投影层构造八字段对象，不改 `server.py`、不引入新的请求入口、不把模型正文或原始请求带入页面。
+- **A/B消融证据**　A为原路径：`goal_plan_proposed` 没有页面分支，事件不会出现在事件面板。B为当前路径：事件名称、八个安全字段和“顾问计划未完整 · 复核后重试”均可见，Node定向页面测试 `python -m pytest -q harness/verification/tests/test_web_chat.py -k goal_plan_proposed --disable-warnings --maxfail=1` 实测为 `1 passed, 110 deselected in 1.06s`，并确认没有 `/api/goal` 调用。
+- **保留理由**　只在实时展示层补齐可观测性，复用现有人工复核路径；本次明确只展示安全路由，不实现自动重试，不启动工程师。
+- **适用边界**　本次只验证 Node 页面夹具和安全字段投影，未验证真实浏览器断线重连、不同状态字段缺失时的视觉布局、人工 review/retry 后续执行、多步Goal或工程师启动；没有验证真实供应商请求，也没有把该测试结果外推为模型成功率或性能提升。

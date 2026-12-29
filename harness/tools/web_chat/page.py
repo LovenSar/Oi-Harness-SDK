@@ -2188,6 +2188,23 @@ function onEvent(event) {
       reason: data.goal?.reason, can_resume: data.goal?.can_resume,
     }, data.ts);
   }
+  else if (kind === 'goal_plan_proposed') {
+    const goalPlanFields = {
+      status: data.status ?? null,
+      classification: data.classification ?? null,
+      phase: data.phase ?? null,
+      next_action: data.next_action ?? null,
+      route_action: data.route_action ?? null,
+      reason: data.reason ?? null,
+      review_required: data.review_required ?? null,
+      execution_started: data.execution_started ?? null,
+    };
+    if (data.route_action === 'review_or_retry'
+        || data.next_action === 'review_or_retry') {
+      statusEl.textContent = '顾问计划未完整 · 复核后重试';
+    }
+    addEvent('goal_plan_proposed', data.status || '', goalPlanFields, data.ts);
+  }
   else if (kind === 'goal_runner_result') {
     renderGoalState(data.goal);
     addEvent('goal_runner_result', data.result?.status || '', data.result || {}, data.ts);
