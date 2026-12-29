@@ -24,7 +24,7 @@ from oi_core.contracts import (
 )
 from oi_core.context_handoff import ContextHandoff, ContextHandoffError
 from oi_core.engineer_envelope import (
-    BinaryGrade, BinaryRubric, BinaryScore, EngineerTaskEnvelope,
+    BinaryGrade, BinaryRubric, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
     engineer_subagent_request,
 )
 from oi_core.errors import ModelResponseErrorKind
@@ -4125,6 +4125,57 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 if first is not None:
                     first.close()
+
+    def test_goal_recover_allows_recovery_with_bound_engineer_receipt(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("batch-recover-receipt", self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                batch_id = "batch-recover-receipt"
+                child_id = "child-1"
+                receipt = EngineerReceipt.issue(
+                    batch_id=batch_id, child_id=child_id,
+                    envelope=bundle.engineer_envelope, status="completed")
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": bundle.engineer_envelope.generation,
+                    "contract_bound": True, "status": "paused",
+                    "phase": "pause", "next_action": "recover",
+                    "can_resume": True, "reason": "",
+                    "objective": "recover with receipt", "acceptance": "receipt",
+                }
+                batch = {
+                    "batch_id": batch_id,
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "recovery_required",
+                    "children": [{
+                        "child_id": child_id,
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "generation": bundle.engineer_envelope.generation,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "completed",
+                        "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }],
+                }
+                with patch.object(session, "_engineer_batches_projection",
+                                  return_value=[batch]), \
+                     patch.object(session, "recover_session",
+                                  return_value={"ok": True}) as recover, \
+                     patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "receipt-test",
+                    })
+                self.assertTrue(result["ok"])
+                recover.assert_called_once_with()
+                start.assert_called_once()
+                self.assertTrue(result["resumed"])
+            finally:
+                session.close()
 
     def test_goal_recover_fails_closed_when_engineer_batch_metadata_is_unavailable(self):
         with TemporaryDirectory() as tmp:

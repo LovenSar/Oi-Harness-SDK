@@ -2609,3 +2609,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　5/5 次 `completed`，每次输入 `1720`、输出 `3`、合计 `1723` Token。墙钟耗时分别为 `7.78s`、`3.14s`、`2.36s`、`1.91s`、`1.80s`，平均 `3.398s`。响应正文只在原始日志中保留，摘要记录状态、用量、耗时、日志路径和哈希，不记录凭据。
 - **消融证据**　这是连接性和重复稳定性烟测。A/B 没有改变任何代码因素，因此不能据此证明 Prompt profile、Goal恢复、工具调用成功率或长任务收益，只能证明当前配置下最小无工具请求的5次真实可达性。
 - **适用边界与未验证范围**　没有覆盖真实顾问计划、Astra工程师、写工具、并行工程师、拒答分类、跨进程恢复、Provider内部缓存或长会话。该批次也不能替代同任务同评分规则的正式五次模型对照实验。
+
+### 2026-12-30　绑定工程师回执后的Goal恢复门
+
+定位　`harness/tools/web_chat/server.py` 的 `_goal_recover` · `harness/verification/tests/test_web_chat_goal_svip.py`
+
+- **原始问题**　恢复门只要看到 `recovery_required` 就阻断，即使每个持久化 child 已有 OI签发且绑定完整的终态回执，导致可验证批次无法继续恢复。
+- **新增认识**　回执只有在严格重建并同时匹配 batch、Goal、child、task、envelope、generation、status、authority 和哈希时，才能作为恢复证据。缺失、部分、错绑或非终态回执仍必须闭锁。
+- **设计决策**　复用 `EngineerReceipt.from_dict`，只在 `_goal_recover` 的局部门禁中增加全量 child 校验，不修改回执格式、存储、状态机或公开接口。
+- **A/B消融证据**　A为原路径，带合法回执的 `recovery_required` 批次仍返回 `engineer_batch_recovery_required`。B为当前路径，同一批次通过严格回执校验并调用 `recover_session` 与 `_start_durable_goal`；现有无回执回归继续阻断。
+- **适用边界与未验证范围**　本条只证明本地持久化投影的恢复门行为，不证明外部进程身份、跨文件原子性、真实SVIP工程师恢复或网络断线后的回执可信度。
