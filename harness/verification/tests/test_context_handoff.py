@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import unittest
+from dataclasses import asdict
 
 from oi_core.context_handoff import (
     ContextHandoff,
     ContextHandoffError,
     can_reuse_provider_cache,
 )
+
+_PERSISTED_PROVIDER_CACHE_NOTE = (
+    "provider_cache句柄已为持久化安全降级，恢复时使用replay_prefix"
+)
+_PERSISTED_PROVIDER_CACHE_SUFFIX = f"；{_PERSISTED_PROVIDER_CACHE_NOTE}"
 
 
 def make_handoff(**overrides):
@@ -39,7 +46,64 @@ class ContextHandoffTests(unittest.TestCase):
         handoff = make_handoff()
         self.assertTrue(handoff.can_reuse_provider_cache())
         self.assertTrue(can_reuse_provider_cache(handoff))
-        self.assertEqual(ContextHandoff.from_dict(handoff.to_dict()), handoff)
+        self.assertEqual(ContextHandoff.from_dict(asdict(handoff)), handoff)
+
+    def test_provider_cache_serialization_downgrades_without_handle(self):
+        handoff = make_handoff()
+        payload = handoff.to_dict()
+        expected = asdict(handoff)
+        expected.update(
+            handoff_mode="replay_prefix",
+            cache_handle="",
+            cached_input_tokens=0,
+            uncached_input_tokens=8200,
+            reason=(
+                f"{handoff.reason}；"
+                f"{_PERSISTED_PROVIDER_CACHE_NOTE}"
+            ),
+        )
+
+        self.assertEqual(payload, expected)
+        self.assertTrue(handoff.can_reuse_provider_cache())
+        serialized = json.dumps(payload, ensure_ascii=False)
+        self.assertNotIn(handoff.cache_handle, serialized)
+
+        restored = ContextHandoff.from_dict(json.loads(serialized))
+        self.assertEqual(restored.handoff_mode, "replay_prefix")
+        self.assertEqual(restored.cache_handle, "")
+        self.assertEqual(restored.cached_input_tokens, 0)
+        self.assertEqual(restored.uncached_input_tokens, 8200)
+        self.assertFalse(restored.can_reuse_provider_cache())
+        self.assertEqual(restored.to_dict(), payload)
+
+    def test_provider_cache_reason_is_bounded_at_existing_limit(self):
+        for reason_length in (4090, 4096):
+            with self.subTest(reason_length=reason_length):
+                reason = "r" * reason_length
+                payload = make_handoff(reason=reason).to_dict()
+                expected_reason = (
+                    reason[: 4096 - len(_PERSISTED_PROVIDER_CACHE_SUFFIX)]
+                    + _PERSISTED_PROVIDER_CACHE_SUFFIX
+                )
+
+                self.assertEqual(payload["reason"], expected_reason)
+                self.assertEqual(len(payload["reason"]), 4096)
+                self.assertTrue(payload["reason"].endswith(_PERSISTED_PROVIDER_CACHE_SUFFIX))
+
+                restored = ContextHandoff.from_dict(
+                    json.loads(json.dumps(payload, ensure_ascii=False))
+                )
+                self.assertEqual(restored.reason, expected_reason)
+                self.assertEqual(restored.to_dict(), payload)
+
+    def test_provider_cache_replay_reclassifies_cached_tokens(self):
+        payload = make_handoff(
+            cached_input_tokens=123,
+            uncached_input_tokens=456,
+        ).to_dict()
+
+        self.assertEqual(payload["cached_input_tokens"], 0)
+        self.assertEqual(payload["uncached_input_tokens"], 579)
 
     def test_cross_model_cache_handle_is_rejected(self):
         with self.assertRaises(ContextHandoffError):

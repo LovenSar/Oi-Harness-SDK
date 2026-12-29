@@ -12,14 +12,24 @@ class ContextHandoffError(ValueError):
 
 
 _MODES = frozenset({"provider_cache", "replay_prefix", "sparse_projection"})
+_MAX_TEXT_LENGTH = 4096
+_PERSISTED_PROVIDER_CACHE_NOTE = (
+    "provider_cache句柄已为持久化安全降级，恢复时使用replay_prefix"
+)
 
 
 def _text(name: str, value: Any, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str) or (not allow_empty and not value.strip()):
         raise ContextHandoffError(f"{name} must be non-empty text")
-    if len(value) > 4096:
+    if len(value) > _MAX_TEXT_LENGTH:
         raise ContextHandoffError(f"{name} is too long")
     return value
+
+
+def _persisted_provider_cache_reason(reason: str) -> str:
+    suffix = f"；{_PERSISTED_PROVIDER_CACHE_NOTE}"
+    prefix_length = max(0, _MAX_TEXT_LENGTH - len(suffix))
+    return f"{reason[:prefix_length]}{suffix}"
 
 
 def _digest(name: str, value: Any) -> str:
@@ -115,7 +125,7 @@ class ContextHandoff:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "handoff_id": self.handoff_id,
             "source_provider": self.source_provider,
             "source_model_id": self.source_model_id,
@@ -134,6 +144,17 @@ class ContextHandoff:
             "reason": self.reason,
             "context_digest_text": self.context_digest_text,
         }
+        if self.handoff_mode == "provider_cache":
+            payload.update(
+                handoff_mode="replay_prefix",
+                cache_handle="",
+                cached_input_tokens=0,
+                uncached_input_tokens=(
+                    self.cached_input_tokens + self.uncached_input_tokens
+                ),
+                reason=_persisted_provider_cache_reason(self.reason),
+            )
+        return payload
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "ContextHandoff":

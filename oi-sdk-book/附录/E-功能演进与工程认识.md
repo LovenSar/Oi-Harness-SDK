@@ -2163,3 +2163,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A为原路径，四类事件没有页面分支，页面事件面板没有对应记录。B为当前路径，四类事件显式归入错误样式，保留 `classification`、`error_kind`、`finish_reason`、`blocked`、`run_id`、`route_action`、`next_action` 和 `reason` 等原字段，并清除模型等待状态而不标记运行完成。新增页面夹具与既有页面回归共 `108 passed, 2 skipped, 4 subtests passed`；页面专属测试类独立复跑为 `22 passed`，`arch_guard.py` 为 `7/7`，`git diff --check` 通过。
 - **保留理由**　改动只位于事件投影层，能让用户看到后端已经确定的拒答边界和下一步动作，同时保留运行终态由 `run_finished` 决定的既有语义。
 - **适用边界**　本条只验证Node页面夹具和事件投影，不证明真实浏览器网络断线下的显示时序，也不新增 `MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`、`CAPABILITY_GAP` 的后端分类。独立重跑完整 `test_web_chat.py` 时另有一个Windows Bash超时残留进程用例偶发失败，该失败与本次两个页面文件无关，未修改无关工具代码；页面专属测试和架构门禁通过。
+
+### 2026-12-29　ContextHandoff 持久化是否泄露 provider_cache 句柄
+
+定位　`harness/src/oi_core/context_handoff.py` 的 `ContextHandoff.to_dict()` · [ContextHandoff 定向回归](../../harness/verification/tests/test_context_handoff.py)
+
+- **原始问题**　`to_dict()` 把 `provider_cache` 的 `cache_handle` 原文带入 Goal JSON、Journal 或 SSE；句柄可能等同凭据。现有安全降级补丁又可能在 `reason` 追加说明后超过 4096 字符上限，并继续把缓存 Token 留在 `cached_input_tokens`。
+- **原有认识**　内存对象需要保留同 Provider、同模型的缓存复用事实，持久化路径此前也沿用完整字段，没有区分内存复用与外部落盘边界。
+- **新增认识**　持久化边界必须在 `ContextHandoff.to_dict()` 这一共同出口收敛：`provider_cache` 只在内存中保留，序列化时安全降级为 `replay_prefix`，清空句柄，将 `cached_input_tokens` 归零并把原缓存与未缓存总量归入 `uncached_input_tokens`；reason 保留原始前缀，在字符边界截断后追加固定恢复说明且始终不超过 4096 字符；`from_dict()` 仍可读取旧的完整 `provider_cache` payload。
+- **复用与位置取舍**　复用现有 `ContextHandoff` 字段校验、`can_reuse_provider_cache()` 和 `from_dict()`，只在 `to_dict()` 的局部 payload 上改写持久化模式、句柄、两个 Token 字段及受上限保护的 reason；不修改 Goal、Journal、SSE 装配，也不改 OpenAI/SVIP 请求体。
+- **A/B 证据**　A 为缺陷路径：持久化降级后的 reason 可能超过 4096 字符，且 replay 仍报告缓存 Token。B 为当前路径：原对象仍可复用，JSON 字符串不含 `cache-opaque-1`，恢复对象变为不可复用的 `replay_prefix`，全部输入 Token 被标为未缓存，4090 和 4096 字符 reason 均保留前缀并安全追加尾注；旧完整 payload 仍可恢复为 `provider_cache`。`python -m pytest -q harness/verification/tests/test_context_handoff.py` 为 `9 passed, 8 subtests passed`。
+- **保留理由**　把降级放在唯一持久化出口，能同时覆盖 Goal JSON、Journal 和 SSE 的调用方，且不改变运行期对象的 provider cache 语义；安全 payload 仍保留既有字段集合，可由现有 `from_dict()` 读取。
+- **适用边界与未验证范围**　本次只验证本地 `ContextHandoff` 序列化/恢复和指定定向回归；不宣称真实 Provider cache 已实现或可迁移，未验证真实 Provider cache 服务、真实 SSE/Journal 消费者和跨进程外部服务交接。
