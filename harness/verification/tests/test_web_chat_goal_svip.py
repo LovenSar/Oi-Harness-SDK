@@ -4807,6 +4807,8 @@ class GoalWebContractTests(unittest.TestCase):
                 })
                 self.assertTrue(result["ok"])
                 self.assertEqual(result["recovery_scope"], "metadata_discovery_only")
+                self.assertNotIn("classification", result)
+                self.assertNotIn("error_code", result)
                 batch = next(item for item in result["engineer_batches"]
                              if item["batch_id"] == started["batch_id"])
                 self.assertEqual(batch["status"], "completed")
@@ -4818,10 +4820,104 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(event["batch"]["status"], "completed")
                 self.assertEqual(event["status"], "completed")
                 self.assertEqual(event["children"], event["batch"]["children"])
+                self.assertNotIn("classification", event)
+                self.assertNotIn("error_code", event)
                 serialized = json.dumps(event, ensure_ascii=False)
                 for secret in (
                         "PROMPT_SECRET", "SUMMARY_SECRET", "TOOL_OUTPUT_SECRET",
                         "TOKEN_SECRET", "CHILD_RUN_SECRET", '"run_id":',
+                ):
+                    self.assertNotIn(secret, serialized)
+            finally:
+                session.close()
+
+    def test_reconcile_failed_snapshot_projects_first_safe_failure_without_leaks(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle(
+                "batch-failed-first", profile, step_id="step-a",
+                path="workspace/a.txt", intent_id="intent-a")
+            second = self._bundle(
+                "batch-failed-second", profile, step_id="step-b",
+                path="workspace/b.txt", intent_id="intent-b")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [
+                        first.engineer_envelope.task_id,
+                        second.engineer_envelope.task_id,
+                    ],
+                })
+                self.assertTrue(started["ok"])
+                child_ids = [child["child_id"] for child in started["children"]]
+                bridge.snapshot_records = [{
+                    "child_id": child_ids[1],
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                    "error": "ERROR_SECRET",
+                    "task": "TASK_SECRET",
+                    "summary": "SUMMARY_SECRET",
+                    "tool_output": "TOOL_OUTPUT_SECRET",
+                    "raw_output": "RAW_OUTPUT_SECRET",
+                    "credential": "CREDENTIAL_SECRET",
+                    "run_id": "RUN_ID_SECRET",
+                    "usage": {"tokens": 99},
+                    "Prompt": "PROMPT_SECRET",
+                    "model_output": "MODEL_OUTPUT_SECRET",
+                    "exception": "EXCEPTION_SECRET",
+                }, {
+                    "child_id": child_ids[0],
+                    "status": "failed",
+                    "classification": "TRANSPORT_ERROR",
+                    "error_code": "connection",
+                    "error": "ERROR_SECRET_FIRST",
+                    "task": "TASK_SECRET_FIRST",
+                    "summary": "SUMMARY_SECRET_FIRST",
+                    "tool_output": "TOOL_OUTPUT_SECRET_FIRST",
+                    "raw_output": "RAW_OUTPUT_SECRET_FIRST",
+                    "credential": "CREDENTIAL_SECRET_FIRST",
+                    "run_id": "RUN_ID_SECRET_FIRST",
+                    "usage": {"tokens": 100},
+                    "Prompt": "PROMPT_SECRET_FIRST",
+                    "model_output": "MODEL_OUTPUT_SECRET_FIRST",
+                    "exception": "EXCEPTION_SECRET_FIRST",
+                }]
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["classification"], "TRANSPORT_ERROR")
+                self.assertEqual(result["error_code"], "connection")
+                event = next(item for item in reversed(session.hub.snapshot())
+                             if item["kind"] == "engineer_batch_reconciled")
+                self.assertEqual(event["classification"], "TRANSPORT_ERROR")
+                self.assertEqual(event["error_code"], "connection")
+                stored = session.store.get_engineer_batch(started["batch_id"])
+                self.assertEqual(stored["status"], "failed")
+                self.assertNotIn("classification", stored["children"][0])
+                self.assertNotIn("error_code", stored["children"][0])
+                serialized = json.dumps({
+                    "result": result, "event": event, "stored": stored,
+                }, ensure_ascii=False)
+                for secret in (
+                        "ERROR_SECRET", "TASK_SECRET", "SUMMARY_SECRET",
+                        "TOOL_OUTPUT_SECRET", "RAW_OUTPUT_SECRET",
+                        "CREDENTIAL_SECRET", "RUN_ID_SECRET", "PROMPT_SECRET",
+                        "MODEL_OUTPUT_SECRET", "EXCEPTION_SECRET",
                 ):
                     self.assertNotIn(secret, serialized)
             finally:

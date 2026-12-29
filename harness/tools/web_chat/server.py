@@ -57,6 +57,7 @@ from oi_core.engineer_envelope import (
     BinaryGrade, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
     envelope_path_allowed,
 )
+from oi_core.errors import ModelErrorKind
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -74,7 +75,9 @@ from .model import OpenAIChatAdapter
 from .page import PAGE
 from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
-from .goal_bridge import WebGoalTaskAdapter, _SAFE_ERROR_ROUTES
+from .goal_bridge import (
+    WebGoalTaskAdapter, _SAFE_ERROR_ROUTES, _stable_run_error_classification,
+)
 from .prompt_profiles import (
     PromptProfileResolver,
     get_builtin_prompt_profile_registry,
@@ -261,8 +264,42 @@ _SAFE_GOAL_CLASSIFICATIONS = frozenset({
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
 })
+_SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS = frozenset({
+    *_SAFE_ERROR_ROUTES,
+    "TRANSPORT_ERROR", "FORMAT_ERROR", "UNKNOWN_ERROR",
+})
 SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
     "web_chat_session_log_context", default="")
+
+
+def _safe_engineer_failure_projection(
+        record: Mapping[str, Any]) -> tuple[str, str]:
+    """Project one failed engineer snapshot record to fixed safe fields."""
+    unknown_code = ModelErrorKind.UNKNOWN.value
+    try:
+        error_code = ModelErrorKind(record.get("error_code")).value
+    except (TypeError, ValueError):
+        return "UNKNOWN_ERROR", unknown_code
+
+    raw_classification = record.get("classification")
+    classification = (raw_classification.strip()
+                      if isinstance(raw_classification, str) else "")
+    if not classification:
+        classification = _stable_run_error_classification(error_code)
+        if classification not in {"TRANSPORT_ERROR", "FORMAT_ERROR"}:
+            return "UNKNOWN_ERROR", unknown_code
+        return classification, error_code
+    if classification not in _SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS:
+        return "UNKNOWN_ERROR", unknown_code
+    if classification == "UNKNOWN_ERROR":
+        return (classification, error_code
+                if error_code == unknown_code else unknown_code)
+    if classification in _SAFE_ERROR_ROUTES:
+        return (classification, error_code
+                if error_code == unknown_code else unknown_code)
+    if _stable_run_error_classification(error_code) != classification:
+        return "UNKNOWN_ERROR", unknown_code
+    return classification, error_code
 
 
 class EventHub:
@@ -2952,6 +2989,7 @@ class ChatSession:
         snapshot_statuses: dict[str, str] = {}
         snapshot_grades: dict[str, dict[str, Any]] = {}
         snapshot_receipts: dict[str, dict[str, Any]] = {}
+        snapshot_records: dict[str, Mapping[str, Any]] = {}
         for record in snapshot:
             if not isinstance(record, Mapping):
                 continue
@@ -2976,6 +3014,7 @@ class ChatSession:
                 and raw_status in ENGINEER_CHILD_STATUSES
                 else "needs_reconciliation"
             )
+            snapshot_records[child_id] = record
             if "grade" in record:
                 try:
                     bundle = bundles_by_child_id.get(child_id)
@@ -3049,6 +3088,22 @@ class ChatSession:
         except Exception:
             return self._goal_error(
                 "engineer batch could not be reconciled", "batch_reconcile_failed")
+        failure_projection: dict[str, str] = {}
+        for child in stored_children:
+            child_id = child["child_id"]
+            if snapshot_statuses.get(child_id) != "failed":
+                continue
+            classification = "UNKNOWN_ERROR"
+            error_code = ModelErrorKind.UNKNOWN.value
+            record = snapshot_records.get(child_id)
+            if record is not None:
+                classification, error_code = _safe_engineer_failure_projection(
+                    record)
+            failure_projection = {
+                "classification": classification,
+                "error_code": error_code,
+            }
+            break
         recovery_scope = "metadata_discovery_only"
         self.hub.publish(
             "engineer_batch_reconciled",
@@ -3057,6 +3112,7 @@ class ChatSession:
             status=reconciled["status"],
             children=reconciled["children"],
             recovery_scope=recovery_scope,
+            **failure_projection,
             session_id=self.session_id,
         )
         return self._goal_result(
@@ -3064,6 +3120,7 @@ class ChatSession:
             batch_id=batch_id.strip(),
             recovery_scope=recovery_scope,
             reconciled=True,
+            **failure_projection,
         )
 
     def _auto_reconcile_engineer_batches(self, parent_run_id: str) -> None:

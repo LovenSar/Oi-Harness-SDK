@@ -2782,3 +2782,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策与最小方案**　复用`ModelErrorKind`规范化错误码，调用`goal_bridge._stable_run_error_classification`生成稳定分类；工程师记录和`subagent_receipt`事件保留固定错误标记、`redacted=true`及两项安全字段，`result`失败返回也不再携带原始异常文本。普通子代理路径保持原有错误文本语义。
 - **A/B消融证据**　A为原路径，工程师失败事件没有分类和错误码，且`result`失败返回可带异常文本；B为当前路径，`connection`得到`TRANSPORT_ERROR/connection`，未知异常得到`unknown/unknown`，事件和记录均不含注入的异常文本。`test_web_chat_subagent_async.py`为20项通过，`test_subagent_async_bridge.py`为29项通过、12个子测试通过，Goal分类与批次失败定向用例为2项通过、11个子测试通过。
 - **适用边界与未验证范围**　本条只收口Web bridge的工程师异常失败投影，不改变`oi_core/storage`、模型运行时重试或真实Provider请求；未把普通模型返回的`RunResult`正文引入工程师事件。
+
+### 2026-12-30　工程师批次对账如何回传失败分类而不泄露快照原文？
+
+定位　`harness/tools/web_chat/server.py` 的`ChatSession._goal_reconcile_engineer_batch` · `harness/verification/tests/test_web_chat_goal_svip.py` 的失败快照回归
+
+- **原始问题**　批次对账已经从`WebSubagentBridge.snapshot()`读取失败状态，但成功返回和`engineer_batch_reconciled`事件没有固定的失败分类；直接读取失败记录还可能把异常、任务、模型输出或凭据带出响应或SQLite。
+- **原有认识**　现有`projected_children`白名单和批次存储安全投影已经足够，失败分类可沿用桥接记录的任意字段。
+- **新增认识**　失败解释必须从当前批次已持久化`children`按顺序选择一个快照记录，并只接受受控分类与`ModelErrorKind`错误码；失败记录其余字段只能留在内存快照之外，不能进入返回值、事件或SQLite。
+- **设计决策与最小方案**　复用`ModelErrorKind`和`goal_bridge._stable_run_error_classification`，将允许分类固定为`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、`TRANSPORT_ERROR`、`FORMAT_ERROR`、`UNKNOWN_ERROR`；缺失、不一致或不可信输入统一降级为`UNKNOWN_ERROR/unknown`。仅在成功返回与事件顶层增加两字段，`store.reconcile_engineer_batch`的`projected_children`白名单和普通子代理路径保持不变。
+- **A/B消融证据**　A为原对账路径：失败批次没有顶层分类，快照失败字段没有明确的安全投影契约。B为本次路径：离线回归用反序快照证明按持久化`children`顺序选择`TRANSPORT_ERROR/connection`，并断言返回、事件和SQLite回读均不含注入秘密；两条路径都继续使用原有 child 状态和回执投影。
+- **适用边界与未验证范围**　本修复只解释当前进程可见的失败快照，不恢复缺失快照或跨进程运行；分类只反映桥接记录的受控错误码，不推断提供商内部原因，也不改变重试、模型调用、账本状态聚合或普通子代理错误文本。
