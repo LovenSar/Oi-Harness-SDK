@@ -539,6 +539,7 @@ class DurableGoalRunner:
         self._state_write_failure: dict[str, Any] | None = None
         self._reconciliation_evidence: dict[str, Any] | None = None
         self._pending_intent_for_write: dict[str, Any] | None = None
+        self._resume_gate_task_status: str | None = None
         self._goal_lease_active = False
 
     @staticmethod
@@ -998,10 +999,39 @@ class DurableGoalRunner:
             if isinstance(task_checkpoint, str) and task_checkpoint:
                 checkpoint_ref = task_checkpoint
             if task.get("status") != blocked_status:
-                self.store.commit_task_turn(
-                    task["task_id"], task["generation"], blocked_status,
-                    checkpoint_ref,
-                )
+                try:
+                    committed = self.store.commit_task_turn(
+                        task["task_id"], task["generation"], blocked_status,
+                        checkpoint_ref,
+                    )
+                except Exception:
+                    committed = False
+                if not committed:
+                    try:
+                        current_task = self._task()
+                    except Exception:
+                        current_task = None
+                    current_task = current_task or task
+                    current_status = current_task.get("status")
+                    if current_status is None:
+                        current_status = current_task.get("task_status")
+                    self._resume_gate_task_status = (
+                        current_status if isinstance(current_status, str) else None
+                    )
+                    current_checkpoint = current_task.get("checkpoint_ref")
+                    if isinstance(current_checkpoint, str) and current_checkpoint:
+                        checkpoint_ref = current_checkpoint
+                        state.checkpoint_ref = current_checkpoint
+                    self._set_reconciliation_evidence(
+                        state, current_task, "resume_gate_commit_failed",
+                        checkpoint_ref=checkpoint_ref,
+                    )
+                    state.status = "needs_reconciliation"
+                    state.reason = "resume_gate_commit_failed"
+                    write_failure = self._write_state_safely(sync_binding=False)
+                    if write_failure is not None:
+                        self._state_write_failure = write_failure
+                    return "needs_reconciliation"
 
         state.status = blocked_status
         if (goal_status != blocked_status or task_status != blocked_status
@@ -1048,13 +1078,52 @@ class DurableGoalRunner:
             return None
         if not _GoalTaskBridge._budget_snapshot_incomplete(resume_plan):
             return None
-        self.store.commit_task_turn(
-            task["task_id"], task["generation"], "needs_reconciliation",
-            task.get("checkpoint_ref", ""),
-        )
+        checkpoint_ref = task.get("checkpoint_ref", "")
+        try:
+            committed = self.store.commit_task_turn(
+                task["task_id"], task["generation"], "needs_reconciliation",
+                checkpoint_ref,
+            )
+        except Exception:
+            committed = False
+        if not committed:
+            try:
+                current_task = self._task()
+            except Exception:
+                current_task = None
+            current_task = current_task or task
+            current_checkpoint = current_task.get("checkpoint_ref")
+            if isinstance(current_checkpoint, str) and current_checkpoint:
+                checkpoint_ref = current_checkpoint
+                self.controller._require_state().checkpoint_ref = current_checkpoint
+            current_status = current_task.get("status")
+            if current_status is None:
+                current_status = current_task.get("task_status")
+            state = self.controller._require_state()
+            self._set_reconciliation_evidence(
+                state, current_task, "budget_snapshot_commit_failed",
+                checkpoint_ref=checkpoint_ref,
+            )
+            state.status = "needs_reconciliation"
+            state.reason = "budget_snapshot_commit_failed"
+            write_failure = self._write_state_safely(sync_binding=False)
+            if write_failure is not None:
+                self._state_write_failure = write_failure
+                return write_failure
+            outcome = {
+                "task_id": current_task.get("task_id") or self.task_id,
+                "generation": current_task.get("generation"),
+                "status": "needs_reconciliation",
+            }
+            return self._result(
+                outcome,
+                task_status=(
+                    current_status if isinstance(current_status, str) else None
+                ),
+            )
         self._persist_external(
             "needs_reconciliation", "budget_snapshot_incomplete",
-            task.get("checkpoint_ref", ""),
+            checkpoint_ref,
         )
         if self._state_write_failure is not None:
             return self._state_write_failure
@@ -1383,6 +1452,7 @@ class DurableGoalRunner:
         self._state_write_failure = None
         self._reconciliation_evidence = None
         self._pending_intent_for_write = None
+        self._resume_gate_task_status = None
         if max_beats is not None:
             _check_counter("max_beats", max_beats)
         limit = self.controller.spec.max_beats if max_beats is None else max_beats
@@ -1408,7 +1478,10 @@ class DurableGoalRunner:
             if self._state_write_failure is not None:
                 return self._state_write_failure
             if blocked_status is not None:
-                return self._result(task_status=blocked_status)
+                task_status = self._resume_gate_task_status
+                if task_status is None:
+                    task_status = blocked_status
+                return self._result(task_status=task_status)
             budget_block = self._budget_snapshot_resume_block(existing)
             if budget_block is not None:
                 return budget_block

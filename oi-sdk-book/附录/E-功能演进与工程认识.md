@@ -2127,3 +2127,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **证据结果**　4次完成运行的 Goal 状态只保留 `path_allowlist`、`tool_success` 和按任务出现的 `tool_output_sha256` 基名，没有把工具调用号或伪造后缀写入 `GoalDecision.evidence_refs`。原始日志和事件文件保持脱敏，未记录凭据或供应商正文。
 - **A/B 消融**　A 为修补前批次 `_temp/real-svip-evidence-contract-20261229-005152`，Goal 状态含中间级与完整调用引用；B 为当前修补后的批次，离线 forged-prefix 回归和真实4次 accepted 状态均只保留受控原样引用。B 没有改变 `awaiting_verification` 的失败边界，也没有把5次写成5次成功。
 - **适用边界**　本批仍只覆盖一个只读文件任务、一个顾问档案和一个工程师档案；未验证 BinaryScore 来源认证、外部 verifier、写工具、多步 Goal、Provider 内部 KV cache、跨进程恢复或长会话稳定性。
+
+### 2026-12-29 09:50　Goal恢复条件写失败是否会造成JSON与SQLite语义分叉
+
+定位　harness/src/oi_core/goal_durable.py 的 _resume_gate 与 _budget_snapshot_resume_block · harness/verification/tests/test_goal_durable.py
+
+- **原始问题**　恢复等待审批或预算快照不完整时，commit_task_turn 返回 False 或抛出异常会被忽略。Goal状态可能已经写成阻塞或需要对账，但SQLite任务仍保持原状态，调用方难以判断是否真的完成了状态迁移。
+- **原有认识**　条件写接口只要被调用就足以代表任务状态已经迁移，后续状态写入可以继续同步Goal绑定并返回目标状态。
+- **新增认识**　条件写结果本身是恢复协议的一部分。失败时必须停止运行时和适配器推进，保存 *_commit_failed 原因与对账证据，并保留SQLite当前任务的状态、代次和检查点。Goal只能记录“需要对账”，不能把失败写成已经完成的任务迁移。
+- **复用与位置取舍**　复用 commit_task_turn、_task、_set_reconciliation_evidence 和安全状态写入路径，只在两个已有恢复门增加失败分支。失败分支使用 sync_binding=False，不新增第二套账本、循环或事务抽象。
+- **A/B消融证据**　A为修改前路径，条件写返回 False 或抛异常后继续按目标状态返回，无法证明SQLite任务已经迁移。B为当前路径，resume_gate_commit_failed 与 budget_snapshot_commit_failed 均返回 needs_reconciliation，保留实际任务状态、代次和检查点，不调用适配器构建或任务绑定同步。分别覆盖返回 False 和抛异常两种夹具，目标回归与相邻Goal/TaskDriver测试共 173 passed, 4 subtests passed；compileall、arch_guard.py（7/7）和 git diff --check 通过。
+- **保留理由**　这是恢复路径的最小闭环，能阻止条件写失败被误报为成功迁移，且不改变正常成功路径。
+- **适用边界**　本次不宣称Goal JSON与SQLite具备跨文件原子事务，也未验证多进程同时恢复、真实SVIP请求或供应商内部缓存交接。失败后仍需要外部对账或下一次恢复来决定后续动作。

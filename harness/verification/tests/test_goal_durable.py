@@ -1128,6 +1128,89 @@ def test_incomplete_budget_snapshot_blocks_cross_process_resume(
     assert resumed_adapter.build_count == 0
 
 
+@pytest.mark.parametrize("failure", ["false", "raises"])
+def test_incomplete_budget_snapshot_commit_failure_reconciles_without_progress(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch,
+        failure: str):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "completed", verified=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "completed"
+    task_before = runtime_store.get_task("task-1")
+    assert task_before is not None
+    checkpoint = runtime_store.load_latest_checkpoint("session-1")
+    assert checkpoint is not None
+    checkpoint_ref = task_before["checkpoint_ref"]
+    pending_runner = _runner(first_controller, runtime_store)
+    pending_runner._prepare_pending_task_commit(
+        "task-1",
+        task_before["generation"],
+        TurnDecision(True, "completed", checkpoint_ref=checkpoint_ref),
+        GoalDecision(
+            True, "completed", verified=True, checkpoint_ref=checkpoint_ref,
+        ),
+        5,
+    )
+    payload = json.loads(
+        runtime_store._db.execute(
+            "SELECT state_json FROM checkpoints WHERE session_id=? "
+            "ORDER BY version DESC LIMIT 1", ("session-1",)
+        ).fetchone()["state_json"]
+    )
+    payload["budget"].pop("tokens_used")
+    runtime_store._db.execute(
+        "UPDATE checkpoints SET state_json=? WHERE session_id=? AND version=?",
+        (json.dumps(payload), "session-1", checkpoint["version"]),
+    )
+    runtime_store._db.commit()
+
+    if failure == "false":
+        monkeypatch.setattr(
+            runtime_store, "commit_task_turn",
+            lambda *_args, **_kwargs: False,
+        )
+    else:
+        def fail_commit(*_args, **_kwargs):
+            raise RuntimeError("synthetic budget snapshot commit failure")
+
+        monkeypatch.setattr(runtime_store, "commit_task_turn", fail_commit)
+
+    resumed_adapter = _BudgetAdapter()
+    resumed_controller = _controller(tmp_path, resumed_adapter, max_tokens=10)
+    runner = _runner(resumed_controller, runtime_store)
+    monkeypatch.setattr(
+        runner, "_sync_task_binding",
+        lambda *_args, **_kwargs: pytest.fail(
+            "budget snapshot failure must not sync binding"
+        ),
+    )
+    result = runner.run(resume=True)
+
+    task_after = runtime_store.get_task("task-1")
+    resumed_state = resumed_controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "budget_snapshot_commit_failed"
+    assert result["task_status"] == task_before["status"]
+    assert result["generation"] == task_before["generation"]
+    assert result["reconciliation_evidence"] == {
+        "goal_id": "goal-1",
+        "task_id": "task-1",
+        "generation": {"goal": 1, "task": 1},
+        "status": {"goal": "completed", "task": "completed"},
+        "checkpoint_ref": checkpoint_ref,
+        "reason": "budget_snapshot_commit_failed",
+    }
+    assert resumed_state.status == "needs_reconciliation"
+    assert resumed_state.reason == "budget_snapshot_commit_failed"
+    assert task_after["status"] == task_before["status"]
+    assert task_after["generation"] == task_before["generation"]
+    assert task_after["checkpoint_ref"] == checkpoint_ref
+    assert resumed_adapter.build_count == 0
+
+
 def test_incomplete_budget_snapshot_blocks_pending_task_commit_resume(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([
@@ -1393,6 +1476,62 @@ def test_resume_gate_persists_blocked_goal_without_new_beat(
     assert result["status"] == status
     assert runtime_store.get_task("task-1")["status"] == status
     assert controller.load_state().status == status
+    assert adapter.build_count == 0
+
+
+@pytest.mark.parametrize("failure", ["false", "raises"])
+def test_resume_gate_commit_failure_reconciles_without_sync_or_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch,
+        failure: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status="running", checkpoint_ref="checkpoint-1",
+    )
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    state = controller.load_state()
+    state.status = "waiting_approval"
+    state.reason = "approval_required"
+    state.checkpoint_ref = "checkpoint-1"
+    controller._write_state()
+
+    if failure == "false":
+        monkeypatch.setattr(
+            runtime_store, "commit_task_turn",
+            lambda *_args, **_kwargs: False,
+        )
+    else:
+        def fail_commit(*_args, **_kwargs):
+            raise RuntimeError("synthetic resume gate commit failure")
+
+        monkeypatch.setattr(runtime_store, "commit_task_turn", fail_commit)
+
+    runner = _runner(controller, runtime_store)
+    monkeypatch.setattr(
+        runner, "_sync_task_binding",
+        lambda *_args, **_kwargs: pytest.fail("resume gate must not sync binding"),
+    )
+    result = runner.run(resume=True)
+
+    task = runtime_store.get_task("task-1")
+    resumed_state = controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "resume_gate_commit_failed"
+    assert result["task_status"] == "running"
+    assert result["generation"] == 1
+    assert result["reconciliation_evidence"] == {
+        "goal_id": "goal-1",
+        "task_id": "task-1",
+        "generation": {"goal": None, "task": 1},
+        "status": {"goal": "waiting_approval", "task": "running"},
+        "checkpoint_ref": "checkpoint-1",
+        "reason": "resume_gate_commit_failed",
+    }
+    assert resumed_state.status == "needs_reconciliation"
+    assert resumed_state.reason == "resume_gate_commit_failed"
+    assert task["status"] == "running"
+    assert task["generation"] == 1
+    assert task["checkpoint_ref"] == "checkpoint-1"
     assert adapter.build_count == 0
 
 
