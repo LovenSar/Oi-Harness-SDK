@@ -89,7 +89,7 @@ def _crash_after_task_commit(root: str, db_path: str) -> None:
         def interrupt_write():
             nonlocal write_count
             write_count += 1
-            if write_count == 1:
+            if write_count <= 2:
                 return original_write()
             raise KeyboardInterrupt
 
@@ -188,7 +188,7 @@ def _crash_after_max_beats_failed_commit(root: str, db_path: str) -> None:
         def hard_exit_before_final_goal_write():
             nonlocal writes
             writes += 1
-            if writes == 3:
+            if writes == 4:
                 os._exit(20)
             return original_write()
 
@@ -269,6 +269,18 @@ class _Runtime:
         return self.value
 
 
+class _IntentObservingRuntime(_Runtime):
+    def __init__(self, state_path: Path) -> None:
+        super().__init__()
+        self.state_path = state_path
+        self.pending_task_start_at_run = None
+
+    def run(self) -> str:
+        payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.pending_task_start_at_run = payload.get("pending_task_start")
+        return super().run()
+
+
 class _CompactingRuntime:
     def __init__(self, payload) -> None:
         self.payload = payload
@@ -346,6 +358,33 @@ class _Adapter:
 
     def handle_skip(self):
         return self.decisions.pop(0)
+
+
+class _IntentObservingAdapter(_Adapter):
+    def __init__(self, state_path: Path, decisions: list[GoalDecision]) -> None:
+        super().__init__(decisions)
+        self.state_path = state_path
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        self.runtime = _IntentObservingRuntime(self.state_path)
+        return self.runtime
+
+
+class _CrashBeforeRunRuntime(_Runtime):
+    def run(self) -> str:
+        raise KeyboardInterrupt
+
+
+class _CrashBeforeRunAdapter(_Adapter):
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None):
+        self.build_count += 1
+        self.resume_plans.append(resume_plan)
+        self.runtime = _CrashBeforeRunRuntime()
+        return self.runtime
 
 
 class _CompactingDurableAdapter:
@@ -684,7 +723,7 @@ def test_pending_verified_completion_recovery_preserves_completed_task(
     def interrupt_after_intent():
         nonlocal write_count
         write_count += 1
-        if write_count == 1:
+        if write_count <= 2:
             return original_write()
         raise KeyboardInterrupt
 
@@ -2092,7 +2131,7 @@ def test_final_goal_json_write_failure_keeps_committed_intent_on_disk(
     def fail_after_intent():
         nonlocal write_count
         write_count += 1
-        if write_count == 1:
+        if write_count <= 2:
             return original_write()
         raise IOError("synthetic final Goal JSON failure")
 
@@ -2120,7 +2159,7 @@ def test_keyboard_interrupt_after_task_commit_recovers_pending_intent(
     def interrupt_write():
         nonlocal write_count
         write_count += 1
-        if write_count == 1:
+        if write_count <= 2:
             return original_write()
         raise KeyboardInterrupt
 
@@ -2467,6 +2506,86 @@ def test_pending_task_commit_shape_is_strict_and_legacy_goal_remains_readable(
     payload["pending_task_commit"]["runtime"] = "MODEL_SECRET_TEST_ONLY"
     state_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="pending_task_commit fields"):
+        _controller(tmp_path, _Adapter([])).load_state()
+
+
+def test_pending_task_start_is_written_before_runtime_and_cleared_after_success(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _IntentObservingAdapter(
+        tmp_path / "goal.json",
+        [GoalDecision(True, "completed", verified=True)],
+    )
+    controller = _controller(tmp_path, adapter)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == "completed"
+    assert adapter.runtime.pending_task_start_at_run == {
+        "task_id": "task-1",
+        "generation": 1,
+        "checkpoint_ref": "",
+        "reason": "runtime_start_intent",
+    }
+    payload = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert "pending_task_start" not in payload
+
+
+def test_pending_task_start_resume_fails_closed_without_building_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(tmp_path, _CrashBeforeRunAdapter([]))
+    with pytest.raises(KeyboardInterrupt):
+        _runner(controller, runtime_store).run(resume=False)
+
+    resumed_adapter = _Adapter([])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "pending_task_start_requires_reconciliation"
+    assert resumed_adapter.build_count == 0
+    assert runtime_store.get_task("task-1")["status"] == "needs_reconciliation"
+    payload = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert payload["pending_task_start"] == {
+        "task_id": "task-1",
+        "generation": 1,
+        "checkpoint_ref": "",
+        "reason": "runtime_start_intent",
+    }
+    assert result["reconciliation_evidence"]["pending_task_start"] == (
+        payload["pending_task_start"]
+    )
+
+
+def test_pending_task_start_shape_is_strict_and_legacy_goal_remains_readable(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(tmp_path, _Adapter([]))
+    controller.load_state()
+    controller._write_state()
+    runner = _runner(controller, runtime_store)
+    runner._prepare_pending_task_start(
+        "task-1", 1, "checkpoint-1", "runtime_start_intent",
+    )
+
+    state_path = tmp_path / "goal.json"
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    assert set(payload["pending_task_start"]) == {
+        "task_id", "generation", "checkpoint_ref", "reason",
+    }
+
+    legacy = dict(payload)
+    legacy.pop("pending_task_start")
+    state_path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert _controller(tmp_path, _Adapter([])).load_state().pending_task_start is None
+
+    payload["pending_task_start"] = {
+        "task_id": "task-1",
+        "generation": 1,
+        "checkpoint_ref": "checkpoint-1",
+        "reason": "runtime_start_intent",
+        "runtime": "MODEL_SECRET_TEST_ONLY",
+    }
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="pending_task_start fields"):
         _controller(tmp_path, _Adapter([])).load_state()
 
 

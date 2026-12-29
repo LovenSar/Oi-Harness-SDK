@@ -2587,3 +2587,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B 消融证据**　A 为修复前共同边界：小写 `error_kind` 直接作为 `classification`，`connection` 等值不能稳定归类。B 为当前路径：同一 `RunResult` 夹具下五个值分别得到 `TRANSPORT_ERROR` 或 `FORMAT_ERROR`，原始 `error_kind`、空 `route_action` 和失败决策保持不变；六个非目标值的 `classification` 与输入相同。
 - **定向验证结果**　`python -m pytest -q harness/verification/tests/test_web_chat_goal_svip.py -k "transport or format or safe_error" --disable-warnings`：`5 passed, 113 deselected, 23 subtests passed`；`git diff --check`：通过。
 - **适用边界与未验证范围**　本条只覆盖 Web Goal `handle_result` 的本地结果投影和错误分类边界，不改变 runtime 生成 `RunResult` 的逻辑，也不推断真实提供商请求、网络重试行为、模型切换行为或生产稳定性。
+
+### 2026-12-30　runtime 启动前崩溃是否会在恢复时被误重跑
+
+定位　`harness/src/oi_core/task_driver.py` 的运行前钩子 · `harness/src/oi_core/goal.py` 的 `GoalState.pending_task_start` · `harness/src/oi_core/goal_durable.py` 的 Goal bridge 与恢复门 · [Durable Goal 回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　原路径在 `build_runtime` 后直接调用 `runtime.run()`，跨介质的 `pending_task_commit` 只有 runtime 返回并完成结果解释后才会建立。进程若在模型/工具副作用已经可能发生的启动窗口崩溃，Goal JSON 没有任何“是否已经开始”的证据，恢复可能重新构建并运行 runtime。
+- **原有认识**　已有 `pending_task_commit` 足以覆盖任务提交前后的窗口，因此只要恢复时不重复应用已有 commit 意图，就可以继续运行没有 pending 的任务。该判断没有覆盖 runtime 返回前的窗口。
+- **新增认识**　运行前必须先持久化受限的 `pending_task_start`，至少绑定 task、generation、checkpoint 和固定安全 reason。恢复发现仍匹配的启动意图时应闭锁到 `needs_reconciliation`，保留 marker 与对账证据；正常 runtime 返回后，marker 只能和新建 `pending_task_commit` 在同一次 Goal JSON 写入中交接清除。
+- **设计决策**　复用现有 `TaskDriver` 可选 adapter hook、Goal JSON 原子快照、`pending_task_commit` 和 SQLite 条件任务写入；不增加第二本 ledger、不重试 runtime、不切换模型。`GoalState` 对 marker 采用精确字段校验，未知字段拒绝，缺失 marker 的旧状态继续可读。
+- **A/B 消融证据**　A 为原路径：runtime 夹具在 `run()` 前读取不到启动证据，若在返回前崩溃，恢复没有 pending marker，可能重新构建 runtime。B 为当前路径：同一夹具在 `run()` 读取到 `task-1/generation=1/checkpoint_ref/reason=runtime_start_intent`；人为保留 marker 后 `resume=True` 返回 `needs_reconciliation`，adapter `build_count=0`，Task 不再运行，marker 与 `reconciliation_evidence` 保留；正常完成路径的最终 JSON 不再包含 marker。新增 3 个 pending start 用例与既有 pending commit 形状用例通过，完整 `test_goal_durable.py` 作为定向回归门禁。
+- **保留理由**　这是启动窗口的最小证据补齐：marker 只覆盖“准备启动到 runtime 返回”的缺口，结果返回后的跨介质窗口继续由既有 `pending_task_commit` 负责；两者没有重复账本或新的恢复重试分支。
+- **适用边界与未验证范围**　该机制只证明本地 Goal JSON 与 SQLite 夹具中的 fail-closed 路径，不能证明两种介质跨文件系统的事务原子性、断电时序、外部 worker 的真实副作用回执或自动人工对账。marker 触发后会保持闭锁，必须由现有对账流程处理；本次没有新增模型行为、重试或真实提供商结论。

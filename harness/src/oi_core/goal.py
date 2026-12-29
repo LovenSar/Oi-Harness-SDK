@@ -56,6 +56,10 @@ _GOAL_STATE_FIELDS = frozenset({
 _PENDING_TASK_COMMIT_FIELDS = frozenset({
     "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
 })
+_PENDING_TASK_START_FIELDS = frozenset({
+    "task_id", "generation", "checkpoint_ref", "reason",
+})
+_PENDING_TASK_START_REASON = "runtime_start_intent"
 _PENDING_TASK_STATUSES = frozenset({
     "running", "waiting_approval", "needs_reconciliation",
     "completed", "cancelled", "failed",
@@ -477,6 +481,7 @@ class GoalState:
     task_id: str = ""
     task_generation: int | None = None
     last_grade: BinaryGrade | None = None
+    pending_task_start: dict[str, Any] | None = None
     pending_task_commit: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
@@ -521,6 +526,9 @@ class GoalState:
             _refs(self.last_grade.evidence_refs)
             for score in self.last_grade.item_scores:
                 _refs(score.evidence_refs)
+        self.pending_task_start = _normalize_pending_task_start(
+            self.pending_task_start
+        )
         self.pending_task_commit = _normalize_pending_task_commit(
             self.pending_task_commit
         )
@@ -555,6 +563,16 @@ class GoalState:
             "task_generation": self.task_generation,
             "last_grade": None if self.last_grade is None else self.last_grade.to_dict(),
         }
+        if self.pending_task_start is not None:
+            pending = _normalize_pending_task_start(self.pending_task_start)
+            if pending is None:
+                raise RuntimeError("pending_task_start normalization lost a value")
+            payload["pending_task_start"] = {
+                "task_id": pending["task_id"],
+                "generation": pending["generation"],
+                "checkpoint_ref": pending["checkpoint_ref"],
+                "reason": pending["reason"],
+            }
         if self.pending_task_commit is not None:
             pending = _normalize_pending_task_commit(self.pending_task_commit)
             if pending is None:
@@ -584,6 +602,7 @@ class GoalState:
             "handoff_confirmed",
             "task_id", "task_generation",
             "last_grade",
+            "pending_task_start",
             "pending_task_commit",
         }
         if (not required_fields.issubset(payload)
@@ -617,8 +636,38 @@ class GoalState:
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None
                         else BinaryGrade.from_dict(payload["last_grade"])),
+            pending_task_start=payload.get("pending_task_start"),
             pending_task_commit=payload.get("pending_task_commit"),
         )
+
+
+def _normalize_pending_task_start(value: Any) -> dict[str, Any] | None:
+    """严格规范 runtime 启动前意图，只允许安全绑定字段。"""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) != _PENDING_TASK_START_FIELDS:
+        raise ValueError("pending_task_start fields do not match its contract")
+    task_id = value["task_id"]
+    generation = value["generation"]
+    checkpoint_ref = value["checkpoint_ref"]
+    reason = value["reason"]
+    if (not isinstance(task_id, str) or not task_id.strip()
+            or len(task_id) > 256
+            or any(char.isspace() for char in task_id)):
+        raise ValueError("pending task start task_id must be non-empty whitespace-free text")
+    if type(generation) is not int or generation < 1:
+        raise ValueError("pending task start generation must be a positive integer")
+    if (not isinstance(checkpoint_ref, str)
+            or len(checkpoint_ref) > _MAX_EVIDENCE_REF_LENGTH):
+        raise ValueError("pending task start checkpoint_ref must be bounded text")
+    if reason != _PENDING_TASK_START_REASON:
+        raise ValueError("pending task start reason is not safe")
+    return {
+        "task_id": task_id,
+        "generation": generation,
+        "checkpoint_ref": checkpoint_ref,
+        "reason": reason,
+    }
 
 
 def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
@@ -648,6 +697,8 @@ def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
         raise ValueError("pending desired_state must be a complete GoalState snapshot")
     if "pending_task_commit" in desired_payload:
         raise ValueError("pending desired_state cannot contain pending_task_commit")
+    if "pending_task_start" in desired_payload:
+        raise ValueError("pending desired_state cannot contain pending_task_start")
     desired_state = GoalState.from_dict(desired_payload)
     if (desired_state.task_id != task_id
             or desired_state.task_generation != generation

@@ -12,6 +12,7 @@ from .goal import (
     GoalDecision,
     GoalState,
     _PAUSE_STATUSES,
+    _PENDING_TASK_START_REASON,
     _TERMINAL_STATUSES,
     _check_counter,
 )
@@ -354,6 +355,20 @@ class _GoalTaskBridge(TaskAdapter):
                 )
         return self.runtime
 
+    def before_runtime_start(self, task_id: str, generation: int) -> None:
+        """在 runtime.run 前写入受限启动意图。"""
+        task = self.runner._task()
+        if (task is None
+                or task.get("task_id") != task_id
+                or task.get("generation") != generation):
+            raise RuntimeError("pending task start identity is invalid")
+        checkpoint_ref = task.get("checkpoint_ref", "")
+        if not isinstance(checkpoint_ref, str):
+            raise RuntimeError("pending task start checkpoint is invalid")
+        self.runner._prepare_pending_task_start(
+            task_id, generation, checkpoint_ref, _PENDING_TASK_START_REASON,
+        )
+
     def _bind_runtime_listener(self, runtime: Any) -> None:
         """让 Durable beat 复用 GoalController 的现有运行时事件边界。"""
         self._unbind_runtime_listener()
@@ -588,6 +603,7 @@ class DurableGoalRunner:
         if current.pending_task_commit is not None:
             raise RuntimeError("another pending task commit is already present")
         preview_state = GoalState.from_dict(current.to_dict())
+        preview_state.pending_task_start = None
         preview_state.beat_count += 1
         preview_controller = GoalController(
             self.controller.state_path,
@@ -621,6 +637,11 @@ class DurableGoalRunner:
             raise RuntimeError("pending task commit is not empty")
         if task_id != self.task_id or type(expected_generation) is not int:
             raise RuntimeError("pending task commit identity is invalid")
+        pending_start = state.pending_task_start
+        if (pending_start is not None
+                and (pending_start["task_id"] != task_id
+                     or pending_start["generation"] != expected_generation)):
+            raise RuntimeError("pending task start identity is invalid")
         effective_limit = self.controller.spec.max_beats if limit is None else limit
         effective_decision = decision
         if effective_decision.checkpoint_ref != turn.checkpoint_ref:
@@ -648,12 +669,15 @@ class DurableGoalRunner:
         if validated.pending_task_commit is None:
             raise ValueError("pending task commit validation returned no value")
         pending = validated.pending_task_commit
+        previous_pending_start = state.pending_task_start
         previous_pending = state.pending_task_commit
         previous_revision = state.revision
         state.pending_task_commit = pending
+        state.pending_task_start = None
         try:
             self.controller._write_state()
         except BaseException:
+            state.pending_task_start = previous_pending_start
             state.pending_task_commit = previous_pending
             state.revision = previous_revision
             raise
@@ -663,6 +687,40 @@ class DurableGoalRunner:
             turn.reason,
             turn.checkpoint_ref,
         )
+
+    def _prepare_pending_task_start(self, task_id: str,
+                                    expected_generation: int,
+                                    checkpoint_ref: str,
+                                    reason: str) -> None:
+        """在 runtime 启动前原子保存受限的跨介质启动意图。"""
+        state = self.controller._require_state()
+        if state.pending_task_start is not None:
+            raise RuntimeError("pending task start is not empty")
+        if state.pending_task_commit is not None:
+            raise RuntimeError("pending task commit is already present")
+        if task_id != self.task_id or type(expected_generation) is not int:
+            raise RuntimeError("pending task start identity is invalid")
+        pending = {
+            "task_id": task_id,
+            "generation": expected_generation,
+            "checkpoint_ref": checkpoint_ref,
+            "reason": reason,
+        }
+        validated = GoalState.from_dict({
+            **state.to_dict(),
+            "pending_task_start": pending,
+        })
+        if validated.pending_task_start is None:
+            raise ValueError("pending task start validation returned no value")
+        previous_pending = state.pending_task_start
+        previous_revision = state.revision
+        state.pending_task_start = validated.pending_task_start
+        try:
+            self.controller._write_state()
+        except BaseException:
+            state.pending_task_start = previous_pending
+            state.revision = previous_revision
+            raise
 
     @staticmethod
     def _pending_matches_task(pending: Mapping[str, Any],
@@ -858,6 +916,55 @@ class DurableGoalRunner:
         if applied is not None or desired_status != "running":
             return applied if applied is not None else str(retried["status"])
         return None
+
+    @staticmethod
+    def _pending_task_start_matches_task(
+            pending: Mapping[str, Any],
+            task: Mapping[str, Any] | None) -> bool:
+        return task is not None and all((
+            task.get("task_id") == pending.get("task_id"),
+            task.get("generation") == pending.get("generation"),
+            task.get("checkpoint_ref") == pending.get("checkpoint_ref"),
+        ))
+
+    def _resume_pending_task_start(self, state: Any,
+                                   task: Mapping[str, Any] | None) -> str | None:
+        pending = state.pending_task_start
+        if pending is None:
+            return None
+        matches = self._pending_task_start_matches_task(pending, task)
+        reason = ("pending_task_start_requires_reconciliation"
+                  if matches else "pending_task_start_binding_mismatch")
+        current_task = task
+        if matches and task is not None:
+            task_status = task.get("status")
+            if task_status not in _TASK_TERMINAL_STATUSES | {"needs_reconciliation"}:
+                try:
+                    committed = self.store.commit_task_turn(
+                        pending["task_id"], pending["generation"],
+                        "needs_reconciliation", pending["checkpoint_ref"],
+                    )
+                except Exception:
+                    committed = False
+                current_task = self._task() or task
+                if (not committed
+                        and current_task.get("status") != "needs_reconciliation"):
+                    reason = "pending_task_start_commit_failed"
+            elif task_status == "needs_reconciliation":
+                current_task = task
+        state.status = "needs_reconciliation"
+        state.reason = reason
+        state.checkpoint_ref = pending["checkpoint_ref"]
+        self._set_reconciliation_evidence(
+            state, current_task, reason,
+            checkpoint_ref=pending["checkpoint_ref"],
+        )
+        if self._reconciliation_evidence is not None:
+            self._reconciliation_evidence["pending_task_start"] = dict(pending)
+        write_failure = self._write_state_safely(sync_binding=False)
+        if write_failure is not None:
+            self._state_write_failure = write_failure
+        return "needs_reconciliation"
 
     def _clear_pending_after_commit(self,
                                     outcome: Mapping[str, Any]) -> bool:
@@ -1482,6 +1589,13 @@ class DurableGoalRunner:
         state = self.controller._require_state()
         existing = self._task()
         if resume:
+            pending_start_status = self._resume_pending_task_start(state, existing)
+            existing = self._task()
+            state = self.controller._require_state()
+            if self._state_write_failure is not None:
+                return self._state_write_failure
+            if pending_start_status is not None:
+                return self._result(task_status=pending_start_status)
             if state.pending_task_commit is not None:
                 budget_block = self._budget_snapshot_resume_block(existing)
                 if budget_block is not None:

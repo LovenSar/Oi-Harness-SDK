@@ -81,6 +81,9 @@ class TaskAdapter:
     def on_stale_generation(self) -> None:
         """Optional notice when a newer generation has superseded this worker."""
 
+    def before_runtime_start(self, task_id: str, generation: int) -> None:
+        """Optional hook immediately before a runtime is started."""
+
     def before_task_commit(self, task_id: str, expected_generation: int,
                            decision: TurnDecision) -> TurnDecision | None:
         """Optional pre-commit hook for adapters that need a safe intent record."""
@@ -333,6 +336,8 @@ class TaskDriver:
                     stage = "handle_skip"
                     decision = adapter.handle_skip()
                 else:
+                    stage = "before_runtime_start"
+                    self._before_runtime_start(adapter, task_id, generation)
                     stage = "runtime_run"
                     if type(runtime_run_id) is str:
                         source_run_id = runtime_run_id
@@ -430,6 +435,13 @@ class TaskDriver:
             if isinstance(replacement, TurnDecision):
                 return replacement
         return decision
+
+    @staticmethod
+    def _before_runtime_start(adapter: Any, task_id: str,
+                              expected_generation: int) -> None:
+        hook = getattr(adapter, "before_runtime_start", None)
+        if callable(hook):
+            hook(task_id, expected_generation)
 
     @staticmethod
     def _plan_count(value: Any) -> int:
