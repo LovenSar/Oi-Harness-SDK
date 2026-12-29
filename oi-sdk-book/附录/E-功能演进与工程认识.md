@@ -2936,3 +2936,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　5/5次均在SQLite中生成`completed` Goal快照，generation均为2，最终`goal-state.json`也为`completed`。五次都保留了原始Journal和快照哈希，汇总位于`_temp/real-svip-goal-snapshot-repeat/summary.json`。
 - **异常边界**　其中2次首轮自动接管结果曾短暂返回`needs_reconciliation`，随后同一Journal内恢复为`completed/verified`。这说明快照恢复可以收敛，但首轮控制面结果仍有瞬态不稳定，不能把该批次表述为5/5无波动完成。
 - **结论**　真实SVIP下，SQLite快照路径没有阻断DeepSeek到Astra的接管，且最终状态可由快照与投影共同复核。该批次不证明Provider KV Cache迁移，也不覆盖跨设备文件系统或网络断线恢复。
+
+### 2026-12-30　Goal关闭时等待后台线程完成收尾
+
+定位　`harness/tools/web_chat/server.py` 的 `ChatSession.close()` · `harness/verification/tests/test_web_chat_goal_svip.py` 的 `test_close_waits_for_goal_worker_before_closing_journal`
+
+- **原始问题**　真实SVIP五次复核中，2次在最终完成后又出现短暂的`needs_reconciliation/goal_state_write_failed`事件。原始Journal显示完成事件已经写入，随后调用方观察到`busy=false`并关闭会话，后台Goal线程仍可能处在最后一次状态投影或自动接管收尾阶段。
+- **复用与位置取舍**　不新增事件账本、状态机或关闭协议。复用`ChatSession.thread`、已有`stop_run()`和当前Journal生命周期，在会话关闭入口等待运行线程结束后再关闭SQLite。这样把“谁拥有最后一次落盘”留在现有Goal线程内，避免把并发协调扩散到SSE层。
+- **设计决策**　`close()`在非当前线程且Goal工作线程仍存活时先请求停止（若仍标记为busy），再等待该线程结束，之后才移除日志处理器并关闭Journal。当前线程调用自身关闭时跳过等待，避免自锁。该改动只约束资源释放时序，不改变Goal状态机或自动接管语义。
+- **A/B证据**　A为旧路径，关闭可以在`busy=false`后的线程收尾窗口直接关闭Journal，真实批次出现2次瞬态写入失败。B为当前路径，专门回归先让后台线程阻塞再并发调用`close()`，确认关闭线程会等待、释放后才关闭Journal。定向Goal/Web回归为158项通过、63个子测试通过，`arch_guard.py`为7/7，`git diff --check`通过。
+- **适用边界与未验证范围**　本修复证明关闭时序不再主动制造该类Journal竞态，不等于模型HTTP调用可被强制中断，也不证明自动接管在所有异常网络条件下无瞬态状态变化。长时间无响应的模型调用仍可能使显式关闭等待较久，后续需要单独设计可观测的关闭超时和降级策略。

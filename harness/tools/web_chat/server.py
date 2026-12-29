@@ -5166,6 +5166,16 @@ class ChatSession:
 
     def close(self) -> None:
         """Release the SQLite journal so the file can be moved or deleted."""
+        worker = self.thread
+        if (worker is not None and worker.is_alive()
+                and worker is not threading.current_thread()):
+            # ``busy`` can become false during the final Goal projection while
+            # the worker still owns the journal.  Stop and join before closing
+            # SQLite, otherwise a caller that observes idle can race the last
+            # ``goal_state`` write and create a false reconciliation result.
+            if self.busy:
+                self.stop_run()
+            worker.join()
         self._stop_engineer_batch_monitors()
         handler = self._log_handler
         if handler is not None:

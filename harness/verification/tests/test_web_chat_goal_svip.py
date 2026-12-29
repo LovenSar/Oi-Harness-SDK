@@ -6103,6 +6103,31 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_close_waits_for_goal_worker_before_closing_journal(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), use_journal=True,
+                                  defer_catalog=True)
+            entered = threading.Event()
+            release = threading.Event()
+
+            def worker() -> None:
+                entered.set()
+                release.wait(timeout=5)
+
+            thread = threading.Thread(target=worker, name="goal-close-test")
+            session.thread = thread
+            thread.start()
+            closer = threading.Thread(target=session.close,
+                                      name="goal-close-caller")
+            closer.start()
+            self.assertTrue(entered.wait(timeout=2))
+            time.sleep(0.05)
+            self.assertTrue(closer.is_alive())
+            release.set()
+            closer.join(timeout=2)
+            self.assertFalse(closer.is_alive())
+            self.assertIsNone(session.store)
+
 
 if __name__ == "__main__":
     unittest.main()
