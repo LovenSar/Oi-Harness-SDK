@@ -15,6 +15,15 @@ from oi_core.errors import ModelErrorKind, ModelRequestError
 
 
 MESSAGES = [{"role": "user", "content": "Read a synthetic sample."}]
+TEST_ENDPOINT = "http://offline.invalid/v1"
+TEST_MODEL = "svip-test-model"
+TEST_API_KEY = "test-only-placeholder"
+
+
+def _set_svip_env(monkeypatch) -> None:
+    monkeypatch.setenv("SVIP_BASE_URL", TEST_ENDPOINT)
+    monkeypatch.setenv("SVIP_MODEL_NAME", TEST_MODEL)
+    monkeypatch.setenv("SVIP_API_KEY", TEST_API_KEY)
 
 
 def _rate_limit(retry_after: str | None) -> HTTPError:
@@ -67,7 +76,8 @@ def test_limited_model_call_retries_once_and_reserves_each_request(monkeypatch):
         reservations.append(len(requests))
         return True
 
-    adapter = driver.LonghaulModelAdapter("http://offline.invalid", "fixture")
+    adapter = driver.LonghaulModelAdapter(
+        "http://offline.invalid", "fixture", TEST_API_KEY)
     response = adapter.complete_with_context(
         MESSAGES, ModelRequestContext(cancel, reserve, deadline=110, max_output_tokens=64))
 
@@ -94,7 +104,8 @@ def test_rate_limit_stops_at_retry_budget_or_cancellation(
     monkeypatch.setattr(driver, "time", SimpleNamespace(monotonic=lambda: 100.0))
     cancel = _Cancellation(cancel_on_wait)
     admissions = iter(budget)
-    adapter = driver.LonghaulModelAdapter("http://offline.invalid", "fixture")
+    adapter = driver.LonghaulModelAdapter(
+        "http://offline.invalid", "fixture", TEST_API_KEY)
 
     with pytest.raises(ModelRequestError) as raised:
         adapter.complete_with_context(
@@ -106,6 +117,7 @@ def test_rate_limit_stops_at_retry_budget_or_cancellation(
 
 
 def test_unavailable_endpoint_writes_rate_limit_exit_record(monkeypatch, tmp_path):
+    _set_svip_env(monkeypatch)
     requests = _install_responses(monkeypatch, [_rate_limit("3")])
     monkeypatch.setattr(driver, "build_workspace", lambda root: {"notes": root})
     args = driver._parse_args(["--run-dir", str(tmp_path)])
@@ -127,10 +139,11 @@ def test_formal_run_with_model_rate_limit_exits_nonzero(monkeypatch, tmp_path):
     # the classification check fast and deterministic.
     import oi_core.engine.loop as loop_module
 
+    _set_svip_env(monkeypatch)
     monkeypatch.setenv("OI_MAX_TRANSIENT_RETRIES", "2")
     monkeypatch.setattr(loop_module, "_model_retry_delay", lambda *_: 0.0)
     requests = _install_responses(monkeypatch, [
-        {"data": [{"id": driver.DEFAULT_MODEL}]},
+        {"data": [{"id": TEST_MODEL}]},
         _rate_limit("300"), _rate_limit("300"), _rate_limit("300"),
     ])
     monkeypatch.setattr(driver, "build_workspace", lambda root: {"notes": root})
@@ -148,6 +161,7 @@ def test_formal_run_with_model_rate_limit_exits_nonzero(monkeypatch, tmp_path):
 
 
 def test_explicit_run_deadline_also_bounds_model_retry(monkeypatch, tmp_path):
+    _set_svip_env(monkeypatch)
     wall = time.time()
     monotonic = time.monotonic()
     clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: monotonic)
@@ -160,7 +174,7 @@ def test_explicit_run_deadline_also_bounds_model_retry(monkeypatch, tmp_path):
         nonlocal monotonic
         requests.append(request.method)
         if request.method == "GET":
-            return BytesIO(json.dumps({"data": [{"id": driver.DEFAULT_MODEL}]}).encode())
+            return BytesIO(json.dumps({"data": [{"id": TEST_MODEL}]}).encode())
         assert 0 < timeout <= 1
         monotonic += 2
         raise _rate_limit("0")

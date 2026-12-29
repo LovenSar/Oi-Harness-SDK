@@ -80,10 +80,9 @@ from longhaul_workspace import (  # noqa: E402
     count_notes,
 )
 
-# ── 固定端点与模型（不许替换）──────────────────────────────────────────────────
+# ── 真实端点与模型（只允许SVIP环境注入）────────────────────────────────────────
 
-DEFAULT_ENDPOINT = "http://127.0.0.1:3425/v1"
-DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash"
+SVIP_ENV_NAMES = ("SVIP_BASE_URL", "SVIP_MODEL_NAME", "SVIP_API_KEY")
 HTTP_TIMEOUT_SECONDS = 120
 MAX_RATE_LIMIT_WAIT_SECONDS = 30
 MAX_MODEL_TOKENS = 50_000_000
@@ -368,9 +367,11 @@ def _http_model_error(exc: urllib.error.HTTPError) -> ModelRequestError:
         retryable=is_server_error, status_code=exc.code)
 
 
-def check_endpoint(endpoint: str, model: str) -> None:
+def check_endpoint(endpoint: str, model: str, api_key: str) -> None:
     """GET /models 校验端点与模型在线；不在线直接抛错退出，不换模型。"""
-    request = urllib.request.Request(endpoint.rstrip("/") + "/models", method="GET")
+    request = urllib.request.Request(
+        endpoint.rstrip("/") + "/models",
+        headers={"Authorization": f"Bearer {api_key}"}, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=10) as resp:
             body = resp.read().decode("utf-8", "replace")
@@ -442,9 +443,10 @@ class LonghaulModelAdapter:
 
     output_token_limit = 4096
 
-    def __init__(self, base_url: str, model: str) -> None:
+    def __init__(self, base_url: str, model: str, api_key: str = "") -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
+        self._api_key = api_key
         self._call_index = 0
 
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
@@ -503,7 +505,8 @@ class LonghaulModelAdapter:
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
             self._base_url + "/chat/completions", data=payload,
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self._api_key}"}, method="POST")
         timeout = HTTP_TIMEOUT_SECONDS
         if context is not None:
             if context.cancel_event is not None and context.cancel_event.is_set():
@@ -1417,14 +1420,44 @@ def _redline(summary: dict[str, Any]) -> dict[str, Any]:
     return checks
 
 
+def _resolve_svip_config(args: argparse.Namespace) -> tuple[str, str, str]:
+    """Resolve the only permitted real-model configuration source.
+
+    The legacy endpoint/model flags remain accepted for command compatibility,
+    but they cannot select a different provider.  A complete SVIP environment
+    is required and any explicit flag must match it exactly.
+    """
+    values = {
+        name: str(os.environ.get(name) or "").strip()
+        for name in SVIP_ENV_NAMES
+    }
+    missing = [name for name, value in values.items() if not value]
+    if missing:
+        raise RuntimeError(
+            "missing " + ", ".join(missing)
+            + "; configure the SVIP environment before starting LONGHAUL")
+    for arg_name, env_name in (("endpoint", "SVIP_BASE_URL"),
+                               ("model", "SVIP_MODEL_NAME")):
+        requested = str(getattr(args, arg_name, "") or "").strip()
+        if requested and requested != values[env_name]:
+            raise RuntimeError(
+                f"--{arg_name} must match {env_name}; alternate providers are disabled")
+    return values["SVIP_BASE_URL"], values["SVIP_MODEL_NAME"], values["SVIP_API_KEY"]
+
+
 def run_driver(args: argparse.Namespace) -> int:
+    try:
+        endpoint, model_name, api_key = _resolve_svip_config(args)
+    except RuntimeError as exc:
+        print(f"[LONGHAUL] {exc}", file=sys.stderr)
+        return 2
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     paths = build_workspace(run_dir)
     notes_dir = paths["notes"]
 
     try:
-        check_endpoint(args.endpoint, args.model)
+        check_endpoint(endpoint, model_name, api_key)
     except (ModelRequestError, SystemExit) as exc:
         termination = {"reason": "endpoint_unavailable", "error": str(exc)}
         if isinstance(exc, ModelRequestError):
@@ -1470,7 +1503,7 @@ def run_driver(args: argparse.Namespace) -> int:
     collector.store = store
     collector.session_id = session_id
     scheduler = ProbeScheduler(args.probe_interval)
-    model = LonghaulModelAdapter(args.endpoint, args.model)
+    model = LonghaulModelAdapter(endpoint, model_name, api_key)
     parent_budget = RequestAttemptBudget(None, args.max_model_tokens)
 
     def build_child(budget: Any, child_id: str, request: SubagentRequest) -> ChildRuntime:
@@ -1482,7 +1515,7 @@ def run_driver(args: argparse.Namespace) -> int:
                 {"role": "system", "content": CHILD_SYSTEM_MESSAGE},
                 {"role": "user", "content": request.task},
             ])
-        child_model = LonghaulModelAdapter(args.endpoint, args.model)
+        child_model = LonghaulModelAdapter(endpoint, model_name, api_key)
         child_tool = LonghaulToolExecutor(run_dir, None, collector)
         child_messages = store.load_messages_for_resume(child_sid)
         child_runtime = AgentRuntime(
@@ -1530,7 +1563,7 @@ def run_driver(args: argparse.Namespace) -> int:
         if existing is None:
             store.create_session(
                 session_id,
-                {"runtime": "longhaul", "model": args.model},
+                {"runtime": "longhaul", "model": model_name},
                 initial_messages=[
                     {"role": "system", "content": SYSTEM_MESSAGE},
                     {"role": "user", "content": goal_text},
@@ -1614,8 +1647,8 @@ def run_driver(args: argparse.Namespace) -> int:
             "lower_bound_hours": args.hours,
             "upper_cap_hours": args.max_hours,
             "notes": summary["notes"],
-            "model": args.model,
-            "endpoint": args.endpoint,
+            "model": model_name,
+            "endpoint": endpoint,
             "calib_seconds": args.calib_seconds,
             "summary": summary,
         })
@@ -1665,8 +1698,10 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--deadline", type=float, default=None)
     parser.add_argument("--calib-seconds", type=float, default=0,
                         help="标定模式：跑满该秒数即停，不跑时限；0 表示正式长跑")
-    parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--endpoint", default=None,
+                        help="兼容旧命令行；必须与SVIP_BASE_URL完全一致")
+    parser.add_argument("--model", default=None,
+                        help="兼容旧命令行；必须与SVIP_MODEL_NAME完全一致")
     parser.add_argument("--probe-interval", type=int, default=30)
     parser.add_argument("--session-id", default="longhaul-session")
     parser.add_argument("--goal-file", default=None)

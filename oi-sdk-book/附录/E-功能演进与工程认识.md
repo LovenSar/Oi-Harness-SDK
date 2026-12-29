@@ -3025,6 +3025,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为原脚本固定本地端点，无法证明当前SVIP实验口径。B通过无凭据进程验证缺配置时返回`[SMOKE] missing SVIP_BASE_URL, SVIP_MODEL_NAME, or SVIP_API_KEY`，`py_compile`和`git diff --check`通过。真实SVIP三次冒烟仍需在配置环境中执行。
 - **适用边界与未验证范围**　本次只收敛冒烟脚本，长程driver和历史报告仍保留其原始基线记录，不能据此宣称长程测试已迁移到SVIP。
 
+### 2026-12-30　长程driver禁止回退本地模型端点
+
+定位　`harness/verification/tests/e2e/longhaul_driver.py`
+
+- **原始问题**　长程driver仍把本地`3425`端点和`opencode-go`模型作为默认配置，和当前真实SVIP验证口径冲突，且模型请求没有携带SVIP授权头。
+- **复用与位置取舍**　复用现有命令行兼容参数与长程报告结构，只在driver入口增加SVIP配置解析和一致性校验，不改长程任务、预算、探针或恢复逻辑。
+- **设计决策**　三个SVIP变量必须完整存在；旧`--endpoint`、`--model`参数仅保留兼容性且必须与环境变量完全一致；`/models`与`chat/completions`都使用内存中的授权头。缺配置时在创建run目录前退出。
+- **A/B证据**　A为固定本地端点，无法证明当前SVIP实验。B通过`py_compile`、导入检查、缺配置实际运行和`git diff --check`验证，缺配置返回`[LONGHAUL] missing ...`且不创建运行目录。真实长程SVIP尚未启动，因此不宣称性能或稳定性收益。
+- **适用边界与未验证范围**　历史长程报告仍是历史基线，不能重算为SVIP结果；本次只约束配置来源，未改变长程任务的开放式完成判据。
+
 ### 2026-12-30　前端可观测顾问与工程师模型及Prompt profile
 
 定位　`harness/tools/web_chat/server.py` 的 `ChatSession.snapshot()` · `harness/tools/web_chat/page.py` 的状态栏 · `harness/verification/tests/test_web_chat.py`
