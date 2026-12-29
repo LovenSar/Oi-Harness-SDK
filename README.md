@@ -28,6 +28,14 @@ Goal通过检查点、受控模型接管、代次条件写入和证据门继续�
 
 实验与接入通过 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 配置模型。凭据只从运行环境读取，不写入文档、代码、日志或测试夹具。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER` 与 `INCOMPLETE_REASONING` 分别表示模型拒答、Provider 内容过滤和推理未完成，不能合并为同一失败类别，也不能通过拆题、改词或换模型绕过明确拒绝与过滤。
 
+## Skill、Web 与意图稀疏的量化入口
+
+开源版把“能不能观察到”与“有没有提升效果”分开。Skill 的当前可观察指标是 `total`、`covered`、`coverage`、`depth`、`depth_ratio` 和步骤证据，来源为同一份 SQLite 事件账本的 `skill_selected`、`skill_injected`、`skill_evaluated` 以及工具回执。Web 控制台在“轨迹”页展示这些字段，并支持从步骤跳到原始事件。详见 [Skill 可观测性](harness/docs/SKILL_OBSERVABILITY.md)。
+
+Goal 的意图稀疏量化沿用 `IntentSlice.sparse_projection()`、`EngineerTaskEnvelope` 和 `ContextHandoff` 的实际字段。报告可以计算必需字段保留率、授权完整率、证据完整率和上下文稀疏率，并给出实验性的 `intent_coefficient`。当前 SDK 没有把该系数作为运行时决策字段，页面没有统一展示时也不能把报告值写成已实现能力。字段、单位、公式、证据位置与示例见[运行可观测性中的意图稀疏量化](harness/docs/OBSERVABILITY.md#意图稀疏量化)。
+
+验收时必须同时记录任务、验收标准、Prompt profile 的 `prompt_id`、版本与模板哈希、模型、预算、输入/输出 Token、墙钟和原始事件引用。Skill 或稀疏投影的单次分数不能证明模型能力提升，效果结论需要同任务、同规则、同预算的成对消融。
+
 ## 项目结构
 
 ```text
@@ -117,6 +125,7 @@ python harness/verification/bench/kb_benchmark.py --index knowledge_local/index/
 - [通用运行时契约](harness/docs/AGENT_RUNTIME_HARNESS.md)
 - [CTF Router 指南](harness/docs/CTF_ROUTER_GUIDE.md)
 - [可观测性与轨迹](harness/docs/OBSERVABILITY.md)
+- [Skill 可观测性](harness/docs/SKILL_OBSERVABILITY.md)
 - [知识架构](harness/docs/KNOWLEDGE_ARCHITECTURE.md)
 - [Web 控制台说明](harness/tools/web_chat/README.md)
 - [最小 SDK 示例](harness/examples/minimal_adapter/README.md)

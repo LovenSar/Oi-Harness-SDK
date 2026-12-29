@@ -31,6 +31,7 @@
 - [`KNOWLEDGE_LOCAL.md`](KNOWLEDGE_LOCAL.md)：本地知识构建的来源与分类。
 - [`OBSERVABILITY.md`](OBSERVABILITY.md)：事件、指标与诊断字段口径。
 - [`SKILL_OBSERVABILITY.md`](SKILL_OBSERVABILITY.md)：技能选择与执行范围的观测口径。
+- `OBSERVABILITY.md#意图稀疏量化`：Goal 稀疏投影的字段、公式、证据位置与实验性意图系数。
 
 ## 界面、治理与身份
 

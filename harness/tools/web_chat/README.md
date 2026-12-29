@@ -7,6 +7,20 @@
 
 用 `/skill 目录名 任务` 加载本会话的技能，在「轨迹」中核对可见轮次、工具请求与成功对象、有序深度和覆盖率。步骤、对象与工具异常都能跳转到本轮证据。配置与示例见 [Skill 可观测性](../../docs/SKILL_OBSERVABILITY.md)。
 
+### 量化字段与前端边界
+
+轨迹页从 `GET /api/trajectory?node=...` 的同一份投影读取 Skill 指标。当前已显示或可复核的字段如下：
+
+| 页面内容 | 字段 | 口径 | 状态 |
+| --- | --- | --- | --- |
+| Skill 步骤总数 | `runs[].skills[].total` | 有效 `oi_steps` 的数量 | 已实现 |
+| 已覆盖步骤 | `runs[].skills[].covered` | 有证据命中的不同步骤数 | 已实现 |
+| 覆盖率 | `coverage = covered / total` | 无有效声明时显示空值 | 已实现 |
+| 有序深度 | `depth`、`depth_ratio` | 第一条开始连续命中的最长前缀及其比例 | 已实现 |
+| 步骤证据 | `steps[].sequence/turn_id/call_id` | 回到原始事件或工具回执 | 已实现 |
+
+Goal 选择器和状态视图还可以看到状态、代次、检查点、下一步动作、验收 rubric、证据引用以及 `ContextHandoff` 的模式、上下文摘要哈希、窗口占比和 Token 字段。意图稀疏报告中的 `projection_field_retention`、`authorization_integrity`、`evidence_integrity`、`context_sparsity_ratio` 和 `intent_coefficient` 目前属于报告层或实验性口径；接口没有返回时，页面必须显示“未接入”，不能用字符数自行推算。完整公式和证据位置见[意图稀疏量化](../../docs/OBSERVABILITY.md#意图稀疏量化)。
+
 ## 主控制台：目标与视图
 
 所有观察都在同一个控制台页面完成，独立的进程观察页已经移除。顶栏的目标选择器

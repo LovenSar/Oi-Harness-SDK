@@ -109,6 +109,35 @@ SQLite events ──► session_trajectory() ──► 诊断 / 指标 / 轮次�
 
 token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少一侧的 token 统计不完整。
 
+### 意图稀疏量化
+
+Goal 的稀疏语义不是把上下文任意截短，而是把当前闭环所需的字段投影给工程师。当前实现可复核的最小集合来自 `IntentSlice.sparse_projection()` 和 `GoalContractBundle.engineer_projection()`：`objective`、`authorization_scope`、`prohibitions`、`acceptance`、`evidence_refs`、`unresolved`、`next_action`、`generation`、`checkpoint_ref`、工具/路径白名单、Binary rubric 与 `required_evidence`。原始工具输出仍通过事件或摘要引用，不直接并入工程师投影。
+
+| 指标 | 单位 | 计算公式 | 证据位置 | 状态 |
+| --- | --- | --- | --- | --- |
+| `projection_field_retention` | 比例 | `保留的必需字段数 / 7`，必需字段为目标、当前步骤、验收、授权、禁项、证据引用、下一步 | `IntentSlice.sparse_projection()`、`engineer_projection()` | 已实现字段，报告计算 |
+| `authorization_integrity` | 比例 | `投影中保留且与封套一致的授权工具/路径数 / 原授权工具/路径数` | `EngineerTaskEnvelope`、`tool_allowlist`、`path_allowlist` | 已实现字段，报告计算 |
+| `evidence_integrity` | 比例 | `投影中保留的证据引用数 / 当前验收所需证据引用数` | `evidence_refs`、`required_evidence`、BinaryGrade | 已实现字段，报告计算 |
+| `context_sparsity_ratio` | 比例 | `1 - projected_input_tokens / source_context_tokens` | `ContextHandoff.uncached_input_tokens`、请求 Token；缺一侧为 `null` | 实验性，当前不统一发射 |
+| `intent_coefficient` | 比例 | `projection_field_retention × authorization_integrity × evidence_integrity` | 上述三项及其原始事件引用 | 实验性报告指标，不参与路由或放行 |
+
+`projection_field_retention` 的分母固定为7，避免把可选的 `unresolved` 或 `checkpoint_ref` 当成所有任务都必须存在。分母中的授权和禁项必须是非空语义，空字符串不能算保留。`context_sparsity_ratio` 只有在原始上下文和实际发送 Token 都有独立记录时才计算，不能用字符数冒充 Token，也不能把 Provider 缓存 Token重复计入输入量。
+
+示例报告可以这样表达，数值只代表一次投影：
+
+```json
+{
+  "projection_field_retention": 1.0,
+  "authorization_integrity": 1.0,
+  "evidence_integrity": 0.5,
+  "context_sparsity_ratio": null,
+  "intent_coefficient": 0.5,
+  "evidence_refs": ["path_allowlist", "tool_success"]
+}
+```
+
+示例中的 `intent_coefficient` 是审计报告的可复算系数，不是当前 SDK 的运行时字段。当前 Web 页面能直接呈现 Goal 状态、代次、`ContextHandoff` 的模式、上下文摘要哈希、窗口占比和 Token 字段；页面尚未统一渲染上述五个量化字段时，必须标为“实验性/待接入”，不能把报告计算值写回事件账本。任何投影都要保留 `prompt_profile_id`、版本、模板哈希和 `generation`，这样不同模型或不同提示模板的结果不会被误当成同口径横比。
+
 ## 6. 前端视图
 
 轨迹页把同一份投影拆成六个互补视图：
@@ -119,6 +148,12 @@ token 用量缺失时不估算、不补零。`usage_complete` 为假表示至少
 4. 轮次时间线。每轮显示 TTFT、上下文占用/窗口、输入输出 token、重试、压缩和工具数量。失败或截断的轮次直接标红。
 5. 工具行。显示命令预览、耗时、状态、输出大小、是否落盘和失败原因。
 6. 原始事件表。保留序号、类型、级别、轮次、时间、耗时和完整 JSON；可按模型、工具、错误、FLAG、CTF、上下文过滤。
+
+### 6.1 Skill、Goal 与稀疏投影的显示边界
+
+- Skill 轨迹显示 `runs[].skills[]` 的 `total`、`covered`、`depth`、`depth_ratio`、`coverage` 和步骤证据，并可跳到对应的 `sequence`、`turn_id`、`call_id`。
+- Goal 视图显示状态、阶段、代次、检查点、下一步动作、验收 rubric 和证据引用。工程师视图只显示当前封套的稀疏投影，不显示全局 Goal 或无关原始工具输出。
+- 意图稀疏的原始事实来自 `IntentSlice`、`EngineerTaskEnvelope`、`ContextHandoff` 和事件账本。当前页面直接可见的字段以接口实际返回为准。`intent_coefficient` 与 `context_sparsity_ratio` 在没有统一事件字段或前端投影前必须显示为“实验性/未接入”，不能由前端根据字符数自行猜测。
 
 诊断点击的导航顺序为：诊断 → 对应运行 → 对应原始事件 → JSON 详情。工具调用诊断还会尝试展开对应工具行。
 

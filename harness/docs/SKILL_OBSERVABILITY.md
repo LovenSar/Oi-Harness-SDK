@@ -53,6 +53,46 @@ measured = next(r for r in runs if r["run_id"] == runtime.run_id)["skills"]
 | 步骤覆盖 | 已命中不同步骤数除以声明数，不要求有序。每张卡的同一条证据最多认领一步，优先验证当前需要的步骤，否则命中第一个尚无证据的后续步骤。未声明或声明无效时深度与覆盖为 null。 |
 | 多卡同轮 | 卡片分项只统计单卡在场时的调用。多卡共享调用仅在 `run.shared_scope` 计算一次。共享步骤证据标明 shared。范围描述同期观测，不作因果归因。 |
 
+## 可量化字段、公式与证据
+
+以下口径是当前已经落到账本投影的 Skill 指标。它们衡量的是**可观察执行事实**，不等同于模型是否“理解”了技能。
+
+| 字段 | 单位 | 计算公式 | 证据位置 | 状态 |
+| --- | --- | --- | --- | --- |
+| `runs[].skills[].total` | 步 | `oi_steps` 声明的有效步骤数 | `skill_selected`、`runs[].skills[]` | 已实现 |
+| `runs[].skills[].covered` | 步 | 有匹配证据的不同步骤数 | `skill_evaluated`、工具回执或最终回答 | 已实现 |
+| `runs[].skills[].coverage` | 比例 | `covered / total`，无有效声明时为 `null` | `GET /api/trajectory` | 已实现 |
+| `runs[].skills[].depth` | 步 | 从第一步开始连续命中的最长前缀 | 账本事件 `sequence`、`skill_evaluated` | 已实现 |
+| `runs[].skills[].depth_ratio` | 比例 | `depth / total`，无有效声明时为 `null` | `GET /api/trajectory` | 已实现 |
+| `runs[].turns[].skills[].visible_chars` | 字符 | 本轮适配器输入中可观察到的技能片段字符数 | `skill_injected` 与轮次投影 | 已实现 |
+
+推荐把一次 Skill 验收写成二值规则，而不是把 `coverage` 当作成功率。例如“必须读到 `config.py` 且回答含 `MAX_RETRIES`”可以要求两个 `oi_steps` 均命中，验收式为 `covered == total == 2`，并回看每一步的 `sequence`、`turn_id` 和 `call_id`。一个只命中答案的运行，其 `coverage` 仍可能为 `1/2`，不能写成过程已验证。
+
+示例投影如下。这里的标识符是示例值，不代表某个真实运行。
+
+```json
+{
+  "run_id": "run-example",
+  "skills": [{
+    "name": "config-review",
+    "scope": "run",
+    "total": 2,
+    "covered": 1,
+    "depth": 1,
+    "depth_ratio": 0.5,
+    "coverage": 0.5,
+    "steps": [{"id": "read", "matched": true, "sequence": 4},
+              {"id": "answer", "matched": false}]
+  }]
+}
+```
+
+`skill_selected` 只能证明选择，`skill_injected` 只能证明片段进入适配器输入，`skill_evaluated` 才能提供步骤匹配证据。当前实现没有“模型遵循程度”或因果提升分数。要证明技能带来收益，仍需固定任务、Prompt profile（`prompt_id`、版本、模板哈希）、验收规则和预算，做有卡/无卡的成对消融。
+
+## 与 Goal 和意图稀疏指标的关系
+
+Skill 指标与 Goal 的意图稀疏指标分开记账。Skill 只回答“声明的步骤是否有执行证据”，不会替代 `IntentSlice` 的授权、禁项、验收和证据边界。意图投影的字段、公式和未实现范围见[运行可观测性中的意图稀疏量化](OBSERVABILITY.md#意图稀疏量化)。Web 当前展示 Skill 的深度、覆盖率和步骤证据，实验性的意图系数不会伪装成已实现字段。
+
 `oi_steps` 是前置元数据中的单行 JSON 数组，最多 32 项，每项有唯一的 `id` 和一个条件。条件可取 `read`、`write`、`list`（路径）、`tool`（精确工具名）、`answer`（最终回答去掉首尾空白后全等）或 `contains`（最终回答含指定字符串）。条件值不会作为评分提示注入模型。一步只接受成功工具结果或本轮被接受的最终回答，模型自述完成不能替代工具结果。
 
 ## 复核和边界

@@ -2240,3 +2240,12 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A为原路径：`goal_plan_proposed` 没有页面分支，事件不会出现在事件面板。B为当前路径：事件名称、八个安全字段和“顾问计划未完整 · 复核后重试”均可见，Node定向页面测试 `python -m pytest -q harness/verification/tests/test_web_chat.py -k goal_plan_proposed --disable-warnings --maxfail=1` 实测为 `1 passed, 110 deselected in 1.06s`，并确认没有 `/api/goal` 调用。
 - **保留理由**　只在实时展示层补齐可观测性，复用现有人工复核路径；本次明确只展示安全路由，不实现自动重试，不启动工程师。
 - **适用边界**　本次只验证 Node 页面夹具和安全字段投影，未验证真实浏览器断线重连、不同状态字段缺失时的视觉布局、人工 review/retry 后续执行、多步Goal或工程师启动；没有验证真实供应商请求，也没有把该测试结果外推为模型成功率或性能提升。
+
+### 2026-12-29　Skill与意图稀疏量化文档是否能被开源读者复核
+
+- **原始问题**　开源入口已经描述 Skill、Goal 和稀疏语义，但读者仍难以在 Web 页面和文档中找到字段、公式、证据位置，也容易把历史自评分或报告系数误读为运行时事实。
+- **原有认识**　Skill 的覆盖率、深度和 Goal 的稀疏投影可以分别说明执行过程与上下文边界，但没有在入口、权威观测文档、Web 使用说明和书稿之间形成同一套量化口径。
+- **新增认识**　Skill 只能用 `total`、`covered`、`coverage`、`depth`、`depth_ratio` 与步骤证据描述可观察执行事实。意图稀疏可以从 `IntentSlice`、`EngineerTaskEnvelope` 和 `ContextHandoff` 计算字段保留率、授权完整率、证据完整率；`intent_coefficient` 与统一上下文稀疏率目前只能作为报告层实验指标，不能伪装成 SDK 字段或前端现成能力。
+- **设计决策**　复用现有 `README.md`、`harness/docs/OBSERVABILITY.md`、`harness/docs/SKILL_OBSERVABILITY.md`、Web README 和第11章作为单一文档链，增加字段、单位、公式、证据位置、示例和实现状态；不新建重复文档，不改后端事件协议。
+- **消融证据**　A 为只保留原有叙述，无法从入口定位量化字段，也无法区分已实现与实验性口径。B 为本次文档增量，链接检查无缺失，`git diff --check` 通过，`arch_guard.py --json` 通过，Skill/Web定向回归为 `15 passed`。B 只证明文档可复核和现有实现未被破坏，不证明任何模型效果提升。
+- **适用边界**　本条没有新增运行时字段、前端系数卡片或真实SVIP统计；`context_sparsity_ratio` 和 `intent_coefficient` 仍需后续在统一事件投影后再做运行时接入与真实任务验证。不同 Prompt profile 必须继续记录 `prompt_id`、版本和模板哈希，不能直接横比。
