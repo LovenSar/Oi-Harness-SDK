@@ -2976,3 +2976,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　增加默认10秒的有界等待，并允许调用方传入超时。线程未退出时发布`close_deferred`事件，保持SQLite Journal和日志处理器打开，不冒险关闭活跃资源；线程结束后再次调用即可正常释放。正常线程路径仍返回成功并关闭Journal。
 - **A/B证据**　A为无限等待，无法对不可中断线程给出有界返回。B为当前路径，阻塞线程在0.01秒超时后返回失败且Journal仍存在，释放线程后再次关闭成功。关闭相关3项回归和架构检查7/7通过。
 - **适用边界与未验证范围**　这是资源完整性优先的降级，不会强杀模型HTTP或工具进程。调用方需要在收到`close_deferred`后等待线程结束或再次关闭，后台线程长期不退出的问题仍需单独的中断能力验证。
+
+### 2026-12-30　真实SVIP缓存句柄探针
+
+定位　`_temp/provider-cache-probe.json` · `provider-cache-probe.py` · 当前SVIP环境的`deepseek-v4.1-flash-1214`
+
+- **实验条件**　通过仓库现有OpenAI兼容适配器读取`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`，发送一次无工具、8 Token上限的真实请求。只保存安全元数据，不保存凭据或响应正文。
+- **实测结果**　请求成功，耗时约2.565秒，输入Token为37，输出Token为8，Provider指标包含`cache_read_tokens`，但没有任何`cache_handle`字段。传给`ModelRequestContext`的`provider_cache_handle`为`null`。
+- **结论**　当前SVIP能证明Provider侧发生缓存读取统计，不能证明OI拥有可复用的 opaque cache handle。现有执行层透传槽位和`replay_prefix`降级保持正确，不能把`cache_read_tokens`写成OI缓存复用收益。
+- **适用边界与未验证范围**　该探针是单次真实请求，未证明Provider缓存跨请求稳定复用，也未证明其他模型或端点提供句柄。只有Provider公开可传递句柄后，才应继续实现真实句柄复用和多次A/B验证。
