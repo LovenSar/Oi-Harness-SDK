@@ -2220,3 +2220,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A为修复前自然失败的真实 run-05，仅有 `blocked`/`classification`。B为当前代码和真实低预算探针，响应与事件都给出受控下一步且不启动工程师。该对比只能说明安全路由字段和停止边界在真实SVIP上可观察，不能说明模型成功率提高。
 - **保留理由**　同一 `_SAFE_ERROR_ROUTES` 映射同时服务工程师运行阶段和顾问计划阶段，避免重复路由语义。
 - **适用边界**　探针人为把输出预算设为 `1`，只验证不完整规划的安全路由，不覆盖自然失败分布、review/retry执行、Provider过滤、模型拒答、写工具、多步Goal、并行工程师、上下文接管或缓存迁移。原始日志仅保留安全投影，不写模型正文、密钥或个人路径。
+
+### 2026-12-29　真实SVIP不完整规划后的同会话重试边界
+
+- **原始问题**　安全路由字段已在真实低预算探针中验证，但还不清楚 `review_or_retry` 是否需要新增自动循环，还是已有 `plan` 动作足够。
+- **真实证据路径**　`_temp/real-svip-incomplete-retry-probe-20261229-123904/summary.json` 使用模型 `deepseek-v4.1-flash-1214`，在同一会话、同一只读授权任务、同一顾问和工程师 profile 下完成。
+- **过程**　第一次把顾问的 `max_output_tokens` 压到人为最小值，得到 `ok=false`、`status=blocked`、`INCOMPLETE_REASONING`、`plan_incomplete`、`phase=incomplete`、`next_action=review_or_retry`、`route_action=review_or_retry`。随后调用现有 `goal_action({action:"plan"})`，只提高该次计划预算到受控恢复预算，未改变目标、授权、验收或 profile。
+- **结果**　第二次返回 `ok=true`、`status=needs_review`、`classification=accepted` 并生成 proposal。事件序列只有两次 `goal_plan_proposed`：第一次带安全路由，第二次是 `accepted`。探针没有启动工程师或执行工具。
+- **A/B消融**　A 是为 `INCOMPLETE_REASONING` 另造自动重试循环；B 是复用现有 `plan` 动作，让调用方按受控路由再次提交。B 在真实SVIP同会话夹具中已完成从不完整规划到 proposal 的恢复，且不自动执行工程师。不能据此声称自然失败率下降或长任务稳定性提升。
+- **保留理由**　复用已有计划入口和 proposal 持久化，避免新增循环、重试计数器和第二套预算语义。自动重试仍被排除，Provider过滤和明确拒答不能走该路径。
+- **适用边界**　第一次失败是人为低预算触发，不代表自然失败分布；未验证前端是否已把 `next_action` 映射为按钮、review/retry 的用户确认审计、多步Goal、工程师执行、Provider过滤、拒答、跨进程恢复或缓存迁移。原始记录不含模型正文、密钥或个人路径。
