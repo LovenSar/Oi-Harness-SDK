@@ -351,7 +351,9 @@ class GoalWebContractTests(unittest.TestCase):
                 prompt_profile: PromptProfile | None = None, *,
                 step_id: str = "step-1", path: str = "workspace/a.txt",
                 intent_id: str = "intent-web",
-                tool_name: str = "read_file") -> GoalContractBundle:
+                tool_name: str = "read_file",
+                required_evidence: tuple[str, ...] = ("tool_success",),
+                ) -> GoalContractBundle:
         intent = IntentSlice(
             intent_id=intent_id, parent_goal_id="goal-web",
             parent_intent_hash="a" * 64, step_id=step_id,
@@ -364,8 +366,8 @@ class GoalWebContractTests(unittest.TestCase):
             intent_slice=intent, tool_allowlist=(tool_name,),
             path_allowlist=(path,),
             acceptance_rubric=(BinaryRubric(
-                "exists", "authorized file is readable", ("tool_success",),
-            ),), required_evidence=("tool_success",),
+                "exists", "authorized file is readable", required_evidence,
+            ),), required_evidence=required_evidence,
             report_schema="oi.engineer.report.v1",
             prompt_profile=prompt_profile,
         )
@@ -1321,7 +1323,79 @@ class GoalWebContractTests(unittest.TestCase):
             self.assertEqual(decision.binary_grade.status, "accepted")
             self.assertEqual(decision.binary_grade.authority, "automated_check")
             self.assertEqual(decision.binary_grade.item_scores[0].score, 1)
-            self.assertIn("tool_success", decision.evidence_refs)
+            self.assertEqual(
+                decision.binary_grade.item_scores[0].evidence_refs,
+                ("tool_success",),
+            )
+            self.assertEqual(decision.binary_grade.evidence_refs, ("tool_success",))
+            self.assertEqual(decision.evidence_refs, ("tool_success",))
+
+    def test_auto_binary_grade_projects_only_exact_concrete_evidence(self):
+        bundle = self._bundle(required_evidence=("tool_success:read_file",))
+        with TemporaryDirectory() as tmp:
+            session = _GoalRoutingSession()
+            session.workspace = Path(tmp)
+            session._runtime_tool_specs = {"read_file": WEB_TOOL_SPECS["read_file"]}
+            bridge = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="engineer prompt",
+                contract_bundle=bundle,
+            )
+            call = ToolCall(
+                "call-1", "read_file", {"path": "workspace/a.txt"},
+            )
+            decision = bridge.handle_result(RunResult(
+                status=RunStatus.COMPLETED,
+                messages=[{"role": "assistant", "content": "MODEL_SELF_EVAL"}],
+                turns=1,
+                tool_calls=(call,), tool_results=(ToolResult(
+                    call_id="call-1", name="read_file", output="RAW_TOOL_OUTPUT",
+                ),), run_id="run-auto-concrete",
+            ))
+
+            self.assertEqual(decision.status, "completed")
+            self.assertEqual(decision.binary_grade.status, "accepted")
+            self.assertEqual(
+                decision.binary_grade.item_scores[0].evidence_refs,
+                ("tool_success:read_file",),
+            )
+            self.assertEqual(
+                decision.binary_grade.evidence_refs,
+                ("tool_success:read_file",),
+            )
+            self.assertEqual(decision.evidence_refs, ("tool_success:read_file",))
+
+    def test_custom_verifier_binary_grade_ignores_forged_prefixed_evidence(self):
+        with TemporaryDirectory() as tmp:
+            session = _GoalRoutingSession()
+            session.workspace = Path(tmp)
+            session._runtime_tool_specs = {}
+            session.goal_verifier = lambda result: {
+                "verified": True,
+                "evidence_refs": [
+                    "tool_success", "tool_success:read_file:forged",
+                ],
+            }
+            decision = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="prompt",
+                contract_bundle=self._bundle(),
+            ).handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(), tool_results=(), run_id="run-custom",
+            ))
+
+            self.assertEqual(decision.status, "completed")
+            self.assertIsNotNone(decision.binary_grade)
+            self.assertEqual(decision.binary_grade.status, "accepted")
+            self.assertEqual(
+                decision.binary_grade.item_scores[0].evidence_refs,
+                ("tool_success",),
+            )
+            self.assertEqual(decision.binary_grade.evidence_refs, ("tool_success",))
+            self.assertEqual(decision.evidence_refs, ("tool_success",))
+            self.assertNotIn(
+                "tool_success:read_file:forged",
+                decision.binary_grade.evidence_refs,
+            )
 
     def test_auto_binary_grade_rejects_write_failed_and_unauthorized_receipts(self):
         cases = (

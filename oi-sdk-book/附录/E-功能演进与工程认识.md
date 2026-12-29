@@ -2112,3 +2112,10 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 本次将证据判定从“冒号前缀匹配”收紧为“受控证据原样精确匹配”。中间级引用由 `tool_evidence_refs` 生产；未知或伪造后缀不再推导为有效证据，只能进入 `needs_reconciliation`。
 
 - **真实SVIP补测结果**　真实批次 `_temp/real-svip-evidence-contract-20261229-005152/summary.normalized.json` 在同一 `deepseek-v4.1-flash-1214` 顾问任务下运行5次：顾问计划接受4/5，工程师启动4/5，Goal完成3/5，BinaryGrade接受3/5，工具事件3/5；其中1次为 `ADVISOR_PLAN_INVALID`，另1次在工程师执行后停在 `awaiting_verification`。该批次仅提供 `partial` 证据，不能写成5/5成功，也不能用历史自评分补齐。3次完成运行都观察到由 `tool_evidence_refs` 产生的基名、中间级和完整引用，且 BinaryGrade 为 `accepted`。记录保持脱敏，不包含任何密钥或原始模型正文。
+
+### 2026-12-29　Goal自动 BinaryGrade 证据投影精确化
+
+- **原始问题**　`goal_bridge.py` 的自动工具回执和 custom verifier 路径用冒号前缀筛选构造 `matching_set`，使 `accepted`/`rejected` 审计证据集合混入中间级和完整引用。
+- **A/B 结果**　A 为旧路径：合法 `accepted` 状态不变，但证据集合包含前缀相关引用。B 为当前精确投影：只保留 `rubric.required_evidence` 明确要求的原样引用，以及 `evidence_ref_satisfies(required, available)` 为真的原样 `required` 引用。
+- **custom verifier 旁路**　经过 contract bundle 时，`GoalDecision` 也复用 `BinaryGrade` 的精确证据投影，避免伪造引用进入 Goal 状态。
+- **适用边界**　本次不认证 `BinaryScore` 来源，也不改变 score 状态机；只收紧 Goal bridge 的证据投影。

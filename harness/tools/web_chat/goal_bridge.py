@@ -343,8 +343,6 @@ class WebGoalTaskAdapter:
             matching_set = {
                 ref for ref in refs
                 if ref in rubric.required_evidence
-                or any(ref.startswith(required + ":")
-                       for required in rubric.required_evidence)
             }
             matching_set.update(
                 required for required in rubric.required_evidence
@@ -465,8 +463,6 @@ class WebGoalTaskAdapter:
                         matching_set = {
                             ref for ref in evidence_refs
                             if ref in rubric.required_evidence
-                            or any(ref.startswith(required + ":")
-                                   for required in rubric.required_evidence)
                         }
                         matching_set.update(
                             required for required in rubric.required_evidence
@@ -483,7 +479,12 @@ class WebGoalTaskAdapter:
                 return GoalDecision(
                     stop=True, status="completed", phase="done",
                     next_action="", reason="verified", progress=turns > 0,
-                    verified=True, evidence_refs=evidence_refs,
+                    verified=True,
+                    evidence_refs=(
+                        binary_grade.evidence_refs
+                        if self.contract_bundle is not None and binary_grade is not None
+                        else evidence_refs
+                    ),
                     binary_grade=binary_grade)
             return GoalDecision(
                 stop=True, status="paused", phase="verification",
