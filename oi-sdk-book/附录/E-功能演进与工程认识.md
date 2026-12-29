@@ -2815,3 +2815,30 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为既有单次handoff测试，B为本次新增的双次handoff测试；指定定向handoff套件、`test_goal.py`全量、`py_compile`、`arch_guard.py`和`git diff --check`均通过，B中两次运行分别使用`c`和`d`摘要且第二次状态为`paused`，旧ID确认抛出`ValueError`并将状态写为`recovery_required`。
 - **适用边界与未验证范围**　该回归只覆盖离线`_CompactionAdapter`和同一`GoalController`状态文件的两次顺序接管；未做真实SVIP多次接管，未证明Provider内部KV cache迁移，未覆盖进程崩溃和多工程师并发。
 - **后续修正**　发现第二次`context_compacted`生成新交接时沿用了第一次的`handoff_confirmed`；最小修复是在同一状态更新处显式重置为`False`，回归补断言第一次确认后为`True`、第二次运行后为`False`，handoff定向回归13项与`test_goal.py`全量57项及编译、架构、差异检查均通过；未验证真实SVIP多次接管、进程崩溃和并发场景。
+### 2026-12-30　真实SVIP连续多次ContextHandoff探针未形成成功证据
+
+- **实验脚本与原始证据**　实验脚本为`_temp/real_svip_durable_handoff_two.py`。三次运行的原始Journal目录分别为`_temp/real-durable-handoff-two-20261230-0620/journal/`、`_temp/real-durable-handoff-two-20261230-0625/journal/`和`_temp/real-durable-handoff-two-20261230-0630/journal/`。
+- **0620结果**　DeepSeek在第一轮工具后返回`INCOMPLETE_REASONING`，记录为0次`context_compacted`。
+- **0625结果**　显式注入OpenAI适配器后，出现1次真实`context_compacted`和自动resume，但目标请求被取消，最终为`adapter_error`。这组不计入有效多接管证据，因为显式适配器不满足已经验证的SVIP环境身份路径。
+- **0630结果**　移除显式适配器，使用`.env`的SVIP环境路径，最终`Goal=completed/verified`，但没有触发`context_compacted`，因此不能证明多次接管。
+- **结论**　当前没有真实SVIP多次接管成功证据。保留已有单次接管5次重复证据，本轮探针不混入成功率。
+- **复用与实施范围**　本轮复用现有`ChatSession`、`GoalController`、`ContextHandoff`和`WebToolExecutor`，没有新增生产代码。
+- **A/B证据边界**　A为历史单次接管5次重复证据，B为本轮连续多次`ContextHandoff`探针；两者只比较证据覆盖范围，不能据此声称性能提升。
+- **适用边界与未验证范围**　未验证真实多次接管稳定率、Provider KV cache迁移和跨进程断线恢复。
+### 2026-12-30　跨进程SSE轮询与工程师Prompt profile契约复核
+
+定位　`harness/tools/web_chat/server.py` 的`EventHub`与SSE入口 · `harness/tools/web_chat/prompt_profiles.py` · `harness/src/oi_core/engineer_envelope.py` · `harness/tools/web_chat/goal_bridge.py` · 相关定向测试
+
+- **原始问题**　当前任务要求补齐跨进程SSE事件轮询和工程师Prompt profile契约，需要先确认现有代码是否已经覆盖，避免重复实现。
+- **复用与位置**　复用`EventHub._EXTERNAL_POLL_INTERVAL`的0.1秒有界轮询、SQLite`ui_events`序号游标、`EventHub.wait()`中的外部事件水合，以及已有`PromptProfile`、`EngineerTaskEnvelope`、模型匹配、模板哈希校验和工程师运行时绑定。没有新增第二套事件账本、SSE循环或Prompt注册表。
+- **A/B证据**　SSE定向夹具覆盖独立数据库连接、真实子进程写入和三事件SSE接收，`python -m pytest -q harness/verification/tests/test_web_chat.py -k "EventHub or sse_receives" --disable-warnings`为13项通过。Prompt profile定向组合覆盖契约序列化、顾问/工程师编排、Envelope绑定和异步子代理桥，结果为41项通过、62项跳过、30个子测试通过。现有代码满足本轮契约，因此未产生生产逻辑差异。
+- **真实SVIP边界**　两次连续接管探针分别记录为`_temp/real-durable-handoff-two-20261230-0620/journal/`、`_temp/real-durable-handoff-two-20261230-0625/journal/`和`_temp/real-durable-handoff-two-20261230-0630/journal/`。第一条在一次模型返回`INCOMPLETE_REASONING`前未产生压缩，第二条显式注入适配器后一次压缩但取消并失败，不能作为有效多次接管证据，第三条环境路径正常完成但没有触发压缩。故本轮只确认已有离线多进程SSE与Prompt profile契约，不宣称真实SVIP多次接管已验证，也不宣称Provider内部KV Cache迁移或跨文件原子事务。
+
+### 2026-12-30　工程师 Prompt profile 纳入 Envelope 哈希的回归补强
+
+定位　`harness/src/oi_core/engineer_envelope.py` 的 `_canonical_payload` 与 `harness/verification/tests/test_web_chat_goal_svip.py` 的 `test_engineer_prompt_profile_is_bound_into_envelope_hash`
+
+- **原始问题**　工程师 Prompt profile 的版本、模型、任务类型和模板哈希已经进入 Envelope 契约，但缺少一条直接回归，证明替换 profile 后不能继续复用旧的 `envelope_hash`。
+- **复用与最小方案**　复用现有 `EngineerTaskEnvelope.from_dict` 和内置 Astra/Fable profile，只增加一条契约测试，不改生产逻辑、不新增哈希实现。
+- **A/B证据**　A 为当前绑定路径，Astra 与 Fable profile 生成不同的 Envelope 哈希；B 为篡改路径，将 Fable profile 写入 Astra Envelope 的旧哈希，解析立即以 `envelope_hash` 不一致失败。Prompt profile 定向测试为5项通过。
+- **适用边界**　本条只证明本地 Envelope 哈希绑定和篡改拒绝，不代表真实Provider行为、跨进程恢复或Prompt内容质量提升。

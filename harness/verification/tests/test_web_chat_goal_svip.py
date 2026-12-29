@@ -1055,6 +1055,18 @@ class GoalWebContractTests(unittest.TestCase):
         })
         self.assertNotIn(template, json.dumps(runtime._handoff_event_fields))
 
+    def test_engineer_prompt_profile_is_bound_into_envelope_hash(self):
+        astra = get_builtin_prompt_profile("model_prompt.astra.authorization_first")
+        fable = get_builtin_prompt_profile("model_prompt.fable.privacy_first")
+        first = self._bundle(prompt_profile=astra).engineer_envelope
+        second = self._bundle(prompt_profile=fable).engineer_envelope
+
+        self.assertNotEqual(first.envelope_hash, second.envelope_hash)
+        tampered = first.to_dict()
+        tampered["prompt_profile"] = fable.to_dict()
+        with self.assertRaisesRegex(ValueError, "envelope_hash"):
+            EngineerTaskEnvelope.from_dict(tampered)
+
     def test_engineer_prompt_profile_failures_happen_before_runtime_creation(self):
         profile = get_builtin_prompt_profile("model_prompt.astra.authorization_first")
         registry = get_builtin_prompt_profile_registry()
