@@ -2630,6 +2630,59 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_plan_incomplete_reasoning_exposes_safe_route_without_engineer(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            profile = self._advisor_profile(adapter.model)
+            engineer_profile = self._engineer_profile()
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor(),
+                                  prompt_profile=profile,
+                                  engineer_prompt_profile=engineer_profile)
+            try:
+                with patch.object(
+                        adapter, "complete_with_context",
+                        return_value=ModelResponse(
+                            text="raw model text", finish_reason="length")):
+                    result = session.goal_action({
+                        "action": "plan",
+                        "goal_id": "goal-plan-incomplete",
+                        "parent_intent_hash": "b" * 64,
+                        "generation": 1,
+                        "objective": "拆分一个授权文件闭环",
+                        "acceptance": "得到受限工程师计划",
+                        "authorized_tools": ["read_file"],
+                        "authorized_paths": ["workspace/a.txt"],
+                        "prohibitions": ["不得读取其他路径"],
+                        "report_schema": "oi.engineer.report.v1",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["plan"]["classification"],
+                                 "INCOMPLETE_REASONING")
+                self.assertEqual(result["plan"]["reason"], "plan_incomplete")
+                self.assertEqual(result["phase"], "incomplete")
+                self.assertEqual(result["next_action"], "review_or_retry")
+                self.assertEqual(result["route_action"], "review_or_retry")
+                self.assertNotIn("proposal", result)
+                self.assertIsNone(session._goal_proposal)
+                self.assertFalse(any(
+                    item["kind"] == "engineer_batch_started"
+                    for item in session.hub.snapshot()))
+                event = next(
+                    item for item in session.hub.snapshot()
+                    if item["kind"] == "goal_plan_proposed")
+                self.assertEqual(event["phase"], "incomplete")
+                self.assertEqual(event["next_action"], "review_or_retry")
+                self.assertEqual(event["route_action"], "review_or_retry")
+                self.assertEqual(event["reason"], "plan_incomplete")
+                self.assertNotIn("raw model text",
+                                 json.dumps(result, ensure_ascii=False))
+                self.assertNotIn("raw model text",
+                                 json.dumps(event, ensure_ascii=False))
+            finally:
+                session.close()
+
     def test_goal_plan_requires_a_distinct_engineer_profile(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel()

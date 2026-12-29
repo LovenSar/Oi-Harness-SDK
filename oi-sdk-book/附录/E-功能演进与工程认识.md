@@ -2200,3 +2200,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 消融证据**　A 是仅有离线契约证据时的状态；B 是本次真实 SVIP 五次重跑。B 证明当前链路在4/5运行中可以真实闭环，并能把不完整规划停在顾问阶段；不能证明成功率达到5/5或性能普遍提升。
 - **保留理由**　真实证据补齐了 profile 身份、顾问计划、工程师工具回执、受控证据和 BinaryGrade 之间的链路，并保留失败分类。
 - **适用边界**　本条只覆盖一个只读文件任务、一个顾问档案和一个 Fable 工程师档案。没有覆盖写工具、多步 Goal、并行工程师、跨进程恢复、Provider 内部 KV cache 迁移、外部确定性验证器或长会话稳定性。下一步应优先把 `INCOMPLETE_REASONING` 分支的可观测路由和恢复策略在相同口径下补测。
+
+### 2026-12-29　顾问计划失败是否能暴露安全路由
+
+- **原始问题**　Web Goal 顾问计划失败时，修复前真实批次 run-05 只返回 `blocked` 和 `classification`，调用方看不到 `INCOMPLETE_REASONING` 后应执行的安全动作；原路径本身不会创建 proposal 或启动工程师，但下一步不够明确。
+- **原有认识**　失败分类已足够作为审计字段，调用方可以自行推断恢复动作。
+- **新增认识**　安全失败需要在响应和 `goal_plan_proposed` 事件同时公开受控的 `phase`、`next_action`、`route_action`、`reason`，并继续隐藏模型正文。
+- **复用与位置取舍**　复用 `goal_bridge.py` 的 `_SAFE_ERROR_ROUTES`，只在 `ChatSession._goal_plan` 投影失败响应和事件；不在 `server.py` 新建路由表，不改 `AdvisorPlanService`，不创建 proposal，不启动工程师运行时。普通 `ADVISOR_PLAN_INVALID` 等失败和 accepted 路径保持现状。
+- **A/B 消融证据**　A 是修复前真实批次 run-05，仅有 `blocked`/`classification`。B 是当前计划失败路径，定向回归用 `finish_reason="length"` 触发 `INCOMPLETE_REASONING`，响应和事件均含 `phase=incomplete`、`next_action=review_or_retry`、`route_action=review_or_retry`、`reason=plan_incomplete`，且无 proposal、无 `engineer_batch_started`。该离线夹具只证明字段投影和停止边界，不写成真实成功率提升。
+- **保留理由**　让调用方复用已有安全路由动作，避免重复维护映射，并把“停在顾问阶段”的下一步放进同一份无模型正文的安全投影。
+- **适用边界**　本次只覆盖 Web Goal 顾问计划失败的安全路由投影和 `INCOMPLETE_REASONING` 定向夹具；未验证真实供应商请求、真实网络波动、后续 review/retry 执行本身、工程师启动成功率或多步 Goal 恢复。

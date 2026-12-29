@@ -72,7 +72,7 @@ from .model import OpenAIChatAdapter
 from .page import PAGE
 from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
-from .goal_bridge import WebGoalTaskAdapter
+from .goal_bridge import WebGoalTaskAdapter, _SAFE_ERROR_ROUTES
 from .prompt_profiles import (
     PromptProfileResolver,
     get_builtin_prompt_profile_registry,
@@ -1581,11 +1581,34 @@ class ChatSession:
         }
         if result.accepted:
             response["proposal"] = self._proposal_metadata(self._goal_proposal)
+        safe_route = (_SAFE_ERROR_ROUTES.get(result.classification)
+                      if not result.accepted else None)
+        if safe_route is not None:
+            phase, route_action = safe_route
+            response.update(
+                phase=phase,
+                next_action=route_action,
+                route_action=route_action,
+                reason=result.reason,
+            )
+        event_fields = {
+            "status": response["status"],
+            "review_required": True,
+            "execution_started": False,
+            "classification": result.classification,
+            "model": result.model,
+            "response_sha256": result.response_sha256,
+        }
+        if safe_route is not None:
+            phase, route_action = safe_route
+            event_fields.update(
+                phase=phase,
+                next_action=route_action,
+                route_action=route_action,
+                reason=result.reason,
+            )
         self.hub.publish(
-            "goal_plan_proposed", status=response["status"],
-            review_required=True, execution_started=False,
-            classification=result.classification,
-            model=result.model, response_sha256=result.response_sha256,
+            "goal_plan_proposed", **event_fields,
         )
         return response
 
