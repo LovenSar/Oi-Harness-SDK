@@ -2743,6 +2743,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **夹具修正**　第一次探针因夹具缺少受信任的ContextHandoff而在工程师启动前返回`batch_start_failed`。补齐绑定Envelope哈希的稀疏交接后重新运行，得到本条5次有效结果。该失败属于夹具缺口，不计入有效批次统计。
 - **适用边界与未验证范围**　本批次证明真实SVIP下单工程师批次的入口配置持久化和工具闭环，不证明父进程在子任务完成与回执落盘之间被强杀时仍能恢复，也不证明Provider内部KV Cache迁移。
 
+### 2026-12-30　真实SVIP完整工程师调度与受控写入闭环
+
+定位　`_temp/real-svip-engineer-write-20261230-042503/summary.json` · `WebSubagentBridge.start_engineers` · 工程师Envelope工具/路径白名单
+
+- **实验条件**　使用当前SVIP环境运行DeepSeek父模型和Astra工程师，固定单一临时工作区、`result.txt`授权路径、`write_file`工具、`model_prompt.astra.authorization_first` Prompt profile和确定性文件内容。工程师最多2轮，父级和子任务预算均通过现有桥接路径传入。
+- **实测结果**　真实工程师回执为`completed`，2轮、2次模型尝试、1604 Token、1次授权工具调用，墙钟12.981秒，Hub记录53个事件。`result.txt`确实生成，内容与期望完全一致，`exact_match=true`，父控制面收到绑定回执。
+- **新增认识**　真实SVIP下，完整工程师调度入口可以把Prompt profile、Envelope授权、工具执行、文件验收和父级回执串成一个可复算闭环。文件内容和哈希验收独立于模型自述。
+- **适用边界与未验证范围**　本批次是单工程师、单文件、单次真实运行，不代表五次稳定率、多工程师写冲突、子进程在`runtime.run()`返回前被强杀后的恢复，也不提供Provider内部KV Cache迁移证据。
+
 ### 2026-12-30　工程师子进程终态证据标记缩小父进程强杀恢复窗口
 
 定位　`harness/src/oi_core/storage/_core.py`、`harness/src/oi_core/storage/engineer_batches.py`、`harness/tools/web_chat/process_subagent.py`、`harness/tools/web_chat/subagents.py`、`harness/tools/web_chat/server.py` · `harness/verification/tests/test_engineer_terminal_marker.py`
