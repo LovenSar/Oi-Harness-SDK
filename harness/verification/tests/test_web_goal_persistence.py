@@ -63,6 +63,22 @@ class WebGoalPersistenceTests(unittest.TestCase):
                 _wait_idle(first)
                 goal_path = workspace / "journal" / "goal.json"
                 self.assertTrue(goal_path.is_file())
+                durable_goal = json.loads(
+                    (workspace / "journal" / "goal-state.json").read_text(encoding="utf-8")
+                )
+                projection = json.loads(goal_path.read_text(encoding="utf-8"))
+                goal_id = durable_goal["goal_id"]
+                request_id = f"web-goal-request:{first.session_id}:{goal_id}"
+                task = first.store.task_by_request(first.session_id, request_id)
+                self.assertIsNotNone(task)
+                self.assertTrue(durable_goal["checkpoint_ref"])
+                self.assertEqual(
+                    projection["goal"]["checkpoint_ref"],
+                    durable_goal["checkpoint_ref"],
+                )
+                self.assertEqual(
+                    task["checkpoint_ref"], durable_goal["checkpoint_ref"]
+                )
                 self.assertNotIn("RAW_TOOL_OUTPUT", goal_path.read_text(encoding="utf-8"))
             finally:
                 first.close()
@@ -73,7 +89,22 @@ class WebGoalPersistenceTests(unittest.TestCase):
                 self.assertIsNotNone(goal)
                 self.assertEqual(goal["objective"], "persist goal")
                 self.assertEqual(goal["status"], "paused")
+                self.assertNotEqual(goal["status"], "needs_reconciliation")
                 self.assertEqual(goal["next_action"], "verify")
+                projection = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )
+                durable_goal = json.loads(
+                    (workspace / "journal" / "goal-state.json").read_text(encoding="utf-8")
+                )
+                task = second.store.task_by_request(second.session_id, request_id)
+                self.assertIsNotNone(task)
+                self.assertTrue(goal["checkpoint_ref"])
+                self.assertEqual(
+                    goal["checkpoint_ref"], projection["goal"]["checkpoint_ref"]
+                )
+                self.assertEqual(goal["checkpoint_ref"], durable_goal["checkpoint_ref"])
+                self.assertEqual(goal["checkpoint_ref"], task["checkpoint_ref"])
             finally:
                 second.close()
 
@@ -388,6 +419,86 @@ class WebGoalPersistenceTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_restart_reconciles_checkpoint_ref_mismatch_after_sqlite_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            goal_id = "goal-checkpoint-binding-mismatch"
+            task_id = "checkpoint-bound-task"
+            request_id = f"web-goal-request:web-chat:{goal_id}"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": goal_id,
+                    "objective": "reject stale checkpoint binding",
+                    "acceptance": "checkpoint binding must reconcile before recovery",
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 2,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-old",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-old",
+                    "reason": "in_progress",
+                    "can_resume": False,
+                    "execution": None,
+                    "task_id": task_id,
+                    "task_status": "running",
+                    "task_generation": 2,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="running", checkpoint_ref="cp-new",
+                )
+                first.store.renew_task_generation(task_id, status="running")
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 2,
+                    "reason": "in_progress",
+                    "checkpoint_ref": "cp-old",
+                    "task_id": task_id,
+                    "task_generation": 2,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(
+                workspace, adapter=resumed_model, executor=_Executor()
+            )
+            try:
+                goal = second.goal_snapshot()["goal"]
+                task = second.store.task_by_request(second.session_id, request_id)
+                self.assertEqual(goal["status"], "needs_reconciliation")
+                self.assertEqual(goal["reason"], "checkpoint_ref_mismatch")
+                self.assertEqual(resumed_model.calls, 0)
+                self.assertFalse(second.busy)
+                self.assertEqual(goal["checkpoint_ref"], "cp-old")
+                self.assertEqual(goal["task_id"], task_id)
+                self.assertEqual(goal["task_generation"], 2)
+                self.assertEqual(goal["task_status"], "running")
+                self.assertIsNotNone(task)
+                self.assertEqual(task["generation"], 2)
+                self.assertEqual(task["status"], "running")
+                self.assertEqual(task["checkpoint_ref"], "cp-new")
+            finally:
+                second.close()
+
     def test_restart_accepts_budget_status_alias(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Path(root)
@@ -405,7 +516,7 @@ class WebGoalPersistenceTests(unittest.TestCase):
                     "next_action": "revise_budget",
                     "beat_count": 5,
                     "generation": 1,
-                    "checkpoint_ref": "cp-budget-projection",
+                    "checkpoint_ref": "cp-budget-durable",
                     "evidence_refs": [],
                     "owner": "advisor",
                     "run_id": "run-budget",
@@ -480,7 +591,7 @@ class WebGoalPersistenceTests(unittest.TestCase):
                     "next_action": "",
                     "beat_count": 3,
                     "generation": 1,
-                    "checkpoint_ref": "cp-projection",
+                    "checkpoint_ref": "cp-durable",
                     "evidence_refs": [],
                     "owner": "advisor",
                     "run_id": "run-old",
@@ -555,7 +666,7 @@ class WebGoalPersistenceTests(unittest.TestCase):
                     "next_action": "model_run",
                     "beat_count": 2,
                     "generation": 1,
-                    "checkpoint_ref": "cp-running",
+                    "checkpoint_ref": "cp-completed",
                     "evidence_refs": [],
                     "owner": "advisor",
                     "run_id": "run-old",

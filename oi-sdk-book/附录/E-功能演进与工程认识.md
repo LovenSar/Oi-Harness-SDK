@@ -2416,3 +2416,24 @@ B 为当前路径：同一直接调用在 projection 阶段被拒绝，批次保
 - **A/B消融证据**　A 为原顺序，20 次重复中可复现 1 次 `starting`；B 为同锁临界区，目标用例 20/20 通过。这是时序稳定性证据，不是性能收益。
 - **当前验证结果**　完整 `test_web_chat_goal_svip.py` 为 `100 passed, 45 subtests passed`；EventHub/SSE 定向为 `13 passed, 98 deselected`；`test_web_goal_persistence.py` 为 `10 passed`；`arch_guard` 为 `7 rules passed (ratcheted debt 22/22)`；`compileall` 退出码为 `0`；`git diff --check` 通过。
 - **未验证范围**　未验证真实 SVIP、多进程同时写 Goal JSON 与 SQLite 的跨文件原子性、生产部署和自动 handoff 长程稳定性。
+
+### 2026-12-29　Web Goal checkpoint_ref 三方绑定恢复门禁
+
+定位　`harness/tools/web_chat/server.py` 的 `_reconcile_goal_projection` · [Web Goal 持久化回归](../../harness/verification/tests/test_web_goal_persistence.py)
+
+- **原始问题**　恢复校验已经比较 projection、`goal-state.json` 和 SQLite task 的 `task_id`、generation、status，但没有比较 `checkpoint_ref`。
+因此，SQLite task 先提交 `cp-new`，而 Goal JSON 与 UI projection 仍为 `cp-old` 时，重启会继续走 `recovery_required`，把未证明的旧 checkpoint 留在可恢复投影中。
+- **原有认识**　同一 generation/status 足以证明 task 绑定，checkpoint 只需在恢复时从 Goal 快照覆盖 UI。
+这个判断忽略了 checkpoint 是 task 恢复位置的一部分，三方状态可以在进程崩溃窗口内分叉。
+- **新增认识**　checkpoint 也必须作为同一 task 绑定的一部分校验。
+`None`、缺失和空字符串规范化为空串；非字符串或超过既有 1024 字符边界的值按 invalid 处理；SQLite task 存在时，projection、`goal-state.json` 和 task 的规范化值必须完全一致。
+没有 SQLite task 的旧快照不因空值绑定而无条件失败，任务没有 checkpoint 时三方空串继续兼容。
+- **设计决策与取舍**　复用 `oi_core.goal` 已有的 `_MAX_EVIDENCE_REF_LENGTH` 和现有 `_reconcile_goal_projection` 门禁，只增加局部规范化、比较和短 reason；`checkpoint_ref_invalid` 或 `checkpoint_ref_mismatch` 直接进入 `needs_reconciliation` 并禁止自动 resume。
+不新增状态机、账本、锁、公开接口或第二套恢复协议；已有 task_id、generation、status、低 beat、grade、contract 缺失和 budget alias 判定保持原路径与优先级。
+为保持这些既有语义，相关离线夹具改为在非 checkpoint 专项场景下使用三方一致的 checkpoint。
+- **生产结果链补齐**　`DurableGoalRunner._result()` 复用 `controller._require_state().checkpoint_ref` 返回 authoritative checkpoint，`ChatSession._goal_runner_finished()` 因而把同一值写入 `goal.json`。正常 `goal_action → close → 新 ChatSession` 路径现在能保持 projection、`goal-state.json` 与 SQLite task 三方一致，Goal 继续为 `paused`，不进入 `needs_reconciliation`。
+- **A/B 消融证据**　A 为修复前路径：projection 与 Goal JSON 为 `cp-old`、SQLite task 为 `cp-new` 且 generation/status 相同时，恢复不会发现 checkpoint 分叉，可能继续产生 `recovery_required`。
+B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconciliation`、`reason=checkpoint_ref_mismatch`，模型调用次数为 0；Goal 与 SQLite task 的 generation=2、status=`running` 仍保持绑定，SQLite task 继续保留 `cp-new`，Goal 投影不自动采纳它。
+- **定向验证结果**　`python -m pytest -q harness/verification/tests/test_web_goal_persistence.py --disable-warnings`：11 passed；`python -m py_compile harness/tools/web_chat/server.py harness/verification/tests/test_web_goal_persistence.py`：通过；`git diff --check`：通过。
+- **适用边界与未验证范围**　本条覆盖同一 session、同一 goal_id、同一 `task_by_request` 映射下的离线重启恢复与 checkpoint 绑定。
+未验证真实 SVIP/provider 请求、生产服务稳定性、多个进程同时写入，以及 Goal JSON 与 SQLite 之间的跨文件原子性和崩溃交错；这些边界仍不能由本地夹具推断。

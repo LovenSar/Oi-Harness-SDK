@@ -1135,6 +1135,7 @@ class DurableGoalRunner:
 
     def _result(self, outcome: Mapping[str, Any] | None = None,
                 *, task_status: str | None = None) -> dict[str, Any]:
+        state = self.controller._require_state()
         result = self.controller._result()
         outcome = outcome or {}
         task_id = outcome.get("task_id") or self.task_id
@@ -1150,6 +1151,7 @@ class DurableGoalRunner:
             "task_id": task_id,
             "generation": generation,
             "task_status": status,
+            "checkpoint_ref": state.checkpoint_ref,
         })
         if self._reconciliation_evidence is not None:
             result["reconciliation_evidence"] = dict(self._reconciliation_evidence)

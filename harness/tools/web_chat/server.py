@@ -50,6 +50,7 @@ from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import (
     GoalContractBundle, GoalContractBundleSet, GoalController, GoalSpec,
+    _MAX_EVIDENCE_REF_LENGTH,
 )
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
@@ -1202,6 +1203,23 @@ class ChatSession:
         durable_generation_value = normalize_generation(durable_generation_raw)
         task_generation_raw = task.get("generation") if task is not None else None
         task_generation = normalize_generation(task_generation_raw)
+
+        def normalize_checkpoint_ref(value: Any) -> tuple[str, bool]:
+            if value is None:
+                return "", True
+            if not isinstance(value, str) or len(value) > _MAX_EVIDENCE_REF_LENGTH:
+                return "", False
+            return value, True
+
+        projection_checkpoint_ref, projection_checkpoint_valid = (
+            normalize_checkpoint_ref(source.get("checkpoint_ref"))
+        )
+        durable_checkpoint_ref, durable_checkpoint_valid = (
+            normalize_checkpoint_ref(payload.get("checkpoint_ref"))
+        )
+        task_checkpoint_ref, task_checkpoint_valid = normalize_checkpoint_ref(
+            task.get("checkpoint_ref") if task is not None else None
+        )
         status_conflict = projection_status_for_validation != durable_status
         terminal_conflict = (
             (projection_status_for_validation in _GOAL_TERMINAL_STATUSES)
@@ -1270,6 +1288,17 @@ class ChatSession:
               or projection_generation_raw is not None
               or durable_generation_raw is not None):
             reconciliation_reason = reconciliation_reason or "task_binding_unproven"
+        if not (projection_checkpoint_valid
+                and durable_checkpoint_valid
+                and task_checkpoint_valid):
+            reconciliation_reason = reconciliation_reason or "checkpoint_ref_invalid"
+        elif (task is not None
+              and len({
+                  projection_checkpoint_ref,
+                  durable_checkpoint_ref,
+                  task_checkpoint_ref,
+              }) > 1):
+            reconciliation_reason = reconciliation_reason or "checkpoint_ref_mismatch"
         if reconciliation_reason:
             self._goal_projection_conflict = reconciliation_reason
         if (durable_beat < current_beat
@@ -1316,9 +1345,10 @@ class ChatSession:
                         can_resume=can_resume,
                     )
             self._goal["beat_count"] = durable_beat
-            checkpoint_ref = payload.get("checkpoint_ref")
-            if isinstance(checkpoint_ref, str):
-                self._goal["checkpoint_ref"] = checkpoint_ref
+            if durable_checkpoint_valid:
+                self._goal["checkpoint_ref"] = durable_checkpoint_ref
+            elif not projection_checkpoint_valid:
+                self._goal["checkpoint_ref"] = ""
             task_id = payload.get("task_id") or (task or {}).get("task_id")
             if isinstance(task_id, str):
                 self._goal["task_id"] = task_id
