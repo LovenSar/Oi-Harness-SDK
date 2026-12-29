@@ -2831,6 +2831,12 @@ class GoalWebContractTests(unittest.TestCase):
                 clear=True):
             session = ChatSession(
                 Path(tmp), adapter=None, use_journal=True, defer_catalog=True)
+            original_wait = session.hub.wait
+
+            def bounded_wait(cursor, timeout=15.0):
+                return original_wait(cursor, min(float(timeout), 0.1))
+
+            session.hub.wait = bounded_wait
             server = serve(session, "127.0.0.1", 0)
             thread = threading.Thread(
                 target=server.serve_forever,
@@ -2853,11 +2859,15 @@ class GoalWebContractTests(unittest.TestCase):
                     rejected["error_code"], "svip_configuration_required")
                 self.assertIsNone(session.goal_snapshot()["goal"])
 
-                response = urllib.request.urlopen(
-                    base + "/api/goal/events?cursor="
-                    + urllib.parse.quote(cursor),
-                    timeout=5,
-                )
+                try:
+                    response = urllib.request.urlopen(
+                        base + "/api/goal/events?cursor="
+                        + urllib.parse.quote(cursor),
+                        timeout=5,
+                    )
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    raise
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.headers.get_content_type(),
                                  "text/event-stream")
@@ -2880,14 +2890,12 @@ class GoalWebContractTests(unittest.TestCase):
                 for credential in credentials:
                     self.assertNotIn(credential, public_event)
             finally:
-                if response is not None:
-                    response.close()
-                    # 客户端关闭 response 后唤醒 SSE handler；该非 Goal 事件会被此流过滤。
-                    session.hub.publish("state", cleanup=True)
-                server.shutdown()
-                server.server_close()
-                thread.join(timeout=5)
                 try:
+                    if response is not None:
+                        response.close()
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=5)
                     self.assertFalse(thread.is_alive())
                 finally:
                     session.close()
