@@ -2228,8 +2228,10 @@ class ChatSession:
                         status="starting",
                     )
                 except Exception:
-                    return self._goal_error("engineer batch could not start",
-                                            "batch_start_failed")
+                    result = self._goal_error(
+                        "engineer batch could not start", "batch_start_failed")
+                    result["batch_id"] = batch_id
+                    return result
             try:
                 futures = tuple(self.subagent_bridge.start_engineers(
                     envelopes,
@@ -2277,16 +2279,68 @@ class ChatSession:
                         expected_status="starting",
                     )
                 except Exception:
+                    rollback_ok, rollback_children = (
+                        self._cancel_started_engineer_children(children))
+                    rollback_status = "failed" if rollback_ok else "recovery_required"
+                    rollback_recorded = False
                     try:
                         self.store.update_engineer_batch(
-                            self.session_id, batch_id, "failed",
-                            outcome={"error_code": "batch_ledger_update_failed"},
+                            self.session_id, batch_id, rollback_status,
+                            children=rollback_children,
+                            outcome={
+                                "error_code": "batch_ledger_update_failed",
+                                "rollback": (
+                                    "children_settled"
+                                    if rollback_ok else "reconciliation_required"
+                                ),
+                            },
                             expected_status="starting",
                         )
+                        rollback_recorded = True
                     except Exception:
                         pass
-                    return self._goal_error("engineer batch could not start",
-                                            "batch_start_failed")
+                    if not (rollback_ok and rollback_recorded):
+                        reason = (
+                            "engineer batch ledger update failed after child launch; "
+                            "reconciliation is required"
+                        )
+                        self.cancel_event.set()
+                        with self.lock:
+                            if self._goal is not None:
+                                self._goal.update(
+                                    status="needs_reconciliation",
+                                    phase="reconciliation",
+                                    next_action="reconcile_engineer_batch",
+                                    can_resume=False,
+                                    reason=reason,
+                                )
+                                self._persist_goal_locked()
+                                goal = self._goal_copy_locked()
+                            else:
+                                goal = None
+                        if goal is not None:
+                            self._publish_goal_state()
+                            self.hub.publish(
+                                "needs_reconciliation",
+                                goal=goal,
+                                batch_id=batch_id,
+                                children=rollback_children,
+                                reason=reason,
+                                recovery_blocked="batch_start_ledger_failure",
+                                session_id=self.session_id,
+                            )
+                        result = self._goal_result(
+                            False,
+                            error=reason,
+                            error_code="batch_reconciliation_required",
+                            batch_id=batch_id,
+                        )
+                        result["engineer_batches"] = self._engineer_batches_projection()
+                        return result
+                    result = self._goal_error(
+                        "engineer batch could not start", "batch_start_failed")
+                    result["batch_id"] = batch_id
+                    return result
         durability = (
             "sqlite_batch_metadata" if self.store is not None else "parent_run_only"
         )
@@ -2320,6 +2374,42 @@ class ChatSession:
         self._start_engineer_batch_monitor(
             result["batch_id"], active_run_id, futures)
         return result
+
+    def _cancel_started_engineer_children(
+            self, children: list[dict[str, Any]]) -> tuple[bool, list[dict[str, Any]]]:
+        cancel = getattr(self.subagent_bridge, "cancel", None)
+        result_method = getattr(self.subagent_bridge, "result", None)
+        if not callable(cancel) or not callable(result_method):
+            return False, [
+                {**child, "status": "needs_reconciliation"}
+                for child in children
+            ]
+        terminal_statuses = {"completed", "failed", "cancelled", "timed_out", "killed"}
+        projected: list[dict[str, Any]] = []
+        settled = True
+        for child in children:
+            child_id = str(child.get("child_id") or "").strip()
+            if not child_id:
+                settled = False
+                projected.append({**child, "status": "needs_reconciliation"})
+                continue
+            try:
+                if child.get("status") != "completed":
+                    cancel(child_id)
+                observed = result_method(child_id)
+                observed_status = (
+                    observed[0] if isinstance(observed, (tuple, list))
+                    and observed else ""
+                )
+                if observed_status not in terminal_statuses:
+                    settled = False
+                    projected.append({**child, "status": "needs_reconciliation"})
+                    continue
+                projected.append({**child, "status": observed_status})
+            except Exception:
+                settled = False
+                projected.append({**child, "status": "needs_reconciliation"})
+        return settled, projected
 
     def _start_engineer_batch_monitor(
             self, batch_id: str, parent_run_id: str,

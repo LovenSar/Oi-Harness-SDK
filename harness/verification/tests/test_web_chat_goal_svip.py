@@ -5190,6 +5190,108 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_start_engineer_batch_rolls_back_children_when_running_ledger_update_fails(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-running-ledger-retry", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+
+                class _RollbackBridge(_BatchBridge):
+                    def __init__(self):
+                        super().__init__()
+                        self.cancelled = []
+
+                    def cancel(self, child_id):
+                        self.cancelled.append(child_id)
+                        return False
+
+                    def result(self, child_id):
+                        return "cancelled", None, ""
+
+                bridge = _RollbackBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                original_update = session.store.update_engineer_batch
+                calls = 0
+
+                def fail_once(*args, **kwargs):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1:
+                        raise RuntimeError("database locked")
+                    return original_update(*args, **kwargs)
+
+                with patch.object(session.store, "update_engineer_batch",
+                                  side_effect=fail_once):
+                    rejected = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [bundle.engineer_envelope.task_id],
+                    })
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"], "batch_start_failed")
+                self.assertEqual(bridge.cancelled, ["child-1"])
+                stored = session.store.get_engineer_batch(rejected.get("batch_id"))
+                self.assertEqual(stored["status"], "failed")
+                self.assertEqual(stored["children"][0]["status"], "cancelled")
+                self.assertFalse(session.cancel_event.is_set())
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_enters_reconciliation_when_rollback_cannot_be_recorded(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-running-ledger-unknown", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+
+                class _UnsettledBridge(_BatchBridge):
+                    def cancel(self, child_id):
+                        return True
+
+                    def result(self, child_id):
+                        return "running", None, ""
+
+                bridge = _UnsettledBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                with patch.object(
+                        session.store, "update_engineer_batch",
+                        side_effect=RuntimeError("database locked")):
+                    rejected = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [bundle.engineer_envelope.task_id],
+                    })
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(
+                    rejected["error_code"], "batch_reconciliation_required")
+                self.assertEqual(
+                    rejected["goal"]["status"], "needs_reconciliation")
+                self.assertEqual(
+                    rejected["goal"]["next_action"],
+                    "reconcile_engineer_batch")
+                self.assertTrue(session.cancel_event.is_set())
+                event = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "needs_reconciliation")
+                self.assertEqual(
+                    event["recovery_blocked"], "batch_start_ledger_failure")
+                self.assertEqual(
+                    session.store.get_engineer_batch(rejected["batch_id"])["status"],
+                    "starting")
+            finally:
+                session.close()
+
     def test_start_engineer_batch_rejects_goal_and_parent_binding_errors_before_start(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
