@@ -2516,3 +2516,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实 SVIP 烟雾证据**　沿用现有环境变量白名单加载路径，固定模型 `deepseek-v4.1-flash-1214` 发起一次无工具短文本请求。请求完成，输入Token `37`、输出Token `12`、总计 `49`、墙钟 `5.164s`；原始摘要仅保留状态、用量和响应哈希，位于 `_temp/real-svip-token-budget-20261229-222922/summary.json`，未保存凭据或响应正文。这只证明改动后适配器连通，不把真实请求当成超额机制证明。
 - **保留理由**　这是单一收口缺口的最小修复，既不修改请求预留，也不静默削减真实账面，不改变旧的 attempt 耗尽完成优先级或恰好达到 Token 上限的兼容行为。
 - **适用边界与未验证范围**　本次证明本地 fake provider 和 Durable Goal 夹具不能再把严格超额伪装成完成。尚未用真实 SVIP 让提供商故意忽略输出上限，也未覆盖流式中途超额、并发子预算回冲、网络断线后账单补报、进程硬杀和 Goal JSON/SQLite 跨文件事务原子性。
+
+### 2026-12-29　当前HEAD真实SVIP顾问到Astra工程师阶段烟雾
+
+定位　当前HEAD的Web Goal顾问计划、审批、稀疏ContextHandoff和真实工程师启动链 · `_temp/real-svip-current-advisor-engineer-pilot-20261229-225108/summary.normalized.json` · 对应Journal事件文件
+
+- **原始问题**　已有真实SVIP批次证明过顾问计划和工程师Prompt profile，但在Token收口、双进程恢复互斥和当前HEAD合并后，仍需要确认同一条链可以把DeepSeek顾问的已批准切片交给Astra，而不把完整Goal历史注入工程师。
+- **实验条件**　固定只读任务只允许`read_file`访问`workspace/seed.txt`，禁止写文件和读取其他路径。顾问使用`deepseek-v4.1-flash-1214`与`model_prompt.deepseek.structured` v2，模板哈希为`6d13c9609b1d72967be10c23522a44eb36bb9e2e0641a8a86a444fae33c3b6a5`。工程师使用`gpt-6.3-astra`与`model_prompt.astra.authorization_first` v1，模板哈希为`c7c960be119d3d7c131cc56e48c65dc4074cf74bf8b36fd1e13910492457064a`。凭据只从`SVIP_*`环境变量加载。
+- **新增认识**　当前链路在真实请求中完成了顾问计划`accepted`、`approve_plan`、`start`和Astra工程师运行。顾问消耗输入797、输出1391 Token，耗时10.922秒。Astra工程师消耗输入1932、输出218、总计2150 Token，模型耗时10.115秒。OI Journal共有251个事件，序号从3到253严格递增，包含`model_started` 2次、`model_completed` 2次、`tool_call_ready` 1次和`tool_completed` 1次。
+- **交接证据**　Goal持久化了`source_model=deepseek-v4.1-flash-1214`、`target_model=gpt-6.3-astra`和`handoff_mode=sparse_projection`。工程师只收到已批准`EngineerTaskEnvelope`、路径和工具白名单、Binary Rubric以及ContextHandoff摘要哈希，没有回放顾问完整会话。
+- **夹具消融证据**　A为错误夹具，禁止项没有按合同排序时在模型请求前返回`invalid_plan_request`，以及审批夹具漏传`response_sha256`时返回`proposal_binding_mismatch`，两者均没有进入工程师。B为修正后的同一任务和同一模型链，顾问和审批通过，真实Astra完成一次授权工具调用。该对照只证明夹具契约被正确执行，不作为模型能力或成功率收益结论。
+- **当前状态**　因为本次通用Web会话没有注入确定性`goal_verifier`，Goal按设计停在`paused/verification/awaiting_verification`，没有把模型文本自述写成完成或BinaryGrade。这是验证器缺失边界，不是工程师越权或Prompt profile失效。
+- **适用边界与未验证范围**　本条是当前HEAD的一次真实SVIP阶段烟雾证据，不能替代已有五次批次统计，也不能写成完整Goal完成率。尚未覆盖当前HEAD下Astra五次重复、写工具、并行工程师、Provider内部KV Cache迁移、断线恢复或确定性验证器接入。Provider缓存句柄仍为空，当前只验证OI的稀疏投影与回放边界。
