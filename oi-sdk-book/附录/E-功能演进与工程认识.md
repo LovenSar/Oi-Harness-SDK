@@ -2249,3 +2249,14 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **设计决策**　复用现有 `README.md`、`harness/docs/OBSERVABILITY.md`、`harness/docs/SKILL_OBSERVABILITY.md`、Web README 和第11章作为单一文档链，增加字段、单位、公式、证据位置、示例和实现状态；不新建重复文档，不改后端事件协议。
 - **消融证据**　A 为只保留原有叙述，无法从入口定位量化字段，也无法区分已实现与实验性口径。B 为本次文档增量，链接检查无缺失，`git diff --check` 通过，`arch_guard.py --json` 通过，Skill/Web定向回归为 `15 passed`。B 只证明文档可复核和现有实现未被破坏，不证明任何模型效果提升。
 - **适用边界**　本条没有新增运行时字段、前端系数卡片或真实SVIP统计；`context_sparsity_ratio` 和 `intent_coefficient` 仍需后续在统一事件投影后再做运行时接入与真实任务验证。不同 Prompt profile 必须继续记录 `prompt_id`、版本和模板哈希，不能直接横比。
+
+### 2026-12-29　Web工程师子代理是否真正使用已绑定 Prompt profile
+
+定位　[Web子代理桥接](../../harness/tools/web_chat/subagents.py) · [定向回归](../../harness/verification/tests/test_subagent_async_bridge.py)
+
+- **原始问题**　工程师请求虽然把 `prompt_profile` 放进 metadata 和事件，但 Web 子进程实际仍只收到 `SUBAGENT_INSTRUCTION`，已绑定的工程师模板没有进入 `system_prompt`。
+- **新增认识**　工程师模板注入必须在子进程 worker 构造前完成严格身份、任务类型、resolver、非空模板、UTF-8 SHA-256 和实际 child adapter 模型校验；普通子代理继续沿用父会话的既有提示装配。
+- **复用与位置取舍**　复用 `oi_core.contracts.PromptProfile.from_dict`、`session.prompt_profile_resolver` 和 `prompt_profiles.sha256_utf8`，只在 Web 子代理桥接增加校验与拼接，不新建 profile 注册表，也不把父会话全局提示带入工程师子进程。
+- **设计决策**　工程师 profile 通过后，`system_prompt` 固定为“profile 模板 + 换行 + `SUBAGENT_INSTRUCTION`”；缺 resolver、空模板、哈希错误、任务类型不符或模型不符均在 `ProcessWorkerRuntime` 构造前失败。
+- **A/B消融证据**　A 为旧路径：工程师子进程的 `system_prompt` 不含 profile 模板。B 为当前路径：真实 SHA-256 模板注入回归通过，缺 resolver、哈希错误和模型不匹配均未创建 worker；`python -m pytest -q harness/verification/tests/test_subagent_async_bridge.py --disable-warnings --maxfail=1` 为 `29 passed, 9 subtests passed`。
+- **适用边界**　本次只覆盖 Web 桥接的离线构造和定向失败门，未验证真实供应商请求、真实多工程师批次、跨进程恢复或模板注册内容变化；普通子代理路径保持现有行为。

@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import RunResult, RunStatus, ToolCall
+from oi_core.contracts import PromptProfile, RunResult, RunStatus, ToolCall
 from oi_core.tasks.subagent import (
     ChildRuntime, ParentResources, SealedJournal, SubagentRequest,
 )
@@ -24,6 +24,12 @@ from harness.tools.local_chat_subagent import SubagentBridge
 from harness.tools.web_chat.server import ChatSession
 from harness.tools.web_chat.subagents import (
     SUBAGENT_INSTRUCTION, WebSubagentBridge, _trusted_engineer_target_model,
+)
+from harness.tools.web_chat.prompt_profiles import (
+    PromptProfileModelMismatchError,
+    PromptProfileResolverMissingError,
+    PromptTemplateHashMismatchError,
+    sha256_utf8,
 )
 from harness.tools.web_chat.tools import WebToolExecutor
 
@@ -633,6 +639,107 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         self.assertIn(SUBAGENT_INSTRUCTION, trusted_prompt)
         self.assertIn("GLOBAL_SECRET", ordinary_prompt)
         child_system_prompt.assert_called_once_with(SUBAGENT_INSTRUCTION)
+
+    def test_web_engineer_prompt_profile_is_injected_into_child_system_prompt(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        template = "ENGINEER_TEMPLATE\nOnly execute the authorized slice."
+        profile = PromptProfile(
+            prompt_id="test.engineer",
+            prompt_version="1",
+            model_id="prompt-test",
+            task_types=("goal_engineer",),
+            template_sha256=sha256_utf8(template),
+        )
+        session = SimpleNamespace(
+            session_id="web-session", hub=_Hub(), store=None,
+            lock=threading.Lock(), cancel_event=threading.Event(),
+            child_system_prompt=lambda instruction: f"GLOBAL_SECRET::{instruction}",
+            prompt_profile_resolver=lambda value: template,
+            new_child_adapter=lambda: OpenAIChatAdapter(
+                base_url="http://127.0.0.1:1/v1", model="prompt-test",
+                api_key="", stream=False),
+            active_run_id="parent-run", workspace="work",
+            subagent_max_turns=8, context_window=32000,
+            compact_budget=16000, reasoning_effort="", capabilities=None,
+            policy=SimpleNamespace(version="1"),
+        )
+        bridge = WebSubagentBridge(session, tool_specs={}, executor=None,
+                                   max_children=1)
+        captured = {}
+
+        def capture(self, spec, **kwargs):
+            captured.update(spec.payload)
+
+        request = SubagentRequest(
+            task="trusted work", role="engineer",
+            metadata={"envelope_hash": "bound-envelope",
+                      "prompt_profile": profile.to_dict()},
+        )
+        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+            bridge._build_child(
+                RequestAttemptBudget(None, None), "profile-child", request)
+
+        system_prompt = captured["system_prompt"]
+        self.assertTrue(system_prompt.startswith(template + "\n"))
+        self.assertIn(SUBAGENT_INSTRUCTION, system_prompt)
+        self.assertNotIn("GLOBAL_SECRET", system_prompt)
+
+    def test_web_engineer_prompt_profile_validation_precedes_worker_creation(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        template = "ENGINEER_TEMPLATE\nOnly execute the authorized slice."
+        profile = PromptProfile(
+            prompt_id="test.engineer",
+            prompt_version="1",
+            model_id="prompt-test",
+            task_types=("goal_engineer",),
+            template_sha256=sha256_utf8(template),
+        )
+
+        def make_session(model, resolver_marker):
+            values = {
+                "session_id": "web-session", "hub": _Hub(), "store": None,
+                "lock": threading.Lock(),
+                "cancel_event": threading.Event(),
+                "child_system_prompt": lambda instruction: instruction,
+                "new_child_adapter": lambda: OpenAIChatAdapter(
+                    base_url="http://127.0.0.1:1/v1", model=model,
+                    api_key="", stream=False),
+                "active_run_id": "parent-run", "workspace": "work",
+                "subagent_max_turns": 8, "context_window": 32000,
+                "compact_budget": 16000, "reasoning_effort": "",
+                "capabilities": None, "policy": SimpleNamespace(version="1"),
+            }
+            if resolver_marker is not None:
+                values["prompt_profile_resolver"] = resolver_marker
+            return SimpleNamespace(**values)
+
+        cases = (
+            ("missing resolver", "prompt-test", None,
+             PromptProfileResolverMissingError),
+            ("hash mismatch", "prompt-test", lambda value: template + "tampered",
+             PromptTemplateHashMismatchError),
+            ("model mismatch", "other-model", lambda value: template,
+             PromptProfileModelMismatchError),
+        )
+        request = SubagentRequest(
+            task="trusted work", role="engineer",
+            metadata={"prompt_profile": profile.to_dict()},
+        )
+        for label, model, resolver, error_type in cases:
+            with self.subTest(label=label):
+                bridge = WebSubagentBridge(
+                    make_session(model, resolver), tool_specs={}, executor=None,
+                    max_children=1)
+                with mock.patch.object(
+                        ProcessWorkerRuntime, "__init__",
+                        side_effect=AssertionError("worker must not be created")) as init:
+                    with self.assertRaises(error_type):
+                        bridge._build_child(
+                            RequestAttemptBudget(None, None),
+                            f"profile-child-{label}", request)
+                init.assert_not_called()
 
     def test_web_engineer_allowlist_filters_worker_tool_specs(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter

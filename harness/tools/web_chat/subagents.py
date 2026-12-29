@@ -12,7 +12,7 @@ import threading
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
-from oi_core.contracts import RuntimeEvent, ToolResult
+from oi_core.contracts import PromptProfile, RuntimeEvent, ToolResult
 from oi_core.engineer_envelope import EngineerTaskEnvelope, engineer_subagent_request
 from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
@@ -29,6 +29,14 @@ from ..subagent_process_broker import ParentSubagentBroker
 from ..subagent_tools import child_tool_specs
 from .anthropic_adapter import AnthropicMessagesAdapter
 from .model import OpenAIChatAdapter
+from .prompt_profiles import (
+    EmptyPromptTemplateError,
+    PromptProfileModelMismatchError,
+    PromptProfileResolverMissingError,
+    PromptProfileTaskTypeError,
+    PromptTemplateHashMismatchError,
+    sha256_utf8,
+)
 
 SUBAGENT_INSTRUCTION = """
 You are a sub-agent. You run in an isolated worker with your own conversation and
@@ -134,6 +142,48 @@ def _trusted_engineer_target_model(session: Any,
         if profile_model != target_model:
             raise ValueError("engineer prompt_profile model does not match handoff")
     return target_model or None
+
+
+def _request_engineer_prompt_profile(
+        request: SubagentRequest) -> PromptProfile | None:
+    """Parse an explicitly bound engineer profile without changing ordinary children."""
+    if request.role != "engineer" or not isinstance(request.metadata, Mapping):
+        return None
+    if "prompt_profile" not in request.metadata:
+        return None
+    return PromptProfile.from_dict(request.metadata["prompt_profile"])
+
+
+def _resolve_engineer_prompt_template(session: Any, profile: PromptProfile,
+                                      child_adapter: Any) -> str:
+    """Resolve and verify the exact template for one engineer child."""
+    if "goal_engineer" not in profile.task_types:
+        raise PromptProfileTaskTypeError(
+            "engineer prompt_profile task_types must include goal_engineer"
+        )
+    actual_model = getattr(child_adapter, "model", None)
+    if actual_model != profile.model_id:
+        raise PromptProfileModelMismatchError(
+            "engineer child adapter model does not match prompt_profile: "
+            f"{actual_model!r} != {profile.model_id!r}"
+        )
+    resolver = getattr(session, "prompt_profile_resolver", None)
+    resolve = (resolver if callable(resolver)
+               else getattr(resolver, "resolve", None))
+    if not callable(resolve):
+        raise PromptProfileResolverMissingError(
+            "engineer prompt_profile requires a callable resolver"
+        )
+    template = resolve(profile)
+    if not isinstance(template, str) or not template.strip():
+        raise EmptyPromptTemplateError(
+            f"prompt profile {profile.prompt_id} resolved to an empty template"
+        )
+    if sha256_utf8(template) != profile.template_sha256:
+        raise PromptTemplateHashMismatchError(
+            f"prompt profile {profile.prompt_id} resolved template hash mismatch"
+        )
+    return template
 
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
@@ -621,13 +671,14 @@ class WebSubagentBridge:
             if request.role == "engineer" and isinstance(metadata, Mapping)
             else None
         )
-        system_prompt = (
-            SUBAGENT_INSTRUCTION
-            if isinstance(envelope_hash, str) and envelope_hash
-            else session.child_system_prompt(SUBAGENT_INSTRUCTION)
-        )
-        messages = [{"role": "system", "content": system_prompt},
-                    {"role": "user", "content": request.task}]
+        engineer_profile = _request_engineer_prompt_profile(request)
+        system_prompt = None
+        if engineer_profile is None:
+            system_prompt = (
+                SUBAGENT_INSTRUCTION
+                if isinstance(envelope_hash, str) and envelope_hash
+                else session.child_system_prompt(SUBAGENT_INSTRUCTION)
+            )
         child_specs = _apply_engineer_tool_allowlist(
             child_tool_specs(self._tool_specs), request)
         target_model = _trusted_engineer_target_model(session, request)
@@ -643,6 +694,12 @@ class WebSubagentBridge:
         else:
             raise RuntimeError(
                 "Web child adapters must be reconstructible in a spawn worker")
+        if engineer_profile is not None:
+            template = _resolve_engineer_prompt_template(
+                session, engineer_profile, child_adapter)
+            system_prompt = f"{template}\n{SUBAGENT_INSTRUCTION}"
+        messages = [{"role": "system", "content": system_prompt},
+                    {"role": "user", "content": request.task}]
         if session.store is not None:
             try:
                 session.store.create_session(
