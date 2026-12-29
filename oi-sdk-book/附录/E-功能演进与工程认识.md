@@ -2437,3 +2437,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **定向验证结果**　`python -m pytest -q harness/verification/tests/test_web_goal_persistence.py --disable-warnings`：11 passed；`python -m py_compile harness/tools/web_chat/server.py harness/verification/tests/test_web_goal_persistence.py`：通过；`git diff --check`：通过。
 - **适用边界与未验证范围**　本条覆盖同一 session、同一 goal_id、同一 `task_by_request` 映射下的离线重启恢复与 checkpoint 绑定。
 未验证真实 SVIP/provider 请求、生产服务稳定性、多个进程同时写入，以及 Goal JSON 与 SQLite 之间的跨文件原子性和崩溃交错；这些边界仍不能由本地夹具推断。
+
+### 2026-12-29　Web Goal 配置缺失是否会回落旧默认 backbone
+
+- **原始问题**　`ChatSession(adapter=None)` 在 `SVIP_BASE_URL`、`SVIP_MODEL_NAME`、`SVIP_API_KEY` 缺失或 partial 时仍构造 `OpenAIChatAdapter`，Goal 可能静默请求旧 OpenCode 默认 backbone；普通 Web 聊天的兼容性要求又不能被一并收紧。
+- **原有认识**　`resolve_svip_config()` 已区分 `none`、`partial` 和完整 `svip`，且 `ProviderStore` 已有 active provider；此前只把这些信息用于适配器装配，没有把 Goal 真实运行的配置缺口当作能力缺口。
+- **新增认识**　Goal 启动还需要一扇与普通聊天分开的 provider 安全门。
+显式注入 adapter、显式非空 `base_url/model` 或 active 非 `default` 的 provider 都是可复现的自定义路径，应保持兼容；只有默认 active、无显式 provider 且 SVIP source 为 `none/partial` 时才应 fail closed，并在新建 Goal 前停止。
+- **设计决策**　在 `ChatSession` 复用已有 `_provider_source`、显式构造信息和 `ProviderStore.active` 增加无副作用 guard，并由 `_publish_goal_svip_blocked` 统一发布脱敏 `goal_start_blocked` 事件。`_goal_start` 和 `_start_durable_goal` 继续共用该 guard；`_goal_control` 的空闲 resume、`_goal_recover` 的 runner 入口和自动 `_resume_context_handoff` 均在改写状态或调用恢复/runner 前检查它。阻断时保留原 Goal 状态，错误码固定为 `svip_configuration_required` 或 `svip_configuration_incomplete`，公开文本只引用三个 SVIP 环境变量名，不新增状态机、账本或 provider 解析器。
+- **A/B 消融证据**　A 是旧默认回落基线：相同的 paused Goal 在 `resume` 或 `recover` 中会先改成 `resuming/recovering`，再把 SVIP 配置缺失降成 `start_refused` 或普通 refused 文本；自动 handoff 也只留下普通 refused reason，且没有统一的 `goal_start_blocked` 事件。B 是当前 guard：none/partial 的 paused Goal resume 与 recover 定向测试均返回对应 SVIP 错误码，状态保持不变，不调用 `recover_session`、runner 或模型，并各发布一次含 `CAPABILITY_GAP`、错误码、原因和 `session_id` 的脱敏事件；自动 handoff 测试同样保持 paused 并保留错误码，显式 provider、注入 adapter 和完整 `svip` 路径继续放行。
+- **适用边界与未验证范围**　本条证明离线替身下 Goal start、resume、recover 和自动 handoff 在配置缺失时不再发起旧默认请求；不证明真实 SVIP 端点可用，不覆盖真实网络、供应商回执、端点鉴权、生产部署稳定性、直接 `/api/session/recover` 通用恢复入口或长程 Goal 成功率。

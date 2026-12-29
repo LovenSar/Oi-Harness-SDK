@@ -211,7 +211,7 @@ STATE_EVENT_LIMIT = 200
 # Tool outputs dominate a preview; the journal keeps the full text.
 STATE_TOOL_PREVIEW_CHARS = 400
 GOAL_EVENT_KINDS = frozenset({
-    "goal_state", "goal_checkpoint", "model_takeover", "model_resume",
+    "goal_state", "goal_checkpoint", "goal_start_blocked", "model_takeover", "model_resume",
     "goal_recovery", "model_refusal", "provider_content_filter",
     "incomplete_reasoning", "model_error", "event_gap", "goal_lease_busy",
     "budget_exceeded", "needs_reconciliation", "goal_recovery_result",
@@ -589,6 +589,9 @@ class ChatSession:
             GoalContractBundleSet((goal_contract_bundle,))
             if goal_contract_bundle is not None else None
         )
+        self._explicit_adapter = adapter is not None
+        self._explicit_model_or_base_url = bool(
+            str(base_url or "").strip() or str(model or "").strip())
         svip = resolve_svip_config() if adapter is None else {
             "base_url": "", "model": "", "api_key": "", "source": "none",
         }
@@ -640,6 +643,10 @@ class ChatSession:
         active = self.providers.active
         self._defer_catalog = defer_catalog
         default = self.providers.get("default")
+        self._explicit_provider = (
+            self._explicit_adapter
+            or self._explicit_model_or_base_url
+            or str(getattr(active, "id", "default") or "default") != "default")
         svip_complete = svip.get("source") == "svip"
         if svip_complete and active.id == "default":
             # A complete SVIP environment is the explicit default backbone for
@@ -1491,6 +1498,43 @@ class ChatSession:
     def _goal_error(message: str, code: str = "invalid_goal") -> dict[str, Any]:
         return {"ok": False, "error": message, "error_code": code}
 
+    def _goal_svip_guard(self) -> tuple[str, str] | None:
+        """Return a safe Goal configuration error, without changing session state."""
+        active = getattr(self.providers, "active", None)
+        active_id = str(getattr(active, "id", "default") or "default")
+        if (self._explicit_provider
+                or self._explicit_adapter
+                or self._explicit_model_or_base_url
+                or active_id != "default"
+                or self._provider_source == "svip"):
+            return None
+        if self._provider_source == "none":
+            return (
+                "Goal requires SVIP_BASE_URL, SVIP_MODEL_NAME, and SVIP_API_KEY.",
+                "svip_configuration_required",
+            )
+        if self._provider_source == "partial":
+            return (
+                "Goal requires complete SVIP_BASE_URL, SVIP_MODEL_NAME, and SVIP_API_KEY configuration.",
+                "svip_configuration_incomplete",
+            )
+        return None
+
+    def _publish_goal_svip_blocked(self) -> tuple[str, str] | None:
+        """Publish a safe capability-gap event for a blocked Goal start."""
+        blocked = self._goal_svip_guard()
+        if blocked is None:
+            return None
+        error, error_code = blocked
+        self.hub.publish(
+            "goal_start_blocked",
+            classification="CAPABILITY_GAP",
+            error_code=error_code,
+            reason=error,
+            session_id=self.session_id,
+        )
+        return blocked
+
     @staticmethod
     def _goal_usage_projection(execution: Any,
                                last_run: Any) -> dict[str, Any] | None:
@@ -1954,6 +1998,10 @@ class ChatSession:
                 return self._goal_error("a run is active", "busy")
             if self._goal and str(self._goal.get("status") or "") in GOAL_ACTIVE_STATUSES:
                 return self._goal_error("a Goal is already active", "busy")
+            svip_guard = self._publish_goal_svip_blocked()
+            if svip_guard is not None:
+                error, error_code = svip_guard
+                return self._goal_error(error, error_code)
             self._goal = {
                 "goal_id": goal_id or uuid4().hex,
                 "objective": objective,
@@ -2742,6 +2790,9 @@ class ChatSession:
         with self.lock:
             if self.busy or self._goal is None:
                 return False, "run could not start"
+            svip_guard = self._publish_goal_svip_blocked()
+            if svip_guard is not None:
+                return False, svip_guard[0]
             if resume:
                 self._rebind_persisted_handoff_locked()
             goal = self._goal_copy_locked()
@@ -2846,6 +2897,21 @@ class ChatSession:
 
     def _resume_context_handoff(self, prompt: str) -> None:
         """Start the target-model beat after a persisted handoff boundary."""
+        with self.lock:
+            if self._goal is None:
+                return
+        svip_guard = self._publish_goal_svip_blocked()
+        if svip_guard is not None:
+            error, error_code = svip_guard
+            with self.lock:
+                if self._goal is None:
+                    return
+                self._goal.update(
+                    status="paused", phase="context_handoff",
+                    next_action="resume", can_resume=True,
+                    reason=f"{error_code}: {error}"[:200])
+            self._publish_goal_state()
+            return
         accepted, error = self._start_durable_goal(prompt, resume=True)
         with self.lock:
             if self._goal is None:
@@ -3017,12 +3083,22 @@ class ChatSession:
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
+            busy = bool(self.busy)
+            if action == "resume" and not busy:
+                prompt = message or str(self._goal.get("objective") or "").strip()
+                if not prompt:
+                    return self._goal_error("message or objective is required",
+                                            "missing_fields")
+                svip_guard = self._publish_goal_svip_blocked()
+                if svip_guard is not None:
+                    error, error_code = svip_guard
+                    return self._goal_result(
+                        False, error=error, error_code=error_code)
             generation = int(self._goal.get("generation") or 0) + 1
             self._goal["generation"] = generation
             self._goal["owner"] = owner
             self._goal["phase"] = "takeover" if action == "takeover" else "resume"
             self._goal["next_action"] = "continue"
-            busy = bool(self.busy)
             self._goal["status"] = "taken_over" if action == "takeover" else (
                 "running" if busy else "resuming")
             self._goal["can_resume"] = not busy
@@ -3042,9 +3118,6 @@ class ChatSession:
         if action != "resume":
             self._publish_goal_state()
             return self._goal_result(True, resumed=False)
-        prompt = message or str(goal.get("objective") or "").strip()
-        if not prompt:
-            return self._goal_error("message or objective is required", "missing_fields")
         try:
             accepted, error = self._start_durable_goal(prompt, resume=True)
         except SkillSelectionError as exc:
@@ -3074,6 +3147,15 @@ class ChatSession:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
             previous_status = str(self._goal.get("status") or "")
+            runner_allowed = previous_status in {
+                "paused", "recovery_required", "budget_exceeded",
+            }
+            if runner_allowed:
+                svip_guard = self._publish_goal_svip_blocked()
+                if svip_guard is not None:
+                    error, error_code = svip_guard
+                    return self._goal_result(
+                        False, error=error, error_code=error_code)
             self._goal.update(
                 generation=int(self._goal.get("generation") or 0) + 1,
                 owner=owner, status="recovering", phase="recovery",
@@ -3082,9 +3164,6 @@ class ChatSession:
         self.hub.publish("goal_recovery", owner=owner, goal=goal,
                          session_id=self.session_id)
         result = self.recover_session()
-        runner_allowed = previous_status in {
-            "paused", "recovery_required", "budget_exceeded",
-        }
         session_recovered = bool(result.get("ok")) or (
             result.get("error") == "nothing to recover" and runner_allowed)
         if session_recovered and runner_allowed:

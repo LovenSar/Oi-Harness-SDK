@@ -348,6 +348,209 @@ class SvitConfigTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_start_blocks_without_svip_before_goal_or_model_request(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            session = ChatSession(Path(tmp), use_journal=True, defer_catalog=True)
+            try:
+                with patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start, \
+                        patch.object(session.adapter, "complete",
+                                     side_effect=AssertionError("model call")) as complete, \
+                        patch.object(session.adapter, "complete_with_context",
+                                     side_effect=AssertionError("model call")) as complete_with_context:
+                    result = session.goal_action({
+                        "action": "start", "objective": "objective",
+                        "acceptance": "acceptance",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"],
+                                 "svip_configuration_required")
+                self.assertIsNone(session.goal_snapshot()["goal"])
+                self.assertFalse(start.called)
+                self.assertFalse(complete.called)
+                self.assertFalse(complete_with_context.called)
+                blocked = [event for event in session.hub.snapshot()
+                           if event.get("kind") == "goal_start_blocked"]
+                self.assertEqual(len(blocked), 1)
+                self.assertEqual(blocked[0]["classification"], "CAPABILITY_GAP")
+                self.assertEqual(blocked[0]["error_code"],
+                                 "svip_configuration_required")
+                self.assertEqual(blocked[0]["session_id"], session.session_id)
+                self.assertIn("goal_start_blocked", GOAL_EVENT_KINDS)
+                self.assertNotIn("model call", json.dumps(blocked))
+            finally:
+                session.close()
+
+    def test_goal_start_blocks_partial_svip_and_durable_resume_uses_same_error(self):
+        partial_key = "partial-secret"
+        with TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"SVIP_API_KEY": partial_key}, clear=True):
+            session = ChatSession(Path(tmp), use_journal=True, defer_catalog=True)
+            try:
+                with patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    result = session.goal_action({
+                        "action": "start", "objective": "objective",
+                        "acceptance": "acceptance",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"],
+                                 "svip_configuration_incomplete")
+                self.assertIsNone(session.goal_snapshot()["goal"])
+                self.assertFalse(start.called)
+                with session.lock:
+                    session._goal = {"goal_id": "persisted-goal"}
+                accepted, error = session._start_durable_goal("resume prompt")
+                self.assertFalse(accepted)
+                self.assertEqual(error, result["error"])
+                public = json.dumps(
+                    {"result": result, "events": session.hub.snapshot()},
+                    ensure_ascii=False)
+                self.assertNotIn(partial_key, public)
+            finally:
+                session.close()
+
+    def test_goal_guard_allows_explicit_provider_and_injected_adapter(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with TemporaryDirectory() as tmp:
+                session = ChatSession(
+                    Path(tmp), base_url="https://offline.example/v1",
+                    model="offline-model", defer_catalog=True)
+                try:
+                    self.assertIsNone(session._goal_svip_guard())
+                    with patch(
+                            "harness.tools.web_chat.server.GoalController.run_durable",
+                            return_value={
+                                "status": "completed", "run_id": "offline-run",
+                                "phase": "done", "next_action": "", "reason": "",
+                            }):
+                        result = session.goal_action({
+                            "action": "start", "objective": "objective",
+                            "acceptance": "acceptance",
+                        })
+                    self.assertTrue(result["ok"])
+                    _wait_idle(session)
+                finally:
+                    session.close()
+
+            with TemporaryDirectory() as tmp:
+                adapter = _FakeModel()
+                adapter.model = "offline-model"
+                session = ChatSession(
+                    Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                    defer_catalog=True)
+                try:
+                    self.assertIsNone(session._goal_svip_guard())
+                    result = session.goal_action({
+                        "action": "start", "objective": "objective",
+                        "acceptance": "acceptance",
+                    })
+                    self.assertTrue(result["ok"])
+                    _wait_idle(session)
+                finally:
+                    session.close()
+
+    def _assert_paused_svip_action_blocked(self, env: dict[str, str],
+                                           action: str, expected_code: str):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            session = ChatSession(Path(tmp), use_journal=True, defer_catalog=True)
+            try:
+                session._goal = {
+                    "goal_id": f"paused-{action}", "objective": "objective",
+                    "acceptance": "acceptance", "status": "paused",
+                    "phase": "verification", "next_action": action,
+                    "generation": 2, "can_resume": True,
+                    "reason": f"awaiting {action}",
+                }
+                before = session.goal_snapshot()["goal"]
+                with patch.object(session, "recover_session",
+                                  side_effect=AssertionError("recovery call")) as recover, \
+                        patch.object(session, "_start_durable_goal",
+                                     side_effect=AssertionError("runner call")) as starter, \
+                        patch.object(session.adapter, "complete",
+                                     side_effect=AssertionError("model call")) as complete, \
+                        patch.object(session.adapter, "complete_with_context",
+                                     side_effect=AssertionError("model call")) as complete_with_context:
+                    payload = {"action": action}
+                    if action == "resume":
+                        payload["message"] = "continue"
+                    result = session.goal_action(payload)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], expected_code)
+                self.assertEqual(result["goal"], before)
+                self.assertEqual(session.goal_snapshot()["goal"], before)
+                self.assertFalse(recover.called)
+                self.assertFalse(starter.called)
+                self.assertFalse(complete.called)
+                self.assertFalse(complete_with_context.called)
+                blocked = [event for event in session.hub.snapshot()
+                           if event.get("kind") == "goal_start_blocked"]
+                self.assertEqual(len(blocked), 1)
+                self.assertEqual(blocked[0]["classification"], "CAPABILITY_GAP")
+                self.assertEqual(blocked[0]["error_code"], expected_code)
+                self.assertEqual(blocked[0]["session_id"], session.session_id)
+                for value in env.values():
+                    self.assertNotIn(value, json.dumps(blocked, ensure_ascii=False))
+            finally:
+                session.close()
+
+    def test_none_svip_paused_goal_resume_is_blocked_without_state_or_model_change(self):
+        self._assert_paused_svip_action_blocked(
+            {}, "resume", "svip_configuration_required")
+
+    def test_none_svip_paused_goal_recover_is_blocked_without_state_or_model_change(self):
+        self._assert_paused_svip_action_blocked(
+            {}, "recover", "svip_configuration_required")
+
+    def test_partial_svip_paused_goal_resume_is_blocked_without_state_or_model_change(self):
+        self._assert_paused_svip_action_blocked(
+            {"SVIP_BASE_URL": "https://svip.example/v1"},
+            "resume", "svip_configuration_incomplete")
+
+    def test_partial_svip_paused_goal_recover_is_blocked_without_state_or_model_change(self):
+        self._assert_paused_svip_action_blocked(
+            {"SVIP_BASE_URL": "https://svip.example/v1"},
+            "recover", "svip_configuration_incomplete")
+
+    def test_automatic_context_handoff_uses_svip_block_event_and_stays_paused(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            session = ChatSession(Path(tmp), use_journal=True, defer_catalog=True)
+            try:
+                session._goal = {
+                    "goal_id": "handoff-none",
+                    "objective": "objective",
+                    "acceptance": "acceptance",
+                    "status": "paused",
+                    "phase": "context_handoff",
+                    "next_action": "resume",
+                    "generation": 2,
+                    "can_resume": True,
+                    "reason": "context handoff requires takeover",
+                }
+                with patch.object(session, "_start_durable_goal",
+                                  side_effect=AssertionError("runner call")) as starter, \
+                        patch.object(session.adapter, "complete",
+                                     side_effect=AssertionError("model call")) as complete, \
+                        patch.object(session.adapter, "complete_with_context",
+                                     side_effect=AssertionError("model call")) as complete_with_context:
+                    session._resume_context_handoff("continue handoff")
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["next_action"], "resume")
+                self.assertIn("svip_configuration_required", goal["reason"])
+                self.assertFalse(starter.called)
+                self.assertFalse(complete.called)
+                self.assertFalse(complete_with_context.called)
+                blocked = [event for event in session.hub.snapshot()
+                           if event.get("kind") == "goal_start_blocked"]
+                self.assertEqual(len(blocked), 1)
+                self.assertEqual(blocked[0]["classification"], "CAPABILITY_GAP")
+                self.assertEqual(blocked[0]["error_code"],
+                                 "svip_configuration_required")
+                self.assertEqual(blocked[0]["session_id"], session.session_id)
+            finally:
+                session.close()
+
 
 class GoalWebContractTests(unittest.TestCase):
     @staticmethod
