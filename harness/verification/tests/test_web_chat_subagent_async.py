@@ -26,6 +26,7 @@ from oi_core.engineer_envelope import (
     BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
     engineer_subagent_request,
 )
+from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks import ChildRuntime
@@ -34,6 +35,14 @@ from oi_core.tasks import ChildRuntime
 class _NullHub:
     def publish(self, *_args, **_kwargs):
         return None
+
+
+class _RecordingHub:
+    def __init__(self) -> None:
+        self.events = []
+
+    def publish(self, kind, **payload):
+        self.events.append({"kind": kind, **payload})
 
 
 class _Session:
@@ -732,3 +741,53 @@ def test_subagent_tool_without_bridge_is_rejected(tmp_path):
 
     assert result.status == "rejected"
     assert "not available" in result.error
+
+
+def test_engineer_failure_event_projects_transport_kind_without_raw_exception():
+    session = _Session()
+    session.hub = _RecordingHub()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    bridge.records["engineer-transport"] = {
+        "child_id": "engineer-transport", "role": "engineer",
+    }
+
+    bridge._record_failure(
+        "engineer-transport",
+        ModelRequestError(
+            "transport secret must not escape", kind=ModelErrorKind.CONNECTION,
+        ),
+    )
+
+    event = session.hub.events[-1]
+    assert event["kind"] == "subagent_receipt"
+    assert event["classification"] == "TRANSPORT_ERROR"
+    assert event["error_code"] == ModelErrorKind.CONNECTION.value
+    assert event["error"] == "engineer_child_failed"
+    assert "transport secret" not in json.dumps(event)
+    record = bridge.snapshot()[0]
+    assert record["classification"] == "TRANSPORT_ERROR"
+    assert record["error_code"] == ModelErrorKind.CONNECTION.value
+    assert "transport secret" not in json.dumps(record)
+
+
+def test_engineer_failure_event_projects_unknown_exception_safely():
+    session = _Session()
+    session.hub = _RecordingHub()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    bridge.records["engineer-unknown"] = {
+        "child_id": "engineer-unknown", "role": "engineer",
+    }
+
+    bridge._record_failure(
+        "engineer-unknown", RuntimeError("raw unknown exception secret"),
+    )
+
+    event = session.hub.events[-1]
+    assert event["classification"] == ModelErrorKind.UNKNOWN.value
+    assert event["error_code"] == ModelErrorKind.UNKNOWN.value
+    assert event["redacted"] is True
+    assert "raw unknown exception secret" not in json.dumps(event)
+    record = bridge.snapshot()[0]
+    assert record["classification"] == ModelErrorKind.UNKNOWN.value
+    assert record["error_code"] == ModelErrorKind.UNKNOWN.value
+    assert "raw unknown exception secret" not in json.dumps(record)

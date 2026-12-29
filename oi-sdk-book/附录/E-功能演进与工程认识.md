@@ -2771,3 +2771,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　保留无显式Provider时SVIP作为默认backbone的行为，仅在存在显式构造参数、注入适配器或非默认Provider时跳过SVIP自动绑定。响应路径使用缺失安全读取，不改变正常运行时适配器选择。
 - **A/B证据**　修复前四个指定回归在当前机器环境下失败。修复后四项均通过，provider、session、presentation相关套件共57项通过，架构检查和`git diff --check`通过。
 - **适用边界**　该修复只收口配置优先级和测试夹具健壮性，不改变真实SVIP请求协议、凭据来源或Goal安全门。
+
+### 2026-12-30　Web工程师失败事件安全分类与错误码
+
+定位　`harness/tools/web_chat/subagents.py` 的`WebSubagentBridge._record_failure`与`result` · [Web子代理异步定向回归](../../harness/verification/tests/test_web_chat_subagent_async.py)
+
+- **原始问题**　工程师失败事件只有固定的`engineer_child_failed`，不能区分传输失败与未知异常；失败返回路径还可能把原始异常文本交给调用方。
+- **原有认识**　`ModelErrorKind`已经是模型请求错误的安全枚举，`goal_bridge`已经提供`connection`、`timeout`、`rate_limit`、`server`和`protocol`到稳定分类的映射，不应在Web bridge复制另一套分类表。
+- **新增认识**　工程师事件的`classification`与`error_code`可以只由受控枚举值投影；未知或不受信任的异常统一降级为`unknown`，异常类型、消息和提示词不属于事件协议。
+- **设计决策与最小方案**　复用`ModelErrorKind`规范化错误码，调用`goal_bridge._stable_run_error_classification`生成稳定分类；工程师记录和`subagent_receipt`事件保留固定错误标记、`redacted=true`及两项安全字段，`result`失败返回也不再携带原始异常文本。普通子代理路径保持原有错误文本语义。
+- **A/B消融证据**　A为原路径，工程师失败事件没有分类和错误码，且`result`失败返回可带异常文本；B为当前路径，`connection`得到`TRANSPORT_ERROR/connection`，未知异常得到`unknown/unknown`，事件和记录均不含注入的异常文本。`test_web_chat_subagent_async.py`为20项通过，`test_subagent_async_bridge.py`为29项通过、12个子测试通过，Goal分类与批次失败定向用例为2项通过、11个子测试通过。
+- **适用边界与未验证范围**　本条只收口Web bridge的工程师异常失败投影，不改变`oi_core/storage`、模型运行时重试或真实Provider请求；未把普通模型返回的`RunResult`正文引入工程师事件。

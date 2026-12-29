@@ -18,6 +18,7 @@ from oi_core.engineer_envelope import (
     BinaryGrade, BinaryScore, EngineerTaskEnvelope, engineer_subagent_request,
     evidence_ref_satisfies, tool_evidence_refs,
 )
+from oi_core.errors import ModelErrorKind
 from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.tasks.kernel import RoleProfile, filter_tools_for_profile
@@ -32,6 +33,7 @@ from oi_core.tools import ToolEffect, ToolSpec
 from ..subagent_process_broker import ParentSubagentBroker
 from ..subagent_tools import child_tool_specs
 from .anthropic_adapter import AnthropicMessagesAdapter
+from .goal_bridge import _stable_run_error_classification
 from .model import OpenAIChatAdapter
 from .prompt_profiles import (
     EmptyPromptTemplateError,
@@ -47,6 +49,18 @@ You are a sub-agent. You run in an isolated worker with your own conversation an
 your own budget, and you cannot spawn another sub-agent. Do one scoped task
 and report what you found; do not ask the user anything.
 """
+
+
+def _safe_engineer_failure(error: BaseException) -> tuple[str, str]:
+    """Project one engineer failure to stable, non-sensitive fields."""
+    candidate = getattr(error, "kind", None)
+    if candidate is None:
+        candidate = getattr(error, "error_kind", None)
+    try:
+        error_code = ModelErrorKind(candidate).value
+    except (TypeError, ValueError):
+        error_code = ModelErrorKind.UNKNOWN.value
+    return _stable_run_error_classification(error_code), error_code
 
 
 def _apply_engineer_tool_allowlist(
@@ -491,7 +505,8 @@ class WebSubagentBridge:
             prompt_profile = record.get("prompt_profile")
             envelope = self._engineer_envelopes.get(receipt.child_id)
             engineer = (envelope is not None
-                        or record.get("engineer_envelope") is True)
+                        or record.get("engineer_envelope") is True
+                        or record.get("role") == "engineer")
             evidence_refs = set(
                 self._engineer_tool_evidence_refs.get(receipt.child_id, set()))
             tool_seen = receipt.child_id in self._engineer_tool_seen
@@ -544,11 +559,15 @@ class WebSubagentBridge:
             record = self.records.setdefault(child_id, {"child_id": child_id})
             publish = not record.get("receipt_published", False)
             engineer = (child_id in self._engineer_envelopes
-                        or record.get("engineer_envelope") is True)
+                        or record.get("engineer_envelope") is True
+                        or record.get("role") == "engineer")
             if engineer:
+                classification, error_code = _safe_engineer_failure(error)
                 text = "engineer_child_failed"
                 record.update({"status": "failed",
                                "error": text,
+                               "classification": classification,
+                               "error_code": error_code,
                                "summary": "", "redacted": True,
                                "receipt_published": True})
             else:
@@ -556,9 +575,14 @@ class WebSubagentBridge:
                 record.update({"status": "failed", "error": text,
                                "receipt_published": True})
         if publish:
-            self.session.hub.publish("subagent_receipt", child_id=child_id,
-                                     status="failed", error=text,
-                                     **({"redacted": True} if engineer else {}))
+            payload = {"child_id": child_id, "status": "failed", "error": text}
+            if engineer:
+                payload.update({
+                    "classification": classification,
+                    "error_code": error_code,
+                    "redacted": True,
+                })
+            self.session.hub.publish("subagent_receipt", **payload)
 
     def _start(self, request: SubagentRequest, *, unique_label: bool) -> SubagentFuture:
         dispatcher = self._dispatcher
@@ -812,6 +836,13 @@ class WebSubagentBridge:
             receipt = future.result(timeout=0)
         except BaseException as exc:
             self._record_failure(key, exc)
+            with self._lock:
+                record = self.records.get(key, {})
+                engineer = (key in self._engineer_envelopes
+                            or record.get("engineer_envelope") is True
+                            or record.get("role") == "engineer")
+            if engineer:
+                return "failed", None, "engineer_child_failed"
             return "failed", None, f"{type(exc).__name__}: {exc}"[:1000]
         self._record_receipt(receipt)
         return receipt.status, receipt, ""
@@ -1006,7 +1037,8 @@ class WebSubagentBridge:
         with self._lock:
             record = self.records.setdefault(child_id, {"child_id": child_id})
             engineer = (child_id in self._engineer_envelopes
-                        or record.get("engineer_envelope") is True)
+                        or record.get("engineer_envelope") is True
+                        or record.get("role") == "engineer")
             record["events"] = int(record.get("events", 0)) + 1
             if kind == "answer":
                 record["status"] = "answered"
