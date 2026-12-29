@@ -2210,3 +2210,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 消融证据**　A 是修复前真实批次 run-05，仅有 `blocked`/`classification`。B 是当前计划失败路径，定向回归用 `finish_reason="length"` 触发 `INCOMPLETE_REASONING`，响应和事件均含 `phase=incomplete`、`next_action=review_or_retry`、`route_action=review_or_retry`、`reason=plan_incomplete`，且无 proposal、无 `engineer_batch_started`。该离线夹具只证明字段投影和停止边界，不写成真实成功率提升。
 - **保留理由**　让调用方复用已有安全路由动作，避免重复维护映射，并把“停在顾问阶段”的下一步放进同一份无模型正文的安全投影。
 - **适用边界**　本次只覆盖 Web Goal 顾问计划失败的安全路由投影和 `INCOMPLETE_REASONING` 定向夹具；未验证真实供应商请求、真实网络波动、后续 review/retry 执行本身、工程师启动成功率或多步 Goal 恢复。
+
+### 2026-12-29　真实SVIP不完整规划安全路由复验
+
+- **原始问题**　前一条离线夹具已证明字段投影，但需要真实SVIP触发不完整规划，验证响应和SSE事件都能安全停留在顾问阶段。
+- **真实证据路径**　`_temp/real-svip-incomplete-route-probe-20261229-123323/summary.json` 使用模型 `deepseek-v4.1-flash-1214`；顾问 profile 为 `model_prompt.deepseek.structured` v2，工程师 profile 为 `model_prompt.fable.privacy_first` v1。
+- **夹具说明**　同一只读授权文件任务执行两次独立运行，把顾问 `max_output_tokens` 固定为 `1`，仅用于触发不完整规划边界，不作为完成率或性能批次。
+- **结果**　两次均返回 `ok=false`、`status=blocked`、分类 `INCOMPLETE_REASONING`、原因 `plan_incomplete`、`phase=incomplete`、`next_action=review_or_retry`、`route_action=review_or_retry`。两次 `goal_plan_proposed` 事件也包含同样的路由字段。两次均没有 proposal，也没有 `engineer_batch_started`。
+- **A/B消融证据**　A为修复前自然失败的真实 run-05，仅有 `blocked`/`classification`。B为当前代码和真实低预算探针，响应与事件都给出受控下一步且不启动工程师。该对比只能说明安全路由字段和停止边界在真实SVIP上可观察，不能说明模型成功率提高。
+- **保留理由**　同一 `_SAFE_ERROR_ROUTES` 映射同时服务工程师运行阶段和顾问计划阶段，避免重复路由语义。
+- **适用边界**　探针人为把输出预算设为 `1`，只验证不完整规划的安全路由，不覆盖自然失败分布、review/retry执行、Provider过滤、模型拒答、写工具、多步Goal、并行工程师、上下文接管或缓存迁移。原始日志仅保留安全投影，不写模型正文、密钥或个人路径。
