@@ -4023,11 +4023,21 @@ class GoalWebContractTests(unittest.TestCase):
                     "bundle_set_hash": proposal["bundle_set_hash"],
                     "task_ids": [second.engineer_envelope.task_id],
                     "max_turns": 2,
+                    "max_request_attempts": 3,
+                    "max_model_tokens": 1024,
                 })
                 self.assertTrue(result["ok"])
                 self.assertEqual(result["durability"], "sqlite_batch_metadata")
                 self.assertEqual(result["recovery_scope"], "metadata_discovery_only")
                 self.assertEqual(len(bridge.calls), 1)
+                self.assertEqual(
+                    bridge.calls[0][1],
+                    {
+                        "max_turns": 2,
+                        "max_request_attempts": 3,
+                        "max_model_tokens": 1024,
+                    },
+                )
                 self.assertEqual(
                     [item.task_id for item in bridge.calls[0][0]],
                     [second.engineer_envelope.task_id],
@@ -4076,6 +4086,18 @@ class GoalWebContractTests(unittest.TestCase):
                 ledger = session.store.get_engineer_batch(result["batch_id"])
                 self.assertIsNotNone(ledger)
                 self.assertEqual(ledger["status"], "running")
+                self.assertEqual(
+                    ledger["runtime_config"],
+                    {
+                        "max_turns": 2,
+                        "max_request_attempts": 3,
+                        "max_model_tokens": 1024,
+                    },
+                )
+                self.assertEqual(
+                    result["engineer_batches"][0]["runtime_config"],
+                    ledger["runtime_config"],
+                )
             finally:
                 session.close()
 

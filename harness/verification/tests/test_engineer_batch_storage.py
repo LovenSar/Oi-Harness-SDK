@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -40,10 +41,11 @@ class EngineerBatchStorageTests(unittest.TestCase):
 
     @staticmethod
     def _create(store: SQLiteRuntimeStore, *, batch_id: str = "batch-1",
-                goal_id: str = "goal-1", status: str = "starting") -> dict:
+                goal_id: str = "goal-1", status: str = "starting",
+                runtime_config: dict | None = None) -> dict:
         return store.create_engineer_batch(
             "web-chat", batch_id, goal_id, "run-1", "proposal-1", "bundle-1",
-            ["task-1"], status=status,
+            ["task-1"], status=status, runtime_config=runtime_config,
         )
 
     @staticmethod
@@ -91,6 +93,154 @@ class EngineerBatchStorageTests(unittest.TestCase):
                         "web-chat", "batch-1", "goal-1", "run-1",
                         "proposal-1", "bundle-1", ["task-2"],
                     )
+            finally:
+                store.close()
+
+    def test_runtime_config_is_persisted_and_reopened_in_get_and_list(self):
+        config = {
+            "max_turns": 3,
+            "max_request_attempts": 2,
+            "max_model_tokens": 1024,
+        }
+        with TemporaryDirectory() as root:
+            database = Path(root) / "runtime.sqlite3"
+            first = SQLiteRuntimeStore(database)
+            self._create_session(first)
+            created = self._create(first, runtime_config=config)
+            self.assertEqual(created["runtime_config"], config)
+            self.assertEqual(
+                first._db.execute(
+                    "SELECT runtime_config_json FROM engineer_batches "
+                    "WHERE batch_id=?", ("batch-1",)
+                ).fetchone()[0],
+                '{"max_model_tokens":1024,"max_request_attempts":2,"max_turns":3}',
+            )
+            first.close()
+
+            second = SQLiteRuntimeStore(database)
+            try:
+                loaded = second.get_engineer_batch("batch-1")
+                self.assertEqual(loaded["runtime_config"], config)
+                self.assertEqual(second.list_engineer_batches("web-chat"), [loaded])
+            finally:
+                second.close()
+
+    def test_runtime_config_is_an_immutable_idempotent_binding(self):
+        config = {
+            "max_turns": 3,
+            "max_request_attempts": None,
+            "max_model_tokens": 1024,
+        }
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                first = self._create(store, runtime_config=config)
+                same = self._create(store, runtime_config=dict(reversed(tuple(config.items()))))
+                self.assertEqual(same, first)
+                with self.assertRaises(RuntimeStoreError):
+                    self._create(store, runtime_config={**config, "max_turns": 4})
+                with self.assertRaises(RuntimeStoreError):
+                    self._create(store, runtime_config={**config, "secret": "must not persist"})
+            finally:
+                store.close()
+
+    def test_runtime_config_rejects_invalid_values(self):
+        invalid_configs = (
+            {"max_turns": -1},
+            {"max_turns": 1.5},
+            {"max_request_attempts": True},
+            {"max_model_tokens": "1024"},
+            {"prompt": "not an allowed field"},
+        )
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                for runtime_config in invalid_configs:
+                    with self.subTest(runtime_config=runtime_config):
+                        with self.assertRaises(RuntimeStoreError):
+                            self._create(store, runtime_config=runtime_config)
+                accepted = self._create(
+                    store,
+                    runtime_config={
+                        "max_turns": None,
+                        "max_request_attempts": None,
+                        "max_model_tokens": None,
+                    },
+                )
+                self.assertEqual(
+                    accepted["runtime_config"],
+                    {
+                        "max_turns": None,
+                        "max_request_attempts": None,
+                        "max_model_tokens": None,
+                    },
+                )
+            finally:
+                store.close()
+
+    def test_legacy_engineer_batch_table_gets_empty_runtime_config(self):
+        with TemporaryDirectory() as root:
+            database = Path(root) / "runtime.sqlite3"
+            connection = sqlite3.connect(database)
+            connection.executescript("""
+                CREATE TABLE schema_meta (version INTEGER NOT NULL);
+                INSERT INTO schema_meta(version) VALUES (12);
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                INSERT INTO sessions
+                    (id,status,metadata_json,created_at,updated_at)
+                    VALUES ('web-chat','active','{}',0,0);
+                CREATE TABLE engineer_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                    goal_id TEXT NOT NULL,
+                    parent_run_id TEXT NOT NULL,
+                    proposal_id TEXT NOT NULL,
+                    bundle_set_hash TEXT NOT NULL,
+                    task_ids_json TEXT NOT NULL,
+                    children_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN
+                        ('starting','running','completed','failed','recovery_required')),
+                    outcome_json TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    recovery_reason TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO engineer_batches
+                    (batch_id,session_id,goal_id,parent_run_id,proposal_id,
+                     bundle_set_hash,task_ids_json,children_json,status,outcome_json,
+                     created_at,updated_at,recovery_reason)
+                    VALUES ('legacy-batch','web-chat','goal-1','run-1','proposal-1',
+                            'bundle-1','["task-1"]','[]','starting',NULL,0,0,'');
+            """)
+            connection.commit()
+            connection.close()
+
+            store = SQLiteRuntimeStore(database)
+            try:
+                loaded = store.get_engineer_batch("legacy-batch")
+                self.assertEqual(
+                    loaded["runtime_config"],
+                    {
+                        "max_turns": None,
+                        "max_request_attempts": None,
+                        "max_model_tokens": None,
+                    },
+                )
+                self.assertEqual(
+                    store._db.execute(
+                        "SELECT runtime_config_json FROM engineer_batches "
+                        "WHERE batch_id=?", ("legacy-batch",)
+                    ).fetchone()[0],
+                    "{}",
+                )
             finally:
                 store.close()
 

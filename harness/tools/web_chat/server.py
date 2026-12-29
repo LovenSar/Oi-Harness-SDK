@@ -2154,6 +2154,11 @@ class ChatSession:
                     return self._goal_error("batch limits must be non-negative integers",
                                             "invalid_batch_request")
                 limits[field] = value
+        effective_limits = {
+            "max_turns": limits.get("max_turns") or 0,
+            "max_request_attempts": limits.get("max_request_attempts"),
+            "max_model_tokens": limits.get("max_model_tokens"),
+        }
 
         stored = self._load_goal_proposal()
         if stored is None:
@@ -2262,6 +2267,7 @@ class ChatSession:
                         bundle_set.bundle_set_hash,
                         normalized_task_ids,
                         status="starting",
+                        runtime_config=effective_limits,
                     )
                 except Exception:
                     result = self._goal_error(
@@ -2271,9 +2277,9 @@ class ChatSession:
             try:
                 futures = tuple(self.subagent_bridge.start_engineers(
                     envelopes,
-                    max_turns=limits.get("max_turns", 0) or 0,
-                    max_request_attempts=limits.get("max_request_attempts"),
-                    max_model_tokens=limits.get("max_model_tokens"),
+                    max_turns=effective_limits["max_turns"],
+                    max_request_attempts=effective_limits["max_request_attempts"],
+                    max_model_tokens=effective_limits["max_model_tokens"],
                 ))
                 if len(futures) != len(bundles):
                     raise ValueError("unexpected engineer batch size")

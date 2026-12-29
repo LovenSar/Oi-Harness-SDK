@@ -2720,3 +2720,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　工程师真实回执为`completed`，2轮、1588 Token、1次工具调用、墙钟14.333秒。Hub记录授权子预算4次和完整工具事件。文件确实存在，内容与预期完全一致，实际SHA-256与预期SHA-256均为`4d239b0985ca7591428496c3c29a3eb34a1a03a6f72cbb9b7a95800b308318d8`。
 - **新增认识**　工程师写入闭环可以用Envelope的工具/路径约束加文件哈希独立验收，不需要采信模型自述。写入仍在临时工作区，未触碰仓库源码。
 - **适用边界与未验证范围**　该批次证明单个授权文件的真实写入和确定性验收，不代表多文件并发写入、冲突版本、越权主动尝试、进程强杀恢复或长程写任务稳定性。
+
+### 2026-12-30　工程师批次重开能否验证运行限制绑定
+
+定位　`harness/src/oi_core/storage/engineer_batches.py` 的批次账本 · `harness/src/oi_core/storage/_core.py` 的SQLite初始化 · `harness/tools/web_chat/server.py` 的 `start_engineer_batch` · [工程师批次存储回归](../../harness/verification/tests/test_engineer_batch_storage.py) · [Web Goal回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　工程师批次原先只持久化Prompt profile指纹，`max_turns`、`max_request_attempts`和`max_model_tokens`没有成为批次不可变证据，重开后无法判断启动限制是否仍与原批次一致。
+- **原有认识**　现有`SQLiteRuntimeStore`和`engineer_batches`账本已经负责批次身份、子任务投影和重启发现，不需要另建状态机或恢复协议。
+- **新增认识**　只接受三个非负整数或`null`组成的安全白名单，并以稳定JSON参与幂等绑定，就能保存重开所需的运行限制，同时拒绝提示词正文、工具输出、凭据和环境变量值；旧行的空对象按三个`null`解释，保持重开兼容。
+- **设计决策与最小方案**　复用现有批次表和`create_engineer_batch`身份比较，追加`runtime_config_json`列并在旧库缺列时用`ALTER TABLE ... ADD COLUMN`补上，不升无关`SCHEMA_VERSION`；Web启动先把本次实际传给`start_engineers`的三个限制值组成快照，再写入批次，get、list和Goal投影统一从现有行转换出口回读。
+- **A/B消融证据**　A为原路径，批次行只有Prompt profile指纹，限制值不参与重开绑定；B为当前路径，同配置返回同一批次、不同配置被拒绝，旧表可补列且空配置可回读，Web夹具同时检查`start_engineers`参数和SQLite投影中的快照。
+- **定向验证结果**　`test_engineer_batch_storage.py`为`28 passed, 16 subtests passed`，Web启动夹具为`1 passed`；这组证据只覆盖离线SQLite和Web替身，不代表真实模型服务或Provider内部缓存行为。
+- **适用边界与未验证范围**　快照绑定的是Web本次调用的入口限制，不推断模型内部配置、每个child分配后的实际quota或EngineerReceipt恢复；本迭代不修改状态机、回执恢复和Provider KV cache路径。

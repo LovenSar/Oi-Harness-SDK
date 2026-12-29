@@ -347,6 +347,7 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                     proposal_id TEXT NOT NULL,
                     bundle_set_hash TEXT NOT NULL,
                     task_ids_json TEXT NOT NULL,
+                     runtime_config_json TEXT NOT NULL DEFAULT '{}',
                     children_json TEXT NOT NULL,
                     status TEXT NOT NULL CHECK(status IN
                         ('starting','running','completed','failed','recovery_required')),
@@ -360,6 +361,15 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
             )
             for statement in schema:
                 db.execute(statement)
+            engineer_batch_columns = {
+                row["name"] for row in
+                db.execute("PRAGMA table_info(engineer_batches)").fetchall()
+            }
+            if "runtime_config_json" not in engineer_batch_columns:
+                db.execute(
+                    "ALTER TABLE engineer_batches ADD COLUMN "
+                    "runtime_config_json TEXT NOT NULL DEFAULT '{}'"
+                )
             if not versions:
                 db.execute("INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,))
             elif versions[0][0] < SCHEMA_VERSION:

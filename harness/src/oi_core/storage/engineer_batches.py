@@ -50,6 +50,10 @@ _OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS = frozenset({
     "prompt_profile_version", "prompt_profile_model_id",
     "prompt_profile_template_sha256",
 })
+_RUNTIME_CONFIG_KEYS = (
+    "max_turns", "max_request_attempts", "max_model_tokens",
+)
+_RUNTIME_CONFIG_KEY_SET = frozenset(_RUNTIME_CONFIG_KEYS)
 
 
 def _safe_grade_projection(value: Any, *, task_id: str | None = None,
@@ -115,6 +119,26 @@ def _required_text(name: str, value: Any, *, limit: int = 256) -> str:
         raise RuntimeStoreError(
             f"{name} must be non-empty whitespace-free text up to {limit} characters")
     return value
+
+
+def _safe_runtime_config(value: Any) -> dict[str, int | None]:
+    """Normalize the small, secret-free runtime configuration allowlist."""
+    if value is None:
+        value = {}
+    elif not isinstance(value, Mapping):
+        raise RuntimeStoreError("engineer batch runtime_config must be an object")
+    if any(key not in _RUNTIME_CONFIG_KEY_SET for key in value):
+        raise RuntimeStoreError(
+            "engineer batch runtime_config contains unsupported keys")
+    result: dict[str, int | None] = {}
+    for key in _RUNTIME_CONFIG_KEYS:
+        item = value.get(key)
+        if item is not None and (type(item) is not int or item < 0):
+            raise RuntimeStoreError(
+                f"engineer batch runtime_config {key} must be a non-negative "
+                "integer or null")
+        result[key] = item
+    return result
 
 
 def _safe_evidence_allowlist(value: Any) -> frozenset[str] | None:
@@ -421,6 +445,12 @@ def _decode_json(raw: Any, name: str, expected: type) -> Any:
     return value
 
 
+def _decode_runtime_config(raw: Any) -> dict[str, int | None]:
+    if raw is None or raw == "":
+        return _safe_runtime_config(None)
+    return _safe_runtime_config(_decode_json(raw, "runtime_config", dict))
+
+
 def _validate_engineer_receipt(
         child: Mapping[str, Any], *, batch_id: str, goal_id: str,
         ) -> None:
@@ -473,6 +503,7 @@ class EngineerBatchStorageMixin:
         bundle_set_hash: str,
         task_ids: Sequence[str],
         status: str = "starting",
+        runtime_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         session_id = _required_text("session_id", session_id)
         batch_id = _required_text("batch_id", batch_id)
@@ -484,6 +515,7 @@ class EngineerBatchStorageMixin:
         if status not in ENGINEER_BATCH_STATUSES:
             raise RuntimeStoreError("engineer batch status is not supported")
         task_ids_json = encode_json(task_ids)
+        runtime_config_json = encode_json(_safe_runtime_config(runtime_config))
         now = time.time()
         with self._transaction() as db:
             existing = db.execute(
@@ -497,6 +529,9 @@ class EngineerBatchStorageMixin:
                     and existing["proposal_id"] == proposal_id
                     and existing["bundle_set_hash"] == bundle_set_hash
                     and existing["task_ids_json"] == task_ids_json
+                    and encode_json(
+                        _decode_runtime_config(existing["runtime_config_json"])
+                    ) == runtime_config_json
                 )
                 if not same_binding:
                     raise RuntimeStoreError(
@@ -505,11 +540,13 @@ class EngineerBatchStorageMixin:
             db.execute(
                 """INSERT INTO engineer_batches
                     (batch_id,session_id,goal_id,parent_run_id,proposal_id,
-                     bundle_set_hash,task_ids_json,children_json,status,outcome_json,
+                     bundle_set_hash,task_ids_json,runtime_config_json,children_json,
+                     status,outcome_json,
                      created_at,updated_at,recovery_reason)
-                    VALUES(?,?,?,?,?,?,?,'[]',?,?,?,?,'')""",
+                    VALUES(?,?,?,?,?,?,?,?,'[]',?,?,?,?,'')""",
                 (batch_id, session_id, goal_id, parent_run_id, proposal_id,
-                 bundle_set_hash, task_ids_json, status, None, now, now),
+                 bundle_set_hash, task_ids_json, runtime_config_json, status,
+                 None, now, now),
             )
             row = db.execute(
                 "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
@@ -807,6 +844,7 @@ class EngineerBatchStorageMixin:
     @staticmethod
     def _engineer_batch_row(row: Any) -> dict[str, Any]:
         task_ids = _decode_json(row["task_ids_json"], "task_ids", list)
+        runtime_config = _decode_runtime_config(row["runtime_config_json"])
         children = _safe_children(
             _decode_json(row["children_json"], "children", list),
             allow_none=False, expected_goal_id=str(row["goal_id"] or ""),
@@ -828,6 +866,7 @@ class EngineerBatchStorageMixin:
             "proposal_id": row["proposal_id"],
             "bundle_set_hash": row["bundle_set_hash"],
             "task_ids": task_ids,
+            "runtime_config": runtime_config,
             "children": children,
             "status": row["status"],
             "outcome": outcome,
