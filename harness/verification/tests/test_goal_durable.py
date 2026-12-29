@@ -429,6 +429,30 @@ class _BudgetRuntime:
         return "budget was settled"
 
 
+class _CompletedUsageRuntime:
+    def __init__(self, request_budget, tokens: int) -> None:
+        self.request_budget = request_budget
+        self.tokens = tokens
+
+    def run(self):
+        self.request_budget.begin_request()
+        assert self.request_budget.reserve_attempt()
+        self.request_budget.settle_request(1, self.tokens - 1)
+        return SimpleNamespace(status="completed")
+
+
+class _CompletedUsageAdapter(_Adapter):
+    def __init__(self, tokens: int) -> None:
+        super().__init__([GoalDecision(True, "completed", verified=True)])
+        self.tokens = tokens
+        self.request_budget = None
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      resume_plan=None, request_budget=None):
+        self.request_budget = request_budget
+        return _CompletedUsageRuntime(request_budget, self.tokens)
+
+
 class _BudgetAdapter(_Adapter):
     def __init__(self, decisions=None) -> None:
         super().__init__(decisions if decisions is not None else [
@@ -958,6 +982,25 @@ def test_shared_request_budget_exhaustion_sets_failed_task(
     assert result["status"] == "budget_exhausted"
     assert result["reason"] == "model_tokens"
     assert runtime_store.get_task("task-1")["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected_status", "expected_task_status"),
+    [(10, "completed", "completed"),
+     (11, "budget_exhausted", "failed")],
+    ids=["exact_limit", "strict_overrun"],
+)
+def test_completed_runtime_cannot_hide_strict_token_overrun(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+        tokens: int, expected_status: str, expected_task_status: str):
+    adapter = _CompletedUsageAdapter(tokens)
+    controller = _controller(tmp_path, adapter, max_tokens=10)
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    assert result["status"] == expected_status
+    assert runtime_store.get_task("task-1")["status"] == expected_task_status
+    assert adapter.request_budget.tokens_used == tokens
 
 
 def test_positive_token_budget_rejects_legacy_adapter_before_runtime_run(

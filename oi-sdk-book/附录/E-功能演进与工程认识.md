@@ -2491,3 +2491,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B 消融证据**　A 为原路径，完成 child 只能留下状态和可选 grade，跨进程无法区分已验证终态与普通投影。B 为当前路径，同一授权 Envelope 的完成快照会落 `receipt_authority=oi_supervisor` 与64位小写 SHA-256，重建 `EngineerReceipt` 后哈希一致；篡改 status、哈希、authority 或使用 `needs_reconciliation` 作为终态都会被契约拒绝。没有 grade 的 `failed`/`cancelled` child 也必须携带已绑定的 generation 才能签发回执。
 - **定向验证结果**　`test_engineer_envelope.py`、`test_engineer_batch_storage.py` 与 `test_web_chat_goal_svip.py` 合计 `162 passed, 56 subtests passed`；新增直接存储伪造回执夹具，确认事务拒绝后仍保持 `starting/children=[]`。`py_compile`、`arch_guard.py` 与 `git diff --check` 在提交前复核。变更后又用仓库现有 SVIP 白名单加载路径向 `deepseek-v4.1-flash-1214` 发起一次固定文本真实请求，摘要落在 `_temp/real-svip-engineer-receipt-20261229-2211/summary.json`，耗时 `1.997s`、输入 `36`、输出 `13`、总计 `49`，只保存响应哈希，不保存凭据和原文；这只是适配器连通性烟雾证据，不作为本回执契约的机制证明。
 - **适用边界与未验证范围**　该回执只证明 OI 在当前进程观察并持久化了绑定终态。若 child 在回执落盘前进程崩溃，系统仍必须闭锁并人工对账；尚未实现受信 supervisor/worker 的跨进程回执传输、签名认证、基于已存回执的自动 Goal 恢复，也没有证明 Goal JSON 与 SQLite 跨文件原子性。
+
+### 2026-12-29　提供商超额 Token 回执能否伪装成 Goal 完成
+
+定位　`harness/src/oi_core/engine/loop.py` 的运行收口 · `harness/src/oi_core/goal_durable.py` 的预算终态判断 · [运行时预算回归](../../harness/verification/tests/test_runtime_budget.py) · [Durable Goal 回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　运行时已经把提供商回报的真实 Token 计入 `RequestAttemptBudget`，但提供商可能忽略 `max_output_tokens` 返回超过 `max_tokens` 的用量。此时 `RunResult` 仍可能是 `completed`，而 DurableGoalRunner 又会因为 runtime 显式返回 `status=completed` 保留 Goal 的完成决策，导致运行结果、Goal JSON 和 SQLite task 同时掩盖超额事实。
+- **原有认识**　请求前预留和下一轮的 `exhausted` 检查足以约束预算，完成状态可以优先于本轮预算耗尽。这个判断没有覆盖“最后一轮直接返回 completed 且实际结算严格超过上限”的收口窗口。
+- **新增认识**　必须区分“恰好用尽上限”和“严格超过上限”。前者保留现有完成语义，后者即使模型返回 completed 也必须进入预算超限；真实超额账面值不能截断，否则审计无法知道提供商实际返回了多少 Token。
+- **复用与位置取舍**　复用现有 `RequestAttemptBudget` 的真实结算、`RunLoopMixin._finish_run` 收口和 `DurableGoalRunner._budget_exhaustion_reason`，不新建预算账本或终态状态机。运行内核在最终 `completed` 收口前检查 `tokens_used > max_tokens` 并发出 `budget_exceeded`；Goal层额外检查严格超额，避免自定义 runtime 返回 completed 时绕过已有预算门。`tokens_used == max_tokens` 不触发这个新分支，下一 beat 若仍需执行仍由既有 `exhausted` 门禁停止。
+- **A/B 消融证据**　A 为修复前夹具：fake provider 忽略输出上限并回报 `input=1, output=10`、总预算10，运行结果、Goal 和 task 均为 completed，账面已是11。B 为当前路径：相同输入只增加最终严格超额检查，运行结果为 `budget_exceeded`、`error_kind=budget`，保留 `accounted_model_tokens=11`；Goal 为 `budget_exhausted/model_tokens`，task 为 `failed`。对照夹具在总用量正好10时仍保持 `completed`。运行时预算、Durable Goal 与 Web Goal 定向回归合计 `235 passed, 45 subtests passed`，`arch_guard.py`、`py_compile` 与 `git diff --check` 通过。
+- **真实 SVIP 烟雾证据**　沿用现有环境变量白名单加载路径，固定模型 `deepseek-v4.1-flash-1214` 发起一次无工具短文本请求。请求完成，输入Token `37`、输出Token `12`、总计 `49`、墙钟 `5.164s`；原始摘要仅保留状态、用量和响应哈希，位于 `_temp/real-svip-token-budget-20261229-222922/summary.json`，未保存凭据或响应正文。这只证明改动后适配器连通，不把真实请求当成超额机制证明。
+- **保留理由**　这是单一收口缺口的最小修复，既不修改请求预留，也不静默削减真实账面，不改变旧的 attempt 耗尽完成优先级或恰好达到 Token 上限的兼容行为。
+- **适用边界与未验证范围**　本次证明本地 fake provider 和 Durable Goal 夹具不能再把严格超额伪装成完成。尚未用真实 SVIP 让提供商故意忽略输出上限，也未覆盖流式中途超额、并发子预算回冲、网络断线后账单补报、进程硬杀和 Goal JSON/SQLite 跨文件事务原子性。

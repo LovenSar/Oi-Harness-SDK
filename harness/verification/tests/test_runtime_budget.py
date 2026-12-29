@@ -180,6 +180,57 @@ class ModelTokenBudgetTests(unittest.TestCase):
         self.assertEqual(outcome["accounted_model_tokens"], 45)
         self.assertEqual(outcome["max_model_tokens"], 50)
 
+    def test_provider_over_limit_usage_cannot_finish_as_completed(self):
+        class OverLimitModel:
+            output_token_limit = 128
+
+            @staticmethod
+            def estimate_request_tokens(_messages, max_output_tokens):
+                return 1 + max_output_tokens
+
+            @staticmethod
+            def complete_with_context(_messages, request_context):
+                # deliberately ignore the requested output limit
+                assert request_context.reserve_attempt()
+                return ModelResponse(text="done", input_tokens=1, output_tokens=10)
+
+            @staticmethod
+            def format_tool_results(_results):
+                return ()
+
+        result = AgentRuntime(
+            OverLimitModel(), EmptyTools(), [], max_model_tokens=10,
+        ).run()
+
+        self.assertEqual(result.status, RunStatus.BUDGET_EXCEEDED)
+        self.assertEqual(result.error_kind, "budget")
+        self.assertEqual(result.accounted_model_tokens, 11)
+        self.assertEqual(result.max_model_tokens, 10)
+
+    def test_provider_usage_exactly_at_limit_can_finish_as_completed(self):
+        class ExactLimitModel:
+            output_token_limit = 128
+
+            @staticmethod
+            def estimate_request_tokens(_messages, max_output_tokens):
+                return 1 + max_output_tokens
+
+            @staticmethod
+            def complete_with_context(_messages, request_context):
+                assert request_context.reserve_attempt()
+                return ModelResponse(text="done", input_tokens=1, output_tokens=9)
+
+            @staticmethod
+            def format_tool_results(_results):
+                return ()
+
+        result = AgentRuntime(
+            ExactLimitModel(), EmptyTools(), [], max_model_tokens=10,
+        ).run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(result.accounted_model_tokens, 10)
+
     def test_legacy_adapter_reduces_provider_output_limit_to_fit_run_budget(self):
         class Agent:
             LLM_MAX_TOKENS = 128_000

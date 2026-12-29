@@ -1815,6 +1815,19 @@ class RunLoopMixin:
             # 循环因轮次用尽退出，且最后一次动作是重试/截断：以它为准，
             # 不得把未完成的工作报成 COMPLETED。
             totals.status, totals.error, totals.error_kind = totals.pending_terminal
+        if (totals.status is RunStatus.COMPLETED
+                and self.request_budget.max_tokens is not None
+                and self.request_budget.tokens_used > self.request_budget.max_tokens):
+            # Provider 可能忽略 max_output_tokens 并返回超额用量。保留真实
+            # 账面值，但禁止把超额请求包装成成功完成。
+            totals.status = RunStatus.BUDGET_EXCEEDED
+            totals.error = "model token budget exceeded by provider usage"
+            totals.error_kind = "budget"
+            self._emit(
+                "budget_exceeded", budget="model_tokens",
+                limit=self.request_budget.max_tokens,
+                used=self.request_budget.tokens_used,
+            )
         if totals.status == RunStatus.COMPLETED:
             self._apply_turn_limit(totals)
         run_seconds = max(0.0, time.monotonic() - run_started_at)

@@ -1306,6 +1306,23 @@ class DurableGoalRunner:
                 return "request_attempts"
         return None
 
+    def _budget_token_overrun(self, bridge: _GoalTaskBridge) -> bool:
+        """严格区分实际用量超上限与恰好用尽上限。"""
+        candidates: list[Any] = []
+        for source in (
+                bridge.request_budget,
+                getattr(bridge.runtime, "request_budget", None),
+                self.request_budget,
+        ):
+            if source is not None and all(source is not item for item in candidates):
+                candidates.append(source)
+        for source in candidates:
+            maximum = self._budget_field(source, "max_tokens")
+            used = self._budget_field(source, "tokens_used")
+            if type(maximum) is int and type(used) is int and used > maximum:
+                return True
+        return False
+
     def _apply_budget_exhaustion(self, outcome: Mapping[str, Any],
                                  reason: str) -> tuple[bool, str]:
         state = self.controller._require_state()
@@ -1552,6 +1569,7 @@ class DurableGoalRunner:
                 and bridge.decision is not None
                 and not bridge.decision.failure
                 and decision_status in _BUDGET_PRESERVED_DECISION_STATUSES
+                and not self._budget_token_overrun(bridge)
             )
             if budget_reason is not None and not preserve_decision:
                 try:
