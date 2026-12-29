@@ -3172,6 +3172,7 @@ class ChatSession:
                 )
                 self._persist_goal_locked()
                 goal = self._goal_copy_locked()
+            self._publish_goal_state()
             self.hub.publish(
                 "goal_recovery",
                 owner=owner,
@@ -3187,6 +3188,7 @@ class ChatSession:
                 engineer_batches=engineer_batches,
             )
             result["engineer_batches"] = engineer_batches
+            self._publish_goal_recovery_result(result)
             return result
         with self.lock:
             if self._goal is None:

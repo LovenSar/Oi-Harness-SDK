@@ -3960,6 +3960,23 @@ class GoalWebContractTests(unittest.TestCase):
                         "engineer_batch_recovery_required",
                     )
                     self.assertEqual(event["engineer_batches"], result["engineer_batches"])
+                    state_event = next(
+                        item for item in reversed(second.hub.snapshot())
+                        if item["kind"] == "goal_state")
+                    self.assertEqual(
+                        state_event["goal"]["status"], "needs_reconciliation")
+                    self.assertEqual(
+                        state_event["goal"]["next_action"],
+                        "reconcile_engineer_batch",
+                    )
+                    recovery_result = next(
+                        item for item in reversed(second.hub.snapshot())
+                        if item["kind"] == "goal_recovery_result")
+                    self.assertFalse(recovery_result["ok"])
+                    self.assertEqual(
+                        recovery_result["error"],
+                        "engineer batch recovery requires an authoritative receipt",
+                    )
                 finally:
                     second.close()
             finally:

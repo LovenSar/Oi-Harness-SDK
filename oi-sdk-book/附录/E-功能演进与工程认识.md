@@ -2466,4 +2466,5 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **原始问题**　重启发现会把正在运行的工程师批次标为 `recovery_required`，但 Goal 的 `recover` 动作仍可能继续恢复父运行；此时原 child 的 Future、工具回执和审批上下文已经不在当前进程，继续执行会造成重复派发或越过对账门。
 - **设计决策**　在 `ChatSession._goal_recover` 复用现有安全批次投影增加恢复门禁。只要批次或 child 处于待对账状态，就把 Goal 持久化为 `needs_reconciliation/reconcile_engineer_batch`，发布带 `recovery_blocked` 的 `goal_recovery` 事件并停止；不递增 generation、不启动模型、不重新创建 Future，也不改变原有批次账本。
 - **定向证据**　新增 `test_goal_recover_blocks_restarted_engineer_batch_without_authoritative_receipt`，复用重启批次夹具，验证 `_goal_recover` 不调用 `recover_session` 或 `_start_durable_goal`，批次仍为 `recovery_required`、child 仍为 `needs_reconciliation`，Goal 进入 `needs_reconciliation`。
+- **可观测性补充**　门禁在持久化后同步发布 `goal_state`、`goal_recovery` 和 `goal_recovery_result`，确保 Web 页面先收到 `needs_reconciliation/reconcile_engineer_batch` 的状态投影，再收到阻断原因和错误结果；测试同时检查三类事件。
 - **适用边界**　这是恢复门禁，不是 child 接管。尚未实现来自原 worker 或受信 supervisor 的一次性权威 receipt，因此没有把 `recovery_required` 推进到终态，也不能宣称 Goal JSON 与 SQLite 之间存在跨文件原子恢复；没有权威回执时必须继续人工对账或显式放弃。
