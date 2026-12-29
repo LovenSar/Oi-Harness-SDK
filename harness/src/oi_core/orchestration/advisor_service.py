@@ -210,6 +210,12 @@ class AdvisorPlanService:
         """
         if not str(objective or "").strip() or not str(acceptance or "").strip():
             return "AMBIGUOUS_REQUEST", "objective_and_acceptance_required"
+        for scope in (authorized_tools, authorized_paths):
+            if (not isinstance(scope, Sequence)
+                    or isinstance(scope, (str, bytes))
+                    or any(not isinstance(value, str) or not value.strip()
+                           for value in scope)):
+                return "ADVISOR_PLAN_INVALID", "host planning contract invalid"
         has_tool_scope = any(str(value or "").strip()
                              for value in authorized_tools)
         has_path_scope = any(str(value or "").strip()

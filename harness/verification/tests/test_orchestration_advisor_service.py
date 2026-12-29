@@ -285,6 +285,17 @@ def test_advisor_service_classifies_ambiguous_intent_before_model_call():
     assert adapter.calls == []
 
 
+def test_advisor_service_rejects_invalid_scope_type_before_model_call():
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+    result = _run(_service(adapter), authorized_tools=None)
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "host planning contract invalid"
+    assert result.bundles == ()
+    assert adapter.calls == []
+
+
 def test_advisor_service_rejects_invalid_plan_and_model_profile_before_execution():
     invalid = _FakeAdapter(ModelResponse(text="{}"))
     invalid_result = _run(_service(invalid))
