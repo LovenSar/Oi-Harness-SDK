@@ -784,6 +784,79 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_contract_bundle_rejects_stale_advisor_handoff_manifest(self):
+        base = self._bundle()
+        manifest = "[ADVISOR ENGINEER HANDOFF] " + json.dumps({
+            "envelope_hash": "0" * 64,
+        })
+        handoff = ContextHandoff(
+            handoff_id="handoff-stale-manifest",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="gpt-6.3-astra",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256=hashlib.sha256(
+                manifest.encode("utf-8")).hexdigest(),
+            handoff_mode="replay_prefix",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="stale advisor handoff manifest",
+            context_digest_text=manifest,
+        )
+        with self.assertRaises(ValueError):
+            GoalContractBundle(base.intent_slice, base.engineer_envelope, handoff)
+
+    def test_rebind_persisted_stale_advisor_manifest_keeps_bundle_without_model_call(self):
+        base = self._bundle()
+        manifest = "[ADVISOR ENGINEER HANDOFF] " + json.dumps({
+            "envelope_hash": "0" * 64,
+        })
+        handoff = ContextHandoff(
+            handoff_id="handoff-stale-persisted-manifest",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="gpt-6.3-astra",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256=hashlib.sha256(
+                manifest.encode("utf-8")).hexdigest(),
+            handoff_mode="replay_prefix",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="stale persisted advisor handoff manifest",
+            context_digest_text=manifest,
+        )
+        model = _FakeModel()
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=model, executor=_FakeExecutor(),
+                goal_contract_bundle=base,
+            )
+            try:
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps({"context_handoff": handoff.to_dict()},
+                               ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                with patch.object(model, "complete", wraps=model.complete) as complete, \
+                        patch.object(
+                            model, "complete_with_context",
+                            wraps=model.complete_with_context,
+                        ) as complete_with_context:
+                    with session.lock:
+                        session._rebind_persisted_handoff_locked()
+                self.assertIs(session.goal_contract_bundle, base)
+                self.assertIs(session.goal_contract_bundle_set.bundles[0], base)
+                complete.assert_not_called()
+                complete_with_context.assert_not_called()
+            finally:
+                session.close()
+
     def test_context_handoff_resume_helper_starts_only_target_continuation(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(

@@ -45,6 +45,7 @@ _MAX_EVIDENCE_REF_LENGTH = 1024
 _CONTEXT_TEXT_FIELDS = (
     "objective", "acceptance", "phase", "next_action", "checkpoint_ref",
 )
+_ADVISOR_ENGINEER_HANDOFF_PREFIX = "[ADVISOR ENGINEER HANDOFF] "
 _GOAL_STATE_FIELDS = frozenset({
     "status", "goal_id", "objective", "acceptance", "phase", "next_action",
     "beat_count", "progress_revision", "stagnation_count", "failure_count",
@@ -93,6 +94,28 @@ class GoalContractBundle:
                 raise ValueError("context handoff must bind the active intent hash")
             if self.context_handoff.source_generation != intent.generation:
                 raise ValueError("context handoff source_generation must match intent generation")
+            context_digest_text = self.context_handoff.context_digest_text
+            if context_digest_text.startswith(_ADVISOR_ENGINEER_HANDOFF_PREFIX):
+                manifest_text = context_digest_text[
+                    len(_ADVISOR_ENGINEER_HANDOFF_PREFIX):]
+                try:
+                    manifest = json.loads(manifest_text)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        "advisor engineer handoff manifest must be valid JSON"
+                    ) from exc
+                if not isinstance(manifest, dict):
+                    raise ValueError(
+                        "advisor engineer handoff manifest must be a JSON object"
+                    )
+                if "envelope_hash" not in manifest:
+                    raise ValueError(
+                        "advisor engineer handoff manifest is missing envelope_hash"
+                    )
+                if manifest["envelope_hash"] != envelope.envelope_hash:
+                    raise ValueError(
+                        "advisor engineer handoff manifest envelope_hash does not match"
+                    )
 
     @property
     def intent_hash(self) -> str:

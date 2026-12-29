@@ -2540,3 +2540,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B消融证据**　A为修复前路径，`TRANSPORT_ERROR`和`FORMAT_ERROR`的分类投影为空，只保留错误文本或`error_kind`。B为当前路径，同一夹具下两类错误分别进入分类账本，Goal仍为`failed`并指向`recover`，模型切换和重试调用均为0。拒答、Provider过滤和思考未完成的原有路由回归继续通过。
 - **定向验证结果**　新增与修改的4个场景为`4 passed, 12 subtests passed`；相邻EventHub和安全路由回归为`12 passed, 12 subtests passed`；完整`test_web_chat_goal_svip.py`为`115 passed, 45 subtests passed`。`arch_guard.py`、`py_compile`和`git diff --check`均通过。
 - **适用边界与未验证范围**　本条只补齐Web Goal结果投影的分类可观察性。`MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`、`CAPABILITY_GAP`和更细的安全路由仍需单独的响应分类层；本条没有新增真实SVIP模型行为结论，也没有改变拒答或Provider过滤的停止语义。
+
+### 2026-12-29　工程师 Prompt profile 与 ContextHandoff 的跨层绑定
+
+定位　`harness/src/oi_core/goal.py` 的 `GoalContractBundle.__post_init__` · `harness/verification/tests/test_web_chat_goal_svip.py` 的恢复与交接回归
+
+- **原始问题**　工程师 Envelope 已经绑定 Prompt profile 的版本、模型和模板哈希，运行时也会校验模板，但持久化 ContextHandoff 只校验意图哈希和代次。恢复时，旧 profile 的交接摘要可能被拼接到当前 Envelope 上。
+- **原有认识**　只要恢复时重新构造 `GoalContractBundle`，已有意图和代次校验就足够。实测发现摘要内的 Envelope 哈希没有进入共同校验边界。
+- **新增认识**　Prompt profile 的身份必须沿着 Envelope 到 ContextHandoff 一起闭合。相同目标模型也不能接受不同版本或不同模板的旧交接。
+- **设计决策**　复用 `GoalContractBundle.__post_init__`，仅识别现有的 `[ADVISOR ENGINEER HANDOFF] ` 前缀。前缀后的内容必须是 JSON 对象，并且 `envelope_hash` 必须等于当前 `EngineerTaskEnvelope.envelope_hash`。缺失、非法 JSON、非对象或哈希不一致均拒绝。普通历史摘要和 `ContextHandoff` 字段保持兼容，没有新增 Web 专属协议或模型调用。
+- **A/B 消融证据**　A 为原路径，恢复夹具可接受指向旧 Envelope 的摘要，当前 profile 版本与摘要不一致。B 为当前路径，同一夹具在构造 `GoalContractBundle` 时拒绝 stale manifest，Web 恢复保持原 bundle 且模型调用次数为0。正常 advisor handoff、普通历史 handoff 和缺失/非法/非对象 manifest 的确定性检查均通过。
+- **定向验证结果**　新增与兼容回归共 `4 passed`，额外 manifest 边界检查通过。`python harness/tools/arch_guard.py --json` 通过，`git diff --check` 通过。该验证使用本地确定性替身，没有新增真实 SVIP 行为结论。
+- **适用边界与未验证范围**　当前校验只覆盖已有 `[ADVISOR ENGINEER HANDOFF] ` manifest。普通压缩摘要不含该前缀时继续按历史兼容路径处理。Provider 内部 KV Cache 迁移、跨文件 Goal JSON 与 SQLite 原子事务以及真实长程恢复仍未实现。
