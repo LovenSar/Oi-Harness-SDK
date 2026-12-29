@@ -2890,3 +2890,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　5/5次均触发1次`context_compacted`，generation从1进入2，接管确认均为`true`，最终状态均为`completed/verified`，授权文件验收通过。五次Provider运行摘要均记录约9.6k`cache_read_tokens`，但这属于Provider请求层观测。
 - **预算消融**　10,000和20,000 Token版本均在第二代因`model_tokens`预算耗尽停止，50,000版本5/5完成。只改变Goal总预算后结果变化，不能把低预算失败归因于Fable拒答或ContextHandoff失败。
 - **适用边界与未验证范围**　该批次证明当前SVIP端点可访问的DeepSeek到Fable组合可以完成一次跨模型接管，不证明Fable任意任务的稳定率，也不证明`cache_read_tokens`是OI的ContextHandoff句柄复用。跨Provider切换、Provider内部KV Cache迁移、写文件冲突和更长多代次Fable任务仍未验证。
+
+### 2026-12-30　四进程同时恢复同一Goal的压力探针
+
+定位　临时夹具`_temp/parallel_goal_recovery_probe.py` · 原始工作区`_temp/parallel-goal-recovery-probe-4lsp09l7/` · `test_goal_durable.py`的Goal lease路径
+
+- **实验条件**　同一Goal JSON、同一SQLite账本、同一`pending_task_commit`，使用`multiprocessing.get_context("spawn")`同时启动4个恢复进程。每个子进程都调用真实`DurableGoalRunner.run(resume=True)`，不调用模型替身的执行阶段。
+- **实测结果**　4个进程均正常退出，3个返回`paused/goal_lease_busy`，1个返回`needs_reconciliation/pending_task_commit_status_mismatch`，四个子进程的`build_count`均为0。没有出现两个进程同时推进Goal或重复构建运行时。
+- **新增认识**　当前恢复策略在并发竞争下优先保证不重复执行，表现为一个进程获得或观察到状态变化，其余进程互斥等待或进入对账闭锁。它证明了安全拒绝和重复执行防护，不能证明多进程可以自动合并同一Goal，也不能证明Goal JSON与SQLite是跨文件原子事务。
+- **适用边界与未验证范围**　本次是单次压力探针，返回顺序依赖进程调度，尚未形成重复5次的稳定率统计。仍需后续补充多轮压力、进程强杀交错和人工对账后的继续执行验证。
