@@ -2702,3 +2702,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　Astra完成第二次授权读取并返回`OI_DURABLE_HANDOFF_READY`，最终`goal_status=completed`、`goal_reason=verified`。Journal记录两次模型运行、一次`context_compacted`、两次工具完成事件和连续事件序号。最终运行Token为输入5738、输出30，墙钟7.741秒，`cache_read_tokens=0`。
 - **失败边界**　同一夹具曾在显式传入Adapter时因Provider身份来源为`none`而按安全策略返回`ContextHandoffError`。该失败没有进入有效接管统计，说明真实接管必须使用SVIP环境配置路径，不能用显式Adapter替身冒充Provider身份。
 - **适用边界与未验证范围**　本次证明当前SVIP配置下单次DeepSeek→Astra回放式接管、稀疏摘要和授权工具闭环可达，不证明Provider内部KV Cache跨模型迁移、五次稳定率、长程多次接管或跨进程断线恢复。
+
+### 2026-12-30　DeepSeek→Astra上下文接管五次重复验证
+
+定位　`_temp/real-durable-handoff-v12-repeat-20261230-023118291/` 至 `...023210573/`
+
+- **实验条件**　五次均使用全新会话ID和工作区，固定SVIP环境配置、DeepSeek源模型、Astra目标模型、3000 Token物理窗口、2400 Token压缩预算、同一只读`allowed.txt`夹具和相同Intent/Envelope/Rubric。会话通过环境配置创建，不显式注入Adapter。
+- **实测结果**　5/5次最终Goal均为`completed/verified`。每次都出现1次`context_compacted`，Journal均观察到DeepSeek与Astra模型，且各完成2次授权`read_file`工具调用。最终输入Token为5776、5766、5784、5782、5786，输出Token为30、30、66、44、86，墙钟耗时为7.996、6.659、5.963、5.274、6.283秒。平均输入Token5790.8，平均输出Token51.2，平均耗时6.435秒。
+- **新增认识**　此前单次成功的接管链在相同夹具下五次重复仍保持稳定，说明当前环境配置路径、稀疏摘要回放、目标模型切换和授权工具边界在该任务上没有偶然性失败。五次均为`cache_read_tokens=0`，仍没有Provider内部KV Cache迁移证据。
+- **适用边界与未验证范围**　该结果只代表一个只读夹具和两个固定模型的五次重复，不代表写工具、长时间多次接管、网络断线恢复、跨进程恢复或其他任务类型的稳定率。
