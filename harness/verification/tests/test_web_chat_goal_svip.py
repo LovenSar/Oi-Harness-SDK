@@ -432,18 +432,23 @@ class GoalWebContractTests(unittest.TestCase):
                     session.close()
 
     def test_prompt_profile_registry_rejects_task_type_mismatch(self):
+        deepseek = get_builtin_prompt_profile("model_prompt.deepseek.structured")
         self.assertEqual(
-            get_builtin_prompt_profile("model_prompt.deepseek.structured").task_types,
+            deepseek.task_types,
             ("goal_advisor",),
         )
         self.assertEqual(
-            get_builtin_prompt_profile("model_prompt.deepseek.structured").prompt_version,
+            deepseek.prompt_version,
             "2",
         )
         self.assertEqual(
-            get_builtin_prompt_profile("model_prompt.deepseek.structured").model_id,
+            deepseek.model_id,
             "deepseek-v4.1-flash-1214",
         )
+        deepseek_template = get_builtin_prompt_profile_registry().resolve(deepseek)
+        self.assertIn("tool_success、path_allowlist、tool_output_sha256", deepseek_template)
+        self.assertIn("verifier:", deepseek_template)
+        self.assertIn("禁止自造文件内容证据名", deepseek_template)
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").task_types,
             ("goal_engineer",),
@@ -1266,7 +1271,10 @@ class GoalWebContractTests(unittest.TestCase):
                 goal_contract_bundle=self._bundle(),
                 goal_verifier=lambda result: {
                     "verified": True,
-                    "evidence_refs": ["tool_success:read_file:call-1"],
+                    "evidence_refs": [
+                        "tool_success", "tool_success:read_file",
+                        "tool_success:read_file:call-1",
+                    ],
                 },
             )
             try:

@@ -2076,3 +2076,39 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A为已有版本`1`基线，任务、模型、授权范围、验收条件和顾问上限均为同一组，5次接受`2/5`，平均输入`626` tokens、输出`1556.6` tokens、顾问耗时`12.0222`秒。B为版本`2`，同一任务与模型、上限`2048` tokens、`stream=true`、适配器默认重试上限`3`，5次接受`5/5`，`INCOMPLETE_REASONING`、`ADVISOR_PLAN_INVALID`、拒答和Provider过滤均为`0/5`，平均输入`711` tokens、输出`946.2` tokens、顾问耗时`8.9626`秒。候选批次的五个结果均由现有 `AdvisorIntentPlanner` 解析接受，未保存原始模型正文，只保存脱敏字段与响应哈希。
 - **保留理由**　在本固定任务上，v2把顾问计划接受率从`40%`提高到`100%`，同时输出Token平均下降约`39.2%`、顾问耗时平均下降约`25.5%`；增加的输入约`85` tokens属于明确合同约束，收益足以保留。该结果只支持“该任务上的顾问计划稳定性改善”，不把它写成端到端Goal完成率提升。
 - **适用边界**　A/B基线来自此前同口径SVIP批次，但旧批次没有完整记录适配器重试参数，候选批次按当前默认上限`3`复测，因此仍需在统一运行器中复测以消除运行器差异。实验只覆盖一个只读任务、一个DeepSeek模型和顾问阶段，没有启动Fable工程师、独立确定性验收、上下文接管、长会话或拒答安全边界；计划接受不等于Goal最终完成。另有一组`max_attempts=1`的探索批次，仅作诊断，不计入本条A/B结论。
+
+### 2026-12-29　Advisor evidence reference contract 能否把工具成功与外部验证引用收敛为可复算词汇
+
+定位　`harness/src/oi_core/orchestration/intent_planner.py` 的 Advisor plan 边界 · `harness/tools/web_chat/prompt_profiles.py` 的 DeepSeek v2 模板 · [Advisor planner 离线回归](../../harness/verification/tests/test_orchestration_intent_planner.py) · [Web Goal SVIP Prompt profile 回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　此前 `AdvisorIntentPlanner` 只要求 evidence 是非空、有序字符串。真实 Fable 批次已经出现工具调用成功，但计划使用未定义的 `read_file_result`、`workspace/seed.txt_content` 一类 evidence 名称，无法映射到确定性工具证据，Goal 仍停在 `paused/awaiting_verification`。
+- **原有认识**　`EngineerTaskEnvelope` 已经保存通用字符串并由 `tool_evidence_refs` 生成 `tool_success`、`path_allowlist` 和 `tool_output_sha256` 事实；只要字符串能落入 Envelope，后续验证层可以自行解释其含义。
+- **新增认识**　证据引用必须在 Advisor 计划边界先收敛为有限、可复算的词汇：三类 canonical 基名及其带冒号的具体引用，或者 `verifier:` 外部确定性验证器命名空间。文件内容描述不是工具事实，也不是确定性验证器引用，不能继续作为任意 evidence 名称流入后续状态机。
+- **复用与位置取舍**　复用 `intent_planner.py` 现有有序字符串校验，在同一入口同时约束 `step.required_evidence` 与每个 `acceptance_rubric.required_evidence`；只更新 DeepSeek v2 的模型专属提示和离线契约测试，不修改 `EngineerTaskEnvelope` 通用字符串契约、`tool_evidence_refs`、GoalController、工具执行器或自动评分器。
+- **设计决策**　仅接受 `tool_success`、`path_allowlist`、`tool_output_sha256`，以及这三类基名加冒号的非空具体引用；接受 `verifier:` 开头且带非空引用的外部确定性验证器；其他非空名称统一抛出包含 `unsupported evidence reference` 的 `AdvisorPlanError`。DeepSeek v2 继续使用原注册表、模型标识和 UTF-8 SHA-256 模板哈希机制，Astra/Fable 保持 v1。
+- **A/B 离线证据**　A 为旧路径：任意非空 evidence 名称可以进入 Bundle，未知文件内容名直到后续验证才暴露为 `awaiting_verification`。B 为当前路径：planner 离线断言拒绝 `read_file_result` 与 `workspace/seed.txt_content`，并同时证明 `tool_success:read_file`、`verifier:seed-content` 可在 Bundle 的两处 required evidence 中构建；Web Goal 契约测试从注册表解析 DeepSeek v2 模板并确认 canonical evidence 约束存在。本次只验证计划边界，不把离线 Bundle 构建解释为真实完成率提升。
+- **保留理由**　把词汇约束放在 Advisor 计划唯一入口，改动小且能让 Rubric 与 Envelope 使用同一判定；保留通用字符串存储和既有工具事实生成，避免重复实现或改变已有回执格式。
+- **后续验证**　下一步固定同一只读任务，执行真实 SVIP `顾问→Fable→自动 BinaryGrade` 五次重跑，分别记录顾问计划接受、Fable 工具回执、确定性验证器引用和最终 BinaryGrade，不能用本次离线边界测试替代该批次证据。
+- **适用边界**　本次没有运行真实 SVIP、Fable 或自动 BinaryGrade，也没有验证 verifier 服务如何生成 `verifier:` 引用；未覆盖写工具、多个 step、并发回执、Provider 拒答、跨进程恢复和长会话。三类 canonical evidence 的实际可用性仍取决于既有工具回执与外部验证器提供的具体引用。
+- **本次 finding**　`BinaryGrade.from_envelope` 原先用严格集合子集比较 `score == 1` 的 required evidence，因而不能把 `tool_success:read_file:call-3` 识别为满足 `tool_success:read_file`；本次改为逐项复用 `evidence_ref_satisfies(required, available)`，并保持缺失证据为 `needs_reconciliation`、0分为 `rejected`、全部1分且证据满足才为 `accepted`。
+- **A/B 结果**　A 为修改前严格集合比较：`required_evidence=("tool_success:read_file",)` 搭配 `evidence_refs=("tool_success:read_file:call-3",)` 不能通过；B 为当前逐项 helper 判断：只有受控 `tool_evidence_refs` 同时产出对应的中间级引用 `tool_success:read_file` 和完整引用 `tool_success:read_file:call-3`，二者按原样精确匹配才通过新增独立回归断言并得到 `accepted`；单独的未知或伪造后缀不满足要求。目标回归测试为 `21 passed`，两份目标文件 `py_compile` 和 `git diff --check` 均通过。
+- **适用边界与未验证范围**　修复仅覆盖 `BinaryGrade.from_envelope` 中 `score == 1` 的 required evidence 匹配；未验证真实 SVIP、Fable、工具回执生成、外部 verifier、写工具、并发回执、跨进程恢复或长会话。
+
+### 2026-12-29　Accepted BinaryGrade 能否闭合仍为 pending 的 IntentSlice
+
+定位　`harness/src/oi_core/goal.py` 的 `GoalController._apply_decision` 与 `load_state` · [GoalController 定向回归](../../harness/verification/tests/test_goal.py)
+
+- **原始问题**　自动确定性验证器已经产生 `accepted` BinaryGrade 和具体工具证据，但 `IntentSlice` 仍为 `pending`；运行时和恢复路径继续要求 `intent.status == "verified"` 与 `intent.evidence_refs`，Goal 被写成 `needs_reconciliation/binary_grade_required`。
+- **原有认识**　accepted grade 只负责记录 BinaryGrade，IntentSlice 必须先由另一条路径改成 `verified`；该假设与现有 immutable hash-bound contract 不一致。
+- **新增认识**　IntentSlice 和 EngineerTaskEnvelope 的 canonical hash 绑定不能在工程师运行后原地改为 `verified`，否则既有 grade/envelope binding 会失效；通过 `_validate_grade` 的 accepted external grade 已经是确定性验收事实，控制器可以在不重绑契约的前提下把 `pending/active` intent 视为本次闭环的有效验收语义。
+- **复用与位置取舍**　复用 `_validate_grade`、BinaryGrade status/evidence 和现有状态机，只在 GoalController 增加共享 `_accepted_grade_verifies_intent` 判定，并让运行时与 `load_state` 共用；拒绝 `rejected`、`needs_reconciliation`、`blocked`、`unresolved` 或空 grade evidence，不修改 `goal_bridge.py`。
+- **A/B消融证据**　A 为修改前源码路径（本轮未单独重跑）：`pending` intent 即使拿到 accepted grade 也会被 `intent.status == "verified"` 硬门阻断。B 为当前路径：同一 `tool_success:read_file:call-3` grade 最终 `completed`，持久化恢复仍为 `completed`；缺失 grade 保持 `binary_grade_required`，不匹配 grade 保持 `binary_grade_mismatch`。`test_goal.py` 为 `49 passed`，Web 自动 grade 定向测试为 `4 passed`、`11 subtests passed`，`git diff --check` 通过。
+- **保留理由**　修改点只在控制器语义层，保持 immutable contract hash、task/goal/generation binding、`unresolved` 和 evidence gates，避免修改领域适配器或平台路径。
+- **适用边界与未验证范围**　本次只覆盖离线 GoalController 和既有 Web bridge 自动 grade 夹具；未运行真实 SVIP，未验证多步 Goal、写工具、并发回执、跨进程任务驱动恢复或外部 verifier 的新引用生成。
+- **补充 finding**　证据基名不能由任意冒号后缀推导，具体引用需要受控生产者提供。
+
+### 2026-12-29　证据引用从前缀推导收紧为受控精确匹配
+
+本次将证据判定从“冒号前缀匹配”收紧为“受控证据原样精确匹配”。中间级引用由 `tool_evidence_refs` 生产；未知或伪造后缀不再推导为有效证据，只能进入 `needs_reconciliation`。
+
+- **真实SVIP补测结果**　真实批次 `_temp/real-svip-evidence-contract-20261229-005152/summary.normalized.json` 在同一 `deepseek-v4.1-flash-1214` 顾问任务下运行5次：顾问计划接受4/5，工程师启动4/5，Goal完成3/5，BinaryGrade接受3/5，工具事件3/5；其中1次为 `ADVISOR_PLAN_INVALID`，另1次在工程师执行后停在 `awaiting_verification`。该批次仅提供 `partial` 证据，不能写成5/5成功，也不能用历史自评分补齐。3次完成运行都观察到由 `tool_evidence_refs` 产生的基名、中间级和完整引用，且 BinaryGrade 为 `accepted`。记录保持脱敏，不包含任何密钥或原始模型正文。

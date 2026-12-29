@@ -147,3 +147,44 @@ def test_advisor_plan_does_not_call_models_or_execute_tools():
     bundles = planner.parse(_plan(_step()))
     assert len(bundles) == 1
     assert not hasattr(planner, "advise")
+
+
+@pytest.mark.parametrize("evidence", [
+    "read_file_result",
+    "workspace/seed.txt_content",
+])
+@pytest.mark.parametrize("field", ["required_evidence", "acceptance_rubric"])
+def test_advisor_plan_rejects_unsupported_evidence_reference(field, evidence):
+    if field == "required_evidence":
+        step = _step(required_evidence=[evidence])
+    else:
+        step = _step(acceptance_rubric=[{
+            "rubric_id": "content",
+            "pass_condition": "工具成功返回文件内容",
+            "required_evidence": [evidence],
+            "rubric_version": 1,
+        }])
+
+    with pytest.raises(AdvisorPlanError, match="unsupported evidence reference"):
+        _planner().parse(_plan(step))
+
+
+@pytest.mark.parametrize("evidence", [
+    "tool_success:read_file",
+    "verifier:seed-content",
+])
+def test_advisor_plan_accepts_canonical_evidence_references(evidence):
+    step = _step(
+        acceptance_rubric=[{
+            "rubric_id": "content",
+            "pass_condition": "工具成功返回文件内容",
+            "required_evidence": [evidence],
+            "rubric_version": 1,
+        }],
+        required_evidence=[evidence],
+    )
+
+    bundle = _planner().parse(_plan(step))[0]
+
+    assert bundle.engineer_envelope.required_evidence == (evidence,)
+    assert bundle.engineer_envelope.acceptance_rubric[0].required_evidence == (evidence,)

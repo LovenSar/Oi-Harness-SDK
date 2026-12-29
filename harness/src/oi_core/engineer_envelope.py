@@ -25,9 +25,13 @@ def _text(name: str, value: Any, *, allow_empty: bool = False) -> str:
 
 
 def evidence_ref_satisfies(required: str, available: Iterable[str]) -> bool:
-    """Return whether an exact or concrete evidence reference is available."""
+    """Return whether a controlled evidence producer supplied an exact reference.
+
+    Concrete references are provided verbatim by controlled evidence producers;
+    this helper never derives a match from a reference prefix.
+    """
     return any(
-        ref == required or ref.startswith(required + ":")
+        ref == required
         for ref in available
         if isinstance(ref, str)
     )
@@ -297,8 +301,11 @@ class BinaryGrade:
         missing = []
         for rubric_id, rubric in expected.items():
             score = actual[rubric_id]
-            if score.score == 1 and not set(rubric.required_evidence).issubset(score.evidence_refs):
-                missing.extend(set(rubric.required_evidence) - set(score.evidence_refs))
+            if score.score == 1:
+                missing.extend(
+                    required for required in rubric.required_evidence
+                    if not evidence_ref_satisfies(required, score.evidence_refs)
+                )
         if missing:
             status = "needs_reconciliation"
         elif all(item.score == 1 for item in actual.values()):
@@ -393,6 +400,7 @@ def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
     )
     if successful:
         refs.add("tool_success")
+        refs.add(f"tool_success:{call.name}")
         refs.add(f"tool_success:{call.name}:{call.id}")
     if (successful and isinstance(requested_path, str)
             and envelope_path_allowed(envelope, workspace, requested_path)):
@@ -406,6 +414,7 @@ def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
             result.output.encode("utf-8", "replace")
         ).hexdigest()
         refs.add("tool_output_sha256")
+        refs.add(f"tool_output_sha256:{call.id}")
         refs.add(f"tool_output_sha256:{call.id}:{output_digest}")
     return tuple(sorted(refs))
 
@@ -419,9 +428,7 @@ def binary_grade_from_tool_result(envelope: EngineerTaskEnvelope, call: ToolCall
     scores = []
     for rubric in envelope.acceptance_rubric:
         evidence = tuple(sorted(ref for ref in refs
-                                if ref in rubric.required_evidence
-                                or any(ref.startswith(required + ":")
-                                       for required in rubric.required_evidence)))
+                                if ref in rubric.required_evidence))
         score = int(all(
             evidence_ref_satisfies(required, available)
             for required in rubric.required_evidence

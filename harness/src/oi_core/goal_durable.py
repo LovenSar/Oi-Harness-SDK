@@ -695,11 +695,7 @@ class DurableGoalRunner:
             return True
         grade = desired.last_grade
         intent = bundle.intent_slice
-        if (grade is None
-                or grade.status != "accepted"
-                or intent.status != "verified"
-                or not intent.evidence_refs
-                or intent.unresolved):
+        if not self.controller._accepted_grade_verifies_intent(intent, grade):
             return False
         try:
             self.controller._validate_grade(grade)

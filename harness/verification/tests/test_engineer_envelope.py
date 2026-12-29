@@ -161,6 +161,57 @@ class EngineerEnvelopeTests(unittest.TestCase):
         )
         self.assertEqual(rejected.status, "rejected")
 
+    def test_binary_grade_accepts_concrete_evidence_for_base_requirement(self):
+        envelope = make_envelope(
+            acceptance_rubric=(
+                BinaryRubric(
+                    "tool-success", "successful read", ("tool_success:read_file",),
+                ),
+            ),
+            required_evidence=("tool_success:read_file",),
+        )
+        grade = BinaryGrade.from_envelope(
+            envelope,
+            (BinaryScore(
+                "tool-success", 1,
+                ("tool_success:read_file", "tool_success:read_file:call-3"),
+            ),),
+            "advisor",
+        )
+        self.assertEqual(grade.status, "accepted")
+
+    def test_binary_grade_rejects_forged_concrete_evidence_for_concrete_requirement(self):
+        envelope = make_envelope(
+            acceptance_rubric=(
+                BinaryRubric(
+                    "tool-success", "successful read", ("tool_success:read_file",),
+                ),
+            ),
+            required_evidence=("tool_success:read_file",),
+        )
+        grade = BinaryGrade.from_envelope(
+            envelope,
+            (BinaryScore("tool-success", 1, ("tool_success:read_file:forged",)),),
+            "advisor",
+        )
+        self.assertNotEqual(grade.status, "accepted")
+
+    def test_binary_grade_rejects_unscoped_concrete_evidence_for_base_requirement(self):
+        envelope = make_envelope(
+            acceptance_rubric=(
+                BinaryRubric(
+                    "tool-success", "successful read", ("tool_success",),
+                ),
+            ),
+            required_evidence=("tool_success",),
+        )
+        grade = BinaryGrade.from_envelope(
+            envelope,
+            (BinaryScore("tool-success", 1, ("tool_success:forged",)),),
+            "advisor",
+        )
+        self.assertNotEqual(grade.status, "accepted")
+
     def test_binary_grade_rejects_engineer_self_assessment_and_non_binary_score(self):
         with self.assertRaises(EngineerEnvelopeError):
             BinaryScore("digest", 2, ("file_sha256",))
@@ -201,8 +252,11 @@ class EngineerEnvelopeTests(unittest.TestCase):
 
         self.assertEqual(refs, tool_evidence_refs(envelope, call, result, "C:/work"))
         self.assertIn("tool_success", refs)
+        self.assertIn("tool_success:read_file", refs)
+        self.assertIn("tool_success:read_file:call-1", refs)
         self.assertIn("path_allowlist", refs)
         self.assertIn("tool_output_sha256", refs)
+        self.assertIn("tool_output_sha256:call-1", refs)
         self.assertTrue(any(ref.startswith("tool_output_sha256:call-1:") for ref in refs))
         self.assertFalse(any("file_sha256" in ref for ref in refs))
 

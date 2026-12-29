@@ -869,10 +869,12 @@ def test_contract_bound_goal_rejects_adapter_without_engineer_context(tmp_path: 
     assert result["reason"] == "adapter_error"
 
 
-def _accepted_grade(bundle: GoalContractBundle) -> BinaryGrade:
+def _accepted_grade(bundle: GoalContractBundle,
+                    evidence_refs: tuple[str, ...] = ("tool_success",)
+                    ) -> BinaryGrade:
     return BinaryGrade.from_envelope(
         bundle.engineer_envelope,
-        (BinaryScore("exists", 1, ("tool_success",)),),
+        (BinaryScore("exists", 1, evidence_refs),),
         "automated_check",
     )
 
@@ -908,6 +910,76 @@ def test_contract_bound_goal_accepts_grade_and_persists_it(tmp_path: Path):
     assert payload["last_grade"]["status"] == "accepted"
     restored = GoalController(path, _spec(contract_bundle=bundle), _GradedAdapter()).load_state()
     assert restored.last_grade == grade
+
+
+def test_pending_intent_accepts_concrete_grade_evidence_and_recovers(
+        tmp_path: Path):
+    bundle = _contract_bundle(status="pending")
+    grade = _accepted_grade(
+        bundle, (
+            "tool_success", "tool_success:read_file",
+            "tool_success:read_file:call-3",
+        ),
+    )
+
+    class _GradedAdapter(_EngineerContextAdapter):
+        def __init__(self):
+            super().__init__()
+            self.decisions = [GoalDecision(
+                True, "completed", verified=True, binary_grade=grade,
+            )]
+
+    path = tmp_path / "pending-grade-accepted.json"
+    result = GoalController(path, _spec(contract_bundle=bundle), _GradedAdapter()).run()
+    assert result["status"] == "completed"
+    assert result["evidence_refs"] == (
+        "tool_success", "tool_success:read_file",
+        "tool_success:read_file:call-3",
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["last_grade"]["status"] == "accepted"
+    assert payload["evidence_refs"] == [
+        "tool_success", "tool_success:read_file",
+        "tool_success:read_file:call-3",
+    ]
+
+    restored = GoalController(
+        path, _spec(contract_bundle=bundle), _GradedAdapter(),
+    ).load_state()
+    assert restored.status == "completed"
+    assert restored.last_grade == grade
+
+
+@pytest.mark.parametrize("grade_kind", ["missing", "mismatched"])
+def test_pending_intent_without_matching_grade_stays_needs_reconciliation(
+        tmp_path: Path, grade_kind: str):
+    bundle = _contract_bundle(status="pending")
+    grade = None
+    if grade_kind == "mismatched":
+        grade = _accepted_grade(
+            _contract_bundle(goal_id="other-goal"),
+            (
+                "tool_success", "tool_success:read_file",
+                "tool_success:read_file:call-3",
+            ),
+        )
+
+    class _GradedAdapter(_EngineerContextAdapter):
+        def __init__(self):
+            super().__init__()
+            self.decisions = [GoalDecision(
+                True, "completed", verified=True, binary_grade=grade,
+            )]
+
+    result = GoalController(
+        tmp_path / f"pending-grade-{grade_kind}.json",
+        _spec(contract_bundle=bundle), _GradedAdapter(),
+    ).run()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == (
+        "binary_grade_mismatch" if grade_kind == "mismatched"
+        else "binary_grade_required"
+    )
 
 
 def test_rejected_binary_grade_cannot_complete_goal(tmp_path: Path):

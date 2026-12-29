@@ -669,6 +669,91 @@ def test_pending_verified_completion_recovery_preserves_completed_task(
     )
 
 
+def test_pending_accepted_grade_recovery_verifies_pending_intent(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    bundle = _handoff_bundle()
+    pending_intent = replace(
+        bundle.intent_slice,
+        status="pending",
+        evidence_refs=(),
+        unresolved=(),
+        intent_hash="",
+    )
+    pending_envelope = replace(
+        bundle.engineer_envelope,
+        intent_slice=pending_intent,
+        envelope_hash="",
+    )
+    bundle = GoalContractBundle(pending_intent, pending_envelope)
+    grade = BinaryGrade.from_envelope(
+        bundle.engineer_envelope,
+        (BinaryScore(
+            "exists", 1, (
+                "tool_success", "tool_success:read_file",
+                "tool_success:read_file:call-3",
+            ),
+        ),),
+        "advisor",
+    )
+
+    adapter = _Adapter([])
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+    controller.load_state()
+    controller._write_state()
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status="completed", checkpoint_ref="checkpoint-3",
+    )
+    _runner(controller, runtime_store)._prepare_pending_task_commit(
+        "task-1",
+        1,
+        TurnDecision(True, "completed", checkpoint_ref="checkpoint-3"),
+        GoalDecision(
+            True, "completed", verified=True, binary_grade=grade,
+        ),
+        5,
+    )
+
+    resumed_adapter = _Adapter([])
+    resumed_controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        resumed_adapter,
+    )
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    state = resumed_controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert result["status"] == "completed"
+    assert state.status == "completed"
+    assert state.pending_task_commit is None
+    assert state.last_grade is not None
+    assert state.last_grade.status == "accepted"
+    assert state.last_grade.evidence_refs == (
+        "tool_success", "tool_success:read_file",
+        "tool_success:read_file:call-3",
+    )
+    assert state.evidence_refs == (
+        "tool_success", "tool_success:read_file",
+        "tool_success:read_file:call-3",
+    )
+    assert task["status"] == "completed"
+    assert resumed_adapter.build_count == 0
+    assert "pending_task_commit" not in json.loads(
+        (tmp_path / "goal.json").read_text(encoding="utf-8")
+    )
+
+
 def test_durable_runtime_events_create_and_persist_context_handoff(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     digest_text = "[COMPACTED CONTEXT]\n已完成授权读取，下一步检查证据。"

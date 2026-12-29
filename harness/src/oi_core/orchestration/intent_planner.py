@@ -30,6 +30,10 @@ _STEP_FIELDS = frozenset({
 _RUBRIC_FIELDS = frozenset({
     "rubric_id", "pass_condition", "required_evidence", "rubric_version",
 })
+_EVIDENCE_BASES = frozenset({
+    "path_allowlist", "tool_output_sha256", "tool_success",
+})
+_VERIFIER_PREFIX = "verifier:"
 _MAX_STEPS = 8
 
 
@@ -60,6 +64,26 @@ def _ordered_items(name: str, value: Any, *, required: bool) -> tuple[str, ...]:
     if len(set(items)) != len(items) or tuple(sorted(items)) != items:
         raise AdvisorPlanError(f"{name} must be unique and sorted")
     return items
+
+
+def _supported_evidence_reference(item: str) -> bool:
+    if item in _EVIDENCE_BASES:
+        return True
+    if item.startswith(_VERIFIER_PREFIX):
+        return bool(item[len(_VERIFIER_PREFIX):].strip())
+    base, separator, reference = item.partition(":")
+    return (separator == ":" and base in _EVIDENCE_BASES
+            and bool(reference.strip()))
+
+
+def _evidence_items(name: str, value: Any) -> tuple[str, ...]:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if (isinstance(item, str) and item.strip()
+                    and not _supported_evidence_reference(item)):
+                raise AdvisorPlanError(
+                    f"{name} contains unsupported evidence reference: {item}")
+    return _ordered_items(name, value, required=True)
 
 
 def _decode_plan(value: str | Mapping[str, Any]) -> Mapping[str, Any]:
@@ -141,7 +165,7 @@ class AdvisorIntentPlanner:
             rubric.append(BinaryRubric(
                 _text("rubric_id", item["rubric_id"]),
                 _text("pass_condition", item["pass_condition"]),
-                _ordered_items("required_evidence", item["required_evidence"], required=True),
+                _evidence_items("required_evidence", item["required_evidence"]),
                 1,
             ))
         rubric_ids = tuple(item.rubric_id for item in rubric)
@@ -163,8 +187,8 @@ class AdvisorIntentPlanner:
             task_id=task_id, goal_id=self.goal_id, generation=self.generation,
             intent_slice=intent, tool_allowlist=tools, path_allowlist=paths,
             acceptance_rubric=tuple(rubric),
-            required_evidence=_ordered_items(
-                "required_evidence", step["required_evidence"], required=True),
+            required_evidence=_evidence_items(
+                "required_evidence", step["required_evidence"]),
             report_schema=step_report_schema,
             prompt_profile=self.engineer_prompt_profile,
         )

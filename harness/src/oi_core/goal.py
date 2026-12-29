@@ -822,11 +822,8 @@ class GoalController:
                     ) from exc
             if self.contract_bundle is not None and state.status == "completed":
                 intent = self.contract_bundle.intent_slice
-                if (state.last_grade is None
-                        or state.last_grade.status != "accepted"
-                        or intent.status != "verified"
-                        or not intent.evidence_refs
-                        or intent.unresolved):
+                if not self._accepted_grade_verifies_intent(
+                        intent, state.last_grade):
                     raise ValueError(
                         "corrupt goal state: completed requires an accepted binary grade"
                     )
@@ -1187,6 +1184,23 @@ class GoalController:
         if grade.generation != bundle.intent_slice.generation:
             raise ValueError("binary grade generation does not match the intent")
 
+    @staticmethod
+    def _accepted_grade_verifies_intent(
+            intent: IntentSlice, grade: BinaryGrade | None) -> bool:
+        """Use an accepted external grade as the effective intent verification.
+
+        The intent and engineer envelope are hash-bound, so changing a pending
+        intent in place after the engineer run would invalidate the grade.  A
+        validated accepted grade therefore supplies the verification state for
+        this controller without rebinding the immutable contract.
+        """
+        if (grade is None or grade.status != "accepted"
+                or not grade.evidence_refs or intent.unresolved):
+            return False
+        if intent.status == "verified":
+            return bool(intent.evidence_refs)
+        return intent.status in {"pending", "active"}
+
     def _apply_decision(self, decision: GoalDecision) -> bool:
         state = self._require_state()
         status = self._status_value(decision.status)
@@ -1231,11 +1245,8 @@ class GoalController:
             return True
         if self.contract_bundle is not None and decision.verified:
             intent = self.contract_bundle.intent_slice
-            if (decision.binary_grade is None
-                    or decision.binary_grade.status != "accepted"
-                    or intent.status != "verified"
-                    or not intent.evidence_refs
-                    or intent.unresolved):
+            if not self._accepted_grade_verifies_intent(
+                    intent, decision.binary_grade):
                 state.status = "needs_reconciliation"
                 state.reason = "binary_grade_required"
                 return True

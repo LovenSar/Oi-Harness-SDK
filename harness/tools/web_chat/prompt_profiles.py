@@ -169,6 +169,10 @@ _BUILTIN_TEMPLATES = (
         "objective、authorization_scope、prohibitions、acceptance、tool_allowlist、"
         "path_allowlist、acceptance_rubric、required_evidence、report_schema。"
         "数组按字典序且无重复。authorization_scope 只能使用宿主 path_allowlist 中的授权路径。"
+        "step.required_evidence 与 acceptance_rubric.required_evidence 只能使用 canonical evidence 名称："
+        "tool_success、path_allowlist、tool_output_sha256，或这三类名称加冒号后的具体引用；"
+        "也可使用 verifier: 开头的外部确定性验证器引用；禁止自造文件内容证据名（如 "
+        "read_file_result、workspace/seed.txt_content）。"
         "不调用工具，不扩大授权。",
     ),
     (
