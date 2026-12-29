@@ -2871,3 +2871,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为此前显式注入适配器的夹具，在真实压缩后因Provider身份不一致进入`adapter_error`。B为当前环境路径，5/5次完成三次压缩和自动接管。该对照说明失败来自Provider身份装配边界，不能归因于ContextHandoff本身。
 - **新增认识**　真实SVIP下，稀疏回放接管可以连续跨越多个代次，且每一代都重新压缩、保存检查点并确认接管。UI Hub快照未必暴露所有内核`context_compacted`事件，最终判定应以SQLite Journal为准。
 - **适用边界与未验证范围**　本夹具为同一模型的回放接管，未证明跨模型切换、Provider内部KV Cache迁移或长任务在预算更高时最终完成。最终`budget_exhausted`是预设总预算边界，不能当作模型失败率结论。
+
+### 2026-12-30　真实SVIP DeepSeek到Astra跨模型ContextHandoff五次验证
+
+定位　`_temp/real-durable-handoff-astra-repeat-20261230-062855-1/` 至 `-5/` 的`journal/runtime.db` · `real_svip_durable_handoff_env_astra.py`
+
+- **实验条件**　保持同一SVIP入口、同一授权文件、同一上下文填充和同一3,000 Token窗口，第一代使用`deepseek-v4.1-flash-1214`，ContextHandoff目标模型使用`gpt-6.3-astra`。通过环境路径装配Provider，未显式注入适配器。
+- **实测结果**　5/5次均触发1次真实`context_compacted`，随后生成下一代并切换到Astra。5/5次最终状态为`completed/verified`，授权文件内容验收通过，接管确认状态为`true`。SQLite中的`task_driver_finished`均记录generation 1和2，未出现`task_driver_error`。
+- **A/B证据**　A为同模型回放夹具，5/5次连续三次接管后因总Token预算耗尽停止。B为当前跨模型夹具，5/5次一次接管后由Astra完成。此前显式注入适配器的失败夹具因Provider身份不一致而进入`adapter_error`，不混入本批次成功率。
+- **新增认识**　模型切换不是把父模型全文Prompt直接复制给新模型，而是沿已持久化的稀疏ContextHandoff、检查点、Intent和Envelope哈希进入下一代。Provider身份由环境装配路径决定，显式适配器与SVIP身份不一致时必须失败闭锁。
+- **适用边界与未验证范围**　本批次只证明当前SVIP端点可访问的DeepSeek到Astra组合，不证明Fable或任意第三方模型可切换，也不证明跨Provider切换、Provider内部KV Cache迁移、长任务预算无限增长或写文件任务的跨模型一致性。
