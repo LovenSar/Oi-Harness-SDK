@@ -27,7 +27,7 @@ from oi_core.engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
     engineer_subagent_request,
 )
-from oi_core.errors import ModelResponseErrorKind
+from oi_core.errors import ModelRequestError, ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks.process_worker_api import from_wire, to_wire
@@ -122,6 +122,44 @@ class _AdvisorFakeModel(_FakeModel):
             }],
         }, ensure_ascii=False), input_tokens=10, output_tokens=20,
                                   finish_reason="stop")
+
+
+class _RetryAdvisorFakeModel(_AdvisorFakeModel):
+    def __init__(self, first_kind: str = "incomplete"):
+        super().__init__()
+        self.first_kind = first_kind
+        self.plan_calls = 0
+
+    def complete_with_context(self, messages, request_context):
+        self.plan_calls += 1
+        if self.plan_calls == 1 and self.first_kind == "incomplete":
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            return ModelResponse(
+                text="", input_tokens=10, output_tokens=32,
+                incomplete=True, finish_reason="length",
+            )
+        if self.plan_calls == 1 and self.first_kind == "refusal":
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            return ModelResponse(
+                text="", input_tokens=10, output_tokens=8,
+                blocked=True, error_kind="MODEL_REFUSAL",
+                finish_reason="refusal",
+            )
+        if self.plan_calls == 1 and self.first_kind == "filter":
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            return ModelResponse(
+                text="", input_tokens=10, output_tokens=8,
+                error_kind="PROVIDER_CONTENT_FILTER",
+                finish_reason="content_filter",
+            )
+        if self.plan_calls == 1 and self.first_kind == "transport":
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            raise ModelRequestError("transport", kind="connection")
+        return super().complete_with_context(messages, request_context)
 
 
 class _FakeExecutor:
@@ -3164,6 +3202,97 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertIsNone(session.goal_snapshot()["goal"])
             finally:
                 session.close()
+
+    def test_goal_plan_retries_incomplete_once_with_bounded_budget(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _RetryAdvisorFakeModel("incomplete")
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(adapter.plan_calls, 2)
+                self.assertEqual(
+                    result["plan"]["retry"]["retry_max_output_tokens"], 1024)
+                self.assertTrue(any(
+                    event.get("kind") == "goal_plan_proposed"
+                    and event.get("plan_retry", {}).get("attempted") is True
+                    for event in session.hub.snapshot()
+                ))
+            finally:
+                session.close()
+
+    def test_goal_plan_does_not_retry_refusal_or_provider_filter(self):
+        for first_kind, classification in (
+                ("refusal", "MODEL_REFUSAL"),
+                ("filter", "PROVIDER_CONTENT_FILTER")):
+            with self.subTest(first_kind=first_kind):
+                with TemporaryDirectory() as tmp:
+                    adapter = _RetryAdvisorFakeModel(first_kind)
+                    session = ChatSession(
+                        Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                        prompt_profile=self._advisor_profile(adapter.model),
+                        engineer_prompt_profile=self._engineer_profile(),
+                    )
+                    try:
+                        result = session.goal_action({
+                            "action": "plan", "goal_id": "goal-no-retry",
+                            "parent_intent_hash": "a" * 64, "generation": 1,
+                            "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                            "authorized_tools": ["read_file"],
+                            "authorized_paths": ["workspace/a.txt"],
+                            "prohibitions": ["不得读取其他路径"],
+                            "report_schema": "oi.engineer.report.v1",
+                            "max_output_tokens": 512,
+                        })
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(adapter.plan_calls, 1)
+                        self.assertEqual(
+                            result["plan"]["classification"], classification)
+                        self.assertNotIn("retry", result["plan"])
+                    finally:
+                        session.close()
+
+    def test_goal_plan_does_not_retry_without_budget_or_on_transport_error(self):
+        for first_kind, budget in (("incomplete", None), ("transport", 512)):
+            with self.subTest(first_kind=first_kind, budget=budget):
+                with TemporaryDirectory() as tmp:
+                    adapter = _RetryAdvisorFakeModel(first_kind)
+                    session = ChatSession(
+                        Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                        prompt_profile=self._advisor_profile(adapter.model),
+                        engineer_prompt_profile=self._engineer_profile(),
+                    )
+                    try:
+                        payload = {
+                            "action": "plan", "goal_id": "goal-no-retry-boundary",
+                            "parent_intent_hash": "a" * 64, "generation": 1,
+                            "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                            "authorized_tools": ["read_file"],
+                            "authorized_paths": ["workspace/a.txt"],
+                            "prohibitions": ["不得读取其他路径"],
+                            "report_schema": "oi.engineer.report.v1",
+                        }
+                        if budget is not None:
+                            payload["max_output_tokens"] = budget
+                        result = session.goal_action(payload)
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(adapter.plan_calls, 1)
+                        self.assertNotIn("retry", result["plan"])
+                    finally:
+                        session.close()
 
     def test_goal_plan_accepted_binds_advisor_handoff_and_safe_sse_projection(self):
         with TemporaryDirectory() as tmp:

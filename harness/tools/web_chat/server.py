@@ -1758,6 +1758,11 @@ class ChatSession:
                 engineer_prompt_profile=engineer_profile,
                 prompt_profile_resolver=self.prompt_profile_resolver,
             )
+            requested_max_output_tokens = (
+                payload.get("max_output_tokens")
+                if type(payload.get("max_output_tokens")) is int
+                else None
+            )
             result = service.plan(
                 goal_id=goal_id, parent_intent_hash=parent_hash,
                 generation=generation, authorized_tools=tools,
@@ -1765,12 +1770,38 @@ class ChatSession:
                 objective=objective, acceptance=acceptance,
                 prohibitions=prohibitions,
                 engineer_prompt_profile=engineer_profile,
-                max_output_tokens=(payload.get("max_output_tokens")
-                                   if type(payload.get("max_output_tokens")) is int
-                                   else None),
+                max_output_tokens=requested_max_output_tokens,
             )
         except (TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "invalid_plan_request")
+        plan_retry: dict[str, Any] | None = None
+        if (
+                requested_max_output_tokens is not None
+                and requested_max_output_tokens > 0
+                and requested_max_output_tokens < 2048
+                and not result.accepted
+                and result.classification == "INCOMPLETE_REASONING"
+        ):
+            retry_max_output_tokens = min(
+                max(requested_max_output_tokens * 2,
+                    requested_max_output_tokens + 1),
+                2048,
+            )
+            plan_retry = {
+                "attempted": True,
+                "reason": "INCOMPLETE_REASONING",
+                "initial_max_output_tokens": requested_max_output_tokens,
+                "retry_max_output_tokens": retry_max_output_tokens,
+            }
+            result = service.plan(
+                goal_id=goal_id, parent_intent_hash=parent_hash,
+                generation=generation, authorized_tools=tools,
+                authorized_paths=paths, report_schema=report_schema,
+                objective=objective, acceptance=acceptance,
+                prohibitions=prohibitions,
+                engineer_prompt_profile=engineer_profile,
+                max_output_tokens=retry_max_output_tokens,
+            )
         if result.accepted:
             if self.store is None:
                 return self._goal_error(
@@ -1857,6 +1888,8 @@ class ChatSession:
                     "proposal bundle persistence could not be verified",
                     "proposal_unavailable")
         safe = result.to_dict()
+        if plan_retry is not None:
+            safe["retry"] = plan_retry
         if result.accepted and self._goal_proposal is not None:
             safe["bundles"] = [
                 bundle.engineer_projection()
@@ -1889,6 +1922,8 @@ class ChatSession:
             "model": result.model,
             "response_sha256": result.response_sha256,
         }
+        if plan_retry is not None:
+            event_fields["plan_retry"] = plan_retry
         if safe_route is not None:
             phase, route_action = safe_route
             event_fields.update(

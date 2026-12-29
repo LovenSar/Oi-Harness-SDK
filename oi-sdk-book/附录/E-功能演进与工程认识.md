@@ -2641,3 +2641,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　1024上限是本夹具中顾问计划不完整的直接相关因素，2048显著提高计划完整率，但不等于Goal完成率提高。大Token输出和两次超过2分钟的运行说明简单把预算调大可能损害速度和成本。
 - **设计决策**　不把2048直接改成全局默认。保留现有安全闭锁，后续应按任务类型设置受控预算，并在计划阶段加入确定性结构校验和明确的`INCOMPLETE_REASONING`诊断，避免用无条件重试掩盖问题。
 - **适用边界与未验证范围**　本消融只覆盖一个授权只读任务和一个DeepSeek版本，不证明其他任务的最优预算。未验证预算分段、结构化输出约束、顾问重试、并行工程师、长程恢复、Provider缓存和真实断线恢复。
+
+### 2026-12-30　顾问计划不完整时的一次受控预算重试
+
+定位　`harness/tools/web_chat/server.py` 的 `_goal_plan` · `harness/verification/tests/test_web_chat_goal_svip.py`
+
+- **原始问题**　真实SVIP消融显示，顾问输出达到1024上限时可能返回`INCOMPLETE_REASONING`，计划尚未形成就直接闭锁；但拒答、Provider过滤和传输错误不能用同一重试策略处理。
+- **设计决策**　当调用方明确提供有限正整数`max_output_tokens`，且第一次分类严格为`INCOMPLETE_REASONING`时，复用同一个`AdvisorPlanService`、任务输入、模型、Prompt profile、权限和Rubric，只重试一次；预算为原值的两倍并封顶2048。无预算、已成功、`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`TRANSPORT_ERROR`和结构错误均不重试。响应和`goal_plan_proposed`事件仅记录预算、原因和尝试标记，不记录原始模型文本。
+- **A/B消融证据**　A为当前无重试路径，1024上限的真实夹具出现`INCOMPLETE_REASONING`后不再请求。B为本次离线夹具，512上限第一次返回`INCOMPLETE_REASONING`，第二次使用1024并成功生成proposal；拒答和Provider过滤夹具均只调用一次且不带retry字段。定向新增测试2项通过，相关计划与SSE回归中新增行为测试通过。
+- **保留理由**　重试只针对输出截断迹象，不改变安全属性、不改写任务、不拆题、不换模型，也不自动处理拒答或Provider过滤。预算封顶和单次限制避免无限往返。
+- **适用边界与未验证范围**　本条证明Web Goal本地计划边界的重试语义，不证明真实SVIP重试收益、成本上限、网络抖动下的稳定性或长程完成率。已有一个SSE计划回归在本机出现超时，未把该失败归因于本补丁，需单独复核。
