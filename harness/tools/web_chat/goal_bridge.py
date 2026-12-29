@@ -1,13 +1,14 @@
 """Bridge the Web Chat runtime into the shared durable Goal driver."""
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import RunStatus, ToolCall, ToolResult
-from oi_core.context_handoff import ContextHandoffError
+from oi_core.contracts import PromptProfile, RunStatus, ToolCall, ToolResult
+from oi_core.context_handoff import ContextHandoff, ContextHandoffError
 from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryScore,
@@ -169,6 +170,52 @@ class WebGoalTaskAdapter:
         bundle = self.contract_bundle
         envelope = getattr(bundle, "engineer_envelope", None)
         return getattr(envelope, "prompt_profile", None)
+
+    def seed_context_handoff(
+            self, *, context_digest_sha256: str, context_digest_text: str,
+            trigger_tokens: int, context_window_tokens: int,
+            observed_ratio: float, threshold_ratio: float,
+            beat_count: int) -> ContextHandoff | None:
+        """Seed a provider-neutral replay handoff for a profiled engineer beat.
+
+        This records only replay metadata.  Provider-internal cache handles are
+        deliberately excluded because the runtime has not proved cache reuse.
+        """
+        bundle = self.contract_bundle
+        profile = self._engineer_prompt_profile()
+        parent = getattr(self.session, "adapter", None)
+        if (bundle is None or not isinstance(profile, PromptProfile)
+                or "goal_engineer" not in profile.task_types
+                or not isinstance(parent, OpenAIChatAdapter)):
+            return None
+        source_model = str(getattr(parent, "model", "") or "").strip()
+        target_model = self._target_model_id()
+        provider_id = self._active_provider_id()
+        if not source_model or not target_model or not provider_id:
+            return None
+        handoff_id = hashlib.sha256(
+            f"{bundle.intent_hash}:{context_digest_sha256}:{beat_count}:"
+            f"{provider_id}:{source_model}:{target_model}".encode("utf-8")
+        ).hexdigest()[:32]
+        return ContextHandoff(
+            handoff_id=handoff_id,
+            source_provider=provider_id,
+            source_model_id=source_model,
+            target_provider=provider_id,
+            target_model_id=target_model,
+            source_generation=bundle.intent_slice.generation,
+            sparse_intent_hash=bundle.intent_hash,
+            context_digest_sha256=context_digest_sha256,
+            handoff_mode="replay_prefix",
+            cache_handle="",
+            cached_input_tokens=0,
+            uncached_input_tokens=trigger_tokens,
+            context_window_tokens=context_window_tokens,
+            observed_ratio=observed_ratio,
+            threshold_ratio=threshold_ratio,
+            reason="runtime context_compacted threshold reached",
+            context_digest_text=context_digest_text,
+        )
 
     def _resolve_engineer_template(self, profile: Any,
                                    runtime_adapter: Any) -> str:

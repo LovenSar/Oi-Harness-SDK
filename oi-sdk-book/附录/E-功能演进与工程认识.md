@@ -2271,3 +2271,13 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **设计决策**　工程师 profile 通过后，`system_prompt` 固定为“profile 模板 + 换行 + `SUBAGENT_INSTRUCTION`”；缺 resolver、空模板、哈希错误、任务类型不符或模型不符均在 `ProcessWorkerRuntime` 构造前失败。
 - **A/B消融证据**　A 为旧路径：工程师子进程的 `system_prompt` 不含 profile 模板。B 为当前路径：真实 SHA-256 模板注入回归通过，缺 resolver、哈希错误和模型不匹配均未创建 worker；`python -m pytest -q harness/verification/tests/test_subagent_async_bridge.py --disable-warnings --maxfail=1` 为 `29 passed, 9 subtests passed`。
 - **适用边界**　本次只覆盖 Web 桥接的离线构造和定向失败门，未验证真实供应商请求、真实多工程师批次、跨进程恢复或模板注册内容变化；普通子代理路径保持现有行为。
+
+### 2026-12-29　顾问生成的 Goal 契约没有初始 handoff 时能否安全接管
+
+- **原始问题**　正常顾问生成的 `GoalContractBundle` 可以没有 `context_handoff`，`GoalController._on_runtime_event` 在摘要校验前直接返回 `context_handoff_missing_prior_contract`，因此工程师 Prompt profile 已绑定时也无法把压缩摘要交给下一 beat。
+- **原有认识**　只有已有 handoff 才能从 prior 复制 replay 元数据；没有 prior 的适配器只能统一进入对账。
+- **新增认识**　初始 handoff 可以由领域适配器按受信 profile 和当前 provider 身份提供一个可选种子，但内核仍必须校验摘要、结果类型和异常边界；种子只描述 replay prefix，不代表供应商内部 KV cache 已交接。
+- **复用与位置取舍**　复用 `GoalController` 既有摘要校验、`replace`、JSON 持久化、运行时停止和暂停流程，只在 prior 缺失分支以显式关键字调用可选 `seed_context_handoff`；种子构造放在 `WebGoalTaskAdapter`，复用 `_target_model_id()` 与 `_active_provider_id()`，不把 Web/Provider 规则写入 `oi_core`，没有新增第二套状态机。无 hook 的无 profile 通用适配器仍返回原 `context_handoff_missing_prior_contract`；hook 缺失、返回非法类型或抛异常均单独 fail-closed。
+- **A/B 消融证据**　A 为无 hook 的 `_CompactionAdapter`，仍进入 `needs_reconciliation`；B 只增加 seed hook，使用相同压缩事件后进入 `paused/context_handoff`，生成 `replay_prefix`、清空 `cache_handle` 并将 handoff 写入快照。Web 夹具使用 engineer Prompt profile 和 OpenAI 适配器，验证 source/target model、同一 provider、意图哈希、摘要、generation、Token 比例和空 cache handle；`python -m pytest -q harness/verification/tests/test_goal.py harness/verification/tests/test_web_chat_goal_svip.py --disable-warnings --maxfail=1` 为 `137 passed, 45 subtests passed in 7.96s`，`git diff --check` 通过。
+- **保留理由**　这是补齐已证实缺口的单因素改动：generic adapter 的拒绝边界和既有 prior handoff 路径保持不变，只有具备受信工程师 profile 的 Web 适配器可提供种子。
+- **适用边界**　本次只验证离线确定性夹具；真实 SVIP 请求、provider cache handle 的真实交接或迁移、真实长时间 Goal 执行、跨进程恢复和长会话稳定性仍未验证。

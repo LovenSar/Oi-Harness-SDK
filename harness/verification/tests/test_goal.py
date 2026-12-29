@@ -99,6 +99,50 @@ class _CompactionAdapter(_ScriptedAdapter):
         return _CompactingRuntime(self.payload, self.model)
 
 
+class _SeedCompactionAdapter(_CompactionAdapter):
+    def __init__(self, payload, bundle):
+        super().__init__(payload)
+        self.bundle = bundle
+        self.seed_kwargs = None
+
+    def seed_context_handoff(
+            self, *, context_digest_sha256, context_digest_text,
+            trigger_tokens, context_window_tokens, observed_ratio,
+            threshold_ratio, beat_count):
+        self.seed_kwargs = {
+            "context_digest_sha256": context_digest_sha256,
+            "context_digest_text": context_digest_text,
+            "trigger_tokens": trigger_tokens,
+            "context_window_tokens": context_window_tokens,
+            "observed_ratio": observed_ratio,
+            "threshold_ratio": threshold_ratio,
+            "beat_count": beat_count,
+        }
+        handoff_id = hashlib.sha256(
+            f"{self.bundle.intent_hash}:{context_digest_sha256}:{beat_count}"
+            .encode("utf-8")
+        ).hexdigest()[:32]
+        return ContextHandoff(
+            handoff_id=handoff_id,
+            source_provider="test-provider",
+            source_model_id="source-model",
+            target_provider="test-provider",
+            target_model_id="target-model",
+            source_generation=self.bundle.intent_slice.generation,
+            sparse_intent_hash=self.bundle.intent_hash,
+            context_digest_sha256=context_digest_sha256,
+            handoff_mode="replay_prefix",
+            cache_handle="",
+            cached_input_tokens=0,
+            uncached_input_tokens=trigger_tokens,
+            context_window_tokens=context_window_tokens,
+            observed_ratio=observed_ratio,
+            threshold_ratio=threshold_ratio,
+            reason="seeded test handoff",
+            context_digest_text=context_digest_text,
+        )
+
+
 class _MismatchedHandoffAdapter(_CompactionAdapter):
     def __init__(self, payload):
         super().__init__(payload)
@@ -356,6 +400,37 @@ def test_context_compaction_without_prior_handoff_requires_reconciliation(tmp_pa
     result = controller.run()
     assert result["status"] == "needs_reconciliation"
     assert result["reason"] == "context_handoff_missing_prior_contract"
+
+
+def test_context_compaction_without_prior_handoff_uses_seed_hook_and_persists(
+        tmp_path: Path):
+    bundle = _contract_bundle()
+    adapter = _SeedCompactionAdapter(_compact_payload(), bundle)
+    controller = GoalController(
+        tmp_path / "handoff-seeded.json", _spec(contract_bundle=bundle), adapter,
+    )
+
+    result = controller.run()
+
+    assert result["status"] == "paused"
+    assert result["phase"] == "context_handoff"
+    assert result["next_action"] == "takeover"
+    assert adapter.seed_kwargs == {
+        "context_digest_sha256": "c" * 64,
+        "context_digest_text": "",
+        "trigger_tokens": 800,
+        "context_window_tokens": 1000,
+        "observed_ratio": 0.8,
+        "threshold_ratio": 0.8,
+        "beat_count": 1,
+    }
+    handoff = controller.spec.contract_bundle.context_handoff
+    assert handoff is not None
+    assert handoff.handoff_mode == "replay_prefix"
+    assert handoff.source_generation == bundle.intent_slice.generation
+    assert handoff.uncached_input_tokens == 800
+    assert handoff.cache_handle == ""
+    assert controller.load_state().context_handoff == handoff
 
 
 def test_handoff_confirmation_requires_all_current_bindings(tmp_path: Path):

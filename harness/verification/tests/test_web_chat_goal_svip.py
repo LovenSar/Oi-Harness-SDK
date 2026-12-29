@@ -14,6 +14,7 @@ import urllib.request
 from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from oi_core.budget import RequestAttemptBudget
@@ -918,6 +919,67 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(routed.api_key, parent.api_key)
         self.assertEqual(routed.output_token_limit, parent.output_token_limit)
         self.assertEqual(parent.model, "deepseek-v4.1-flash-1214")
+
+    def test_seed_context_handoff_uses_engineer_profile_and_replay_metadata(self):
+        profile = self._engineer_profile()
+        bundle = self._bundle(prompt_profile=profile)
+        parent = OpenAIChatAdapter(
+            base_url="https://openai.example/v1",
+            model="deepseek-source-model",
+            api_key="test-only-placeholder",
+            stream=False,
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            adapter = parent
+            _bound_provider = SimpleNamespace(id="openai")
+            _provider_source = "manual"
+
+        digest_text = "[COMPACTED CONTEXT]\n受控历史摘要"
+        digest = hashlib.sha256(digest_text.encode("utf-8")).hexdigest()
+        bridge = WebGoalTaskAdapter(
+            _RecordingSession(), goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=bundle,
+        )
+
+        handoff = bridge.seed_context_handoff(
+            context_digest_sha256=digest,
+            context_digest_text=digest_text,
+            trigger_tokens=1024,
+            context_window_tokens=2048,
+            observed_ratio=0.8,
+            threshold_ratio=0.75,
+            beat_count=1,
+        )
+
+        self.assertIsInstance(handoff, ContextHandoff)
+        self.assertEqual(handoff.source_provider, "openai")
+        self.assertEqual(handoff.target_provider, "openai")
+        self.assertEqual(handoff.source_model_id, parent.model)
+        self.assertEqual(handoff.target_model_id, profile.model_id)
+        self.assertEqual(handoff.source_generation, bundle.intent_slice.generation)
+        self.assertEqual(handoff.sparse_intent_hash, bundle.intent_hash)
+        self.assertEqual(handoff.context_digest_sha256, digest)
+        self.assertEqual(handoff.context_digest_text, digest_text)
+        self.assertEqual(handoff.observed_ratio, 0.8)
+        self.assertEqual(handoff.threshold_ratio, 0.75)
+        self.assertEqual(handoff.uncached_input_tokens, 1024)
+        self.assertEqual(handoff.context_window_tokens, 2048)
+        self.assertEqual(handoff.handoff_mode, "replay_prefix")
+        self.assertEqual(handoff.cache_handle, "")
+        self.assertEqual(
+            handoff.handoff_id,
+            bridge.seed_context_handoff(
+                context_digest_sha256=digest,
+                context_digest_text=digest_text,
+                trigger_tokens=1024,
+                context_window_tokens=2048,
+                observed_ratio=0.8,
+                threshold_ratio=0.75,
+                beat_count=1,
+            ).handoff_id,
+        )
 
     def test_context_handoff_rejects_provider_switch_before_runtime(self):
         base = self._bundle()

@@ -958,9 +958,7 @@ class GoalController:
             return
         bundle = self.contract_bundle
         prior = None if bundle is None else bundle.context_handoff
-        if prior is None:
-            self._handoff_failure("context_handoff_missing_prior_contract")
-            return
+        seeded = False
         try:
             digest = str(payload.get("summary_sha256") or "")
             context_digest_text = self._active_compaction_digest(digest)
@@ -978,9 +976,46 @@ class GoalController:
             if context_digest_text:
                 digest = hashlib.sha256(
                     context_digest_text.encode("utf-8")).hexdigest()
-            handoff_id = hashlib.sha256(
-                f"{prior.handoff_id}:{digest}:{self._require_state().beat_count}".encode()
-            ).hexdigest()[:32]
+            if prior is None:
+                seed_hook = getattr(self.adapter, "seed_context_handoff", None)
+                profile = getattr(
+                    getattr(bundle, "engineer_envelope", None),
+                    "prompt_profile", None,
+                )
+                if not callable(seed_hook):
+                    reason = (
+                        "context_handoff_seed_hook_missing"
+                        if profile is not None
+                        else "context_handoff_missing_prior_contract"
+                    )
+                    self._handoff_failure(reason)
+                    return
+                try:
+                    prior = seed_hook(
+                        context_digest_sha256=digest,
+                        context_digest_text=context_digest_text,
+                        trigger_tokens=trigger,
+                        context_window_tokens=window,
+                        observed_ratio=observed,
+                        threshold_ratio=min(1.0, max(0.000001, threshold)),
+                        beat_count=self._require_state().beat_count,
+                    )
+                except Exception as exc:
+                    self._handoff_failure(
+                        f"context_handoff_seed_hook_failed:{type(exc).__name__}"[:200]
+                    )
+                    return
+                if not isinstance(prior, ContextHandoff):
+                    self._handoff_failure("context_handoff_seed_hook_invalid")
+                    return
+                seeded = True
+            if seeded:
+                handoff_id = prior.handoff_id
+            else:
+                handoff_id = hashlib.sha256(
+                    f"{prior.handoff_id}:{digest}:"
+                    f"{self._require_state().beat_count}".encode()
+                ).hexdigest()[:32]
             handoff = replace(
                 prior,
                 handoff_id=handoff_id,
