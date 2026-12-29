@@ -300,7 +300,7 @@ class WebGoalTaskAdapter:
         return runtime
 
     def _automatic_binary_grade(self, result: Any) -> BinaryGrade | None:
-        """Grade one strictly bounded read-only tool receipt, if possible."""
+        """Grade strictly bounded read-only tool receipts, if possible."""
         bundle = self.contract_bundle
         if bundle is None:
             return None
@@ -308,33 +308,64 @@ class WebGoalTaskAdapter:
         results = getattr(result, "tool_results", None)
         if (not isinstance(calls, (tuple, list))
                 or not isinstance(results, (tuple, list))
-                or len(calls) != 1 or len(results) != 1):
+                or not calls or not results
+                or len(calls) != len(results)):
             return None
-        call, receipt = calls[0], results[0]
-        if not isinstance(call, ToolCall) or not isinstance(receipt, ToolResult):
+        if (any(not isinstance(call, ToolCall) for call in calls)
+                or any(not isinstance(receipt, ToolResult) for receipt in results)):
             return None
-        if call.id != receipt.call_id or call.name != receipt.name:
+        if any(
+                not isinstance(call.id, str) or not call.id.strip()
+                or not isinstance(call.name, str) or not call.name.strip()
+                or not isinstance(call.arguments, Mapping)
+                for call in calls):
             return None
-        if (not isinstance(receipt.output, str)
+        if any(
+                not isinstance(receipt.call_id, str)
+                or not receipt.call_id.strip()
+                or not isinstance(receipt.name, str)
+                or not receipt.name.strip()
+                or not isinstance(receipt.output, str)
                 or not isinstance(receipt.status, str)
                 or not isinstance(receipt.error, str)
                 or type(receipt.side_effect_unknown) is not bool
                 or (receipt.exit_code is not None
-                    and type(receipt.exit_code) is not int)):
+                    and type(receipt.exit_code) is not int)
+                for receipt in results):
             return None
+        call_ids = tuple(call.id for call in calls)
+        result_ids = tuple(receipt.call_id for receipt in results)
+        if (len(set(call_ids)) != len(call_ids)
+                or len(set(result_ids)) != len(result_ids)
+                or set(call_ids) != set(result_ids)):
+            return None
+        receipts_by_id = {receipt.call_id: receipt for receipt in results}
         specs = getattr(self.session, "_runtime_tool_specs", None)
         if not isinstance(specs, Mapping):
             return None
-        spec = specs.get(call.name)
-        if (spec is None or getattr(spec, "read_only", False) is not True
-                or getattr(spec, "effect", None) is not ToolEffect.READ):
-            return None
-        try:
-            refs = tool_evidence_refs(
-                bundle.engineer_envelope, call, receipt, self.session.workspace,
-            )
-        except Exception:
-            return None
+        refs: set[str] = set()
+        for call in calls:
+            receipt = receipts_by_id.get(call.id)
+            if receipt is None or call.name != receipt.name:
+                return None
+            try:
+                spec = specs.get(call.name)
+            except Exception:
+                return None
+            if (spec is None or getattr(spec, "read_only", False) is not True
+                    or getattr(spec, "effect", None) is not ToolEffect.READ):
+                return None
+            try:
+                receipt_refs = tool_evidence_refs(
+                    bundle.engineer_envelope, call, receipt, self.session.workspace,
+                )
+                if (not receipt_refs
+                        or any(not isinstance(ref, str) or not ref.strip()
+                               for ref in receipt_refs)):
+                    return None
+                refs.update(receipt_refs)
+            except Exception:
+                return None
         if not refs:
             return None
         available = set(refs)

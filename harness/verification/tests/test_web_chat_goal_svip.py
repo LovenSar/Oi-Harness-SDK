@@ -353,18 +353,22 @@ class GoalWebContractTests(unittest.TestCase):
                 intent_id: str = "intent-web",
                 tool_name: str = "read_file",
                 required_evidence: tuple[str, ...] = ("tool_success",),
+                tool_names: tuple[str, ...] | None = None,
+                paths: tuple[str, ...] | None = None,
                 ) -> GoalContractBundle:
+        allowed_tools = tuple(sorted(tool_names or (tool_name,)))
+        allowed_paths = tuple(sorted(paths or (path,)))
         intent = IntentSlice(
             intent_id=intent_id, parent_goal_id="goal-web",
             parent_intent_hash="a" * 64, step_id=step_id,
-            objective="只读取授权文件", authorization_scope=(path,),
+            objective="只读取授权文件", authorization_scope=allowed_paths,
             prohibitions=("read unauthorized paths",), acceptance="file exists",
             status="verified", evidence_refs=("intent_verified",), generation=1,
         )
         envelope = EngineerTaskEnvelope(
             task_id=task_id, goal_id="goal-web", generation=1,
-            intent_slice=intent, tool_allowlist=(tool_name,),
-            path_allowlist=(path,),
+            intent_slice=intent, tool_allowlist=allowed_tools,
+            path_allowlist=allowed_paths,
             acceptance_rubric=(BinaryRubric(
                 "exists", "authorized file is readable", required_evidence,
             ),), required_evidence=required_evidence,
@@ -1364,6 +1368,60 @@ class GoalWebContractTests(unittest.TestCase):
             )
             self.assertEqual(decision.evidence_refs, ("tool_success:read_file",))
 
+    def test_auto_binary_grade_accepts_multiple_read_only_receipts_by_call_id(self):
+        bundle = self._bundle(
+            tool_names=("read_file", "list_dir"),
+            paths=("workspace/a.txt", "workspace"),
+            required_evidence=("tool_success:list_dir", "tool_success:read_file"),
+        )
+        with TemporaryDirectory() as tmp:
+            session = _GoalRoutingSession()
+            session.workspace = Path(tmp)
+            session._runtime_tool_specs = {
+                "read_file": WEB_TOOL_SPECS["read_file"],
+                "list_dir": WEB_TOOL_SPECS["list_dir"],
+            }
+            bridge = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="engineer prompt",
+                contract_bundle=bundle,
+            )
+            read_call = ToolCall(
+                "read-call", "read_file", {"path": "workspace/a.txt"},
+            )
+            list_call = ToolCall(
+                "list-call", "list_dir", {"path": "workspace"},
+            )
+            decision = bridge.handle_result(RunResult(
+                status=RunStatus.COMPLETED,
+                messages=[{"role": "assistant", "content": "MODEL_SELF_EVAL"}],
+                turns=1,
+                tool_calls=(read_call, list_call),
+                tool_results=(
+                    ToolResult("list-call", "list_dir", "DIR_OUTPUT"),
+                    ToolResult("read-call", "read_file", "RAW_TOOL_OUTPUT"),
+                ),
+                run_id="run-auto-multi",
+            ))
+
+            self.assertEqual(decision.status, "completed")
+            self.assertTrue(decision.verified)
+            self.assertIsNotNone(decision.binary_grade)
+            self.assertEqual(decision.binary_grade.status, "accepted")
+            self.assertEqual(decision.binary_grade.authority, "automated_check")
+            self.assertEqual(decision.binary_grade.item_scores[0].score, 1)
+            self.assertEqual(
+                decision.binary_grade.item_scores[0].evidence_refs,
+                ("tool_success:list_dir", "tool_success:read_file"),
+            )
+            self.assertEqual(
+                decision.binary_grade.evidence_refs,
+                ("tool_success:list_dir", "tool_success:read_file"),
+            )
+            self.assertEqual(
+                decision.evidence_refs,
+                ("tool_success:list_dir", "tool_success:read_file"),
+            )
+
     def test_custom_verifier_binary_grade_ignores_forged_prefixed_evidence(self):
         with TemporaryDirectory() as tmp:
             session = _GoalRoutingSession()
@@ -1472,12 +1530,15 @@ class GoalWebContractTests(unittest.TestCase):
         bundle = self._bundle()
         call = ToolCall("call-1", "read_file", {"path": "workspace/a.txt"})
         receipt = ToolResult("call-1", "read_file", "ok")
+        second_call = ToolCall("call-2", "read_file", {"path": "workspace/a.txt"})
         cases = (
             ("empty", (), ()),
             ("mismatched_id", (call,), (ToolResult("call-2", "read_file", "ok"),)),
             ("mismatched_name", (call,), (ToolResult("call-1", "list_dir", "ok"),)),
             ("duplicate_call", (call, call), (receipt,)),
             ("duplicate_result", (call,), (receipt, receipt)),
+            ("multi_mismatched_id", (call, second_call),
+             (receipt, ToolResult("call-3", "read_file", "ok"))),
         )
         for name, calls, results in cases:
             with self.subTest(name=name):

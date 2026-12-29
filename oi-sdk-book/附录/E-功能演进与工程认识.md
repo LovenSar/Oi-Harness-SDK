@@ -2175,3 +2175,10 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 证据**　A 为缺陷路径：持久化降级后的 reason 可能超过 4096 字符，且 replay 仍报告缓存 Token。B 为当前路径：原对象仍可复用，JSON 字符串不含 `cache-opaque-1`，恢复对象变为不可复用的 `replay_prefix`，全部输入 Token 被标为未缓存，4090 和 4096 字符 reason 均保留前缀并安全追加尾注；旧完整 payload 仍可恢复为 `provider_cache`。`python -m pytest -q harness/verification/tests/test_context_handoff.py` 为 `9 passed, 8 subtests passed`。
 - **保留理由**　把降级放在唯一持久化出口，能同时覆盖 Goal JSON、Journal 和 SSE 的调用方，且不改变运行期对象的 provider cache 语义；安全 payload 仍保留既有字段集合，可由现有 `from_dict()` 读取。
 - **适用边界与未验证范围**　本次只验证本地 `ContextHandoff` 序列化/恢复和指定定向回归；不宣称真实 Provider cache 已实现或可迁移，未验证真实 Provider cache 服务、真实 SSE/Journal 消费者和跨进程外部服务交接。
+
+### 2026-12-29　Web Goal 自动 BinaryGrade 能否闭合多个只读工具回执
+
+- **原始问题**　`WebGoalTaskAdapter._automatic_binary_grade` 只接受一个 `ToolCall`/`ToolResult`，多个合法只读调用即使都有受控证据也会进入 `awaiting_verification`。
+- **A/B 消融证据**　A 为原路径：多回执在长度检查处被拒绝；B 为当前路径：回执按 `call_id` 建立一一匹配，合并各回执的 `tool_evidence_refs` 后沿用原 envelope rubric 和 `automated_check` authority；双回执 `read_file`/`list_dir` 回归通过，错配回执仍被拒绝。
+- **测试结果**　`python -m pytest -q harness/verification/tests/test_web_chat_goal_svip.py -k auto_binary_grade --disable-warnings --maxfail=1` 为 `4 passed, 81 deselected, 12 subtests passed`。
+- **适用边界**　仅覆盖同一完成结果中的一个或多个只读回执；空、额外、缺失、重复、错配、格式错误、未授权、越界、失败和写工具回执仍闭合拒绝；不改变无 bundle 或外部 verifier 路径，未验证真实 SVIP、多步 Goal、并发回执和跨进程恢复。
