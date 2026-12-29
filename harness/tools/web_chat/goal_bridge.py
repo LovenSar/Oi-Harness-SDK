@@ -41,6 +41,7 @@ _SAFE_ERROR_ROUTES = {
         "incomplete", "review_or_retry"),
     "MISSING_AUTHORIZATION": ("authorization", "request_authorization"),
     "AMBIGUOUS_REQUEST": ("clarification", "request_clarification"),
+    "CAPABILITY_GAP": ("capability", "resolve_capability_gap"),
 }
 
 _RUN_ERROR_CLASSIFICATIONS = {

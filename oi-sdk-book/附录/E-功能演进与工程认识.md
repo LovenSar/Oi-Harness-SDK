@@ -2956,3 +2956,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复用与位置取舍**　把确定性检查放在顾问入口，不让模型猜测授权，也不改Provider响应协议。授权工具和路径均为空返回`MISSING_AUTHORIZATION`，目标或验收条件为空返回`AMBIGUOUS_REQUEST`。Web Goal复用已有`_SAFE_ERROR_ROUTES`，分别暂停到`request_authorization`和`request_clarification`，不启动工程师、不自动换模型。
 - **A/B证据**　A为旧路径，空授权仍进入模型请求。B为当前路径，两个离线契约测试都证明模型调用次数为0，Web闭环验证`MISSING_AUTHORIZATION`进入`authorization/request_authorization`且没有工程师事件。顾问与Web定向测试共59项通过、24个子测试通过，`arch_guard.py`为7/7。
 - **适用边界与未验证范围**　当前只识别宿主字段缺失，不从自然语言推断授权真假，也不识别复杂语义冲突。`CAPABILITY_GAP`统一路由和真实SVIP下的拒答分类统计仍需后续补测。Provider过滤与明确模型拒答仍保持原有停止语义。
+
+### 2026-12-30　能力缺口事件补齐统一安全路由
+
+定位　`harness/tools/web_chat/server.py` 的`_publish_goal_svip_blocked` · `harness/tools/web_chat/goal_bridge.py` 的`_SAFE_ERROR_ROUTES` · `test_web_chat_goal_svip.py`
+
+- **原始问题**　SVIP配置缺失已经会以`CAPABILITY_GAP`阻断Goal，但事件只带分类和错误码，没有统一的阶段、下一步和路由动作，前端及审计方无法沿同一控制语义处理它。
+- **最小方案**　复用已有安全路由表，为`CAPABILITY_GAP`增加`capability/resolve_capability_gap`，并让配置阻断事件投影同样的三个字段。不触发重试、不切换模型、不改变阻断条件。
+- **A/B证据**　A为旧事件，只有`classification=CAPABILITY_GAP`和`error_code`。B为当前事件，新增字段稳定为`phase=capability`、`next_action=resolve_capability_gap`、`route_action=resolve_capability_gap`。定向阻断测试4项通过，架构检查7/7通过。
+- **适用边界与未验证范围**　该路由只覆盖宿主已确定的能力缺口，不能替代模型能力评估，也不证明自动修复能力缺口。真实SVIP拒答统计和前端展示仍需单独验证。

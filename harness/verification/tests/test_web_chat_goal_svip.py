@@ -416,6 +416,11 @@ class SvitConfigTests(unittest.TestCase):
                 self.assertEqual(blocked[0]["classification"], "CAPABILITY_GAP")
                 self.assertEqual(blocked[0]["error_code"],
                                  "svip_configuration_required")
+                self.assertEqual(blocked[0]["phase"], "capability")
+                self.assertEqual(blocked[0]["next_action"],
+                                 "resolve_capability_gap")
+                self.assertEqual(blocked[0]["route_action"],
+                                 "resolve_capability_gap")
                 self.assertEqual(blocked[0]["session_id"], session.session_id)
                 self.assertIn("goal_start_blocked", GOAL_EVENT_KINDS)
                 self.assertNotIn("model call", json.dumps(blocked))

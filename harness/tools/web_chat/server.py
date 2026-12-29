@@ -257,12 +257,14 @@ _GOAL_RECOVERY_STATUSES = frozenset({
 ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
     "starting", "running", "resuming", "taken_over",
 })
-_SAFE_GOAL_PAUSE_PHASES = frozenset({"safety", "incomplete"})
+_SAFE_GOAL_PAUSE_PHASES = frozenset({"safety", "incomplete", "capability"})
 _SAFE_GOAL_CLASSIFICATIONS = frozenset({
     "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
+    "CAPABILITY_GAP",
 })
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
+    "resolve_capability_gap",
 })
 _SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS = frozenset({
     *_SAFE_ERROR_ROUTES,
@@ -1802,6 +1804,9 @@ class ChatSession:
             classification="CAPABILITY_GAP",
             error_code=error_code,
             reason=error,
+            phase="capability",
+            next_action="resolve_capability_gap",
+            route_action="resolve_capability_gap",
             session_id=self.session_id,
         )
         return blocked
