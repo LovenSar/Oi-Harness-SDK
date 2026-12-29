@@ -6196,6 +6196,32 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_close_timeout_keeps_journal_open_until_worker_finishes(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), use_journal=True,
+                                  defer_catalog=True)
+            release = threading.Event()
+
+            def worker() -> None:
+                release.wait(timeout=5)
+
+            thread = threading.Thread(target=worker, name="goal-close-timeout")
+            session.thread = thread
+            thread.start()
+            try:
+                self.assertFalse(session.close(timeout=0.01))
+                self.assertIsNotNone(session.store)
+                self.assertTrue(any(
+                    event["kind"] == "close_deferred"
+                    for event in session.hub.snapshot()))
+                release.set()
+                self.assertTrue(session.close(timeout=2.0))
+                self.assertIsNone(session.store)
+            finally:
+                release.set()
+                if session.store is not None:
+                    session.close(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

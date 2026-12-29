@@ -2967,3 +2967,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为旧事件，只有`classification=CAPABILITY_GAP`和`error_code`。B为当前事件，新增字段稳定为`phase=capability`、`next_action=resolve_capability_gap`、`route_action=resolve_capability_gap`。定向阻断测试4项通过，架构检查7/7通过。
 - **适用边界与未验证范围**　该路由只覆盖宿主已确定的能力缺口，不能替代模型能力评估，也不证明自动修复能力缺口。真实SVIP拒答统计和前端展示仍需单独验证。
 - **控制链补充**　`MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`和`CAPABILITY_GAP`现在也进入Goal运行结果的安全暂停判定，分别落到`authorization`、`clarification`和`capability`阶段。它们只能暂停并等待补充或处理，不会被当作模型拒答重试。
+
+### 2026-12-30　Goal关闭等待改为有界并保留Journal
+
+定位　`harness/tools/web_chat/server.py` 的 `ChatSession.close()` · `test_close_timeout_keeps_journal_open_until_worker_finishes`
+
+- **原始问题**　关闭前无限`join()`虽然避免了活跃线程写坏Journal，却可能让不可中断的模型或工具请求永久卡住Web关闭调用。
+- **最小方案**　增加默认10秒的有界等待，并允许调用方传入超时。线程未退出时发布`close_deferred`事件，保持SQLite Journal和日志处理器打开，不冒险关闭活跃资源；线程结束后再次调用即可正常释放。正常线程路径仍返回成功并关闭Journal。
+- **A/B证据**　A为无限等待，无法对不可中断线程给出有界返回。B为当前路径，阻塞线程在0.01秒超时后返回失败且Journal仍存在，释放线程后再次关闭成功。关闭相关3项回归和架构检查7/7通过。
+- **适用边界与未验证范围**　这是资源完整性优先的降级，不会强杀模型HTTP或工具进程。调用方需要在收到`close_deferred`后等待线程结束或再次关闭，后台线程长期不退出的问题仍需单独的中断能力验证。

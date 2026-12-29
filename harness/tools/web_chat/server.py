@@ -116,6 +116,8 @@ WEB_TOOL_SPECS = {
     "subagent_cancel": SUBAGENT_CANCEL_TOOL_SPEC,
 }
 
+GOAL_CLOSE_JOIN_TIMEOUT_SECONDS = 10.0
+
 _ENGINEER_PATH_BYPASS_TOOLS = frozenset({
     "bash", "job", "subagent", "subagent_start", "subagent_result",
     "subagent_cancel",
@@ -5186,7 +5188,7 @@ class ChatSession:
         self.hub.publish("state", busy=False, status=self.status,
                          messages=len(self.messages))
 
-    def close(self) -> None:
+    def close(self, *, timeout: float = GOAL_CLOSE_JOIN_TIMEOUT_SECONDS) -> bool:
         """Release the SQLite journal so the file can be moved or deleted."""
         with self.lock:
             self._closing = True
@@ -5199,7 +5201,19 @@ class ChatSession:
             # ``goal_state`` write and create a false reconciliation result.
             if self.busy:
                 self.stop_run()
-            worker.join()
+            try:
+                join_timeout = max(0.0, float(timeout))
+            except (TypeError, ValueError, OverflowError):
+                join_timeout = GOAL_CLOSE_JOIN_TIMEOUT_SECONDS
+            worker.join(timeout=join_timeout)
+            if worker.is_alive():
+                self.hub.publish(
+                    "close_deferred",
+                    reason="goal_worker_did_not_stop",
+                    timeout_seconds=join_timeout,
+                    session_id=self.session_id,
+                )
+                return False
         self._stop_engineer_batch_monitors()
         handler = self._log_handler
         if handler is not None:
@@ -5216,6 +5230,7 @@ class ChatSession:
             except Exception:
                 pass
             self.store = None
+        return True
 
     def _attach_log_handler(self) -> None:
         handler = HubLogHandler(
