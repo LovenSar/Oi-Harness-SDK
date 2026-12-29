@@ -2151,3 +2151,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A为旧路径，内联请求无条件使用本地默认端点和模型。B为当前路径，离线内联回归覆盖完整SVIP、缺失配置、部分配置和显式覆盖，`test_cli_inline_prompt.py` 为 `11 passed, 5 subtests passed`；包含真实子进程和追踪的两个入口回归为 `2 passed`，四个受影响测试文件合计 `37 passed, 5 subtests passed`。`arch_guard.py`、`compileall` 和 `git diff --check` 作为本提交门禁执行。
 - **保留理由**　把配置校验放在内联入口且早于`ChatSession`，能消除旧默认端点误用并避免缺失凭据时发起请求，改动不影响Web模式的独立配置解析。
 - **适用边界**　本条只覆盖CLI内联请求和兼容导出，不把Web服务的其他模型配置路径改写为SVIP，也不宣称供应商内部缓存可迁移。真实入口回归只证明当前本机可用配置下的调用链一致性，不外推模型效果或长程Goal完成率。
+
+### 2026-12-29　Web页面能否保留并区分模型拒答结果
+
+定位　`harness/tools/web_chat/page.py` 的 `eventCategory` 与 `onEvent` · [Web页面行为回归](../../harness/verification/tests/test_web_chat.py) · 后端模型结果事件映射位于 `harness/tools/web_chat/server.py:2906-2919`
+
+- **原始问题**　后端已经发布 `model_refusal`、`provider_content_filter`、`incomplete_reasoning` 和兜底 `model_error`，页面此前没有对应分支，事件会被静默忽略，拒答与Provider过滤也不会显示为错误事件。
+- **原有认识**　`model_response` 和 `run_finished` 已经提供足够信息，前端可以等待终态事件再展示模型失败原因。
+- **新增认识**　模型结果事件本身是安全路由和用户决策的可观测证据，必须在到达时保留原始分类与路由字段。前端只能展示后端已经归一化的分类，不能自行猜测 `MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST` 或 `CAPABILITY_GAP`。
+- **复用与位置取舍**　复用已有 `RUN_SCOPED_EVENT_KINDS`、`clearModelWait`、`addEvent` 和状态栏，不新增前端状态机，不改变后端路由。四类事件按当前 `run_id` 过滤，完整事件对象进入事件面板；未知 kind 仍由既有路径保持空分类。
+- **A/B消融证据**　A为原路径，四类事件没有页面分支，页面事件面板没有对应记录。B为当前路径，四类事件显式归入错误样式，保留 `classification`、`error_kind`、`finish_reason`、`blocked`、`run_id`、`route_action`、`next_action` 和 `reason` 等原字段，并清除模型等待状态而不标记运行完成。新增页面夹具与既有页面回归共 `108 passed, 2 skipped, 4 subtests passed`；页面专属测试类独立复跑为 `22 passed`，`arch_guard.py` 为 `7/7`，`git diff --check` 通过。
+- **保留理由**　改动只位于事件投影层，能让用户看到后端已经确定的拒答边界和下一步动作，同时保留运行终态由 `run_finished` 决定的既有语义。
+- **适用边界**　本条只验证Node页面夹具和事件投影，不证明真实浏览器网络断线下的显示时序，也不新增 `MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`、`CAPABILITY_GAP` 的后端分类。独立重跑完整 `test_web_chat.py` 时另有一个Windows Bash超时残留进程用例偶发失败，该失败与本次两个页面文件无关，未修改无关工具代码；页面专属测试和架构门禁通过。

@@ -555,6 +555,49 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_model_outcome_events_are_visible_without_completing_busy_run(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({kind: 'run_started', run_id: 'run-outcome',
+    messages: 1, ts: 300})});
+  onEvent({data: JSON.stringify({kind: 'model_request_started', run_id: 'run-outcome',
+    attempt: 1, count: 1, ts: 301})});
+  const outcomes = [
+    ['model_refusal', 'MODEL_REFUSAL'],
+    ['provider_content_filter', 'PROVIDER_CONTENT_FILTER'],
+    ['incomplete_reasoning', 'INCOMPLETE_REASONING'],
+    ['model_error', 'MISSING_AUTHORIZATION']
+  ];
+  outcomes.forEach(([kind, classification], index) => {
+    onEvent({data: JSON.stringify({kind, classification, error_kind: classification,
+      finish_reason: 'finish-' + index, blocked: index < 2, run_id: 'run-outcome',
+      route_action: 'review', next_action: 'inspect', reason: 'raw-' + index,
+      ts: 302 + index})});
+  });
+  addEvent('unknown_model_outcome', '', {classification: 'AMBIGUOUS_REQUEST'}, 306);
+  for (const [kind, classification] of outcomes) {
+    if (!eventsPane.textContent.includes(kind)
+        || !eventsPane.textContent.includes(classification)) {
+      throw new Error('model outcome was not visible: ' + kind);
+    }
+  }
+  const rows = eventsPane.querySelectorAll('details');
+  const outcomeRows = rows.filter((row) => outcomes.some(([kind]) =>
+    row.textContent.includes(kind)));
+  const classifications = outcomeRows.map((row) =>
+    outcomes.find(([kind]) => row.textContent.includes(kind))[1]);
+  if (new Set(classifications).size !== outcomes.length) {
+    throw new Error('raw model outcome classifications were not distinct');
+  }
+  const unknown = rows.find((row) => row.textContent.includes('unknown_model_outcome'));
+  if (!unknown || unknown.classList.contains('error')) {
+    throw new Error('unknown model outcome was incorrectly classified as an error');
+  }
+  if (!busy || runFinished || statusEl.textContent.includes('completed')
+      || modelWaiting || !statusEl.textContent.includes('action required')) {
+    throw new Error('model outcome changed busy run state or status incorrectly');
+  }
+""")
+
     def test_page_script_skips_unchanged_history_and_keeps_collapsed_state(self):
         self._assert_page_action(r"""
   resetView();

@@ -441,6 +441,7 @@ let currentRunId = '';
 let runFinished = false;
 const RUN_SCOPED_EVENT_KINDS = new Set([
   'run_finished', 'model_request_started', 'model_request', 'model_response',
+  'model_refusal', 'provider_content_filter', 'incomplete_reasoning', 'model_error',
   'token', 'thinking', 'tool_call', 'compaction', 'kernel_event', 'log',
   'stop_requested', 'approval_resolved', 'subagent_started',
   'subagent_event', 'subagent_receipt', 'state'
@@ -806,7 +807,8 @@ async function rejectApproval(item) {
 }
 function eventCategory(kind) {
   const text = String(kind || '').toLowerCase();
-  if (text.includes('error')) return 'error';
+  if (['model_refusal', 'provider_content_filter', 'incomplete_reasoning',
+       'model_error'].includes(text) || text.includes('error')) return 'error';
   if (text.startsWith('model') || text.includes('token')) return 'model';
   if (text.startsWith('tool')) return 'tool';
   if (/^(run|session|approval|stop)/.test(text)) return 'run';
@@ -2157,6 +2159,7 @@ function connectEvents(cursor) {
 function onEvent(event) {
   let data;
   try { data = JSON.parse(event.data); } catch (err) { return; }
+  if (!data || typeof data !== 'object') return;
   const kind = data.kind || '';
   if (!acceptEventSequence(event, data) || shouldDropRunEvent(kind, data)) return;
   if (kind === 'event_gap' || data.event_gap === true) {
@@ -2266,6 +2269,16 @@ function onEvent(event) {
       responseDetails, data.ts);
     currentThink = null;
     currentAnswerWrap = null;
+  }
+  else if (['model_refusal', 'provider_content_filter',
+            'incomplete_reasoning', 'model_error'].includes(kind)) {
+    clearModelWait();
+    const status = kind === 'model_error'
+      ? 'model error · action required'
+      : 'model stopped · ' + kind.replace(/_/g, ' ');
+    statusEl.textContent = status;
+    addEvent(kind, kind === 'model_error' ? 'action required' : 'stopped',
+             data, data.ts);
   }
   else if (kind === 'provider_changed') {
     const providerId = String(data.provider || '');
