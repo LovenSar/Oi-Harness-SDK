@@ -1429,12 +1429,15 @@ class ChatSession:
                 message="engineer batch recovery discovery was unavailable",
             )
 
-    def _engineer_batches_projection(self) -> list[dict[str, Any]]:
+    def _engineer_batches_projection(
+            self, *, fail_closed: bool = False) -> list[dict[str, Any]]:
         if self.store is None:
+            if fail_closed:
+                raise RuntimeError("engineer batch journal unavailable")
             return []
         try:
             return self.store.list_engineer_batches(self.session_id)
-        except Exception:
+        except Exception as exc:
             try:
                 self.hub.publish(
                     "log", level="warning",
@@ -1442,6 +1445,9 @@ class ChatSession:
                 )
             except Exception:
                 pass
+            if fail_closed:
+                raise RuntimeError(
+                    "engineer batch projection unavailable") from exc
             return []
 
     def _goal_snapshot_locked(self) -> dict[str, Any]:
@@ -3143,7 +3149,41 @@ class ChatSession:
         if blocked is not None:
             return blocked
         owner = str(payload.get("owner") or "recovery").strip() or "recovery"
-        engineer_batches = self._engineer_batches_projection()
+        try:
+            engineer_batches = self._engineer_batches_projection(
+                fail_closed=True)
+        except Exception:
+            error = "engineer batch recovery metadata unavailable"
+            with self.lock:
+                if self._goal is None:
+                    return self._goal_error("no active Goal", "no_goal")
+                self._goal.update(
+                    status="needs_reconciliation",
+                    phase="reconciliation",
+                    next_action="reconcile_engineer_batch",
+                    can_resume=False,
+                    reason=error,
+                )
+                self._persist_goal_locked()
+                goal = self._goal_copy_locked()
+            self._publish_goal_state()
+            self.hub.publish(
+                "goal_recovery",
+                owner=owner,
+                goal=goal,
+                engineer_batches=[],
+                recovery_blocked="engineer_batch_recovery_unavailable",
+                session_id=self.session_id,
+            )
+            result = self._goal_result(
+                False,
+                error=error,
+                error_code="engineer_batch_recovery_unavailable",
+                engineer_batches=[],
+            )
+            result["engineer_batches"] = []
+            self._publish_goal_recovery_result(result)
+            return result
         recovery_required = any(
             isinstance(batch, Mapping)
             and (

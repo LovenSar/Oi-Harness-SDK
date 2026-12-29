@@ -3983,6 +3983,68 @@ class GoalWebContractTests(unittest.TestCase):
                 if first is not None:
                     first.close()
 
+    def test_goal_recover_fails_closed_when_engineer_batch_metadata_is_unavailable(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "batch-metadata-unavailable",
+                    "objective": "recover safely",
+                    "acceptance": "batch metadata must be readable",
+                    "status": "paused", "phase": "recovery",
+                    "next_action": "recover", "generation": 1,
+                    "can_resume": True, "reason": "",
+                }
+                with patch.object(
+                        session.store, "list_engineer_batches",
+                        side_effect=RuntimeError("database locked")), \
+                     patch.object(
+                         session, "recover_session",
+                         side_effect=AssertionError("session recovery must be gated")) as recover, \
+                     patch.object(
+                         session, "_start_durable_goal",
+                         side_effect=AssertionError("runner must be gated")) as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "recovery-test",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"],
+                    "engineer_batch_recovery_unavailable")
+                self.assertEqual(result["engineer_batches"], [])
+                self.assertEqual(
+                    result["goal"]["status"], "needs_reconciliation")
+                self.assertEqual(
+                    result["goal"]["next_action"],
+                    "reconcile_engineer_batch")
+                self.assertFalse(result["goal"]["can_resume"])
+                self.assertEqual(
+                    result["goal"]["reason"],
+                    "engineer batch recovery metadata unavailable")
+                recover.assert_not_called()
+                start.assert_not_called()
+                event = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "goal_recovery")
+                self.assertEqual(
+                    event["recovery_blocked"],
+                    "engineer_batch_recovery_unavailable")
+                state_event = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "goal_state")
+                self.assertEqual(
+                    state_event["goal"]["status"], "needs_reconciliation")
+                recovery_result = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "goal_recovery_result")
+                self.assertFalse(recovery_result["ok"])
+                self.assertEqual(
+                    recovery_result["error"],
+                    "engineer batch recovery metadata unavailable")
+            finally:
+                session.close()
+
     def test_completed_goal_restart_marks_running_engineer_batch_without_starting_children(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
