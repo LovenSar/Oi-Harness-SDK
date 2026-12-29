@@ -19,7 +19,8 @@ from unittest.mock import patch
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import (
-    ModelResponse, PromptProfile, RunResult, RunStatus, ToolCall, ToolResult,
+    ModelResponse, PromptProfile, RunResult, RunStatus, RuntimeEvent, ToolCall,
+    ToolResult,
 )
 from oi_core.context_handoff import ContextHandoff, ContextHandoffError
 from oi_core.engineer_envelope import (
@@ -29,8 +30,10 @@ from oi_core.engineer_envelope import (
 from oi_core.errors import ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
+from oi_core.tasks.process_worker_api import from_wire, to_wire
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
+from harness.tools.subagent_process_broker import ParentSubagentBroker
 from harness.tools.web_chat.goal_bridge import WebGoalTaskAdapter
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.prompt_profiles import (
@@ -419,6 +422,46 @@ class GoalWebContractTests(unittest.TestCase):
         with session.lock:
             self.assertTrue(session._persist_goal_locked())
         return proposal
+
+    def _reconcile_grade_snapshot(self, mutate_grade):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-grade-envelope-rebind", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                grade = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    (BinaryScore("exists", 1, ("tool_success",)),),
+                    "automated_check",
+                ).to_dict()
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "completed",
+                    "grade": mutate_grade(dict(grade)),
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                stored = session.store.get_engineer_batch(started["batch_id"])
+                return result, stored, json.dumps(
+                    {"result": result, "stored": stored}, ensure_ascii=False)
+            finally:
+                session.close()
 
     def test_goal_adapter_build_runtime_binds_subagent_bridge_to_parent_budget(self):
         with TemporaryDirectory() as tmp:
@@ -3937,6 +3980,405 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_reconcile_single_child_accepted_grade_enters_sqlite_as_safe_projection(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-grade-accepted", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                grade = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    (BinaryScore("exists", 1, ("tool_success",)),),
+                    "automated_check",
+                ).to_dict()
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "completed",
+                    "grade": grade,
+                    "raw_output": "TOOL_RAW_SECRET",
+                    "task": "PROMPT_SECRET",
+                    "credential": "TOKEN_SECRET",
+                }]
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+
+                self.assertTrue(result["ok"])
+                batch = next(item for item in result["engineer_batches"]
+                             if item["batch_id"] == started["batch_id"])
+                self.assertEqual(batch["status"], "completed")
+                self.assertEqual(batch["children"][0]["grade"], grade)
+                event = next(item for item in reversed(session.hub.snapshot())
+                             if item["kind"] == "engineer_batch_reconciled")
+                self.assertEqual(event["children"][0]["grade"], grade)
+                serialized = json.dumps({
+                    "result": result, "event": event,
+                    "stored": session.store.get_engineer_batch(started["batch_id"]),
+                }, ensure_ascii=False)
+                for secret in ("TOOL_RAW_SECRET", "PROMPT_SECRET", "TOKEN_SECRET"):
+                    self.assertNotIn(secret, serialized)
+                self.assertNotIn("ToolResult", serialized)
+                self.assertNotIn("raw_output", serialized)
+            finally:
+                session.close()
+
+    def test_reconcile_rejects_accepted_grade_with_empty_required_evidence(self):
+        def remove_required_evidence(grade):
+            grade["item_scores"] = [{
+                "rubric_id": "exists", "score": 1, "evidence_refs": [],
+            }]
+            grade["evidence_refs"] = []
+            return grade
+
+        result, stored, serialized = self._reconcile_grade_snapshot(
+            remove_required_evidence)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "batch_reconcile_failed")
+        self.assertEqual(stored["status"], "running")
+        self.assertNotIn("grade", stored["children"][0])
+        self.assertNotIn('"item_scores"', serialized)
+
+    def test_reconcile_rejects_grade_with_unknown_rubric_id(self):
+        def replace_rubric_id(grade):
+            grade["item_scores"] = [{
+                "rubric_id": "unknown-rubric", "score": 1,
+                "evidence_refs": ["tool_success"],
+            }]
+            return grade
+
+        result, stored, serialized = self._reconcile_grade_snapshot(
+            replace_rubric_id)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "batch_reconcile_failed")
+        self.assertEqual(stored["status"], "running")
+        self.assertNotIn("grade", stored["children"][0])
+        self.assertNotIn("unknown-rubric", serialized)
+
+    def test_reconcile_rejects_grade_with_generation_mismatch(self):
+        def replace_generation(grade):
+            grade["generation"] = 999
+            return grade
+
+        result, stored, serialized = self._reconcile_grade_snapshot(
+            replace_generation)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "batch_reconcile_failed")
+        self.assertEqual(stored["status"], "running")
+        self.assertNotIn("grade", stored["children"][0])
+        self.assertNotIn("999", serialized)
+
+    def test_reconcile_accepts_grade_matching_approved_envelope(self):
+        result, stored, _serialized = self._reconcile_grade_snapshot(lambda grade: grade)
+        self.assertTrue(result["ok"])
+        self.assertEqual(stored["status"], "completed")
+        self.assertEqual(stored["children"][0]["status"], "completed")
+        self.assertEqual(stored["children"][0]["grade"]["status"], "accepted")
+
+    def test_reconcile_rejects_grade_evidence_outside_approved_allowlist(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-grade-evidence-bound", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                malicious = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    (BinaryScore("exists", 1, ("TOKEN_SECRET",)),),
+                    "automated_check",
+                ).to_dict()
+                bridge.snapshot_records = [{
+                    "child_id": child_id, "status": "completed",
+                    "grade": malicious,
+                }]
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "batch_reconcile_failed")
+                stored = session.store.get_engineer_batch(started["batch_id"])
+                self.assertEqual(stored["status"], "running")
+                self.assertNotIn("grade", stored["children"][0])
+                serialized = json.dumps({
+                    "result": result, "stored": stored,
+                    "events": session.hub.snapshot(),
+                }, ensure_ascii=False)
+                self.assertNotIn("TOKEN_SECRET", serialized)
+            finally:
+                session.close()
+
+    def test_engineer_bridge_redacts_receipts_and_disables_child_journal(self):
+        class _CaptureWorker:
+            def __init__(self, spec, **_kwargs):
+                self.spec = spec
+                self.journal = None
+
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            adapter = OpenAIChatAdapter(
+                base_url="http://127.0.0.1:1/v1", model=profile.model_id,
+                api_key="", stream=False, max_attempts=1)
+            session = ChatSession(Path(tmp), adapter=adapter,
+                                  executor=_FakeExecutor())
+            try:
+                bundle = self._bundle("bridge-redaction", profile)
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session.active_run_id = "parent-run"
+                bridge = session.subagent_bridge
+                budget = RequestAttemptBudget(2, 64)
+                engineer_request = engineer_subagent_request(
+                    bundle.engineer_envelope)
+                ordinary_request = type(engineer_request)(
+                    task="ordinary-task", label="ordinary-child")
+                with patch(
+                        "harness.tools.web_chat.subagents._trusted_engineer_target_model",
+                        return_value=None), patch(
+                        "harness.tools.web_chat.subagents.ProcessWorkerRuntime",
+                        _CaptureWorker):
+                    engineer_child = bridge._build_child(
+                        budget, "engineer-child", engineer_request)
+                    ordinary_child = bridge._build_child(
+                        budget, "ordinary-child", ordinary_request)
+
+                self.assertFalse(
+                    engineer_child.runtime.spec.payload["journal_enabled"])
+                self.assertIsNone(engineer_child.runtime.journal)
+                self.assertIsNone(session.store.get_session(
+                    f"{session.session_id}-sub-engineer-child"))
+                self.assertTrue(
+                    ordinary_child.runtime.spec.payload["journal_enabled"])
+                self.assertIs(ordinary_child.runtime.journal, session.store)
+                self.assertIsNotNone(session.store.get_session(
+                    f"{session.session_id}-sub-ordinary-child"))
+
+                bridge.records["engineer-child"] = {
+                    "child_id": "engineer-child", "role": "engineer",
+                    "engineer_envelope": True,
+                }
+                receipt = SimpleNamespace(
+                    child_id="engineer-child", status="completed", turns=1,
+                    usage={"tokens": 1}, summary="ANSWER_SECRET",
+                    run_id="engineer-run",
+                )
+                bridge._record_receipt(receipt)
+                bridge._relay_child_event("engineer-child", RuntimeEvent(
+                    event_id="event-1", session_id="child", run_id="engineer-run",
+                    turn_id="turn-1", sequence=1, kind="answer",
+                    payload={
+                        "text": "ANSWER_SECRET", "error": "ERROR_SECRET",
+                        "tool_calls": ["TOOL_SECRET"], "turn": 1,
+                        "status": "answered", "budget": 3,
+                    },
+                ))
+                self.assertEqual(receipt.summary, "ANSWER_SECRET")
+                serialized = json.dumps({
+                    "records": bridge.records,
+                    "events": session.hub.snapshot(),
+                }, ensure_ascii=False)
+                for secret in ("ANSWER_SECRET", "ERROR_SECRET", "TOOL_SECRET"):
+                    self.assertNotIn(secret, serialized)
+                self.assertTrue(bridge.records["engineer-child"]["redacted"])
+                self.assertEqual(bridge.records["engineer-child"]["summary"], "")
+            finally:
+                session.close()
+
+    def test_engineer_bridge_tool_callback_grades_and_reconciles_to_sqlite(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            executor = _FakeExecutor()
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=executor)
+            try:
+                bundle = self._bundle("bridge-offline-chain", profile)
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = session.subagent_bridge
+                bridge._dispatcher = _BatchDispatcher("parent-run")
+                session.active_run_id = "parent-run"
+                child_id = "offline-engineer-child"
+                child_session_id = f"{session.session_id}-sub-{child_id}"
+                envelope = bundle.engineer_envelope
+                with bridge._lock:
+                    bridge._engineer_envelopes[child_id] = envelope
+                    bridge._engineer_tool_evidence_refs[child_id] = set()
+                    bridge._engineer_tool_seen.discard(child_id)
+
+                broker = ParentSubagentBroker(
+                    child_id=child_id, session_id=child_session_id,
+                    workspace=str(session.workspace),
+                    tool_specs={"read_file": WEB_TOOL_SPECS["read_file"]},
+                    executor=executor, policy=session.policy,
+                    cancel_event=threading.Event(), journal=lambda: None,
+                    path_allowlist=envelope.path_allowlist,
+                    on_tool_result=lambda call, result: (
+                        bridge._observe_engineer_tool_result(
+                            child_id, envelope, call, result)),
+                )
+                call = ToolCall(
+                    "offline-read", "read_file", {"path": "workspace/a.txt"})
+                payload = {
+                    "call": to_wire(call), "session_id": child_session_id,
+                    "run_id": "child-run", "workspace": str(session.workspace),
+                }
+                preflight = broker("tool_preflight", payload)
+                self.assertTrue(preflight["ok"])
+                normalized = from_wire(preflight["normalized_call"])
+                result = from_wire(broker("tool", {
+                    **payload, "call": to_wire(normalized),
+                    "preflight": preflight["preflight"],
+                }))
+                self.assertEqual(result.status, "completed")
+                self.assertIn("tool_success", bridge._engineer_tool_evidence_refs[
+                    child_id])
+
+                bridge._record_receipt(SimpleNamespace(
+                    child_id=child_id, status="completed", turns=1,
+                    usage={"tokens": 1}, summary="private answer",
+                    run_id="child-run"))
+                grade = bridge.records[child_id].get("grade")
+                self.assertIsInstance(grade, dict)
+
+                batch_id = "batch-offline-chain"
+                session.store.create_engineer_batch(
+                    session.session_id, batch_id, proposal["goal_id"],
+                    "parent-run", proposal["proposal_id"],
+                    proposal["bundle_set_hash"], [envelope.task_id],
+                    status="starting")
+                session.store.update_engineer_batch(
+                    session.session_id, batch_id, "running", children=[{
+                        "child_id": child_id, "task_id": envelope.task_id,
+                        "envelope_hash": envelope.envelope_hash,
+                        "prompt_profile_id": profile.prompt_id,
+                        "status": "running",
+                    }], expected_status="starting")
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch", "batch_id": batch_id,
+                })
+                self.assertTrue(result["ok"])
+                stored = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(stored["status"], "completed")
+                self.assertEqual(stored["children"][0]["grade"], grade)
+                self.assertNotIn("private answer", json.dumps({
+                    "result": result, "stored": stored,
+                    "events": session.hub.snapshot(),
+                }, ensure_ascii=False))
+            finally:
+                session.close()
+
+    def test_reconcile_completed_child_without_grade_does_not_invent_grade(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-grade-missing", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                child_id = started["children"][0]["child_id"]
+                bridge.snapshot_records = [{
+                    "child_id": child_id, "status": "completed",
+                }]
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+
+                self.assertTrue(result["ok"])
+                child = next(item for item in result["engineer_batches"][0]["children"]
+                             if item["child_id"] == child_id)
+                self.assertEqual(child["status"], "completed")
+                self.assertNotIn("grade", child)
+            finally:
+                session.close()
+
+    def test_reconcile_rejects_single_child_grade_with_wrong_binding(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-grade-binding", profile)
+            foreign = self._bundle("batch-grade-foreign", profile,
+                                  path="workspace/foreign.txt",
+                                  intent_id="intent-foreign")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                child_id = started["children"][0]["child_id"]
+                foreign_grade = BinaryGrade.from_envelope(
+                    foreign.engineer_envelope,
+                    (BinaryScore("exists", 1, ("tool_success",)),),
+                    "automated_check",
+                ).to_dict()
+                bridge.snapshot_records = [{
+                    "child_id": child_id, "status": "completed",
+                    "grade": foreign_grade,
+                }]
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "batch_reconcile_failed")
+                stored = session.store.get_engineer_batch(started["batch_id"])
+                self.assertEqual(stored["status"], "running")
+                self.assertNotIn("grade", stored["children"][0])
+                self.assertNotIn("batch-grade-foreign", json.dumps(result))
+            finally:
+                session.close()
+
     def test_reconcile_engineer_batch_missing_child_requires_recovery(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
@@ -4144,11 +4586,14 @@ class GoalWebContractTests(unittest.TestCase):
                 session.subagent_bridge = bridge
                 session.active_run_id = parent_run_id
                 cases = (
-                    ("batch-auto-complete", "child-complete", "task-complete",
+                    ("batch-auto-complete", "child-complete",
+                     bundle.engineer_envelope.task_id,
                      "completed", "completed"),
-                    ("batch-auto-failed", "child-failed", "task-failed",
+                    ("batch-auto-failed", "child-failed",
+                     bundle.engineer_envelope.task_id,
                      "failed", "failed"),
-                    ("batch-auto-reconcile", "child-reconcile", "task-reconcile",
+                    ("batch-auto-reconcile", "child-reconcile",
+                     bundle.engineer_envelope.task_id,
                      "unknown-status", "recovery_required"),
                 )
                 for batch_id, child_id, task_id, snapshot_status, _expected in cases:

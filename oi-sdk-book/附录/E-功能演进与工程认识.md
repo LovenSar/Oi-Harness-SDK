@@ -2316,3 +2316,71 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **保留理由**　该契约只补齐“结果已消费、对账未完成”的失败窗口，保留一次性 `bridge.result` 语义，同时允许下一轮收敛到批次和 child 的完成状态；定向回归直接证明重试和不重复消费两个独立条件。
 - **适用边界**　本条适用于当前 monitor 管理的持久工程师批次，且前提是 `bridge.result` 已成功并已进入 `reconcile_pending`；失败路径仅重试 `reconcile_engineer_batch`，不重新消费结果。批次完成仍以存储对账结果为准。
 - **未验证范围**　本次仅验证离线夹具中的单 bundle、单 done child 和一次失败后成功的重试序列；该夹具不是真实 SVIP 证据。未验证多个 child、连续多次失败、进程崩溃或重启、并发对账、SQLite 竞争、失败/取消/超时 child、真实网络请求或真实 SVIP 批次稳定性。
+
+### 2026-12-29　Web工程师单 child 的父侧工具证据能否安全进入 BinaryGrade
+
+定位　`harness/tools/subagent_process_broker.py` 的 `ParentSubagentBroker` · `harness/tools/web_chat/subagents.py` 的 `WebSubagentBridge` · `harness/src/oi_core/storage/engineer_batches.py` · `harness/tools/web_chat/server.py` · [Web 子进程与 Goal 定向回归](../../harness/verification/tests/test_web_subagent_process.py) · [Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　工程师 child 的真实 `ToolResult` 只在父侧 `ParentSubagentBroker._execute_tool` 可见，旧路径只能把 child status 写入批次；即使 child `completed`，也没有受控工具证据进入验收链，无法持久化单 child 的 `BinaryGrade`。
+- **原有认识**　跨进程 EventHub/SSE、Prompt profile 和现有工程师封套契约已经存在，不能从模型摘要、`SubagentReceipt` 或 `completed` 状态反推 grade，也不能让原始 ToolCall、ToolResult、提示词或凭据进入 Web bridge record、事件或 SQLite ledger。
+- **复用与位置取舍**　复用 `oi_core.engineer_envelope` 的 `tool_evidence_refs`、`BinaryScore`、`BinaryGrade.from_envelope` 和 `BinaryGrade.from_dict`；只在父侧 Broker 增加异常隔离的 `on_tool_result` 观察层，在 Web bridge 累计无原文的 evidence refs 并在 receipt 到达时生成 safe grade，在 Web bridge/server 与 SQLite storage 之间传递和校验 projection。不新建评分标准、EventHub/SSE 或 Prompt profile 契约。
+- **设计决策**　Engineer request 仅接受 `engineer_subagent_request` 生成的 JSON 封套，并校验 `envelope_hash` 及 metadata 完整一致；Broker 回调只观察受控 `ToolCall`/`ToolResult`，异常不影响工具执行。SQLite children allowlist 只增加严格 `grade` 投影，`BinaryGrade.from_dict`、authority、task_id、goal_id、envelope_hash 均校验绑定，未知 grade 字段和原文 fail closed；缺少工具观察时不生成 grade，`completed` 不自动补 grade。
+- **A/B消融证据**　A 为旧路径：去掉本改动时批次只能记录 child status，`completed` 无法进入 BinaryGrade 验收链。B 为当前路径：Broker 回调夹具观察到真实 `ToolResult` 且回调抛错不改变执行；单 child accepted grade 进入 SQLite children，缺 grade 的 completed child 仍无 grade，错误绑定 grade 被拒绝，事件/JSON 未包含 raw output、提示词或凭据。本条不固化易变的用例计数；当前验证命令及真实结果统一记录在后续“工程师批次评分封套重绑定”条目。
+- **保留理由**　证据来源固定在父侧 Broker，投影和落盘职责分别留在 Web bridge/engineer batches 与既有 reconcile 入口；SQLite 只保存受控 grade projection，不保存 ToolCall、ToolResult、raw output、task 全文、提示词或凭据。
+- **适用边界与未实现范围**　本条只实现单 child grade 投影和绑定校验，不实现多 child 聚合，不把 Goal `completed` 或其它 Goal 终态映射为 grade，也未用真实 SVIP 请求替代离线夹具；多 child 聚合、跨进程恢复中的 grade 竞争和真实服务稳定性仍待单独验证。
+
+### 2026-12-29　Web工程师 child 的敏感信息隔离与受控证据绑定
+
+定位　`harness/tools/web_chat/subagents.py` 的 `WebSubagentBridge` · `harness/tools/web_chat/server.py` 的工程师批次 reconcile · `harness/src/oi_core/storage/engineer_batches.py` 的 grade projection · [Web 子进程与 Goal 定向回归](../../harness/verification/tests/test_web_subagent_process.py) · [Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　工程师 child 原先沿用普通 child 的 `create_session`、SQLite journal、receipt summary 和答案事件路径，完整 envelope、system prompt、answer、error 或 tool payload 可能进入 SQLite、bridge record 或 SSE；BinaryGrade 的 evidence refs 也没有按 approved envelope 的 allowlist 和 rubric hash 做最终绑定。
+- **原有认识**　父侧 Broker 已能观察受控 `ToolResult`，但工程师执行结果只能由顾问临时消费；公开 UI 只应保存结构化状态和受控 grade projection，不能把工程师原文当作可审计记录。普通 child 的 session、journal 和事件行为已有回归，不能用全局禁用替代按 envelope 分流。
+- **复用与位置取舍**　复用既有 `EngineerTaskEnvelope`、`BinaryGrade.from_envelope`、`BinaryScore`、`GoalContractBundleSet` 和 `ParentSubagentBroker` callback；只在 Web bridge 关闭工程师 child 的 journal/message 落点并做事件脱敏，在 storage 层增加精确 evidence allowlist/rubric hash 校验，在 server reconcile 层按 approved bundle 构造绑定上下文。不新建供应商缓存、事件协议或评分规则。
+- **设计决策**　绑定 envelope 的 child 不创建 SQLite session，不启用 worker journal，`worker.journal` 保持 `None`；receipt、failure、answer/error/tool event 仅保留 status、turn、usage、budget、run_id、grade 等有限字段并标记 `redacted`，原 `SubagentReceipt` 仍可临时返回父顾问。grade 的总 evidence refs 和每个 score 的 refs 必须逐个精确命中 `envelope.required_evidence` 与 rubric `required_evidence` 的并集，空白、超长、未知值和 rubric hash 不匹配均拒绝；已持久化 grade 的读取继续做结构绑定，不因运行时 allowlist 缺失破坏旧读取。
+- **A/B消融证据**　A 为修复前路径：工程师 child 与普通 child 共用 session/message journal，receipt summary 和 answer payload 可被 bridge/SSE 记录，存储层只检查 BinaryGrade 结构。B 为当前路径：恶意 `TOKEN_SECRET` evidence 在 Goal reconcile 中被拒绝且未进入 SQLite、返回值或 UI 事件；工程师 bridge 的 summary、answer、error、tool_calls 均未进入 records/SSE，工程师 payload 的 `journal_enabled=False` 且 journal 为 `None`，普通 child 仍创建 session 并保持 journal；离线夹具实际走过 parent `ToolResult` callback → grade → snapshot → Goal reconcile → SQLite。本条不固化易变的用例计数；当前验证命令及真实结果统一记录在后续“工程师批次评分封套重绑定”条目。
+- **保留理由**　脱敏留在 Web bridge 这一公开边界，allowlist/hash 留在 SQLite 写入前和 Goal 绑定处，普通 child 路径不变；找不到 approved bundle 或 envelope hash 不一致时直接 fail closed，不把 envelope 正文放入返回值。
+- **适用边界与未验证范围**　本条是离线脱敏与证据绑定修复，不是真实 SVIP 验收，也不代表供应商缓存能力。当前只覆盖单 child 的父侧 callback → grade → snapshot → Goal reconcile → SQLite 链路和有限事件投影；未覆盖真实网络、真实 SVIP/provider cache、多个 child 聚合、跨进程恢复竞争、进程崩溃重启、供应商原始日志或生产部署稳定性。
+
+### 2026-12-29　update_engineer_batch 是否能绕过 approved bundle 写入 grade
+
+定位　`harness/src/oi_core/storage/engineer_batches.py` 的 `update_engineer_batch` 与 `reconcile_engineer_batch` · [工程师批次存储定向测试](../../harness/verification/tests/test_engineer_batch_storage.py)
+
+- **原始问题**　`update_engineer_batch` 对 child 直接调用 `_safe_children`，没有传入 `evidence_allowlist` 与 `rubric_hashes`。
+因此，空 `evidence_refs` 且带任意合法格式 `rubric_hash` 的 `BinaryGrade` 可以绕过 approved bundle 绑定，从启动/状态更新入口进入 SQLite。
+- **原有认识**　已有 `reconcile_engineer_batch` 的 approved evidence allowlist 与 rubric hash 校验能够约束 grade。
+但 update 入口仍把 grade 当作可投影字段，实际形成了绕过 reconcile 绑定的第二条写入路径。
+- **新增认识**　grade 的新写入路径必须只有 reconcile。
+`update_engineer_batch` 只负责批次启动和状态更新，不能接受 grade child。
+- **设计决策**　在 `update_engineer_batch` 的 child 输入进入 `_safe_children` 或事务之前，显式拒绝包含 `grade` 的 child，并返回稳定的 `RuntimeStoreError`。
+无 grade 的现有 update 路径保持原行为，读取已持久化 grade 的路径不变。
+该修正复用现有 reconcile approved evidence allowlist/rubric hash 协议，不新增第二套绑定协议。
+- **A/B 消融证据**　A 为修正前路径：update 入口可接受空证据的 grade，因缺少 allowlist/hash 绑定而可能写入 SQLite。
+B 只增加 update 入口的 grade 拒绝门，恶意 grade 在任何投影和事务写入前失败，无 grade update 仍可推进状态。
+本条只记录离线存储契约修正和直接测试范围，不宣称真实 SVIP 或真实平台验收。
+- **保留理由**　拒绝入口字段是满足“grade 只能经 reconcile”约束的最小单因素改动，避免复制 approved bundle 校验逻辑或改变读取兼容性。
+- **适用边界与未验证范围**　本条覆盖 `update_engineer_batch` 的 list/tuple child 输入和 SQLite 元数据账本。
+未验证真实 SVIP、真实网络、多个进程并发写入、崩溃恢复交错以及平台侧回执。
+这些不属于本次入口拒绝修正的证据范围。
+
+### 2026-12-29　工程师批次评分是否严格绑定 approved envelope
+
+定位　`harness/tools/web_chat/server.py` 的工程师批次 reconcile　`harness/src/oi_core/storage/engineer_batches.py` 的 grade 绑定与公共存储入口　[Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)　[工程师批次存储定向回归](../../harness/verification/tests/test_engineer_batch_storage.py)
+
+- **原始问题**　server 已按 approved `EngineerTaskEnvelope` 重建 `BinaryGrade` 并比较完整 `to_dict()`，同时向 storage 传入 evidence allowlist、rubric hash 和 expected generation。
+公共 `storage.reconcile_engineer_batch` 仍可在 `children` 含 grade 且三张绑定映射全部缺失时接受空 evidence、未知 rubric 或 generation，并把伪造 grade 写入 SQLite。
+- **原有认识**　server 侧的 envelope 重建和 storage 已有的逐字段校验被视为完整防线，没有单独审计公共 storage 入口在缺少绑定映射时的直接调用。
+- **新增认识**　任何非 `trusted_persisted` 的 grade 新写入都必须同时取得三张映射，并且当前 `child_id` 在三张映射中都有条目。
+`_safe_reconcile_children` 也必须在进入事务前 fail closed；已持久化 grade 的 `_safe_children(..., trusted_persisted=True)` 读取仍需兼容历史记录。
+- **设计决策**　在 storage 层复用一个 grade 绑定门，分别接入 `_safe_children` 和 `_safe_reconcile_children`；缺少映射或 child 条目立即抛 `RuntimeStoreError`，不进入事务。
+`reconcile_engineer_batch` 对已落盘 children 明确使用 `trusted_persisted=True`，server 传入完整三张映射的合法 grade 继续按 task、goal、envelope、rubric、generation 和 evidence 规则校验。
+- **A/B消融证据**　A 为公共 storage 直接调用路径：空 evidence 的伪造 grade 在缺少三张映射时可进入后续写入。
+B 为当前路径：同一直接调用在 projection 阶段被拒绝，批次保持 `running`、children 无 grade，`TOKEN_SECRET` 不出现在返回值或 SQLite 原文中；既有 generation mismatch 和 update 入口拒绝回归保持通过。
+- **当前验证命令与真实结果**　
+  - `python -m pytest -q harness/verification/tests/test_web_chat_goal_svip.py --disable-warnings`：`100 passed, 45 subtests passed`，进程正常退出。
+  - `python -m pytest -q harness/verification/tests/test_engineer_batch_storage.py --disable-warnings`：`23 passed, 11 subtests passed`，进程正常退出。
+  - `python harness/tools/arch_guard.py`：`PASS: all 7 architecture rules passed (ratcheted debt 22/22)`，进程正常退出。
+  - `python -m compileall -q harness/src harness/tools`：退出码 `0`，无输出，进程正常退出。
+  - `git diff --check`：退出码 `0`，无输出，进程正常退出。
+- **保留理由**　绑定门放在公共 storage projection 入口，能覆盖绕过 Web server 的直接调用；复用既有 approved bundle 映射和 `BinaryGrade` 投影，不复制 envelope 或另建评分协议。
+`trusted_persisted=True` 只保留历史读取兼容，不放宽任何新 grade 写入路径。
+- **适用边界与未验证范围**　本次证据来自离线替身和 SQLite 定向回归，不等于真实 SVIP 或平台验收；未验证真实网络、多个进程并发对账、跨进程崩溃恢复竞争、多个 child 聚合以及供应商原始日志。

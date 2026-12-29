@@ -101,12 +101,13 @@ class WebSubagentProcessTests(unittest.TestCase):
         return payload
 
     @staticmethod
-    def _parent_broker(spec, executor=None, policy=None):
+    def _parent_broker(spec, executor=None, policy=None, *, on_tool_result=None,
+                       journal=None):
         return ParentSubagentBroker(
             child_id="child", session_id="child", workspace="work",
             tool_specs={spec.name: spec}, executor=executor or _CaptureExecutor(),
             policy=policy or _RecordingPolicy(), cancel_event=threading.Event(),
-            journal=lambda: None)
+            journal=journal or (lambda: None), on_tool_result=on_tool_result)
 
     def test_contract_arguments_are_preflighted_before_policy_and_execution(self):
         spec = ToolSpec(
@@ -467,6 +468,34 @@ class WebSubagentProcessTests(unittest.TestCase):
 
         self.assertEqual(result.status, "cancelled")
         self.assertFalse(result.side_effect_unknown)
+
+    def test_parent_broker_observes_real_tool_result_without_changing_execution(self):
+        spec = ToolSpec("read_file", ("path",), read_only=True,
+                        effect=ToolEffect.READ)
+        observed = []
+        journal_calls = []
+
+        def observe(call, result):
+            observed.append((call, result))
+            raise RuntimeError("observer failure must be isolated")
+
+        broker = self._parent_broker(
+            spec, on_tool_result=observe, journal=lambda: journal_calls)
+        call = ToolCall("observed", spec.name, {"path": "input.txt"})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        result = from_wire(broker("tool", self._tool_payload(
+            from_wire(preflight["normalized_call"]),
+            preflight=preflight["preflight"])))
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.output, "captured")
+        self.assertEqual(len(observed), 1)
+        observed_call, observed_result = observed[0]
+        self.assertIsInstance(observed_call, ToolCall)
+        self.assertIsInstance(observed_result, ToolResult)
+        self.assertEqual(observed_call.id, call.id)
+        self.assertEqual(observed_result.output, "captured")
+        self.assertEqual(journal_calls, [])
 
     def test_web_worker_applies_parent_model_tool_capabilities(self):
         capabilities = ModelCapabilities(

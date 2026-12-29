@@ -121,6 +121,150 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_update_rejects_grade_without_allowlist_and_keeps_ledger_clean(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                envelope_hash = "e" * 64
+                malicious_child = {
+                    "child_id": "child-1",
+                    "task_id": "task-1",
+                    "envelope_hash": envelope_hash,
+                    "prompt_profile_id": "profile-1",
+                    "status": "running",
+                    "grade": {
+                        "task_id": "task-1",
+                        "goal_id": "goal-1",
+                        "generation": 1,
+                        "envelope_hash": envelope_hash,
+                        "rubric_hash": "a" * 64,
+                        "item_scores": [{
+                            "rubric_id": "TOKEN_SECRET",
+                            "score": 0,
+                            "evidence_refs": [],
+                        }],
+                        "authority": "advisor",
+                        "status": "rejected",
+                        "evidence_refs": [],
+                    },
+                }
+                with self.assertRaisesRegex(
+                        RuntimeStoreError,
+                        r"^engineer batch update does not accept grade$"):
+                    store.update_engineer_batch(
+                        "web-chat", "batch-1", "running",
+                        children=[malicious_child], expected_status="starting")
+
+                record = store.get_engineer_batch("batch-1")
+                self.assertNotIn("TOKEN_SECRET", json.dumps(record, ensure_ascii=False))
+                self.assertEqual(record["status"], "starting")
+                self.assertEqual(record["children"], [])
+                raw = store._db.execute(
+                    "SELECT children_json,outcome_json FROM engineer_batches "
+                    "WHERE batch_id=?", ("batch-1",)
+                ).fetchone()
+                self.assertNotIn("TOKEN_SECRET", json.dumps(tuple(raw), ensure_ascii=False))
+
+                running = store.update_engineer_batch(
+                    "web-chat", "batch-1", "running",
+                    children=self._children("running"), expected_status="starting")
+                self.assertEqual(running["status"], "running")
+                self.assertNotIn("TOKEN_SECRET", json.dumps(running, ensure_ascii=False))
+            finally:
+                store.close()
+
+    def test_reconcile_rejects_generation_mismatch_before_persisting_grade(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                envelope_hash = "a" * 64
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running", children=[{
+                        "child_id": "child-1", "task_id": "task-1",
+                        "envelope_hash": envelope_hash,
+                        "prompt_profile_id": "profile-1", "status": "running",
+                    }], expected_status="starting")
+                grade = {
+                    "task_id": "task-1", "goal_id": "goal-1", "generation": 999,
+                    "envelope_hash": envelope_hash, "rubric_hash": "b" * 64,
+                    "item_scores": [{
+                        "rubric_id": "exists", "score": 0,
+                        "evidence_refs": ["TOKEN_SECRET"],
+                    }],
+                    "authority": "advisor", "status": "rejected",
+                    "evidence_refs": [],
+                }
+                with self.assertRaisesRegex(
+                        RuntimeStoreError,
+                        r"^engineer child grade generation binding mismatch$"):
+                    store.reconcile_engineer_batch(
+                        "web-chat", "batch-1", [{
+                            "child_id": "child-1", "status": "completed",
+                            "grade": grade,
+                        }], expected_status="running",
+                        evidence_allowlist={"child-1": ("TOKEN_SECRET",)},
+                        rubric_hashes={"child-1": "b" * 64},
+                        expected_generations={"child-1": 1},
+                    )
+                record = store.get_engineer_batch("batch-1")
+                self.assertEqual(record["status"], "running")
+                self.assertNotIn("grade", record["children"][0])
+                self.assertNotIn("TOKEN_SECRET", json.dumps(record, ensure_ascii=False))
+                raw = store._db.execute(
+                    "SELECT children_json FROM engineer_batches WHERE batch_id=?",
+                    ("batch-1",),
+                ).fetchone()
+                self.assertNotIn("TOKEN_SECRET", json.dumps(tuple(raw), ensure_ascii=False))
+            finally:
+                store.close()
+
+    def test_reconcile_rejects_grade_without_bindings_before_persisting(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                envelope_hash = "c" * 64
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running", children=[{
+                        "child_id": "child-1", "task_id": "task-1",
+                        "envelope_hash": envelope_hash,
+                        "prompt_profile_id": "profile-1", "status": "running",
+                    }], expected_status="starting")
+                grade = {
+                    "task_id": "task-1", "goal_id": "goal-1", "generation": 1,
+                    "envelope_hash": envelope_hash, "rubric_hash": "d" * 64,
+                    "item_scores": [{
+                        "rubric_id": "TOKEN_SECRET", "score": 0,
+                        "evidence_refs": [],
+                    }],
+                    "authority": "advisor", "status": "rejected",
+                    "evidence_refs": [],
+                }
+                with self.assertRaisesRegex(
+                        RuntimeStoreError,
+                        r"^engineer child grade evidence allowlists are required$"):
+                    store.reconcile_engineer_batch(
+                        "web-chat", "batch-1", [{
+                            "child_id": "child-1", "status": "completed",
+                            "grade": grade,
+                        }], expected_status="running")
+                record = store.get_engineer_batch("batch-1")
+                self.assertEqual(record["status"], "running")
+                self.assertNotIn("grade", record["children"][0])
+                self.assertNotIn("TOKEN_SECRET", json.dumps(record, ensure_ascii=False))
+                raw = store._db.execute(
+                    "SELECT children_json FROM engineer_batches WHERE batch_id=?",
+                    ("batch-1",),
+                ).fetchone()
+                self.assertNotIn("TOKEN_SECRET", json.dumps(tuple(raw), ensure_ascii=False))
+            finally:
+                store.close()
+
     def test_expected_status_mismatch_does_not_change_state(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")

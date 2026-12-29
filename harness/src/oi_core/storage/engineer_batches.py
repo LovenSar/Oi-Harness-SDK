@@ -1,7 +1,8 @@
 """Durable, secret-free metadata ledger for Web Goal engineer batches.
 
-The ledger records batch identity and child launch metadata only.  It does not
-record prompts, tool output, credentials, or a replay plan for child processes.
+The ledger records batch identity, child launch metadata, and a strictly
+validated BinaryGrade projection only.  It does not record prompts, tool
+output, credentials, or a replay plan for child processes.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ..engineer_envelope import BinaryGrade
 from ..storage_common import RuntimeStoreError, encode_json
 
 
@@ -38,7 +40,7 @@ _SAFE_OUTCOME_KEYS = frozenset({
 _SAFE_CHILD_KEYS = frozenset({
     "child_id", "task_id", "envelope_hash", "prompt_profile_id",
     "prompt_profile_version", "prompt_profile_model_id",
-    "prompt_profile_template_sha256", "status",
+    "prompt_profile_template_sha256", "status", "grade",
 })
 _REQUIRED_CHILD_KEYS = frozenset({
     "child_id", "task_id", "envelope_hash", "prompt_profile_id", "status",
@@ -49,12 +51,128 @@ _OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS = frozenset({
 })
 
 
+def _safe_grade_projection(value: Any, *, task_id: str | None = None,
+                           envelope_hash: str | None = None,
+                           goal_id: str | None = None,
+                           evidence_allowlist: Any = None,
+                           rubric_hash: str | None = None,
+                           expected_generation: int | None = None,
+                           trusted_persisted: bool = False) -> dict[str, Any]:
+    """Parse and bind one BinaryGrade without retaining any raw child data."""
+    try:
+        grade = BinaryGrade.from_dict(value)
+    except Exception as exc:
+        raise RuntimeStoreError("engineer child grade is invalid") from exc
+    if task_id is not None and grade.task_id != task_id:
+        raise RuntimeStoreError("engineer child grade task_id binding mismatch")
+    if envelope_hash is not None and grade.envelope_hash != envelope_hash:
+        raise RuntimeStoreError("engineer child grade envelope_hash binding mismatch")
+    if goal_id is not None and grade.goal_id != goal_id:
+        raise RuntimeStoreError("engineer child grade goal_id binding mismatch")
+    if expected_generation is not None:
+        if (type(expected_generation) is not int
+                or expected_generation < 0):
+            raise RuntimeStoreError(
+                "engineer child expected generation is invalid")
+        if grade.generation != expected_generation:
+            raise RuntimeStoreError(
+                "engineer child grade generation binding mismatch")
+    if grade.authority not in {"advisor", "automated_check"}:
+        raise RuntimeStoreError("engineer child grade authority is not supported")
+    if rubric_hash is not None:
+        expected_rubric_hash = _required_text(
+            "engineer child rubric_hash", rubric_hash, limit=64)
+        if (len(expected_rubric_hash) != 64
+                or any(char not in "0123456789abcdef"
+                       for char in expected_rubric_hash)):
+            raise RuntimeStoreError(
+                "engineer child rubric_hash must be a lowercase SHA-256 digest")
+        if grade.rubric_hash != expected_rubric_hash:
+            raise RuntimeStoreError("engineer child grade rubric_hash mismatch")
+    grade_refs = list(grade.evidence_refs)
+    for score in grade.item_scores:
+        grade_refs.extend(score.evidence_refs)
+    safe_grade_refs = [
+        _required_text("engineer child evidence_ref", reference, limit=256)
+        for reference in grade_refs
+    ]
+    if not trusted_persisted:
+        allowed = _safe_evidence_allowlist(evidence_allowlist)
+        if safe_grade_refs and allowed is None:
+            raise RuntimeStoreError(
+                "engineer child grade evidence allowlist is required")
+        for safe_reference in safe_grade_refs:
+            if allowed is None or safe_reference not in allowed:
+                raise RuntimeStoreError(
+                    "engineer child grade evidence_ref is not allowed")
+    return grade.to_dict()
+
+
 def _required_text(name: str, value: Any, *, limit: int = 256) -> str:
     if (not isinstance(value, str) or not value or value != value.strip()
             or len(value) > limit or any(char.isspace() for char in value)):
         raise RuntimeStoreError(
             f"{name} must be non-empty whitespace-free text up to {limit} characters")
     return value
+
+
+def _safe_evidence_allowlist(value: Any) -> frozenset[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise RuntimeStoreError("engineer child evidence allowlist must be a collection")
+    result = frozenset(
+        _required_text("engineer child allowed evidence_ref", item, limit=256)
+        for item in value
+    )
+    if len(result) != len(value):
+        raise RuntimeStoreError("engineer child evidence allowlist must not repeat")
+    return result
+
+
+def _safe_expected_generation(
+        expected_generations: Mapping[str, Any] | None,
+        child_id: str,
+        ) -> int | None:
+    if expected_generations is None:
+        return None
+    if not isinstance(expected_generations, Mapping):
+        raise RuntimeStoreError(
+            "engineer child expected generations must be an object")
+    if child_id not in expected_generations:
+        raise RuntimeStoreError(
+            "engineer child expected generation is missing")
+    value = expected_generations[child_id]
+    if type(value) is not int or value < 0:
+        raise RuntimeStoreError(
+            "engineer child expected generation is invalid")
+    return value
+
+
+def _require_grade_bindings(
+        child_id: str,
+        evidence_allowlists: Mapping[str, Any] | None,
+        rubric_hashes: Mapping[str, Any] | None,
+        expected_generations: Mapping[str, Any] | None,
+        ) -> None:
+    if evidence_allowlists is None:
+        raise RuntimeStoreError(
+            "engineer child grade evidence allowlists are required")
+    if child_id not in evidence_allowlists:
+        raise RuntimeStoreError(
+            "engineer child grade evidence allowlist is missing")
+    if rubric_hashes is None:
+        raise RuntimeStoreError(
+            "engineer child grade rubric hashes are required")
+    if child_id not in rubric_hashes:
+        raise RuntimeStoreError(
+            "engineer child grade rubric hash is missing")
+    if expected_generations is None:
+        raise RuntimeStoreError(
+            "engineer child grade expected generations are required")
+    if child_id not in expected_generations:
+        raise RuntimeStoreError(
+            "engineer child grade expected generation is missing")
 
 
 def _required_child_text(key: str, value: Any) -> str:
@@ -80,14 +198,29 @@ def _safe_task_ids(task_ids: Any) -> list[str]:
     return result
 
 
-def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, str]] | None:
+def _safe_children(children: Any, *, allow_none: bool = True,
+                   expected_goal_id: str | None = None,
+                   evidence_allowlists: Mapping[str, Any] | None = None,
+                   rubric_hashes: Mapping[str, Any] | None = None,
+                   expected_generations: Mapping[str, Any] | None = None,
+                   trusted_persisted: bool = False,
+                   ) -> list[dict[str, Any]] | None:
     if children is None and allow_none:
         return None
     if not isinstance(children, (list, tuple)):
         raise RuntimeStoreError("engineer batch children must be a list")
     if len(children) > 128:
         raise RuntimeStoreError("engineer batch children exceed the limit")
-    result: list[dict[str, str]] = []
+    if (evidence_allowlists is not None
+            and not isinstance(evidence_allowlists, Mapping)):
+        raise RuntimeStoreError("engineer child evidence allowlists must be an object")
+    if rubric_hashes is not None and not isinstance(rubric_hashes, Mapping):
+        raise RuntimeStoreError("engineer child rubric hashes must be an object")
+    if (expected_generations is not None
+            and not isinstance(expected_generations, Mapping)):
+        raise RuntimeStoreError(
+            "engineer child expected generations must be an object")
+    result: list[dict[str, Any]] = []
     child_ids: set[str] = set()
     task_ids: set[str] = set()
     for child in children:
@@ -104,7 +237,7 @@ def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, 
         projected = {
             key: _required_child_text(key, child.get(key))
             for key in _SAFE_CHILD_KEYS
-            if key in child
+            if key in child and key != "grade"
         }
         missing = _REQUIRED_CHILD_KEYS - set(projected)
         if missing:
@@ -115,6 +248,26 @@ def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, 
             raise RuntimeStoreError("engineer batch child_id must not repeat")
         if projected["task_id"] in task_ids:
             raise RuntimeStoreError("engineer batch child task_id must not repeat")
+        if "grade" in child:
+            if not trusted_persisted:
+                _require_grade_bindings(
+                    projected["child_id"], evidence_allowlists,
+                    rubric_hashes, expected_generations,
+                )
+            projected["grade"] = _safe_grade_projection(
+                child["grade"], task_id=projected["task_id"],
+                envelope_hash=projected["envelope_hash"],
+                goal_id=expected_goal_id,
+                expected_generation=_safe_expected_generation(
+                    expected_generations, projected["child_id"]),
+                evidence_allowlist=(
+                    evidence_allowlists.get(projected["child_id"])
+                    if evidence_allowlists is not None else None),
+                rubric_hash=(
+                    rubric_hashes.get(projected["child_id"])
+                    if rubric_hashes is not None else None),
+                trusted_persisted=trusted_persisted,
+            )
         child_ids.add(projected["child_id"])
         task_ids.add(projected["task_id"])
         result.append({
@@ -122,7 +275,7 @@ def _safe_children(children: Any, *, allow_none: bool = True) -> list[dict[str, 
             for key in (
                 "child_id", "task_id", "envelope_hash", "prompt_profile_id",
                 "prompt_profile_version", "prompt_profile_model_id",
-                "prompt_profile_template_sha256", "status",
+                "prompt_profile_template_sha256", "status", "grade",
             )
             if key in projected
         })
@@ -135,8 +288,12 @@ def _normalize_engineer_child_status(value: Any) -> str:
     return "needs_reconciliation"
 
 
-def _safe_reconcile_children(children: Any) -> list[dict[str, str]]:
-    """Project an in-memory child snapshot down to child id and status only."""
+def _safe_reconcile_children(
+        children: Any, *, evidence_allowlists: Mapping[str, Any] | None = None,
+        rubric_hashes: Mapping[str, Any] | None = None,
+        expected_generations: Mapping[str, Any] | None = None,
+        ) -> list[dict[str, Any]]:
+    """Project snapshots to child id/status plus a validated grade projection."""
     if isinstance(children, Mapping):
         if "child_id" in children or "status" in children:
             children = [children]
@@ -149,7 +306,16 @@ def _safe_reconcile_children(children: Any) -> list[dict[str, str]]:
         raise RuntimeStoreError("engineer batch reconciliation children must be a list")
     if len(children) > 128:
         raise RuntimeStoreError("engineer batch reconciliation children exceed the limit")
-    result: list[dict[str, str]] = []
+    if (evidence_allowlists is not None
+            and not isinstance(evidence_allowlists, Mapping)):
+        raise RuntimeStoreError("engineer child evidence allowlists must be an object")
+    if rubric_hashes is not None and not isinstance(rubric_hashes, Mapping):
+        raise RuntimeStoreError("engineer child rubric hashes must be an object")
+    if (expected_generations is not None
+            and not isinstance(expected_generations, Mapping)):
+        raise RuntimeStoreError(
+            "engineer child expected generations must be an object")
+    result: list[dict[str, Any]] = []
     child_ids: set[str] = set()
     for child in children:
         if not isinstance(child, Mapping):
@@ -160,10 +326,27 @@ def _safe_reconcile_children(children: Any) -> list[dict[str, str]]:
             raise RuntimeStoreError(
                 "engineer batch reconciliation child_id must not repeat")
         child_ids.add(child_id)
-        result.append({
+        projected: dict[str, Any] = {
             "child_id": child_id,
             "status": _normalize_engineer_child_status(child.get("status")),
-        })
+        }
+        if "grade" in child:
+            _require_grade_bindings(
+                child_id, evidence_allowlists, rubric_hashes,
+                expected_generations,
+            )
+            projected["grade"] = _safe_grade_projection(
+                child["grade"],
+                expected_generation=_safe_expected_generation(
+                    expected_generations, child_id),
+                evidence_allowlist=(
+                    evidence_allowlists.get(child_id)
+                    if evidence_allowlists is not None else None),
+                rubric_hash=(
+                    rubric_hashes.get(child_id)
+                    if rubric_hashes is not None else None),
+            )
+        result.append(projected)
     return result
 
 
@@ -283,6 +466,10 @@ class EngineerBatchStorageMixin:
                 and (not isinstance(expected_status, str)
                      or expected_status not in ENGINEER_BATCH_STATUSES)):
             raise RuntimeStoreError("engineer batch expected status is not supported")
+        if isinstance(children, (list, tuple)) and any(
+                isinstance(child, Mapping) and "grade" in child
+                for child in children):
+            raise RuntimeStoreError("engineer batch update does not accept grade")
         safe_children = _safe_children(children)
         safe_outcome = _safe_outcome(outcome)
         with self._transaction() as db:
@@ -293,6 +480,11 @@ class EngineerBatchStorageMixin:
                 raise RuntimeStoreError("unknown engineer batch")
             if row["session_id"] != session_id:
                 raise RuntimeStoreError("engineer batch session binding mismatch")
+            if safe_children is not None:
+                safe_children = _safe_children(
+                    safe_children, allow_none=False,
+                    expected_goal_id=str(row["goal_id"] or ""),
+                )
             allowed_statuses = ENGINEER_BATCH_STATUS_TRANSITIONS.get(
                 row["status"], frozenset())
             if status not in allowed_statuses:
@@ -346,15 +538,26 @@ class EngineerBatchStorageMixin:
         batch_id: str,
         children: Any,
         expected_status: str | None = None,
+        evidence_allowlist: Mapping[str, Any] | None = None,
+        rubric_hashes: Mapping[str, Any] | None = None,
+        expected_generations: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Reconcile child statuses without accepting any child payload data."""
+        """Reconcile statuses and controlled grade projections only.
+
+        Child prompts, tool calls, tool results, raw output and credentials are
+        never accepted into or returned from this ledger.
+        """
         session_id = _required_text("session_id", session_id)
         batch_id = _required_text("batch_id", batch_id)
         if (expected_status is not None
                 and (not isinstance(expected_status, str)
                      or expected_status not in ENGINEER_BATCH_STATUSES)):
             raise RuntimeStoreError("engineer batch expected status is not supported")
-        updates = _safe_reconcile_children(children)
+        updates = _safe_reconcile_children(
+            children, evidence_allowlists=evidence_allowlist,
+            rubric_hashes=rubric_hashes,
+            expected_generations=expected_generations,
+        )
         with self._transaction() as db:
             row = db.execute(
                 "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
@@ -369,7 +572,11 @@ class EngineerBatchStorageMixin:
             stored_children_json = row["children_json"]
             stored_children = _safe_children(
                 _decode_json(stored_children_json, "children", list),
-                allow_none=False,
+                allow_none=False, expected_goal_id=str(row["goal_id"] or ""),
+                evidence_allowlists=evidence_allowlist,
+                rubric_hashes=rubric_hashes,
+                expected_generations=expected_generations,
+                trusted_persisted=True,
             ) or []
             stored_ids = {child["child_id"] for child in stored_children}
             update_ids = {child["child_id"] for child in updates}
@@ -378,16 +585,30 @@ class EngineerBatchStorageMixin:
                 raise RuntimeStoreError(
                     "engineer batch reconciliation child_id is not persisted")
             updates_by_id = {child["child_id"]: child for child in updates}
-            merged_children = [
-                {
+            merged_children = []
+            for child in stored_children:
+                update = updates_by_id.get(child["child_id"])
+                merged = {
                     **child,
                     "status": _normalize_engineer_child_status(
-                        updates_by_id[child["child_id"]]["status"]
-                        if child["child_id"] in updates_by_id else child["status"]
+                        update["status"] if update is not None else child["status"]
                     ),
                 }
-                for child in stored_children
-            ]
+                if update is not None and "grade" in update:
+                    merged["grade"] = _safe_grade_projection(
+                        update["grade"], task_id=child["task_id"],
+                        envelope_hash=child["envelope_hash"],
+                        goal_id=str(row["goal_id"] or ""),
+                        expected_generation=_safe_expected_generation(
+                            expected_generations, child["child_id"]),
+                        evidence_allowlist=(
+                            evidence_allowlist.get(child["child_id"])
+                            if evidence_allowlist is not None else None),
+                        rubric_hash=(
+                            rubric_hashes.get(child["child_id"])
+                            if rubric_hashes is not None else None),
+                    )
+                merged_children.append(merged)
             task_ids = _decode_json(row["task_ids_json"], "task_ids", list)
             metadata_complete = (
                 len(stored_children) == len(task_ids)
@@ -468,6 +689,8 @@ class EngineerBatchStorageMixin:
                 children = _safe_children(
                     _decode_json(row["children_json"], "children", list),
                     allow_none=False,
+                    expected_goal_id=str(row["goal_id"] or ""),
+                    trusted_persisted=True,
                 ) or []
                 projected_children = [
                     {
@@ -500,7 +723,11 @@ class EngineerBatchStorageMixin:
     @staticmethod
     def _engineer_batch_row(row: Any) -> dict[str, Any]:
         task_ids = _decode_json(row["task_ids_json"], "task_ids", list)
-        children = _decode_json(row["children_json"], "children", list)
+        children = _safe_children(
+            _decode_json(row["children_json"], "children", list),
+            allow_none=False, expected_goal_id=str(row["goal_id"] or ""),
+            trusted_persisted=True,
+        ) or []
         outcome = None
         if row["outcome_json"]:
             outcome = _decode_json(row["outcome_json"], "outcome", dict)

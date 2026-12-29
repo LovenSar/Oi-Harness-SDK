@@ -53,7 +53,7 @@ from oi_core.goal import (
 )
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
-    BinaryGrade, EngineerTaskEnvelope, envelope_path_allowed,
+    BinaryGrade, BinaryScore, EngineerTaskEnvelope, envelope_path_allowed,
 )
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
@@ -2319,12 +2319,105 @@ class ChatSession:
                 "engineer batch children metadata is corrupt",
                 "batch_reconciliation_unavailable",
             )
+        approved_bundle_set = None
+        candidate_proposal = self._goal_proposal
+        current_bundle_set = getattr(self, "goal_contract_bundle_set", None)
+        if (isinstance(current_bundle_set, GoalContractBundleSet)
+                and current_bundle_set.bundle_set_hash == batch.get(
+                    "bundle_set_hash")
+                and isinstance(candidate_proposal, Mapping)
+                and candidate_proposal.get("status") == "approved"
+                and candidate_proposal.get("proposal_id") == batch.get(
+                    "proposal_id")
+                and candidate_proposal.get("goal_id") == batch.get("goal_id")):
+            approved_bundle_set = current_bundle_set
+        if (approved_bundle_set is None
+                and isinstance(candidate_proposal, Mapping)
+                and candidate_proposal.get("status") == "approved"):
+            try:
+                parsed = self._proposal_bundle_set(candidate_proposal)
+                if (parsed.bundle_set_hash == batch.get("bundle_set_hash")
+                        and candidate_proposal.get("proposal_id") == batch.get(
+                            "proposal_id")
+                        and candidate_proposal.get("goal_id") == batch.get(
+                            "goal_id")):
+                    approved_bundle_set = parsed
+            except (KeyError, TypeError, ValueError):
+                approved_bundle_set = None
+        if approved_bundle_set is None:
+            persisted_proposal = self._load_goal_proposal()
+            if (isinstance(persisted_proposal, Mapping)
+                    and persisted_proposal.get("status") == "approved"):
+                try:
+                    parsed = self._proposal_bundle_set(persisted_proposal)
+                    if (parsed.bundle_set_hash == batch.get("bundle_set_hash")
+                            and persisted_proposal.get("proposal_id") == batch.get(
+                                "proposal_id")
+                            and persisted_proposal.get("goal_id") == batch.get(
+                                "goal_id")):
+                        approved_bundle_set = parsed
+                except (KeyError, TypeError, ValueError):
+                    approved_bundle_set = None
+        if approved_bundle_set is None:
+            return self._goal_error(
+                "approved engineer bundle binding is unavailable",
+                "batch_reconciliation_unavailable",
+            )
+        bundles_by_task = {
+            bundle.engineer_envelope.task_id: bundle
+            for bundle in approved_bundle_set.bundles
+        }
+        bundles_by_child_id: dict[str, GoalContractBundle] = {}
+        evidence_allowlists: dict[str, tuple[str, ...]] = {}
+        rubric_hashes: dict[str, str] = {}
+        expected_generations: dict[str, int] = {}
+        try:
+            for child in stored_children:
+                child_id = child["child_id"]
+                bundle = bundles_by_task.get(child["task_id"])
+                if (bundle is None
+                        or child.get("envelope_hash") != bundle.envelope_hash):
+                    raise ValueError("engineer child envelope binding mismatch")
+                bundles_by_child_id[child_id] = bundle
+                envelope = bundle.engineer_envelope
+                allowlist = set(envelope.required_evidence)
+                allowlist.update(
+                    evidence
+                    for rubric in envelope.acceptance_rubric
+                    for evidence in rubric.required_evidence
+                )
+                zero_scores = tuple(
+                    BinaryScore(rubric.rubric_id, 0, ())
+                    for rubric in envelope.acceptance_rubric
+                )
+                rubric_hashes[child_id] = BinaryGrade.from_envelope(
+                    envelope, zero_scores, "automated_check").rubric_hash
+                evidence_allowlists[child_id] = tuple(sorted(allowlist))
+                expected_generations[child_id] = envelope.generation
+        except Exception:
+            return self._goal_error(
+                "engineer child evidence binding is unavailable",
+                "batch_reconcile_failed",
+            )
         snapshot_statuses: dict[str, str] = {}
+        snapshot_grades: dict[str, dict[str, Any]] = {}
         for record in snapshot:
             if not isinstance(record, Mapping):
                 continue
             child_id = record.get("child_id")
-            if not isinstance(child_id, str) or child_id not in known_child_ids:
+            if not isinstance(child_id, str):
+                if "grade" in record:
+                    return self._goal_error(
+                        "engineer batch grade projection is invalid",
+                        "batch_reconcile_failed",
+                    )
+                continue
+            if child_id not in known_child_ids:
+                if "grade" in record:
+                    return self._goal_error(
+                        "engineer batch grade projection is invalid",
+                        "batch_reconcile_failed",
+                    )
                 continue
             raw_status = record.get("status")
             snapshot_statuses[child_id] = (
@@ -2332,26 +2425,50 @@ class ChatSession:
                 and raw_status in ENGINEER_CHILD_STATUSES
                 else "needs_reconciliation"
             )
+            if "grade" in record:
+                try:
+                    bundle = bundles_by_child_id.get(child_id)
+                    if bundle is None:
+                        raise ValueError("engineer child approved bundle is missing")
+                    raw_grade = BinaryGrade.from_dict(record["grade"])
+                    expected_grade = BinaryGrade.from_envelope(
+                        bundle.engineer_envelope,
+                        raw_grade.item_scores,
+                        raw_grade.authority,
+                    )
+                    if raw_grade.to_dict() != expected_grade.to_dict():
+                        raise ValueError("engineer child grade envelope mismatch")
+                    snapshot_grades[child_id] = expected_grade.to_dict()
+                except Exception:
+                    return self._goal_error(
+                        "engineer batch grade projection is invalid",
+                        "batch_reconcile_failed",
+                    )
         selected_child_ids = (
             known_child_ids if child_ids is None
             else {child_id for child_id in child_ids
                   if child_id in known_child_ids}
         )
-        projected_children = [
-            {
+        projected_children = []
+        for child in stored_children:
+            projected = {
                 "child_id": child["child_id"],
                 "status": snapshot_statuses.get(
                     child["child_id"], "needs_reconciliation"),
             }
-            for child in stored_children
-            if child["child_id"] in selected_child_ids
-        ]
+            if child["child_id"] in snapshot_grades:
+                projected["grade"] = snapshot_grades[child["child_id"]]
+            if child["child_id"] in selected_child_ids:
+                projected_children.append(projected)
         try:
             reconciled = self.store.reconcile_engineer_batch(
                 self.session_id,
                 batch_id.strip(),
                 children=projected_children,
                 expected_status=str(batch.get("status") or ""),
+                evidence_allowlist=evidence_allowlists,
+                rubric_hashes=rubric_hashes,
+                expected_generations=expected_generations,
             )
         except Exception:
             return self._goal_error(

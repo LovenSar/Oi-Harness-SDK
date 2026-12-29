@@ -42,7 +42,9 @@ class ParentSubagentBroker:
     def __init__(self, *, child_id: str, session_id: str, workspace: str,
                  tool_specs: Mapping[str, ToolSpec], executor: Any, policy: Any,
                  cancel_event: Any, journal: Callable[[], Any],
-                 path_allowlist: tuple[str, ...] | None = None) -> None:
+                 path_allowlist: tuple[str, ...] | None = None,
+                 on_tool_result: Callable[[ToolCall, ToolResult], Any] | None = None,
+                 ) -> None:
         self.child_id = child_id
         self.session_id = session_id
         self.workspace = str(workspace)
@@ -51,6 +53,7 @@ class ParentSubagentBroker:
         self.policy = policy
         self.cancel_event = cancel_event
         self.path_allowlist = path_allowlist
+        self.on_tool_result = on_tool_result
         self._journal_getter = journal
         self._run_id = ""
         self._preflight_by_call_id: dict[tuple[str, str], _PreflightGrant] = {}
@@ -62,10 +65,26 @@ class ParentSubagentBroker:
         if operation == "policy":
             return self._authorize(payload)
         if operation == "tool":
-            return self._execute_tool(payload)
+            return self._execute_tool_observed(payload)
         if operation == "journal":
             return self._journal_call(payload)
         raise ValueError(f"unsupported child RPC operation: {operation}")
+
+    def _execute_tool_observed(self, payload: Mapping[str, Any]) -> Any:
+        """Observe one parent-owned result without joining any public channel."""
+        wire_result = self._execute_tool(payload)
+        callback = self.on_tool_result
+        if callback is None:
+            return wire_result
+        try:
+            call = self._copy_call(self._tool_call_from_wire(payload.get("call")))
+            result = from_wire(wire_result)
+            if isinstance(result, ToolResult):
+                callback(call, result)
+        except Exception:
+            # Evidence observers are optional and must never alter RPC semantics.
+            pass
+        return wire_result
 
     def _context(self, payload: Mapping[str, Any]) -> tuple[ToolCall, ToolSpec, str]:
         if type(payload) is not dict:

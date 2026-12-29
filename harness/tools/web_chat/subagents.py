@@ -8,12 +8,16 @@ run-scoped handle. Child events are relayed to the parent SSE stream with a
 """
 from __future__ import annotations
 
+import json
 import threading
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
-from oi_core.contracts import PromptProfile, RuntimeEvent, ToolResult
-from oi_core.engineer_envelope import EngineerTaskEnvelope, engineer_subagent_request
+from oi_core.contracts import PromptProfile, RuntimeEvent, ToolCall, ToolResult
+from oi_core.engineer_envelope import (
+    BinaryGrade, BinaryScore, EngineerTaskEnvelope, engineer_subagent_request,
+    evidence_ref_satisfies, tool_evidence_refs,
+)
 from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.tasks.kernel import RoleProfile, filter_tools_for_profile
@@ -154,6 +158,34 @@ def _request_engineer_prompt_profile(
     return PromptProfile.from_dict(request.metadata["prompt_profile"])
 
 
+def _bound_engineer_envelope(request: SubagentRequest) -> EngineerTaskEnvelope | None:
+    """Parse the trusted engineer request and prove its metadata binding."""
+    if request.role != "engineer":
+        return None
+    metadata = request.metadata
+    if not isinstance(metadata, Mapping):
+        raise ValueError("engineer request metadata is missing")
+    # Older extension callers may use the generic engineer role without an
+    # EngineerTaskEnvelope.  Only the envelope-shaped handoff carries the
+    # report_schema marker emitted by engineer_subagent_request.
+    if "report_schema" not in metadata:
+        return None
+    try:
+        payload = json.loads(request.task)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("engineer request task is not valid JSON") from exc
+    if type(payload) is not dict or set(payload) != {"engineer_envelope"}:
+        raise ValueError("engineer request task does not contain one envelope")
+    try:
+        envelope = EngineerTaskEnvelope.from_dict(payload["engineer_envelope"])
+        expected_metadata = engineer_subagent_request(envelope).metadata
+    except Exception as exc:
+        raise ValueError("engineer request envelope is invalid") from exc
+    if dict(metadata) != dict(expected_metadata or {}):
+        raise ValueError("engineer envelope metadata does not match its task")
+    return envelope
+
+
 def _resolve_engineer_prompt_template(session: Any, profile: PromptProfile,
                                       child_adapter: Any) -> str:
     """Resolve and verify the exact template for one engineer child."""
@@ -233,6 +265,9 @@ class WebSubagentBridge:
         self._futures: dict[str, SubagentFuture] = {}
         self._child_adapters: dict[str, Any] = {}
         self._child_workers: dict[str, ProcessWorkerRuntime] = {}
+        self._engineer_envelopes: dict[str, EngineerTaskEnvelope] = {}
+        self._engineer_tool_evidence_refs: dict[str, set[str]] = {}
+        self._engineer_tool_seen: set[str] = set()
 
     # -- lifecycle ----------------------------------------------------
     def bind(self, budget: Any, parent_run_id: str) -> None:
@@ -364,12 +399,18 @@ class WebSubagentBridge:
                 self._futures.clear()
                 self._child_adapters.clear()
                 self._child_workers.clear()
+                self._engineer_envelopes.clear()
+                self._engineer_tool_evidence_refs.clear()
+                self._engineer_tool_seen.clear()
             else:
                 for child_id, future in futures:
                     if self._futures.get(child_id) is future:
                         self._futures.pop(child_id, None)
                     self._child_adapters.pop(child_id, None)
                     self._child_workers.pop(child_id, None)
+                    self._engineer_envelopes.pop(child_id, None)
+                    self._engineer_tool_evidence_refs.pop(child_id, None)
+                    self._engineer_tool_seen.discard(child_id)
 
     def _record_abandoned(self, child_id: str) -> None:
         """Close the UI record for a child the parent gave up on.
@@ -402,6 +443,41 @@ class WebSubagentBridge:
         with self._lock:
             return [dict(record) for record in self.records.values()]
 
+    @staticmethod
+    def _grade_from_evidence(envelope: EngineerTaskEnvelope,
+                             evidence_refs: set[str]) -> BinaryGrade:
+        available = set(evidence_refs)
+        scores = []
+        for rubric in envelope.acceptance_rubric:
+            evidence = tuple(sorted(
+                ref for ref in available if ref in rubric.required_evidence))
+            score = int(all(
+                evidence_ref_satisfies(required, available)
+                for required in rubric.required_evidence
+            ))
+            scores.append(BinaryScore(rubric.rubric_id, score, evidence))
+        return BinaryGrade.from_envelope(
+            envelope, tuple(scores), "automated_check")
+
+    def _observe_engineer_tool_result(self, child_id: str,
+                                      envelope: EngineerTaskEnvelope,
+                                      call: ToolCall, result: ToolResult) -> None:
+        """Keep only deterministic evidence refs from one parent-side result."""
+        if (not isinstance(call, ToolCall) or not isinstance(result, ToolResult)
+                or call.id != result.call_id or call.name != result.name):
+            return
+        try:
+            refs = tool_evidence_refs(
+                envelope, call, result, self.session.workspace)
+        except Exception:
+            return
+        with self._lock:
+            current = self._engineer_envelopes.get(child_id)
+            if (current is None or current.envelope_hash != envelope.envelope_hash):
+                return
+            self._engineer_tool_seen.add(child_id)
+            self._engineer_tool_evidence_refs.setdefault(child_id, set()).update(refs)
+
     # -- dispatch -----------------------------------------------------
     def _record_receipt(self, receipt: SubagentReceipt) -> None:
         with self._lock:
@@ -409,31 +485,76 @@ class WebSubagentBridge:
                 receipt.child_id, {"child_id": receipt.child_id})
             publish = not record.get("receipt_published", False)
             prompt_profile = record.get("prompt_profile")
-            record.update({
-                "status": receipt.status, "turns": receipt.turns,
-                "usage": dict(receipt.usage or {}),
-                "summary": receipt.summary[:500],
-                "receipt_published": True,
-            })
+            envelope = self._engineer_envelopes.get(receipt.child_id)
+            engineer = (envelope is not None
+                        or record.get("engineer_envelope") is True)
+            evidence_refs = set(
+                self._engineer_tool_evidence_refs.get(receipt.child_id, set()))
+            tool_seen = receipt.child_id in self._engineer_tool_seen
+        grade = None
+        if envelope is not None and tool_seen:
+            try:
+                grade = self._grade_from_evidence(envelope, evidence_refs).to_dict()
+            except Exception:
+                # An invalid or incomplete projection is omitted rather than exposed.
+                grade = None
+        with self._lock:
+            if engineer:
+                record.update({
+                    "status": receipt.status, "turns": receipt.turns,
+                    "usage": dict(receipt.usage or {}),
+                    "summary": "", "run_id": receipt.run_id,
+                    "redacted": True, "receipt_published": True,
+                })
+                for key in ("task", "text", "error", "tool_calls"):
+                    record.pop(key, None)
+            else:
+                record.update({
+                    "status": receipt.status, "turns": receipt.turns,
+                    "usage": dict(receipt.usage or {}),
+                    "summary": receipt.summary[:500],
+                    "receipt_published": True,
+                })
+            if grade is not None:
+                record["grade"] = grade
         if publish:
-            self.session.hub.publish(
-                "subagent_receipt", child_id=receipt.child_id,
-                status=receipt.status, turns=receipt.turns,
-                usage=dict(receipt.usage or {}),
-                summary=receipt.summary[:500], run_id=receipt.run_id,
+            payload = {
+                "child_id": receipt.child_id,
+                "status": receipt.status,
+                "turns": receipt.turns,
+                "usage": dict(receipt.usage or {}),
+                "run_id": receipt.run_id,
                 **({"prompt_profile": prompt_profile}
-                   if isinstance(prompt_profile, Mapping) else {}))
+                   if isinstance(prompt_profile, Mapping) else {}),
+            }
+            if not engineer:
+                payload["summary"] = receipt.summary[:500]
+            else:
+                payload["redacted"] = True
+            if grade is not None:
+                payload["grade"] = grade
+            self.session.hub.publish("subagent_receipt", **payload)
 
     def _record_failure(self, child_id: str, error: BaseException) -> None:
-        text = f"{type(error).__name__}: {error}"[:1000]
         with self._lock:
             record = self.records.setdefault(child_id, {"child_id": child_id})
             publish = not record.get("receipt_published", False)
-            record.update({"status": "failed", "error": text,
-                           "receipt_published": True})
+            engineer = (child_id in self._engineer_envelopes
+                        or record.get("engineer_envelope") is True)
+            if engineer:
+                text = "engineer_child_failed"
+                record.update({"status": "failed",
+                               "error": text,
+                               "summary": "", "redacted": True,
+                               "receipt_published": True})
+            else:
+                text = f"{type(error).__name__}: {error}"[:1000]
+                record.update({"status": "failed", "error": text,
+                               "receipt_published": True})
         if publish:
             self.session.hub.publish("subagent_receipt", child_id=child_id,
-                                     status="failed", error=text)
+                                     status="failed", error=text,
+                                     **({"redacted": True} if engineer else {}))
 
     def _start(self, request: SubagentRequest, *, unique_label: bool) -> SubagentFuture:
         dispatcher = self._dispatcher
@@ -455,6 +576,7 @@ class WebSubagentBridge:
             # authority.
             role=request.role,
             metadata=request.metadata)
+        engineer_envelope = _bound_engineer_envelope(effective)
         with self.session.lock:
             if self.session.cancel_event.is_set():
                 raise RuntimeError("parent run is cancelling")
@@ -467,17 +589,37 @@ class WebSubagentBridge:
                 prompt_profile = (
                     dict(raw_profile) if isinstance(raw_profile, Mapping) else None
                 )
-                self.records[child_id] = {
+                record = {
                     "child_id": child_id, "task": request.task,
                     "status": "running", "turns": 0, "usage": {},
                     "summary": "", "events": 0,
                     **({"prompt_profile": prompt_profile}
                        if prompt_profile is not None else {}),
                 }
-                self.session.hub.publish("subagent_started", child_id=child_id,
-                                         task=request.task[:500],
-                                         **({"prompt_profile": prompt_profile}
-                                            if prompt_profile is not None else {}))
+                if request.role == "engineer":
+                    record.pop("task", None)
+                    record["role"] = "engineer"
+                    if engineer_envelope is not None:
+                        record.update({
+                            "engineer_envelope": True,
+                            "task_id": engineer_envelope.task_id,
+                            "envelope_hash": engineer_envelope.envelope_hash,
+                        })
+                self.records[child_id] = record
+                started_projection = (
+                    {
+                        "task_id": engineer_envelope.task_id,
+                        "envelope_hash": engineer_envelope.envelope_hash,
+                    }
+                    if engineer_envelope is not None else
+                    ({"role": "engineer"} if request.role == "engineer" else
+                     {"task": request.task[:500]})
+                )
+                self.session.hub.publish(
+                    "subagent_started", child_id=child_id,
+                    **started_projection,
+                    **({"prompt_profile": prompt_profile}
+                       if prompt_profile is not None else {}))
                 try:
                     future = dispatcher.dispatch_async(effective)
                 except Exception as exc:
@@ -641,6 +783,9 @@ class WebSubagentBridge:
         self._record_receipt(receipt)
         with self._lock:
             self._futures.pop(future.child_id, None)
+            self._engineer_envelopes.pop(future.child_id, None)
+            self._engineer_tool_evidence_refs.pop(future.child_id, None)
+            self._engineer_tool_seen.discard(future.child_id)
         return receipt
 
     def _emit(self, kind: str, payload: Mapping[str, Any]) -> None:
@@ -666,6 +811,9 @@ class WebSubagentBridge:
         session = self.session
         child_session_id = f"{session.session_id}-sub-{child_id}"
         metadata = request.metadata
+        engineer_envelope = _bound_engineer_envelope(request)
+        if engineer_envelope is not None:
+            self._bound_engineer_bundle(engineer_envelope)
         envelope_hash = (
             metadata.get("envelope_hash")
             if request.role == "engineer" and isinstance(metadata, Mapping)
@@ -700,7 +848,7 @@ class WebSubagentBridge:
             system_prompt = f"{template}\n{SUBAGENT_INSTRUCTION}"
         messages = [{"role": "system", "content": system_prompt},
                     {"role": "user", "content": request.task}]
-        if session.store is not None:
+        if session.store is not None and engineer_envelope is None:
             try:
                 session.store.create_session(
                     child_session_id,
@@ -711,6 +859,15 @@ class WebSubagentBridge:
 
         workspace = str(session.workspace)
         worker_ref: dict[str, ProcessWorkerRuntime] = {}
+        on_tool_result = None
+        if engineer_envelope is not None:
+            with self._lock:
+                self._engineer_envelopes[child_id] = engineer_envelope
+                self._engineer_tool_evidence_refs[child_id] = set()
+                self._engineer_tool_seen.discard(child_id)
+            on_tool_result = (
+                lambda call, result: self._observe_engineer_tool_result(
+                    child_id, engineer_envelope, call, result))
         broker = ParentSubagentBroker(
             child_id=child_id,
             session_id=child_session_id,
@@ -721,6 +878,7 @@ class WebSubagentBridge:
             cancel_event=request.cancel_event,
             journal=lambda: getattr(worker_ref.get("worker"), "journal", None),
             path_allowlist=_engineer_path_allowlist(request),
+            on_tool_result=on_tool_result,
         )
 
         def relay_worker_event(payload: Mapping[str, Any]) -> None:
@@ -750,7 +908,8 @@ class WebSubagentBridge:
                                   else None),
             "model_capabilities": to_wire(session.capabilities),
             "tool_specs": tool_specs_to_wire(child_specs),
-            "journal_enabled": session.store is not None,
+            "journal_enabled": (
+                session.store is not None and engineer_envelope is None),
             "api_format": api_format,
             "base_url": child_adapter.base_url,
             "model": child_adapter.model,
@@ -776,7 +935,10 @@ class WebSubagentBridge:
         )
         # The dispatcher replaces this tracking handle with SealedJournal before
         # the worker starts, so the broker always observes the fenced owner.
-        worker.journal = session.store
+        if engineer_envelope is None:
+            worker.journal = session.store
+        else:
+            worker.journal = None
         worker_ref["worker"] = worker
         with self._lock:
             self._child_workers[child_id] = worker
@@ -787,17 +949,29 @@ class WebSubagentBridge:
         payload = dict(getattr(event, "payload", {}) or {})
         with self._lock:
             record = self.records.setdefault(child_id, {"child_id": child_id})
+            engineer = (child_id in self._engineer_envelopes
+                        or record.get("engineer_envelope") is True)
             record["events"] = int(record.get("events", 0)) + 1
             if kind == "answer":
                 record["status"] = "answered"
-                record["summary"] = str(payload.get("text") or "")[:500]
+                record["summary"] = "" if engineer else str(
+                    payload.get("text") or "")[:500]
             elif kind in {"runtime_error", "budget_exceeded", "run_stopped"}:
                 record["status"] = kind
-        compact = {key: payload[key] for key in
-                   ("turn", "status", "error", "budget", "tool_calls", "text")
-                   if key in payload}
-        if "text" in compact:
-            compact["text"] = str(compact["text"])[:300]
+            if engineer:
+                record["redacted"] = True
+                for key in ("text", "error", "tool_calls", "task"):
+                    record.pop(key, None)
+        if engineer:
+            compact = {key: payload[key] for key in
+                       ("turn", "status", "budget") if key in payload}
+            compact["redacted"] = True
+        else:
+            compact = {key: payload[key] for key in
+                       ("turn", "status", "error", "budget", "tool_calls", "text")
+                       if key in payload}
+            if "text" in compact:
+                compact["text"] = str(compact["text"])[:300]
         self.session.hub.publish("subagent_event", event_kind=kind,
                                  child_id=child_id, payload=compact)
 
