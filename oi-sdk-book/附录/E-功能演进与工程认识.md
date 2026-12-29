@@ -2619,3 +2619,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　复用 `EngineerReceipt.from_dict`，只在 `_goal_recover` 的局部门禁中增加全量 child 校验，不修改回执格式、存储、状态机或公开接口。
 - **A/B消融证据**　A为原路径，带合法回执的 `recovery_required` 批次仍返回 `engineer_batch_recovery_required`。B为当前路径，同一批次通过严格回执校验并调用 `recover_session` 与 `_start_durable_goal`；现有无回执回归继续阻断。
 - **适用边界与未验证范围**　本条只证明本地持久化投影的恢复门行为，不证明外部进程身份、跨文件原子性、真实SVIP工程师恢复或网络断线后的回执可信度。
+
+### 2026-12-30　真实SVIP顾问到工程师链路的重复性与顾问计划稳定性
+
+定位　Web Goal 的 `goal_action(plan → approve_plan → start)` 链路 · `_temp/real-svip-full-goal-chain-20261230-014037/summary.json` · `_temp/real-svip-full-goal-chain-evidence-20261230-014507/summary.json`
+
+- **原始问题**　此前只有一次当前HEAD下的真实DeepSeek顾问到Astra工程师链路，无法判断计划阶段、审批绑定和工程师执行的重复性，也无法区分“顾问未完成”与“工程师失败”。
+- **实验条件**　固定同一授权只读任务，固定`deepseek-v4.1-flash-1214`顾问、`gpt-6.3-astra`工程师、Prompt profile版本与模板哈希、`read_file`工具、`workspace/seed.txt`路径和Binary Rubric。每次均经过真实`plan`、`approve_plan`、`start`，凭据只从`.env`中的`SVIP_*`变量加载。第二组额外保留每次的workspace、Journal、`goal.json`、`goal-state.json`和运行摘要。
+- **实测结果**　第一组5次中4次完成顾问计划、审批和工程师运行，1次顾问计划失败；第二组5次中1次完整完成，4次在顾问阶段以`INCOMPLETE_REASONING`闭锁。合并10次为5次完整链路、5次顾问阶段失败，工程师未在这5次失败中启动。完整链路的Goal终态中，第一组成功运行因未注入确定性验证器均为`paused/awaiting_verification`，第二组第1次通过只读工具自动证据达到了`completed`。
+- **Token与耗时证据**　第一组5次完整运行的输入Token为1857、1864、1847、1854、2784，输出Token为341、821、567、711、2118，OI墙钟耗时为19.348、24.930、33.580、24.281、76.183秒。第二组的4次`INCOMPLETE_REASONING`顾问输出均达到1024上限，顾问耗时为6.031、6.805、6.209、5.884秒。第二组的原始摘要、workspace、Journal和Goal快照都保留在上述`_temp`路径，第一组保留运行摘要。
+- **新增认识**　当前主要不稳定点位于顾问计划生成，而非工程师授权、Prompt profile绑定或工具权限。计划被判为`INCOMPLETE_REASONING`时，OI保持`blocked/review_or_retry`，没有审批、工程师启动或越权工具调用，安全闭锁语义有效。成功计划进入工程师后，工程师可以完成只读闭环，但没有确定性验证器时仍不会把模型自述当作完成。
+- **消融与取舍**　A是既有单次烟测，只能证明链路可达；B是同任务、同模型、同预算和同评分规则的两组重复运行，额外保留Journal。B显示必须把顾问计划完整率单独作为阶段指标，不能用工程师成功样本掩盖前置失败。当前不增加自动改写、拆题或换模型绕过`INCOMPLETE_REASONING`的逻辑，先保留现有安全路由并研究顾问输出预算和确定性计划校验。
+- **适用边界与未验证范围**　本实验是同一只读夹具的真实SVIP重复性证据，不代表通用任务完成率。尚未验证顾问重试策略、长程恢复、并行工程师、Provider内部KV缓存复用、网络断线恢复和跨进程恢复；第二组虽保留Journal，第一组仅保留摘要，不能把第一组原始事件当作完整可复算日志。
