@@ -2676,3 +2676,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **语义修正**　初版补丁把max_request_attempts误按批次总额度处理，导致父级预算8时每个工程师只得到1次。随后离线回归和真实SVIP复测暴露该问题，现改为保留每子上限后再受父级总余额约束。
 - **修正后真实SVIP验证**　`_temp/real-svip-parallel-engineers-budget8-fixed-rerun-20261230-022112/summary.json` 使用相同夹具、同一模型和同一工程师上限。两个`subagent_granted`事件均记录`attempts=2`，两个工程师均完成2轮、各调用1次授权的`read_file`，分别只读取`workspace/a.txt`与`workspace/b.txt`，终态均为`completed`。总墙钟耗时12.831秒，原始Hub事件108条。该结果同时证明修正后的分配没有牺牲此前的并行和权限隔离语义。
 - **无显式尝试上限的边界**　复核发现多工程师且`max_request_attempts=None`时，有限父级预算也可能被首个工程师占满。当前改动仅在父级余额有限时按输入顺序均分，父级无限预算继续保留`None`，新增离线回归覆盖父级2的1、1分配。
+
+### 2026-12-30　无限父级尝试预算下的真实SVIP并行验证
+
+定位　`WebSubagentBridge.start_engineers` 的无显式`max_request_attempts`路径 · `_temp/real-svip-parallel-engineers-unbounded-attempts-fixed-20261230-022342/summary.json`
+
+- **实验条件**　固定同一两个只读IntentSlice、Astra工程师Prompt profile、`read_file`工具和授权文件。父级尝试预算为`None`，总Token预算10000，工程师请求不显式设置尝试上限，其他夹具不变。
+- **实测结果**　两个工程师均`completed`，各完成2轮、各调用1次`read_file`，分别只读取自己的授权文件。A、B输入Token和输出Token合计分别为1736与1536，墙钟耗时13.331秒，Hub事件104条。
+- **结论边界**　该批次证明无限父级尝试预算下没有首子任务挤占后续子任务的问题，也证明当前无显式上限路径的真实可达性。它是单次烟测，不能代表大规模并发、长任务恢复或不同模型的成功率。
