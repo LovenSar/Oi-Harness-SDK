@@ -649,9 +649,10 @@ class ChatSession:
             or self._explicit_model_or_base_url
             or str(getattr(active, "id", "default") or "default") != "default")
         svip_complete = svip.get("source") == "svip"
-        if svip_complete and active.id == "default":
+        if svip_complete and active.id == "default" and not self._explicit_provider:
             # A complete SVIP environment is the explicit default backbone for
-            # this process.  Do not let an old providers.json layout redirect it.
+            # this process when no provider or constructor values were supplied.
+            # Do not let an old providers.json layout redirect that default.
             active.base_url = svip["base_url"]
             active.model = svip["model"]
             active.api_format = "openai"
@@ -3778,8 +3779,8 @@ class ChatSession:
         error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "")
         finish_reason = str(getattr(response, "finish_reason", "") or "")
         blocked = bool(getattr(response, "blocked", False))
-        active_adapter = (self._active_runtime_adapter
-                          if self._active_runtime_adapter is not None
+        runtime_adapter = getattr(self, "_active_runtime_adapter", None)
+        active_adapter = (runtime_adapter if runtime_adapter is not None
                           else self.adapter)
         request_messages = getattr(active_adapter, "last_request_messages", []) or []
         if request_messages:

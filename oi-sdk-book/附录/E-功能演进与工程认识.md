@@ -2753,3 +2753,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　新增`engineer_terminal_markers`追加式表，使用`(batch_id, child_id)`幂等键，重复写入必须完全一致。`needs_reconciliation`或绑定不一致的标记不能生成回执，正常父进程回执路径保持不变。
 - **消融证据**　移除子进程终态标记时，父进程完成后的强杀夹具只能保留`needs_reconciliation`，恢复被阻塞。加入标记后，完整证据标记可在重启前被发现并生成绑定回执，缺证据和错误绑定仍保持阻塞。定向测试`test_engineer_terminal_marker.py`为6项通过，相关存储和子进程回归为72项通过、16个子测试通过。
 - **适用边界与未验证范围**　标记只在子进程已经从`runtime.run()`返回后写入，子进程在返回前被强杀仍需原有对账流程。标记写入失败时不伪造成功，继续由父回执和恢复阻塞语义兜底。本变更不宣称跨文件原子事务，也不涉及Provider内部KV Cache迁移。
+
+### 2026-12-30　显式Provider参数与SVIP默认配置的优先级收口
+
+定位　`harness/tools/web_chat/server.py` 的`ChatSession`构造与响应投影 · `test_presentation_stream.py`、`test_web_chat_provider_loading.py`、`test_web_chat_providers.py`、`test_web_chat_sessions.py`
+
+- **原始问题**　机器配置完整`SVIP_*`环境后，显式传入的`base_url`和`model`仍被SVIP默认Provider覆盖，旧索引缺失模型时也可能恢复成环境模型。最小流式测试对象没有`_active_runtime_adapter`字段时，响应投影还会抛属性错误。
+- **设计决策**　保留无显式Provider时SVIP作为默认backbone的行为，仅在存在显式构造参数、注入适配器或非默认Provider时跳过SVIP自动绑定。响应路径使用缺失安全读取，不改变正常运行时适配器选择。
+- **A/B证据**　修复前四个指定回归在当前机器环境下失败。修复后四项均通过，provider、session、presentation相关套件共57项通过，架构检查和`git diff --check`通过。
+- **适用边界**　该修复只收口配置优先级和测试夹具健壮性，不改变真实SVIP请求协议、凭据来源或Goal安全门。
