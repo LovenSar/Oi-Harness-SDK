@@ -5924,15 +5924,74 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["error_code"], "batch_start_failed")
                 self.assertEqual(result["error"], "engineer batch could not start")
+                self.assertEqual(result["classification"], "UNKNOWN_ERROR")
+                self.assertEqual(result["failure_error_code"], "unknown")
                 self.assertNotIn("prompt secret", json.dumps(result))
+                self.assertNotIn(
+                    "prompt secret", json.dumps(session.hub.snapshot()))
                 self.assertFalse(any(
                     item["kind"] == "engineer_batch_started"
                     for item in session.hub.snapshot()))
                 batches = session.store.list_engineer_batches(session.session_id)
                 self.assertEqual(len(batches), 1)
                 self.assertEqual(batches[0]["status"], "failed")
+                self.assertNotIn("prompt secret", json.dumps(batches))
             finally:
                 session.close()
+
+    def test_start_engineer_batch_start_transport_failure_projects_safe_fields(self):
+        cases = (
+            (ModelRequestError(
+                "model transport secret", kind="connection"),
+             "TRANSPORT_ERROR", "connection"),
+            (TimeoutError("timeout secret"), "TRANSPORT_ERROR", "timeout"),
+            (ConnectionError("connection secret"),
+             "TRANSPORT_ERROR", "connection"),
+        )
+        for failure, classification, failure_error_code in cases:
+            with self.subTest(type=type(failure).__name__):
+                with TemporaryDirectory() as tmp:
+                    profile = self._engineer_profile()
+                    bundle = self._bundle(
+                        f"batch-transport-{type(failure).__name__}", profile)
+                    session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                          executor=_FakeExecutor())
+                    try:
+                        proposal = self._persist_approved_batch_proposal(
+                            session, (bundle,))
+
+                        class _FailingBridge(_BatchBridge):
+                            def start_engineers(self, envelopes, **kwargs):
+                                raise failure
+
+                        session.subagent_bridge = _FailingBridge()
+                        session.busy = True
+                        session.active_run_id = "parent-run"
+                        result = session.goal_action({
+                            "action": "start_engineer_batch",
+                            "proposal_id": proposal["proposal_id"],
+                            "bundle_set_hash": proposal["bundle_set_hash"],
+                            "task_ids": [bundle.engineer_envelope.task_id],
+                        })
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(result["error_code"],
+                                         "batch_start_failed")
+                        self.assertEqual(result["classification"],
+                                         classification)
+                        self.assertEqual(result["failure_error_code"],
+                                         failure_error_code)
+                        serialized = json.dumps({
+                            "result": result,
+                            "events": session.hub.snapshot(),
+                            "batches": session.store.list_engineer_batches(
+                                session.session_id),
+                        })
+                        for secret in (
+                                "model transport secret", "timeout secret",
+                                "connection secret"):
+                            self.assertNotIn(secret, serialized)
+                    finally:
+                        session.close()
 
     def test_start_engineer_batch_rejects_whitespace_in_profile_fingerprints(self):
         base = self._engineer_profile()

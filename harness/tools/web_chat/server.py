@@ -57,7 +57,7 @@ from oi_core.engineer_envelope import (
     BinaryGrade, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
     envelope_path_allowed,
 )
-from oi_core.errors import ModelErrorKind
+from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
     catalog_entry, resolve_model_capabilities,
@@ -300,6 +300,28 @@ def _safe_engineer_failure_projection(
     if _stable_run_error_classification(error_code) != classification:
         return "UNKNOWN_ERROR", unknown_code
     return classification, error_code
+
+
+def _safe_engineer_batch_start_failure(
+        error: BaseException) -> tuple[str, str]:
+    """Project a batch-start exception to fixed, non-sensitive fields."""
+    unknown_code = ModelErrorKind.UNKNOWN.value
+    if isinstance(error, ModelRequestError):
+        try:
+            error_code = ModelErrorKind(error.kind).value
+        except (TypeError, ValueError):
+            return "UNKNOWN_ERROR", unknown_code
+        classification = _stable_run_error_classification(error_code)
+        if classification not in {"TRANSPORT_ERROR", "FORMAT_ERROR"}:
+            classification = "UNKNOWN_ERROR"
+        return classification, error_code
+    if isinstance(error, TimeoutError):
+        return "TRANSPORT_ERROR", ModelErrorKind.TIMEOUT.value
+    if isinstance(error, ConnectionError):
+        return "TRANSPORT_ERROR", ModelErrorKind.CONNECTION.value
+    if isinstance(error, ValueError):
+        return "FORMAT_ERROR", ModelErrorKind.INVALID_REQUEST.value
+    return "UNKNOWN_ERROR", unknown_code
 
 
 class EventHub:
@@ -2488,6 +2510,26 @@ class ChatSession:
                     max_model_tokens=effective_limits["max_model_tokens"],
                     batch_id=batch_id,
                 ))
+            except Exception as exc:
+                classification, failure_error_code = (
+                    _safe_engineer_batch_start_failure(exc))
+                if self.store is not None:
+                    try:
+                        self.store.update_engineer_batch(
+                            self.session_id, batch_id, "failed",
+                            outcome={"error_code": "batch_start_failed"},
+                            expected_status="starting",
+                        )
+                    except Exception:
+                        pass
+                result = self._goal_error(
+                    "engineer batch could not start", "batch_start_failed")
+                result.update({
+                    "classification": classification,
+                    "failure_error_code": failure_error_code,
+                })
+                return result
+            try:
                 if len(futures) != len(bundles):
                     raise ValueError("unexpected engineer batch size")
                 children = []

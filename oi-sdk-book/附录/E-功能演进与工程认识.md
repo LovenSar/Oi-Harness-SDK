@@ -2793,3 +2793,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策与最小方案**　复用`ModelErrorKind`和`goal_bridge._stable_run_error_classification`，将允许分类固定为`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、`TRANSPORT_ERROR`、`FORMAT_ERROR`、`UNKNOWN_ERROR`；缺失、不一致或不可信输入统一降级为`UNKNOWN_ERROR/unknown`。仅在成功返回与事件顶层增加两字段，`store.reconcile_engineer_batch`的`projected_children`白名单和普通子代理路径保持不变。
 - **A/B消融证据**　A为原对账路径：失败批次没有顶层分类，快照失败字段没有明确的安全投影契约。B为本次路径：离线回归用反序快照证明按持久化`children`顺序选择`TRANSPORT_ERROR/connection`，并断言返回、事件和SQLite回读均不含注入秘密；两条路径都继续使用原有 child 状态和回执投影。
 - **适用边界与未验证范围**　本修复只解释当前进程可见的失败快照，不恢复缺失快照或跨进程运行；分类只反映桥接记录的受控错误码，不推断提供商内部原因，也不改变重试、模型调用、账本状态聚合或普通子代理错误文本。
+
+### 2026-12-30　真实SVIP批次启动失败的安全分类边界
+
+定位　`harness/tools/web_chat/server.py` 的`ChatSession._goal_start_engineer_batch`与`start_engineers`调用 · [Web Goal SVIP回归](../../harness/verification/tests/test_web_chat_goal_svip.py) · 真实配置快照验证`_temp/real-svip-runtime-config-20261230-031402/summary.json`
+
+- **原始问题**　真实SVIP批次配置探针的第一次运行在工程师启动前返回`batch_start_failed`，事后确认是夹具缺少受信任`ContextHandoff`，补齐绑定Envelope哈希的稀疏交接后5/5批次成功。该发现说明批次入口必须保留稳定操作错误码，同时也暴露出`start_engineers`若抛出传输或未知异常时，响应无法区分失败类型，不能把异常原文带出控制面。
+- **原有认识**　`WebSubagentBridge`和批次对账已经有工程师失败安全投影，但`_goal_start_engineer_batch`把启动调用与Future元数据校验放在同一个通用`except`中，只有`batch_start_failed`，没有启动异常的受控分类。
+- **新增认识**　启动调用是一个独立的安全边界。只有`ModelRequestError`的合法`ModelErrorKind`以及`TimeoutError`、`ConnectionError`、`ValueError`的固定映射可以进入响应；异常类型、消息、提示词、工具输出和凭据都不属于批次启动协议。
+- **设计决策与最小方案**　新增纯投影函数复用`ModelErrorKind`和现有稳定分类映射：模型请求错误按受控`kind`归一，现有传输/协议映射分别得到`TRANSPORT_ERROR`/`FORMAT_ERROR`，未命中的合法错误码保留安全枚举值并归`UNKNOWN_ERROR`；传输异常得到对应安全码，值错误得到`invalid_request/FORMAT_ERROR`，其余异常得到`UNKNOWN_ERROR/unknown`。仅把`classification`和`failure_error_code`加入启动失败响应，保留操作`error_code=batch_start_failed`；SQLite仍只写原有安全结果，启动失败不新增事件，普通子代理路径不变。调用异常与后续Future长度/元数据校验拆开，确保本条规则不扩大到其他失败。
+- **A/B消融证据**　A为原路径：`ModelRequestError`、超时、连接和未知异常都只能得到相同的`batch_start_failed`，调用方无法区分传输与未知失败。B为当前路径：离线夹具验证`ModelRequestError(connection)`、`TimeoutError`和`ConnectionError`分别得到`TRANSPORT_ERROR/connection`或`TRANSPORT_ERROR/timeout`，未知`RuntimeError`得到`UNKNOWN_ERROR/unknown`；4个返回、SQLite和事件序列化均不含注入的异常原文。定向批次回归为`11 passed, 24 subtests passed`，`test_web_chat_goal_svip.py`全量为`124 passed, 63 subtests passed`，普通子代理回归为`20 passed`。
+- **适用边界与未验证范围**　本修复只处理`_goal_start_engineer_batch`中`start_engineers`调用抛出的异常，不改变批次落账失败、Future校验失败、回滚失败、事件发布失败或普通子代理错误文本。真实SVIP历史证据中的第一次失败属于ContextHandoff夹具缺口，本次没有把它归因于Provider，也没有新增真实服务重跑或模型行为结论。
