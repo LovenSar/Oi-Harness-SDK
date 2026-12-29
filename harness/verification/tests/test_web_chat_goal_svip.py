@@ -2334,6 +2334,21 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(event["result"]["next_action"], "report_refusal")
 
                 session._goal_runner_finished({
+                    "status": "paused", "reason": "authorized_scope_required",
+                    "classification": "MISSING_AUTHORIZATION",
+                    "route_action": "request_authorization",
+                })
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["phase"], "authorization")
+                self.assertEqual(goal["next_action"], "request_authorization")
+                event = next(
+                    event for event in reversed(session.hub.snapshot())
+                    if event["kind"] == "goal_runner_result")
+                self.assertEqual(event["result"]["classification"],
+                                 "MISSING_AUTHORIZATION")
+                self.assertEqual(event["result"]["phase"], "authorization")
+
+                session._goal_runner_finished({
                     "status": "paused", "phase": "verification",
                     "next_action": "verify", "reason": "awaiting_verification",
                     "classification": "", "route_action": "",

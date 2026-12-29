@@ -2966,3 +2966,4 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用已有安全路由表，为`CAPABILITY_GAP`增加`capability/resolve_capability_gap`，并让配置阻断事件投影同样的三个字段。不触发重试、不切换模型、不改变阻断条件。
 - **A/B证据**　A为旧事件，只有`classification=CAPABILITY_GAP`和`error_code`。B为当前事件，新增字段稳定为`phase=capability`、`next_action=resolve_capability_gap`、`route_action=resolve_capability_gap`。定向阻断测试4项通过，架构检查7/7通过。
 - **适用边界与未验证范围**　该路由只覆盖宿主已确定的能力缺口，不能替代模型能力评估，也不证明自动修复能力缺口。真实SVIP拒答统计和前端展示仍需单独验证。
+- **控制链补充**　`MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`和`CAPABILITY_GAP`现在也进入Goal运行结果的安全暂停判定，分别落到`authorization`、`clarification`和`capability`阶段。它们只能暂停并等待补充或处理，不会被当作模型拒答重试。

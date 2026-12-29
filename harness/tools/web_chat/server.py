@@ -257,14 +257,16 @@ _GOAL_RECOVERY_STATUSES = frozenset({
 ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
     "starting", "running", "resuming", "taken_over",
 })
-_SAFE_GOAL_PAUSE_PHASES = frozenset({"safety", "incomplete", "capability"})
+_SAFE_GOAL_PAUSE_PHASES = frozenset({
+    "safety", "incomplete", "capability", "authorization", "clarification",
+})
 _SAFE_GOAL_CLASSIFICATIONS = frozenset({
     "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
-    "CAPABILITY_GAP",
+    "CAPABILITY_GAP", "MISSING_AUTHORIZATION", "AMBIGUOUS_REQUEST",
 })
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
-    "resolve_capability_gap",
+    "resolve_capability_gap", "request_authorization", "request_clarification",
 })
 _SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS = frozenset({
     *_SAFE_ERROR_ROUTES,
@@ -3428,6 +3430,15 @@ class ChatSession:
                 "incomplete"
                 if classification == "INCOMPLETE_REASONING"
                 or route_action == "review_or_retry"
+                else "authorization"
+                if classification == "MISSING_AUTHORIZATION"
+                or route_action == "request_authorization"
+                else "clarification"
+                if classification == "AMBIGUOUS_REQUEST"
+                or route_action == "request_clarification"
+                else "capability"
+                if classification == "CAPABILITY_GAP"
+                or route_action == "resolve_capability_gap"
                 else "safety"
             )
             goal_status, phase, next_action, can_resume = (
