@@ -2384,3 +2384,24 @@ B 为当前路径：同一直接调用在 projection 阶段被拒绝，批次保
 - **保留理由**　绑定门放在公共 storage projection 入口，能覆盖绕过 Web server 的直接调用；复用既有 approved bundle 映射和 `BinaryGrade` 投影，不复制 envelope 或另建评分协议。
 `trusted_persisted=True` 只保留历史读取兼容，不放宽任何新 grade 写入路径。
 - **适用边界与未验证范围**　本次证据来自离线替身和 SQLite 定向回归，不等于真实 SVIP 或平台验收；未验证真实网络、多个进程并发对账、跨进程崩溃恢复竞争、多个 child 聚合以及供应商原始日志。
+
+### 2026-12-29　Web Goal 投影与权威状态恢复是否保持同一 task 代次
+
+定位　`harness/tools/web_chat/server.py` 的 `_reconcile_goal_projection` · [Web Goal 持久化回归](../../harness/verification/tests/test_web_goal_persistence.py) · [Web Goal SVIP 定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　重启时 `goal.json` 投影可能保留 `completed`，而权威 `goal-state.json` 仍是 `running`；旧恢复逻辑只在少数状态下单向覆盖，且没有把投影、权威快照和 `task_by_request` 返回的 `task_generation/status` 作为同一绑定检查，因此可能显示错误终态或在未证明绑定时继续恢复。
+- **原有认识**　`GoalController`、Goal JSON 和 SQLite task 已经各自保存 checkpoint、generation 和状态，恢复时读取它们即可；没有把投影与权威终态的双向冲突当作独立的 fail-closed 条件。
+- **新增认识**　`goal-state.json` 是恢复时的权威 Goal 状态，但只有同一 `goal_id` 的投影、权威快照和 `task_by_request` 记录在 task id、generation、期望 task 状态上相互吻合，才能采纳权威结果。当 SQLite task 存在时，`projection_task_id` 和 `durable_task_id` 必须都是非空字符串，并且都等于 `task.get("task_id")`；任一缺失或不相等都标记为 `task_binding_mismatch`。`completed`、`cancelled`、`waiting_approval`、`needs_reconciliation` 分别绑定到同名 task 状态；`paused`、`running`、`starting`、`resuming`、`recovering`、`recovery_required` 绑定到 `running` task。任一状态不匹配、generation 不一致或终态冲突缺少可证明的 task 绑定时，投影停在 `needs_reconciliation/reconcile`，`can_resume=false`，不启动模型。`stopped`、`taken_over`、`cancelling` 等 UI 瞬时状态当前未做别名兼容，恢复时按未知投影状态闭锁到 `needs_reconciliation`；这是安全边界，不自动收敛这些状态。
+- **复用与位置取舍**　复用现有 `GoalController` 的 durable 快照、`task_by_request`、SQLite task generation 和 pending task commit 语义，只在 Web 投影恢复入口增加内部冲突标记与比较门；不新建账本、不改公开接口、不复制 task 提交逻辑，也不把 JSON 与 SQLite 宣称为跨文件原子事务。工程师批次、contract 和 BinaryGrade 分支继续走原有路径。
+- **A/B 消融证据**　A 是修复前路径：投影 `completed` 加权威 `running` 时可能继续显示 `completed`，投影 `running` 加权威 `completed` 时也没有统一的 task 绑定收敛门。B 是当前路径的两个离线夹具：
+  - `test_restart_reconciles_terminal_projection_to_active_durable_task`：projection=`completed`、durable=`running`、SQLite task=`running`、双方 `task_generation=2` 时，恢复结果为 `recovery_required`，采用 durable checkpoint 和 generation，模型调用次数为0。
+  - `test_restart_converges_old_running_projection_to_completed_durable_task`：projection=`running`、durable/task=`completed` 且 generation 一致时，恢复结果收敛 `completed`，会话不 busy，模型调用次数为0。
+  本次单因素消融把 durable beat 设为2、projection beat设为3：A 保留旧的低 beat 早退时会在比较 status 前直接返回，漏掉 projection=`completed` 与 durable=`running` 的冲突闭锁；B 仅增加“projection 与 durable status 相同”这一前置条件后，夹具进入 `recovery_required`，保留 durable beat=2，模型调用次数为0。
+  首轮目标回归为 `259 passed, 45 subtests passed`；重跑时一个未改动的合同测试因随机 batch id 恰好包含字符串 `999` 触发既有脆弱断言，单测重跑通过，排除该用例的回归为 `258 passed, 1 deselected, 45 subtests passed`。这些结果证明离线夹具和现有 Web Goal 合同路径通过，不等于真实服务或跨进程并发验收。
+  追加的低 beat 绑定消融：A 为修复前路径，projection 与 durable 都为 `running` 且 durable beat=3 小于 projection beat=5 时，错误 projection `task_id` 会在完整绑定校验前早退，恢复仍保留 beat=5 和错误绑定；B 为当前路径，将早退放到 `reconciliation_reason` 计算之后，同一夹具进入 `needs_reconciliation`，reason=`task_binding_mismatch`，beat=3，模型调用次数为0。
+  追加的 budget 别名低 beat 消融：A 为修复前路径，projection=`budget_exceeded`、durable=`budget_exhausted` 且 task 绑定、generation/status 对齐、projection beat=5 高于 durable beat=3 时，低 beat 早退仍比较原始状态，别名比较失败，durable beat=3 会覆盖投影；B 为当前路径，低 beat 早退比较 `projection_status_for_validation` 与 `durable_status`，规范化后别名相等，保留公开 status=`budget_exceeded`、beat=5 以及对齐的 task 绑定和 generation/status，模型调用次数为0。
+  该夹具未验证真实 SVIP 请求、跨进程同时写入、JSON 与 SQLite 的跨文件原子性，以及其他状态别名或多 child 并发恢复。
+- **本轮 task_id 绑定消融证据**　A 为修复前路径：SQLite task 存在但 projection/durable 两个 `task_id` 都缺失时，`task_id_values` 为空，`any(value != task_id for value in task_id_values)` 不触发，恢复会继续按 `running` 进入 `recovery_required`。B 为当前路径：双快照 task_id 均缺失、SQLite task_id 有效且 generation/status 对齐的回归夹具进入 `needs_reconciliation`，reason=`task_binding_mismatch`，模型调用次数为0。
+- **当前验证结果**　`test_web_goal_persistence.py`：10 passed；EventHub/SSE 定向：13 passed, 98 deselected；Goal SVIP 定向：9 passed, 91 deselected；完整 `test_web_chat_goal_svip.py`：99 passed, 1 failed, 45 subtests passed。唯一失败是 `GoalWebContractTests.test_goal_sse_filters_events_and_emits_classifications_and_terminal_state` 读取到 `starting` 而期望 `paused`，单独重跑该用例通过；这是既有时序竞态，不能记作完整套件全绿。完整套件的该失败未作为本次功能失败证据，但仍是待治理项。`arch_guard`、`compileall`、`git diff --check` 均通过。
+- **保留理由**　把一致性门放在 Web 恢复投影的共同入口，可以同时约束 UI cache、权威 Goal JSON 和 SQLite task 的读取结果，并继续让已有 `GoalController`/pending commit 负责写入顺序；发现冲突时只投影安全的短 reason，不猜测应执行的模型动作。
+- **适用边界与未验证范围**　本条覆盖同一会话、同一 `goal_id`、同一 `task_by_request` 请求映射下的重启恢复和 generation/status 对账，以及双快照 task_id 缺失时的 fail-closed 绑定门。未验证真实模型请求、跨进程同时写入、JSON 与 SQLite 的跨文件原子性、旧历史快照缺失 task generation 的迁移策略、`stopped`/`taken_over`/`cancelling` 的别名兼容（当前明确不兼容），以及工程师多 child 批次的并发恢复。

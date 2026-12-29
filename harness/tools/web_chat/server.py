@@ -230,6 +230,25 @@ GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
     "taken_over", "recovering", "recovery_required", "paused",
 })
+_GOAL_TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed"})
+_GOAL_TASK_STATUS_BY_STATUS = {
+    "completed": "completed",
+    "cancelled": "cancelled",
+    "failed": "failed",
+    "waiting_approval": "waiting_approval",
+    "needs_reconciliation": "needs_reconciliation",
+    "paused": "running",
+    "running": "running",
+    "starting": "running",
+    "resuming": "running",
+    "recovering": "running",
+    "recovery_required": "running",
+    "budget_exhausted": "failed",
+    "deadline": "failed",
+}
+_GOAL_RECOVERY_STATUSES = frozenset({
+    "running", "starting", "resuming", "recovering", "recovery_required",
+})
 ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
     "starting", "running", "resuming", "taken_over",
 })
@@ -698,6 +717,7 @@ class ChatSession:
         self._run_started = 0.0
         self._log_handler: HubLogHandler | None = None
         self._goal_projection_grade_invalid = False
+        self._goal_projection_conflict = ""
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
         self._mark_restarted_engineer_batches()
         self._goal_controller: GoalController | None = None
@@ -1124,6 +1144,20 @@ class ChatSession:
         """Rebuild the UI projection from the durable Goal and task records."""
         if self.store is None or self._goal is None:
             return
+        projection_goal: dict[str, Any] | None = None
+        try:
+            projection_payload = json.loads(
+                self._goal_path().read_text(encoding="utf-8")
+            )
+            if (isinstance(projection_payload, dict)
+                    and projection_payload.get("schema") == 1
+                    and projection_payload.get("session_id") == self.session_id
+                    and isinstance(projection_payload.get("goal"), dict)
+                    and projection_payload["goal"].get("goal_id") ==
+                    self._goal.get("goal_id")):
+                projection_goal = projection_payload["goal"]
+        except (OSError, TypeError, ValueError):
+            projection_goal = None
         try:
             payload = json.loads((self.journal_dir / "goal-state.json").read_text(
                 encoding="utf-8"))
@@ -1149,39 +1183,138 @@ class ChatSession:
                         reason="durable goal state unavailable", can_resume=False)
                     self._persist_goal_locked()
             return
+        source = projection_goal if projection_goal is not None else self._goal
+        projection_status = str(source.get("status") or "")
+        projection_status_for_validation = {
+            "budget_exceeded": "budget_exhausted",
+        }.get(projection_status, projection_status)
         current_beat = int(self._goal.get("beat_count") or 0)
         current_generation = self._goal.get("task_generation")
+        projection_task_id = source.get("task_id")
+        durable_task_id = payload.get("task_id")
+        projection_generation_raw = source.get("task_generation")
+        durable_generation_raw = payload.get("task_generation")
+
+        def normalize_generation(value: Any) -> int | None:
+            return value if type(value) is int and value >= 1 else None
+
+        projection_generation = normalize_generation(projection_generation_raw)
+        durable_generation_value = normalize_generation(durable_generation_raw)
+        task_generation_raw = task.get("generation") if task is not None else None
+        task_generation = normalize_generation(task_generation_raw)
+        status_conflict = projection_status_for_validation != durable_status
+        terminal_conflict = (
+            (projection_status_for_validation in _GOAL_TERMINAL_STATUSES)
+            != (durable_status in _GOAL_TERMINAL_STATUSES)
+            or (
+                projection_status_for_validation in _GOAL_TERMINAL_STATUSES
+                and durable_status in _GOAL_TERMINAL_STATUSES
+                and projection_status_for_validation != durable_status
+            )
+        )
+        reconciliation_reason = ""
+        self._goal_projection_conflict = (
+            "goal_status_conflict" if (status_conflict or terminal_conflict) else "")
+        if durable_status not in _GOAL_TASK_STATUS_BY_STATUS:
+            reconciliation_reason = "durable_status_unknown"
+        elif projection_status_for_validation not in _GOAL_TASK_STATUS_BY_STATUS:
+            reconciliation_reason = "projection_status_unknown"
+        elif ((projection_generation_raw is not None
+               and projection_generation is None)
+              or (durable_generation_raw is not None
+                  and durable_generation_value is None)
+              or (task_generation_raw is not None and task_generation is None)):
+            reconciliation_reason = "task_generation_invalid"
+        elif (projection_generation_raw is not None
+              or durable_generation_raw is not None):
+            if projection_generation != durable_generation_value:
+                reconciliation_reason = "task_generation_mismatch"
+
+        task_id_values = []
+        for value in (projection_task_id, durable_task_id):
+            if value is None or value == "":
+                continue
+            if not isinstance(value, str) or not value.strip():
+                reconciliation_reason = reconciliation_reason or "task_binding_invalid"
+            else:
+                task_id_values.append(value)
+        if len(set(task_id_values)) > 1:
+            reconciliation_reason = reconciliation_reason or "task_binding_mismatch"
+
+        expected_task_status = _GOAL_TASK_STATUS_BY_STATUS.get(durable_status)
+        if task is not None:
+            task_id = task.get("task_id")
+            if (
+                    not isinstance(task_id, str)
+                    or not task_id.strip()
+                    or not isinstance(projection_task_id, str)
+                    or not projection_task_id.strip()
+                    or not isinstance(durable_task_id, str)
+                    or not durable_task_id.strip()
+                    or projection_task_id != task_id
+                    or durable_task_id != task_id
+            ):
+                reconciliation_reason = reconciliation_reason or "task_binding_mismatch"
+            if (projection_generation_raw is None
+                    or durable_generation_raw is None
+                    or task_generation is None):
+                reconciliation_reason = reconciliation_reason or "task_generation_unbound"
+            elif (projection_generation != task_generation
+                  or durable_generation_value != task_generation):
+                reconciliation_reason = reconciliation_reason or "task_generation_mismatch"
+            if (expected_task_status is not None
+                    and task.get("status") != expected_task_status):
+                reconciliation_reason = reconciliation_reason or "task_status_mismatch"
+        elif (status_conflict
+              or task_id_values
+              or projection_generation_raw is not None
+              or durable_generation_raw is not None):
+            reconciliation_reason = reconciliation_reason or "task_binding_unproven"
+        if reconciliation_reason:
+            self._goal_projection_conflict = reconciliation_reason
         if (durable_beat < current_beat
+                and projection_status_for_validation == durable_status
                 and not (type(durable_generation) is int
                          and type(current_generation) is int
-                         and durable_generation > current_generation)):
+                         and durable_generation > current_generation)
+                and not reconciliation_reason):
             return
+
         mapping = {
             "paused": ("paused", "verification", "verify", True),
             "waiting_approval": ("waiting_approval", "approval", "approve_or_reject", True),
             "needs_reconciliation": ("needs_reconciliation", "reconciliation", "reconcile", True),
             "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
             "completed": ("completed", "done", "", False),
+            "cancelled": ("cancelled", "stopped", "resume", True),
+            "failed": ("failed", "error", "recover", True),
         }
         contract_missing = bool(self._goal.get("contract_bound")) and (
             self.goal_contract_bundle is None)
         projection_grade_invalid = bool(
             getattr(self, "_goal_projection_grade_invalid", False))
         with self.lock:
-            if (
-                    not projection_grade_invalid
-                    and durable_status in mapping
-                    and str(self._goal.get("status") or "") not in {
-                        "recovery_required", "running", "starting", "resuming"
-                    }
-                    and not contract_missing
-            ):
-                status, phase, next_action, can_resume = mapping[durable_status]
-                self._goal.update(
-                    status=status, phase=phase, next_action=next_action,
-                    reason=str(payload.get("reason") or "")[:200],
-                    can_resume=can_resume,
-                )
+            if not projection_grade_invalid and not contract_missing:
+                if reconciliation_reason:
+                    self._goal.update(
+                        status="needs_reconciliation", phase="reconciliation",
+                        next_action="reconcile", reason=reconciliation_reason,
+                        can_resume=False,
+                    )
+                elif durable_status in _GOAL_RECOVERY_STATUSES:
+                    self._goal.update(
+                        status="recovery_required", phase="recovery",
+                        next_action="recover",
+                        reason=str(payload.get("reason") or "web process restarted")[:200],
+                        can_resume=True,
+                    )
+                elif durable_status in mapping:
+                    status, phase, next_action, can_resume = mapping[durable_status]
+                    self._goal.update(
+                        status=status, phase=phase, next_action=next_action,
+                        reason=str(payload.get("reason") or "")[:200],
+                        can_resume=can_resume,
+                    )
             self._goal["beat_count"] = durable_beat
             checkpoint_ref = payload.get("checkpoint_ref")
             if isinstance(checkpoint_ref, str):
@@ -1196,11 +1329,6 @@ class ChatSession:
                 self._goal["task_generation"] = task_generation
             if task is not None:
                 self._goal["task_status"] = str(task.get("status") or "")
-                if task.get("status") == "needs_reconciliation":
-                    self._goal.update(
-                        status="needs_reconciliation", phase="reconciliation",
-                        next_action="reconcile", reason="task_needs_reconciliation",
-                        can_resume=True)
             if projection_grade_invalid:
                 self._goal["last_grade"] = None
             elif durable_grade is not None:

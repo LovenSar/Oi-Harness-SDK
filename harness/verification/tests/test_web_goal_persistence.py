@@ -14,7 +14,11 @@ from harness.tools.web_chat.server import ChatSession
 class _Model:
     output_token_limit = 1024
 
+    def __init__(self):
+        self.calls = 0
+
     def complete(self, messages):
+        self.calls += 1
         return ModelResponse(
             text="done",
             history_items=({"role": "assistant", "content": "done"},),
@@ -235,6 +239,373 @@ class WebGoalPersistenceTests(unittest.TestCase):
                 goal = second.goal_snapshot()["goal"]
                 self.assertEqual(goal["goal_id"], "goal-ui-cache-corrupt")
                 self.assertEqual(goal["checkpoint_ref"], "cp-ui")
+            finally:
+                second.close()
+
+    def test_restart_reconciles_lower_beat_task_binding_mismatch(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            goal_id = "goal-low-beat-task-binding"
+            task_id = "right-task"
+            request_id = f"web-goal-request:web-chat:{goal_id}"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": goal_id,
+                    "objective": "reject stale task binding",
+                    "acceptance": "task binding must reconcile before recovery",
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 5,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-projection",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-old",
+                    "reason": "stale projection",
+                    "can_resume": False,
+                    "execution": None,
+                    "task_id": "wrong-task",
+                    "task_status": "running",
+                    "task_generation": 2,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="running", checkpoint_ref="cp-durable",
+                )
+                first.store.renew_task_generation(task_id, status="running")
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 3,
+                    "reason": "in_progress",
+                    "checkpoint_ref": "cp-durable",
+                    "task_id": task_id,
+                    "task_generation": 2,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(
+                workspace, adapter=resumed_model, executor=_Executor()
+            )
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "needs_reconciliation")
+                self.assertEqual(goal["reason"], "task_binding_mismatch")
+                self.assertEqual(goal["beat_count"], 3)
+                self.assertEqual(resumed_model.calls, 0)
+            finally:
+                second.close()
+
+    def test_restart_requires_task_binding_when_snapshot_task_ids_missing(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            goal_id = "goal-missing-task-binding"
+            task_id = "bound-task"
+            request_id = f"web-goal-request:web-chat:{goal_id}"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": goal_id,
+                    "objective": "reject missing task binding",
+                    "acceptance": "both snapshots must bind the SQLite task",
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 3,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-projection",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-old",
+                    "reason": "stale projection",
+                    "can_resume": False,
+                    "execution": None,
+                    "task_id": None,
+                    "task_status": "running",
+                    "task_generation": 2,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="running", checkpoint_ref="cp-durable",
+                )
+                first.store.renew_task_generation(task_id, status="running")
+                projection = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )
+                projection["goal"].pop("task_id", None)
+                (workspace / "journal" / "goal.json").write_text(
+                    json.dumps(projection, ensure_ascii=False), encoding="utf-8"
+                )
+                durable = dict(projection["goal"])
+                durable.update({
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 3,
+                    "reason": "in_progress",
+                    "checkpoint_ref": "cp-durable",
+                    "task_generation": 2,
+                })
+                durable.pop("task_id", None)
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(
+                workspace, adapter=resumed_model, executor=_Executor()
+            )
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "needs_reconciliation")
+                self.assertEqual(goal["reason"], "task_binding_mismatch")
+                self.assertEqual(resumed_model.calls, 0)
+            finally:
+                second.close()
+
+    def test_restart_accepts_budget_status_alias(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            goal_id = "goal-budget-status-alias"
+            task_id = "budget-task"
+            request_id = f"web-goal-request:web-chat:{goal_id}"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": goal_id,
+                    "objective": "restore budget state",
+                    "acceptance": "budget status remains actionable",
+                    "status": "budget_exceeded",
+                    "phase": "budget",
+                    "next_action": "revise_budget",
+                    "beat_count": 5,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-budget-projection",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-budget",
+                    "reason": "budget limit reached",
+                    "can_resume": True,
+                    "execution": None,
+                    "task_id": task_id,
+                    "task_status": "failed",
+                    "task_generation": 2,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="running", checkpoint_ref="cp-budget-durable",
+                )
+                first.store.renew_task_generation(task_id, status="failed")
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "budget_exhausted",
+                    "phase": "budget",
+                    "next_action": "revise_budget",
+                    "beat_count": 3,
+                    "reason": "budget exhausted",
+                    "checkpoint_ref": "cp-budget-durable",
+                    "task_id": task_id,
+                    "task_generation": 2,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(
+                workspace, adapter=resumed_model, executor=_Executor()
+            )
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "budget_exceeded")
+                self.assertEqual(goal["phase"], "budget")
+                self.assertEqual(goal["next_action"], "revise_budget")
+                self.assertEqual(goal["beat_count"], 5)
+                self.assertEqual(goal["task_id"], task_id)
+                self.assertEqual(goal["task_generation"], 2)
+                self.assertEqual(goal["task_status"], "failed")
+                self.assertNotEqual(goal["status"], "needs_reconciliation")
+                self.assertEqual(resumed_model.calls, 0)
+            finally:
+                second.close()
+
+    def test_restart_reconciles_terminal_projection_to_active_durable_task(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            task_id = "web-goal-task:web-chat:goal-active-durable"
+            request_id = "web-goal-request:web-chat:goal-active-durable"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": "goal-active-durable",
+                    "objective": "restore active durable goal",
+                    "acceptance": "durable task remains authoritative",
+                    "status": "completed",
+                    "phase": "done",
+                    "next_action": "",
+                    "beat_count": 3,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-projection",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-old",
+                    "reason": "stale projection",
+                    "can_resume": False,
+                    "execution": None,
+                    "task_id": task_id,
+                    "task_status": "running",
+                    "task_generation": 2,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="running", checkpoint_ref="cp-durable",
+                )
+                first.store.renew_task_generation(task_id, status="running")
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 2,
+                    "reason": "in_progress",
+                    "checkpoint_ref": "cp-durable",
+                    "task_id": task_id,
+                    "task_generation": 2,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(
+                workspace, adapter=resumed_model, executor=_Executor()
+            )
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertNotEqual(goal["status"], "completed")
+                self.assertEqual(goal["status"], "recovery_required")
+                self.assertEqual(goal["beat_count"], 2)
+                self.assertEqual(goal["checkpoint_ref"], "cp-durable")
+                self.assertEqual(goal["task_id"], task_id)
+                self.assertEqual(goal["task_generation"], 2)
+                self.assertEqual(goal["task_status"], "running")
+                self.assertFalse(second.busy)
+                self.assertEqual(resumed_model.calls, 0)
+            finally:
+                second.close()
+
+    def test_restart_converges_old_running_projection_to_completed_durable_task(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            task_id = "web-goal-task:web-chat:goal-completed-durable"
+            request_id = "web-goal-request:web-chat:goal-completed-durable"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": "goal-completed-durable",
+                    "objective": "restore completed durable goal",
+                    "acceptance": "completed task is final",
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 2,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-running",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-old",
+                    "reason": "stale projection",
+                    "can_resume": False,
+                    "execution": None,
+                    "task_id": task_id,
+                    "task_status": "completed",
+                    "task_generation": 1,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="completed", checkpoint_ref="cp-completed",
+                )
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "completed",
+                    "phase": "done",
+                    "next_action": "",
+                    "reason": "verified",
+                    "checkpoint_ref": "cp-completed",
+                    "task_id": task_id,
+                    "task_generation": 1,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(
+                workspace, adapter=resumed_model, executor=_Executor()
+            )
+            try:
+                goal = second.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "completed")
+                self.assertFalse(second.busy)
+                self.assertEqual(resumed_model.calls, 0)
+                self.assertEqual(goal["task_id"], task_id)
+                self.assertEqual(goal["task_generation"], 1)
+                self.assertEqual(goal["task_status"], "completed")
             finally:
                 second.close()
 
