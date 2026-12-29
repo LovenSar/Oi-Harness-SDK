@@ -3143,6 +3143,51 @@ class ChatSession:
         if blocked is not None:
             return blocked
         owner = str(payload.get("owner") or "recovery").strip() or "recovery"
+        engineer_batches = self._engineer_batches_projection()
+        recovery_required = any(
+            isinstance(batch, Mapping)
+            and (
+                batch.get("status") == "recovery_required"
+                or any(
+                    isinstance(child, Mapping)
+                    and child.get("status") in {
+                        "needs_reconciliation", "timed_out", "killed",
+                    }
+                    for child in (batch.get("children") or ())
+                )
+            )
+            for batch in engineer_batches
+        )
+        if recovery_required:
+            error = "engineer batch recovery requires an authoritative receipt"
+            with self.lock:
+                if self._goal is None:
+                    return self._goal_error("no active Goal", "no_goal")
+                self._goal.update(
+                    status="needs_reconciliation",
+                    phase="reconciliation",
+                    next_action="reconcile_engineer_batch",
+                    can_resume=False,
+                    reason=error,
+                )
+                self._persist_goal_locked()
+                goal = self._goal_copy_locked()
+            self.hub.publish(
+                "goal_recovery",
+                owner=owner,
+                goal=goal,
+                engineer_batches=engineer_batches,
+                recovery_blocked="engineer_batch_recovery_required",
+                session_id=self.session_id,
+            )
+            result = self._goal_result(
+                False,
+                error=error,
+                error_code="engineer_batch_recovery_required",
+                engineer_batches=engineer_batches,
+            )
+            result["engineer_batches"] = engineer_batches
+            return result
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")

@@ -3881,6 +3881,91 @@ class GoalWebContractTests(unittest.TestCase):
                 if first is not None:
                     first.close()
 
+    def test_goal_recover_blocks_restarted_engineer_batch_without_authoritative_receipt(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-recover-gate", profile)
+            first = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(first, (bundle,))
+                with first.lock:
+                    first._goal.update(
+                        objective="recover engineer batch safely",
+                        acceptance="authoritative receipt required",
+                        phase="run", next_action="model_run", generation=1,
+                        beat_count=1, checkpoint_ref="", evidence_refs=[],
+                        owner="advisor", run_id="parent-run", reason="",
+                        can_resume=False, execution=None, task_id="",
+                        task_status="", task_generation=None,
+                        intent_hash=bundle.intent_hash,
+                        envelope_hash=bundle.envelope_hash,
+                        handoff_id=bundle.handoff_id,
+                        last_grade=None,
+                    )
+                    self.assertTrue(first._persist_goal_locked())
+                    (first.journal_dir / "goal-state.json").write_text(
+                        json.dumps(first._goal_copy_locked(), ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                bridge = _BatchBridge()
+                first.subagent_bridge = bridge
+                first.busy = True
+                first.active_run_id = "parent-run"
+                started = first.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                first.close()
+                first = None
+
+                second = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                     executor=_FakeExecutor())
+                try:
+                    with patch.object(
+                            second, "recover_session",
+                            side_effect=AssertionError("session recovery must be gated")) as recover, \
+                         patch.object(
+                             second, "_start_durable_goal",
+                             side_effect=AssertionError("runner must be gated")) as start:
+                        result = second.goal_action({
+                            "action": "recover", "owner": "recovery-test",
+                        })
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(
+                        result["error_code"], "engineer_batch_recovery_required")
+                    goal = result["goal"]
+                    self.assertEqual(goal["status"], "needs_reconciliation")
+                    self.assertEqual(goal["phase"], "reconciliation")
+                    self.assertEqual(goal["next_action"], "reconcile_engineer_batch")
+                    self.assertFalse(goal["can_resume"])
+                    self.assertEqual(
+                        goal["reason"],
+                        "engineer batch recovery requires an authoritative receipt",
+                    )
+                    batch = result["engineer_batches"][0]
+                    self.assertEqual(batch["status"], "recovery_required")
+                    self.assertEqual(
+                        batch["children"][0]["status"], "needs_reconciliation")
+                    recover.assert_not_called()
+                    start.assert_not_called()
+                    event = next(
+                        item for item in reversed(second.hub.snapshot())
+                        if item["kind"] == "goal_recovery")
+                    self.assertEqual(
+                        event["recovery_blocked"],
+                        "engineer_batch_recovery_required",
+                    )
+                    self.assertEqual(event["engineer_batches"], result["engineer_batches"])
+                finally:
+                    second.close()
+            finally:
+                if first is not None:
+                    first.close()
+
     def test_completed_goal_restart_marks_running_engineer_batch_without_starting_children(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

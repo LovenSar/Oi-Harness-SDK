@@ -2460,3 +2460,10 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B 消融证据**　A 为旧夹具：关闭 response 后用同进程 `publish("state", cleanup=True)` 唤醒 handler，无法排除内存条件变量唤醒。B 为当前夹具：`bounded_wait` 将单次等待限制为 `0.1s` 且不再发布清理事件；HTTP `POST /api/goal` 返回 `400/svip_configuration_required`，随后 `GET /api/goal/events` 从外部 SQLite 账本收到唯一 `goal_start_blocked`，事件含 `CAPABILITY_GAP`、错误码和正确 `session_id`。定向实测 `1 passed, 108 deselected`；同连接回放、跨连接写入和真实子进程 SSE 测试继续检查序号递增且无重复。
 - **适用边界**　适用于当前本地 Web server、同一 SQLite `runtime.db` 和受控 SSE 夹具，证明外部已提交的 UI 事件可被 `EventHub.wait` 轮询并投影到 SSE。
 - **未验证范围**　未验证真实 SVIP/provider、网络抖动与断线重连、多个写进程高并发竞争、跨机器部署、长程稳定性或性能收益。
+
+### 2026-12-29　重启后的工程师批次是否会误触发新的 Goal 执行
+
+- **原始问题**　重启发现会把正在运行的工程师批次标为 `recovery_required`，但 Goal 的 `recover` 动作仍可能继续恢复父运行；此时原 child 的 Future、工具回执和审批上下文已经不在当前进程，继续执行会造成重复派发或越过对账门。
+- **设计决策**　在 `ChatSession._goal_recover` 复用现有安全批次投影增加恢复门禁。只要批次或 child 处于待对账状态，就把 Goal 持久化为 `needs_reconciliation/reconcile_engineer_batch`，发布带 `recovery_blocked` 的 `goal_recovery` 事件并停止；不递增 generation、不启动模型、不重新创建 Future，也不改变原有批次账本。
+- **定向证据**　新增 `test_goal_recover_blocks_restarted_engineer_batch_without_authoritative_receipt`，复用重启批次夹具，验证 `_goal_recover` 不调用 `recover_session` 或 `_start_durable_goal`，批次仍为 `recovery_required`、child 仍为 `needs_reconciliation`，Goal 进入 `needs_reconciliation`。
+- **适用边界**　这是恢复门禁，不是 child 接管。尚未实现来自原 worker 或受信 supervisor 的一次性权威 receipt，因此没有把 `recovery_required` 推进到终态，也不能宣称 Goal JSON 与 SQLite 之间存在跨文件原子恢复；没有权威回执时必须继续人工对账或显式放弃。
