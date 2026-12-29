@@ -2528,3 +2528,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **夹具消融证据**　A为错误夹具，禁止项没有按合同排序时在模型请求前返回`invalid_plan_request`，以及审批夹具漏传`response_sha256`时返回`proposal_binding_mismatch`，两者均没有进入工程师。B为修正后的同一任务和同一模型链，顾问和审批通过，真实Astra完成一次授权工具调用。该对照只证明夹具契约被正确执行，不作为模型能力或成功率收益结论。
 - **当前状态**　因为本次通用Web会话没有注入确定性`goal_verifier`，Goal按设计停在`paused/verification/awaiting_verification`，没有把模型文本自述写成完成或BinaryGrade。这是验证器缺失边界，不是工程师越权或Prompt profile失效。
 - **适用边界与未验证范围**　本条是当前HEAD的一次真实SVIP阶段烟雾证据，不能替代已有五次批次统计，也不能写成完整Goal完成率。尚未覆盖当前HEAD下Astra五次重复、写工具、并行工程师、Provider内部KV Cache迁移、断线恢复或确定性验证器接入。Provider缓存句柄仍为空，当前只验证OI的稀疏投影与回放边界。
+
+### 2026-12-29　Web Goal 传输与格式错误是否能独立计入分类账本
+
+定位　`harness/tools/web_chat/goal_bridge.py` 的 `WebGoalTaskAdapter.handle_result` · [Web Goal SVIP 回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　拒答、Provider 过滤和思考未完成已经有独立安全路由，但`TRANSPORT_ERROR`和`FORMAT_ERROR`进入Web Goal时只有`error_kind`，`classification`、`last_run`和`run_finished`投影为空，账本无法独立统计这些失败。
+- **原有认识**　只有需要安全暂停的三类才需要写分类，其余失败进入统一`failed/recover`即可。
+- **新增认识**　分类记录和自动路由是两个独立语义。传输或格式错误可以保持`failed/recover`，同时必须保留非空分类，避免把不同失败原因合并成空值。
+- **设计决策**　复用已有标准化`result.error_kind`，在`handle_result`的共同结果边界写入`classification`、`session.last_run`和`run_finished`。安全三类继续使用原有`report_refusal`、`report_provider_filter`和`review_or_retry`路由；非路由错误的`route_action`仍为空，不新增自动重试、模型切换或安全策略旁路。
+- **A/B消融证据**　A为修复前路径，`TRANSPORT_ERROR`和`FORMAT_ERROR`的分类投影为空，只保留错误文本或`error_kind`。B为当前路径，同一夹具下两类错误分别进入分类账本，Goal仍为`failed`并指向`recover`，模型切换和重试调用均为0。拒答、Provider过滤和思考未完成的原有路由回归继续通过。
+- **定向验证结果**　新增与修改的4个场景为`4 passed, 12 subtests passed`；相邻EventHub和安全路由回归为`12 passed, 12 subtests passed`；完整`test_web_chat_goal_svip.py`为`115 passed, 45 subtests passed`。`arch_guard.py`、`py_compile`和`git diff --check`均通过。
+- **适用边界与未验证范围**　本条只补齐Web Goal结果投影的分类可观察性。`MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`、`CAPABILITY_GAP`和更细的安全路由仍需单独的响应分类层；本条没有新增真实SVIP模型行为结论，也没有改变拒答或Provider过滤的停止语义。

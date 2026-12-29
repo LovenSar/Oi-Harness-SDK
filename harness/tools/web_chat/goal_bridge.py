@@ -561,6 +561,7 @@ class WebGoalTaskAdapter:
         raw_error_kind = getattr(result, "error_kind", "")
         error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "").strip()
         route = _SAFE_ERROR_ROUTES.get(error_kind)
+        classification = error_kind or ""
         with self.session.lock:
             messages = getattr(result, "messages", None)
             if isinstance(messages, list):
@@ -589,7 +590,7 @@ class WebGoalTaskAdapter:
                 "accounted_model_tokens": accounted_model_tokens,
                 "max_model_tokens": max_model_tokens,
                 "usage_complete": usage_complete,
-                "classification": (error_kind if route is not None else ""),
+                "classification": classification,
                 "route_action": (route[1] if route is not None else ""),
                 "finished_at": time.time(),
             }
@@ -602,7 +603,7 @@ class WebGoalTaskAdapter:
             output_tokens=output_tokens,
             error=reason,
             error_kind=error_kind,
-            classification=(error_kind if route is not None else ""),
+            classification=classification,
             route_action=(route[1] if route is not None else ""),
             goal_id=self.goal_id,
             seconds=seconds,

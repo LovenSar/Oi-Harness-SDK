@@ -2042,7 +2042,7 @@ class GoalWebContractTests(unittest.TestCase):
                     self.assertEqual(event["route_action"], next_action)
                     self.assertEqual(event["error"], kind.value)
 
-    def test_goal_transport_error_keeps_failed_recovery_and_empty_route_fields(self):
+    def test_goal_transport_error_records_classification_and_empty_route_fields(self):
         session = _GoalRoutingSession()
         bridge = WebGoalTaskAdapter(
             session, goal_id="goal-transport", prompt="prompt")
@@ -2071,8 +2071,37 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertIn("seconds", event)
         self.assertEqual(event["error"], "transport unavailable")
         self.assertEqual(event["error_kind"], "TRANSPORT_ERROR")
-        self.assertEqual(event["classification"], "")
+        self.assertEqual(event["classification"], "TRANSPORT_ERROR")
         self.assertEqual(event["route_action"], "")
+        self.assertEqual(session.last_run["classification"], "TRANSPORT_ERROR")
+        self.assertEqual(session.last_run["route_action"], "")
+        self.assertEqual(session.adapter.model_switches, 0)
+        self.assertEqual(session.adapter.retry_calls, 0)
+
+    def test_goal_format_error_records_classification_without_routing(self):
+        session = _GoalRoutingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-format", prompt="prompt")
+        bridge._last_run_id = "run-format"
+        result = RunResult(
+            status=RunStatus.MODEL_ERROR, messages=[], turns=1,
+            tool_calls=(), tool_results=(), error="invalid response format",
+            error_kind="FORMAT_ERROR",
+        )
+
+        decision = bridge.handle_result(result)
+
+        self.assertTrue(decision.failure)
+        self.assertEqual(decision.status, "failed")
+        self.assertEqual(decision.next_action, "recover")
+        event = session.hub.events[-1]
+        self.assertEqual(event["error_kind"], "FORMAT_ERROR")
+        self.assertEqual(event["classification"], "FORMAT_ERROR")
+        self.assertEqual(event["route_action"], "")
+        self.assertEqual(session.last_run["classification"], "FORMAT_ERROR")
+        self.assertEqual(session.last_run["route_action"], "")
+        self.assertEqual(session.adapter.model_switches, 0)
+        self.assertEqual(session.adapter.retry_calls, 0)
 
     def test_persistent_goal_runner_preserves_safe_and_verification_pauses(self):
         with TemporaryDirectory() as tmp:
