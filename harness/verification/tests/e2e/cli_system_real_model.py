@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """CLI 系统测试：所有场景只通过 ``python main.py "<prompt>"`` 驱动真实模型。
 
-默认目标固定为本机真实网关 ``http://127.0.0.1:3425/v1`` 与
-``opencode-go/deepseek-v4.1-flash``。测试不启动假模型服务，不直接调用
+默认目标从 ``SVIP_BASE_URL``、``SVIP_MODEL_NAME``、``SVIP_API_KEY`` 注入。
+测试不启动假模型服务，不直接调用
 ``AgentRuntime``，只检查 CLI 的 stdout、stderr、退出码、工作区副作用与 journal。
 
 独立运行::
