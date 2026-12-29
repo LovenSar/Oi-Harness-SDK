@@ -624,6 +624,10 @@ class ModelRequestContext:
     # only by adapters that explicitly advertise support. Appended after the
     # existing fields to preserve positional construction compatibility.
     response_format: str | None = None
+    # Optional opaque provider cache handle. The kernel only transports this
+    # value when a trusted adapter explicitly opts into cache handoff. It is
+    # intentionally absent from serialized runtime events and Goal snapshots.
+    provider_cache_handle: str | None = None
 
     def __post_init__(self) -> None:
         if self.reserve_attempt is not None and not callable(self.reserve_attempt):
@@ -643,6 +647,11 @@ class ModelRequestContext:
             raise ProtocolError("reasoning_effort must be a non-empty string or None")
         if self.response_format not in (None, "json_object"):
             raise ProtocolError("response_format must be json_object or None")
+        if (self.provider_cache_handle is not None
+                and (not isinstance(self.provider_cache_handle, str)
+                     or not self.provider_cache_handle.strip())):
+            raise ProtocolError(
+                "provider_cache_handle must be non-empty text or None")
         if type(self.allow_tool_calls) is not bool:
             raise ProtocolError("allow_tool_calls must be a boolean")
         if self.on_observation is not None and not callable(self.on_observation):

@@ -1282,6 +1282,8 @@ class RunLoopMixin:
                         allow_tool_calls=True,
                         on_observation=self._model_observation_callback(diagnostic_request),
                         on_model_event=self._on_model_stream_event,
+                        provider_cache_handle=getattr(
+                            self, "_provider_cache_handle", None),
                     ),
                 )
             except BaseException:

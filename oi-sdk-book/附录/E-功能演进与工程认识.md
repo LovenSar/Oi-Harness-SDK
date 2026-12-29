@@ -2852,3 +2852,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　从`real-svip-parallel-engineers-budget8-20261230-020921`及后续`budget8-fixed-rerun`和`unbounded-attempts-fixed`批次中，筛出8次原始日志完整且两名工程师均为`completed`的运行。每次都有2个`subagent_started`事件，两个启动时间差为0.000秒，两个独立回执均完成，Envelope哈希和工程师Prompt profile均分别记录。总Token分别为3113、3118、3249、3099、3135、3210、3206和3272。
 - **A/B证据**　A为预算不足批次，出现`budget_exceeded`，说明父级预算仍会独立约束子任务。B为预算足够的同口径批次，8/8次两工程师均完成。该结果证明并行和失败隔离在真实SVIP下生效，但不等于完成率对所有任务都稳定为100%。
 - **适用边界与未验证范围**　本批次是两个只读文件任务，未验证写冲突、多工程师修改同一文件、跨进程恢复和长程接管。Provider缓存句柄仍没有适配器消费接口，当前持久化路径继续安全降级为`replay_prefix`，不宣称KV Cache复用已实现。
+
+### 2026-12-30　Provider缓存句柄只在显式能力下进入执行层
+
+定位　`harness/src/oi_core/contracts.py` 的`ModelRequestContext` · `harness/src/oi_core/engine/loop.py` · `harness/tools/web_chat/goal_bridge.py` · `test_agent_runtime_engine.py`与`test_context_handoff.py`
+
+- **原始问题**　`ContextHandoff`已经能判断同Provider、同模型和不透明句柄是否可复用，但执行层没有消费接口，容易让文档误把契约判断当成真实缓存复用。
+- **复用与最小方案**　复用现有`ContextHandoff.can_reuse_provider_cache()`，在`ModelRequestContext`增加仅内存的可选`provider_cache_handle`，由运行时私有属性透传。Goal bridge只有在适配器显式声明`supports_provider_cache_handoff=True`且句柄满足同Provider/同模型条件时才设置该值，其他适配器继续使用原有`replay_prefix`路径。
+- **A/B证据**　A为默认适配器或无句柄路径，定向运行中`provider_cache_handle is None`，现有上下文接管与旧适配器行为保持不变。B为显式能力测试适配器，句柄能到达`ModelRequestContext`，但不会出现在`RunResult`序列化投影中。`test_agent_runtime_engine.py`新增2项，`test_context_handoff.py`为9项和8个子测试通过，原运行时套件56项和2个子测试通过。
+- **适用边界与未验证范围**　这只是执行层能力槽位和安全透传，不代表任何真实Provider已接受该字段。OpenAI兼容适配器当前没有声明该能力，SVIP没有可验证的KV Cache句柄接口，持久化仍将`provider_cache`安全降级为`replay_prefix`，不宣称缓存迁移或性能收益。

@@ -9,7 +9,9 @@ from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import PromptProfile, RunStatus, ToolCall, ToolResult
-from oi_core.context_handoff import ContextHandoff, ContextHandoffError
+from oi_core.context_handoff import (
+    ContextHandoff, ContextHandoffError, can_reuse_provider_cache,
+)
 from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryScore,
@@ -433,11 +435,18 @@ class WebGoalTaskAdapter:
             runtime_kwargs["engineer_envelope"] = (
                 self.contract_bundle.engineer_envelope)
         runtime = self.session._runtime(messages, **runtime_kwargs)
+        handoff = getattr(self.contract_bundle, "context_handoff", None)
+        if (isinstance(handoff, ContextHandoff)
+                and can_reuse_provider_cache(handoff)
+                and getattr(effective_adapter, "supports_provider_cache_handoff",
+                            False) is True):
+            # Only an explicitly capable adapter receives the opaque handle.
+            # It is never copied into Goal JSON, events, or other projections.
+            runtime._provider_cache_handle = handoff.cache_handle
         subagent_bridge = getattr(self.session, "subagent_bridge", None)
         runtime_budget = getattr(runtime, "request_budget", None)
         if subagent_bridge is not None and runtime_budget is not None:
             subagent_bridge.bind(runtime_budget, runtime.run_id)
-        handoff = getattr(self.contract_bundle, "context_handoff", None)
         if handoff is not None:
             handoff_projection = self.contract_bundle.engineer_projection()["handoff"]
             runtime._handoff_event_fields = {

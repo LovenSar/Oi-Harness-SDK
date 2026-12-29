@@ -63,6 +63,10 @@ class ContextAwareModel(ScriptedModel):
         return self.responses.pop(0)
 
 
+class CacheAwareContextModel(ContextAwareModel):
+    supports_provider_cache_handoff = True
+
+
 class RecordingTools:
     def __init__(self, callback=None):
         self.calls = []
@@ -93,6 +97,33 @@ def run_with_allow_all(*args, **kwargs):
 
 
 class AgentRuntimeEngineTests(unittest.TestCase):
+    def test_provider_cache_handle_is_transported_only_as_opaque_context(self):
+        model = CacheAwareContextModel(response(text="done"))
+        runtime = run_with_allow_all(
+            model, RecordingTools(), [], max_request_attempts=1,
+        )
+        runtime._provider_cache_handle = "opaque-cache-handle"
+
+        result = runtime.run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertEqual(
+            model.request_contexts[0].provider_cache_handle,
+            "opaque-cache-handle",
+        )
+        self.assertNotIn("opaque-cache-handle", json.dumps(
+            result.__dict__, ensure_ascii=False, default=str))
+
+    def test_provider_cache_handle_is_absent_by_default(self):
+        model = ContextAwareModel(response(text="done"))
+
+        result = run_with_allow_all(
+            model, RecordingTools(), [], max_request_attempts=1,
+        ).run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertIsNone(model.request_contexts[0].provider_cache_handle)
+
     def test_context_window_compacts_only_request_view_and_caps_output(self):
         messages = [
             {"role": "system", "content": "Keep the active task and constraints."},
