@@ -383,7 +383,7 @@ class EngineerBatchStorageMixin:
                     **child,
                     "status": _normalize_engineer_child_status(
                         updates_by_id[child["child_id"]]["status"]
-                        if child["child_id"] in updates_by_id else None
+                        if child["child_id"] in updates_by_id else child["status"]
                     ),
                 }
                 for child in stored_children

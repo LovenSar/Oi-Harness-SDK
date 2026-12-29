@@ -2292,3 +2292,16 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **保留理由**　该变更只补齐已证实的 Advisor→Engineer 元数据缺口，复用现有 `WebGoalTaskAdapter`、`GoalContractBundle`、`AdvisorPlanResult`、`PromptProfile`、provider 绑定和持久化路径，不新增状态机、重试、审批、工具执行或批量调度逻辑。
 - **适用边界与未验证范围**　这里的 handoff 只是 provider-neutral replay/sparse metadata，不宣称供应商内部 KV cache 迁移或缓存复用；未验证供应商内部缓存接口、真实长会话、多步 Goal、并发工程师批次、跨进程恢复压力和真实 SVIP 在本次离线回归之外的成功率变化。
 - **后续 A/B 消融证据与边界**　A 为初始 ContextHandoff 修改后的旧路径：OpenAI accepted plan 在 handoff 缺失或重建失败时仍保留原 bundle，且 `context_digest_text` 为空，可能继续产生 proposal；B 为本次修复：manifest 明确包含 `intent_hash`、`envelope_hash`、`generation`、`step_id`、`response_sha256`，UTF-8 长度小于4096，摘要哈希与正文一致，响应正文不进入 proposal/JSON/SSE；OpenAI+PromptProfile 的 handoff 不可用时返回 `ok=false` 与 `error_code=handoff_unavailable`，无 proposal、无落盘，普通 fake adapter 仍走原路径。`observed_ratio` 仅表示 input/context window 的截断比例，`threshold_ratio` 不表示已触发80%压缩。该 A/B 只覆盖离线定向夹具，不证明真实 Provider cache 迁移、真实 SVIP 成功率、长会话稳定性或跨进程恢复。
+
+### 2026-12-29　并行工程师首个终态能否进行增量对账
+
+定位　`harness/tools/web_chat/server.py` 的 engineer batch monitor 与 reconcile · `harness/src/oi_core/storage/engineer_batches.py` 的 SQLite 合并 · [定向回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　并行工程师批次中，首个 child 已完成时，旧 monitor 仍按整批等待。首个工程师完成后持久化结果仍是两个 child `running`，没有对账事件，已确认终态不能进入批次账本。
+- **原有认识**　把对账边界放在 batch 级别，认为要等兄弟一起提供结果才安全合并；未提交 child 的状态可以用本轮输入重建，因而没有要求按 `child_id` 维护增量提交和已落盘状态。
+- **新增认识**　monitor 必须按 `child_id` 增量提交。它只对已确认终态调用一次 `bridge.result` 并提交对应 child；首个 child 落账为 `completed` 时，兄弟保持 `running`，批次继续 `running`；第二个 child 完成后批次才变为 `completed`，两个 `bridge.result` 各消费一次。SQLite 合并对本次未提交的兄弟保留已落盘状态；全量恢复仍由上层显式传入缺失 `snapshot` 的 `needs_reconciliation`，不在下层猜测缺失状态。
+- **复用与位置取舍**　复用现有 monitor 的完成检测、`bridge.result` 消费、Goal 的 engineer-batch reconcile、SQLite `reconcile_engineer_batch` 和 `engineer_batch_reconciled` 事件。增量选择放在 monitor，因为它同时掌握 `child_id`、完成状态和结果消费；SQLite 只负责按 child 合并并保留未提交兄弟，Goal 只负责状态投影和事件发布。这样不把并行轮询复制到存储层，也不改变全量恢复的上层显式契约。
+- **A/B消融证据**　A 为旧路径：首个工程师完成时两个 child 仍为 `running`，且没有对账事件。B 为当前路径：首个 child 先为 `completed`，兄弟为 `running`，批次仍为 `running` 并产生对账事件；第二个 child 完成后批次为 `completed`，两个 `bridge.result` 各调用一次。聚焦回归为 `4 passed, 85 deselected`；全文件为 `89 passed, 45 subtests passed`；相关存储、Goal、工程师、子代理回归为 `135 passed, 23 subtests passed`。
+- **保留理由**　这是围绕已观察缺口的单因素修复：提交粒度从 batch 收紧到 child，既及时记录首个终态，又保留兄弟和批次的真实进行中状态；按 `child_id` 的一次性消费和 SQLite 的保留合并也避免重复消费与兄弟状态被覆盖。
+- **适用边界**　本条适用于有持久 `child_id`、由 monitor 观察并行工程师终态的批次；只有已确认且可投影的 child 才会增量对账，批次仍须等全部 child 终态后才能完成。缺失或无法安全确认的 `snapshot` 继续走上层显式 `needs_reconciliation`。
+- **未验证范围**　未验证超过两个 child、终态乱序或同时到达、重复回调、失败/取消/超时 child、进程崩溃重启时的提交交错、跨进程 SQLite 竞争、完整恢复编排以及真实网络请求下的批次稳定性。

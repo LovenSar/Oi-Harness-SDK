@@ -3619,7 +3619,7 @@ class GoalWebContractTests(unittest.TestCase):
                 if first is not None:
                     first.close()
 
-    def test_engineer_batch_monitor_waits_for_all_done_futures_before_reconcile(self):
+    def test_engineer_batch_monitor_reconciles_each_done_future_before_batch_completion(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
             first = self._bundle("batch-monitor-first", profile,
@@ -3655,32 +3655,82 @@ class GoalWebContractTests(unittest.TestCase):
                        and bridge.result_calls != [child_ids[0]]):
                     time.sleep(0.01)
                 self.assertEqual(bridge.result_calls, [child_ids[0]])
-                self.assertEqual(
-                    [record["child_id"] for record in bridge.snapshot()],
-                    [child_ids[0]],
-                )
-                batch = session.store.get_engineer_batch(started["batch_id"])
+
+                deadline = time.monotonic() + 1.0
+                batch = None
+                reconciled_event = None
+                while time.monotonic() < deadline:
+                    batch = session.store.get_engineer_batch(started["batch_id"])
+                    events = [
+                        event for event in session.hub.snapshot()
+                        if (event.get("kind") == "engineer_batch_reconciled"
+                            and event.get("batch_id") == started["batch_id"])
+                    ]
+                    if (
+                            batch is not None
+                            and batch["status"] == "running"
+                            and [child["status"] for child in batch["children"]]
+                            == ["completed", "running"]
+                            and events
+                    ):
+                        reconciled_event = events[-1]
+                        break
+                    time.sleep(0.01)
                 self.assertIsNotNone(batch)
                 self.assertEqual(batch["status"], "running")
-                self.assertFalse(any(
-                    event.get("kind") == "engineer_batch_reconciled"
-                    and event.get("batch_id") == started["batch_id"]
-                    for event in session.hub.snapshot()))
+                self.assertEqual(
+                    [(child["child_id"], child["status"])
+                     for child in batch["children"]],
+                    [(child_ids[0], "completed"),
+                     (child_ids[1], "running")],
+                )
+                self.assertIsNotNone(reconciled_event)
+                self.assertEqual(
+                    {
+                        "batch_id": reconciled_event["batch_id"],
+                        "status": reconciled_event["status"],
+                        "children": [
+                            (child["child_id"], child["status"])
+                            for child in reconciled_event["children"]
+                        ],
+                        "recovery_scope": reconciled_event["recovery_scope"],
+                        "session_id": reconciled_event["session_id"],
+                    },
+                    {
+                        "batch_id": started["batch_id"],
+                        "status": "running",
+                        "children": [
+                            (child_ids[0], "completed"),
+                            (child_ids[1], "running"),
+                        ],
+                        "recovery_scope": "metadata_discovery_only",
+                        "session_id": session.session_id,
+                    },
+                )
+                serialized = json.dumps(reconciled_event, ensure_ascii=False)
+                for secret in (
+                        "PROMPT_SECRET", "SUMMARY_SECRET", "TOOL_OUTPUT_SECRET",
+                        "TOKEN_SECRET", "CHILD_RUN_SECRET", '"run_id":',
+                ):
+                    self.assertNotIn(secret, serialized)
 
                 bridge.futures[1].done_state = True
                 deadline = time.monotonic() + 1.0
+                batch = session.store.get_engineer_batch(started["batch_id"])
                 while (time.monotonic() < deadline
                        and (batch is None or batch["status"] != "completed")):
                     time.sleep(0.01)
                     batch = session.store.get_engineer_batch(started["batch_id"])
                 self.assertIsNotNone(batch)
                 self.assertEqual(batch["status"], "completed")
+                self.assertEqual(
+                    [(child["child_id"], child["status"])
+                     for child in batch["children"]],
+                    [(child_ids[0], "completed"),
+                     (child_ids[1], "completed")],
+                )
                 self.assertEqual(bridge.result_calls.count(child_ids[0]), 1)
                 self.assertEqual(bridge.result_calls.count(child_ids[1]), 1)
-                self.assertTrue(any(
-                    event.get("kind") == "engineer_batch_reconciled"
-                    and event.get("batch_id") == started["batch_id"]
-                    for event in session.hub.snapshot()))
             finally:
                 session.close()
 

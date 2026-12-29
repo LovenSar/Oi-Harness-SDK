@@ -2157,7 +2157,7 @@ class ChatSession:
                              bridge: Any) -> None:
         """Reconcile completed children while their parent run is alive."""
         processed: set[str] = set()
-        reconcile_pending = False
+        reconcile_pending: set[str] = set()
         accepted_terminal_statuses = (
             frozenset(status.value for status in RunStatus)
             | (set(ENGINEER_CHILD_STATUSES) - {"running"})
@@ -2187,11 +2187,9 @@ class ChatSession:
                 result_method = getattr(bridge, "result", None)
                 if not callable(result_method):
                     return
-                round_confirmed = True
                 for future in futures:
                     child_id = str(getattr(future, "child_id", "") or "").strip()
                     if not child_id:
-                        round_confirmed = False
                         continue
                     if child_id in processed:
                         continue
@@ -2200,10 +2198,8 @@ class ChatSession:
                     except PermissionError:
                         return
                     except Exception:
-                        round_confirmed = False
                         continue
                     if not done:
-                        round_confirmed = False
                         continue
                     try:
                         result = result_method(child_id)
@@ -2212,21 +2208,18 @@ class ChatSession:
                     except Exception:
                         # Keep the child pending when the bridge cannot safely
                         # project its completed record yet.
-                        round_confirmed = False
                         continue
                     if not isinstance(result, (tuple, list)) or not result:
-                        round_confirmed = False
                         continue
                     result_status = result[0]
                     if (not isinstance(result_status, str)
                             or not result_status.strip()
                             or result_status == "running"
                             or result_status not in accepted_terminal_statuses):
-                        round_confirmed = False
                         continue
                     processed.add(child_id)
-                    reconcile_pending = True
-                if not reconcile_pending or not round_confirmed:
+                    reconcile_pending.add(child_id)
+                if not reconcile_pending:
                     continue
                 if not self._engineer_batch_monitor_ready(parent_run_id, bridge):
                     return
@@ -2234,7 +2227,7 @@ class ChatSession:
                     reconciled = self._goal_reconcile_engineer_batch({
                         "action": "reconcile_engineer_batch",
                         "batch_id": batch_id,
-                    })
+                    }, child_ids=set(reconcile_pending))
                 except PermissionError:
                     return
                 except Exception:
@@ -2245,7 +2238,7 @@ class ChatSession:
                             and reconciled.get("error_code") in stop_error_codes):
                         return
                     continue
-                reconcile_pending = False
+                reconcile_pending.clear()
                 try:
                     current = self.store.get_engineer_batch(batch_id)
                 except PermissionError:
@@ -2262,7 +2255,9 @@ class ChatSession:
                     self._engineer_batch_monitor_events.pop(batch_id, None)
                     self._engineer_batch_monitor_parent_runs.pop(batch_id, None)
 
-    def _goal_reconcile_engineer_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _goal_reconcile_engineer_batch(
+            self, payload: dict[str, Any], *,
+            child_ids: set[str] | None = None) -> dict[str, Any]:
         """Project current in-memory child statuses into one durable batch."""
         if set(payload) != {"action", "batch_id"}:
             return self._goal_error(
@@ -2272,6 +2267,9 @@ class ChatSession:
         batch_id = payload.get("batch_id")
         if not isinstance(batch_id, str) or not batch_id.strip():
             return self._goal_error("batch_id is required", "invalid_batch_id")
+        if child_ids is not None and not child_ids:
+            return self._goal_error(
+                "child_ids must not be empty", "invalid_batch_reconcile_request")
         if self.store is None:
             return self._goal_error(
                 "engineer batch reconciliation requires durable metadata",
@@ -2334,6 +2332,11 @@ class ChatSession:
                 and raw_status in ENGINEER_CHILD_STATUSES
                 else "needs_reconciliation"
             )
+        selected_child_ids = (
+            known_child_ids if child_ids is None
+            else {child_id for child_id in child_ids
+                  if child_id in known_child_ids}
+        )
         projected_children = [
             {
                 "child_id": child["child_id"],
@@ -2341,6 +2344,7 @@ class ChatSession:
                     child["child_id"], "needs_reconciliation"),
             }
             for child in stored_children
+            if child["child_id"] in selected_child_ids
         ]
         try:
             reconciled = self.store.reconcile_engineer_batch(
