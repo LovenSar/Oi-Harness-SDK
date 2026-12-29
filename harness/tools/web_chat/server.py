@@ -766,6 +766,7 @@ class ChatSession:
         self._engineer_batch_monitor_parent_runs: dict[str, str] = {}
         self.busy = False
         self.thread: threading.Thread | None = None
+        self._closing = False
         # The kernel checks this at every turn/tool boundary. A fresh event is
         # created per run so a previous stop cannot cancel the next message.
         self.cancel_event = threading.Event()
@@ -3257,7 +3258,7 @@ class ChatSession:
         if self.store is None:
             return False, "journal disabled"
         with self.lock:
-            if self.busy or self._goal is None:
+            if self._closing or self.busy or self._goal is None:
                 return False, "run could not start"
             svip_guard = self._publish_goal_svip_blocked()
             if svip_guard is not None:
@@ -3367,7 +3368,7 @@ class ChatSession:
     def _resume_context_handoff(self, prompt: str) -> None:
         """Start the target-model beat after a persisted handoff boundary."""
         with self.lock:
-            if self._goal is None:
+            if self._closing or self._goal is None:
                 return
         svip_guard = self._publish_goal_svip_blocked()
         if svip_guard is not None:
@@ -5166,7 +5167,9 @@ class ChatSession:
 
     def close(self) -> None:
         """Release the SQLite journal so the file can be moved or deleted."""
-        worker = self.thread
+        with self.lock:
+            self._closing = True
+            worker = self.thread
         if (worker is not None and worker.is_alive()
                 and worker is not threading.current_thread()):
             # ``busy`` can become false during the final Goal projection while

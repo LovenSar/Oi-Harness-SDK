@@ -6128,6 +6128,20 @@ class GoalWebContractTests(unittest.TestCase):
             self.assertFalse(closer.is_alive())
             self.assertIsNone(session.store)
 
+    def test_closing_session_does_not_start_context_handoff(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), use_journal=True,
+                                  defer_catalog=True)
+            try:
+                session._goal = {"goal_id": "goal-close", "status": "paused"}
+                session._closing = True
+                with patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    session._resume_context_handoff("continue handoff")
+                start.assert_not_called()
+            finally:
+                session.close()
+
 
 if __name__ == "__main__":
     unittest.main()
