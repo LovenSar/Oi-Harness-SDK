@@ -1535,8 +1535,49 @@ class ChatSession:
             if not result.bundles:
                 return self._goal_error("advisor returned no engineer bundle",
                                         "invalid_plan_result")
-            selected = result.bundles[0]
-            bundle_set = GoalContractBundleSet(tuple(result.bundles))
+            require_advisor_handoff = (
+                isinstance(self.adapter, OpenAIChatAdapter)
+                and isinstance(engineer_profile, PromptProfile)
+            )
+            planned_bundles = []
+            for bundle in result.bundles:
+                enriched = bundle
+                bridge = WebGoalTaskAdapter(
+                    self, goal_id=goal_id, prompt=objective,
+                    contract_bundle=bundle,
+                )
+                try:
+                    handoff = bridge.build_advisor_handoff(
+                        response_sha256=result.response_sha256,
+                        input_tokens=result.input_tokens,
+                        context_window_tokens=self.context_window,
+                    )
+                except Exception:
+                    handoff = None
+                if require_advisor_handoff and not isinstance(
+                        handoff, ContextHandoff):
+                    return self._goal_error(
+                        "advisor engineer handoff unavailable",
+                        "handoff_unavailable")
+                if isinstance(handoff, ContextHandoff):
+                    try:
+                        enriched = GoalContractBundle(
+                            bundle.intent_slice, bundle.engineer_envelope, handoff)
+                    except Exception:
+                        if require_advisor_handoff:
+                            return self._goal_error(
+                                "advisor engineer handoff unavailable",
+                                "handoff_unavailable")
+                        enriched = bundle
+                    if (require_advisor_handoff
+                            and not isinstance(enriched.context_handoff,
+                                               ContextHandoff)):
+                        return self._goal_error(
+                            "advisor engineer handoff unavailable",
+                            "handoff_unavailable")
+                planned_bundles.append(enriched)
+            selected = planned_bundles[0]
+            bundle_set = GoalContractBundleSet(tuple(planned_bundles))
             self._goal_proposal = {
                 "proposal_id": uuid4().hex,
                 "session_id": self.session_id,
@@ -1548,7 +1589,7 @@ class ChatSession:
                 "handoff_id": selected.handoff_id,
                 "response_sha256": result.response_sha256,
                 "status": "pending",
-                "bundles": [bundle.to_dict() for bundle in result.bundles],
+                "bundles": [bundle.to_dict() for bundle in planned_bundles],
                 "bundle_set_hash": bundle_set.bundle_set_hash,
             }
             with self.lock:
@@ -1572,6 +1613,11 @@ class ChatSession:
                     "proposal bundle persistence could not be verified",
                     "proposal_unavailable")
         safe = result.to_dict()
+        if result.accepted and self._goal_proposal is not None:
+            safe["bundles"] = [
+                bundle.engineer_projection()
+                for bundle in planned_bundles
+            ]
         response = {
             "ok": bool(result.accepted),
             "status": "needs_review" if result.accepted else "blocked",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from typing import Any, Mapping
@@ -171,6 +172,37 @@ class WebGoalTaskAdapter:
         envelope = getattr(bundle, "engineer_envelope", None)
         return getattr(envelope, "prompt_profile", None)
 
+    @staticmethod
+    def _build_context_handoff(
+            *, handoff_id: str, source_provider: str, source_model_id: str,
+            target_provider: str, target_model_id: str, source_generation: int,
+            sparse_intent_hash: str, context_digest_sha256: str,
+            handoff_mode: str, cache_handle: str = "",
+            cached_input_tokens: int = 0, uncached_input_tokens: int = 0,
+            context_window_tokens: int = 1, observed_ratio: float = 1.0,
+            threshold_ratio: float = 0.8, reason: str = "",
+            context_digest_text: str = "") -> ContextHandoff:
+        """Construct one provider-neutral handoff through the shared contract."""
+        return ContextHandoff(
+            handoff_id=handoff_id,
+            source_provider=source_provider,
+            source_model_id=source_model_id,
+            target_provider=target_provider,
+            target_model_id=target_model_id,
+            source_generation=source_generation,
+            sparse_intent_hash=sparse_intent_hash,
+            context_digest_sha256=context_digest_sha256,
+            handoff_mode=handoff_mode,
+            cache_handle=cache_handle,
+            cached_input_tokens=cached_input_tokens,
+            uncached_input_tokens=uncached_input_tokens,
+            context_window_tokens=context_window_tokens,
+            observed_ratio=observed_ratio,
+            threshold_ratio=threshold_ratio,
+            reason=reason,
+            context_digest_text=context_digest_text,
+        )
+
     def seed_context_handoff(
             self, *, context_digest_sha256: str, context_digest_text: str,
             trigger_tokens: int, context_window_tokens: int,
@@ -197,7 +229,7 @@ class WebGoalTaskAdapter:
             f"{bundle.intent_hash}:{context_digest_sha256}:{beat_count}:"
             f"{provider_id}:{source_model}:{target_model}".encode("utf-8")
         ).hexdigest()[:32]
-        return ContextHandoff(
+        return self._build_context_handoff(
             handoff_id=handoff_id,
             source_provider=provider_id,
             source_model_id=source_model,
@@ -216,6 +248,90 @@ class WebGoalTaskAdapter:
             reason="runtime context_compacted threshold reached",
             context_digest_text=context_digest_text,
         )
+
+    def build_advisor_handoff(
+            self, *, response_sha256: str, input_tokens: int | None = None,
+            context_window_tokens: int | None = None) -> ContextHandoff | None:
+        """Build the first sparse handoff after an accepted advisor plan.
+
+        The response digest is retained as metadata only.  No advisor response
+        text or provider cache handle enters the Goal contract.
+        """
+        bundle = self.contract_bundle
+        profile = self._engineer_prompt_profile()
+        parent = getattr(self.session, "adapter", None)
+        if (not isinstance(bundle, GoalContractBundle)
+                or not isinstance(profile, PromptProfile)
+                or "goal_engineer" not in profile.task_types
+                or not isinstance(parent, OpenAIChatAdapter)):
+            return None
+        if (not isinstance(response_sha256, str)
+                or len(response_sha256) != 64
+                or any(char not in "0123456789abcdef" for char in response_sha256)):
+            return None
+        if type(input_tokens) is not int or input_tokens <= 0:
+            return None
+        if context_window_tokens is None:
+            context_window_tokens = getattr(self.session, "context_window", None)
+        if type(context_window_tokens) is not int or context_window_tokens <= 0:
+            return None
+        try:
+            source_model = str(getattr(parent, "model", "") or "").strip()
+            target_model = self._target_model_id()
+            provider_id = self._active_provider_id()
+        except Exception:
+            return None
+        if not source_model or not target_model or not provider_id:
+            return None
+        observed_ratio = min(
+            1.0,
+            max(float(input_tokens) / context_window_tokens,
+                1.0 / context_window_tokens),
+        )
+        threshold_ratio = min(0.8, observed_ratio)
+        manifest = "[ADVISOR ENGINEER HANDOFF] " + json.dumps(
+            {
+                "envelope_hash": bundle.envelope_hash,
+                "generation": bundle.intent_slice.generation,
+                "intent_hash": bundle.intent_hash,
+                "response_sha256": response_sha256,
+                "step_id": bundle.intent_slice.step_id,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        manifest_bytes = manifest.encode("utf-8")
+        if len(manifest_bytes) >= 4096:
+            return None
+        context_digest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        handoff_id = hashlib.sha256(
+            f"{bundle.intent_hash}:{response_sha256}:"
+            f"{bundle.intent_slice.generation}:{provider_id}:{source_model}:"
+            f"{provider_id}:{target_model}".encode("utf-8")
+        ).hexdigest()[:32]
+        try:
+            return self._build_context_handoff(
+                handoff_id=handoff_id,
+                source_provider=provider_id,
+                source_model_id=source_model,
+                target_provider=provider_id,
+                target_model_id=target_model,
+                source_generation=bundle.intent_slice.generation,
+                sparse_intent_hash=bundle.intent_hash,
+                context_digest_sha256=context_digest_sha256,
+                handoff_mode="sparse_projection",
+                cache_handle="",
+                cached_input_tokens=0,
+                uncached_input_tokens=input_tokens,
+                context_window_tokens=context_window_tokens,
+                observed_ratio=observed_ratio,
+                threshold_ratio=threshold_ratio,
+                reason="advisor plan accepted engineer handoff",
+                context_digest_text=manifest,
+            )
+        except Exception:
+            return None
 
     def _resolve_engineer_template(self, profile: Any,
                                    runtime_adapter: Any) -> str:

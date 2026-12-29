@@ -2682,6 +2682,9 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(
                     session._goal_proposal["bundles"][0]["engineer_envelope"]
                     ["prompt_profile"]["prompt_id"], engineer_profile.prompt_id)
+                self.assertEqual(session._goal_proposal["handoff_id"], "")
+                self.assertIsNone(
+                    session._goal_proposal["bundles"][0]["context_handoff"])
                 template = get_builtin_prompt_profile_registry().resolve(profile)
                 self.assertTrue(adapter.last_messages[0]["content"].startswith(
                     template + "\n"))
@@ -2689,6 +2692,210 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertIsNone(adapter.last_context.response_format)
                 self.assertFalse(session.busy)
                 self.assertIsNone(session.goal_snapshot()["goal"])
+            finally:
+                session.close()
+
+    def test_goal_plan_accepted_binds_advisor_handoff_and_safe_sse_projection(self):
+        with TemporaryDirectory() as tmp:
+            adapter = OpenAIChatAdapter(
+                base_url="https://openai.example/v1",
+                model="deepseek-v4.1-flash-1214",
+                api_key="",
+                stream=False,
+            )
+            response = _AdvisorFakeModel().complete_with_context([], None)
+            adapter.complete_with_context = lambda messages, request_context: response
+            advisor = self._advisor_profile(adapter.model)
+            engineer = self._engineer_profile()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=advisor, engineer_prompt_profile=engineer,
+                context_window=2048, defer_catalog=True,
+            )
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            cursor = session.hub.cursor()
+            try:
+                status, planned = _post(base, "/api/goal", {
+                    "action": "plan",
+                    "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64,
+                    "generation": 1,
+                    "objective": "拆分一个授权文件闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(planned["ok"])
+                proposal = planned["proposal"]
+                persisted_bundle = session._goal_proposal["bundles"][0]
+                handoff = persisted_bundle["context_handoff"]
+                response_digest = hashlib.sha256(
+                    response.text.encode("utf-8")).hexdigest()
+                self.assertIsInstance(handoff, dict)
+                self.assertEqual(handoff["handoff_id"], proposal["handoff_id"])
+                self.assertEqual(
+                    handoff["source_provider"], str(session._bound_provider.id))
+                self.assertEqual(
+                    handoff["target_provider"], str(session._bound_provider.id))
+                self.assertEqual(handoff["source_model_id"], adapter.model)
+                self.assertEqual(handoff["target_model_id"], engineer.model_id)
+                self.assertEqual(
+                    handoff["source_generation"],
+                    persisted_bundle["intent_slice"]["generation"],
+                )
+                self.assertEqual(
+                    handoff["sparse_intent_hash"],
+                    persisted_bundle["intent_slice"]["intent_hash"],
+                )
+                manifest = handoff["context_digest_text"]
+                self.assertTrue(manifest)
+                self.assertLess(len(manifest.encode("utf-8")), 4096)
+                self.assertTrue(manifest.startswith(
+                    "[ADVISOR ENGINEER HANDOFF] "))
+                manifest_payload = json.loads(manifest.split("] ", 1)[1])
+                self.assertTrue({
+                    "intent_hash", "envelope_hash", "generation", "step_id",
+                    "response_sha256",
+                }.issubset(manifest_payload))
+                self.assertEqual(
+                    manifest_payload["intent_hash"],
+                    persisted_bundle["intent_slice"]["intent_hash"],
+                )
+                self.assertEqual(
+                    manifest_payload["envelope_hash"],
+                    persisted_bundle["engineer_envelope"]["envelope_hash"],
+                )
+                self.assertEqual(
+                    manifest_payload["generation"],
+                    persisted_bundle["intent_slice"]["generation"],
+                )
+                self.assertEqual(
+                    manifest_payload["step_id"],
+                    persisted_bundle["intent_slice"]["step_id"],
+                )
+                self.assertEqual(manifest_payload["response_sha256"], response_digest)
+                self.assertEqual(
+                    handoff["context_digest_sha256"],
+                    hashlib.sha256(manifest.encode("utf-8")).hexdigest(),
+                )
+                self.assertEqual(handoff["uncached_input_tokens"], response.input_tokens)
+                self.assertEqual(handoff["context_window_tokens"], 2048)
+                self.assertGreater(handoff["observed_ratio"], 0)
+                self.assertLessEqual(handoff["observed_ratio"], 1)
+                self.assertGreater(handoff["threshold_ratio"], 0)
+                self.assertLessEqual(handoff["threshold_ratio"], 1)
+                self.assertEqual(
+                    handoff["threshold_ratio"],
+                    min(0.8, handoff["observed_ratio"]),
+                )
+                self.assertGreaterEqual(
+                    handoff["observed_ratio"], handoff["threshold_ratio"])
+                self.assertEqual(handoff["handoff_mode"], "sparse_projection")
+                self.assertEqual(handoff["cache_handle"], "")
+                self.assertEqual(handoff["reason"],
+                                 "advisor plan accepted engineer handoff")
+                self.assertEqual(
+                    planned["plan"]["bundles"][0]["handoff"]["handoff_mode"],
+                    "sparse_projection",
+                )
+                raw_response = response.text
+                self.assertNotIn(raw_response, json.dumps(planned, ensure_ascii=False))
+
+                sse_response = urllib.request.urlopen(
+                    base + "/api/goal/events?cursor="
+                    + urllib.parse.quote(cursor), timeout=5)
+                try:
+                    sse_event = _read_sse_event(sse_response)
+                finally:
+                    sse_response.close()
+                self.assertEqual(sse_event["kind"], "goal_plan_proposed")
+                self.assertNotIn(raw_response,
+                                 json.dumps(sse_event, ensure_ascii=False))
+
+                approved = session.goal_action({
+                    "action": "approve_plan", **proposal,
+                })
+                self.assertTrue(approved["ok"])
+                self.assertEqual(session.goal_contract_bundle.handoff_id,
+                                 handoff["handoff_id"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                session.close()
+
+            reopened = ChatSession(
+                Path(tmp), adapter=OpenAIChatAdapter(
+                    base_url="https://openai.example/v1",
+                    model="deepseek-v4.1-flash-1214", api_key="", stream=False),
+                executor=_FakeExecutor(), prompt_profile=advisor,
+                engineer_prompt_profile=engineer, context_window=2048,
+                defer_catalog=True,
+            )
+            try:
+                self.assertEqual(reopened._goal_proposal["status"], "approved")
+                self.assertEqual(reopened.goal_contract_bundle.handoff_id,
+                                 handoff["handoff_id"])
+                self.assertEqual(
+                    reopened.goal_contract_bundle_set.bundles[0].handoff_id,
+                    handoff["handoff_id"],
+                )
+                with patch.object(reopened, "_start_durable_goal",
+                                  return_value=(True, "")):
+                    started = reopened.goal_action({
+                        "action": "start",
+                        "proposal_id": proposal["proposal_id"],
+                    })
+                self.assertTrue(started["ok"])
+                self.assertEqual(started["goal"]["handoff_id"], handoff["handoff_id"])
+            finally:
+                reopened.close()
+
+    def test_goal_plan_openai_handoff_failure_blocks_without_proposal(self):
+        with TemporaryDirectory() as tmp:
+            adapter = OpenAIChatAdapter(
+                base_url="https://openai.example/v1",
+                model="deepseek-v4.1-flash-1214",
+                api_key="",
+                stream=False,
+            )
+            accepted = _AdvisorFakeModel().complete_with_context([], None)
+            response = ModelResponse(
+                text=accepted.text,
+                finish_reason=accepted.finish_reason,
+                input_tokens=None,
+                output_tokens=accepted.output_tokens,
+            )
+            adapter.complete_with_context = lambda messages, request_context: response
+            advisor = self._advisor_profile(adapter.model)
+            engineer = self._engineer_profile()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=advisor, engineer_prompt_profile=engineer,
+                context_window=2048, defer_catalog=True,
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan",
+                    "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64,
+                    "generation": 1,
+                    "objective": "拆分一个授权文件闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "handoff_unavailable")
+                self.assertNotIn("proposal", result)
+                self.assertIsNone(session._goal_proposal)
             finally:
                 session.close()
 
@@ -2807,7 +3014,7 @@ class GoalWebContractTests(unittest.TestCase):
                 }],
             }, ensure_ascii=False)
             adapter.complete_with_context = lambda messages, context: ModelResponse(
-                text=plan_response, finish_reason="stop")
+                text=plan_response, input_tokens=10, finish_reason="stop")
             advisor = get_builtin_prompt_profile("model_prompt.deepseek.structured")
             engineer = get_builtin_prompt_profile(
                 "model_prompt.astra.authorization_first")
