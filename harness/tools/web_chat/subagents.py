@@ -718,16 +718,24 @@ class WebSubagentBridge:
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
         attempt_quotas: tuple[int | None, ...]
-        if type(max_request_attempts) is int and len(items) > 1:
+        if len(items) > 1:
             available_attempts = self._budget.attempts_remaining
-            batch_attempts = max_request_attempts
-            if type(available_attempts) is int:
-                batch_attempts = min(batch_attempts, available_attempts)
-            base, remainder = divmod(batch_attempts, len(items))
-            attempt_quotas = tuple(
-                base + 1 if index < remainder else base
-                for index in range(len(items))
-            )
+            if type(max_request_attempts) is int:
+                batch_attempts = max_request_attempts * len(items)
+            elif type(available_attempts) is int:
+                batch_attempts = available_attempts
+            else:
+                batch_attempts = None
+            if type(batch_attempts) is int:
+                if type(available_attempts) is int:
+                    batch_attempts = min(batch_attempts, available_attempts)
+                base, remainder = divmod(batch_attempts, len(items))
+                attempt_quotas = tuple(
+                    base + 1 if index < remainder else base
+                    for index in range(len(items))
+                )
+            else:
+                attempt_quotas = (None,) * len(items)
         else:
             attempt_quotas = (max_request_attempts,) * len(items)
         quotas: tuple[int | None, ...]
