@@ -2927,3 +2927,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　任务CAS成功时，同一SQLite事务同时写入Goal快照、代次、修订号和SHA-256。恢复时若快照比JSON更新，或JSON损坏，则从快照恢复并重建JSON投影；旧的pending对账路径继续保留，用于任务提交之前的崩溃窗口和旧库兼容。
 - **A/B证据**　A为原路径，任务已提交但JSON损坏时恢复只能依赖sidecar，无法读取事务配对状态。B为当前路径，硬杀后SQLite同时保留`completed`任务和`completed` Goal快照，故意破坏`goal.json`后新进程仍能无模型重跑恢复并修复投影。`test_goal_durable.py`、`test_task_driver.py`和`test_goal.py`合计188项通过、4个子测试通过。
 - **适用边界与未验证范围**　当前保证的是SQLite内部的Goal/task逻辑原子配对，`goal.json`仍是可重建投影，不能宣称外部JSON文件与SQLite具备物理跨文件事务。尚未覆盖快照与JSON同修订号但内容不一致时的专门冲突策略，也未声称Provider缓存或跨设备文件系统具备同样的原子性。
+
+### 2026-12-30　真实SVIP下Goal快照与接管恢复五次复核
+
+定位　`_temp/real-svip-goal-snapshot-repeat/summary.json` · `_temp/real-goal-snapshot-1/`至`-5/`的SQLite Journal · `real_svip_durable_handoff_env_astra.py`派生夹具
+
+- **实验条件**　固定同一SVIP入口、同一DeepSeek首代、同一Astra接管模型、同一授权文件、同一输入和3,000 Token上下文窗口，重复5次。只额外读取`goal_snapshots`表，不改变模型输入和运行预算。
+- **实测结果**　5/5次均在SQLite中生成`completed` Goal快照，generation均为2，最终`goal-state.json`也为`completed`。五次都保留了原始Journal和快照哈希，汇总位于`_temp/real-svip-goal-snapshot-repeat/summary.json`。
+- **异常边界**　其中2次首轮自动接管结果曾短暂返回`needs_reconciliation`，随后同一Journal内恢复为`completed/verified`。这说明快照恢复可以收敛，但首轮控制面结果仍有瞬态不稳定，不能把该批次表述为5/5无波动完成。
+- **结论**　真实SVIP下，SQLite快照路径没有阻断DeepSeek到Astra的接管，且最终状态可由快照与投影共同复核。该批次不证明Provider KV Cache迁移，也不覆盖跨设备文件系统或网络断线恢复。
