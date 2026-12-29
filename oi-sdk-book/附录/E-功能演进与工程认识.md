@@ -2119,3 +2119,11 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 结果**　A 为旧路径：合法 `accepted` 状态不变，但证据集合包含前缀相关引用。B 为当前精确投影：只保留 `rubric.required_evidence` 明确要求的原样引用，以及 `evidence_ref_satisfies(required, available)` 为真的原样 `required` 引用。
 - **custom verifier 旁路**　经过 contract bundle 时，`GoalDecision` 也复用 `BinaryGrade` 的精确证据投影，避免伪造引用进入 Goal 状态。
 - **适用边界**　本次不认证 `BinaryScore` 来源，也不改变 score 状态机；只收紧 Goal bridge 的证据投影。
+
+### 2026-12-29　真实SVIP复验精确证据投影
+
+- **原始问题**　代码修补后需要用同一只读任务和同一模型重新验证，不能把离线伪造前缀用例的通过当成真实闭环完成。
+- **真实批次**　`_temp/real-svip-evidence-contract-20261229-012455/summary.normalized.json` 使用 `deepseek-v4.1-flash-1214` 顾问和既有 Fable 工程师档案运行5次。顾问计划接受5/5，工程师启动5/5，Goal完成4/5，BinaryGrade接受4/5，工具事件4/5；第4次停在 `paused/awaiting_verification`，没有 grade，仍按未完成计数。5次 usage 均完整，墙钟为27.406～51.333秒，平均38.016秒；这些数字只描述本批，不外推为通用性能收益。
+- **证据结果**　4次完成运行的 Goal 状态只保留 `path_allowlist`、`tool_success` 和按任务出现的 `tool_output_sha256` 基名，没有把工具调用号或伪造后缀写入 `GoalDecision.evidence_refs`。原始日志和事件文件保持脱敏，未记录凭据或供应商正文。
+- **A/B 消融**　A 为修补前批次 `_temp/real-svip-evidence-contract-20261229-005152`，Goal 状态含中间级与完整调用引用；B 为当前修补后的批次，离线 forged-prefix 回归和真实4次 accepted 状态均只保留受控原样引用。B 没有改变 `awaiting_verification` 的失败边界，也没有把5次写成5次成功。
+- **适用边界**　本批仍只覆盖一个只读文件任务、一个顾问档案和一个工程师档案；未验证 BinaryScore 来源认证、外部 verifier、写工具、多步 Goal、Provider 内部 KV cache、跨进程恢复或长会话稳定性。
