@@ -2667,10 +2667,10 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 定位　`harness/tools/web_chat/subagents.py` 的 `WebSubagentBridge.start_engineers` · `harness/verification/tests/test_web_chat_subagent_async.py`
 
 - **原始问题**　真实SVIP并行夹具中，父级`max_attempts=2`时第一个工程师预留两次尝试，第二个工程师在发出模型请求前以`budget_exceeded`结束。现有批量路径只平均分配Token，没有平均分配尝试额度。
-- **设计决策**　复用现有Token quota的输入顺序均分方式，在Web控制面把有限整数`max_request_attempts`视为本批次总额度，先按父级`attempts_remaining`裁剪，再均分给各工程师。预算2分成1、1，预算3分成2、1，`None`、单工程师和0保持原语义。不改`RequestAttemptBudget`或底层调度器，避免重复建立预算账本。
+- **初版设计决策（已修正）**　复用现有Token quota的输入顺序均分方式，曾在Web控制面把有限整数`max_request_attempts`视为本批次总额度。后续真实复测发现这会把父级预算8错误分成1、1，现行设计已改为保留每个工程师的请求上限，再受父级总余额约束。不改`RequestAttemptBudget`或底层调度器，避免重复建立预算账本。
 - **A/B消融证据**　A为修复前真实夹具，父级预算2下一个工程师完成，另一个零次请求失败。B为当前离线夹具，同一批次预算2请求与实际子预算均为1、1，两个子任务完成；预算3按2、1分配；请求8但父级仅剩2时仍按1、1分配。定向`test_web_chat_subagent_async.py`为16项通过，Goal批次回归为23项通过、21个子测试通过，`arch_guard.py --json`和`git diff --check`通过。
 - **保留理由**　改动只位于已拥有完整批次信息的Web控制面，底层原子预留和并发安全继续复用。均分父级剩余额度能消除并行子任务之间的隐式饥饿，同时不改变未设置批次预算的既有调用。
-- **适用边界与未验证范围**　本次尚未用修复后的代码重新跑父级`max_attempts=2`的真实SVIP批次，现有真实成功证据仍来自预算8组。大于两个工程师、写工具冲突、跨进程恢复和Provider缓存复用仍未验证。
+- **历史适用边界**　该条目记录初版补丁提交时的证据边界。后续已补测父级`max_attempts=2`、预算8和无限尝试预算，并在后续条目中记录结果。大于两个工程师、写工具冲突、跨进程恢复和Provider缓存复用仍未验证。
 - **修复后真实SVIP验证**　`_temp/real-svip-parallel-engineers-budget2-fixed-20261230-021731/summary.json` 使用父级`max_attempts=2`、每个工程师请求上限2但批次切分为1、1。两个 child 都各实际发起1次模型请求并各调用1次只读工具，未再出现第二个 child 零请求的预算饥饿；最终两者均因单次尝试额度耗尽返回`budget_exceeded`。这证明本补丁修复了额度分配，不证明一次尝试足以完成真实复杂任务。
 
 - **语义修正**　初版补丁把max_request_attempts误按批次总额度处理，导致父级预算8时每个工程师只得到1次。随后离线回归和真实SVIP复测暴露该问题，现改为保留每子上限后再受父级总余额约束。
