@@ -503,6 +503,26 @@ class _GoalTaskBridge(TaskAdapter):
             self.max_beats,
         )
 
+    def commit_task_turn(self, task_id: str, expected_generation: int,
+                         status: str, checkpoint_ref: str) -> bool:
+        """Pair the task CAS with the prepared Goal snapshot when supported."""
+        # 保留测试夹具和故障注入对实例级 commit_task_turn 替身的观察能力。
+        if "commit_task_turn" in vars(self.runner.store):
+            return bool(self.runner.store.commit_task_turn(
+                task_id, expected_generation, status, checkpoint_ref,
+            ))
+        pending = self.controller._require_state().pending_task_commit
+        commit = getattr(self.runner.store,
+                         "commit_task_turn_with_goal_snapshot", None)
+        if callable(commit) and isinstance(pending, Mapping):
+            return bool(commit(
+                task_id, expected_generation, status, checkpoint_ref,
+                pending["desired_state"],
+            ))
+        return bool(self.runner.store.commit_task_turn(
+            task_id, expected_generation, status, checkpoint_ref,
+        ))
+
 
 class DurableGoalRunner:
     """在 Goal JSON 快照和 TaskDriver 任务账本之间做最小编排。"""
@@ -1553,6 +1573,27 @@ class DurableGoalRunner:
             "status": "failed",
         })
 
+    def _load_state_with_snapshot(self) -> None:
+        """Prefer a newer transactionally paired snapshot after a crash."""
+        snapshot = getattr(self.store, "get_goal_snapshot", lambda _task_id: None)(
+            self.task_id)
+        if snapshot is None:
+            self.controller.load_state()
+            return
+        try:
+            disk_state = self.controller.load_state()
+        except ValueError:
+            disk_state = None
+        snapshot_state = GoalState.from_dict(snapshot["state"])
+        if snapshot_state.goal_id != self.controller.spec.goal_id:
+            raise ValueError("goal snapshot does not match controller spec")
+        if (disk_state is None
+                or snapshot_state.revision > disk_state.revision):
+            self.controller._state = snapshot_state
+            # Repair the sidecar projection. A later transactional commit will
+            # advance the SQLite snapshot revision again.
+            self.controller._replace_state_projection()
+
     def run(self, max_beats: int | None = None, *,
             resume: bool = True) -> dict[str, Any]:
         """运行若干个单 beat TaskDriver 调用，直到 Goal 达到边界或停止。"""
@@ -1583,7 +1624,7 @@ class DurableGoalRunner:
             _check_counter("max_beats", max_beats)
         limit = self.controller.spec.max_beats if max_beats is None else max_beats
         if resume:
-            self.controller.load_state()
+            self._load_state_with_snapshot()
         else:
             self.controller._require_state()
         state = self.controller._require_state()

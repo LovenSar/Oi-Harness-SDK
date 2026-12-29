@@ -286,6 +286,14 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 )""",
                 """CREATE INDEX IF NOT EXISTS tasks_by_session
                     ON tasks(session_id, created_at)""",
+                """CREATE TABLE IF NOT EXISTS goal_snapshots (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+                    generation INTEGER NOT NULL,
+                    revision INTEGER NOT NULL,
+                    state_json TEXT NOT NULL,
+                    state_sha256 TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )""",
                 # D3：结果已应用的物化标记（按 run）。惰性 IF NOT EXISTS 建表，
                 # 不升 SCHEMA_VERSION：纯追加缓存，不改既有表列，旧库打开时幂等补建。
                 """CREATE TABLE IF NOT EXISTS run_domain_results_applied (

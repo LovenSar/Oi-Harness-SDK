@@ -2212,6 +2212,9 @@ def test_hard_process_exit_after_task_commit_recovers_in_new_process(
     pre_resume_store = SQLiteRuntimeStore(db_path)
     try:
         assert pre_resume_store.get_task("task-1")["status"] == "completed"
+        snapshot = pre_resume_store.get_goal_snapshot("task-1")
+        assert snapshot is not None
+        assert snapshot["state"]["status"] == "completed"
     finally:
         pre_resume_store.close()
 
@@ -2237,6 +2240,36 @@ def test_hard_process_exit_after_task_commit_recovers_in_new_process(
         "first_build_count": 0,
         "second_build_count": 0,
     }
+
+
+def test_goal_snapshot_repairs_corrupt_json_after_task_commit_crash(
+        tmp_path: Path):
+    """The SQLite pair remains recoverable when the JSON projection is corrupt."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_after_task_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+    assert crash.exitcode == 17
+
+    (tmp_path / "goal.json").write_text("{corrupt", encoding="utf-8")
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_subprocess_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+    assert resumed.exitcode == 0
+    evidence = output_queue.get(timeout=5)
+    assert evidence["status"] == "completed"
+    assert evidence["goal_status"] == "completed"
+    assert evidence["task_status"] == "completed"
+    repaired = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert repaired["status"] == "completed"
 
 
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(

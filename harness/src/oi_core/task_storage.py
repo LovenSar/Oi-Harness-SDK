@@ -6,6 +6,8 @@ write and therefore cannot overwrite a newer state.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import time
 from typing import Any, Mapping
@@ -139,6 +141,76 @@ class TaskStorageMixin:
                 "WHERE id=? AND generation=?",
                 (status, checkpoint_ref, now, task_id, expected_generation))
             return cursor.rowcount == 1
+
+    def commit_task_turn_with_goal_snapshot(
+            self, task_id: str, expected_generation: int, status: str,
+            checkpoint_ref: str, goal_state: Mapping[str, Any]) -> bool:
+        """Commit task status and its Goal snapshot in one SQLite transaction.
+
+        ``goal.json`` remains a projection file. The snapshot is the durable
+        recovery source for the logical Goal/task pair after a crash between
+        SQLite commit and projection refresh.
+        """
+        self._require_identifier("task_id", task_id)
+        if type(expected_generation) is not int or expected_generation < 1:
+            raise RuntimeStoreError("expected generation must be a positive integer")
+        if status not in TASK_STATUSES:
+            raise RuntimeStoreError("task status is not supported")
+        if not isinstance(checkpoint_ref, str):
+            raise RuntimeStoreError("task checkpoint reference must be text")
+        if not isinstance(goal_state, Mapping):
+            raise RuntimeStoreError("goal state snapshot must be an object")
+        state_json = encode_json(dict(goal_state))
+        state_sha256 = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
+        now = time.time()
+        with self._transaction() as db:
+            cursor = db.execute(
+                "UPDATE tasks SET status=?,checkpoint_ref=?,updated_at=? "
+                "WHERE id=? AND generation=?",
+                (status, checkpoint_ref, now, task_id, expected_generation),
+            )
+            if cursor.rowcount != 1:
+                return False
+            db.execute(
+                "INSERT INTO goal_snapshots "
+                "(task_id,generation,revision,state_json,state_sha256,updated_at) "
+                "VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(task_id) DO UPDATE SET generation=excluded.generation, "
+                "revision=excluded.revision,state_json=excluded.state_json, "
+                "state_sha256=excluded.state_sha256,updated_at=excluded.updated_at",
+                (task_id, expected_generation,
+                 int(goal_state.get("revision", 0)), state_json,
+                 state_sha256, now),
+            )
+        return True
+
+    def get_goal_snapshot(self, task_id: str) -> dict[str, Any] | None:
+        """Read the transactionally paired Goal snapshot for one task."""
+        self._require_identifier("task_id", task_id)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT generation,revision,state_json,state_sha256,updated_at "
+                "FROM goal_snapshots WHERE task_id=?", (task_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        state_json = row["state_json"]
+        if hashlib.sha256(state_json.encode("utf-8")).hexdigest() != row["state_sha256"]:
+            raise RuntimeStoreError("goal snapshot hash mismatch")
+        try:
+            state = json.loads(state_json)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeStoreError("goal snapshot is not valid JSON") from exc
+        if not isinstance(state, dict):
+            raise RuntimeStoreError("goal snapshot must be a JSON object")
+        return {
+            "task_id": task_id,
+            "generation": row["generation"],
+            "revision": row["revision"],
+            "state": state,
+            "state_sha256": row["state_sha256"],
+            "updated_at": row["updated_at"],
+        }
 
     def list_task_runs(self, task_id: str) -> list[dict[str, Any]]:
         """Return the turn runs linked to one task in startup order."""

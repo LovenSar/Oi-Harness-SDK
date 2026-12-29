@@ -972,6 +972,25 @@ class GoalController:
                 # 失败时保留临时文件，避免在控制器代码中直接删除用户文件。
                 raise
 
+    def _replace_state_projection(self) -> None:
+        """Rewrite the JSON projection without trusting its current contents."""
+        state = self._require_state()
+        parent = self.state_path.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        with _sidecar_lock(self._lock_path()):
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=f".{self.state_path.name}.", suffix=".tmp", dir=str(parent)
+            )
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    json.dump(state.to_dict(), handle, ensure_ascii=False,
+                              separators=(",", ":"))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_name, self.state_path)
+            except Exception:
+                raise
+
     def _require_state(self) -> GoalState:
         if self._state is None:
             self._state = self._new_state()

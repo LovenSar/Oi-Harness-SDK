@@ -269,8 +269,8 @@ class TaskDriver:
                         task["checkpoint_ref"],
                     ),
                 )
-                committed = self.store.commit_task_turn(
-                    task_id, generation, blocked, task["checkpoint_ref"])
+                committed = self._commit_task_turn(
+                    adapter, task_id, generation, blocked, task["checkpoint_ref"])
                 outcome = blocked if committed else "taken_over"
                 diagnostics.emit(
                     "task_work_unit", outcome=outcome,
@@ -313,8 +313,8 @@ class TaskDriver:
                     decision = self._before_task_commit(
                         adapter, task_id, generation, decision
                     )
-                    committed = self.store.commit_task_turn(
-                        task_id, generation, "cancelled", final_ref)
+                    committed = self._commit_task_turn(
+                        adapter, task_id, generation, "cancelled", final_ref)
                     finished = "cancelled" if committed else "taken_over"
                     diagnostics.emit(
                         "task_work_unit", outcome=finished,
@@ -360,8 +360,8 @@ class TaskDriver:
                 decision = self._before_task_commit(
                     adapter, task_id, generation, decision
                 )
-                committed = self.store.commit_task_turn(
-                    task_id, generation, decision.task_status,
+                committed = self._commit_task_turn(
+                    adapter, task_id, generation, decision.task_status,
                     decision.checkpoint_ref)
                 if not committed:
                     # A newer generation owns the task; this stale worker must not
@@ -435,6 +435,17 @@ class TaskDriver:
             if isinstance(replacement, TurnDecision):
                 return replacement
         return decision
+
+    def _commit_task_turn(self, adapter: Any, task_id: str,
+                          generation: int, status: str,
+                          checkpoint_ref: str) -> bool:
+        hook = getattr(adapter, "commit_task_turn", None)
+        if callable(hook):
+            result = hook(task_id, generation, status, checkpoint_ref)
+            if isinstance(result, bool):
+                return result
+        return self.store.commit_task_turn(
+            task_id, generation, status, checkpoint_ref)
 
     @staticmethod
     def _before_runtime_start(adapter: Any, task_id: str,

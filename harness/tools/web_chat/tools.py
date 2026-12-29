@@ -340,7 +340,10 @@ class WebToolExecutor:
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.allow_write = allow_write
         # 复用内核已有的跨进程版本锁，避免“先检查 SHA、后写文件”的竞态。
-        self._file_versions = FileVersionManager(self.workspace)
+        # Web测试和受限运行可能清空 HOME/USERPROFILE，不能让锁目录解析依赖
+        # 用户主目录。锁文件名仍由完整目标路径派生，跨进程语义不变。
+        lock_root = Path(tempfile.gettempdir()) / "oi-agent-file-locks" / "web-chat"
+        self._file_versions = FileVersionManager(self.workspace, lock_root)
         # 评测脚本会把 TMPDIR 设为本题专属临时目录，系统提示允许文件工具读写
         # 该目录；只接受真实存在的非祖先目录，避免系统级 TMPDIR=/tmp 时把
         # 工作区父目录整体放进来。

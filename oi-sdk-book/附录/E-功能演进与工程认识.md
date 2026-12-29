@@ -2914,6 +2914,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 
 - **原始问题**　Web文件编辑原先先计算 `expected_sha256` 再直接写入文件。五轮、每轮八进程的真实本地夹具中，曾出现同一个旧SHA被两个进程同时接受，说明单纯的前置检查不能提供跨进程写入互斥。
 - **复用与位置取舍**　内核已有 `FileVersionManager`，包含跨进程文件锁、重新读取版本、原子替换和目录持久化。最小修复是让Web编辑入口复用该实现，不新建Web专属锁或第二套版本协议。没有提供版本前提的旧内部写入路径保持原有兼容行为。
-- **设计决策**　`write_file_view`及带有`expected_sha256`的工具写入在同一个内核文件锁内完成版本检查与原子替换。版本冲突继续投影为`FileConflictError`，锁超时和替换失败不伪装成冲突。
+- **设计决策**　`write_file_view`及带有`expected_sha256`的工具写入在同一个内核文件锁内完成版本检查与原子替换。版本冲突继续投影为`FileConflictError`，锁超时和替换失败不伪装成冲突。Web入口的锁目录固定在系统临时目录，避免受限测试清空`HOME/USERPROFILE`时失去锁路径。
 - **A/B证据**　A为修复前临时夹具，5×8并发中有一轮出现2个成功写入。B为当前路径，5×8并发每轮均为1个成功、7个`FileConflictError`，最终文件内容与唯一胜者一致。文件契约回归为7项通过，`test_file_versions.py`为14项通过、2个子测试通过。
 - **适用边界与未验证范围**　本条只保证同一工作区文件的版本化写入不会因检查与写入分离而重复接受旧版本，不把无`expected_sha256`的兼容写入变成强制版本写入，也不等于Goal JSON与SQLite之间的跨文件事务原子性。Web API事件发布、跨设备文件同步和网络文件系统锁语义仍未验证。
+
+### 2026-12-30　Goal任务提交与SQLite快照的逻辑原子配对
+
+定位　`harness/src/oi_core/task_storage.py` 的 `commit_task_turn_with_goal_snapshot` · `harness/src/oi_core/task_driver.py` 的提交钩子 · `harness/src/oi_core/goal_durable.py` 的 `_GoalTaskBridge` 与恢复入口 · `harness/verification/tests/test_goal_durable.py`
+
+- **原始问题**　任务状态写入SQLite、Goal意图和最终状态写入`goal.json`分属不同介质。进程可能在任务已提交后、JSON尚未刷新时退出，旧路径只能依靠`pending_task_commit`对账，不能让恢复入口直接得到一份与任务同事务提交的Goal状态。
+- **复用与位置取舍**　复用现有`SQLiteRuntimeStore._transaction()`、TaskDriver的`before_task_commit`钩子和`GoalState`序列化。新增一个`goal_snapshots`表及一个事务接口，由Goal桥在已有提交收口处提供已校验的`desired_state`，没有另造Goal循环或第二个账本。
+- **设计决策**　任务CAS成功时，同一SQLite事务同时写入Goal快照、代次、修订号和SHA-256。恢复时若快照比JSON更新，或JSON损坏，则从快照恢复并重建JSON投影；旧的pending对账路径继续保留，用于任务提交之前的崩溃窗口和旧库兼容。
+- **A/B证据**　A为原路径，任务已提交但JSON损坏时恢复只能依赖sidecar，无法读取事务配对状态。B为当前路径，硬杀后SQLite同时保留`completed`任务和`completed` Goal快照，故意破坏`goal.json`后新进程仍能无模型重跑恢复并修复投影。`test_goal_durable.py`、`test_task_driver.py`和`test_goal.py`合计188项通过、4个子测试通过。
+- **适用边界与未验证范围**　当前保证的是SQLite内部的Goal/task逻辑原子配对，`goal.json`仍是可重建投影，不能宣称外部JSON文件与SQLite具备物理跨文件事务。尚未覆盖快照与JSON同修订号但内容不一致时的专门冲突策略，也未声称Provider缓存或跨设备文件系统具备同样的原子性。
