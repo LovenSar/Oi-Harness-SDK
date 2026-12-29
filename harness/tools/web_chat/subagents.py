@@ -717,6 +717,19 @@ class WebSubagentBridge:
             self._validate_engineer_prompt_profile(item)
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
+        attempt_quotas: tuple[int | None, ...]
+        if type(max_request_attempts) is int and len(items) > 1:
+            available_attempts = self._budget.attempts_remaining
+            batch_attempts = max_request_attempts
+            if type(available_attempts) is int:
+                batch_attempts = min(batch_attempts, available_attempts)
+            base, remainder = divmod(batch_attempts, len(items))
+            attempt_quotas = tuple(
+                base + 1 if index < remainder else base
+                for index in range(len(items))
+            )
+        else:
+            attempt_quotas = (max_request_attempts,) * len(items)
         quotas: tuple[int | None, ...]
         if max_model_tokens is None and len(items) > 1:
             total = self._budget.tokens_remaining
@@ -730,19 +743,19 @@ class WebSubagentBridge:
                 quotas = (None,) * len(items)
         else:
             quotas = (max_model_tokens,) * len(items)
-        for item, quota in zip(items, quotas):
+        for item, attempt_quota, quota in zip(items, attempt_quotas, quotas):
             request = engineer_subagent_request(
                 item, max_turns=max_turns,
-                max_request_attempts=max_request_attempts,
+                max_request_attempts=attempt_quota,
                 max_model_tokens=quota,
             )
             _trusted_engineer_target_model(self.session, request)
         started: list[SubagentFuture] = []
         try:
-            for item, quota in zip(items, quotas):
+            for item, attempt_quota, quota in zip(items, attempt_quotas, quotas):
                 started.append(self.start_engineer(
                     item, max_turns=max_turns,
-                    max_request_attempts=max_request_attempts,
+                    max_request_attempts=attempt_quota,
                     max_model_tokens=quota,
                 ))
         except BaseException:

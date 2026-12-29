@@ -400,6 +400,115 @@ def test_control_plane_batch_splits_finite_parent_tokens_evenly():
         bridge.finish_run()
 
 
+def test_control_plane_batch_splits_finite_parent_attempts_evenly():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_budgets = []
+    captured_requests = []
+    parent = RequestAttemptBudget(2, None)
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, request):
+        captured_budgets.append(budget.max_attempts)
+        captured_requests.append(request.max_request_attempts)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(parent, "parent-run")
+    try:
+        futures = bridge.start_engineers(
+            (first.engineer_envelope, second.engineer_envelope),
+            max_request_attempts=2,
+        )
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_budgets == [1, 1]
+        assert captured_requests == [1, 1]
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_batch_splits_attempt_remainder_by_input_order():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_requests = []
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(_budget, child_id, request):
+        captured_requests.append(request.max_request_attempts)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(3, None), "parent-run")
+    try:
+        futures = bridge.start_engineers(
+            (first.engineer_envelope, second.engineer_envelope),
+            max_request_attempts=3,
+        )
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_requests == [2, 1]
+    finally:
+        bridge.finish_run()
+
+
+def test_control_plane_batch_caps_requested_attempts_to_parent_remaining():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_requests = []
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(_budget, child_id, request):
+        captured_requests.append(request.max_request_attempts)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(2, None), "parent-run")
+    try:
+        futures = bridge.start_engineers(
+            (first.engineer_envelope, second.engineer_envelope),
+            max_request_attempts=8,
+        )
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_requests == [1, 1]
+    finally:
+        bridge.finish_run()
+
+
 def test_control_plane_batch_splits_remainder_by_input_order():
     session = _Session()
     first = _engineer_bundle()
