@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from oi_core.contracts import ToolCall, ToolResult
+from oi_core.file_versions import FileVersionError, FileVersionManager
 from oi_core.tools import TOOL_SPECS
 
 try:
@@ -338,6 +339,8 @@ class WebToolExecutor:
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.allow_write = allow_write
+        # 复用内核已有的跨进程版本锁，避免“先检查 SHA、后写文件”的竞态。
+        self._file_versions = FileVersionManager(self.workspace)
         # 评测脚本会把 TMPDIR 设为本题专属临时目录，系统提示允许文件工具读写
         # 该目录；只接受真实存在的非祖先目录，避免系统级 TMPDIR=/tmp 时把
         # 工作区父目录整体放进来。
@@ -409,6 +412,25 @@ class WebToolExecutor:
             return
         if current != expected_text:
             raise FileConflictError(self._relative_path(path), expected_text, current)
+
+    def _write_versioned_content(self, path: Path, content: str,
+                                 expected: Any) -> str:
+        """在内核文件版本锁内完成校验和原子替换。"""
+        if not isinstance(expected, str) or not expected:
+            raise ValueError("expected_sha256 is required")
+        try:
+            relative = path.relative_to(self.workspace)
+            return self._file_versions.write(
+                relative, content, expected_sha256=expected,
+            )
+        except FileVersionError as exc:
+            message = str(exc)
+            if "precondition" in message or "file changed since" in message:
+                raise FileConflictError(
+                    self._relative_path(path), expected,
+                    self._current_sha256(path),
+                ) from exc
+            raise ValueError(message) from exc
 
     @staticmethod
     def _text_limit(max_chars: Any) -> int:
@@ -529,9 +551,7 @@ class WebToolExecutor:
             raise ValueError("expected_sha256 is required")
         if resolved.exists() and not resolved.is_file():
             raise ValueError("path is not a file")
-        self._check_expected_sha256(resolved, expected_sha256)
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_text(content, encoding="utf-8")
+        self._write_versioned_content(resolved, content, expected_sha256)
         return {
             "path": self._relative_path(resolved),
             "sha256": self._sha256(resolved),
@@ -640,12 +660,14 @@ class WebToolExecutor:
         if not isinstance(content, str):
             return _fail(call, "content must be a string")
         expected = args.get("expected_sha256")
-        try:
-            self._check_expected_sha256(path, expected)
-        except FileConflictError:
-            return _fail(call, "expected_sha256 does not match", "rejected")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        if expected:
+            try:
+                self._write_versioned_content(path, content, expected)
+            except FileConflictError:
+                return _fail(call, "expected_sha256 does not match", "rejected")
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
         return ToolResult(call_id=call.id, name=call.name,
                           output=f"wrote {len(content)} chars to {path}")
 

@@ -2907,3 +2907,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **补测条件**　复用上一条四进程同Goal夹具，重复5次，每次四个`spawn`进程同时调用真实`DurableGoalRunner.run(resume=True)`，输入、Goal状态和SQLite账本形状保持一致。
 - **补测结果**　5/5次都得到完全相同的结果，3个进程返回`paused/goal_lease_busy`，1个进程返回`needs_reconciliation/pending_task_commit_status_mismatch`，所有进程`build_count=0`且退出码为0。未观察到重复模型运行、重复runtime构建或未闭锁的并发推进。
 - **结论更新**　互斥租约和pending commit对账门在该夹具下具有5/5重复稳定性。它仍只证明“最多一个进程推进，其余等待或闭锁”，不证明多个恢复者能自动合并，也不证明Goal JSON和SQLite之间存在跨文件原子事务。
+
+### 2026-12-30　Web文件编辑的跨进程版本校验竞态
+
+定位　`harness/tools/web_chat/tools.py` 的 `WebToolExecutor.write_file_view` 与 `harness/src/oi_core/file_versions.py` 的 `FileVersionManager` · `harness/verification/tests/test_web_chat_files.py`
+
+- **原始问题**　Web文件编辑原先先计算 `expected_sha256` 再直接写入文件。五轮、每轮八进程的真实本地夹具中，曾出现同一个旧SHA被两个进程同时接受，说明单纯的前置检查不能提供跨进程写入互斥。
+- **复用与位置取舍**　内核已有 `FileVersionManager`，包含跨进程文件锁、重新读取版本、原子替换和目录持久化。最小修复是让Web编辑入口复用该实现，不新建Web专属锁或第二套版本协议。没有提供版本前提的旧内部写入路径保持原有兼容行为。
+- **设计决策**　`write_file_view`及带有`expected_sha256`的工具写入在同一个内核文件锁内完成版本检查与原子替换。版本冲突继续投影为`FileConflictError`，锁超时和替换失败不伪装成冲突。
+- **A/B证据**　A为修复前临时夹具，5×8并发中有一轮出现2个成功写入。B为当前路径，5×8并发每轮均为1个成功、7个`FileConflictError`，最终文件内容与唯一胜者一致。文件契约回归为7项通过，`test_file_versions.py`为14项通过、2个子测试通过。
+- **适用边界与未验证范围**　本条只保证同一工作区文件的版本化写入不会因检查与写入分离而重复接受旧版本，不把无`expected_sha256`的兼容写入变成强制版本写入，也不等于Goal JSON与SQLite之间的跨文件事务原子性。Web API事件发布、跨设备文件同步和网络文件系统锁语义仍未验证。

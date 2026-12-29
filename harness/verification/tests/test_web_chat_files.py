@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import threading
 import tempfile
 import unittest
@@ -14,6 +15,15 @@ from pathlib import Path
 
 from harness.tools.web_chat.server import EventHub, serve
 from harness.tools.web_chat.tools import FileConflictError, WebToolExecutor
+
+
+def _write_view_race_worker(root: str, expected: str, index: int, queue) -> None:
+    executor = WebToolExecutor(Path(root), allow_write=True)
+    try:
+        result = executor.write_file_view("shared.txt", f"writer-{index}", expected)
+        queue.put({"status": "ok", "index": index, "sha256": result["sha256"]})
+    except Exception as exc:
+        queue.put({"status": type(exc).__name__, "index": index})
 
 
 class _OfflineSession:
@@ -109,6 +119,34 @@ class WebChatFileContractTests(unittest.TestCase):
             self.assertEqual((root / "new.txt").read_text(encoding="utf-8"), "覆盖")
             with self.assertRaises(ValueError):
                 executor.write_file_view("other.txt", "x", None)
+
+    def test_public_write_same_hash_has_one_cross_process_winner(self):
+        """The expected SHA check and replacement must share one file lock."""
+        context = multiprocessing.get_context("spawn")
+        for _ in range(5):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root / "shared.txt"
+                path.write_text("base", encoding="utf-8")
+                expected = hashlib.sha256(b"base").hexdigest()
+                queue = context.Queue()
+                workers = [context.Process(
+                    target=_write_view_race_worker,
+                    args=(str(root), expected, index, queue),
+                ) for index in range(8)]
+                for worker in workers:
+                    worker.start()
+                for worker in workers:
+                    worker.join(20)
+                rows = [queue.get(timeout=5) for _ in workers]
+                self.assertTrue(all(worker.exitcode == 0 for worker in workers))
+                winners = [row for row in rows if row["status"] == "ok"]
+                conflicts = [row for row in rows
+                             if row["status"] == "FileConflictError"]
+                self.assertEqual(len(winners), 1)
+                self.assertEqual(len(conflicts), 7)
+                self.assertEqual(path.read_text(encoding="utf-8"),
+                                 f"writer-{winners[0]['index']}")
 
     def test_http_files_reads_writes_conflicts_session_and_event(self):
         with tempfile.TemporaryDirectory() as tmp:
