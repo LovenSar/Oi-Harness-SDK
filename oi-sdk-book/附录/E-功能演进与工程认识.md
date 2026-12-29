@@ -2732,3 +2732,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B消融证据**　A为原路径，批次行只有Prompt profile指纹，限制值不参与重开绑定；B为当前路径，同配置返回同一批次、不同配置被拒绝，旧表可补列且空配置可回读，Web夹具同时检查`start_engineers`参数和SQLite投影中的快照。
 - **定向验证结果**　`test_engineer_batch_storage.py`为`28 passed, 16 subtests passed`，Web启动夹具为`1 passed`；这组证据只覆盖离线SQLite和Web替身，不代表真实模型服务或Provider内部缓存行为。
 - **适用边界与未验证范围**　快照绑定的是Web本次调用的入口限制，不推断模型内部配置、每个child分配后的实际quota或EngineerReceipt恢复；本迭代不修改状态机、回执恢复和Provider KV cache路径。
+
+### 2026-12-30　真实SVIP工程师批次运行配置快照五次验证
+
+定位　`_temp/real-svip-runtime-config-20261230-031402/summary.json` · `ChatSession.goal_action(start_engineer_batch)`真实入口
+
+- **实验条件**　连续5次使用当前SVIP环境、DeepSeek顾问配置、Astra工程师Prompt profile、同一只读授权文件和同一组入口限制。每次设置`max_turns=2`、`max_request_attempts=4`、`max_model_tokens=2048`，工程师只允许读取`workspace/allowed.txt`。
+- **实测结果**　5/5次批次启动成功，5/5次状态为`completed`，SQLite回读的`runtime_config`均精确等于入口限制。5/5次工具证据为`tool_success`，自动Binary Grade为`accepted`，每次都生成绑定`envelope_hash`、generation和`receipt_hash`的工程师回执。墙钟耗时为9.538、24.819、15.550、26.072、17.808秒。
+- **新增认识**　运行配置快照不是离线账本的孤立字段，它已在真实SVIP的Web Goal批次入口、工程师执行、SQLite回读和回执链路中保持一致。Prompt profile、授权路径、工具证据和运行限制可以在同一批次投影中一起审计。
+- **夹具修正**　第一次探针因夹具缺少受信任的ContextHandoff而在工程师启动前返回`batch_start_failed`。补齐绑定Envelope哈希的稀疏交接后重新运行，得到本条5次有效结果。该失败属于夹具缺口，不计入有效批次统计。
+- **适用边界与未验证范围**　本批次证明真实SVIP下单工程师批次的入口配置持久化和工具闭环，不证明父进程在子任务完成与回执落盘之间被强杀时仍能恢复，也不证明Provider内部KV Cache迁移。
