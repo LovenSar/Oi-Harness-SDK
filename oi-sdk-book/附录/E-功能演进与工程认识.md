@@ -2564,3 +2564,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B 消融证据**　A（修复前）源码路径只把 `context_window_tokens` 写入事件，Goal 用 `trigger / window` 计算；在已确认的 1000/500/400 夹具中会得到 0.4 的比例，且事件没有预算证据。本次未重放旧工作树，A 结论来自修复前源码与现状夹具。B（当前路径）离线事件回归确认 `context_window_tokens=1000`、`compact_budget_tokens=500`、`trigger_threshold_tokens=400` 同时存在；Goal 回归确认 `observed_ratio=0.8`、`threshold_ratio=0.8` 且 handoff 保留物理窗口；超物理和非法预算的回归均回退到 0.8/0.8。
 - **定向验证结果**　`test_compact_budget.py` 与 `test_goal.py -k "compact or handoff"` 为 `23 passed, 37 deselected`；`test_agent_runtime_engine.py -k "context_window or compaction"` 为 `3 passed, 51 deselected`；`arch_guard.py --json` 通过且无 violations；`git diff --check` 通过。直接投影检查确认 trace_reader 保留上述新字段与触发阈值。
 - **适用边界与未验证范围**　旧事件缺少 `compact_budget_tokens` 时继续按物理窗口兼容处理；本次只验证本地确定性 runtime journal、Goal handoff 和 trace 投影，不声称真实 SVIP、Provider 内部 KV cache、供应商计量或真实长程恢复已经验证。
+
+### 2026-12-30　Web Goal 运行时错误分类是否保留原值并稳定归一化
+
+定位　`harness/tools/web_chat/goal_bridge.py` 的 `WebGoalTaskAdapter.handle_result` · [Web Goal SVIP 回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　runtime 对 `ModelRequestError` 产生的 `RunResult.error_kind` 使用 `connection`、`timeout`、`rate_limit`、`server` 和 `protocol` 等小写内部值；Web Goal 结果边界直接复制该值到 `classification`，导致传输和格式失败不能进入稳定分类，而原始值与分类语义也没有分开。
+- **原有认识**　已有大写 `TRANSPORT_ERROR`、`FORMAT_ERROR` 夹具能够证明失败状态和空路由，但没有覆盖真实 runtime 小写值；此前只要不触发安全路由，错误分类可以沿用输入字符串。
+- **新增认识**　`error_kind` 必须继续保留运行时原始值，`classification` 在共同结果边界单独归一化。四个连接/请求传输值归一为 `TRANSPORT_ERROR`，`protocol` 归一为 `FORMAT_ERROR`；认证、配额、上下文窗口、预算、未知和未完成响应等值保持原值，不因分类方便被合并。
+- **复用与位置取舍**　在 `goal_bridge.py` 复用现有 `handle_result` 结果投影和 `_SAFE_ERROR_ROUTES`，只增加纯函数 `_stable_run_error_classification` 及五项明确映射；传输/格式仍走 `failed/error/recover`，`route_action` 仍为空，不新增重试、换模型或拒答旁路。
+- **A/B 消融证据**　A 为修复前共同边界：小写 `error_kind` 直接作为 `classification`，`connection` 等值不能稳定归类。B 为当前路径：同一 `RunResult` 夹具下五个值分别得到 `TRANSPORT_ERROR` 或 `FORMAT_ERROR`，原始 `error_kind`、空 `route_action` 和失败决策保持不变；六个非目标值的 `classification` 与输入相同。
+- **定向验证结果**　`python -m pytest -q harness/verification/tests/test_web_chat_goal_svip.py -k "transport or format or safe_error" --disable-warnings`：`5 passed, 113 deselected, 23 subtests passed`；`git diff --check`：通过。
+- **适用边界与未验证范围**　本条只覆盖 Web Goal `handle_result` 的本地结果投影和错误分类边界，不改变 runtime 生成 `RunResult` 的逻辑，也不推断真实提供商请求、网络重试行为、模型切换行为或生产稳定性。

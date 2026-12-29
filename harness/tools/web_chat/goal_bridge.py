@@ -39,6 +39,19 @@ _SAFE_ERROR_ROUTES = {
         "incomplete", "review_or_retry"),
 }
 
+_RUN_ERROR_CLASSIFICATIONS = {
+    "connection": "TRANSPORT_ERROR",
+    "timeout": "TRANSPORT_ERROR",
+    "rate_limit": "TRANSPORT_ERROR",
+    "server": "TRANSPORT_ERROR",
+    "protocol": "FORMAT_ERROR",
+}
+
+
+def _stable_run_error_classification(error_kind: str) -> str:
+    """Map runtime request kinds to stable Web Goal classifications."""
+    return _RUN_ERROR_CLASSIFICATIONS.get(error_kind, error_kind)
+
 
 class WebGoalTaskAdapter:
     """Adapt one Web Chat Goal beat to the existing AgentRuntime.
@@ -561,7 +574,7 @@ class WebGoalTaskAdapter:
         raw_error_kind = getattr(result, "error_kind", "")
         error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "").strip()
         route = _SAFE_ERROR_ROUTES.get(error_kind)
-        classification = error_kind or ""
+        classification = _stable_run_error_classification(error_kind or "")
         with self.session.lock:
             messages = getattr(result, "messages", None)
             if isinstance(messages, list):

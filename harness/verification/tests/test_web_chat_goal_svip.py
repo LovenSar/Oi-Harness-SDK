@@ -2176,6 +2176,47 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(session.adapter.model_switches, 0)
         self.assertEqual(session.adapter.retry_calls, 0)
 
+    def test_goal_transport_and_format_runtime_error_kinds_normalize_without_routing(self):
+        cases = (
+            ("connection", "TRANSPORT_ERROR"),
+            ("timeout", "TRANSPORT_ERROR"),
+            ("rate_limit", "TRANSPORT_ERROR"),
+            ("server", "TRANSPORT_ERROR"),
+            ("protocol", "FORMAT_ERROR"),
+            ("authentication", "authentication"),
+            ("quota_exhausted", "quota_exhausted"),
+            ("context_window", "context_window"),
+            ("budget", "budget"),
+            ("unknown", "unknown"),
+            ("incomplete_response", "incomplete_response"),
+        )
+        for error_kind, classification in cases:
+            with self.subTest(error_kind=error_kind):
+                session = _GoalRoutingSession()
+                bridge = WebGoalTaskAdapter(
+                    session, goal_id=f"goal-{error_kind}", prompt="prompt")
+                bridge._last_run_id = f"run-{error_kind}"
+                result = RunResult(
+                    status=RunStatus.MODEL_ERROR, messages=[], turns=1,
+                    tool_calls=(), tool_results=(), error="runtime failure",
+                    error_kind=error_kind,
+                )
+
+                decision = bridge.handle_result(result)
+
+                self.assertTrue(decision.stop)
+                self.assertTrue(decision.failure)
+                self.assertEqual(decision.status, "failed")
+                self.assertEqual(decision.phase, "error")
+                self.assertEqual(decision.next_action, "recover")
+                event = session.hub.events[-1]
+                self.assertEqual(event["status"], RunStatus.MODEL_ERROR.value)
+                self.assertEqual(event["error_kind"], error_kind)
+                self.assertEqual(event["classification"], classification)
+                self.assertEqual(event["route_action"], "")
+                self.assertEqual(session.last_run["classification"], classification)
+                self.assertEqual(session.last_run["route_action"], "")
+
     def test_persistent_goal_runner_preserves_safe_and_verification_pauses(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(
