@@ -2899,3 +2899,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　4个进程均正常退出，3个返回`paused/goal_lease_busy`，1个返回`needs_reconciliation/pending_task_commit_status_mismatch`，四个子进程的`build_count`均为0。没有出现两个进程同时推进Goal或重复构建运行时。
 - **新增认识**　当前恢复策略在并发竞争下优先保证不重复执行，表现为一个进程获得或观察到状态变化，其余进程互斥等待或进入对账闭锁。它证明了安全拒绝和重复执行防护，不能证明多进程可以自动合并同一Goal，也不能证明Goal JSON与SQLite是跨文件原子事务。
 - **适用边界与未验证范围**　本次是单次压力探针，返回顺序依赖进程调度，尚未形成重复5次的稳定率统计。仍需后续补充多轮压力、进程强杀交错和人工对账后的继续执行验证。
+
+### 2026-12-30　四进程Goal恢复压力探针五次重复补测
+
+定位　`_temp/parallel_goal_recovery_probe.py` · `_temp/parallel-goal-recovery-probe-p0gzq427/`、`iak6zcve/`、`1tgokecv/`、`g1m1ercp/`、`g1zwtk0f/`
+
+- **补测条件**　复用上一条四进程同Goal夹具，重复5次，每次四个`spawn`进程同时调用真实`DurableGoalRunner.run(resume=True)`，输入、Goal状态和SQLite账本形状保持一致。
+- **补测结果**　5/5次都得到完全相同的结果，3个进程返回`paused/goal_lease_busy`，1个进程返回`needs_reconciliation/pending_task_commit_status_mismatch`，所有进程`build_count=0`且退出码为0。未观察到重复模型运行、重复runtime构建或未闭锁的并发推进。
+- **结论更新**　互斥租约和pending commit对账门在该夹具下具有5/5重复稳定性。它仍只证明“最多一个进程推进，其余等待或闭锁”，不证明多个恢复者能自动合并，也不证明Goal JSON和SQLite之间存在跨文件原子事务。
