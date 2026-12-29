@@ -2861,3 +2861,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复用与最小方案**　复用现有`ContextHandoff.can_reuse_provider_cache()`，在`ModelRequestContext`增加仅内存的可选`provider_cache_handle`，由运行时私有属性透传。Goal bridge只有在适配器显式声明`supports_provider_cache_handoff=True`且句柄满足同Provider/同模型条件时才设置该值，其他适配器继续使用原有`replay_prefix`路径。
 - **A/B证据**　A为默认适配器或无句柄路径，定向运行中`provider_cache_handle is None`，现有上下文接管与旧适配器行为保持不变。B为显式能力测试适配器，句柄能到达`ModelRequestContext`，但不会出现在`RunResult`序列化投影中。`test_agent_runtime_engine.py`新增2项，`test_context_handoff.py`为9项和8个子测试通过，原运行时套件56项和2个子测试通过。
 - **适用边界与未验证范围**　这只是执行层能力槽位和安全透传，不代表任何真实Provider已接受该字段。OpenAI兼容适配器当前没有声明该能力，SVIP没有可验证的KV Cache句柄接口，持久化仍将`provider_cache`安全降级为`replay_prefix`，不宣称缓存迁移或性能收益。
+
+### 2026-12-30　真实SVIP多次ContextHandoff五次重复验证
+
+定位　`_temp/real-durable-handoff-repeat-20261230-062627-1/` 至 `-5/` 的`journal/runtime.db` · `real_svip_durable_handoff_env_same_model.py`
+
+- **实验条件**　同一SVIP环境、同一`deepseek-v4.1-flash-1214`、同一只读授权文件、同一Prompt输入和同一3,000 Token上下文窗口。仅使用环境解析出的SVIP适配器，不显式注入本地或其他Provider适配器。夹具将请求推过80%上下文阈值，Goal总预算固定为10,000 Token。
+- **实测结果**　5/5次均真实触发3次`context_compacted`，Goal代次从1连续进入4，每次自动接管确认状态最终为`handoff_confirmed=true`。五次都在同一预算边界停止，最终状态为`budget_exhausted`，原因是请求输入已无法再覆盖一枚输出Token。每次的`task_driver_finished`记录均包含generation 1、2、3、4，且没有`task_driver_error`。
+- **A/B证据**　A为此前显式注入适配器的夹具，在真实压缩后因Provider身份不一致进入`adapter_error`。B为当前环境路径，5/5次完成三次压缩和自动接管。该对照说明失败来自Provider身份装配边界，不能归因于ContextHandoff本身。
+- **新增认识**　真实SVIP下，稀疏回放接管可以连续跨越多个代次，且每一代都重新压缩、保存检查点并确认接管。UI Hub快照未必暴露所有内核`context_compacted`事件，最终判定应以SQLite Journal为准。
+- **适用边界与未验证范围**　本夹具为同一模型的回放接管，未证明跨模型切换、Provider内部KV Cache迁移或长任务在预算更高时最终完成。最终`budget_exhausted`是预设总预算边界，不能当作模型失败率结论。
