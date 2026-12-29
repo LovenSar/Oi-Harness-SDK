@@ -3022,8 +3022,8 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **原始问题**　真实冒烟脚本把本地`3425`端点和`opencode-go`模型写成默认值，与当前只允许SVIP接入的实验口径不一致，脚本也没有携带HTTP授权头。
 - **复用与位置取舍**　复用现有SVIP环境变量约定，在E2E脚本入口读取`SVIP_BASE_URL`、`SVIP_MODEL_NAME`和`SVIP_API_KEY`，不修改内核适配器和证据格式，不把凭据写入报告。
 - **设计决策**　缺少任一变量时立即以明确错误退出，不回退本地端点。请求只在内存中组装`Authorization`头，报告只记录端点和模型名。
-- **A/B证据**　A为原脚本固定本地端点，无法证明当前SVIP实验口径。B通过无凭据进程验证缺配置时返回`[SMOKE] missing SVIP_BASE_URL, SVIP_MODEL_NAME, or SVIP_API_KEY`，`py_compile`和`git diff --check`通过。真实SVIP三次冒烟仍需在配置环境中执行。
-- **适用边界与未验证范围**　本次只收敛冒烟脚本，长程driver和历史报告仍保留其原始基线记录，不能据此宣称长程测试已迁移到SVIP。
+- **A/B证据**　A为原脚本固定本地端点，无法证明当前SVIP实验口径。B先通过无凭据进程验证缺配置时返回`[SMOKE] missing SVIP_BASE_URL, SVIP_MODEL_NAME, or SVIP_API_KEY`，再用真实SVIP运行3次，结果目录为`_temp/smoke-v6-20261230-075258`。三次均满足S1-S10，包含HTTP 200、`read_file`工具结果提交、SQLite消息与调用记录、Token对账和`COMPLETED`终态。
+- **适用边界与未验证范围**　本次证明当前SVIP配置下该文件读取冒烟的3/3稳定闭环，不代表长程driver的6小时稳定性，也不改变历史报告的原始基线口径。
 
 ### 2026-12-30　长程driver禁止回退本地模型端点
 
