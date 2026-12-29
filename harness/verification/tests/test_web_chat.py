@@ -479,6 +479,31 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_projects_goal_block_and_close_deferred_events(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({
+    kind: 'goal_start_blocked', classification: 'CAPABILITY_GAP',
+    error_code: 'svip_configuration_required', phase: 'capability',
+    next_action: 'resolve_capability_gap',
+    route_action: 'resolve_capability_gap', reason: 'missing SVIP', ts: 102
+  })});
+  if (statusEl.textContent !== 'Goal能力缺口 · 需要处理配置'
+      || !eventsPane.textContent.includes('goal_start_blocked')
+      || !eventsPane.textContent.includes('CAPABILITY_GAP')
+      || !eventsPane.textContent.includes('resolve_capability_gap')) {
+    throw new Error('goal_start_blocked was not projected');
+  }
+  onEvent({data: JSON.stringify({
+    kind: 'close_deferred', reason: 'goal_worker_did_not_stop',
+    timeout_seconds: 10, session_id: 'session-1', ts: 103
+  })});
+  if (statusEl.textContent !== '关闭等待中 · Journal仍受保护'
+      || !eventsPane.textContent.includes('close_deferred')
+      || !eventsPane.textContent.includes('goal_worker_did_not_stop')) {
+    throw new Error('close_deferred was not projected');
+  }
+""")
+
     def test_page_model_selection_failure_is_visible(self):
         self._assert_page_action(r"""
   globalThis.fetch = async () => ({ok: true, status: 200,

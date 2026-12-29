@@ -2215,6 +2215,27 @@ function onEvent(event) {
       error: data.error, recovery: data.recovery,
     }, data.ts);
   }
+  else if (kind === 'goal_start_blocked') {
+    statusEl.textContent = data.next_action === 'resolve_capability_gap'
+      ? 'Goal能力缺口 · 需要处理配置'
+      : 'Goal启动已暂停 · 需要补充条件';
+    addEvent('goal_start_blocked', data.classification || '', {
+      classification: data.classification,
+      error_code: data.error_code,
+      phase: data.phase,
+      next_action: data.next_action,
+      route_action: data.route_action,
+      reason: data.reason,
+    }, data.ts);
+  }
+  else if (kind === 'close_deferred') {
+    statusEl.textContent = '关闭等待中 · Journal仍受保护';
+    addEvent('close_deferred', data.reason || '', {
+      reason: data.reason,
+      timeout_seconds: data.timeout_seconds,
+      session_id: data.session_id,
+    }, data.ts);
+  }
   else if (kind === 'budget_exceeded' || kind === 'needs_reconciliation'
       || kind === 'goal_lease_busy') {
     renderGoalState(data.goal);

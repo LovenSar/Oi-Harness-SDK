@@ -2985,3 +2985,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　请求成功，耗时约2.565秒，输入Token为37，输出Token为8，Provider指标包含`cache_read_tokens`，但没有任何`cache_handle`字段。传给`ModelRequestContext`的`provider_cache_handle`为`null`。
 - **结论**　当前SVIP能证明Provider侧发生缓存读取统计，不能证明OI拥有可复用的 opaque cache handle。现有执行层透传槽位和`replay_prefix`降级保持正确，不能把`cache_read_tokens`写成OI缓存复用收益。
 - **适用边界与未验证范围**　该探针是单次真实请求，未证明Provider缓存跨请求稳定复用，也未证明其他模型或端点提供句柄。只有Provider公开可传递句柄后，才应继续实现真实句柄复用和多次A/B验证。
+
+### 2026-12-30　前端补齐Goal阻断与关闭延迟可观测性
+
+定位　`harness/tools/web_chat/page.py` 的SSE事件分发 · `harness/verification/tests/test_web_chat.py`
+
+- **原始问题**　后端已发布`goal_start_blocked`和`close_deferred`，页面没有专门分支，用户无法直接看到能力缺口、路由动作或Journal保护状态。
+- **最小方案**　复用现有`onEvent`、`statusEl`和`addEvent`，为两个事件增加安全字段投影。能力缺口显示配置处理提示，关闭超时显示Journal仍受保护，不触发前端重试或自动操作。
+- **A/B证据**　A为旧页面，事件只走通用或无显示路径。B为当前页面，浏览器脚本回归验证状态栏和事件面板都显示分类、路由动作、关闭原因和超时。定向页面测试2项通过，`arch_guard.py`为7/7。
+- **适用边界与未验证范围**　这是事件可观测性改进，不等于前端可以解决配置缺口或强杀后台线程。真实浏览器布局和移动端展示仍需单独验证。
