@@ -1249,6 +1249,17 @@
 - **消融证据**　移除绑定时，新EventHub只能得到空快照；保留绑定后，同一会话重建可以恢复事件类型、payload和连续序号。Web主回归98项通过，Goal/SVIP回归28项通过，架构检查7/7通过。
 - **适用边界**　这一步证明进程重启后的持久回放，不等于多个独立Web进程之间的实时广播。低序号已写入后才返回的极端存储异常仍可能造成账本与内存短暂分叉。跨进程实时订阅、事件裁剪策略、SQLite与Goal JSON跨文件原子提交以及真实SVIP长任务压力仍需单独验证。
 
+### 2026-12-30　跨进程SSE轮询与工程师Prompt profile契约是否已进入可验收状态
+
+定位　[Web EventHub](../../harness/tools/web_chat/server.py) · [跨进程SSE回归](../../harness/verification/tests/test_web_chat.py) · [EngineerTaskEnvelope](../../harness/src/oi_core/engineer_envelope.py) · [Prompt profile注册表](../../harness/tools/web_chat/prompt_profiles.py)
+
+- **原始问题**　上一条记录只证明了进程重启后的有界回放，文档没有更新到当前实现。工程师Envelope已经可以携带Prompt profile，但需要确认版本、模型和模板哈希在运行前校验，并确认跨进程写入能唤醒已建立的SSE连接。
+- **原有认识**　只要进程内`Condition`收到通知，SSE就能实时更新；只要Envelope带有`prompt_profile`字段，模型侧就会使用正确模板。这个认识没有覆盖独立SQLite连接、独立子进程和模板篡改。
+- **新增认识**　EventHub在等待期间以`0.1s`为上限轮询共享SQLite `ui_events`高水位，再把新事件按持久序号导入内存队列；因此写入进程不需要访问SSE所属进程的内存。工程师Prompt profile必须经过注册表的版本、模型、任务类型和UTF-8模板SHA-256校验，失败发生在运行器创建前。
+- **设计决策**　复用现有SQLite UI事件账本、EventHub游标和`PromptProfileRegistry`，不新增第二套事件总线、模型循环或Prompt存储。工程师Envelope继续保留旧Envelope无profile的读取兼容性，但新的Advisor计划和Web工程师启动路径要求独立的`goal_engineer` profile，并将profile指纹绑定进Envelope哈希和运行元数据。
+- **消融证据**　跨进程夹具中，独立子进程连续写入3个UI事件，已建立的SSE连接在不重启服务的情况下收到`seq=[1,2,3]`，事件ID与持久序号一致且无重复。EventHub与SSE定向回归为`13 passed`。Prompt profile、Envelope、Advisor Planner和Web Goal profile回归为`26 passed, 30 subtests passed`，覆盖正常解析、版本/模型/任务类型/模板哈希篡改拒绝，以及运行前失败不创建工程师runtime。
+- **适用边界**　本条证明的是同机共享SQLite与现有Web SSE入口的轮询和契约门，不宣称跨主机文件系统、断电恢复、Provider内部KV Cache迁移或真实模型长期稳定性。旧Envelope兼容路径允许`prompt_profile=None`，因此外部调用方若绕过Advisor计划仍需由上层明确要求profile；真实SVIP重复实验仍需单独记录。
+
 ### 2026-12-28　可信工程师是否会继承顾问的完整系统提示词
 
 定位　[Web子代理builder](../../harness/tools/web_chat/subagents.py) · [提示词隔离回归](../../harness/verification/tests/test_subagent_async_bridge.py)
