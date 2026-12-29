@@ -3015,6 +3015,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为当前散落字符串路径，静态调用方只能依靠字面量保持一致。B为共享枚举路径，契约测试断言九类分类集合和值稳定，原有Prompt profile测试一起通过`5 passed`、`20`个子测试，`git diff --check`通过。未改变既有拒答和安全暂停行为。
 - **适用边界与未验证范围**　枚举统一不等于所有外部Provider都能返回每一类，也不替代真实SVIP分类统计。`ADVISOR_PLAN_INVALID`等宿主协议错误仍保留在各自契约中，后续如需纳入响应分类必须单独做兼容性评估。
 
+### 2026-12-30　真实模型冒烟脚本改为SVIP环境注入
+
+定位　`harness/verification/tests/e2e/smoke_real_model.py`
+
+- **原始问题**　真实冒烟脚本把本地`3425`端点和`opencode-go`模型写成默认值，与当前只允许SVIP接入的实验口径不一致，脚本也没有携带HTTP授权头。
+- **复用与位置取舍**　复用现有SVIP环境变量约定，在E2E脚本入口读取`SVIP_BASE_URL`、`SVIP_MODEL_NAME`和`SVIP_API_KEY`，不修改内核适配器和证据格式，不把凭据写入报告。
+- **设计决策**　缺少任一变量时立即以明确错误退出，不回退本地端点。请求只在内存中组装`Authorization`头，报告只记录端点和模型名。
+- **A/B证据**　A为原脚本固定本地端点，无法证明当前SVIP实验口径。B通过无凭据进程验证缺配置时返回`[SMOKE] missing SVIP_BASE_URL, SVIP_MODEL_NAME, or SVIP_API_KEY`，`py_compile`和`git diff --check`通过。真实SVIP三次冒烟仍需在配置环境中执行。
+- **适用边界与未验证范围**　本次只收敛冒烟脚本，长程driver和历史报告仍保留其原始基线记录，不能据此宣称长程测试已迁移到SVIP。
+
 ### 2026-12-30　前端可观测顾问与工程师模型及Prompt profile
 
 定位　`harness/tools/web_chat/server.py` 的 `ChatSession.snapshot()` · `harness/tools/web_chat/page.py` 的状态栏 · `harness/verification/tests/test_web_chat.py`

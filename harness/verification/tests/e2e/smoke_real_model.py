@@ -46,8 +46,8 @@ from oi_core.tools import TOOL_SPECS  # noqa: E402
 
 # ── 固定场景配置（照抄规格 1.1，不改判据）─────────────────────────────────────
 
-BASE_URL = "http://127.0.0.1:3425/v1"
-MODEL_NAME = "opencode-go/deepseek-v4.1-flash"
+BASE_URL = ""
+MODEL_NAME = ""
 SECRET_TEXT = "SMOKE-SECRET-20261126-7f3a9c21be44"
 TASK_INSTRUCTION = "读取 secret.txt，把文件内容原样作为最终答复。"
 RUN_COUNT = 3
@@ -131,9 +131,11 @@ class RealModelAdapter:
 
     output_token_limit = 4096
 
-    def __init__(self, base_url: str, model: str, evidence: RunEvidence) -> None:
+    def __init__(self, base_url: str, model: str, api_key: str,
+                 evidence: RunEvidence) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
+        self._api_key = api_key
         self._evidence = evidence
         self._call_index = 0
 
@@ -187,7 +189,8 @@ class RealModelAdapter:
         request = urllib.request.Request(
             self._base_url + "/chat/completions",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self._api_key}"},
             method="POST",
         )
 
@@ -560,7 +563,17 @@ def evaluate_run(obs: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return checks
 
 
-def run_once(run_index: int, root_dir: Path) -> dict[str, Any]:
+def _svip_config() -> tuple[str, str, str]:
+    values = tuple(str(os.environ.get(name) or "").strip()
+                   for name in ("SVIP_BASE_URL", "SVIP_MODEL_NAME", "SVIP_API_KEY"))
+    if not all(values):
+        raise RuntimeError(
+            "missing SVIP_BASE_URL, SVIP_MODEL_NAME, or SVIP_API_KEY")
+    return values
+
+
+def run_once(run_index: int, root_dir: Path, *, base_url: str,
+             model_name: str, api_key: str) -> dict[str, Any]:
     run_dir = root_dir / f"run-{run_index}"
     workspace = run_dir / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -581,7 +594,7 @@ def run_once(run_index: int, root_dir: Path) -> dict[str, Any]:
         store.create_session("s1", {"workspace": str(workspace)}, initial_messages)
         messages = store.load_messages("s1")
 
-        adapter = RealModelAdapter(BASE_URL, MODEL_NAME, evidence)
+        adapter = RealModelAdapter(base_url, model_name, api_key, evidence)
         tools = ReadFileExecutor(workspace, evidence)
         runtime = AgentRuntime(
             adapter, tools, messages,
@@ -710,13 +723,19 @@ def run_once(run_index: int, root_dir: Path) -> dict[str, Any]:
 
 
 def main() -> int:
+    try:
+        base_url, model_name, api_key = _svip_config()
+    except RuntimeError as exc:
+        print(f"[SMOKE] {exc}", file=sys.stderr)
+        return 2
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     root_dir = REPO_ROOT / "_temp" / f"smoke-v6-{timestamp}"
     root_dir.mkdir(parents=True, exist_ok=True)
 
     runs: list[dict[str, Any]] = []
     for index in range(1, RUN_COUNT + 1):
-        runs.append(run_once(index, root_dir))
+        runs.append(run_once(index, root_dir, base_url=base_url,
+                             model_name=model_name, api_key=api_key))
 
     # S10：连跑 3 次全成功（每次 S1-S9 全 1）才算 1。
     per_run_all_pass = []
@@ -744,8 +763,8 @@ def main() -> int:
     overall = all(item["pass"] == 1 for item in summary.values())
     report = {
         "meta": {
-            "base_url": BASE_URL,
-            "model": MODEL_NAME,
+            "base_url": base_url,
+            "model": model_name,
             "secret_text": SECRET_TEXT,
             "task_instruction": TASK_INSTRUCTION,
             "timestamp": timestamp,
