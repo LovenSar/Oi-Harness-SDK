@@ -3734,6 +3734,60 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_monitor_retries_failed_reconcile_without_reconsuming_result(self):
+        """单 bundle、单 done child：对账失败须重试，result 只能消费一次。"""
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-monitor-retry", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _AutoReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                original_reconcile = session.store.reconcile_engineer_batch
+                reconcile_failures = 0
+
+                def flaky_reconcile(*args, **kwargs):
+                    nonlocal reconcile_failures
+                    reconcile_failures += 1
+                    if reconcile_failures == 1:
+                        raise RuntimeError("temporary reconciliation failure")
+                    return original_reconcile(*args, **kwargs)
+
+                with patch.object(
+                        session.store, "reconcile_engineer_batch",
+                        side_effect=flaky_reconcile) as reconcile_engineer_batch:
+                    bridge.futures[0].done_state = True
+                    deadline = time.monotonic() + 1.0
+                    batch = None
+                    while time.monotonic() < deadline:
+                        batch = session.store.get_engineer_batch(
+                            started["batch_id"])
+                        if batch is not None and batch["status"] == "completed":
+                            break
+                        time.sleep(0.01)
+                    self.assertIsNotNone(batch)
+                    self.assertEqual(batch["status"], "completed")
+                    self.assertGreaterEqual(
+                        reconcile_engineer_batch.call_count, 2)
+                    self.assertEqual(bridge.result_calls, [child_id])
+                    child = next(item for item in batch["children"]
+                                 if item["child_id"] == child_id)
+                    self.assertEqual(child["status"], "completed")
+            finally:
+                session.close()
+
     def test_engineer_batch_monitor_skips_result_only_bridge_without_consuming_receipt(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

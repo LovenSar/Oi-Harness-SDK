@@ -2305,3 +2305,14 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **保留理由**　这是围绕已观察缺口的单因素修复：提交粒度从 batch 收紧到 child，既及时记录首个终态，又保留兄弟和批次的真实进行中状态；按 `child_id` 的一次性消费和 SQLite 的保留合并也避免重复消费与兄弟状态被覆盖。
 - **适用边界**　本条适用于有持久 `child_id`、由 monitor 观察并行工程师终态的批次；只有已确认且可投影的 child 才会增量对账，批次仍须等全部 child 终态后才能完成。缺失或无法安全确认的 `snapshot` 继续走上层显式 `needs_reconciliation`。
 - **未验证范围**　未验证超过两个 child、终态乱序或同时到达、重复回调、失败/取消/超时 child、进程崩溃重启时的提交交错、跨进程 SQLite 竞争、完整恢复编排以及真实网络请求下的批次稳定性。
+
+### 2026-12-29　工程师批次对账失败后能否重试且不重复消费结果
+
+- **原始问题**　增量 monitor 已在 `bridge.result` 成功后将 child 放入 `reconcile_pending`，但对账失败后需要明确下一轮是否能够重试、是否会再次消费同一个 child 的 `bridge.result`，以及失败期间如何保持批次与 child 的终态一致。
+- **原有认识**　对账与结果消费可以视作同一轮的一次性动作；对账失败后若继续轮询，可能重新调用 `bridge.result`，也难以区分“结果已消费但账本未落地”的 child。
+- **新增认识**　当前生产 monitor 把两个动作拆成可恢复契约：`bridge.result` 成功后把 child 加入 `reconcile_pending`；对账失败时保留该集合，下一轮只重试对账；`processed` 记录已消费结果，阻止再次调用 `bridge.result`。因此重试只推进账本落地，不重复消费 child 结果。
+- **复用与位置取舍**　复用现有 monitor 的 `processed`、`reconcile_pending`、完成检测和 `session.store.reconcile_engineer_batch`，重试状态继续放在 monitor 内；不把重试循环下沉到 SQLite 存储，也不新增第二套 child 结果缓存或批次状态机。monitor 同时拥有结果消费和下一轮调度上下文，能够保证一次消费、多次对账尝试。
+- **A/B消融证据**　A 为移除 `reconcile_pending` 的失败保留或 `processed` 防重保护的最简对照路径；该消融会失去“对账失败后继续重试”或“结果只消费一次”的契约，本次未单独执行 A 路径。B 为当前路径：`test_engineer_batch_monitor_retries_failed_reconcile_without_reconsuming_result` 使用单 bundle、单 done child，并让 `session.store.reconcile_engineer_batch` 第一次调用抛 `RuntimeError`、第二次委托原方法；结果为批次 `completed`、对账调用至少 2 次、`bridge.result_calls` 只有 1 次、child `completed`。目标相关回归 `test_web_chat_goal_svip.py`、`test_engineer_batch_storage.py`、`test_subagent_parallel.py` 合计 `118 passed, 56 subtests passed`。测试目录全量为 `5712 passed, 21 skipped, 4 failed`；4 个失败分别是 `test_web_suppresses_invalid_batch_and_blocked_text` 缺少 `_active_runtime_adapter`、`test_slow_catalog_does_not_block_add_or_change_limits` 的窗口期望、`WindowSelectionTests` 的坏 catalog 窗口期望、`SessionManagerTests.test_old_index_without_model_is_compatible` 的旧模型默认值。全量失败只出现在未改动的 presentation/provider/session 测试，不涉及本次批次重试改动；B 不能写成“全量通过”。
+- **保留理由**　该契约只补齐“结果已消费、对账未完成”的失败窗口，保留一次性 `bridge.result` 语义，同时允许下一轮收敛到批次和 child 的完成状态；定向回归直接证明重试和不重复消费两个独立条件。
+- **适用边界**　本条适用于当前 monitor 管理的持久工程师批次，且前提是 `bridge.result` 已成功并已进入 `reconcile_pending`；失败路径仅重试 `reconcile_engineer_batch`，不重新消费结果。批次完成仍以存储对账结果为准。
+- **未验证范围**　本次仅验证离线夹具中的单 bundle、单 done child 和一次失败后成功的重试序列；该夹具不是真实 SVIP 证据。未验证多个 child、连续多次失败、进程崩溃或重启、并发对账、SQLite 竞争、失败/取消/超时 child、真实网络请求或真实 SVIP 批次稳定性。
