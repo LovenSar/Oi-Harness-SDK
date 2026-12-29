@@ -2189,3 +2189,14 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **复用与位置取舍**　复用 `EngineerTaskEnvelope.to_dict()`，只在既有请求适配层把 `request.task` 构造成包含 `engineer_envelope` 的 JSON 字符串；保留 metadata、角色、标签、预算和函数签名，不把全局目标、上下文交接或原始工具输出带入内核契约。
 - **A/B消融证据**　A 为旧路径：解析 `request.task` 只能得到稀疏意图，缺少任务身份、允许列表、验收和证据字段。B 为当前路径：`engineer_envelope` 与 `envelope.to_dict()` 完全一致，并覆盖已绑定的 `prompt_profile` 身份；`python -m pytest -q harness/verification/tests/test_engineer_envelope.py --disable-warnings --maxfail=1` 为 `23 passed in 0.76s`。
 - **适用边界**　本条只是离线契约投影验证，未宣称真实 SVIP 子代理运行、工程师执行结果自动评分或模型缓存迁移已经完成。
+
+### 2026-12-29　真实SVIP顾问—工程师闭环与不完整推理分类
+
+- **原始问题**　离线工程师封套和 Prompt profile 契约已经通过，但尚缺当前运行时 DeepSeek 顾问→Fable 工程师→自动 BinaryGrade 的真实证据。
+- **真实批次**　批次路径为 `_temp/real-svip-evidence-contract-20261229-041333/summary.normalized.json`。固定模型为 `deepseek-v4.1-flash-1214`；顾问 profile 是 `model_prompt.deepseek.structured` v2，工程师 profile 是 `model_prompt.fable.privacy_first` v1。五次运行使用同一个只读授权任务、同一验收标准和同一预算。
+- **结果**　顾问计划接受4/5，工程师启动4/5，Goal完成4/5，BinaryGrade `accepted` 4/5，工具事件4/5。第5次只有 `goal_plan_proposed`，状态为 `blocked`，分类为 `INCOMPLETE_REASONING`，原因是 `plan_incomplete`；没有继续启动工程师，也没有伪造 Grade。
+- **证据与脱敏**　四次成功运行都记录了 `path_allowlist`、`tool_success`，并带有对应的 envelope/rubric 哈希和自动验证 `authority`。原始运行和事件日志保持脱敏，没有密钥。
+- **墙钟与 Token**　逐次墙钟秒数为 23.559、36.071、22.683、22.563、15.068。四次有效运行的最后模型调用记录分别是 input/output/accounted tokens 2343/1868/4211、2397/2300/4697、2367/2270/4637、2351/1416/3767，`usage_complete` 均为 `true`。这些数字只描述本批次，不作通用性能结论。
+- **A/B 消融证据**　A 是仅有离线契约证据时的状态；B 是本次真实 SVIP 五次重跑。B 证明当前链路在4/5运行中可以真实闭环，并能把不完整规划停在顾问阶段；不能证明成功率达到5/5或性能普遍提升。
+- **保留理由**　真实证据补齐了 profile 身份、顾问计划、工程师工具回执、受控证据和 BinaryGrade 之间的链路，并保留失败分类。
+- **适用边界**　本条只覆盖一个只读文件任务、一个顾问档案和一个 Fable 工程师档案。没有覆盖写工具、多步 Goal、并行工程师、跨进程恢复、Provider 内部 KV cache 迁移、外部确定性验证器或长会话稳定性。下一步应优先把 `INCOMPLETE_REASONING` 分支的可观测路由和恢复策略在相同口径下补测。
