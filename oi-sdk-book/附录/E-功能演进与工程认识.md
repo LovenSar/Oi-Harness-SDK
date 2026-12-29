@@ -3004,3 +3004,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　不新增中断机制，复用适配器已有的活动响应引用、底层网络流关闭和中断标记。新增替身回归验证响应、socket和stream都会关闭，重复中断返回`False`，不会重复清理。
 - **A/B证据**　A为无专门回归，只能证明`stop_run()`调用了`interrupt()`。B为当前测试，验证活动响应被关闭、`_active_response`清空、中断标记可消费且第二次调用幂等。该测试与Provider相邻回归通过。
 - **适用边界与未验证范围**　这是适配器层的确定性中断证据，不等于远端Provider已停止计算，也不覆盖非OpenAI兼容适配器。关闭超时仍以Journal保护为优先。
+
+### 2026-12-30　统一Goal响应错误分类的共享枚举契约
+
+定位　`harness/src/oi_core/errors.py` 的 `ModelResponseErrorKind` · `harness/verification/tests/test_runtime_contracts.py`
+
+- **原始问题**　Goal与Web安全路由已经使用`TRANSPORT_ERROR`、`MISSING_AUTHORIZATION`、`AMBIGUOUS_REQUEST`、`CAPABILITY_GAP`和`FORMAT_ERROR`等分类，但共享错误模块只把模型拒答、Provider过滤和思考不完整定义为枚举。其余分类依赖散落字符串，调用方容易出现拼写漂移，不能作为统一协议复用。
+- **复用与位置取舍**　复用现有`ModelResponseErrorKind`，把Goal控制链已采用的稳定分类集中到内核错误契约，不另建Web专用枚举，不改变现有路由表、状态机或Provider解析逻辑。`UNKNOWN_ERROR`也纳入同一组，覆盖当前安全对账的兜底值。
+- **设计决策**　新增六个枚举成员并保持值与现有事件字符串完全一致。分类仍由宿主检查、适配器解析和Web路由按原职责产生，枚举只提供共享类型边界，不允许把Provider过滤降级成普通传输错误，也不自动重试明确拒答。
+- **A/B证据**　A为当前散落字符串路径，静态调用方只能依靠字面量保持一致。B为共享枚举路径，契约测试断言九类分类集合和值稳定，原有Prompt profile测试一起通过`5 passed`、`20`个子测试，`git diff --check`通过。未改变既有拒答和安全暂停行为。
+- **适用边界与未验证范围**　枚举统一不等于所有外部Provider都能返回每一类，也不替代真实SVIP分类统计。`ADVISOR_PLAN_INVALID`等宿主协议错误仍保留在各自契约中，后续如需纳入响应分类必须单独做兼容性评估。

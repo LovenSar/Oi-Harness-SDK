@@ -6,7 +6,21 @@ import unittest
 from oi_core.contracts import (DomainOutcome, ModelResponse, PromptProfile,
                                ProtocolError, RequestStatus, RunRequest,
                                SessionSpec, ToolCall)
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.request_status import from_gateway_job, from_research_run, from_session_input
+
+
+class ModelResponseErrorKindTests(unittest.TestCase):
+    def test_goal_error_classifications_are_shared_contract_values(self):
+        expected = {
+            "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
+            "TRANSPORT_ERROR", "MISSING_AUTHORIZATION", "AMBIGUOUS_REQUEST",
+            "CAPABILITY_GAP", "FORMAT_ERROR", "UNKNOWN_ERROR",
+        }
+
+        self.assertEqual({item.value for item in ModelResponseErrorKind}, expected)
+        self.assertEqual(ModelResponseErrorKind.CAPABILITY_GAP.value,
+                         "CAPABILITY_GAP")
 
 
 class PromptProfileTests(unittest.TestCase):
