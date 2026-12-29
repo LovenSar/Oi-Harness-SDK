@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from oi_core.contracts import ModelRequestContext, ModelResponse, ToolCall
+from oi_core.contracts import ModelRequestContext, ModelResponse, PromptProfile, ToolCall
 from oi_core.errors import ModelRequestError
 from oi_core.storage import SQLiteRuntimeStore
 
@@ -568,6 +568,30 @@ class PageScriptTests(unittest.TestCase):
     if (!stateEl.innerHTML.includes(key)) {
       throw new Error('state diagnostics missing: ' + key);
     }
+  }
+""")
+
+    def test_page_refresh_projects_advisor_and_engineer_profiles(self):
+        self._assert_page_action(r"""
+  globalThis.fetch = async (url) => {
+    if (url !== '/api/state') throw new Error('unexpected fetch: ' + url);
+    return {ok: true, status: 200, json: async () => ({
+      session_id: 'profiles-session', busy: false, status: 'idle',
+      model: 'engineer-model', messages: [], message_count: 0, events: [],
+      event_cursor: 'profiles:1', advisor_model: 'advisor-model',
+      engineer_model: 'engineer-model',
+      advisor_profile: {prompt_id: 'advisor', prompt_version: 'v1'},
+      engineer_profile: {prompt_id: 'engineer', prompt_version: 'v2'},
+      sessions: {active: 'profiles-session', sessions: [{
+        id: 'profiles-session', name: 'profiles', workspace: 'work/profiles',
+        status: 'idle', busy: false, messages: 0
+      }]}
+    })};
+  };
+  await refresh();
+  if (!modelRolesEl.textContent.includes('顾问：advisor-model · advisor@v1')
+      || !modelRolesEl.textContent.includes('工程师：engineer-model · engineer@v2')) {
+    throw new Error('advisor/engineer model profile display missing');
   }
 """)
 
@@ -1587,6 +1611,31 @@ class SessionTests(unittest.TestCase):
                             if event["kind"] == "run_finished"][-1]
                 self.assertEqual(finished["status"], "completed")
                 self.assertEqual(session.snapshot()["live"]["run_seconds"], 0.0)
+            finally:
+                session.close()
+
+    def test_snapshot_exposes_secret_free_advisor_and_engineer_profiles(self):
+        with _temp_dir() as tmp:
+            advisor = PromptProfile(
+                prompt_id="advisor", prompt_version="v1",
+                model_id="deepseek-advisor", task_types=("goal_advisor",),
+                template_sha256="a" * 64)
+            engineer = PromptProfile(
+                prompt_id="engineer", prompt_version="v2",
+                model_id="astra-engineer", task_types=("goal_engineer",),
+                template_sha256="b" * 64)
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                prompt_profile=advisor, engineer_prompt_profile=engineer)
+            try:
+                snapshot = session.snapshot()
+                self.assertEqual(snapshot["advisor_model"], "deepseek-advisor")
+                self.assertEqual(snapshot["engineer_model"], "astra-engineer")
+                self.assertEqual(snapshot["advisor_profile"]["prompt_id"], "advisor")
+                self.assertEqual(snapshot["engineer_profile"]["prompt_version"], "v2")
+                serialized = json.dumps(snapshot, ensure_ascii=False)
+                self.assertNotIn("deepseek-advisor-secret", serialized)
+                self.assertNotIn("astra-engineer-secret", serialized)
             finally:
                 session.close()
 

@@ -181,6 +181,7 @@ __WEB_CHAT_WORKER_VIEW_CSS__</style>
         </div>
       </div>
       <span class="stat last-run" id="last-run"></span>
+      <span class="stat model-roles" id="model-roles" title="顾问与工程师模型及Prompt profile">顾问：— · 工程师：—</span>
     </div>
     <div id="queue-dock" class="queue-dock hidden">
       <div class="queue-head"><span>待发送</span><span id="queue-count" class="queue-count"></span><button id="queue-start" class="queue-start hidden">继续</button></div>
@@ -226,6 +227,7 @@ const modelPicker = document.getElementById('model-picker');
 const tpsEl = document.getElementById('tps');
 const taskTokEl = document.getElementById('tasktok');
 const lastRunEl = document.getElementById('last-run');
+const modelRolesEl = document.getElementById('model-roles');
 const scrollBottom = document.getElementById('scroll-bottom');
 const eventFilter = document.getElementById('event-filter');
 const eventClear = document.getElementById('event-clear');
@@ -1517,6 +1519,24 @@ function syncModelPicker(current) {
   modelPicker.setAttribute('aria-label', '模型：' + text);
 }
 
+function syncModelRoles(data) {
+  if (!modelRolesEl) return;
+  const profileText = (profile) => {
+    if (!profile || typeof profile !== 'object') return '未配置';
+    const id = String(profile.prompt_id || '未命名');
+    const version = profile.prompt_version ? '@' + String(profile.prompt_version) : '';
+    return id + version;
+  };
+  const advisorModel = String(data.advisor_model || '未配置');
+  const engineerModel = String(data.engineer_model || '未配置');
+  const advisorProfile = profileText(data.advisor_profile);
+  const engineerProfile = profileText(data.engineer_profile);
+  modelRolesEl.textContent = '顾问：' + advisorModel + ' · ' + advisorProfile
+    + ' ｜ 工程师：' + engineerModel + ' · ' + engineerProfile;
+  modelRolesEl.title = '顾问模型 ' + advisorModel + ' / Prompt ' + advisorProfile
+    + '；工程师模型 ' + engineerModel + ' / Prompt ' + engineerProfile;
+}
+
 async function refresh(options) {
   const opts = options || {};
   const expected = String(opts.expectedSession || '');
@@ -1592,6 +1612,7 @@ async function refresh(options) {
       if (Number.isFinite(liveTokens)) taskTokEl.textContent = Math.round(liveTokens);
     }
     syncEffortOptions(data.capabilities, data.reasoning_effort);
+    syncModelRoles(data);
     currentModel = data.model || currentModel;
     syncModelPicker(currentModel);
     stateEl.innerHTML = highlightJson(JSON.stringify({
@@ -1599,6 +1620,8 @@ async function refresh(options) {
       messages: data.message_count
         ?? (Array.isArray(data.messages) ? data.messages.length : 0),
       model: data.model, base_url: data.base_url, stream: data.stream,
+      advisor_model: data.advisor_model, engineer_model: data.engineer_model,
+      advisor_profile: data.advisor_profile, engineer_profile: data.engineer_profile,
       context_window_tokens: windowTokens, context_window_source: data.context_window_source,
       compact_budget_tokens: data.compact_budget_tokens,
       reasoning_effort: data.reasoning_effort, journal: data.journal,

@@ -3014,3 +3014,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　新增六个枚举成员并保持值与现有事件字符串完全一致。分类仍由宿主检查、适配器解析和Web路由按原职责产生，枚举只提供共享类型边界，不允许把Provider过滤降级成普通传输错误，也不自动重试明确拒答。
 - **A/B证据**　A为当前散落字符串路径，静态调用方只能依靠字面量保持一致。B为共享枚举路径，契约测试断言九类分类集合和值稳定，原有Prompt profile测试一起通过`5 passed`、`20`个子测试，`git diff --check`通过。未改变既有拒答和安全暂停行为。
 - **适用边界与未验证范围**　枚举统一不等于所有外部Provider都能返回每一类，也不替代真实SVIP分类统计。`ADVISOR_PLAN_INVALID`等宿主协议错误仍保留在各自契约中，后续如需纳入响应分类必须单独做兼容性评估。
+
+### 2026-12-30　前端可观测顾问与工程师模型及Prompt profile
+
+定位　`harness/tools/web_chat/server.py` 的 `ChatSession.snapshot()` · `harness/tools/web_chat/page.py` 的状态栏 · `harness/verification/tests/test_web_chat.py`
+
+- **原始问题**　后端会话已经保存顾问Prompt profile、工程师Prompt profile和Goal契约，但`/api/state`只展示当前绑定模型。用户无法在同一个Web状态快照中确认顾问与工程师的角色分工，也无法区分当前模型和工程师接管所绑定的Prompt版本。
+- **复用与位置取舍**　复用现有`ChatSession`字段、`GoalContractBundle.engineer_envelope.prompt_profile`和`ContextHandoff.target_model_id`，在现有`ChatSession.snapshot()`增加四个只读、无凭据字段。页面复用现有状态栏`stat`样式和`/api/state`刷新，不增加模型选择器或发送逻辑。
+- **设计决策**　快照提供`advisor_profile`、`engineer_profile`、`advisor_model`和`engineer_model`。Prompt profile仅序列化`prompt_id`、版本、模型标识、任务类型和模板哈希；缺失值为`null`或空字符串。工程师模型优先取工程师profile，缺少profile时才回退到Goal handoff的目标模型。页面只读显示“顾问”和“工程师”，不会让前端改变控制面绑定。
+- **A/B证据**　A为旧快照，只有`model`字段，页面无法识别角色。B为当前快照，新增会话测试验证四个字段与profile版本，页面脚本测试验证状态栏同时显示顾问模型/profile和工程师模型/profile。两项定向测试通过，`git diff --check`通过。
+- **适用边界与未验证范围**　这是控制面状态的可观测投影，不代表前端可以切换顾问或工程师，也不证明Provider内部缓存、远程执行或模型能力已经可用。没有Goal契约时工程师字段保持空值，后续真实SVIP接管仍需以Journal事件和运行证据为准。

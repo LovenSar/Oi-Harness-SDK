@@ -1480,6 +1480,28 @@ class ChatSession:
         goal["last_grade"] = self._safe_goal_grade(goal.get("last_grade"))
         return goal
 
+    def _model_roles_payload(self) -> dict[str, Any]:
+        """Return secret-free advisor/engineer model and prompt identities."""
+        advisor = self.prompt_profile
+        engineer = self.engineer_prompt_profile
+        bundle = self.goal_contract_bundle
+        if engineer is None and bundle is not None:
+            engineer = bundle.engineer_envelope.prompt_profile
+        handoff = None if bundle is None else bundle.context_handoff
+
+        def profile_payload(profile: PromptProfile | None) -> dict[str, Any] | None:
+            return profile.to_dict() if isinstance(profile, PromptProfile) else None
+
+        return {
+            "advisor_profile": profile_payload(advisor),
+            "engineer_profile": profile_payload(engineer),
+            "advisor_model": advisor.model_id if isinstance(advisor, PromptProfile) else "",
+            "engineer_model": (
+                engineer.model_id if isinstance(engineer, PromptProfile)
+                else (handoff.target_model_id if handoff is not None else "")
+            ),
+        }
+
     def _mark_restarted_engineer_batches(self) -> None:
         """Discover unfinished engineer batches after a Goal restart."""
         if self.store is None or not isinstance(self._goal, dict):
@@ -5115,6 +5137,7 @@ class ChatSession:
                 "events": events,
                 "event_cursor": event_cursor,
                 "model": getattr(self.adapter, "model", type(self.adapter).__name__),
+                **self._model_roles_payload(),
                 # Provider default for new sessions; this session may have
                 # kept the model it was bound to before the default changed.
                 "default_model": getattr(self.providers.active, "model", ""),
