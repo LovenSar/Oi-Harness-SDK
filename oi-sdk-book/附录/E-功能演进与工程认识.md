@@ -2599,3 +2599,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B 消融证据**　A 为原路径：runtime 夹具在 `run()` 前读取不到启动证据，若在返回前崩溃，恢复没有 pending marker，可能重新构建 runtime。B 为当前路径：同一夹具在 `run()` 读取到 `task-1/generation=1/checkpoint_ref/reason=runtime_start_intent`；人为保留 marker 后 `resume=True` 返回 `needs_reconciliation`，adapter `build_count=0`，Task 不再运行，marker 与 `reconciliation_evidence` 保留；正常完成路径的最终 JSON 不再包含 marker。新增 3 个 pending start 用例与既有 pending commit 形状用例通过，完整 `test_goal_durable.py` 作为定向回归门禁。
 - **保留理由**　这是启动窗口的最小证据补齐：marker 只覆盖“准备启动到 runtime 返回”的缺口，结果返回后的跨介质窗口继续由既有 `pending_task_commit` 负责；两者没有重复账本或新的恢复重试分支。
 - **适用边界与未验证范围**　该机制只证明本地 Goal JSON 与 SQLite 夹具中的 fail-closed 路径，不能证明两种介质跨文件系统的事务原子性、断电时序、外部 worker 的真实副作用回执或自动人工对账。marker 触发后会保持闭锁，必须由现有对账流程处理；本次没有新增模型行为、重试或真实提供商结论。
+
+### 2026-12-30　当前环境下真实SVIP短请求能否稳定完成五次
+
+定位　仓库 CLI 的 SVIP 白名单加载路径 · `_temp/real-svip-goal-smoke-20261230-011133/summary.json`
+
+- **原始问题**　离线 Goal、Prompt profile 和恢复测试已经通过，但没有用当前 `.env` 的真实 SVIP 配置重复验证最基本的模型请求是否可达，不能把本地替身结果当作当前服务可用性证据。
+- **实验条件**　固定模型 `deepseek-v4.1-flash-1214`，固定输入“回答且只回答 OK，不调用任何工具”，固定无工具、无写入、无审批请求路径，连续运行5次。凭据只由现有 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 白名单加载，原始日志按次保存并计算 SHA-256。
+- **实测结果**　5/5 次 `completed`，每次输入 `1720`、输出 `3`、合计 `1723` Token。墙钟耗时分别为 `7.78s`、`3.14s`、`2.36s`、`1.91s`、`1.80s`，平均 `3.398s`。响应正文只在原始日志中保留，摘要记录状态、用量、耗时、日志路径和哈希，不记录凭据。
+- **消融证据**　这是连接性和重复稳定性烟测。A/B 没有改变任何代码因素，因此不能据此证明 Prompt profile、Goal恢复、工具调用成功率或长任务收益，只能证明当前配置下最小无工具请求的5次真实可达性。
+- **适用边界与未验证范围**　没有覆盖真实顾问计划、Astra工程师、写工具、并行工程师、拒答分类、跨进程恢复、Provider内部缓存或长会话。该批次也不能替代同任务同评分规则的正式五次模型对照实验。
