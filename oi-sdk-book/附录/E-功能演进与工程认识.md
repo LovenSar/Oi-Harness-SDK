@@ -2471,3 +2471,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **启动前复核**　在 `recover_session` 返回成功后、调用 `_start_durable_goal` 前再次读取工程师批次投影；若此时出现 `recovery_required` 或待对账 child，仍进入恢复门禁。消融夹具让批次在初检后变为 `recovery_required`，验证恢复函数可返回但 runner 不会启动。该复核缩小跨进程 TOCTOU 窗口，不宣称读取与启动之间存在原子事务。
 - **启动失败回滚**　工程师子进程已启动而 `starting -> running` 的 SQLite 更新失败时，先逐个调用已有 child cancel，再读取明确终态回执，只有已确认的 child 终态才写入批次 `failed`。若取消、终态读取或补偿落账仍失败，立即设置父 Goal 为 `needs_reconciliation/reconcile_engineer_batch`，停止当前取消协作并发布 `needs_reconciliation` 事件。新增一次性写失败与不可回滚夹具，证明不会把不确定 child 状态报告为成功；该机制仍是补偿，不是跨文件原子事务。
 - **适用边界**　这是恢复门禁，不是 child 接管。尚未实现来自原 worker 或受信 supervisor 的一次性权威 receipt，因此没有把 `recovery_required` 推进到终态，也不能宣称 Goal JSON 与 SQLite 之间存在跨文件原子恢复；没有权威回执时必须继续人工对账或显式放弃。
+
+### 2026-12-29　批次回滚改动是否能连通真实SVIP适配器
+
+定位　`harness/tools/web_chat/server.py` 的工程师批次启动与回滚路径 · `_temp/real-svip-batch-rollback-jpzviuz3/summary.json`
+
+- **原始问题**　离线回滚夹具只能证明账本失败时的状态分支，不能证明当前SVIP配置、模型适配器和真实HTTP请求仍可用。
+- **消融证据**　使用仓库`.env`经现有白名单加载三项SVIP变量，向 `deepseek-v4.1-flash-1214` 发起一次无工具固定文本请求。真实请求完成，输入Token `1463`、输出Token `28`、总Token `1491`、墙钟 `3.167s`，摘要只保留响应SHA-256，不含凭据和原文。
+- **适用边界**　这是一次真实连接烟雾证据，不是批次回滚的真实故障注入，也不代表完成率、速度、Token优势或多工程师稳定性。真实模型下的回滚需要另有受控故障夹具和原始事件账本。
