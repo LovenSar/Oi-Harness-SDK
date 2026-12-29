@@ -2881,3 +2881,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为同模型回放夹具，5/5次连续三次接管后因总Token预算耗尽停止。B为当前跨模型夹具，5/5次一次接管后由Astra完成。此前显式注入适配器的失败夹具因Provider身份不一致而进入`adapter_error`，不混入本批次成功率。
 - **新增认识**　模型切换不是把父模型全文Prompt直接复制给新模型，而是沿已持久化的稀疏ContextHandoff、检查点、Intent和Envelope哈希进入下一代。Provider身份由环境装配路径决定，显式适配器与SVIP身份不一致时必须失败闭锁。
 - **适用边界与未验证范围**　本批次只证明当前SVIP端点可访问的DeepSeek到Astra组合，不证明Fable或任意第三方模型可切换，也不证明跨Provider切换、Provider内部KV Cache迁移、长任务预算无限增长或写文件任务的跨模型一致性。
+
+### 2026-12-30　真实SVIP DeepSeek到Fable跨模型ContextHandoff五次验证
+
+定位　`_temp/real-durable-handoff-fable-repeat-20261230-063201-1/` 至 `-5/` 的`journal/runtime.db` · `real_svip_durable_handoff_env_fable_budget50k.py`
+
+- **实验条件**　同一SVIP入口、同一授权文件和同一上下文夹具，第一代使用`deepseek-v4.1-flash-1214`，第二代目标使用`claude-fable-5-2`，Goal总预算固定为50,000 Token。通过环境路径装配Provider，未显式注入适配器。
+- **实测结果**　5/5次均触发1次`context_compacted`，generation从1进入2，接管确认均为`true`，最终状态均为`completed/verified`，授权文件验收通过。五次Provider运行摘要均记录约9.6k`cache_read_tokens`，但这属于Provider请求层观测。
+- **预算消融**　10,000和20,000 Token版本均在第二代因`model_tokens`预算耗尽停止，50,000版本5/5完成。只改变Goal总预算后结果变化，不能把低预算失败归因于Fable拒答或ContextHandoff失败。
+- **适用边界与未验证范围**　该批次证明当前SVIP端点可访问的DeepSeek到Fable组合可以完成一次跨模型接管，不证明Fable任意任务的稳定率，也不证明`cache_read_tokens`是OI的ContextHandoff句柄复用。跨Provider切换、Provider内部KV Cache迁移、写文件冲突和更长多代次Fable任务仍未验证。
