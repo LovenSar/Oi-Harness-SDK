@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import unittest
 
 from oi_core.contracts import PromptProfile, ToolCall, ToolResult
@@ -229,13 +230,28 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertFalse(envelope_path_allowed(envelope, "C:/work", "../outside.txt"))
 
     def test_envelope_adapts_to_existing_subagent_request_without_global_context(self):
-        request = engineer_subagent_request(make_envelope(), max_turns=3, max_model_tokens=100)
+        envelope = make_envelope(prompt_profile=make_prompt_profile())
+        request = engineer_subagent_request(envelope, max_turns=3, max_model_tokens=100)
         self.assertEqual(request.label, "task-A")
         self.assertEqual(request.role, "engineer")
         self.assertEqual(request.max_model_tokens, 100)
         self.assertIn("envelope_hash", request.metadata)
         self.assertNotIn("global_goal", request.metadata)
-        self.assertIn('"step_id": "step-A"', request.task)
+        task = json.loads(request.task)
+        self.assertIsInstance(task, dict)
+        self.assertEqual(set(task), {"engineer_envelope"})
+        payload = task["engineer_envelope"]
+        self.assertEqual(payload, envelope.to_dict())
+        for field in (
+                "task_id", "goal_id", "generation", "intent_slice",
+                "tool_allowlist", "path_allowlist", "acceptance_rubric",
+                "required_evidence", "report_schema", "envelope_hash",
+                "prompt_profile"):
+            self.assertIn(field, payload)
+        self.assertEqual(payload["prompt_profile"], envelope.prompt_profile.to_dict())
+        for forbidden in ("global_goal", "context_handoff", "raw_tool_output", "tool_output"):
+            self.assertNotIn(forbidden, task)
+            self.assertNotIn(forbidden, payload)
 
     def test_tool_allowlist_maps_to_existing_role_profile(self):
         profile = engineer_role_profile(make_envelope())

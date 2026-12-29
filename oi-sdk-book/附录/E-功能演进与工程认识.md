@@ -2182,3 +2182,10 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B 消融证据**　A 为原路径：多回执在长度检查处被拒绝；B 为当前路径：回执按 `call_id` 建立一一匹配，合并各回执的 `tool_evidence_refs` 后沿用原 envelope rubric 和 `automated_check` authority；双回执 `read_file`/`list_dir` 回归通过，错配回执仍被拒绝。
 - **测试结果**　`python -m pytest -q harness/verification/tests/test_web_chat_goal_svip.py -k auto_binary_grade --disable-warnings --maxfail=1` 为 `4 passed, 81 deselected, 12 subtests passed`。
 - **适用边界**　仅覆盖同一完成结果中的一个或多个只读回执；空、额外、缺失、重复、错配、格式错误、未授权、越界、失败和写工具回执仍闭合拒绝；不改变无 bundle 或外部 verifier 路径，未验证真实 SVIP、多步 Goal、并发回执和跨进程恢复。
+
+### 2026-12-29　工程师子代理请求是否只投影受控任务封套
+
+- **原始问题**　`engineer_subagent_request()` 只把 `IntentSlice` 稀疏投影写入 `request.task`，工程师无法从现有请求字符串得到完整且可校验的任务封套。
+- **复用与位置取舍**　复用 `EngineerTaskEnvelope.to_dict()`，只在既有请求适配层把 `request.task` 构造成包含 `engineer_envelope` 的 JSON 字符串；保留 metadata、角色、标签、预算和函数签名，不把全局目标、上下文交接或原始工具输出带入内核契约。
+- **A/B消融证据**　A 为旧路径：解析 `request.task` 只能得到稀疏意图，缺少任务身份、允许列表、验收和证据字段。B 为当前路径：`engineer_envelope` 与 `envelope.to_dict()` 完全一致，并覆盖已绑定的 `prompt_profile` 身份；`python -m pytest -q harness/verification/tests/test_engineer_envelope.py --disable-warnings --maxfail=1` 为 `23 passed in 0.76s`。
+- **适用边界**　本条只是离线契约投影验证，未宣称真实 SVIP 子代理运行、工程师执行结果自动评分或模型缓存迁移已经完成。

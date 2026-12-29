@@ -455,8 +455,11 @@ def engineer_subagent_request(envelope: EngineerTaskEnvelope, *, max_turns: int 
     if envelope.prompt_profile is not None:
         metadata["prompt_profile"] = envelope.prompt_profile.to_dict()
     return SubagentRequest(
-        task=json.dumps(envelope.intent_slice.sparse_projection(),
-                        ensure_ascii=False, sort_keys=True),
+        task=json.dumps(
+            {"engineer_envelope": envelope.to_dict()},
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
         label=envelope.task_id,
         max_turns=max_turns,
         max_request_attempts=max_request_attempts,
