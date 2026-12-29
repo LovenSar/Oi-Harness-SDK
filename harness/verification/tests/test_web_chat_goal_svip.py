@@ -4045,6 +4045,61 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_recover_rechecks_engineer_batches_before_starting_runner(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "batch-toctou",
+                    "objective": "recover safely",
+                    "acceptance": "batch state is stable before runner start",
+                    "status": "paused", "phase": "recovery",
+                    "next_action": "recover", "generation": 1,
+                    "can_resume": True, "reason": "",
+                }
+                recovery_batch = {
+                    "status": "recovery_required", "children": [],
+                }
+                calls = 0
+
+                def projection(*, fail_closed=False):
+                    nonlocal calls
+                    calls += 1
+                    return [] if calls == 1 else [recovery_batch]
+
+                with patch.object(
+                        session, "_engineer_batches_projection",
+                        side_effect=projection) as project, \
+                     patch.object(
+                         session, "recover_session",
+                         return_value={"ok": True}) as recover, \
+                     patch.object(
+                         session, "_start_durable_goal",
+                         side_effect=AssertionError("runner must be gated")) as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "recovery-test",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"],
+                    "engineer_batch_recovery_required")
+                self.assertEqual(result["engineer_batches"], [recovery_batch])
+                self.assertEqual(
+                    result["goal"]["status"], "needs_reconciliation")
+                self.assertGreaterEqual(calls, 2)
+                self.assertGreaterEqual(project.call_count, 2)
+                recover.assert_called_once()
+                start.assert_not_called()
+                event = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "goal_recovery")
+                self.assertEqual(
+                    event["recovery_blocked"],
+                    "engineer_batch_recovery_required")
+            finally:
+                session.close()
+
     def test_completed_goal_restart_marks_running_engineer_batch_without_starting_children(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

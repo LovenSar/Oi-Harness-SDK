@@ -2468,4 +2468,5 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **定向证据**　新增 `test_goal_recover_blocks_restarted_engineer_batch_without_authoritative_receipt`，复用重启批次夹具，验证 `_goal_recover` 不调用 `recover_session` 或 `_start_durable_goal`，批次仍为 `recovery_required`、child 仍为 `needs_reconciliation`，Goal 进入 `needs_reconciliation`。
 - **可观测性补充**　门禁在持久化后同步发布 `goal_state`、`goal_recovery` 和 `goal_recovery_result`，确保 Web 页面先收到 `needs_reconciliation/reconcile_engineer_batch` 的状态投影，再收到阻断原因和错误结果；测试同时检查三类事件。
 - **读取失败门禁**　恢复路径以 `fail_closed=True` 读取工程师批次投影；SQLite 不可用、读取异常或账本缺失时，Goal 进入同一 `needs_reconciliation/reconcile_engineer_batch` 状态，错误码为 `engineer_batch_recovery_unavailable`，不把“无法读取”解释成“没有批次”。新增测试验证不会调用 `recover_session` 或 runner，并检查三类事件。
+- **启动前复核**　在 `recover_session` 返回成功后、调用 `_start_durable_goal` 前再次读取工程师批次投影；若此时出现 `recovery_required` 或待对账 child，仍进入恢复门禁。消融夹具让批次在初检后变为 `recovery_required`，验证恢复函数可返回但 runner 不会启动。该复核缩小跨进程 TOCTOU 窗口，不宣称读取与启动之间存在原子事务。
 - **适用边界**　这是恢复门禁，不是 child 接管。尚未实现来自原 worker 或受信 supervisor 的一次性权威 receipt，因此没有把 `recovery_required` 推进到终态，也不能宣称 Goal JSON 与 SQLite 之间存在跨文件原子恢复；没有权威回执时必须继续人工对账或显式放弃。
