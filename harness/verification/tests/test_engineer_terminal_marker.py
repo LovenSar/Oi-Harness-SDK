@@ -1,6 +1,7 @@
 """Crash-window tests for child-owned engineer terminal evidence markers."""
 from __future__ import annotations
 
+import multiprocessing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -44,6 +45,32 @@ class _InnerRuntime:
 
     def run(self):
         return self.result
+
+
+def _run_engineer_terminal_marker_child(
+        database: str, bundle_payload: dict) -> None:
+    """Run the marker wrapper in a real spawned child process."""
+    from harness.tools.web_chat.process_subagent import (
+        _EngineerTerminalMarkerRuntime,
+    )
+
+    bundle = GoalContractBundle.from_dict(bundle_payload)
+    runtime = _EngineerTerminalMarkerRuntime(
+        _InnerRuntime(SimpleNamespace(status="completed", run_id="child-run")),
+        SimpleNamespace(evidence_refs={"tool_success"}),
+        {
+            "store_path": database,
+            "session_id": "web-chat",
+            "batch_id": "batch-marker",
+            "child_id": "child-marker",
+        },
+        bundle.engineer_envelope,
+        "",
+    )
+    result = runtime.run()
+    if (getattr(result, "status", None) != "completed"
+            or getattr(result, "run_id", None) != "child-run"):
+        raise AssertionError("child runtime result contract failed")
 
 
 def _bundle() -> GoalContractBundle:
@@ -291,6 +318,62 @@ class EngineerTerminalMarkerTests(unittest.TestCase):
                 self.assertNotIn("terminal_marker", child)
             finally:
                 store.close()
+
+    def test_spawned_child_marker_is_promoted_after_parent_reopen(self):
+        bundle = _bundle()
+        with TemporaryDirectory() as root:
+            workspace = Path(root)
+            parent = ChatSession(
+                workspace, adapter=_Model(), executor=_Executor(),
+                goal_contract_bundle=bundle,
+            )
+            database = workspace / "journal" / "runtime.db"
+            try:
+                _create_running_batch(parent.store, bundle)
+            finally:
+                parent.close()
+
+            context = multiprocessing.get_context("spawn")
+            child = context.Process(
+                target=_run_engineer_terminal_marker_child,
+                args=(str(database), bundle.to_dict()),
+            )
+            child.start()
+            try:
+                child.join(timeout=30)
+                if child.is_alive():
+                    child.terminate()
+                    child.join(timeout=5)
+                    self.fail("spawned marker child did not exit")
+                self.assertEqual(child.exitcode, 0)
+            finally:
+                if child.is_alive():
+                    child.terminate()
+                    child.join(timeout=5)
+
+            session = ChatSession(
+                workspace, adapter=_Model(), executor=_Executor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                session._goal_proposal = _approved_proposal(bundle)
+                markers = session.store.list_engineer_terminal_markers(
+                    "web-chat", "batch-marker")
+                self.assertEqual(len(markers), 1)
+                self.assertEqual(markers[0]["status"], "completed")
+                self.assertEqual(markers[0]["run_id"], "child-run")
+                self.assertEqual(markers[0]["evidence_refs"], ["tool_success"])
+
+                session._promote_engineer_terminal_markers()
+                child_record = session.store.get_engineer_batch(
+                    "batch-marker")["children"][0]
+                self.assertEqual(child_record["status"], "completed")
+                self.assertEqual(
+                    child_record["receipt_authority"], "oi_supervisor")
+                self.assertEqual(child_record["grade"]["status"], "accepted")
+                self.assertEqual(len(child_record["receipt_hash"]), 64)
+            finally:
+                session.close()
 
 
 if __name__ == "__main__":

@@ -2751,7 +2751,7 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **原有认识**　`EngineerReceipt`必须由父控制面签发，子进程不能直接改变Goal状态或评分。现有SQLite批次账本、证据引用和Binary Grading可以复用，不应另造第二套恢复状态机。
 - **新增认识**　子进程可以在`runtime.run()`正常返回后向同一SQLite账本写入不含原始输出、提示词或凭据的终态标记。标记只包含批次、子任务、代次、Envelope哈希、运行状态、运行ID和受允许列表约束的证据引用。父进程恢复时重新核对绑定和证据，再沿已有回执路径提升为权威`EngineerReceipt`。
 - **设计决策**　新增`engineer_terminal_markers`追加式表，使用`(batch_id, child_id)`幂等键，重复写入必须完全一致。`needs_reconciliation`或绑定不一致的标记不能生成回执，正常父进程回执路径保持不变。
-- **消融证据**　移除子进程终态标记时，父进程完成后的强杀夹具只能保留`needs_reconciliation`，恢复被阻塞。加入标记后，完整证据标记可在重启前被发现并生成绑定回执，缺证据和错误绑定仍保持阻塞。定向测试`test_engineer_terminal_marker.py`为6项通过，相关存储和子进程回归为72项通过、16个子测试通过。
+- **消融证据**　移除子进程终态标记时，父进程完成后的强杀夹具只能保留`needs_reconciliation`，恢复被阻塞。加入标记后，完整证据标记可在重启前被发现并生成绑定回执，缺证据和错误绑定仍保持阻塞。定向测试`test_engineer_terminal_marker.py`保留原有6项并新增1项真实`multiprocessing.get_context("spawn")`跨进程夹具：子进程调用包装器写入SQLite marker，父进程重建`ChatSession`后提升为权威回执。相关存储和子进程回归为73项通过、16个子测试通过。
 - **适用边界与未验证范围**　标记只在子进程已经从`runtime.run()`返回后写入，子进程在返回前被强杀仍需原有对账流程。标记写入失败时不伪造成功，继续由父回执和恢复阻塞语义兜底。本变更不宣称跨文件原子事务，也不涉及Provider内部KV Cache迁移。
 
 ### 2026-12-30　显式Provider参数与SVIP默认配置的优先级收口
