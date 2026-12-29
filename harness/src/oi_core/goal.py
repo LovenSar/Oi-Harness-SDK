@@ -970,10 +970,18 @@ class GoalController:
         )
         if type(window) is not int or window <= 0 or type(trigger) is not int:
             return
-        observed = min(1.0, max(0.0, trigger / window))
+        # context_window_tokens 始终表示模型物理上限；只有合法且不超过物理
+        # 上限的压缩预算才可作为 auto/to_fit 的比例尺，旧事件继续按物理窗口算。
+        compact_budget = payload.get("compact_budget_tokens")
+        ratio_basis = (
+            compact_budget
+            if type(compact_budget) is int and 0 < compact_budget <= window
+            else window
+        )
+        observed = min(1.0, max(0.0, trigger / ratio_basis))
         threshold_tokens = payload.get("trigger_threshold_tokens")
         threshold = (
-            float(threshold_tokens) / window
+            float(threshold_tokens) / ratio_basis
             if type(threshold_tokens) is int and threshold_tokens > 0
             else float(payload.get("auto_compact_ratio", 0.8))
         )

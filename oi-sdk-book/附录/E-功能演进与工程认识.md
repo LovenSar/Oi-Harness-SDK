@@ -2552,3 +2552,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B 消融证据**　A 为原路径，恢复夹具可接受指向旧 Envelope 的摘要，当前 profile 版本与摘要不一致。B 为当前路径，同一夹具在构造 `GoalContractBundle` 时拒绝 stale manifest，Web 恢复保持原 bundle 且模型调用次数为0。正常 advisor handoff、普通历史 handoff 和缺失/非法/非对象 manifest 的确定性检查均通过。
 - **定向验证结果**　新增与兼容回归共 `4 passed`，额外 manifest 边界检查通过。`python harness/tools/arch_guard.py --json` 通过，`git diff --check` 通过。该验证使用本地确定性替身，没有新增真实 SVIP 行为结论。
 - **适用边界与未验证范围**　当前校验只覆盖已有 `[ADVISOR ENGINEER HANDOFF] ` manifest。普通压缩摘要不含该前缀时继续按历史兼容路径处理。Provider 内部 KV Cache 迁移、跨文件 Goal JSON 与 SQLite 原子事务以及真实长程恢复仍未实现。
+
+### 2026-12-29　物理窗口与压缩预算不一致时的 context_compacted 证据是否保持同一比例尺？
+
+定位　`harness/src/oi_core/engine/loop.py` 的 `context_compacted` 事件封装 · `harness/src/oi_core/goal.py` 的 Goal 接管比例 · `harness/src/oi_core/observability/trace_reader.py` 的事件白名单 · `test_compact_budget.py` 与 `test_goal.py`
+
+- **原始问题**　运行时已经用 `compact_budget_tokens` 作为 auto/to_fit 的触发尺子，但事件只写入物理 `context_window_tokens`，Goal 以物理窗口计算比例，导致物理窗口 1000、压缩预算 500、阈值 400 的事件被解释成 0.4 而不是 0.8。
+- **原有认识**　一个 `context_window_tokens` 字段可以同时表示模型上限和压缩触发基准。现有 `context_prep` 已经把两者分开，事件和 Goal 仍然沿用旧的单尺语义。
+- **新增认识**　物理上限和压缩预算必须同时进入事件；Goal 的 `observed_ratio` 与 `threshold_ratio` 要以合法的压缩预算为基准，而 `handoff.context_window_tokens` 仍只能保存物理上限。
+- **设计决策**　在 loop 的统一事件封装处从现有 runtime 属性补写 `compact_budget_tokens`，不新建预算状态。Goal 只接受正整数且不超过物理窗口的预算作为比例基准；缺失、非正数、非整数或超过物理窗口时回退物理窗口。trace_reader 仅增加该事件的预算和 Goal 需要的触发 token、触发阈值与 `auto_compact_ratio` 白名单。
+- **A/B 消融证据**　A（修复前）源码路径只把 `context_window_tokens` 写入事件，Goal 用 `trigger / window` 计算；在已确认的 1000/500/400 夹具中会得到 0.4 的比例，且事件没有预算证据。本次未重放旧工作树，A 结论来自修复前源码与现状夹具。B（当前路径）离线事件回归确认 `context_window_tokens=1000`、`compact_budget_tokens=500`、`trigger_threshold_tokens=400` 同时存在；Goal 回归确认 `observed_ratio=0.8`、`threshold_ratio=0.8` 且 handoff 保留物理窗口；超物理和非法预算的回归均回退到 0.8/0.8。
+- **定向验证结果**　`test_compact_budget.py` 与 `test_goal.py -k "compact or handoff"` 为 `23 passed, 37 deselected`；`test_agent_runtime_engine.py -k "context_window or compaction"` 为 `3 passed, 51 deselected`；`arch_guard.py --json` 通过且无 violations；`git diff --check` 通过。直接投影检查确认 trace_reader 保留上述新字段与触发阈值。
+- **适用边界与未验证范围**　旧事件缺少 `compact_budget_tokens` 时继续按物理窗口兼容处理；本次只验证本地确定性 runtime journal、Goal handoff 和 trace 投影，不声称真实 SVIP、Provider 内部 KV cache、供应商计量或真实长程恢复已经验证。

@@ -71,6 +71,32 @@ def test_small_budget_folds_history_even_with_large_window():
     assert result.turns >= 1
 
 
+def test_unequal_window_event_keeps_physical_and_compact_budget():
+    """压缩事件同时记录物理上限与实际触发预算。"""
+    messages = [
+        {"role": "user", "content": f"m{i} " + "x" * 80}
+        for i in range(20)
+    ]
+    runtime, journal = _build(
+        messages=messages,
+        context_window_tokens=1000,
+        compact_budget_tokens=500,
+        auto_compact_ratio=0.8,
+    )
+
+    runtime.run()
+
+    compacted = [event for event in journal.events
+                 if event.kind == "context_compacted"]
+    assert compacted, "unequal context and compact budgets must emit compaction"
+    payload = compacted[-1].payload
+    assert payload["trigger"] == "auto"
+    assert payload["context_window_tokens"] == 1000
+    assert payload["compact_budget_tokens"] == 500
+    assert payload["trigger_threshold_tokens"] == 400
+    assert payload["trigger_tokens"] >= payload["trigger_threshold_tokens"]
+
+
 def test_without_window_tokens_the_compaction_path_stays_off():
     """回归守护：不传窗口时压缩链路整体跳过，只有微压缩。
 

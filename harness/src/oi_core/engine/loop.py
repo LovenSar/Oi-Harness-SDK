@@ -1783,6 +1783,7 @@ class RunLoopMixin:
                 "cleared_tool_results", cleared_results)
             compaction_payload.setdefault(
                 "context_window_tokens", self.context_window_tokens)
+            compaction_payload["compact_budget_tokens"] = self.compact_budget_tokens
             if isinstance(micro_meta, Mapping):
                 compaction_payload.setdefault(
                     "micro_net_saved_tokens", micro_meta.get("net_saved_tokens"))

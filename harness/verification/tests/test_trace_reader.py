@@ -355,6 +355,33 @@ class TraceReaderTests(unittest.TestCase):
         self.assertIn("输入/输出累计：300 / 100 tokens", budget)
         self.assertIn("未知", panel_text([], "budget"))
 
+    def test_context_compacted_projection_keeps_trigger_metrics_without_free_text(self):
+        event = diagnostics._project_event(self._event(1, kind="context_compacted", data={
+            "compact_budget_tokens": 500,
+            "trigger_tokens": 417,
+            "trigger_estimated_tokens": 417,
+            "trigger_threshold_tokens": 400,
+            "auto_compact_ratio": 0.8,
+            "text": "private text",
+            "reason": "private reason",
+        }))
+        data = event["data"]
+        self.assertEqual({
+            "compact_budget_tokens": data["compact_budget_tokens"],
+            "trigger_tokens": data["trigger_tokens"],
+            "trigger_estimated_tokens": data["trigger_estimated_tokens"],
+            "trigger_threshold_tokens": data["trigger_threshold_tokens"],
+            "auto_compact_ratio": data["auto_compact_ratio"],
+        }, {
+            "compact_budget_tokens": 500,
+            "trigger_tokens": 417,
+            "trigger_estimated_tokens": 417,
+            "trigger_threshold_tokens": 400,
+            "auto_compact_ratio": 0.8,
+        })
+        self.assertNotIn("text", data)
+        self.assertNotIn("reason", data)
+
     def test_failure_is_visible_and_does_not_echo_exception_text(self):
         reader = TraceReader(self.db_path, "s1")
         with patch.object(diagnostics, "runtime_trace_page",

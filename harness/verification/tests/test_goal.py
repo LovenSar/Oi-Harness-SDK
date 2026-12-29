@@ -322,6 +322,44 @@ def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
     assert restarted.spec.contract_bundle.context_handoff == handoff
 
 
+def test_context_compaction_uses_compact_budget_for_handoff_ratios(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    payload = _compact_payload(trigger=400, threshold=400)
+    payload["compact_budget_tokens"] = 500
+    controller = GoalController(
+        tmp_path / "handoff-compact-budget.json", _spec(contract_bundle=bundle),
+        _CompactionAdapter(payload),
+    )
+
+    result = controller.run()
+
+    assert result["status"] == "paused"
+    handoff = controller.spec.contract_bundle.context_handoff
+    assert handoff.context_window_tokens == 1000
+    assert handoff.observed_ratio == 0.8
+    assert handoff.threshold_ratio == 0.8
+
+
+@pytest.mark.parametrize("compact_budget", [2000, 0, -1, "500", True])
+def test_context_compaction_invalid_budget_falls_back_to_physical_window(
+        tmp_path: Path, compact_budget):
+    bundle = _contract_bundle(handoff=True)
+    payload = _compact_payload()
+    payload["compact_budget_tokens"] = compact_budget
+    controller = GoalController(
+        tmp_path / f"handoff-invalid-budget-{str(compact_budget)}.json",
+        _spec(contract_bundle=bundle), _CompactionAdapter(payload),
+    )
+
+    result = controller.run()
+
+    assert result["status"] == "paused"
+    handoff = controller.spec.contract_bundle.context_handoff
+    assert handoff.context_window_tokens == 1000
+    assert handoff.observed_ratio == 0.8
+    assert handoff.threshold_ratio == 0.8
+
+
 def test_context_compaction_accepts_runtime_original_estimate_field(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     payload = {

@@ -61,6 +61,7 @@ _INT_FIELDS = frozenset({
     "cleared_tool_results", "original_estimated_request_tokens",
     "compacted_estimated_request_tokens", "micro_net_saved_tokens",
     "micro_net_saved_chars", "micro_saved_threshold_tokens", "remaining",
+    "trigger_tokens", "trigger_estimated_tokens", "trigger_threshold_tokens",
     "limit", "used", "attempt", "next_attempt", "max_attempts", "request",
     "attempt_number", "attempts_remaining", "tokens_reserved", "token_reservation",
     "settled_tokens", "max_tokens",
@@ -79,7 +80,9 @@ _FLOAT_FIELDS = frozenset({
     "duration_seconds", "ttft_seconds", "delay_seconds",
     "deadline_remaining_seconds",
 })
-_FRACTION_FIELDS = frozenset({"cache_hit_rate", "warning_ratio", "blocking_ratio"})
+_FRACTION_FIELDS = frozenset({
+    "cache_hit_rate", "warning_ratio", "blocking_ratio", "auto_compact_ratio",
+})
 _PERCENT_FIELDS = frozenset({"occupancy"})
 _BOOL_FIELDS = frozenset({
     "blocked", "incomplete", "micro_compacted", "compacted", "history_replaced",
@@ -240,6 +243,8 @@ _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "context_compacted": (
         "trigger", "micro_compacted", "original_message_count", "compacted_message_count",
         "original_chars", "compacted_chars", "cleared_tool_results", "context_window_tokens",
+        "compact_budget_tokens", "trigger_tokens", "trigger_estimated_tokens",
+        "trigger_threshold_tokens", "auto_compact_ratio",
         "original_estimated_request_tokens", "compacted_estimated_request_tokens",
         "micro_net_saved_tokens", "micro_net_saved_chars", "micro_saved_threshold_tokens",
         "micro_rolled_back", "history_replaced",
