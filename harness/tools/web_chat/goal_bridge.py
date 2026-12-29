@@ -39,6 +39,8 @@ _SAFE_ERROR_ROUTES = {
         "safety", "report_provider_filter"),
     ModelResponseErrorKind.INCOMPLETE_REASONING.value: (
         "incomplete", "review_or_retry"),
+    "MISSING_AUTHORIZATION": ("authorization", "request_authorization"),
+    "AMBIGUOUS_REQUEST": ("clarification", "request_clarification"),
 }
 
 _RUN_ERROR_CLASSIFICATIONS = {

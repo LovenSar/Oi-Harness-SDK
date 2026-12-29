@@ -3563,6 +3563,40 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_plan_missing_authorization_pauses_for_scope_without_engineer(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan",
+                    "goal_id": "goal-plan-auth",
+                    "parent_intent_hash": "c" * 64,
+                    "generation": 1,
+                    "objective": "拆分一个工程闭环",
+                    "acceptance": "得到受限工程师计划",
+                    "authorized_tools": [],
+                    "authorized_paths": [],
+                    "prohibitions": [],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["plan"]["classification"],
+                                 "MISSING_AUTHORIZATION")
+                self.assertEqual(result["phase"], "authorization")
+                self.assertEqual(result["next_action"],
+                                 "request_authorization")
+                self.assertNotIn("proposal", result)
+                self.assertFalse(any(
+                    item["kind"] == "engineer_batch_started"
+                    for item in session.hub.snapshot()))
+            finally:
+                session.close()
+
     def test_goal_plan_requires_a_distinct_engineer_profile(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel()

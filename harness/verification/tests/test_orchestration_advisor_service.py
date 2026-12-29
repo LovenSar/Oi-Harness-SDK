@@ -263,6 +263,28 @@ def test_advisor_service_classifies_transport_error_without_retry():
     assert len(adapter.calls) == 1
 
 
+def test_advisor_service_classifies_missing_authorization_before_model_call():
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+    result = _run(_service(adapter), authorized_tools=(), authorized_paths=())
+
+    assert result.accepted is False
+    assert result.classification == "MISSING_AUTHORIZATION"
+    assert result.reason == "authorized_scope_required"
+    assert result.bundles == ()
+    assert adapter.calls == []
+
+
+def test_advisor_service_classifies_ambiguous_intent_before_model_call():
+    adapter = _FakeAdapter(ModelResponse(text=json.dumps(_plan())))
+    result = _run(_service(adapter), objective="", acceptance="")
+
+    assert result.accepted is False
+    assert result.classification == "AMBIGUOUS_REQUEST"
+    assert result.reason == "objective_and_acceptance_required"
+    assert result.bundles == ()
+    assert adapter.calls == []
+
+
 def test_advisor_service_rejects_invalid_plan_and_model_profile_before_execution():
     invalid = _FakeAdapter(ModelResponse(text="{}"))
     invalid_result = _run(_service(invalid))

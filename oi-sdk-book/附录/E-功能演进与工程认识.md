@@ -2947,3 +2947,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为旧路径，关闭可以在`busy=false`后的线程收尾窗口直接关闭Journal，真实批次出现2次瞬态写入失败。B为当前路径，专门回归先让后台线程阻塞再并发调用`close()`，确认关闭线程会等待、释放后才关闭Journal。定向Goal/Web回归为158项通过、63个子测试通过，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界与未验证范围**　本修复证明关闭时序不再主动制造该类Journal竞态，不等于模型HTTP调用可被强制中断，也不证明自动接管在所有异常网络条件下无瞬态状态变化。长时间无响应的模型调用仍可能使显式关闭等待较久，后续需要单独设计可观测的关闭超时和降级策略。
 - **后续收口**　进一步发现旧线程结束与自动接管创建下一线程之间仍存在关闭窗口。`ChatSession`现增加受锁保护的`_closing`闸门，关闭开始后拒绝新的Goal运行和ContextHandoff，避免仅等待旧线程却启动下一代。新增`test_closing_session_does_not_start_context_handoff`，与关闭等待回归共同通过。该闸门仍不提供关闭超时，长时间模型调用的可观测降级待后续单独验证。
+
+### 2026-12-30　顾问入口补齐授权缺失与意图歧义分类
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py` 的宿主输入分类 · `harness/tools/web_chat/goal_bridge.py` 的安全路由 · `test_orchestration_advisor_service.py` 与 `test_web_chat_goal_svip.py`
+
+- **原始问题**　顾问服务此前只区分模型拒答、Provider过滤、思考不完整和传输错误。授权工具与路径都为空时仍可能把请求送给模型，目标或验收条件为空时也没有统一的`AMBIGUOUS_REQUEST`分类。
+- **复用与位置取舍**　把确定性检查放在顾问入口，不让模型猜测授权，也不改Provider响应协议。授权工具和路径均为空返回`MISSING_AUTHORIZATION`，目标或验收条件为空返回`AMBIGUOUS_REQUEST`。Web Goal复用已有`_SAFE_ERROR_ROUTES`，分别暂停到`request_authorization`和`request_clarification`，不启动工程师、不自动换模型。
+- **A/B证据**　A为旧路径，空授权仍进入模型请求。B为当前路径，两个离线契约测试都证明模型调用次数为0，Web闭环验证`MISSING_AUTHORIZATION`进入`authorization/request_authorization`且没有工程师事件。顾问与Web定向测试共59项通过、24个子测试通过，`arch_guard.py`为7/7。
+- **适用边界与未验证范围**　当前只识别宿主字段缺失，不从自然语言推断授权真假，也不识别复杂语义冲突。`CAPABILITY_GAP`统一路由和真实SVIP下的拒答分类统计仍需后续补测。Provider过滤与明确模型拒答仍保持原有停止语义。

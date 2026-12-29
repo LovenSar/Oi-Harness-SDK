@@ -195,6 +195,29 @@ class AdvisorPlanService:
             return "TRANSPORT_ERROR", value
         return "TRANSPORT_ERROR", "model request failed"
 
+    @staticmethod
+    def _host_input_classification(
+            *, objective: str, acceptance: str,
+            authorized_tools: Sequence[str],
+            authorized_paths: Sequence[str]) -> tuple[str, str] | None:
+        """Classify missing host intent before making a model request.
+
+        This is deliberately deterministic and does not infer authorization
+        from prose.  An empty objective or acceptance is ambiguous.  A plan
+        with neither an authorized tool nor an authorized path has no concrete
+        execution scope and must request authorization instead of asking a
+        model to guess one.
+        """
+        if not str(objective or "").strip() or not str(acceptance or "").strip():
+            return "AMBIGUOUS_REQUEST", "objective_and_acceptance_required"
+        has_tool_scope = any(str(value or "").strip()
+                             for value in authorized_tools)
+        has_path_scope = any(str(value or "").strip()
+                             for value in authorized_paths)
+        if not has_tool_scope and not has_path_scope:
+            return "MISSING_AUTHORIZATION", "authorized_scope_required"
+        return None
+
     def plan(
             self, *, goal_id: str, parent_intent_hash: str, generation: int,
             authorized_tools: Sequence[str], authorized_paths: Sequence[str],
@@ -208,6 +231,14 @@ class AdvisorPlanService:
     ) -> AdvisorPlanResult:
         """Generate and validate one plan.  All failures return zero bundles."""
         started = time.monotonic()
+        host_classification = self._host_input_classification(
+            objective=objective, acceptance=acceptance,
+            authorized_tools=authorized_tools,
+            authorized_paths=authorized_paths,
+        )
+        if host_classification is not None:
+            classification, reason = host_classification
+            return self._failure(classification, started=started, reason=reason)
         profile = prompt_profile if prompt_profile is not None else self.prompt_profile
         engineer_profile = (
             engineer_prompt_profile
