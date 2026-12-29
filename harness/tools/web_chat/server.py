@@ -2804,7 +2804,7 @@ class ChatSession:
                     self._run_started = 0.0
                     self._active_runtime_adapter = None
                     self.active_run_id = ""
-                self._publish_goal_state()
+                    self._publish_goal_state()
                 if auto_handoff:
                     self._resume_context_handoff(
                         "继续当前Goal接管闭环。只执行已授权的下一步并返回证据。"

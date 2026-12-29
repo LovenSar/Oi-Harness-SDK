@@ -2405,3 +2405,14 @@ B 为当前路径：同一直接调用在 projection 阶段被拒绝，批次保
 - **当前验证结果**　`test_web_goal_persistence.py`：10 passed；EventHub/SSE 定向：13 passed, 98 deselected；Goal SVIP 定向：9 passed, 91 deselected；完整 `test_web_chat_goal_svip.py`：99 passed, 1 failed, 45 subtests passed。唯一失败是 `GoalWebContractTests.test_goal_sse_filters_events_and_emits_classifications_and_terminal_state` 读取到 `starting` 而期望 `paused`，单独重跑该用例通过；这是既有时序竞态，不能记作完整套件全绿。完整套件的该失败未作为本次功能失败证据，但仍是待治理项。`arch_guard`、`compileall`、`git diff --check` 均通过。
 - **保留理由**　把一致性门放在 Web 恢复投影的共同入口，可以同时约束 UI cache、权威 Goal JSON 和 SQLite task 的读取结果，并继续让已有 `GoalController`/pending commit 负责写入顺序；发现冲突时只投影安全的短 reason，不猜测应执行的模型动作。
 - **适用边界与未验证范围**　本条覆盖同一会话、同一 `goal_id`、同一 `task_by_request` 请求映射下的重启恢复和 generation/status 对账，以及双快照 task_id 缺失时的 fail-closed 绑定门。未验证真实模型请求、跨进程同时写入、JSON 与 SQLite 的跨文件原子性、旧历史快照缺失 task generation 的迁移策略、`stopped`/`taken_over`/`cancelling` 的别名兼容（当前明确不兼容），以及工程师多 child 批次的并发恢复。
+
+### 2026-12-29　Web Goal 最终状态发布与 busy 空闲信号的时序闭锁
+
+定位　`harness/tools/web_chat/server.py` 的 `_start_durable_goal.run_goal.finally`
+
+- **事实**　当前变更把最终 `_publish_goal_state()` 放入已有 `self.lock` 临界区，保持 `busy=False`、运行时清理和最终 `goal_state` 发布在同一临界区；未新增状态机或事件账本。
+- **原始问题**　调用方可能观察到 `busy=False` 后，在最终 `goal_state` 发布前读取旧的 `starting` 投影，导致 SSE 终态偶发错误。
+- **推断**　最终状态发布与 busy 空闲信号必须共享已有锁的临界区，才能闭合调用方从空闲信号到终态投影读取之间的时序窗口；该判断针对可复现的时序竞态，不涉及性能收益。
+- **A/B消融证据**　A 为原顺序，20 次重复中可复现 1 次 `starting`；B 为同锁临界区，目标用例 20/20 通过。这是时序稳定性证据，不是性能收益。
+- **当前验证结果**　完整 `test_web_chat_goal_svip.py` 为 `100 passed, 45 subtests passed`；EventHub/SSE 定向为 `13 passed, 98 deselected`；`test_web_goal_persistence.py` 为 `10 passed`；`arch_guard` 为 `7 rules passed (ratcheted debt 22/22)`；`compileall` 退出码为 `0`；`git diff --check` 通过。
+- **未验证范围**　未验证真实 SVIP、多进程同时写 Goal JSON 与 SQLite 的跨文件原子性、生产部署和自动 handoff 长程稳定性。
