@@ -239,6 +239,17 @@
 
 ## E.9 后续迭代
 
+### 2026-12-29　工程师 Prompt profile 的启动前边界是否可直接证明？
+
+定位　`harness/verification/tests/test_subagent_async_bridge.py` · 上一提交的 `harness/tools/web_chat/subagents.py`
+
+- **原始问题**　已有 profile 解析、模板解析和模型校验，但缺少无效 profile 阻止 worker 创建的直接回归，也没有覆盖带 `resolve(profile)` 方法的 resolver 对象。
+- **原有认识**　成功注入和部分 resolver 错误已有离线替身覆盖，其他 profile 边界可以沿用同一条路径。
+- **新增认识**　malformed mapping、空白模板和缺少 `goal_engineer` 必须在 `ProcessWorkerRuntime.__init__` 之前分别失败；resolver 对象可通过 `resolve(profile)` 成功提供模板。
+- **设计决策**　只扩展现有 Web session、`OpenAIChatAdapter` 和 `SubagentRequest` 测试夹具，不改生产代码；每个失败分支都断言 worker 未创建，并把成功模板注入断言落在 child system prompt 上。
+- **消融证据**　新增回归定向结果为 `2 passed`、`6 subtests passed`，整个测试文件为 `29 passed`、`12 subtests passed`；覆盖 `ProtocolError`、`EmptyPromptTemplateError`、`PromptProfileTaskTypeError` 及 resolver 对象注入，证据来自本地确定性替身，未启动真实子进程。
+- **适用边界**　本轮未验证真实 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME` 网络请求、真实模型响应、真实 worker 进程或外部副作用。
+
 ### 2026-12-28　Web 工程师批次如何只对账运行态元数据？
 
 定位　`harness/src/oi_core/storage/engineer_batches.py` · `harness/tools/web_chat/server.py` · `test_engineer_batch_storage.py` · `test_web_chat_goal_svip.py`

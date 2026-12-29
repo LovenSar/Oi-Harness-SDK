@@ -14,7 +14,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness" / "tools"))
 
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import PromptProfile, RunResult, RunStatus, ToolCall
+from oi_core.contracts import (
+    PromptProfile, ProtocolError, RunResult, RunStatus, ToolCall,
+)
 from oi_core.tasks.subagent import (
     ChildRuntime, ParentResources, SealedJournal, SubagentRequest,
 )
@@ -26,8 +28,10 @@ from harness.tools.web_chat.subagents import (
     SUBAGENT_INSTRUCTION, WebSubagentBridge, _trusted_engineer_target_model,
 )
 from harness.tools.web_chat.prompt_profiles import (
+    EmptyPromptTemplateError,
     PromptProfileModelMismatchError,
     PromptProfileResolverMissingError,
+    PromptProfileTaskTypeError,
     PromptTemplateHashMismatchError,
     sha256_utf8,
 )
@@ -651,11 +655,21 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
             task_types=("goal_engineer",),
             template_sha256=sha256_utf8(template),
         )
+
+        class Resolver:
+            def __init__(self):
+                self.profile = None
+
+            def resolve(self, value):
+                self.profile = value
+                return template
+
+        resolver = Resolver()
         session = SimpleNamespace(
             session_id="web-session", hub=_Hub(), store=None,
             lock=threading.Lock(), cancel_event=threading.Event(),
             child_system_prompt=lambda instruction: f"GLOBAL_SECRET::{instruction}",
-            prompt_profile_resolver=lambda value: template,
+            prompt_profile_resolver=resolver,
             new_child_adapter=lambda: OpenAIChatAdapter(
                 base_url="http://127.0.0.1:1/v1", model="prompt-test",
                 api_key="", stream=False),
@@ -684,6 +698,7 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         self.assertTrue(system_prompt.startswith(template + "\n"))
         self.assertIn(SUBAGENT_INSTRUCTION, system_prompt)
         self.assertNotIn("GLOBAL_SECRET", system_prompt)
+        self.assertEqual(resolver.profile, profile)
 
     def test_web_engineer_prompt_profile_validation_precedes_worker_creation(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter
@@ -694,6 +709,21 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
             prompt_version="1",
             model_id="prompt-test",
             task_types=("goal_engineer",),
+            template_sha256=sha256_utf8(template),
+        )
+        blank_template = " \n\t"
+        blank_profile = PromptProfile(
+            prompt_id="test.engineer",
+            prompt_version="1",
+            model_id="prompt-test",
+            task_types=("goal_engineer",),
+            template_sha256=sha256_utf8(blank_template),
+        )
+        non_engineer_profile = PromptProfile(
+            prompt_id="test.engineer",
+            prompt_version="1",
+            model_id="prompt-test",
+            task_types=("other_task",),
             template_sha256=sha256_utf8(template),
         )
 
@@ -717,21 +747,27 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
 
         cases = (
             ("missing resolver", "prompt-test", None,
-             PromptProfileResolverMissingError),
+             profile.to_dict(), PromptProfileResolverMissingError),
             ("hash mismatch", "prompt-test", lambda value: template + "tampered",
-             PromptTemplateHashMismatchError),
+             profile.to_dict(), PromptTemplateHashMismatchError),
             ("model mismatch", "other-model", lambda value: template,
-             PromptProfileModelMismatchError),
+             profile.to_dict(), PromptProfileModelMismatchError),
+            ("malformed mapping", "prompt-test", lambda value: template,
+             {"prompt_id": "test.engineer"}, ProtocolError),
+            ("empty template", "prompt-test", lambda value: blank_template,
+             blank_profile.to_dict(), EmptyPromptTemplateError),
+            ("missing goal_engineer", "prompt-test", lambda value: template,
+             non_engineer_profile.to_dict(), PromptProfileTaskTypeError),
         )
-        request = SubagentRequest(
-            task="trusted work", role="engineer",
-            metadata={"prompt_profile": profile.to_dict()},
-        )
-        for label, model, resolver, error_type in cases:
+        for label, model, resolver, raw_profile, error_type in cases:
             with self.subTest(label=label):
                 bridge = WebSubagentBridge(
                     make_session(model, resolver), tool_specs={}, executor=None,
                     max_children=1)
+                request = SubagentRequest(
+                    task="trusted work", role="engineer",
+                    metadata={"prompt_profile": raw_profile},
+                )
                 with mock.patch.object(
                         ProcessWorkerRuntime, "__init__",
                         side_effect=AssertionError("worker must not be created")) as init:
