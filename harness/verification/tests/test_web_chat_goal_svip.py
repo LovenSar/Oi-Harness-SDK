@@ -961,6 +961,7 @@ class GoalWebContractTests(unittest.TestCase):
                 }
                 with patch("harness.tools.web_chat.server.threading.Thread") as thread:
                     thread.return_value.start = lambda: None
+                    thread.return_value.is_alive.return_value = False
                     accepted, error = session._start_durable_goal(
                         "continue", resume=True)
                 self.assertTrue(accepted, error)
