@@ -255,7 +255,10 @@ def _post(base: str, path: str, payload: dict) -> tuple[int, dict]:
     try:
         response = urllib.request.urlopen(request, timeout=5)
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8"))
+        try:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+        finally:
+            exc.close()
     with response:
         return response.status, json.loads(response.read().decode("utf-8"))
 
@@ -2818,6 +2821,76 @@ class GoalWebContractTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 session.close()
+
+    def test_missing_svip_goal_http_rejects_and_goal_sse_exposes_block(self):
+        credentials = ("legacy-llm-secret", "legacy-web-secret")
+        with TemporaryDirectory() as tmp, patch.dict(
+                os.environ,
+                {"LLM_API_KEY": credentials[0],
+                 "OI_WEB_API_KEY": credentials[1]},
+                clear=True):
+            session = ChatSession(
+                Path(tmp), adapter=None, use_journal=True, defer_catalog=True)
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(
+                target=server.serve_forever,
+                name="web-goal-svip-http-server",
+                daemon=True,
+            )
+            thread.start()
+            response = None
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                cursor = session.hub.cursor()
+                status, rejected = _post(base, "/api/goal", {
+                    "action": "start",
+                    "objective": "solve task",
+                    "acceptance": "flag is captured",
+                })
+                self.assertEqual(status, 400)
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(
+                    rejected["error_code"], "svip_configuration_required")
+                self.assertIsNone(session.goal_snapshot()["goal"])
+
+                response = urllib.request.urlopen(
+                    base + "/api/goal/events?cursor="
+                    + urllib.parse.quote(cursor),
+                    timeout=5,
+                )
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers.get_content_type(),
+                                 "text/event-stream")
+                event = _read_sse_event(response)
+                self.assertEqual(event["kind"], "goal_start_blocked")
+                self.assertEqual(event["classification"], "CAPABILITY_GAP")
+                self.assertEqual(
+                    event["error_code"], "svip_configuration_required")
+                self.assertEqual(event["session_id"], session.session_id)
+
+                goal_events = [
+                    item for item in session.hub.snapshot()
+                    if item.get("kind") in GOAL_EVENT_KINDS
+                ]
+                self.assertEqual(goal_events, [event])
+
+                public_event = json.dumps(event, ensure_ascii=False)
+                self.assertNotIn(session.adapter.base_url, public_event)
+                self.assertNotIn(session.adapter.model, public_event)
+                for credential in credentials:
+                    self.assertNotIn(credential, public_event)
+            finally:
+                if response is not None:
+                    response.close()
+                    # 客户端关闭 response 后唤醒 SSE handler；该非 Goal 事件会被此流过滤。
+                    session.hub.publish("state", cleanup=True)
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+                try:
+                    self.assertFalse(thread.is_alive())
+                finally:
+                    session.close()
 
     def test_goal_sse_filters_events_and_emits_classifications_and_terminal_state(self):
         with TemporaryDirectory() as tmp:
