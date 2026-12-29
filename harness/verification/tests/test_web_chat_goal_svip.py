@@ -1610,6 +1610,54 @@ class GoalWebContractTests(unittest.TestCase):
         ).build_runtime(goal_context="{}")
         self.assertNotIn("adapter", session.runtime_kwargs)
 
+    def test_context_handoff_passes_cache_handle_only_to_explicit_capable_adapter(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1",
+            model="deepseek-v4.1-flash-1214",
+            api_key="test-only-placeholder",
+            stream=False,
+        )
+        parent.supports_provider_cache_handoff = True
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-cache",
+            source_provider="svip",
+            source_model_id=parent.model,
+            target_provider="svip",
+            target_model_id=parent.model,
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="f" * 64,
+            handoff_mode="provider_cache",
+            cache_handle="opaque-cache-handle",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="explicit cache capability",
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+            adapter = parent
+
+            def _runtime(self, messages, **kwargs):
+                self.runtime_kwargs = kwargs
+                return type("Runtime", (), {"run_id": "run-cache"})()
+
+        session = _RecordingSession()
+        runtime = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=GoalContractBundle(
+                base.intent_slice, base.engineer_envelope, handoff),
+        ).build_runtime(engineer_context="{}")
+        self.assertEqual(runtime._provider_cache_handle, "opaque-cache-handle")
+
     def test_stop_run_interrupts_active_handoff_adapter(self):
         class _Interruptable(_FakeModel):
             def __init__(self):

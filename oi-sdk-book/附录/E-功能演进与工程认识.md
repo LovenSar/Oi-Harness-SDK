@@ -2956,6 +2956,7 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复用与位置取舍**　把确定性检查放在顾问入口，不让模型猜测授权，也不改Provider响应协议。授权工具和路径均为空返回`MISSING_AUTHORIZATION`，目标或验收条件为空返回`AMBIGUOUS_REQUEST`。Web Goal复用已有`_SAFE_ERROR_ROUTES`，分别暂停到`request_authorization`和`request_clarification`，不启动工程师、不自动换模型。
 - **A/B证据**　A为旧路径，空授权仍进入模型请求。B为当前路径，两个离线契约测试都证明模型调用次数为0，Web闭环验证`MISSING_AUTHORIZATION`进入`authorization/request_authorization`且没有工程师事件。顾问与Web定向测试共59项通过、24个子测试通过，`arch_guard.py`为7/7。
 - **适用边界与未验证范围**　当前只识别宿主字段缺失，不从自然语言推断授权真假，也不识别复杂语义冲突。`CAPABILITY_GAP`统一路由和真实SVIP下的拒答分类统计仍需后续补测。Provider过滤与明确模型拒答仍保持原有停止语义。
+- **缓存执行层补充**　新增WebGoalTaskAdapter契约回归，证明只有同Provider、同模型且适配器显式声明`supports_provider_cache_handoff=True`时，opaque handle才会进入运行时请求上下文。真实SVIP探针没有返回句柄，因此当前生产适配器仍不启用该路径。
 - **鲁棒性补充**　宿主范围参数若不是字符串序列或包含空/非字符串元素，现在在模型调用前稳定返回`ADVISOR_PLAN_INVALID`，避免前置分类自身抛出异常。该检查不改变空范围的`MISSING_AUTHORIZATION`语义。
 
 ### 2026-12-30　能力缺口事件补齐统一安全路由
