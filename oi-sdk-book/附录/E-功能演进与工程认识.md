@@ -2804,3 +2804,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策与最小方案**　新增纯投影函数复用`ModelErrorKind`和现有稳定分类映射：模型请求错误按受控`kind`归一，现有传输/协议映射分别得到`TRANSPORT_ERROR`/`FORMAT_ERROR`，未命中的合法错误码保留安全枚举值并归`UNKNOWN_ERROR`；传输异常得到对应安全码，值错误得到`invalid_request/FORMAT_ERROR`，其余异常得到`UNKNOWN_ERROR/unknown`。仅把`classification`和`failure_error_code`加入启动失败响应，保留操作`error_code=batch_start_failed`；SQLite仍只写原有安全结果，启动失败不新增事件，普通子代理路径不变。调用异常与后续Future长度/元数据校验拆开，确保本条规则不扩大到其他失败。
 - **A/B消融证据**　A为原路径：`ModelRequestError`、超时、连接和未知异常都只能得到相同的`batch_start_failed`，调用方无法区分传输与未知失败。B为当前路径：离线夹具验证`ModelRequestError(connection)`、`TimeoutError`和`ConnectionError`分别得到`TRANSPORT_ERROR/connection`或`TRANSPORT_ERROR/timeout`，未知`RuntimeError`得到`UNKNOWN_ERROR/unknown`；4个返回、SQLite和事件序列化均不含注入的异常原文。定向批次回归为`11 passed, 24 subtests passed`，`test_web_chat_goal_svip.py`全量为`124 passed, 63 subtests passed`，普通子代理回归为`20 passed`。
 - **适用边界与未验证范围**　本修复只处理`_goal_start_engineer_batch`中`start_engineers`调用抛出的异常，不改变批次落账失败、Future校验失败、回滚失败、事件发布失败或普通子代理错误文本。真实SVIP历史证据中的第一次失败属于ContextHandoff夹具缺口，本次没有把它归因于Provider，也没有新增真实服务重跑或模型行为结论。
+
+### 2026-12-30　同一 Intent generation 下连续两次上下文接管回归
+
+定位　`harness/verification/tests/test_goal.py` 的 `test_two_sequential_context_handoffs_keep_one_intent_generation` · `_CompactionAdapter`、`_compact_payload`、`_contract_bundle`、`GoalController`
+
+- **原始问题**　既有回归覆盖单次压缩接管和单次绑定确认，但没有覆盖同一适配器确认当前接管后再次压缩时的摘要哈希、`handoff_id`、`checkpoint_ref`更新，以及旧接管ID被拒绝后的状态。
+- **复用与位置**　复用现有离线夹具和`GoalController`公共接口，将独立测试放在`harness/verification/tests/test_goal.py`的handoff回归段，不改生产逻辑。
+- **设计决策**　第一次运行使用`c`摘要并保存当前`handoff_id`和`checkpoint_ref`，通过当前绑定确认后，把同一adapter的payload换成`d`摘要再次运行；用`beat_count`从1到2记录同一Intent generation下的连续接管，并继续校验`source_generation`、Intent哈希和Envelope哈希绑定同一bundle，最后用旧ID确认触发`recovery_required`。
+- **A/B证据**　A为既有单次handoff测试，B为本次新增的双次handoff测试；指定定向handoff套件、`test_goal.py`全量、`py_compile`、`arch_guard.py`和`git diff --check`均通过，B中两次运行分别使用`c`和`d`摘要且第二次状态为`paused`，旧ID确认抛出`ValueError`并将状态写为`recovery_required`。
+- **适用边界与未验证范围**　该回归只覆盖离线`_CompactionAdapter`和同一`GoalController`状态文件的两次顺序接管；未做真实SVIP多次接管，未证明Provider内部KV cache迁移，未覆盖进程崩溃和多工程师并发。
+- **后续修正**　发现第二次`context_compacted`生成新交接时沿用了第一次的`handoff_confirmed`；最小修复是在同一状态更新处显式重置为`False`，回归补断言第一次确认后为`True`、第二次运行后为`False`，handoff定向回归13项与`test_goal.py`全量57项及编译、架构、差异检查均通过；未验证真实SVIP多次接管、进程崩溃和并发场景。

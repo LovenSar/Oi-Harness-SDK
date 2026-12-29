@@ -488,6 +488,75 @@ def test_handoff_confirmation_requires_all_current_bindings(tmp_path: Path):
     assert state.status == "running"
 
 
+def test_two_sequential_context_handoffs_keep_one_intent_generation(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _CompactionAdapter(_compact_payload())
+    controller = GoalController(
+        tmp_path / "two-sequential-handoffs.json",
+        _spec(contract_bundle=bundle), adapter,
+    )
+
+    first_result = controller.run()
+    assert first_result["status"] == "paused"
+    assert first_result["phase"] == "context_handoff"
+    first_handoff = controller.spec.contract_bundle.context_handoff
+    assert first_handoff is not None
+    first_state = controller.load_state()
+    first_handoff_id = first_handoff.handoff_id
+    first_checkpoint_ref = first_state.checkpoint_ref
+    first_beat_count = first_state.beat_count
+    assert first_handoff.context_digest_sha256 == "c" * 64
+    assert first_beat_count == 1
+
+    controller.confirm_handoff(
+        handoff_id=first_handoff_id,
+        generation=first_handoff.source_generation,
+        intent_hash=bundle.intent_hash,
+        envelope_hash=bundle.envelope_hash,
+    )
+    assert controller.load_state().status == "running"
+    assert controller.load_state().handoff_confirmed is True
+
+    adapter.payload = _compact_payload()
+    adapter.payload["summary_sha256"] = "d" * 64
+    second_result = controller.run()
+
+    assert second_result["status"] == "paused"
+    assert second_result["phase"] == "context_handoff"
+    second_handoff = controller.spec.contract_bundle.context_handoff
+    assert second_handoff is not None
+    second_state = controller.load_state()
+    assert second_state.handoff_confirmed is False
+    assert second_handoff.handoff_id != first_handoff_id
+    assert second_handoff.context_digest_sha256 != first_handoff.context_digest_sha256
+    assert second_handoff.context_digest_sha256 == "d" * 64
+    assert second_state.handoff_id == second_handoff.handoff_id
+    assert second_state.checkpoint_ref != first_checkpoint_ref
+    assert second_state.checkpoint_ref == (
+        f"context-handoff:{second_handoff.handoff_id}"
+    )
+    # 同一 Intent generation 下由 beat_count 1→2 体现连续接管，source_generation 不递增。
+    assert second_state.beat_count == first_beat_count + 1 == 2
+    assert second_result["beat_count"] == 2
+    assert second_handoff.source_generation == first_handoff.source_generation
+    assert second_handoff.source_generation == bundle.intent_slice.generation
+    assert second_handoff.sparse_intent_hash == bundle.intent_hash
+    assert controller.spec.contract_bundle.intent_hash == bundle.intent_hash
+    assert controller.spec.contract_bundle.envelope_hash == bundle.envelope_hash
+    assert second_state.intent_hash == bundle.intent_hash
+    assert second_state.envelope_hash == bundle.envelope_hash
+
+    with pytest.raises(ValueError, match="binding mismatch"):
+        controller.confirm_handoff(
+            handoff_id=first_handoff_id,
+            generation=second_handoff.source_generation,
+            intent_hash=bundle.intent_hash,
+            envelope_hash=bundle.envelope_hash,
+        )
+    assert controller.load_state().status == "recovery_required"
+
+
 def test_model_started_event_confirms_pending_handoff(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(

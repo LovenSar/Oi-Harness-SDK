@@ -1118,6 +1118,7 @@ class GoalController:
             state = self._require_state()
             state.handoff_id = handoff.handoff_id
             state.context_handoff = handoff
+            state.handoff_confirmed = False
             state.phase = "context_handoff"
             state.next_action = "takeover"
             state.checkpoint_ref = f"context-handoff:{handoff.handoff_id}"
