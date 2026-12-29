@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import os
-import site
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,53 +9,158 @@ from pathlib import Path
 
 from harness.tools import cli as launcher
 
-ROOT = Path(__file__).resolve().parents[3]
-SMOKE_TOKEN = "INLINE_CLI_SMOKE_OK"
-SMOKE_PROMPT = f"请只回复这串校验词，不要调用任何工具，不要添加其他内容：{SMOKE_TOKEN}"
 
+def _stub_chat_session(seen: dict[str, object]):
+    from types import SimpleNamespace
+    from unittest import mock
 
-def _safe_child_env() -> dict[str, str]:
-    package_paths = [*site.getsitepackages(), site.getusersitepackages()]
-    env = {
-        "PATH": os.defpath,
-        "OI_WEB_API_KEY": "",
-        "OI_WEB_STREAM": "0",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": os.pathsep.join([str(ROOT), *package_paths]),
-    }
-    for name in ("SYSTEMROOT", "TEMP", "TMP"):
-        value = os.environ.get(name)
-        if value:
-            env[name] = value
-    return env
+    session = mock.MagicMock()
+    session.session_id = "stub-session"
+    session.adapter = SimpleNamespace(
+        base_url="", model="", input_tokens=0, output_tokens=0)
+    session.messages = [{"role": "assistant", "content": "done"}]
+    session.status = "completed"
+    session.last_run = {}
+    session.thread = None
+    session.start_run.return_value = True
+
+    def factory(workspace, **kwargs):
+        seen.update(kwargs)
+        seen["workspace"] = workspace
+        return session
+
+    return factory
 
 
 class InlinePromptCliTests(unittest.TestCase):
-    def test_defaults_target_local_gateway_and_flash_model(self):
-        self.assertEqual(launcher.DEFAULT_PROMPT_BASE_URL,
-                         "http://127.0.0.1:3425/v1")
-        self.assertEqual(launcher.DEFAULT_PROMPT_MODEL,
-                         "opencode-go/deepseek-v4.1-flash")
+    def test_compat_prompt_config_uses_only_public_svip_values(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
 
-    def test_inline_prompt_uses_default_real_model_and_prints_answer(self):
         with tempfile.TemporaryDirectory() as temporary:
-            workdir = Path(temporary) / "work"
-            command = [
-                sys.executable, str(ROOT / "main.py"), SMOKE_PROMPT,
-                "--workdir", str(workdir), "--no-browser",
-            ]
-            finished = subprocess.run(
-                command, cwd=ROOT, env=_safe_child_env(),
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=180)
-            self.assertEqual(finished.returncode, 0, finished.stderr)
-            self.assertIn(SMOKE_TOKEN, finished.stdout)
-            self.assertIn(
-                f"[config] base_url={launcher.DEFAULT_PROMPT_BASE_URL} "
-                f"model={launcher.DEFAULT_PROMPT_MODEL}",
-                finished.stderr)
-            self.assertIn("[done] status=completed", finished.stderr)
-            self.assertTrue(workdir.is_dir())
+            root = Path(temporary)
+            (root / ".env").write_text(
+                "SVIP_BASE_URL=https://file.example/v1\n"
+                "SVIP_MODEL_NAME=file-model\n"
+                "SVIP_API_KEY=sentinel-api-key\n",
+                encoding="utf-8")
+            output = io.StringIO()
+            with mock.patch.object(launcher, "ROOT", root), \
+                    mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch(
+                        "adapters.model.openai_chat.resolve_default_config",
+                        side_effect=AssertionError(
+                            "compat config must not use the legacy resolver")) \
+                    as legacy_resolver, \
+                    redirect_stdout(output), redirect_stderr(output):
+                config = launcher._resolve_compat_prompt_config()
+                self.assertNotIn("SVIP_API_KEY", os.environ)
+                self.assertNotIn("sentinel-api-key", output.getvalue())
+
+            self.assertEqual(config,
+                             ("https://file.example/v1", "file-model"))
+            legacy_resolver.assert_not_called()
+
+    def test_defaults_use_complete_svip_configuration(self):
+        from unittest import mock
+
+        seen: dict[str, object] = {}
+        resolver = mock.Mock(return_value={
+            "base_url": "https://svip.example/v1",
+            "model": "svip-model",
+            "source": "svip",
+        })
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch("harness.tools.web_chat.server.ChatSession",
+                           _stub_chat_session(seen)), \
+                mock.patch(
+                    "harness.tools.web_chat.providers.resolve_svip_config",
+                    resolver), \
+                mock.patch("harness.tools.langfuse_trace.trace_config_from_env",
+                           return_value=None):
+            args = launcher.build_parser().parse_args(
+                ["--workdir", str(Path(temporary) / "work")])
+            code = launcher._run_inline_prompt("solve it", args, "low")
+        self.assertEqual(code, 0)
+        resolver.assert_called_once_with()
+        self.assertEqual(seen.get("base_url"), "https://svip.example/v1")
+        self.assertEqual(seen.get("model"), "svip-model")
+
+    def test_missing_or_partial_svip_fails_before_session_without_secrets(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        cases = (
+            ({}, {"source": "none"},
+             "[fail] missing SVIP_BASE_URL, SVIP_MODEL_NAME, SVIP_API_KEY"),
+            ({
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-model",
+            }, {"source": "partial"},
+             "[fail] missing SVIP_BASE_URL, SVIP_MODEL_NAME, SVIP_API_KEY"),
+        )
+        for environment, config, expected in cases:
+            with self.subTest(expected=expected), \
+                    tempfile.TemporaryDirectory() as temporary, \
+                    mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch("harness.tools.web_chat.server.ChatSession") as session_cls, \
+                    mock.patch(
+                        "harness.tools.web_chat.providers.resolve_svip_config",
+                        return_value=config) as resolver:
+                output = io.StringIO()
+                args = launcher.build_parser().parse_args(
+                    ["--workdir", str(Path(temporary) / "work")])
+                with redirect_stdout(output), redirect_stderr(output):
+                    code = launcher._run_inline_prompt("solve it", args, "low")
+                self.assertEqual(code, 2)
+                session_cls.assert_not_called()
+                resolver.assert_called_once_with()
+                self.assertEqual(output.getvalue().strip(), expected)
+                self.assertNotIn("https://svip.example/v1", output.getvalue())
+                self.assertNotIn("svip-model", output.getvalue())
+
+    def test_explicit_overrides_are_compatible(self):
+        from unittest import mock
+
+        cases = (
+            ("base only", "https://cli.example/v1", None,
+             "https://cli.example/v1", "svip-model", True),
+            ("model only", None, "cli-model",
+             "https://svip.example/v1", "cli-model", True),
+            ("both", "https://cli.example/v1", "cli-model",
+             "https://cli.example/v1", "cli-model", False),
+        )
+        for label, base_url, model, expected_base, expected_model, resolve in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+                seen: dict[str, object] = {}
+                resolver = mock.Mock(return_value={
+                    "base_url": "https://svip.example/v1",
+                    "model": "svip-model",
+                    "source": "svip",
+                })
+                with mock.patch.dict(os.environ, {}, clear=True), \
+                        mock.patch("harness.tools.web_chat.server.ChatSession",
+                                   _stub_chat_session(seen)), \
+                        mock.patch(
+                            "harness.tools.web_chat.providers.resolve_svip_config",
+                            resolver), \
+                        mock.patch(
+                            "harness.tools.langfuse_trace.trace_config_from_env",
+                            return_value=None):
+                    args = launcher.build_parser().parse_args(
+                        ["--workdir", str(Path(temporary) / "work")])
+                    args.base_url = base_url
+                    args.model = model
+                    code = launcher._run_inline_prompt("solve it", args, "low")
+                self.assertEqual(code, 0)
+                self.assertEqual(seen.get("base_url"), expected_base)
+                self.assertEqual(seen.get("model"), expected_model)
+                if resolve:
+                    resolver.assert_called_once_with()
+                else:
+                    resolver.assert_not_called()
 
     def test_existing_file_is_still_a_prompt_file(self):
         with tempfile.TemporaryDirectory() as temporary:

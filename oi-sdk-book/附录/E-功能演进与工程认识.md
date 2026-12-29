@@ -2139,3 +2139,15 @@ HTTP plan/approve/start 三步成功 2/5，失败 3/5 均在顾问计划阶段�
 - **A/B消融证据**　A为修改前路径，条件写返回 False 或抛异常后继续按目标状态返回，无法证明SQLite任务已经迁移。B为当前路径，resume_gate_commit_failed 与 budget_snapshot_commit_failed 均返回 needs_reconciliation，保留实际任务状态、代次和检查点，不调用适配器构建或任务绑定同步。分别覆盖返回 False 和抛异常两种夹具，目标回归与相邻Goal/TaskDriver测试共 173 passed, 4 subtests passed；compileall、arch_guard.py（7/7）和 git diff --check 通过。
 - **保留理由**　这是恢复路径的最小闭环，能阻止条件写失败被误报为成功迁移，且不改变正常成功路径。
 - **适用边界**　本次不宣称Goal JSON与SQLite具备跨文件原子事务，也未验证多进程同时恢复、真实SVIP请求或供应商内部缓存交接。失败后仍需要外部对账或下一次恢复来决定后续动作。
+
+### 2026-12-29　CLI内联请求是否仍绕过SVIP配置
+
+定位　`harness/tools/cli.py` 的 `_run_inline_prompt` 与兼容导出 `DEFAULT_PROMPT_BASE_URL`、`DEFAULT_PROMPT_MODEL` · [CLI内联请求回归](../../harness/verification/tests/test_cli_inline_prompt.py) · [CLI入口与追踪回归](../../harness/verification/tests/test_cli_debug_tracing.py)
+
+- **原始问题**　CLI内联路径仍把本地 `3425` 网关和 `opencode-go/deepseek-v4.1-flash` 写成默认值，真实入口没有稳定遵循本轮要求的 `SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`。
+- **原有认识**　兼容导出与内联执行可以共享一组默认常量，调用方只要能读到常量即可代表实际请求配置。
+- **新增认识**　内联执行必须在创建 `ChatSession` 前解析完整SVIP配置。兼容导出只服务旧测试和配置展示，不能反过来决定内联请求；它只解析当前环境或仓库`.env`中的公开端点和模型名，不注入或输出API密钥。
+- **复用与位置取舍**　复用 `resolve_svip_config`、现有显式`--base-url/--model`覆盖和`ChatSession`装配，不新建Provider解析器。完整显式覆盖继续兼容，缺失或部分SVIP配置在会话创建前闭锁并返回2。
+- **A/B消融证据**　A为旧路径，内联请求无条件使用本地默认端点和模型。B为当前路径，离线内联回归覆盖完整SVIP、缺失配置、部分配置和显式覆盖，`test_cli_inline_prompt.py` 为 `11 passed, 5 subtests passed`；包含真实子进程和追踪的两个入口回归为 `2 passed`，四个受影响测试文件合计 `37 passed, 5 subtests passed`。`arch_guard.py`、`compileall` 和 `git diff --check` 作为本提交门禁执行。
+- **保留理由**　把配置校验放在内联入口且早于`ChatSession`，能消除旧默认端点误用并避免缺失凭据时发起请求，改动不影响Web模式的独立配置解析。
+- **适用边界**　本条只覆盖CLI内联请求和兼容导出，不把Web服务的其他模型配置路径改写为SVIP，也不宣称供应商内部缓存可迁移。真实入口回归只证明当前本机可用配置下的调用链一致性，不外推模型效果或长程Goal完成率。

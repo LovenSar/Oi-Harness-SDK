@@ -36,8 +36,6 @@ if SOURCE_ROOT.is_dir() and str(SOURCE_ROOT) not in sys.path:
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8767
 DEFAULT_WORKSPACE = "_temp/web_chat"
-DEFAULT_PROMPT_BASE_URL = "http://127.0.0.1:3425/v1"
-DEFAULT_PROMPT_MODEL = "opencode-go/deepseek-v4.1-flash"
 DEFAULT_PROMPT_WORKSPACE = "_temp/cli_chat"
 MIN_PYTHON = (3, 11)
 
@@ -58,6 +56,31 @@ _LOCAL_ENV_ALLOWED = frozenset({
     "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
     "OI_TRACE_TIMEOUT_SECONDS", "OI_TRACE_USER_ID",
 })
+
+
+def _resolve_compat_prompt_config() -> tuple[str, str]:
+    """Resolve values for the legacy prompt configuration exports."""
+    from oi_core.storage.atomic import parse_env_file
+
+    public_keys = ("SVIP_BASE_URL", "SVIP_MODEL_NAME")
+    current = {
+        key: os.environ.get(key, "").strip()
+        for key in public_keys
+    }
+    if all(current.values()):
+        return current["SVIP_BASE_URL"], current["SVIP_MODEL_NAME"]
+
+    local = parse_env_file(ROOT / ".env")
+    merged = {
+        key: current[key] or str(local.get(key, "") or "").strip()
+        for key in public_keys
+    }
+    return merged["SVIP_BASE_URL"], merged["SVIP_MODEL_NAME"]
+
+
+# These exports are only for legacy callers' display/test compatibility.
+# Inline default resolution does not read them.
+DEFAULT_PROMPT_BASE_URL, DEFAULT_PROMPT_MODEL = _resolve_compat_prompt_config()
 
 
 def _force_utf8() -> None:
@@ -378,7 +401,7 @@ def _default_intent_arbitrator():
 def _run_inline_prompt(prompt: str, args: argparse.Namespace,
                        reasoning_effort: str,
                        system_prompt: str | None = None) -> int:
-    """Run one prompt headlessly against the local gateway and print the answer."""
+    """Run one prompt headlessly against the configured gateway and print the answer."""
     text = prompt.strip()
     if not text:
         print(f"{FAIL} prompt is empty")
@@ -389,12 +412,24 @@ def _run_inline_prompt(prompt: str, args: argparse.Namespace,
         print(f"{FAIL} {exc}")
         return 2
 
+    explicit_base_url = str(getattr(args, "base_url", "") or "").strip()
+    explicit_model = str(getattr(args, "model", "") or "").strip()
+    if explicit_base_url and explicit_model:
+        base_url, model = explicit_base_url, explicit_model
+    else:
+        from harness.tools.web_chat.providers import resolve_svip_config
+
+        svip = resolve_svip_config()
+        if svip.get("source") != "svip":
+            print(f"{FAIL} missing SVIP_BASE_URL, SVIP_MODEL_NAME, SVIP_API_KEY")
+            return 2
+        base_url = explicit_base_url or svip["base_url"]
+        model = explicit_model or svip["model"]
+
     from harness.tools.web_chat.server import ChatSession
     from oi_core.presentation import BatchSummary, ToolFinished, ToolStarted, present
     from oi_core.transport import openai_chat_base
 
-    base_url = args.base_url or DEFAULT_PROMPT_BASE_URL
-    model = args.model or DEFAULT_PROMPT_MODEL
     session = ChatSession(
         workspace, model=model, base_url=base_url,
         context_window=args.context_window,
