@@ -30,6 +30,9 @@ ENGINEER_CHILD_STATUSES = frozenset({
     "running", "completed", "failed", "cancelled", "timed_out", "killed",
     "needs_reconciliation",
 })
+ENGINEER_TERMINAL_MARKER_STATUSES = frozenset({
+    "completed", "failed", "cancelled", "timed_out", "killed",
+})
 _ENGINEER_CHILD_RECOVERY_STATUSES = frozenset({
     "needs_reconciliation", "timed_out", "killed",
 })
@@ -153,6 +156,30 @@ def _safe_evidence_allowlist(value: Any) -> frozenset[str] | None:
     if len(result) != len(value):
         raise RuntimeStoreError("engineer child evidence allowlist must not repeat")
     return result
+
+
+def _safe_marker_evidence_refs(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise RuntimeStoreError(
+            "engineer terminal marker evidence_refs must be a collection")
+    refs = [
+        _required_text("engineer terminal marker evidence_ref", item, limit=256)
+        for item in value
+    ]
+    if len(set(refs)) != len(refs):
+        raise RuntimeStoreError(
+            "engineer terminal marker evidence_refs must not repeat")
+    return sorted(refs)
+
+
+def _safe_digest(name: str, value: Any) -> str:
+    text = _required_text(name, value, limit=64)
+    if len(text) != 64 or any(char not in "0123456789abcdef" for char in text):
+        raise RuntimeStoreError(
+            f"{name} must be a 64-character lowercase SHA-256 digest")
+    return text
 
 
 def _safe_expected_generation(
@@ -793,6 +820,118 @@ class EngineerBatchStorageMixin:
             ).fetchall()
         return [self._engineer_batch_row(row) for row in rows]
 
+    def record_engineer_terminal_marker(
+        self,
+        session_id: str,
+        batch_id: str,
+        child_id: str,
+        task_id: str,
+        generation: int,
+        envelope_hash: str,
+        status: str,
+        run_id: str,
+        evidence_refs: Any = (),
+        needs_reconciliation: bool = False,
+        reason_code: str = "",
+    ) -> dict[str, Any]:
+        """Persist one child-owned terminal marker without raw child data.
+
+        The primary key makes a repeated write idempotent.  A repeated key with
+        different bindings or evidence is rejected instead of silently
+        replacing the first terminal fact.
+        """
+        session_id = _required_text("session_id", session_id)
+        batch_id = _required_text("batch_id", batch_id)
+        child_id = _required_text("child_id", child_id)
+        task_id = _required_text("task_id", task_id)
+        if type(generation) is not int or generation < 0:
+            raise RuntimeStoreError(
+                "engineer terminal marker generation must be a non-negative integer")
+        envelope_hash = _safe_digest("engineer terminal marker envelope_hash",
+                                     envelope_hash)
+        if status not in ENGINEER_TERMINAL_MARKER_STATUSES:
+            raise RuntimeStoreError("engineer terminal marker status is not supported")
+        run_id = _required_text("engineer terminal marker run_id", run_id)
+        safe_refs = _safe_marker_evidence_refs(evidence_refs)
+        if type(needs_reconciliation) is not bool:
+            raise RuntimeStoreError(
+                "engineer terminal marker needs_reconciliation must be boolean")
+        reason_code = _required_text(
+            "engineer terminal marker reason_code", reason_code, limit=128
+        ) if reason_code else ""
+        evidence_refs_json = encode_json(safe_refs)
+        now = time.time()
+        with self._transaction() as db:
+            batch = db.execute(
+                "SELECT session_id FROM engineer_batches WHERE batch_id=?",
+                (batch_id,),
+            ).fetchone()
+            if batch is None:
+                raise RuntimeStoreError("unknown engineer batch")
+            if batch["session_id"] != session_id:
+                raise RuntimeStoreError("engineer terminal marker session binding mismatch")
+            existing = db.execute(
+                """SELECT * FROM engineer_terminal_markers
+                   WHERE batch_id=? AND child_id=?""",
+                (batch_id, child_id),
+            ).fetchone()
+            if existing is not None:
+                same_marker = (
+                    existing["session_id"] == session_id
+                    and existing["task_id"] == task_id
+                    and existing["generation"] == generation
+                    and existing["envelope_hash"] == envelope_hash
+                    and existing["status"] == status
+                    and existing["run_id"] == run_id
+                    and existing["evidence_refs_json"] == evidence_refs_json
+                    and bool(existing["needs_reconciliation"]) == needs_reconciliation
+                    and existing["reason_code"] == reason_code
+                )
+                if not same_marker:
+                    raise RuntimeStoreError(
+                        "engineer terminal marker binding was reused with different data")
+                return self._engineer_terminal_marker_row(existing)
+            db.execute(
+                """INSERT INTO engineer_terminal_markers
+                   (session_id,batch_id,child_id,task_id,generation,envelope_hash,
+                    status,run_id,evidence_refs_json,needs_reconciliation,reason_code,
+                    created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    session_id, batch_id, child_id, task_id, generation,
+                    envelope_hash, status, run_id, evidence_refs_json,
+                    int(needs_reconciliation), reason_code, now, now,
+                ),
+            )
+            row = db.execute(
+                """SELECT * FROM engineer_terminal_markers
+                   WHERE batch_id=? AND child_id=?""",
+                (batch_id, child_id),
+            ).fetchone()
+        return self._engineer_terminal_marker_row(row)
+
+    def list_engineer_terminal_markers(
+        self, session_id: str, batch_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        session_id = _required_text("session_id", session_id)
+        if batch_id is not None:
+            batch_id = _required_text("batch_id", batch_id)
+        with self._lock:
+            if batch_id is None:
+                rows = self._db.execute(
+                    """SELECT * FROM engineer_terminal_markers
+                       WHERE session_id=? ORDER BY created_at,batch_id,child_id""",
+                    (session_id,),
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    """SELECT * FROM engineer_terminal_markers
+                       WHERE session_id=? AND batch_id=?
+                       ORDER BY created_at,child_id""",
+                    (session_id, batch_id),
+                ).fetchall()
+        return [self._engineer_terminal_marker_row(row) for row in rows]
+
     def mark_engineer_batches_recovery(
         self, session_id: str, goal_id: str
     ) -> list[dict[str, Any]]:
@@ -841,8 +980,7 @@ class EngineerBatchStorageMixin:
             ).fetchall()
         return [self._engineer_batch_row(row) for row in rows]
 
-    @staticmethod
-    def _engineer_batch_row(row: Any) -> dict[str, Any]:
+    def _engineer_batch_row(self, row: Any) -> dict[str, Any]:
         task_ids = _decode_json(row["task_ids_json"], "task_ids", list)
         runtime_config = _decode_runtime_config(row["runtime_config_json"])
         children = _safe_children(
@@ -858,6 +996,13 @@ class EngineerBatchStorageMixin:
         outcome = None
         if row["outcome_json"]:
             outcome = _decode_json(row["outcome_json"], "outcome", dict)
+        with self._lock:
+            marker_rows = self._db.execute(
+                """SELECT * FROM engineer_terminal_markers
+                   WHERE session_id=? AND batch_id=?
+                   ORDER BY created_at,child_id""",
+                (row["session_id"], row["batch_id"]),
+            ).fetchall()
         return {
             "batch_id": row["batch_id"],
             "session_id": row["session_id"],
@@ -868,9 +1013,34 @@ class EngineerBatchStorageMixin:
             "task_ids": task_ids,
             "runtime_config": runtime_config,
             "children": children,
+            "terminal_markers": [
+                EngineerBatchStorageMixin._engineer_terminal_marker_row(item)
+                for item in marker_rows
+            ],
             "status": row["status"],
             "outcome": outcome,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "recovery_reason": row["recovery_reason"] or "",
+        }
+
+    @staticmethod
+    def _engineer_terminal_marker_row(row: Any) -> dict[str, Any]:
+        refs = _safe_marker_evidence_refs(
+            _decode_json(row["evidence_refs_json"], "terminal marker evidence_refs", list)
+        )
+        return {
+            "session_id": row["session_id"],
+            "batch_id": row["batch_id"],
+            "child_id": row["child_id"],
+            "task_id": row["task_id"],
+            "generation": row["generation"],
+            "envelope_hash": row["envelope_hash"],
+            "status": row["status"],
+            "run_id": row["run_id"],
+            "evidence_refs": refs,
+            "needs_reconciliation": bool(row["needs_reconciliation"]),
+            "reason_code": row["reason_code"] or "",
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
         }

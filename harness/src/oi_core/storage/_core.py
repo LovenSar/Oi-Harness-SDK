@@ -358,6 +358,31 @@ class SQLiteRuntimeStore(EventLogMixin, CheckpointMixin, MessageLedgerMixin,
                 )""",
                 """CREATE INDEX IF NOT EXISTS engineer_batches_by_session
                     ON engineer_batches(session_id, created_at, batch_id)""",
+                # Child-owned terminal evidence is a small, append-once marker.
+                # Keep it separate from the parent-owned EngineerReceipt so a
+                # child can durably record its terminal state before IPC returns.
+                # Do not raise SCHEMA_VERSION: older journals must open and
+                # create this additive table idempotently.
+                """CREATE TABLE IF NOT EXISTS engineer_terminal_markers (
+                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                    batch_id TEXT NOT NULL,
+                    child_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    envelope_hash TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN
+                        ('completed','failed','cancelled','timed_out','killed')),
+                    run_id TEXT NOT NULL,
+                    evidence_refs_json TEXT NOT NULL,
+                    needs_reconciliation INTEGER NOT NULL CHECK(
+                        needs_reconciliation IN (0,1)),
+                    reason_code TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(batch_id, child_id)
+                )""",
+                """CREATE INDEX IF NOT EXISTS engineer_terminal_markers_by_session
+                    ON engineer_terminal_markers(session_id, batch_id, child_id)""",
             )
             for statement in schema:
                 db.execute(statement)

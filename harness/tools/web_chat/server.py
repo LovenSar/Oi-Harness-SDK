@@ -1536,6 +1536,174 @@ class ChatSession:
         self._publish_goal_recovery_result(result)
         return result
 
+    def _promote_engineer_terminal_markers(self) -> None:
+        """Promote only fully bound child markers into existing receipts."""
+        if self.store is None:
+            return
+        try:
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            return
+        for batch in batches:
+            if batch.get("status") in {"completed", "failed"}:
+                continue
+            markers = batch.get("terminal_markers")
+            children = batch.get("children")
+            if not isinstance(markers, list) or not markers:
+                continue
+            if not isinstance(children, list) or not children:
+                continue
+            approved_bundle_set = None
+            current_set = getattr(self, "goal_contract_bundle_set", None)
+            candidate = self._goal_proposal
+            if (isinstance(current_set, GoalContractBundleSet)
+                    and current_set.bundle_set_hash == batch.get("bundle_set_hash")
+                    and isinstance(candidate, Mapping)
+                    and candidate.get("status") == "approved"
+                    and candidate.get("proposal_id") == batch.get("proposal_id")
+                    and candidate.get("goal_id") == batch.get("goal_id")):
+                approved_bundle_set = current_set
+            if approved_bundle_set is None and isinstance(candidate, Mapping):
+                try:
+                    parsed = self._proposal_bundle_set(candidate)
+                    if (candidate.get("status") == "approved"
+                            and parsed.bundle_set_hash == batch.get("bundle_set_hash")
+                            and candidate.get("proposal_id") == batch.get("proposal_id")
+                            and candidate.get("goal_id") == batch.get("goal_id")):
+                        approved_bundle_set = parsed
+                except (KeyError, TypeError, ValueError):
+                    approved_bundle_set = None
+            if approved_bundle_set is None:
+                persisted = self._load_goal_proposal()
+                if isinstance(persisted, Mapping):
+                    try:
+                        parsed = self._proposal_bundle_set(persisted)
+                        if (persisted.get("status") == "approved"
+                                and parsed.bundle_set_hash == batch.get("bundle_set_hash")
+                                and persisted.get("proposal_id") == batch.get("proposal_id")
+                                and persisted.get("goal_id") == batch.get("goal_id")):
+                            approved_bundle_set = parsed
+                    except (KeyError, TypeError, ValueError):
+                        approved_bundle_set = None
+            if approved_bundle_set is None:
+                continue
+            bundles_by_task = {
+                bundle.engineer_envelope.task_id: bundle
+                for bundle in approved_bundle_set.bundles
+            }
+            evidence_allowlists: dict[str, tuple[str, ...]] = {}
+            rubric_hashes: dict[str, str] = {}
+            expected_generations: dict[str, int] = {}
+            bundles_by_child: dict[str, Any] = {}
+            try:
+                for child in children:
+                    child_id = child["child_id"]
+                    bundle = bundles_by_task.get(child["task_id"])
+                    if (bundle is None
+                            or child.get("envelope_hash") != bundle.envelope_hash):
+                        raise ValueError("engineer child envelope binding mismatch")
+                    envelope = bundle.engineer_envelope
+                    allowlist = set(envelope.required_evidence)
+                    allowlist.update(
+                        evidence
+                        for rubric in envelope.acceptance_rubric
+                        for evidence in rubric.required_evidence
+                    )
+                    zero_scores = tuple(
+                        BinaryScore(rubric.rubric_id, 0, ())
+                        for rubric in envelope.acceptance_rubric
+                    )
+                    bundles_by_child[child_id] = bundle
+                    evidence_allowlists[child_id] = tuple(sorted(allowlist))
+                    rubric_hashes[child_id] = BinaryGrade.from_envelope(
+                        envelope, zero_scores, "automated_check").rubric_hash
+                    expected_generations[child_id] = envelope.generation
+            except Exception:
+                continue
+            marker_by_child = {
+                marker.get("child_id"): marker
+                for marker in markers
+                if isinstance(marker, Mapping)
+            }
+            projected: list[dict[str, Any]] = []
+            for child in children:
+                child_id = child.get("child_id")
+                if (not isinstance(child_id, str)
+                        or ("receipt_hash" in child and
+                            "receipt_authority" in child)):
+                    continue
+                marker = marker_by_child.get(child_id)
+                if not isinstance(marker, Mapping):
+                    continue
+                update: dict[str, Any] = {
+                    "child_id": child_id,
+                    "status": "needs_reconciliation",
+                }
+                bundle = bundles_by_child.get(child_id)
+                envelope = (bundle.engineer_envelope
+                            if bundle is not None else None)
+                refs = marker.get("evidence_refs")
+                bound = (
+                    envelope is not None
+                    and marker.get("session_id") == self.session_id
+                    and marker.get("batch_id") == batch.get("batch_id")
+                    and marker.get("task_id") == child.get("task_id")
+                    and marker.get("generation") == envelope.generation
+                    and marker.get("generation") == child.get("generation")
+                    and marker.get("envelope_hash") == envelope.envelope_hash
+                    and marker.get("envelope_hash") == child.get("envelope_hash")
+                    and marker.get("status") in {
+                        "completed", "failed", "cancelled", "timed_out", "killed",
+                    }
+                    and isinstance(marker.get("run_id"), str)
+                    and bool(marker.get("run_id"))
+                    and isinstance(refs, list)
+                    and len(set(refs)) == len(refs)
+                    and all(isinstance(ref, str)
+                            and ref in evidence_allowlists.get(child_id, ())
+                            for ref in refs)
+                    and marker.get("needs_reconciliation") is False
+                )
+                if not bound:
+                    projected.append(update)
+                    continue
+                try:
+                    status = str(marker["status"])
+                    grade = None
+                    if status == "completed":
+                        grade = WebSubagentBridge._grade_from_evidence(
+                            envelope, set(refs))
+                        if grade.status == "needs_reconciliation":
+                            projected.append(update)
+                            continue
+                    receipt = EngineerReceipt.issue(
+                        batch_id=str(batch["batch_id"]), child_id=child_id,
+                        envelope=envelope, status=status, grade=grade,
+                    )
+                    update["status"] = status
+                    update["generation"] = envelope.generation
+                    if grade is not None:
+                        update["grade"] = grade.to_dict()
+                    update["receipt_hash"] = receipt.receipt_hash
+                    update["receipt_authority"] = receipt.authority
+                except Exception:
+                    pass
+                projected.append(update)
+            if not projected:
+                continue
+            try:
+                self.store.reconcile_engineer_batch(
+                    self.session_id,
+                    str(batch["batch_id"]),
+                    projected,
+                    expected_status=str(batch.get("status") or ""),
+                    evidence_allowlist=evidence_allowlists,
+                    rubric_hashes=rubric_hashes,
+                    expected_generations=expected_generations,
+                )
+            except Exception:
+                continue
+
     @staticmethod
     def _goal_error(message: str, code: str = "invalid_goal") -> dict[str, Any]:
         return {"ok": False, "error": message, "error_code": code}
@@ -2280,6 +2448,7 @@ class ChatSession:
                     max_turns=effective_limits["max_turns"],
                     max_request_attempts=effective_limits["max_request_attempts"],
                     max_model_tokens=effective_limits["max_model_tokens"],
+                    batch_id=batch_id,
                 ))
                 if len(futures) != len(bundles):
                     raise ValueError("unexpected engineer batch size")
@@ -3343,6 +3512,7 @@ class ChatSession:
         if blocked is not None:
             return blocked
         owner = str(payload.get("owner") or "recovery").strip() or "recovery"
+        self._promote_engineer_terminal_markers()
 
         def has_engineer_batch_recovery(
                 batches: list[dict[str, Any]]) -> bool:
@@ -3453,6 +3623,7 @@ class ChatSession:
         session_recovered = bool(result.get("ok")) or (
             result.get("error") == "nothing to recover" and runner_allowed)
         if session_recovered and runner_allowed:
+            self._promote_engineer_terminal_markers()
             try:
                 engineer_batches = self._engineer_batches_projection(
                     fail_closed=True)

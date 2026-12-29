@@ -4030,14 +4030,13 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(result["durability"], "sqlite_batch_metadata")
                 self.assertEqual(result["recovery_scope"], "metadata_discovery_only")
                 self.assertEqual(len(bridge.calls), 1)
+                self.assertEqual(bridge.calls[0][1]["max_turns"], 2)
                 self.assertEqual(
-                    bridge.calls[0][1],
-                    {
-                        "max_turns": 2,
-                        "max_request_attempts": 3,
-                        "max_model_tokens": 1024,
-                    },
-                )
+                    bridge.calls[0][1]["max_request_attempts"], 3)
+                self.assertEqual(
+                    bridge.calls[0][1]["max_model_tokens"], 1024)
+                self.assertIsInstance(bridge.calls[0][1]["batch_id"], str)
+                self.assertTrue(bridge.calls[0][1]["batch_id"])
                 self.assertEqual(
                     [item.task_id for item in bridge.calls[0][0]],
                     [second.engineer_envelope.task_id],

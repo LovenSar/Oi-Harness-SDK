@@ -266,6 +266,7 @@ class WebSubagentBridge:
         self._child_adapters: dict[str, Any] = {}
         self._child_workers: dict[str, ProcessWorkerRuntime] = {}
         self._engineer_envelopes: dict[str, EngineerTaskEnvelope] = {}
+        self._engineer_batch_ids: dict[str, str] = {}
         self._engineer_tool_evidence_refs: dict[str, set[str]] = {}
         self._engineer_tool_seen: set[str] = set()
 
@@ -400,6 +401,7 @@ class WebSubagentBridge:
                 self._child_adapters.clear()
                 self._child_workers.clear()
                 self._engineer_envelopes.clear()
+                self._engineer_batch_ids.clear()
                 self._engineer_tool_evidence_refs.clear()
                 self._engineer_tool_seen.clear()
             else:
@@ -408,7 +410,9 @@ class WebSubagentBridge:
                         self._futures.pop(child_id, None)
                     self._child_adapters.pop(child_id, None)
                     self._child_workers.pop(child_id, None)
-                    self._engineer_envelopes.pop(child_id, None)
+                    envelope = self._engineer_envelopes.pop(child_id, None)
+                    self._engineer_batch_ids.pop(
+                        getattr(envelope, "envelope_hash", ""), None)
                     self._engineer_tool_evidence_refs.pop(child_id, None)
                     self._engineer_tool_seen.discard(child_id)
 
@@ -634,7 +638,8 @@ class WebSubagentBridge:
     def start_engineer(self, envelope: EngineerTaskEnvelope, *,
                        max_turns: int = 0,
                        max_request_attempts: int | None = None,
-                       max_model_tokens: int | None = None) -> SubagentFuture:
+                       max_model_tokens: int | None = None,
+                       batch_id: str | None = None) -> SubagentFuture:
         """Dispatch one server-bound EngineerTaskEnvelope.
 
         This is a control-plane seam.  It deliberately requires an already
@@ -655,7 +660,20 @@ class WebSubagentBridge:
             max_model_tokens=max_model_tokens,
         )
         _trusted_engineer_target_model(self.session, request)
-        return self.start(request)
+        marker_batch_id = str(batch_id or "").strip()
+        if batch_id is not None and not marker_batch_id:
+            raise ValueError("engineer batch_id must be non-empty")
+        if marker_batch_id:
+            with self._lock:
+                self._engineer_batch_ids[envelope.envelope_hash] = marker_batch_id
+        try:
+            return self.start(request)
+        finally:
+            if marker_batch_id:
+                with self._lock:
+                    if (self._engineer_batch_ids.get(envelope.envelope_hash)
+                            == marker_batch_id):
+                        self._engineer_batch_ids.pop(envelope.envelope_hash, None)
 
     def _bound_engineer_bundle(self, envelope: EngineerTaskEnvelope) -> Any:
         """Return the unique approved bundle bound to an engineer envelope."""
@@ -692,6 +710,7 @@ class WebSubagentBridge:
                         max_turns: int = 0,
                         max_request_attempts: int | None = None,
                         max_model_tokens: int | None = None,
+                        batch_id: str | None = None,
                         ) -> tuple[SubagentFuture, ...]:
         """Dispatch approved engineer envelopes in input order.
 
@@ -706,6 +725,9 @@ class WebSubagentBridge:
         items = tuple(envelopes)
         if not items:
             raise ValueError("engineer envelopes must not be empty")
+        marker_batch_id = str(batch_id or "").strip()
+        if batch_id is not None and not marker_batch_id:
+            raise ValueError("engineer batch_id must be non-empty")
         if any(not isinstance(item, EngineerTaskEnvelope) for item in items):
             raise TypeError("engineer envelopes must contain EngineerTaskEnvelope items")
         keys = tuple((item.goal_id, item.generation, item.envelope_hash)
@@ -764,7 +786,7 @@ class WebSubagentBridge:
                 started.append(self.start_engineer(
                     item, max_turns=max_turns,
                     max_request_attempts=attempt_quota,
-                    max_model_tokens=quota,
+                    max_model_tokens=quota, batch_id=marker_batch_id or None,
                 ))
         except BaseException:
             try:
@@ -910,6 +932,12 @@ class WebSubagentBridge:
         parent_run_id = str(session.active_run_id or "")
         if not parent_run_id:
             raise RuntimeError("Web child requires an active parent run id")
+        marker_batch_id = ""
+        if engineer_envelope is not None:
+            with self._lock:
+                marker_batch_id = str(
+                    self._engineer_batch_ids.get(
+                        engineer_envelope.envelope_hash, "") or "").strip()
         payload = {
             "session_id": child_session_id,
             "parent_run_id": parent_run_id,
@@ -939,6 +967,13 @@ class WebSubagentBridge:
             "max_output_tokens": child_adapter.output_token_limit,
             "policy_version": str(getattr(session.policy, "version", "1")),
         }
+        if engineer_envelope is not None and marker_batch_id and session.store is not None:
+            payload["engineer_terminal_marker"] = {
+                "store_path": str(session.store.path),
+                "session_id": session.session_id,
+                "batch_id": marker_batch_id,
+                "child_id": child_id,
+            }
         spec = ProcessWorkerSpec(
             factory="harness.tools.web_chat.process_subagent:build_worker",
             child_id=child_id,
