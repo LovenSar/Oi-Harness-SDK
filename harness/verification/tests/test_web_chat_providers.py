@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from oi_core.engine import AgentRuntime
 from oi_core.model_capabilities import resolve_model_capabilities
@@ -24,6 +24,26 @@ from harness.tools.web_chat.providers import (
 
 
 class ProviderStoreTests(unittest.TestCase):
+    def test_openai_interrupt_closes_active_response_and_is_idempotent(self):
+        adapter = OpenAIChatAdapter(
+            base_url="http://gateway.invalid/v1", model="model",
+            api_key="test-key", stream=False,
+        )
+        response = Mock()
+        stream = Mock()
+        socket = Mock()
+        stream.get_extra_info.return_value = socket
+        response.extensions = {"network_stream": stream}
+        adapter._track_response(response)
+
+        self.assertTrue(adapter.interrupt())
+        socket.shutdown.assert_called_once()
+        stream.close.assert_called_once()
+        response.close.assert_called_once()
+        self.assertIsNone(adapter._active_response)
+        self.assertTrue(adapter._consume_interrupted(response))
+        self.assertFalse(adapter.interrupt())
+
     def test_schema_version_and_legacy_layout_are_normalized_without_secrets(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "providers.json"
