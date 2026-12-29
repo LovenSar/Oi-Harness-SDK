@@ -3361,8 +3361,13 @@ class ChatSession:
                         "继续当前Goal接管闭环。只执行已授权的下一步并返回证据。"
                     )
 
-        self.thread = threading.Thread(target=run_goal, name="oi-web-goal", daemon=True)
-        self.thread.start()
+        with self.lock:
+            if self._closing:
+                self.busy = False
+                return False, "session is closing"
+            self.thread = threading.Thread(
+                target=run_goal, name="oi-web-goal", daemon=True)
+            self.thread.start()
         return True, ""
 
     def _resume_context_handoff(self, prompt: str) -> None:
