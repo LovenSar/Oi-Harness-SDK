@@ -2842,3 +2842,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复用与最小方案**　复用现有 `EngineerTaskEnvelope.from_dict` 和内置 Astra/Fable profile，只增加一条契约测试，不改生产逻辑、不新增哈希实现。
 - **A/B证据**　A 为当前绑定路径，Astra 与 Fable profile 生成不同的 Envelope 哈希；B 为篡改路径，将 Fable profile 写入 Astra Envelope 的旧哈希，解析立即以 `envelope_hash` 不一致失败。Prompt profile 定向测试为5项通过。
 - **适用边界**　本条只证明本地 Envelope 哈希绑定和篡改拒绝，不代表真实Provider行为、跨进程恢复或Prompt内容质量提升。
+
+### 2026-12-30　真实SVIP双工程师并行批次复核
+
+定位　`harness/tools/web_chat/subagents.py` 的`WebSubagentBridge.start_engineers` · `harness/src/oi_core/tasks/subagent.py` 的`dispatch_many`/`dispatch_async` · `_temp/real-svip-parallel-engineers-*`原始批次
+
+- **原始问题**　多工程师并行的离线实现已经存在，但此前需要确认真实SVIP下是否真的同时启动、独立完成并保留各自的Envelope和工具证据。
+- **复用与位置**　复用现有`SubagentDispatcher`的独立Future、子任务预算和取消句柄，以及`WebSubagentBridge`的工程师Envelope校验、Prompt profile绑定和回执投影，没有新增调度器或并行循环。
+- **实测结果**　从`real-svip-parallel-engineers-budget8-20261230-020921`及后续`budget8-fixed-rerun`和`unbounded-attempts-fixed`批次中，筛出8次原始日志完整且两名工程师均为`completed`的运行。每次都有2个`subagent_started`事件，两个启动时间差为0.000秒，两个独立回执均完成，Envelope哈希和工程师Prompt profile均分别记录。总Token分别为3113、3118、3249、3099、3135、3210、3206和3272。
+- **A/B证据**　A为预算不足批次，出现`budget_exceeded`，说明父级预算仍会独立约束子任务。B为预算足够的同口径批次，8/8次两工程师均完成。该结果证明并行和失败隔离在真实SVIP下生效，但不等于完成率对所有任务都稳定为100%。
+- **适用边界与未验证范围**　本批次是两个只读文件任务，未验证写冲突、多工程师修改同一文件、跨进程恢复和长程接管。Provider缓存句柄仍没有适配器消费接口，当前持久化路径继续安全降级为`replay_prefix`，不宣称KV Cache复用已实现。
