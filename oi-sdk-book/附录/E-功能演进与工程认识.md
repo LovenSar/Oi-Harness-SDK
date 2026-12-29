@@ -2692,3 +2692,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验条件**　同一只读夹具、同一DeepSeek父模型、同一Astra工程师Prompt profile、父级`max_attempts=8`、每个工程师`max_request_attempts=2`和`max_model_tokens=2048`，连续运行5次。
 - **实测结果**　5/5批次、10/10工程师`completed`，每个工程师各2次模型尝试和1次授权`read_file`。每批Hub事件均为108条，Token总量分别为3249、3099、3135、3210、3206，墙钟耗时分别为17.340、13.573、13.031、14.507、14.702秒。合计Token为15899，平均耗时14.631秒。
 - **结论边界**　该批次把预算均分修复从单次真实证据提升到5次重复证据，证明当前夹具下并行完成率为100%、工具调用成功率为100%，也保持每个工程师的路径隔离。它仍不代表大规模并发、写工具冲突、长程恢复或其他任务类型的成功率。
+
+### 2026-12-30　真实SVIP DeepSeek→Astra 上下文接管复验
+
+定位　`_temp/real-durable-handoff-v12-env-20261230-022945/journal/events.jsonl` · `ContextHandoff`真实夹具
+
+- **实验条件**　使用当前`.env`解析的SVIP配置创建会话，不显式注入Adapter，固定DeepSeek源模型、Astra目标模型、3000 Token物理窗口、2400 Token压缩预算和只读`allowed.txt`夹具。工程师只允许`read_file`访问该文件。
+- **接管证据**　首轮DeepSeek在真实请求中完成一次授权读取。后续`model_started`事件记录`compacted=true`、`handoff_id`、`generation=1`、Intent和Envelope哈希以及工程师专属摘要哈希。恢复阶段的适配器实际模型为`gpt-6.3-astra`，首请求消息包含摘要哈希。
+- **实测结果**　Astra完成第二次授权读取并返回`OI_DURABLE_HANDOFF_READY`，最终`goal_status=completed`、`goal_reason=verified`。Journal记录两次模型运行、一次`context_compacted`、两次工具完成事件和连续事件序号。最终运行Token为输入5738、输出30，墙钟7.741秒，`cache_read_tokens=0`。
+- **失败边界**　同一夹具曾在显式传入Adapter时因Provider身份来源为`none`而按安全策略返回`ContextHandoffError`。该失败没有进入有效接管统计，说明真实接管必须使用SVIP环境配置路径，不能用显式Adapter替身冒充Provider身份。
+- **适用边界与未验证范围**　本次证明当前SVIP配置下单次DeepSeek→Astra回放式接管、稀疏摘要和授权工具闭环可达，不证明Provider内部KV Cache跨模型迁移、五次稳定率、长程多次接管或跨进程断线恢复。
