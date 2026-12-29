@@ -2492,6 +2492,18 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **定向验证结果**　`test_engineer_envelope.py`、`test_engineer_batch_storage.py` 与 `test_web_chat_goal_svip.py` 合计 `162 passed, 56 subtests passed`；新增直接存储伪造回执夹具，确认事务拒绝后仍保持 `starting/children=[]`。`py_compile`、`arch_guard.py` 与 `git diff --check` 在提交前复核。变更后又用仓库现有 SVIP 白名单加载路径向 `deepseek-v4.1-flash-1214` 发起一次固定文本真实请求，摘要落在 `_temp/real-svip-engineer-receipt-20261229-2211/summary.json`，耗时 `1.997s`、输入 `36`、输出 `13`、总计 `49`，只保存响应哈希，不保存凭据和原文；这只是适配器连通性烟雾证据，不作为本回执契约的机制证明。
 - **适用边界与未验证范围**　该回执只证明 OI 在当前进程观察并持久化了绑定终态。若 child 在回执落盘前进程崩溃，系统仍必须闭锁并人工对账；尚未实现受信 supervisor/worker 的跨进程回执传输、签名认证、基于已存回执的自动 Goal 恢复，也没有证明 Goal JSON 与 SQLite 跨文件原子性。
 
+### 2026-12-29　同一 pending Goal 的双进程恢复是否会重复推进
+
+定位　`harness/src/oi_core/goal_durable.py` 的 Goal 运行租约 · [Durable Goal 跨进程回归](../../harness/verification/tests/test_goal_durable.py)
+
+- **原始问题**　已有跨进程租约探针只直接调用 `try_acquire_run_lease`，没有证明第二个进程真正进入 `DurableGoalRunner.run(resume=True)` 时会在读取 pending intent 前安全退出，也没有证明 pending JSON 和 SQLite task 不会被第二个恢复者改写。
+- **原有认识**　同机 sidecar/SQLite lease 已经存在，因此可以把直接租约探针当作完整恢复互斥证据。
+- **新增认识**　恢复互斥必须覆盖真实 runner 入口。第一个进程持有同一 Goal lease 时，第二个 runner 应返回 `paused/goal_lease_busy`，不构造 runtime、不消费 pending intent、不创建或推进 task。
+- **复用与位置取舍**　复用 `DurableGoalRunner.run` 现有租约入口和 `SQLiteRuntimeStore.try_acquire_run_lease`，只增加 Windows `spawn` 双进程夹具；不修改生产状态机、账本、锁或恢复协议。
+- **A/B 消融证据**　A 为原有直接 lease 探针，只能证明底层互斥；B 为当前测试，先在 Goal JSON 写入合法 `pending_task_commit`，进程A持有 lease，进程B调用完整 `run(resume=True)`。B 返回 `paused/goal_lease_busy`，adapter `build_count=0`，Goal JSON 字节内容和 SQLite task 快照与启动前完全一致。租约释放后既有恢复路径仍可继续。目标用例与原有租约用例共 `4 passed`。
+- **保留理由**　这是验证缺口的最小补测，不新增实现，也不把 lease 互斥扩大解释为跨文件事务原子性。
+- **适用边界与未验证范围**　本条只证明同机 SQLite lease 下的双进程恢复互斥和不改写证据；不能证明断电、跨文件系统/NFS、多机时钟异常或 Goal JSON 与 SQLite 的严格事务原子性。跨介质提交仍依靠 pending intent、对账门和人工处理未证明状态。
+
 ### 2026-12-29　提供商超额 Token 回执能否伪装成 Goal 完成
 
 定位　`harness/src/oi_core/engine/loop.py` 的运行收口 · `harness/src/oi_core/goal_durable.py` 的预算终态判断 · [运行时预算回归](../../harness/verification/tests/test_runtime_budget.py) · [Durable Goal 回归](../../harness/verification/tests/test_goal_durable.py)

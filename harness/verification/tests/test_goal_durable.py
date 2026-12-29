@@ -43,6 +43,34 @@ def _probe_goal_lease(db_path: str, lease_key: str, output_queue) -> None:
         store.close()
 
 
+def _hold_goal_lease(db_path: str, lease_key: str,
+                     ready_queue, release_queue) -> None:
+    """Keep the Goal lease while another process attempts a full resume."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        ready_queue.put(store.try_acquire_run_lease(lease_key))
+        release_queue.get(timeout=20)
+    finally:
+        store.release_run_lease(lease_key)
+        store.close()
+
+
+def _resume_goal_while_lease_is_held(root: str, db_path: str, output_queue) -> None:
+    """Run the real DurableGoalRunner entry while another process owns the lease."""
+    store = SQLiteRuntimeStore(db_path)
+    adapter = _Adapter([])
+    try:
+        controller = _controller(Path(root), adapter)
+        result = _runner(controller, store).run(resume=True)
+        output_queue.put({
+            "status": result["status"],
+            "reason": result.get("reason"),
+            "build_count": adapter.build_count,
+        })
+    finally:
+        store.close()
+
+
 def _crash_after_task_commit(root: str, db_path: str) -> None:
     """Hard-exit after intent plus SQLite commit and before final Goal JSON."""
     store = SQLiteRuntimeStore(db_path)
@@ -1440,6 +1468,74 @@ def test_goal_lease_blocks_and_then_allows_a_separate_process(
             second.join(timeout=10)
         second_queue.close()
         second_queue.join_thread()
+
+
+def test_pending_goal_resume_in_second_process_is_closed_by_held_lease(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """A concurrent recovery attempt cannot consume pending intent or run a model."""
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {"max_beats": 5},
+        status="running", checkpoint_ref="checkpoint-1",
+    )
+    controller = _controller(tmp_path, _Adapter([]))
+    controller.load_state()
+    controller._write_state()
+    runner = _runner(controller, runtime_store)
+    runner._prepare_pending_task_commit(
+        "task-1", 1,
+        TurnDecision(True, "completed", checkpoint_ref="checkpoint-1"),
+        GoalDecision(True, "completed", verified=True,
+                     checkpoint_ref="checkpoint-1"),
+        5,
+    )
+    before_goal = (tmp_path / "goal.json").read_text(encoding="utf-8")
+    before_task = runtime_store.get_task("task-1")
+
+    context = multiprocessing.get_context("spawn")
+    ready_queue = context.Queue()
+    release_queue = context.Queue()
+    result_queue = context.Queue()
+    resumer = None
+    lease_key = "goal:session-1:goal-1"
+    holder = context.Process(
+        target=_hold_goal_lease,
+        args=(str(runtime_store.path), lease_key, ready_queue, release_queue),
+    )
+    holder.start()
+    try:
+        assert ready_queue.get(timeout=10) is True
+        resumer = context.Process(
+            target=_resume_goal_while_lease_is_held,
+            args=(str(tmp_path), str(runtime_store.path), result_queue),
+        )
+        resumer.start()
+        resumer.join(30)
+        assert not resumer.is_alive()
+        assert resumer.exitcode == 0
+        assert result_queue.get(timeout=5) == {
+            "status": "paused",
+            "reason": "goal_lease_busy",
+            "build_count": 0,
+        }
+    finally:
+        if resumer is not None and resumer.is_alive():
+            resumer.kill()
+            resumer.join(10)
+        release_queue.put(True)
+        holder.join(30)
+        if holder.is_alive():
+            holder.kill()
+            holder.join(10)
+        ready_queue.close()
+        release_queue.close()
+        result_queue.close()
+        ready_queue.join_thread()
+        release_queue.join_thread()
+        result_queue.join_thread()
+
+    assert holder.exitcode == 0
+    assert (tmp_path / "goal.json").read_text(encoding="utf-8") == before_goal
+    assert runtime_store.get_task("task-1") == before_task
 
 
 def test_resume_request_budget_is_capped_by_external_task_budget(
