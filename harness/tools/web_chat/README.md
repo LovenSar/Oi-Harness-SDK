@@ -434,6 +434,8 @@ Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段�
 
 Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供。Web `EventHub`会把UI/SSE事件写入现有`ui_events`并在会话重启后恢复最近有界尾部，因此Goal事件具备重启后的持久回放。跨进程接收依赖有界轮询，轮询间隔取 `EventHub._EXTERNAL_POLL_INTERVAL`，当前值为 `0.1` 秒；事件顺序以 SQLite 序号为准，服务端进程内仍是内存条件唤醒。这不等于跨文件 Goal JSON 与 SQLite 的原子提交，也不宣称跨文件事务。
 
+Provider 返回的 `cache_read_tokens` 只表示上游报告的缓存读取量，不表示 OI 已获得可跨请求复用的 opaque cache handle。只有适配器明确支持并实际收到句柄时，ContextHandoff 才允许走 `provider_cache`；否则统一使用 `replay_prefix` 或 `sparse_projection`，不得把缓存读取统计写成 OI 的 KV Cache 复用收益。
+
 ## 会话与工作区
 
 - 左侧栏列出所有会话；「+ 新会话」新建一个并切换过去；双击会话名可重命名。
