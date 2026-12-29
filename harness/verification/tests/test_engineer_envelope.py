@@ -10,6 +10,7 @@ from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryRubric,
     BinaryScore,
+    EngineerReceipt,
     EngineerEnvelopeError,
     EngineerTaskEnvelope,
     binary_grade_from_tool_result,
@@ -161,6 +162,33 @@ class EngineerEnvelopeTests(unittest.TestCase):
             envelope, (BinaryScore("digest", 0, ()),), "advisor",
         )
         self.assertEqual(rejected.status, "rejected")
+
+    def test_engineer_receipt_is_oi_bound_and_tamper_evident(self):
+        envelope = make_envelope()
+        grade = BinaryGrade.from_envelope(
+            envelope, (BinaryScore("digest", 1, ("file_sha256",)),),
+            "automated_check",
+        )
+        receipt = EngineerReceipt.issue(
+            batch_id="batch-1", child_id="child-1", envelope=envelope,
+            status="completed", grade=grade,
+        )
+        self.assertEqual(receipt.authority, "oi_supervisor")
+        self.assertEqual(
+            EngineerReceipt.from_dict(receipt.to_dict()), receipt)
+        payload = receipt.to_dict()
+        payload["status"] = "failed"
+        with self.assertRaises(EngineerEnvelopeError):
+            EngineerReceipt.from_dict(payload)
+        payload = receipt.to_dict()
+        payload["receipt_hash"] = "0" * 64
+        with self.assertRaises(EngineerEnvelopeError):
+            EngineerReceipt.from_dict(payload)
+        with self.assertRaises(EngineerEnvelopeError):
+            EngineerReceipt.issue(
+                batch_id="batch-1", child_id="child-1", envelope=envelope,
+                status="needs_reconciliation", grade=grade,
+            )
 
     def test_binary_grade_accepts_concrete_evidence_for_base_requirement(self):
         envelope = make_envelope(

@@ -54,7 +54,8 @@ from oi_core.goal import (
 )
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
-    BinaryGrade, BinaryScore, EngineerTaskEnvelope, envelope_path_allowed,
+    BinaryGrade, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
+    envelope_path_allowed,
 )
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
@@ -2253,6 +2254,7 @@ class ChatSession:
                     children.append({
                         "child_id": child_id,
                         "task_id": bundle.engineer_envelope.task_id,
+                        "generation": bundle.engineer_envelope.generation,
                         "envelope_hash": bundle.envelope_hash,
                         "prompt_profile_id": profile_id,
                         "prompt_profile_version": profile_version,
@@ -2738,6 +2740,7 @@ class ChatSession:
             )
         snapshot_statuses: dict[str, str] = {}
         snapshot_grades: dict[str, dict[str, Any]] = {}
+        snapshot_receipts: dict[str, dict[str, Any]] = {}
         for record in snapshot:
             if not isinstance(record, Mapping):
                 continue
@@ -2781,6 +2784,25 @@ class ChatSession:
                         "engineer batch grade projection is invalid",
                         "batch_reconcile_failed",
                     )
+            status = snapshot_statuses.get(child_id)
+            if status in {"completed", "failed", "cancelled", "timed_out", "killed"}:
+                try:
+                    bundle = bundles_by_child_id[child_id]
+                    raw_grade = snapshot_grades.get(child_id)
+                    grade = (BinaryGrade.from_dict(raw_grade)
+                             if raw_grade is not None else None)
+                    snapshot_receipts[child_id] = EngineerReceipt.issue(
+                        batch_id=batch_id.strip(),
+                        child_id=child_id,
+                        envelope=bundle.engineer_envelope,
+                        status=status,
+                        grade=grade,
+                    ).to_dict()
+                except Exception:
+                    return self._goal_error(
+                        "engineer batch receipt projection is invalid",
+                        "batch_reconcile_failed",
+                    )
         selected_child_ids = (
             known_child_ids if child_ids is None
             else {child_id for child_id in child_ids
@@ -2795,6 +2817,12 @@ class ChatSession:
             }
             if child["child_id"] in snapshot_grades:
                 projected["grade"] = snapshot_grades[child["child_id"]]
+            receipt = snapshot_receipts.get(child["child_id"])
+            if receipt is not None:
+                projected["generation"] = bundles_by_child_id[
+                    child["child_id"]].engineer_envelope.generation
+                projected["receipt_hash"] = receipt["receipt_hash"]
+                projected["receipt_authority"] = receipt["authority"]
             if child["child_id"] in selected_child_ids:
                 projected_children.append(projected)
         try:

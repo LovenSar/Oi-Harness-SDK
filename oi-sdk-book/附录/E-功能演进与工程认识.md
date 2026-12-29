@@ -2479,3 +2479,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **原始问题**　离线回滚夹具只能证明账本失败时的状态分支，不能证明当前SVIP配置、模型适配器和真实HTTP请求仍可用。
 - **消融证据**　使用仓库`.env`经现有白名单加载三项SVIP变量，向 `deepseek-v4.1-flash-1214` 发起一次无工具固定文本请求。真实请求完成，输入Token `1463`、输出Token `28`、总Token `1491`、墙钟 `3.167s`，摘要只保留响应SHA-256，不含凭据和原文。
 - **适用边界**　这是一次真实连接烟雾证据，不是批次回滚的真实故障注入，也不代表完成率、速度、Token优势或多工程师稳定性。真实模型下的回滚需要另有受控故障夹具和原始事件账本。
+
+### 2026-12-29　工程师终态回执是否具备可持久化的绑定指纹
+
+定位　`harness/src/oi_core/engineer_envelope.py` 的 `EngineerReceipt` · `harness/tools/web_chat/server.py` 的工程师批次对账 · `harness/src/oi_core/storage/engineer_batches.py` 的 children projection · [Engineer Envelope 回归](../../harness/verification/tests/test_engineer_envelope.py) · [Web Goal SVIP 回归](../../harness/verification/tests/test_web_chat_goal_svip.py)
+
+- **原始问题**　工程师 child 的 `SubagentReceipt` 只存在父进程内存，重启后无法证明某个终态来自当前 Goal、代次和已批准 Envelope；此前恢复门禁只能一律阻止，账本也没有可复算的回执指纹。
+- **原有认识**　批次 children 中已有 `task_id`、`envelope_hash`、Prompt profile 指纹和 BinaryGrade，追加状态就足以供恢复使用。
+- **新增认识**　终态还需要由 OI 控制面签发一个绑定指纹，至少绑定 `batch_id`、`child_id`、`goal_id`、`generation`、`task_id`、`envelope_hash`、终态、BinaryGrade 和证据引用。模型自述不能成为权威来源，回执 authority 固定为 `oi_supervisor`，哈希由固定 JSON 规范化后计算。
+- **设计决策与取舍**　复用 `EngineerTaskEnvelope`/`BinaryGrade` 和现有 `engineer_batches.children_json`，只增加 `EngineerReceipt` 契约、`generation`、`receipt_hash` 与 `receipt_authority` 的安全 projection。Live bridge snapshot 经过现有 Envelope 和 grade 校验后由 Web 控制面签发回执，再以绑定哈希写入 SQLite；未知字段、缺失成对字段、非终态、错误 authority 或哈希不匹配均拒绝。没有回执的 child 仍保持 `needs_reconciliation`，不开放重启接管，也不把该指纹描述成跨文件原子事务或外部 worker 证明。
+- **A/B 消融证据**　A 为原路径，完成 child 只能留下状态和可选 grade，跨进程无法区分已验证终态与普通投影。B 为当前路径，同一授权 Envelope 的完成快照会落 `receipt_authority=oi_supervisor` 与64位小写 SHA-256，重建 `EngineerReceipt` 后哈希一致；篡改 status、哈希、authority 或使用 `needs_reconciliation` 作为终态都会被契约拒绝。没有 grade 的 `failed`/`cancelled` child 也必须携带已绑定的 generation 才能签发回执。
+- **定向验证结果**　`test_engineer_envelope.py`、`test_engineer_batch_storage.py` 与 `test_web_chat_goal_svip.py` 合计 `162 passed, 56 subtests passed`；新增直接存储伪造回执夹具，确认事务拒绝后仍保持 `starting/children=[]`。`py_compile`、`arch_guard.py` 与 `git diff --check` 在提交前复核。变更后又用仓库现有 SVIP 白名单加载路径向 `deepseek-v4.1-flash-1214` 发起一次固定文本真实请求，摘要落在 `_temp/real-svip-engineer-receipt-20261229-2211/summary.json`，耗时 `1.997s`、输入 `36`、输出 `13`、总计 `49`，只保存响应哈希，不保存凭据和原文；这只是适配器连通性烟雾证据，不作为本回执契约的机制证明。
+- **适用边界与未验证范围**　该回执只证明 OI 在当前进程观察并持久化了绑定终态。若 child 在回执落盘前进程崩溃，系统仍必须闭锁并人工对账；尚未实现受信 supervisor/worker 的跨进程回执传输、签名认证、基于已存回执的自动 Goal 恢复，也没有证明 Goal JSON 与 SQLite 跨文件原子性。

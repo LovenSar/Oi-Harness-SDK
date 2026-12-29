@@ -1,7 +1,7 @@
 """Durable, secret-free metadata ledger for Web Goal engineer batches.
 
-The ledger records batch identity, child launch metadata, and a strictly
-validated BinaryGrade projection only.  It does not record prompts, tool
+The ledger records batch identity, child launch metadata, BinaryGrade and the
+OI-issued terminal receipt fingerprint.  It does not record prompts, tool
 output, credentials, or a replay plan for child processes.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ..engineer_envelope import BinaryGrade
+from ..engineer_envelope import BinaryGrade, EngineerReceipt
 from ..storage_common import RuntimeStoreError, encode_json
 
 
@@ -38,9 +38,10 @@ _SAFE_OUTCOME_KEYS = frozenset({
     "reason_code", "result_code", "kind", "retryable",
 })
 _SAFE_CHILD_KEYS = frozenset({
-    "child_id", "task_id", "envelope_hash", "prompt_profile_id",
+    "child_id", "task_id", "generation", "envelope_hash", "prompt_profile_id",
     "prompt_profile_version", "prompt_profile_model_id",
-    "prompt_profile_template_sha256", "status", "grade",
+    "prompt_profile_template_sha256", "status", "grade", "receipt_hash",
+    "receipt_authority",
 })
 _REQUIRED_CHILD_KEYS = frozenset({
     "child_id", "task_id", "envelope_hash", "prompt_profile_id", "status",
@@ -176,13 +177,15 @@ def _require_grade_bindings(
 
 
 def _required_child_text(key: str, value: Any) -> str:
-    limit = 64 if key == "prompt_profile_template_sha256" else 256
+    limit = 64 if key in {
+        "prompt_profile_template_sha256", "receipt_hash",
+    } else 256
     text = _required_text(f"engineer child {key}", value, limit=limit)
-    if (key == "prompt_profile_template_sha256"
+    if (key in {"prompt_profile_template_sha256", "receipt_hash"}
             and (len(text) != 64
                  or any(char not in "0123456789abcdef" for char in text))):
         raise RuntimeStoreError(
-            "engineer child prompt_profile_template_sha256 must be a "
+            f"engineer child {key} must be a "
             "64-character lowercase SHA-256 digest")
     return text
 
@@ -231,14 +234,23 @@ def _safe_children(children: Any, *, allow_none: bool = True,
                 and present_optional != _OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS):
             raise RuntimeStoreError(
                 "engineer child prompt profile fingerprint fields must appear together")
+        present_receipt = {"receipt_hash", "receipt_authority"} & set(child)
+        if present_receipt and present_receipt != {"receipt_hash", "receipt_authority"}:
+            raise RuntimeStoreError(
+                "engineer child receipt fields must appear together")
         # Allowlist the launch metadata.  Unknown keys are deliberately
         # discarded so prompts, tool output, and credentials cannot enter the
         # ledger even when a caller passes a larger in-memory child object.
         projected = {
             key: _required_child_text(key, child.get(key))
             for key in _SAFE_CHILD_KEYS
-            if key in child and key != "grade"
+            if key in child and key not in {"grade", "generation"}
         }
+        if "generation" in child:
+            generation = child["generation"]
+            if type(generation) is not int or generation < 0:
+                raise RuntimeStoreError("engineer child generation must be a non-negative integer")
+            projected["generation"] = generation
         missing = _REQUIRED_CHILD_KEYS - set(projected)
         if missing:
             raise RuntimeStoreError(
@@ -273,9 +285,10 @@ def _safe_children(children: Any, *, allow_none: bool = True,
         result.append({
             key: projected[key]
             for key in (
-                "child_id", "task_id", "envelope_hash", "prompt_profile_id",
+                "child_id", "task_id", "generation", "envelope_hash", "prompt_profile_id",
                 "prompt_profile_version", "prompt_profile_model_id",
                 "prompt_profile_template_sha256", "status", "grade",
+                "receipt_hash", "receipt_authority",
             )
             if key in projected
         })
@@ -330,6 +343,21 @@ def _safe_reconcile_children(
             "child_id": child_id,
             "status": _normalize_engineer_child_status(child.get("status")),
         }
+        if "generation" in child:
+            generation = child["generation"]
+            if type(generation) is not int or generation < 0:
+                raise RuntimeStoreError(
+                    "engineer reconciliation generation must be a non-negative integer")
+            projected["generation"] = generation
+        present_receipt = {"receipt_hash", "receipt_authority"} & set(child)
+        if present_receipt and present_receipt != {"receipt_hash", "receipt_authority"}:
+            raise RuntimeStoreError(
+                "engineer reconciliation receipt fields must appear together")
+        if present_receipt:
+            projected["receipt_hash"] = _required_child_text(
+                "receipt_hash", child["receipt_hash"])
+            projected["receipt_authority"] = _required_child_text(
+                "receipt_authority", child["receipt_authority"])
         if "grade" in child:
             _require_grade_bindings(
                 child_id, evidence_allowlists, rubric_hashes,
@@ -391,6 +419,45 @@ def _decode_json(raw: Any, name: str, expected: type) -> Any:
     if not isinstance(value, expected):
         raise RuntimeStoreError(f"engineer batch {name} is not a {expected.__name__}")
     return value
+
+
+def _validate_engineer_receipt(
+        child: Mapping[str, Any], *, batch_id: str, goal_id: str,
+        ) -> None:
+    """Verify a persisted receipt against the child and batch bindings."""
+    if "receipt_hash" not in child and "receipt_authority" not in child:
+        return
+    if "receipt_hash" not in child or "receipt_authority" not in child:
+        raise RuntimeStoreError("engineer child receipt fields are incomplete")
+    grade = None
+    if "grade" in child:
+        try:
+            grade = BinaryGrade.from_dict(child["grade"])
+        except Exception as exc:
+            raise RuntimeStoreError("engineer child receipt grade is invalid") from exc
+    generation = child.get("generation")
+    if generation is None and grade is not None:
+        generation = grade.generation
+    if type(generation) is not int or generation < 0:
+        raise RuntimeStoreError("engineer child receipt generation is missing")
+    if grade is not None and generation != grade.generation:
+        raise RuntimeStoreError("engineer child receipt generation mismatch")
+    try:
+        EngineerReceipt(
+            batch_id=batch_id,
+            child_id=child["child_id"],
+            goal_id=goal_id,
+            generation=generation,
+            task_id=child["task_id"],
+            envelope_hash=child["envelope_hash"],
+            status=child["status"],
+            authority=child["receipt_authority"],
+            evidence_refs=(tuple(grade.evidence_refs) if grade is not None else ()),
+            grade=grade,
+            receipt_hash=child["receipt_hash"],
+        )
+    except Exception as exc:
+        raise RuntimeStoreError("engineer child receipt binding mismatch") from exc
 
 
 class EngineerBatchStorageMixin:
@@ -485,6 +552,11 @@ class EngineerBatchStorageMixin:
                     safe_children, allow_none=False,
                     expected_goal_id=str(row["goal_id"] or ""),
                 )
+                for child in safe_children:
+                    _validate_engineer_receipt(
+                        child, batch_id=batch_id,
+                        goal_id=str(row["goal_id"] or ""),
+                    )
             allowed_statuses = ENGINEER_BATCH_STATUS_TRANSITIONS.get(
                 row["status"], frozenset())
             if status not in allowed_statuses:
@@ -578,6 +650,9 @@ class EngineerBatchStorageMixin:
                 expected_generations=expected_generations,
                 trusted_persisted=True,
             ) or []
+            for child in stored_children:
+                _validate_engineer_receipt(
+                    child, batch_id=batch_id, goal_id=str(row["goal_id"] or ""))
             stored_ids = {child["child_id"] for child in stored_children}
             update_ids = {child["child_id"] for child in updates}
             unknown_ids = update_ids - stored_ids
@@ -594,6 +669,13 @@ class EngineerBatchStorageMixin:
                         update["status"] if update is not None else child["status"]
                     ),
                 }
+                if update is not None and "generation" in update:
+                    merged["generation"] = update["generation"]
+                if (update is not None
+                        and "receipt_hash" in update
+                        and "receipt_authority" in update):
+                    merged["receipt_hash"] = update["receipt_hash"]
+                    merged["receipt_authority"] = update["receipt_authority"]
                 if update is not None and "grade" in update:
                     merged["grade"] = _safe_grade_projection(
                         update["grade"], task_id=child["task_id"],
@@ -608,6 +690,8 @@ class EngineerBatchStorageMixin:
                             rubric_hashes.get(child["child_id"])
                             if rubric_hashes is not None else None),
                     )
+                _validate_engineer_receipt(
+                    merged, batch_id=batch_id, goal_id=str(row["goal_id"] or ""))
                 merged_children.append(merged)
             task_ids = _decode_json(row["task_ids_json"], "task_ids", list)
             metadata_complete = (
@@ -728,6 +812,11 @@ class EngineerBatchStorageMixin:
             allow_none=False, expected_goal_id=str(row["goal_id"] or ""),
             trusted_persisted=True,
         ) or []
+        for child in children:
+            _validate_engineer_receipt(
+                child, batch_id=str(row["batch_id"] or ""),
+                goal_id=str(row["goal_id"] or ""),
+            )
         outcome = None
         if row["outcome_json"]:
             outcome = _decode_json(row["outcome_json"], "outcome", dict)

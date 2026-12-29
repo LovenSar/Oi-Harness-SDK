@@ -349,6 +349,147 @@ class BinaryGrade:
         )
 
 
+_ENGINEER_RECEIPT_TERMINAL_STATUSES = frozenset({
+    "completed", "failed", "cancelled", "timed_out", "killed",
+})
+
+
+@dataclass(frozen=True)
+class EngineerReceipt:
+    """OI-issued proof that one engineer outcome was observed and bound.
+
+    The receipt is created by the OI control plane after it observes a trusted
+    child runtime record.  It is deliberately a digest over the batch and
+    envelope bindings, status, grade and evidence references.  It does not
+    claim that a child which never produced a receipt can be recovered after a
+    process crash.
+    """
+
+    batch_id: str
+    child_id: str
+    goal_id: str
+    generation: int
+    task_id: str
+    envelope_hash: str
+    status: str
+    authority: str
+    evidence_refs: tuple[str, ...] = ()
+    grade: BinaryGrade | None = None
+    receipt_version: int = 1
+    receipt_hash: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("batch_id", "child_id", "goal_id", "task_id", "authority"):
+            value = getattr(self, name)
+            if (not isinstance(value, str) or not value.strip()
+                    or value != value.strip() or any(char.isspace() for char in value)
+                    or len(value) > 256):
+                raise EngineerEnvelopeError(f"{name} must be bounded text without whitespace")
+        if type(self.generation) is not int or self.generation < 0:
+            raise EngineerEnvelopeError("receipt generation must be a non-negative integer")
+        if (len(self.envelope_hash) != 64
+                or any(char not in "0123456789abcdef" for char in self.envelope_hash)):
+            raise EngineerEnvelopeError("receipt envelope_hash must be a lowercase SHA-256 digest")
+        if self.status not in _ENGINEER_RECEIPT_TERMINAL_STATUSES:
+            raise EngineerEnvelopeError("receipt status must be a terminal engineer status")
+        if self.authority != "oi_supervisor":
+            raise EngineerEnvelopeError("receipt authority is not supported")
+        _items("receipt evidence_refs", self.evidence_refs, allow_empty=True)
+        if type(self.receipt_version) is not int or self.receipt_version != 1:
+            raise EngineerEnvelopeError("unsupported receipt version")
+        if self.grade is not None:
+            if not isinstance(self.grade, BinaryGrade):
+                raise EngineerEnvelopeError("receipt grade must be a BinaryGrade or None")
+            if (self.grade.task_id != self.task_id
+                    or self.grade.goal_id != self.goal_id
+                    or self.grade.generation != self.generation
+                    or self.grade.envelope_hash != self.envelope_hash):
+                raise EngineerEnvelopeError("receipt grade binding mismatch")
+            if tuple(self.grade.evidence_refs) != tuple(self.evidence_refs):
+                raise EngineerEnvelopeError("receipt evidence_refs do not match grade")
+        expected = self._digest()
+        if self.receipt_hash:
+            if self.receipt_hash != expected:
+                raise EngineerEnvelopeError("receipt_hash does not match canonical content")
+        else:
+            object.__setattr__(self, "receipt_hash", expected)
+
+    def _canonical_payload(self) -> dict[str, Any]:
+        return {
+            "batch_id": self.batch_id,
+            "child_id": self.child_id,
+            "goal_id": self.goal_id,
+            "generation": self.generation,
+            "task_id": self.task_id,
+            "envelope_hash": self.envelope_hash,
+            "status": self.status,
+            "authority": self.authority,
+            "evidence_refs": list(self.evidence_refs),
+            "grade": self.grade.to_dict() if self.grade is not None else None,
+            "receipt_version": self.receipt_version,
+        }
+
+    def _digest(self) -> str:
+        data = json.dumps(
+            self._canonical_payload(), ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(data).hexdigest()
+
+    @classmethod
+    def issue(
+        cls,
+        *,
+        batch_id: str,
+        child_id: str,
+        envelope: EngineerTaskEnvelope,
+        status: str,
+        grade: BinaryGrade | None = None,
+    ) -> "EngineerReceipt":
+        if not isinstance(envelope, EngineerTaskEnvelope):
+            raise EngineerEnvelopeError("receipt envelope must be an EngineerTaskEnvelope")
+        evidence_refs = tuple(grade.evidence_refs) if grade is not None else ()
+        return cls(
+            batch_id=batch_id,
+            child_id=child_id,
+            goal_id=envelope.goal_id,
+            generation=envelope.generation,
+            task_id=envelope.task_id,
+            envelope_hash=envelope.envelope_hash,
+            status=status,
+            authority="oi_supervisor",
+            evidence_refs=evidence_refs,
+            grade=grade,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = self._canonical_payload()
+        payload["receipt_hash"] = self.receipt_hash
+        return payload
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "EngineerReceipt":
+        if not isinstance(value, Mapping):
+            raise EngineerEnvelopeError("engineer receipt must be an object")
+        expected = set(cls.__dataclass_fields__)
+        if set(value) != expected:
+            raise EngineerEnvelopeError("engineer receipt fields do not match its contract")
+        refs = value["evidence_refs"]
+        if not isinstance(refs, (list, tuple)):
+            raise EngineerEnvelopeError("receipt evidence_refs must be an array")
+        raw_grade = value["grade"]
+        grade = None if raw_grade is None else BinaryGrade.from_dict(raw_grade)
+        return cls(
+            batch_id=value["batch_id"], child_id=value["child_id"],
+            goal_id=value["goal_id"], generation=value["generation"],
+            task_id=value["task_id"], envelope_hash=value["envelope_hash"],
+            status=value["status"], authority=value["authority"],
+            evidence_refs=tuple(refs), grade=grade,
+            receipt_version=value["receipt_version"],
+            receipt_hash=value["receipt_hash"],
+        )
+
+
 def path_allowlist_allowed(path_allowlist: Sequence[str], workspace: str | Path,
                            requested_path: str | Path) -> bool:
     """Check one exact path against a normalized allowlist safely."""

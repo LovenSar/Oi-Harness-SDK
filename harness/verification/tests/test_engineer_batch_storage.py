@@ -175,6 +175,31 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_update_rejects_forged_receipt_and_keeps_ledger_clean(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                forged_child = {
+                    "child_id": "child-1", "task_id": "task-1",
+                    "generation": 1, "envelope_hash": "a" * 64,
+                    "prompt_profile_id": "profile-1", "status": "completed",
+                    "receipt_hash": "b" * 64,
+                    "receipt_authority": "oi_supervisor",
+                }
+                with self.assertRaisesRegex(
+                        RuntimeStoreError,
+                        r"^engineer child receipt binding mismatch$"):
+                    store.update_engineer_batch(
+                        "web-chat", "batch-1", "running",
+                        children=[forged_child], expected_status="starting")
+                record = store.get_engineer_batch("batch-1")
+                self.assertEqual(record["status"], "starting")
+                self.assertEqual(record["children"], [])
+            finally:
+                store.close()
+
     def test_reconcile_rejects_generation_mismatch_before_persisting_grade(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")

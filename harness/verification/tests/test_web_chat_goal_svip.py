@@ -4592,6 +4592,8 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(stored["status"], "completed")
         self.assertEqual(stored["children"][0]["status"], "completed")
         self.assertEqual(stored["children"][0]["grade"]["status"], "accepted")
+        self.assertEqual(stored["children"][0]["receipt_authority"], "oi_supervisor")
+        self.assertRegex(stored["children"][0]["receipt_hash"], r"^[0-9a-f]{64}$")
 
     def test_reconcile_rejects_grade_evidence_outside_approved_allowlist(self):
         with TemporaryDirectory() as tmp:
