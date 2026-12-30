@@ -3181,3 +3181,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　保留强杀后的fail-closed行为。进程被杀时不能从“已准备请求”推断模型是否产生了工具副作用，恢复必须等待权威Receipt或人工对账，禁止自动重放造成重复副作用。
 - **消融结论**　A为强杀后直接继续模型请求，会丢失请求与副作用边界。B为当前对账闭锁，重复执行被阻止但任务需要Receipt才能继续。当前选择B，优先保证幂等和证据完整。
 - **适用边界与未验证范围**　本次证明真实模型请求中的跨进程安全阻断，不证明强杀后无需对账即可自动完成。后续需要补测“模型请求已完成且任务提交已落SQLite后强杀”的真实恢复，以及权威Receipt补齐后新代次继续执行的完整链路。
+
+### 2026-12-30　修复SQLite完成快照恢复时的重复模型执行
+
+定位　`harness/tools/web_chat/server.py` 的 `_recover_completed_goal_snapshot`、`harness/verification/tests/test_web_chat_goal_svip.py` 的 `test_goal_recover_repairs_completed_sqlite_snapshot_without_new_generation`、真实夹具 `_temp/real-svip-goal-force-kill-20261230-092249/` 与 `_temp/real-svip-goal-force-kill-20261230-092722/`
+
+- **原始问题**　真实SVIP请求完成后，任务和Goal快照已经在SQLite同一事务中提交，进程随后被强杀。新Web会话先把旧`goal.json`判为`task_binding_mismatch`，`recover`再递增generation并重新发起模型请求。只读夹具没有造成写副作用，但同样的路径对写工具会形成重复副作用风险。
+- **复用与最小方案**　复用现有SQLite `get_task`、`get_goal_snapshot`、`GoalState`校验、`BinaryGrade`证据门和现有Goal投影写入，只在`_goal_recover`启动新代次前增加一个完成快照分支。严格核对goal、task、generation、revision、Intent/Envelope/Handoff哈希、任务完成状态和accepted Grade，校验失败继续原有对账闭锁。
+- **A/B证据**　A为修复前真实强杀批次，SQLite任务已完成但恢复后generation从1到2并出现第二次模型运行。B为修复后同口径批次，恢复返回`reconciled=true`，状态直接为`completed`，generation保持1，未调用`_start_durable_goal`。离线回归验证不完整快照和哈希不匹配不会进入该分支。
+- **设计决策**　完成的SQLite快照是任务与Goal逻辑原子配对的权威恢复源，不能因为旧JSON投影滞后而重放模型。只有完整绑定和确定性Grade证据都满足时才修复投影，任何证据缺失仍保持`needs_reconciliation`。
+- **适用边界与未验证范围**　本修复覆盖单Goal、单任务、真实SVIP请求完成后强杀的恢复，不等于跨文件物理事务，也不覆盖工具执行尚未返回、工程师批次缺Receipt、多个并行任务同时提交或Provider缓存迁移。

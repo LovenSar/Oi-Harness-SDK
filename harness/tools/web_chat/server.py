@@ -3653,6 +3653,96 @@ class ChatSession:
         self._publish_goal_state()
         return self._goal_result(True, resumed=True, prompt=prompt)
 
+    def _recover_completed_goal_snapshot(self, owner: str) -> dict[str, Any] | None:
+        """Repair a stale Web projection from a completed SQLite Goal snapshot.
+
+        A process can die after the SQLite task/snapshot transaction commits but
+        before ``goal.json`` is refreshed.  In that window recovery must repair
+        the projection and stop.  Starting another generation would repeat the
+        already committed work.
+        """
+        if self.store is None:
+            return None
+        with self.lock:
+            current = self._goal_copy_locked()
+            bundle = self.goal_contract_bundle
+        if not isinstance(current, dict) or not current.get("goal_id"):
+            return None
+        if str(current.get("status") or "") == "completed":
+            return None
+        envelope = getattr(bundle, "engineer_envelope", None)
+        task_id = str(current.get("task_id") or "").strip()
+        if not task_id and envelope is not None:
+            task_id = str(getattr(envelope, "task_id", "") or "").strip()
+        if not task_id:
+            return None
+        try:
+            task = self.store.get_task(task_id)
+            snapshot = self.store.get_goal_snapshot(task_id)
+        except Exception:
+            return None
+        if not isinstance(task, Mapping) or not isinstance(snapshot, Mapping):
+            return None
+        state = snapshot.get("state")
+        if not isinstance(state, Mapping):
+            return None
+        if (state.get("goal_id") != current.get("goal_id")
+                or state.get("status") != "completed"
+                or state.get("task_id") != task_id
+                or task.get("task_id") != task_id
+                or task.get("status") != "completed"):
+            return None
+        generation = state.get("task_generation")
+        if (type(generation) is not int or generation < 1
+                or generation != task.get("generation")):
+            return None
+        revision = state.get("revision")
+        if (type(revision) is not int or revision < 0
+                or snapshot.get("revision") != revision):
+            return None
+        for field in ("intent_hash", "envelope_hash", "handoff_id"):
+            expected = str(current.get(field) or "")
+            if bundle is not None and field == "intent_hash":
+                expected = bundle.intent_hash
+            elif bundle is not None and field == "envelope_hash":
+                expected = bundle.envelope_hash
+            elif bundle is not None and field == "handoff_id":
+                expected = bundle.handoff_id
+            if expected and state.get(field) != expected:
+                return None
+        grade = self._safe_goal_grade(state.get("last_grade"))
+        if (not isinstance(grade, dict)
+                or grade.get("status") != "accepted"
+                or grade.get("task_id") != task_id
+                or grade.get("goal_id") != current.get("goal_id")):
+            return None
+        with self.lock:
+            if (self._goal is None
+                    or self._goal.get("goal_id") != current.get("goal_id")):
+                return None
+            for field in (
+                    "objective", "acceptance", "phase", "next_action",
+                    "beat_count", "checkpoint_ref", "evidence_refs",
+                    "reason", "task_id", "task_status", "task_generation",
+                    "intent_hash", "envelope_hash", "handoff_id", "last_grade"):
+                if field in state:
+                    self._goal[field] = state[field]
+            self._goal["task_status"] = str(task.get("status") or "")
+            self._goal.update(
+                status="completed", phase="done", next_action="",
+                reason="verified", can_resume=False, owner=owner,
+            )
+            self._persist_goal_locked()
+        self._publish_goal_state()
+        result = self._goal_result(
+            True,
+            resumed=False,
+            reconciled=True,
+            recovery={"kind": "sqlite_goal_snapshot", "status": "completed"},
+        )
+        self._publish_goal_recovery_result(result)
+        return result
+
     def _goal_recover(self, payload: dict[str, Any]) -> dict[str, Any]:
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
@@ -3745,6 +3835,9 @@ class ChatSession:
                 error_code="engineer_batch_recovery_required",
                 recovery_blocked="engineer_batch_recovery_required",
             )
+        completed_snapshot = self._recover_completed_goal_snapshot(owner)
+        if completed_snapshot is not None:
+            return completed_snapshot
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")

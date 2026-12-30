@@ -28,7 +28,7 @@ from oi_core.engineer_envelope import (
     engineer_subagent_request,
 )
 from oi_core.errors import ModelRequestError, ModelResponseErrorKind
-from oi_core.goal import GoalContractBundle, GoalContractBundleSet
+from oi_core.goal import GoalContractBundle, GoalContractBundleSet, GoalState
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks.process_worker_api import from_wire, to_wire
 
@@ -3007,6 +3007,67 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(second.goal_snapshot()["goal"]["status"], "paused")
             finally:
                 second.close()
+
+    def test_goal_recover_repairs_completed_sqlite_snapshot_without_new_generation(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("task-completed-snapshot", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                task_id = bundle.engineer_envelope.task_id
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="queued")
+                grade = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    (BinaryScore("exists", 1, ("tool_success",)),),
+                    "automated_check",
+                )
+                state = GoalState(
+                    status="completed", goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="done", beat_count=1, checkpoint_ref="cp-1",
+                    evidence_refs=("tool_success",), reason="verified",
+                    revision=3, intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash,
+                    task_id=task_id, task_generation=1, last_grade=grade,
+                )
+                self.assertTrue(session.store.commit_task_turn_with_goal_snapshot(
+                    task_id, 1, "completed", "cp-1", state.to_dict()))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "task_binding_mismatch",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": "", "task_status": "", "task_generation": None,
+                    "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                }
+                with patch.object(session, "recover_session",
+                                  side_effect=AssertionError("session recovery")), \
+                        patch.object(session, "_start_durable_goal",
+                                     side_effect=AssertionError("new Goal run")):
+                    result = session.goal_action({
+                        "action": "recover", "owner": "snapshot-test",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["reconciled"])
+                self.assertEqual(result["goal"]["status"], "completed")
+                self.assertEqual(result["goal"]["generation"], 1)
+                self.assertEqual(result["goal"]["task_status"], "completed")
+                self.assertEqual(result["goal"]["task_id"], task_id)
+                self.assertEqual(session.adapter.calls, 0)
+            finally:
+                session.close()
 
     def test_new_session_reconciles_stale_web_goal_projection_from_durable_state(self):
         with TemporaryDirectory() as tmp:
