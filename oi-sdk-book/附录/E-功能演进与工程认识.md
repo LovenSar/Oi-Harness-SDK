@@ -3461,3 +3461,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用原有一次重试和增长策略，只把重试上限限制为`2048 - 初始上限`，不新增预算状态或模型循环。512Token仍按原逻辑重试1024Token，初始1024Token时重试仍为1024Token，初始2048Token不进入重试。
 - **A/B证据**　新增初始1024Token边界回归，确认两次上限之和不超过2048。规划重试与拒答边界定向测试19项通过、4个子测试通过，完整Goal测试141项通过、63个子测试通过，`arch_guard.py`通过7/7。
 - **适用边界**　该修复约束的是顾问规划请求的输出上限累计值，不等于Provider真实输入Token和缓存Token已经纳入同一账本。顾问多代次规划若要继续自动重试，仍应把Goal级`RequestAttemptBudget`作为唯一累计账本。
+
+
+### 2026-12-30　真实浏览器Viewport布局与Goal状态可见性复核
+
+定位　临时Playwright探针`_temp/browser_layout_probe.html`、`_temp/browser-layout-results.json`和页面当前源码。
+
+- **原始问题**　此前只有Node DOM和CSS静态测试，不能证明真实浏览器在桌面与移动Viewport中能显示Goal状态、角色栏且不产生横向溢出。
+- **验证方法**　使用Playwright Chromium分别打开现有页面源码，Viewport为1280×800和390×844，注入当前Goal状态与长模型角色文本后读取可见性、元素盒模型和滚动宽度，并保存截图。
+- **结果**　两个Viewport下`#goal-status`和`#model-roles`均可见。桌面状态栏`scrollWidth=clientWidth=1055`、页面宽度为1280。移动状态栏`scrollWidth=clientWidth=390`、页面宽度为390，未观察到横向溢出。截图保存于`_temp/browser-layout-desktop.png`和`_temp/browser-layout-mobile.png`。
+- **设计决策**　保留当前Goal状态例外显示和模型角色栏省略规则，不新增浏览器专用分支。
+- **适用边界**　这是本机Chromium、静态页面和注入状态下的真实Viewport验证，不覆盖真实后端SSE网络抖动、系统字体缩放、代理缓存和移动设备原生浏览器差异。
