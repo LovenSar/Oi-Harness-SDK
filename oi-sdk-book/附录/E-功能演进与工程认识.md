@@ -4639,3 +4639,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：复用`_finish_engineer_batch_parent_if_idle`，在释放桥接前有限重试显式验证器，并让Goal runner无论活动批次判断结果如何都经过该路径。所有代次、Envelope、证据和BinaryGrade校验保持不变。
 - 消融证据：修复前真实运行`real-goal-parallel-fixed-39`仍为`needs_reconciliation`。加入统一退出路径后，真实SVIP运行`real-goal-parallel-fixed-41`的工程师批次、直接验证器和父Goal投影均完成，父Goal为`completed/verified`。这是一条成功样本，尚不足以证明长期稳定率。
 - 适用边界：仍未覆盖强杀进程、跨进程Goal恢复、长时间批次超时及多批次交错提交。
+
+### 2026-12-30　父Goal晚到批次修复后的真实SVIP复测
+
+- 复测条件：同一DeepSeek SVIP模型、同一Prompt profile、同一双文件授权夹具，连续5次运行。
+- 结果：4次顾问规划成功的运行均完成工程师批次、直接验证器和父Goal`completed/verified`。第45次在顾问规划阶段返回`INCOMPLETE_REASONING/plan_incomplete`，未进入工程师批次。
+- 结论：父Goal晚到批次的投影竞态在规划成功路径中为4/4收敛。总体任务闭环为4/5，剩余失败属于顾问规划稳定性，不能计入父Goal投影修复成功率。
+- 未验证范围：强杀进程后的真实恢复、跨进程Goal继续执行、连续多批次交错、长时间任务和顾问规划重试策略。
