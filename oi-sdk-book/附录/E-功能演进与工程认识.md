@@ -4375,3 +4375,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　相同写路径、父子写路径、`..`/绝对路径别名和符号链接目标均在桥接派发前拒绝，桥接调用次数为0。两个`read_file`工程师共享同一路径通过，两个`list_dir`工程师共享父子路径也通过，桥接调用次数均为1。相关Web、Goal、子代理、批次存储和Envelope回归`385 passed`、`2 skipped`、`83`个子测试通过，架构检查`7/7`通过，差异检查通过。新增路径专项为6个通过用例。
 - **设计决策**　把闭锁放在批次入口而不是单个工具执行器，保证顾问批准后的并行集合在任何工程师启动前整体校验，避免部分派发后再回滚。只读共享不增加不必要的串行化。
 - **适用边界**　本步是确定性离线保护，尚未用真实写工具SVIP夹具验证文件竞争，也未覆盖跨进程写入、强杀恢复和工作区外部进程同时修改文件的情形。
+
+### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
+
+定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。
+
+- **原始问题**　Web工程师路径可以从Envelope旁路读取Prompt profile，但通用GoalAdapter收到的稀疏`engineer_context`没有模型专属Prompt身份。其他入口无法从上下文恢复Prompt版本、模型和模板哈希，导致交接证据不完整。
+- **最小方案**　复用现有不可变`PromptProfile.to_dict()`，仅在工程师Envelope存在profile时将完整、无凭据的profile投影到工程师上下文。保留`prompt_id`、`prompt_version`、`model_id`、`task_types`、`template_sha256`及可选样本和运行配置引用，不把顾问全局目标或原始工具输出带入投影。
+- **消融证据**　新增通用Goal上下文夹具，完整profile字段均可恢复，修改`prompt_version`后现有Envelope哈希校验拒绝。无profile的旧Envelope继续兼容。`test_goal.py`全量`62 passed`，差异检查通过。
+- **设计决策**　让profile随工程师合同进入共同投影层，避免Web专用旁路成为唯一事实来源。复用现有profile序列化和Envelope哈希，不另造Prompt注册表或第二套校验。
+- **适用边界**　本步验证的是通用上下文序列化和篡改闭锁，尚未用三个真实模型分别重建并执行完整工程师会话，也未验证跨Provider缓存中携带profile的运行时行为。

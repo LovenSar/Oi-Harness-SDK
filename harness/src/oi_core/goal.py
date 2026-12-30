@@ -186,6 +186,8 @@ class GoalContractBundle:
             "report_schema": envelope.report_schema,
             "envelope_hash": envelope.envelope_hash,
         }
+        if envelope.prompt_profile is not None:
+            payload["prompt_profile"] = envelope.prompt_profile.to_dict()
         if self.context_handoff is not None:
             handoff = self.context_handoff
             engineer_context_payload = {

@@ -13,8 +13,11 @@ import pytest
 from oi_core import (
     BinaryGrade, BinaryScore, ContextHandoff, GoalAdapter, GoalContractBundle,
     GoalContractBundleSet, GoalController, GoalDecision, GoalSpec,
+    PromptProfile,
 )
-from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.engineer_envelope import (
+    BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
+)
 from oi_core.intent_contract import IntentSlice
 from oi_core.goal import GoalStateRevisionConflictError
 
@@ -1026,6 +1029,36 @@ def test_contract_bundle_binds_goal_and_exposes_sparse_engineer_context(tmp_path
     assert state["intent_hash"] == bundle.intent_hash
     assert state["envelope_hash"] == bundle.envelope_hash
     assert state["handoff_id"] == bundle.handoff_id
+
+
+def test_engineer_context_preserves_prompt_profile_identity_and_hash_binding(tmp_path: Path):
+    base = _contract_bundle(handoff=False)
+    profile = PromptProfile(
+        prompt_id="model_prompt.astra.authorization_first",
+        prompt_version="2",
+        model_id="gpt-6.3-astra",
+        task_types=("goal_engineer",),
+        template_sha256="c" * 64,
+        applicable_samples=("authorized-read",),
+        runtime_config_ref="svip-default",
+    )
+    envelope = replace(base.engineer_envelope, prompt_profile=profile,
+                       envelope_hash="")
+    bundle = GoalContractBundle(base.intent_slice, envelope)
+    adapter = _EngineerContextAdapter()
+    controller = GoalController(
+        tmp_path / "profile-context.json", _spec(contract_bundle=bundle), adapter)
+    controller.run()
+
+    payload = json.loads(adapter.engineer_context_value)
+    assert payload["prompt_profile"] == profile.to_dict()
+    assert payload["envelope_hash"] == bundle.envelope_hash
+    assert payload["envelope_hash"] != base.envelope_hash
+
+    tampered = bundle.engineer_envelope.to_dict()
+    tampered["prompt_profile"]["prompt_version"] = "3"
+    with pytest.raises(EngineerEnvelopeError, match="envelope_hash"):
+        EngineerTaskEnvelope.from_dict(tampered)
 
 
 def test_engineer_projection_uses_only_engineer_context_handoff_fields():
