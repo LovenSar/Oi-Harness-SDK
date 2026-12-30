@@ -3532,6 +3532,7 @@ class ChatSession:
             )
             if observed_status in {
                     "completed", "failed", "cancelled", "timed_out", "killed",
+                    "needs_reconciliation",
             }:
                 snapshot_statuses[child_id] = observed_status
             snapshot_records[child_id] = record

@@ -4396,6 +4396,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　分类拥有路由解释权，不能由结果中的动作字段反向改变安全边界。拒答和Provider过滤都停止该分支，不通过换模型或重试规避。
 - **适用边界**　本步验证的是Web Goal结果归一化，尚未用真实Provider过滤元数据触发完整跨模型会话，也未覆盖未知分类的真实生产样本统计。
 
+### 2026-12-30　并行批次以needs_reconciliation观察结果优先于陈旧快照
+
+定位　`harness/tools/web_chat/server.py`中的工程师批次对账路径，以及`harness/verification/tests/test_web_chat_goal_svip.py`的陈旧快照回归。
+
+- **原始问题**　子工程师结果已经报告`needs_reconciliation`时，桥接快照可能仍停留在旧的`completed`或`running`。原逻辑没有把该观察结果纳入覆盖集合，可能错误生成成功receipt并完成批次。
+- **最小方案**　复用现有`observed_statuses`覆盖机制，把`needs_reconciliation`加入优先级集合。receipt生成条件保持只接受已确认的completed、failed、cancelled、timed_out和killed，不新增循环或账本。
+- **消融证据**　模拟result为`needs_reconciliation`、snapshot为旧`completed`时，批次保持`recovery_required`，子项保持`needs_reconciliation`，不生成`receipt_hash`或`receipt_authority`。Goal Web全量`185 passed`、`65`个子测试通过，架构检查`7/7`通过。
+- **设计决策**　真实结果的对账状态优先于延迟快照，避免把未决证据提升为成功。已有receipt与降级状态合并的极端场景继续由现有绑定校验fail-closed处理，尚未扩展本步范围。
+- **适用边界**　本步未覆盖真实进程强杀下的旧receipt与新needs_reconciliation交错写入，也未做多进程SQLite压力测试。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

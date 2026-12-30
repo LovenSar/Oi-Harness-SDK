@@ -6765,6 +6765,54 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_monitor_rejects_stale_completed_snapshot_for_reconciliation(self):
+        """result 的对账状态优先于旧 snapshot，且不得伪造成功回执。"""
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-monitor-stale-reconcile", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _AutoReconcileBridge(
+                    result_status="needs_reconciliation")
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                bridge.futures[0].done_state = True
+
+                with patch.object(
+                        bridge, "snapshot",
+                        return_value=[{
+                            "child_id": child_id,
+                            "status": "completed",
+                        }]):
+                    deadline = time.monotonic() + 1.0
+                    batch = None
+                    while time.monotonic() < deadline:
+                        batch = session.store.get_engineer_batch(
+                            started["batch_id"])
+                        if (batch is not None
+                                and batch["status"] == "recovery_required"):
+                            break
+                        time.sleep(0.01)
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["status"], "recovery_required")
+                child = batch["children"][0]
+                self.assertEqual(child["status"], "needs_reconciliation")
+                self.assertNotIn("receipt_hash", child)
+                self.assertNotIn("receipt_authority", child)
+            finally:
+                session.close()
+
     def test_reconcile_engineer_batch_projects_snapshot_and_publishes_safe_event(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
