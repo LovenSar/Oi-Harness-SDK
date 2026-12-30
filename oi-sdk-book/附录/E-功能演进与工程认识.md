@@ -3442,3 +3442,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　仅为`.model-roles`增加`flex: 1 1 auto`、`min-width: 0`、`overflow: hidden`和`text-overflow: ellipsis`，不改变角色数据或事件处理。
 - **A/B证据**　A为无收缩规则，长文本没有明确省略边界。B为本次CSS规则，静态回归确认收缩和省略声明存在。专项测试`2 passed, 116 deselected`，完整页面测试`116 passed, 2 skipped, 4 subtests passed`，`arch_guard.py`通过7/7。代理复核中另观察到一次与本改动无关的Windows BashTool残留进程间歇性失败，本次主运行未复现。
 - **适用边界**　这是CSS源码级验证，不等于真实浏览器Viewport、字体缩放和不同系统渲染已经验收。
+
+
+### 2026-12-30　Goal与工程师Token预算强制范围复核
+
+定位　`harness/src/oi_core/goal_durable.py`、`harness/src/oi_core/budget.py`、`harness/src/oi_core/tasks/kernel.py`、`harness/tools/web_chat/subagents.py`及现有预算回归。
+
+- **复核事实**　Goal运行时会把Goal预算与任务预算取较小值建立`RequestAttemptBudget`。工程师子任务通过nested reservation预留父级剩余额度，完成后结算Token并回冲父账本。Web批次入口校验每个工程师的独立预算和总和，运行时再次由`SubtaskKernel`做最终准入。
+- **定向证据**　Goal Durable与Advisor预算组合`23 passed`，工程师预算回归`9 passed`，Web Goal预算回归`8 passed, 2 subtests`，SubtaskKernel与异步子代理预算回归`8 passed`。
+- **当前边界**　`AdvisorPlanService.plan()`目前只发起一次顾问请求，使用单次`max_output_tokens`，没有独立的多次顾问请求累计账本。本轮不新增第二套预算系统，也不把单次请求上限描述成顾问长程累计预算。若未来允许顾问自动重试或多代次规划，应把同一`RequestAttemptBudget`从Goal控制面注入，而不是在AdvisorService内部另造计费状态。
