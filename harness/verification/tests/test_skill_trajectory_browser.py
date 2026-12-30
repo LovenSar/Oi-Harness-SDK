@@ -348,3 +348,59 @@ def test_goal_events_survive_real_browser_reopen(tmp_path, monkeypatch):
         server.server_close()
         worker.join(2)
         session.close()
+
+
+def test_goal_events_survive_real_browser_process_restart(tmp_path, monkeypatch):
+    """Verify a new Chromium process restores history and resumes live events."""
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    model = Script()
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pw.sync_playwright() as engine:
+            url = f"http://127.0.0.1:{server.server_address[1]}/"
+            browser_one = engine.chromium.launch(
+                executable_path=binary, args=["--disable-gpu"])
+            page_one = browser_one.new_page(viewport={"width": 1280, "height": 844})
+            page_one.set_default_timeout(12000)
+            first_errors = []
+            page_one.on("pageerror", lambda err: first_errors.append(str(err)))
+            page_one.goto(url, wait_until="domcontentloaded")
+            page_one.wait_for_timeout(500)
+            session.hub.publish("goal_recovery_result", ok=False,
+                                error="process-before", recovery={"kind": "blocked"})
+            page_one.locator("#event-list details.evt").filter(
+                has_text="process-before").first.wait_for(state="attached")
+            assert not first_errors
+            browser_one.close()
+
+            browser_two = engine.chromium.launch(
+                executable_path=binary, args=["--disable-gpu"])
+            page_two = browser_two.new_page(viewport={"width": 1280, "height": 844})
+            page_two.set_default_timeout(12000)
+            second_errors = []
+            page_two.on("pageerror", lambda err: second_errors.append(str(err)))
+            page_two.goto(url, wait_until="domcontentloaded")
+            page_two.locator("#event-list details.evt").filter(
+                has_text="process-before").first.wait_for(state="attached")
+            events = page_two.locator("#event-list details.evt")
+            assert events.filter(has_text="process-before").count() == 1
+
+            session.hub.publish("model_refusal", classification="MODEL_REFUSAL",
+                                reason="process-after")
+            events.filter(has_text="process-after").first.wait_for(state="attached")
+            assert events.filter(has_text="process-after").count() == 1
+            assert page_two.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth + 1")
+            assert not second_errors
+            browser_two.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()
