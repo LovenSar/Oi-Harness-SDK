@@ -3938,3 +3938,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实证据**　DeepSeek真实SVIP请求启动后，工具执行中强杀子进程。恢复发现1条`state=unknown`的`read_file`操作，Goal保持`needs_reconciliation`，没有重复模型运行。人工回执可将操作标记为`completed`，但Goal随后仍要求显式继续恢复，未把该样本计为自动完成。
 - **设计决策**　未知外部副作用必须先对账再继续。自动恢复只负责保持安全闭锁，人工确认和后续Goal恢复分开记录。
 - **适用边界**　本次是一次真实SVIP强杀探针，证明安全拒绝猜测和操作账本可见性，不证明工具副作用的外部可逆性、自动继续成功率或长程稳定性。夹具在人工对账后仍需新的干净工作区才能做完整五次恢复统计。
+
+### 2026-12-30　强杀后继续恢复为何停在budget_snapshot_missing
+
+定位　真实夹具`_temp/real-svip-goal-force-kill-v5-20261230-163414/summary.json`、`journal/goal-state.json`与`TaskDriver`恢复预算门。
+
+- **原始问题**　人工对账后调用`continue_after_reconciliation`可以把任务重新置为`queued`，但随后的`recover`没有继续执行，表面上事件显示为`task_status_mismatch`。
+- **证据复核**　最终`goal-state.json`的权威原因是`budget_snapshot_missing`，任务仍是`queued/generation=1`，没有发生模型重复调用。强杀发生在首个模型响应和预算快照落盘之前，因此恢复无法证明已使用Token数。
+- **设计决策**　有限Token预算缺少可靠快照时必须fail-closed，不能把未知用量当作0自动继续。该行为保护预算和成本边界，不应通过改写状态或换模型绕过。
+- **适用边界**　本条证明真实SVIP首拍强杀后的预算安全门。若要在人工确认后继续，需要单独设计“重新确认预算并产生新代次”的受控动作，本轮不把它伪装成已实现自动恢复。
