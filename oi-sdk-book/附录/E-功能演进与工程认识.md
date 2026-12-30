@@ -3728,3 +3728,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增异常注入回归确认Goal与Task均进入可审计的对账状态，generation保持不变，工程师适配器构造次数为0。原有不完整快照、提交失败和跨进程恢复回归继续通过。
 - **设计决策**　预算快照读取属于恢复前置条件，失败时必须停在对账边界，不能让TaskDriver先做续代。该修复没有改变正常预算恢复或有效checkpoint路径。
 - **适用边界**　覆盖恢复计划构造异常，不等同于跨文件JSON/SQLite原子事务；文件系统断电、WAL耐久性和真实工具副作用后的硬杀窗口仍需单独验证。
+
+### 2026-12-30　有限预算恢复缺失快照时禁止用量重置
+
+定位　`harness/src/oi_core/goal_durable.py` 的`_budget_snapshot_resume_block`与`test_goal_durable.py`的跨实例预算恢复回归。
+
+- **原始问题**　任务有有限Token或请求次数预算，但checkpoint引用丢失，或checkpoint同时缺少预算上限与已用量时，恢复会把用量按0重建，继续执行可能突破Goal级累计预算。
+- **最小方案**　恢复计划为`None`且任务仍未终态时，若存在有限预算，立即写入`budget_snapshot_missing`并停在`needs_reconciliation`。恢复计划存在但原始checkpoint预算缺少有限预算的用量字段时，按`budget_snapshot_incomplete`闭锁。终态任务和无预算任务保持原路径。
+- **消融证据**　新增两组回归分别删除全部checkpoint、删除`max_tokens`与`tokens_used`。两组均确认适配器构造次数为0，任务generation不推进，第二组按既有不完整快照语义进入对账状态。Goal Durable全量测试116项通过。
+- **设计决策**　预算用量未知时优先保护累计上限，宁可要求对账也不按零继续。该逻辑复用已有对账证据和TaskDriver条件提交，不新建预算账本。
+- **适用边界**　覆盖checkpoint缺失与预算字段缺失，不证明跨文件原子事务或断电后的最后一笔WAL耐久性。
