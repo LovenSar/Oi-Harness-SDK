@@ -4746,3 +4746,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 证据：`_temp/real-svip-second-process-recovery-20261231.json`记录第二进程恢复前后均为`completed`。
 - 结果：恢复类型为`already_completed`，代次保持0，`adapter_calls=0`。
 - 边界：该证据覆盖已完成Goal的幂等恢复，不代表未完成Goal恢复或Provider缓存迁移。
+
+### 2026-12-31 Queued recovery budget gate
+
+- A queued task with `budget_snapshot_missing` now returns `budget_confirmation_required` before model recovery.
+- Existing budget confirmation remains the only path that can re-arm a fresh generation.
+- This is fail-closed evidence. It does not claim the original budget snapshot was persisted by the force-kill fixture.

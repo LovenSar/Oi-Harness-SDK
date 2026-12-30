@@ -4815,6 +4815,19 @@ class ChatSession:
         completed_snapshot = self._recover_completed_goal_snapshot(owner)
         if completed_snapshot is not None:
             return completed_snapshot
+        with self.lock:
+            current_goal = self._goal_copy_locked()
+        if (isinstance(current_goal, Mapping)
+                and current_goal.get("reason") == "budget_snapshot_missing"
+                and current_goal.get("task_status") == "queued"):
+            result = self._goal_result(
+                False,
+                error="queued Goal requires explicit budget confirmation",
+                error_code="budget_confirmation_required",
+                recovery={"kind": "budget", "status": "needs_reconciliation"},
+            )
+            self._publish_goal_recovery_result(result)
+            return result
         has_completed_receipt = any(
             isinstance(batch, Mapping)
             and batch.get("status") == "completed"

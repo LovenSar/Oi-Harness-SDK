@@ -3858,6 +3858,39 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_recover_requires_budget_confirmation_for_queued_task(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "goal-budget-recovery",
+                    "objective": "resume safely", "acceptance": "budget is known",
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "generation": 2,
+                    "can_resume": False, "reason": "budget_snapshot_missing",
+                    "task_id": "task-budget-recovery", "task_status": "queued",
+                    "task_generation": 1, "contract_bound": False,
+                }
+                with patch.object(session, "_engineer_batches_projection",
+                                  return_value=[]), \
+                     patch.object(session, "recover_session",
+                                  side_effect=AssertionError("budget gate must not start model")) as recover, \
+                     patch.object(session, "_start_durable_goal",
+                                  side_effect=AssertionError("budget gate must not start Goal")) as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "budget-recovery-test",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"],
+                                 "budget_confirmation_required")
+                self.assertEqual(result["goal"]["reason"],
+                                 "budget_snapshot_missing")
+                recover.assert_not_called()
+                start.assert_not_called()
+            finally:
+                session.close()
+
     def test_goal_reconcile_budget_confirmation_starts_fresh_generation(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("manual-budget-reconfirm", self._engineer_profile())
