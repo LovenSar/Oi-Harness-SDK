@@ -85,6 +85,12 @@ class PromptProfileTests(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             self.make_profile(applicable_samples=("z", "a"))
 
+    def test_prompt_profile_rejects_non_opaque_runtime_references(self):
+        for runtime_config_ref in ("=SECRET", "C:/work/runtime", "prompt profile"):
+            with self.subTest(runtime_config_ref=runtime_config_ref):
+                with self.assertRaises(ProtocolError):
+                    self.make_profile(runtime_config_ref=runtime_config_ref)
+
     def test_prompt_profile_is_publicly_exported(self):
         from oi_core import PromptProfile as PublicPromptProfile
 

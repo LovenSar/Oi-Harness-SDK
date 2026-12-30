@@ -1104,6 +1104,20 @@ def test_engineer_projection_uses_only_engineer_context_handoff_fields():
     assert "<unauthorized-path>" not in projection_text
 
 
+def test_engineer_projection_does_not_expose_handoff_reason():
+    base = _contract_bundle(handoff=True)
+    assert base.context_handoff is not None
+    handoff = replace(base.context_handoff, reason="secret: provider internal detail")
+    projection = GoalContractBundle(
+        base.intent_slice, base.engineer_envelope, handoff
+    ).engineer_projection()
+
+    assert "reason" not in projection["handoff"]
+    assert "secret: provider internal detail" not in json.dumps(
+        projection, ensure_ascii=False
+    )
+
+
 @pytest.mark.parametrize("field", ["goal_id", "generation"])
 def test_contract_bundle_rejects_envelope_mismatch(field: str):
     bundle = _contract_bundle()

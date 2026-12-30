@@ -228,7 +228,6 @@ class GoalContractBundle:
                 "context_window_tokens": handoff.context_window_tokens,
                 "observed_ratio": handoff.observed_ratio,
                 "threshold_ratio": handoff.threshold_ratio,
-                "reason": handoff.reason,
             }
         return payload
 

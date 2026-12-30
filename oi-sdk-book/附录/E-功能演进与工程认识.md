@@ -4436,6 +4436,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　不新增幂等键或第二本事件账本，优先利用已有SQLite序号和事件内容恢复。无法确认已落盘时宁可解绑降级，也不猜测序号归属。
 - **适用边界**　事件API没有幂等键，极端情况下另一个进程同时写入完全相同body时，内容匹配的所有权尚未形式化证明。该边界未作为已验证能力宣称。
 
+### 2026-12-30　稀疏工程师投影阻断敏感配置和内部原因泄露
+
+定位　`harness/src/oi_core/contracts.py`中的`PromptProfile.runtime_config_ref`校验、`harness/src/oi_core/goal.py`的工程师handoff投影，以及对应Goal和运行时契约测试。
+
+- **原始问题**　`runtime_config_ref`原先接受任意字符串，凭据样式或本机路径可以随Prompt profile进入工程师上下文。`ContextHandoff.reason`也会原样进入工程师投影，内部错误文本可能携带敏感细节。
+- **最小方案**　将非空`runtime_config_ref`限制为1至128位的opaque标识符，仅允许字母、数字、点、下划线和连字符。工程师投影移除handoff内部原因字段，保留必要的代次、摘要哈希、窗口和路由信息。空配置引用和旧五字段Prompt profile继续兼容。
+- **消融证据**　`=SECRET`、路径和带空格配置引用均被拒绝，含`secret`的handoff原因不会出现在工程师上下文或投影中。Goal、运行时契约和ContextHandoff测试共`95 passed`、`53`个子测试通过，架构检查`7/7`通过。
+- **设计决策**　敏感信息防线放在共享契约和投影边界，不依赖工程师模型自行忽略字段。没有对已经批准的局部目标文本做关键词猜测，避免把语义判定伪装成安全过滤。
+- **适用边界**　本步未覆盖顾问误把完整工程全貌写入`IntentSlice.objective`的语义性错误，也未覆盖跨进程子代理对篡改`system_prompt`的再次模板校验。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

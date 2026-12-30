@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from enum import Enum
 import math
+import re
 import time
 from types import MappingProxyType
 from typing import Any, Callable, Final, Mapping, Protocol, Sequence
@@ -18,6 +19,7 @@ class ProtocolError(ValueError):
 
 
 MAX_CALLS_PER_RESPONSE: Final[int] = 12
+_OPAQUE_RUNTIME_CONFIG_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class ToolBatchLimitError(ProtocolError):
@@ -173,6 +175,12 @@ class PromptProfile:
             raise ProtocolError("applicable_samples must be unique and sorted")
         if not isinstance(self.runtime_config_ref, str):
             raise ProtocolError("runtime_config_ref must be text")
+        if (self.runtime_config_ref and
+                _OPAQUE_RUNTIME_CONFIG_REF.fullmatch(self.runtime_config_ref) is None):
+            raise ProtocolError(
+                "runtime_config_ref must be an opaque identifier without credentials, "
+                "paths, or whitespace"
+            )
         if (len(self.template_sha256) != 64 or
                 any(char not in "0123456789abcdef" for char in self.template_sha256)):
             raise ProtocolError("template_sha256 must be a lowercase SHA-256 digest")
