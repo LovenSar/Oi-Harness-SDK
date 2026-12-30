@@ -4045,6 +4045,11 @@ class ChatSession:
 
     def _validate_resume_execution_identity(self, execution: Mapping[str, Any]) -> str | None:
         """Reject a resume when persisted model identities were changed."""
+        persisted_provider = str(execution.get("provider_source") or "").strip()
+        if persisted_provider:
+            current_provider = str(getattr(self, "_provider_source", "") or "").strip()
+            if not current_provider or persisted_provider != current_provider:
+                return "provider source does not match persisted Goal execution"
         persisted_profile = execution.get("prompt_profile")
         persisted_model = str(execution.get("model") or "").strip()
         if persisted_profile is not None:

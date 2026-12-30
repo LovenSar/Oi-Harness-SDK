@@ -911,6 +911,31 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_resume_rejects_changed_provider_source(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            session._provider_source = "svip"
+            try:
+                error = session._validate_resume_execution_identity({
+                    "provider_source": "manual", "budget": {},
+                })
+                self.assertIn("provider source", error)
+            finally:
+                session.close()
+
+    def test_resume_keeps_legacy_execution_without_provider_source(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            session._provider_source = "svip"
+            try:
+                self.assertIsNone(session._validate_resume_execution_identity({
+                    "budget": {},
+                }))
+            finally:
+                session.close()
+
     @staticmethod
     def _advisor_profile(model: str = "deepseek-v4.1-flash-1214") -> PromptProfile:
         profile = get_builtin_prompt_profile("model_prompt.deepseek.structured")

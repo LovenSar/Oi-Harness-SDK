@@ -4904,3 +4904,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用同一恢复身份校验入口，将持久化工程师profile与`EngineerTaskEnvelope`绑定档案逐字段比较，并校验工程师模型和`ContextHandoff.target_model_id`。不一致时在创建运行时前闭锁，没有工程师profile的旧Goal保持兼容。
 - **消融证据**　新增工程师profile篡改、工程师模型篡改和旧快照兼容回归，均在恢复运行时创建前完成判定。
 - **适用边界**　该校验锁定的是配置连续性，不证明Provider缓存迁移，也不替代Envelope中的工具、路径和Binary Grade校验。
+
+### 2026-12-31　Goal恢复校验Provider来源连续性
+
+- **原始问题**　执行快照会记录Provider来源，但恢复入口此前只校验模型和Prompt profile。同名模型在不同Provider上恢复可能改变实际服务边界。
+- **复用与最小方案**　复用现有恢复身份校验，在持久化`provider_source`非空时要求它与当前会话来源完全一致。没有该字段的旧Goal继续兼容。
+- **消融证据**　新增Provider来源篡改回归，恢复身份校验返回失败；没有Provider字段的旧快照保持通过。
+- **适用边界**　该校验只锁定来源标识，不证明Provider端点可用性、缓存句柄迁移或供应商能力等价。
