@@ -3738,3 +3738,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增两组回归分别删除全部checkpoint、删除`max_tokens`与`tokens_used`。两组均确认适配器构造次数为0，任务generation不推进，第二组按既有不完整快照语义进入对账状态。Goal Durable全量测试116项通过。
 - **设计决策**　预算用量未知时优先保护累计上限，宁可要求对账也不按零继续。该逻辑复用已有对账证据和TaskDriver条件提交，不新建预算账本。
 - **适用边界**　覆盖checkpoint缺失与预算字段缺失，不证明跨文件原子事务或断电后的最后一笔WAL耐久性。
+
+### 2026-12-30　同一session内恢复计划按task隔离
+
+定位　`harness/src/oi_core/storage/checkpoints.py`、`message_ledger.py`、`goal_durable.py`及`test_goal_durable.py`的共享会话恢复回归。
+
+- **原始问题**　恢复计划原先只按session取最新checkpoint。一个session存在多个Goal任务时，后写入任务的checkpoint可能被前一个任务读到，预算和turn会串用。未决工具与审批查询也存在同样的session级混读风险。
+- **最小方案**　为checkpoint、未决工具、待审批和`build_resume_plan`增加可选`task_id`过滤，Goal预算闭锁和`TaskDriver`恢复入口都传入当前任务ID。过滤通过`runs.task_id`复用现有运行账，不新增表或第二套任务索引。旧的一参数调用保持不变，历史未绑定task的run保留兼容回落。
+- **消融证据**　新增同一session、两个task、两个绑定run的夹具。分别按task读取时，run、turn和Token用量均与对应checkpoint一致，未出现交叉读取。Goal Durable全量116项及新增隔离用例通过。
+- **设计决策**　任务身份由已有runs账作为唯一关联来源，恢复入口负责传递task_id，存储层不猜测Goal语义。历史`task_id`为空或NULL的旧run只作为兼容记录处理，新运行必须绑定task。
+- **适用边界**　证明同一SQLite会话中已绑定task的checkpoint、未决调用和审批隔离。未绑定旧run无法从历史数据推断所属task，仍只能按session兼容回落。跨文件JSON/SQLite原子性和断电耐久性未在本条验证。

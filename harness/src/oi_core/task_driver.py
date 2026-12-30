@@ -220,7 +220,7 @@ class TaskDriver:
             # 不装配 runtime；可续跑才把计划交给领域 build_runtime。无快照或 store 不提供
             # 构造方法时 resume_plan 为 None，走既有通路。
             stage = "resume_plan"
-            resume_plan = self._load_resume_plan(session_id) if resume else None
+            resume_plan = self._load_resume_plan(session_id, task_id=task_id) if resume else None
             if resume:
                 if isinstance(resume_plan, Mapping):
                     try:
@@ -502,12 +502,22 @@ class TaskDriver:
             return "waiting_approval"
         return None
 
-    def _load_resume_plan(self, session_id: str) -> dict[str, Any] | None:
+    def _load_resume_plan(self, session_id: str,
+                          task_id: str | None = None) -> dict[str, Any] | None:
         """调用 store 的 E2 计划构造方法；store 不提供该方法时返回 None 走旧通路。"""
         builder = getattr(self.store, "build_resume_plan", None)
         if not callable(builder):
             return None
-        return builder(session_id)
+        if task_id is None:
+            return builder(session_id)
+        try:
+            return builder(session_id, task_id=task_id)
+        except TypeError as exc:
+            # 兼容尚未支持task过滤的旧存储实现。真实SQLite存储已实现该参数，
+            # 这里仅为外部适配器保留原有session级调用契约。
+            if "task_id" not in str(exc):
+                raise
+            return builder(session_id)
 
     @staticmethod
     def _accepts_resume_plan(adapter: TaskAdapter) -> bool:

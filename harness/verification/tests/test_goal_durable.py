@@ -1201,6 +1201,42 @@ def test_cross_instance_resume_restores_request_budget_usage(
     assert second_adapter.request_budget_tokens_at_build == 2
 
 
+def test_resume_plan_isolated_by_task_within_shared_session(
+        runtime_store: SQLiteRuntimeStore):
+    runtime_store.create_task(
+        "session-1", "task-a", "request-a", {"max_tokens": 10})
+    runtime_store.create_task(
+        "session-1", "task-b", "request-b", {"max_tokens": 20})
+
+    def save_run(run_id: str, task_id: str, turn: int, tokens: int) -> None:
+        runtime_store.begin_run(
+            "session-1", run_id, [{"role": "user", "content": task_id}],
+            task_id=task_id,
+        )
+        runtime_store.save_checkpoint("session-1", run_id, {
+            "turn": turn,
+            "budget": {"max_tokens": 20, "tokens_used": tokens},
+            "unfinished_calls": [],
+            "pending_approvals": [],
+            "subtask_refs": [],
+        })
+        runtime_store.finish_run("session-1", run_id, "completed", {})
+
+    save_run("run-a", "task-a", 1, 2)
+    save_run("run-b", "task-b", 9, 7)
+
+    task_a_plan = runtime_store.build_resume_plan("session-1", task_id="task-a")
+    task_b_plan = runtime_store.build_resume_plan("session-1", task_id="task-b")
+
+    assert task_a_plan is not None and task_b_plan is not None
+    assert task_a_plan["run_id"] == "run-a"
+    assert task_a_plan["turn"] == 1
+    assert task_a_plan["budget"].tokens_used == 2
+    assert task_b_plan["run_id"] == "run-b"
+    assert task_b_plan["turn"] == 9
+    assert task_b_plan["budget"].tokens_used == 7
+
+
 def test_missing_resume_plan_reconciles_without_resetting_finite_budget(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     first_adapter = _BudgetAdapter([

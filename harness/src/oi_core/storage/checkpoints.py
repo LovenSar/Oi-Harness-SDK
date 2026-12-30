@@ -135,12 +135,20 @@ class CheckpointMixin:
                            (session_id, cutoff))
             return version
 
-    def load_latest_checkpoint(self, session_id: str) -> dict[str, Any] | None:
-        """Return the newest validated checkpoint for the session, or None."""
+    def load_latest_checkpoint(self, session_id: str,
+                               task_id: str | None = None) -> dict[str, Any] | None:
+        """Return the newest validated checkpoint for a session/task, or None."""
+        # 空 task_id 是旧版 begin_run 的兼容记录。新运行都绑定任务，只有兼容记录
+        # 才允许回落到 session 级语义。
+        task_clause = " AND (r.task_id=? OR r.task_id='' OR r.task_id IS NULL)" if task_id is not None else ""
+        params: list[Any] = [session_id]
+        if task_id is not None:
+            params.append(task_id)
         with self._lock:
             row = self._db.execute("""SELECT version, run_id, state_json, created_at
-                FROM checkpoints WHERE session_id=? ORDER BY version DESC LIMIT 1""",
-                                   (session_id,)).fetchone()
+                FROM checkpoints c LEFT JOIN runs r ON r.id=c.run_id
+                WHERE c.session_id=?""" + task_clause +
+                                   " ORDER BY c.version DESC LIMIT 1", params).fetchone()
         if row is None:
             return None
         try:
@@ -153,7 +161,8 @@ class CheckpointMixin:
         return {"version": row["version"], "run_id": row["run_id"],
                 "state": state, "created_at": row["created_at"]}
 
-    def latest_checkpoint_for_resume(self, session_id: str) -> dict[str, Any] | None:
+    def latest_checkpoint_for_resume(self, session_id: str,
+                                     task_id: str | None = None) -> dict[str, Any] | None:
         """E2 assembly: load latest checkpoint and clamp its position to durable rows.
 
         输入 session 标识；返回带恢复提示的 dict 或 None。冲突规则（E2-⑤）：
@@ -161,7 +170,7 @@ class CheckpointMixin:
         落盘条数时夹取到实际值，``position_clamped`` 置 True 供上层留痕。未完成调用
         与待审批不在此推导，恢复时按 tool_invocations / approval_requests 反查。
         """
-        latest = self.load_latest_checkpoint(session_id)
+        latest = self.load_latest_checkpoint(session_id, task_id=task_id)
         if latest is None:
             return None
         with self._lock:
@@ -226,7 +235,8 @@ class CheckpointMixin:
             initial_attempts=attempts_used,
             initial_tokens_used=tokens_used)
 
-    def _pending_approvals_for_resume(self, session_id: str) -> list[dict[str, str]]:
+    def _pending_approvals_for_resume(self, session_id: str,
+                                      task_id: str | None = None) -> list[dict[str, str]]:
         """按审批账反查待审批请求；checkpoint 里的 id 列表不作结论依据。
 
         职责：恢复决策的待审批口径以 ``approval_requests`` 状态机为准。输入 session
@@ -235,16 +245,22 @@ class CheckpointMixin:
         无快照时调用方在账本反查之后再判 None。易误解点：只认 ``pending`` 状态；
         approved/rejected/consumed/invalidated 均不阻塞续跑。
         """
+        task_clause = " AND (r.task_id=? OR r.task_id='' OR r.task_id IS NULL)" if task_id is not None else ""
+        params: list[Any] = [session_id]
+        if task_id is not None:
+            params.append(task_id)
         with self._lock:
             rows = self._db.execute(
-                """SELECT run_id, call_id, tool_name FROM approval_requests
-                   WHERE session_id=? AND status='pending'
-                   ORDER BY created_at, call_id""",
-                (session_id,)).fetchall()
+                """SELECT a.run_id, a.call_id, a.tool_name FROM approval_requests a
+                   JOIN runs r ON r.id=a.run_id
+                   WHERE a.session_id=?""" + task_clause + " AND a.status='pending' "
+                   "ORDER BY a.created_at, a.call_id",
+                params).fetchall()
         return [{"run_id": row["run_id"], "call_id": row["call_id"],
                  "tool_name": row["tool_name"]} for row in rows]
 
-    def build_resume_plan(self, session_id: str) -> dict[str, Any] | None:
+    def build_resume_plan(self, session_id: str,
+                          task_id: str | None = None) -> dict[str, Any] | None:
         """E2 装配：先跑权威账本校验链，再把 checkpoint 降级为 turn/预算/position 提示。
 
         职责：重启时构造结构化续跑计划，供 TaskDriver 决定是否装配 runtime。顺序严格
@@ -271,15 +287,16 @@ class CheckpointMixin:
             unfinished = [
                 {"run_id": call["run_id"], "call_id": call["call_id"],
                  "name": call["name"], "state": call["state"]}
-                for call in query_pending(session_id, _BLOCKING_INVOCATION_STATES)
+                for call in query_pending(session_id, _BLOCKING_INVOCATION_STATES,
+                                          task_id=task_id)
             ]
         else:
             # 兼容旧桩：无按状态查方法时，未决清单留空，状态决策只依赖审批账。
             unfinished = []
-        pending_approvals = self._pending_approvals_for_resume(session_id)
+        pending_approvals = self._pending_approvals_for_resume(session_id, task_id=task_id)
 
         # ③ 再读 latest checkpoint，只作 turn/budget/position 冗余提示。
-        latest = self.latest_checkpoint_for_resume(session_id)
+        latest = self.latest_checkpoint_for_resume(session_id, task_id=task_id)
         if latest is None:
             return None
         state = latest["state"]

@@ -196,7 +196,8 @@ class MessageLedgerMixin:
         return result
 
     def list_pending_invocations(self, session_id: str,
-                                  states: Iterable[str]) -> list[dict[str, Any]]:
+                                  states: Iterable[str],
+                                  task_id: str | None = None) -> list[dict[str, Any]]:
         """Return invocations in the given states for the session, joined through runs.
 
         职责：按状态直接 SQL 过滤待定调用，替代「所有 run × 所有调用」全遍历。输入
@@ -207,16 +208,25 @@ class MessageLedgerMixin:
         state_list = list(dict.fromkeys(states))
         if not state_list:
             return []
+        if task_id is not None and not isinstance(task_id, str):
+            raise RuntimeStoreError("task_id must be text or None")
         placeholders = ",".join("?" for _ in state_list)
+        # 空 task_id 是旧版 begin_run 的兼容记录。新运行都绑定任务，只有兼容记录
+        # 才允许回落到 session 级语义。
+        task_clause = " AND (r.task_id=? OR r.task_id='' OR r.task_id IS NULL)" if task_id is not None else ""
+        params: list[Any] = [session_id]
+        if task_id is not None:
+            params.append(task_id)
+        params.extend(state_list)
         with self._lock:
             rows = self._db.execute(
                 f"""SELECT i.run_id, i.call_id, i.ordinal, i.turn_id, i.name,
                             i.arguments_json, i.arguments_parse_status, i.state, i.result_json
                     FROM tool_invocations i
                     JOIN runs r ON r.id=i.run_id
-                    WHERE r.session_id=? AND i.state IN ({placeholders})
+                    WHERE r.session_id=?{task_clause} AND i.state IN ({placeholders})
                     ORDER BY i.ordinal, i.call_id""",
-                [session_id, *state_list]).fetchall()
+                params).fetchall()
         result: list[dict[str, Any]] = []
         for row in rows:
             try:

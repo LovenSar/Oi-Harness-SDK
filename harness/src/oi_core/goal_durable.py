@@ -1231,7 +1231,7 @@ class DurableGoalRunner:
         if not callable(builder):
             return None
         try:
-            resume_plan = builder(self.session_id)
+            resume_plan = builder(self.session_id, task_id=task["task_id"])
         except Exception:
             checkpoint_ref = task.get("checkpoint_ref", "")
             state = self.controller._require_state()
