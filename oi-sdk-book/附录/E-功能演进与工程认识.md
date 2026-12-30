@@ -4848,3 +4848,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：5/5授权写入工程师Receipt为`completed`，文件实际存在，内容为`AUTHORIZED_WRITE_V1`，SHA-256均为`42b6c8eb43703d6ce75fadf8fe452017f761936256c4f5acae93accdcc188e4b`；Token分别为1913、1932、1856、1676、1831，耗时分别为10.60、11.69、9.15、7.39、8.55秒。5/5同路径冲突在`_engineer_path_conflict`派发前被拒绝，没有启动冲突子代理。
 - 结论：授权写入的真实落盘证据和副作用路径冲突门在这组夹具中达到5/5闭环。冲突拒绝来自确定性路径判定，不依赖模型自述。
 - 适用边界：只覆盖单文件写入和同路径冲突，不外推跨文件事务、写入中途崩溃后的回滚、符号链接攻击或Provider内部KV Cache迁移。
+
+### 2026-12-31　真实SVIP写入强杀后的副作用对账边界
+
+- 原始问题：授权写入已经能落盘，但进程可能在SQLite提交前后被强杀，必须证明文件副作用不会被直接当成Goal完成，也不会因为恢复不确定而自动重复写入。
+- 复测条件：真实SVIP工程师使用`write_file`写入授权文件，分别在条件提交前和提交后强杀父进程，再由第二进程读取同一工作区并调用恢复。只接受文件SHA、SQLite状态、Receipt和恢复事件作为证据。
+- 原始证据：提交前`_temp/real-svip-write-kill-pre-20261231-020756/summary.json`，提交后`_temp/real-svip-write-kill-post-20261231-021011/summary.json`。两次均保留Journal和文件副作用。
+- 结果：两次写入文件均存在，SHA-256为`10e8294b30eb76f43cbe05a969a7e02a11f0fc569ae7babadc99a1c6a632d221`，各只发生1次工具调用，没有重复模型或工具执行。提交前恢复前后均为`needs_reconciliation`，原因`pending_task_start_requires_reconciliation`；提交后子进程退出码为1，恢复前后均为`needs_reconciliation`，原因`task_status_mismatch`，`recovery.kind=none`。
+- 结论：OI不会把已落盘文件副作用直接等价为Goal完成，遇到跨文件或未决任务状态不一致时保持对账闭锁，也不会自动重复写入。
+- 适用边界：该实验覆盖单文件写入的提交前后强杀，不证明人工对账后的自动完成、跨文件原子事务、文件回滚或符号链接安全。
