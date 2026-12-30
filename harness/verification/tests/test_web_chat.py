@@ -525,6 +525,23 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_goal_state_shows_event_observation_degradation(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({
+    kind: 'goal_state',
+    goal: {
+      goal_id: 'goal-observation', status: 'completed', phase: 'done',
+      reason: 'verified', can_resume: false,
+      execution: {event_publish_failed: true, event_kind: 'goal_runner_result'}
+    }, ts: 105
+  })});
+  if (!goalStatusEl.textContent.includes('Goal · completed · 观测降级')
+      || !goalStatusEl.title.includes('事件观测暂不可用')
+      || !goalStatusEl.title.includes('verified')) {
+    throw new Error('Goal event observation degradation was not shown safely');
+  }
+""")
+
     def test_page_goal_plan_proposed_shows_safe_advisor_budget_projection(self):
         self._assert_page_action(r"""
   onEvent({data: JSON.stringify({

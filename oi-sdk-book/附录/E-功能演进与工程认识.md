@@ -3859,6 +3859,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　运行结果和Goal终态是执行真相，结果事件是旁路观测，不能成为第二个异常源。
 - **适用边界**　覆盖`goal_runner_result`发布异常。运行结果计算、Goal持久化或`goal_state`发布自身失败仍由各自机制处理，不宣称全链路原子性。
 
+### 2026-12-30　前端显示Goal事件观测降级而不改写终态
+
+定位　`harness/tools/web_chat/page.py` 的`renderGoalState`与`test_web_chat.py`页面回归。
+
+- **原始问题**　后端已经在Goal执行元数据中记录`event_publish_failed`，页面只显示`completed`、`budget_exceeded`或`needs_reconciliation`，用户无法判断这是执行失败还是事件观测暂不可用。
+- **最小方案**　在Goal状态标题和悬浮说明中增加“观测降级”提示，只读取布尔标记，不改变Goal状态、恢复按钮或事件数据。
+- **消融证据**　页面夹具注入`completed`加`event_publish_failed=true`后，状态显示为“Goal · completed · 观测降级”，说明同时保留执行终态和观测边界。Web页面与Goal回归共`285 passed, 2 skipped, 67 subtests passed`。
+- **设计决策**　前端只做安全投影，不把事件故障升级为模型或任务失败，也不隐藏真实Goal终态。
+- **适用边界**　覆盖Goal状态卡片的事件观测提示。事件列表仍保留原始安全字段，真实浏览器视觉布局和网络断线重连仍需独立验收。
+
 ### 2026-12-30　当前HEAD真实SVIP回放式接管复测
 
 定位　真实夹具`_temp/real_svip_durable_handoff_profile10_fresh_160846.py`及其独立工作区。

@@ -1806,12 +1806,17 @@ function renderGoalState(goal) {
   const status = String(goalState.status || 'unknown');
   const phase = String(goalState.phase || '');
   const reason = String(goalState.reason || '');
+  const execution = goalState.execution && typeof goalState.execution === 'object'
+    ? goalState.execution : null;
+  const eventPublishFailed = execution && execution.event_publish_failed === true;
   goalStatusEl.hidden = false;
-  goalStatusEl.textContent = 'Goal · ' + status;
+  goalStatusEl.textContent = 'Goal · ' + status
+    + (eventPublishFailed ? ' · 观测降级' : '');
   goalStatusEl.title = [
     goalState.objective || '',
     phase ? '阶段：' + phase : '',
     reason ? '原因：' + reason : '',
+    eventPublishFailed ? '事件观测暂不可用，执行状态仍以Goal账本为准' : '',
     goalState.can_resume ? '可继续' : '不可继续',
   ].filter(Boolean).join(' · ');
   goalStatusEl.className = 'status goal-status goal-' + status.replace(/[^a-z0-9_-]/gi, '_');
