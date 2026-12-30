@@ -3510,3 +3510,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **结果**　5/5次真实运行成功，5/5进入`completed/done`，5/5得到`automated_check`且`accepted`的BinaryGrade，5/5只调用授权`read_file`。Goal快照均记录`engineer_model=claude-fable-5-1`、`prompt_id=model_prompt.fable.privacy_first`、版本1和模板哈希，顾问为`deepseek-v4.1-flash-1214`。五次耗时约23.55至44.16秒，拒答分类均为`NONE`。
 - **设计决策**　继续复用同一Prompt profile注册表、Envelope哈希、稀疏ContextHandoff和确定性工具证据评分，不为Fable再造专用循环。跨模型仍使用`sparse_projection`，没有把缓存Token写成KV Cache迁移。
 - **适用边界**　该批次证明Fable档案绑定和真实授权只读闭环，不代表Fable在其他任务上的完成率或拒答率。夹具的独立SSE读取线程在本批次未收集到事件正文，虽然服务端Journal记录了事件序列和`event_count_snapshot`，因此本批次不把浏览器SSE接收计入成功判据；真实SSE证据沿用前一批次。Provider原生缓存句柄仍未验证。
+
+### 2026-12-30　Fable真实SSE观测夹具的换行解析修正与稳定性复测
+
+定位　临时夹具`_temp/run_real_fable_goal_sse_fixed.py`和原始批次`_temp/real-svip-fable-goal-20261230-132348/`。
+
+- **原始问题**　上一批Fable五次Goal都完成，但独立SSE读取线程全部显示`event_count=0`。复查发现夹具用字面反斜杠序列剥离换行，空行没有被识别为SSE事件分隔符，因此该字段不能作为“SSE未收到事件”的证据。
+- **最小方案**　只修复临时夹具的SSE游标和CRLF解析，复用现有`/api/goal/events`、EventHub和Goal事件过滤，不改生产服务或协议。
+- **复测结果**　修正后5次中1次完成并从SSE回放收到5个事件，另4次真实响应被分类为`INCOMPLETE_REASONING`并停止在规划阶段。5次HTTP SSE连接均返回200，服务端Journal仍保留完整事件序列。该结果说明Fable profile绑定和SSE接收链路可用，但Fable在此夹具上的稳定完成率是1/5，不能沿用上一批5/5作为稳定性结论。
+- **设计决策**　保留夹具修正和失败分类，不因模型波动修改生产重试或绕过`INCOMPLETE_REASONING`安全路由。真实不完整推理应进入复核路径，而不是自动换词、拆题或换模型规避。
+- **适用边界**　本批次只修正观测并暴露真实波动，没有产生生产代码变更。SSE事件只在成功回放样本中直接计数，跨进程断线重连仍以既有HTTP回归为证据。Fable稳定性需要后续在固定Provider状态下继续重复测量。
