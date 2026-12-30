@@ -6680,6 +6680,56 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_start_engineer_batch_rolls_back_when_started_event_publish_fails(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-event-publish-failure", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+
+                class _RollbackBridge(_BatchBridge):
+                    def __init__(self):
+                        super().__init__()
+                        self.cancelled = []
+
+                    def cancel(self, child_id):
+                        self.cancelled.append(child_id)
+                        return False
+
+                    def result(self, child_id):
+                        return "cancelled", None, ""
+
+                bridge = _RollbackBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                original_publish = session.hub.publish
+
+                def fail_started_event(kind, **payload):
+                    if kind == "engineer_batch_started":
+                        raise RuntimeError("event ledger unavailable")
+                    return original_publish(kind, **payload)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=fail_started_event):
+                    rejected = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [bundle.engineer_envelope.task_id],
+                    })
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"], "batch_start_failed")
+                self.assertEqual(bridge.cancelled, ["child-1"])
+                stored = session.store.get_engineer_batch(rejected["batch_id"])
+                self.assertEqual(stored["status"], "failed")
+                self.assertEqual(stored["children"][0]["status"], "cancelled")
+                self.assertFalse(session.cancel_event.is_set())
+            finally:
+                session.close()
+
     def test_start_engineer_batch_enters_reconciliation_when_rollback_cannot_be_recorded(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

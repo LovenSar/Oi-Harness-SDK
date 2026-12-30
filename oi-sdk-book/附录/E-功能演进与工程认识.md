@@ -3748,3 +3748,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增同一session、两个task、两个绑定run的夹具。分别按task读取时，run、turn和Token用量均与对应checkpoint一致，未出现交叉读取。Goal Durable全量116项及新增隔离用例通过。
 - **设计决策**　任务身份由已有runs账作为唯一关联来源，恢复入口负责传递task_id，存储层不猜测Goal语义。历史`task_id`为空或NULL的旧run只作为兼容记录处理，新运行必须绑定task。
 - **适用边界**　证明同一SQLite会话中已绑定task的checkpoint、未决调用和审批隔离。未绑定旧run无法从历史数据推断所属task，仍只能按session兼容回落。跨文件JSON/SQLite原子性和断电耐久性未在本条验证。
+
+### 2026-12-30　工程师批次启动事件失败必须收敛子任务
+
+定位　`harness/tools/web_chat/server.py` 的`_goal_start_engineer_batch`，以及`test_web_chat_goal_svip.py`的事件发布失败回归。
+
+- **原始问题**　批次已经写成`running`并启动子工程师后，`engineer_batch_started`事件发布失败会直接返回错误。子工程师仍在运行，SQLite批次也保持`running`，后续恢复只能发现孤儿批次。
+- **最小方案**　复用已有`_cancel_started_engineer_children`和批次条件更新。事件发布失败时先取消并读取子工程师终态，再把批次写为`failed`或`recovery_required`。取消或落账失败时沿用Goal`needs_reconciliation`和`reconcile_engineer_batch`路径，并对后续事件发布做保护性降级。
+- **消融证据**　注入`engineer_batch_started`发布异常的夹具确认子工程师收到取消，批次进入`failed`，子状态为`cancelled`，父Goal未被误置为对账状态。Web相关273项测试、67个子测试和架构检查7/7通过。
+- **设计决策**　事件账本是可观测性副作用，不能决定已经启动的子任务是否需要收敛。批次状态和子任务终态优先落账，复用现有失败分类，不新增恢复状态机。
+- **适用边界**　覆盖同进程事件发布异常和可查询子工程师终态。若取消、结果查询和SQLite更新同时不可用，仍只能进入`needs_reconciliation`，不宣称可以自动消除外部进程孤儿。

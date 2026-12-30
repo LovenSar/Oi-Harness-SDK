@@ -2869,8 +2869,73 @@ class ChatSession:
         try:
             self.hub.publish("engineer_batch_started", **event)
         except Exception:
-            return self._goal_error("engineer batch could not start",
-                                    "batch_start_failed")
+            # 子工程师已经启动且批次已写成 running。事件账本不可达时不能留下
+            # running 孤儿，复用既有取消与对账路径收敛批次状态。
+            rollback_ok, rollback_children = (
+                self._cancel_started_engineer_children(children))
+            rollback_recorded = False
+            if self.store is not None:
+                try:
+                    self.store.update_engineer_batch(
+                        self.session_id, result["batch_id"],
+                        "failed" if rollback_ok else "recovery_required",
+                        children=rollback_children,
+                        outcome={
+                            "error_code": "batch_event_publish_failed",
+                            "rollback": (
+                                "children_settled"
+                                if rollback_ok else "reconciliation_required"),
+                        },
+                        expected_status="running",
+                    )
+                    rollback_recorded = True
+                except Exception:
+                    pass
+            if self.store is not None and not (rollback_ok and rollback_recorded):
+                reason = (
+                    "engineer batch event publish failed after child launch; "
+                    "reconciliation is required"
+                )
+                self.cancel_event.set()
+                with self.lock:
+                    if self._goal is not None:
+                        self._goal.update(
+                            status="needs_reconciliation",
+                            phase="reconciliation",
+                            next_action="reconcile_engineer_batch",
+                            can_resume=False,
+                            reason=reason,
+                        )
+                        self._persist_goal_locked()
+                        goal = self._goal_copy_locked()
+                    else:
+                        goal = None
+                if goal is not None:
+                    try:
+                        self._publish_goal_state()
+                    except Exception:
+                        pass
+                    try:
+                        self.hub.publish(
+                            "needs_reconciliation", goal=goal,
+                            batch_id=result["batch_id"],
+                            children=rollback_children, reason=reason,
+                            recovery_blocked="batch_event_publish_failure",
+                            session_id=self.session_id,
+                        )
+                    except Exception:
+                        pass
+                failed = self._goal_result(
+                    False, error=reason,
+                    error_code="batch_reconciliation_required",
+                    batch_id=result["batch_id"],
+                )
+                failed["engineer_batches"] = self._engineer_batches_projection()
+                return failed
+            failed = self._goal_error("engineer batch could not start",
+                                      "batch_start_failed")
+            failed["batch_id"] = result["batch_id"]
+            return failed
         self._start_engineer_batch_monitor(
             result["batch_id"], active_run_id, futures)
         return result
