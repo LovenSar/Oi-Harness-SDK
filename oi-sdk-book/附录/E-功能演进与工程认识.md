@@ -3559,3 +3559,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　完整usage替身回归验证10+8与10+20累计为48；缺失usage回归验证累计字段保持`null`；拒答和Provider过滤回归保持不重试。Goal/SVIP测试`143 passed`、63个子测试通过，`arch_guard.py`通过7/7。
 - **设计决策**　先把顾问成本变成可复算观测，再考虑共享`RequestAttemptBudget`强制账本。完整累计预算接入仍需显式Goal预算字段、输入Token预留和异常结算，否则不能声称已强制。
 - **适用边界**　本次只增加重试遥测，不限制Provider实际累计Token，也不改变真实模型行为。真实SVIP批次仍需从`plan_retry`字段汇总长期成本和波动。
+
+### 2026-12-30　顾问重试阶段耗时可复算遥测
+
+定位　`harness/tools/web_chat/server.py`的Goal plan重试分支与`harness/verification/tests/test_web_chat_goal_svip.py`的重试回归。
+
+- **原始问题**　此前重试事件只记录Token累计量，无法区分初始顾问请求和重试请求各自消耗的墙钟时间，也无法从事件复算两阶段总耗时。
+- **原有认识**　`AdvisorPlanResult.duration_seconds`已经在单次顾问请求边界内测量耗时，因此无需在Web入口另造计时器或改变重试流程。
+- **设计决策**　在已有`plan_retry`投影中增加`initial_duration_seconds`、`retry_duration_seconds`、`cumulative_duration_seconds`和`duration_complete`。两个阶段都存在非负数值时才写入累计值，否则统一写入`null`并保留完整性标记。该字段只用于观测，不参与重试条件、拒答路由或预算决策。
+- **消融证据**　保留原有重试替身与拒答/过滤不重试回归，仅增加阶段耗时字段的非负性和可加和断言。定向测试证明现有安全边界未改变。
+- **适用边界**　耗时是适配器请求边界内的墙钟近似，不等同于Provider内部排队、网络分段或Token首字节耗时。顾问跨请求累计预算仍未强制接入。

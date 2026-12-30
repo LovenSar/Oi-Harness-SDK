@@ -3621,6 +3621,13 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(retry["retry_input_tokens"], 10)
                 self.assertEqual(retry["retry_output_tokens"], 20)
                 self.assertEqual(retry["cumulative_total_tokens"], 48)
+                self.assertTrue(retry["duration_complete"])
+                self.assertGreaterEqual(retry["initial_duration_seconds"], 0)
+                self.assertGreaterEqual(retry["retry_duration_seconds"], 0)
+                self.assertEqual(
+                    retry["cumulative_duration_seconds"],
+                    round(retry["initial_duration_seconds"]
+                          + retry["retry_duration_seconds"], 3))
             finally:
                 session.close()
 

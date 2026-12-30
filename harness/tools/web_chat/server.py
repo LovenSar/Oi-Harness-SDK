@@ -2051,6 +2051,7 @@ class ChatSession:
         ):
             initial_input_tokens = result.input_tokens
             initial_output_tokens = result.output_tokens
+            initial_duration_seconds = result.duration_seconds
             retry_budget = 2048 - requested_max_output_tokens
             retry_max_output_tokens = min(
                 max(requested_max_output_tokens * 2,
@@ -2074,6 +2075,18 @@ class ChatSession:
             )
             retry_input_tokens = result.input_tokens
             retry_output_tokens = result.output_tokens
+            # ``AdvisorPlanResult.duration_seconds`` is measured inside the
+            # adapter call boundary.  Keep the two phases separate so the
+            # retry cost is observable without changing retry semantics.
+            retry_duration_seconds = result.duration_seconds
+            duration_values = (
+                initial_duration_seconds, retry_duration_seconds)
+            duration_complete = all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and value >= 0
+                for value in duration_values
+            )
             usage_values = (
                 initial_input_tokens, initial_output_tokens,
                 retry_input_tokens, retry_output_tokens,
@@ -2085,6 +2098,14 @@ class ChatSession:
                 "initial_output_tokens": initial_output_tokens,
                 "retry_input_tokens": retry_input_tokens,
                 "retry_output_tokens": retry_output_tokens,
+                "duration_complete": duration_complete,
+                "initial_duration_seconds": (
+                    initial_duration_seconds if duration_complete else None),
+                "retry_duration_seconds": (
+                    retry_duration_seconds if duration_complete else None),
+                "cumulative_duration_seconds": (
+                    round(sum(duration_values), 3)
+                    if duration_complete else None),
                 "usage_complete": usage_complete,
                 "cumulative_input_tokens": (
                     initial_input_tokens + retry_input_tokens
