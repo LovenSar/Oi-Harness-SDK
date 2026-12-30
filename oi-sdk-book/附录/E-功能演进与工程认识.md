@@ -4891,6 +4891,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增回归验证Goal身份标识缺Envelope时在worker创建前抛出`ValueError`，普通legacy engineer仍可解析为空Envelope并继续原路径。异步子代理回归为`31 passed, 12 subtests`。
 - **适用边界**　该修复阻断的是不完整内部工程师请求，不替代完整Envelope中的工具和路径执行校验，也不证明模型一定遵守授权范围；真实SVIP越权拒绝仍需单独验证。
 
+### 2026-12-31　Local Chat与Web Goal工程师路径的边界
+
+- **审查发现**　`local_chat`当前只创建普通`SubagentRequest`，没有`IntentSlice`、`EngineerTaskEnvelope`或工程师Prompt profile。它继续使用本地聊天的父系统提示和普通工具集合。
+- **设计决策**　本阶段目标聚焦Web界面，因此不把普通Local Chat子代理改写成Goal工程师，也不把Web工程师隔离能力宣称为所有入口通用能力。
+- **适用边界**　若未来要求整个SDK的Local Chat也采用顾问与工程师分工，需要单独设计Goal入口、权限投影和恢复契约，不能直接复用普通subagent路径。
+
 ### 2026-12-31　Goal恢复校验顾问模型与Prompt profile连续性
 
 - **原始问题**　Goal执行快照已经保存顾问模型和Prompt profile，但恢复入口只校验Goal合同哈希。新进程若使用不同模型或Prompt版本，可能接管原Goal。
