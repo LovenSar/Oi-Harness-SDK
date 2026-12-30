@@ -4791,3 +4791,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 原始证据：`_temp/real-svip-fable-goal-retry-20261231-010443/summary.json`。
 - 结果：5/5成功，5次均为`NONE`，但没有一次实际触发二次规划重试。
 - 结论：该对照只证明预算字段被正确接受并未破坏正常闭环，不能把5/5提升归因于重试，也不能覆盖真实再次触发`INCOMPLETE_REASONING`后的收益。
+
+### 2026-12-31　真实SVIP提交后强杀的跨进程恢复
+
+- 复测条件：真实SVIP只读Goal在`commit_task_turn_with_goal_snapshot`返回成功后立即强杀子进程，再由新`ChatSession`读取同一工作区并调用`recover`。
+- 原始证据：`_temp/real-svip-goal-force-kill-20261231-010840/summary.json`。
+- 结果：`sqlite_commit_done=true`，子进程退出码为1；新进程观察到`task_generation_mismatch`后，读取SQLite Goal快照并返回`reconciled=true`、`recovery.kind=sqlite_goal_snapshot`，最终Goal为`completed/verified`，Binary Grade为`accepted`，代次保持1，未重新调用模型。
+- 结论：同一条件提交已经完成但进程随后崩溃时，第二进程可以消费已提交的Goal快照并幂等收敛。该样本不覆盖提交前强杀、未决工具副作用或Provider缓存迁移。
