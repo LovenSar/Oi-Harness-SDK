@@ -4265,3 +4265,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　存储回归`37 passed`、工程师终端标记回归`16 passed`，Web批次与Prompt profile定向测试`33 passed`、24个子测试通过，架构检查通过。真实SVIP复跑中6/6工程师Grade为`accepted`，批次最终为`completed`，每个子任务均有`path_allowlist`、`tool_success`和`verifier:marker_returned_N`证据。
 - **设计决策**　保留恢复态作为安全闸门，允许完整确定性回执完成对账后正常收敛。父Goal仍处于`awaiting_verification`，因为该夹具没有执行后续父Goal验收动作，不能把批次完成外推为Goal完成。
 - **适用边界**　本次验证覆盖同进程批次恢复收敛，尚未覆盖进程重启后的批次恢复、失败子任务重试和写冲突回滚。
+
+### 2026-12-30　工程师批次完成后的父Goal续跑边界
+
+定位　真实夹具`_temp/real_svip_plan_batch_write_verified_resume.py`及运行目录`_temp/real-plan-batch-1798629933/`。
+
+- **消融条件**　沿用6工程师真实SVIP写入批次，仅在批次完成后增加一次`resume`动作。工程师验证器保持不变，未改变模型、Prompt profile、权限和批次Rubric。
+- **真实证据**　批次为`completed`，6个子任务均有`accepted` Grade。`resume`返回成功并将Goal代次推进到2，父模型再次运行后Goal停在`paused/verification/awaiting_verification`。这说明批次完成和父Goal完成是两个独立验收层。
+- **新增认识**　父Goal需要自己的确定性`goal_verifier`才能把工程师证据合并为最终Goal完成。没有该验证器时，继续运行本身不能替代验收。后续两次带Goal verifier的真实计划请求未被顾问接受，未形成可计入的成功样本。
+- **设计决策**　保留父Goal验证门，不把工程师批次的6个Grade直接提升为父Goal完成。下一步应提供与批次证据账本绑定的Goal级验证器装配，并补做真实SVIP复测。
+- **适用边界**　本次只验证父Goal续跑动作和验证门边界，未证明Goal verifier在真实多工程师批次上的完成率，也未改变当前批次状态机。
