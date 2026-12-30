@@ -3580,6 +3580,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　预算不足是确定性阻断，不能降级成模型重试、改写任务或换模型。预算投影记录上限、已用尝试数、已用Token和`enforced`标记，便于审计。
 - **适用边界**　`max_tokens`需要同时提供`max_output_tokens`才能形成保守请求估算；Provider内部缓存折扣、排队费用和跨Provider账单不在本预算账本内。未声明`advisor_budget`的历史调用仍不受顾问累计Token强制限制。
 
+### 2026-12-30　Goal前端显示顾问预算安全摘要
+
+定位　`harness/tools/web_chat/server.py` 的 `goal_plan_proposed` SSE事件、`harness/tools/web_chat/page.py` 的Goal事件展示以及 `harness/verification/tests/test_web_chat.py`。
+
+- **原始问题**　后端已经记录显式顾问预算的上限和实际消耗，但前端事件日志只显示计划状态与拒答分类，用户无法直接核对预算是否真正生效。
+- **最小方案**　在SSE事件中仅投影`max_tokens`、`max_attempts`、`attempts_used`、`tokens_used`和`enforced`，前端把该安全对象作为Goal事件字段展示。
+- **消融证据**　只新增预算字段投影和前端展示，不改变预算准入、重试或安全路由。已有Goal/Web回归保持通过，并新增前端字段可见性断言。
+- **适用边界**　前端显示的是后端账本摘要，不代表Provider内部计费或缓存折扣，也不显示原始模型响应和敏感上下文。
+
 ### 2026-12-30　真实SVIP顾问显式预算五次验证
 
 定位　原始批次`_temp/real-web-goal-svip-advisor-budget-20261230-135758/summary.json`。

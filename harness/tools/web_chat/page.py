@@ -2221,6 +2221,7 @@ function onEvent(event) {
       reason: data.reason ?? null,
       review_required: data.review_required ?? null,
       execution_started: data.execution_started ?? null,
+      advisor_budget: data.advisor_budget ?? null,
     };
     if (data.route_action === 'review_or_retry'
         || data.next_action === 'review_or_retry') {

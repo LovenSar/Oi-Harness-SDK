@@ -525,6 +525,24 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_goal_plan_proposed_shows_safe_advisor_budget_projection(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({
+    kind: 'goal_plan_proposed', status: 'needs_review',
+    classification: 'accepted', review_required: true,
+    advisor_budget: {
+      max_tokens: 5000, max_attempts: 2,
+      attempts_used: 1, tokens_used: 2106, enforced: true
+    }, ts: 102
+  })});
+  const text = eventsPane.textContent;
+  const expected = ['advisor_budget', 'max_tokens', '5000', 'max_attempts',
+    'attempts_used', 'tokens_used', '2106', 'enforced', 'true'];
+  if (expected.some((value) => !text.includes(value))) {
+    throw new Error('advisor budget projection was not visible in Goal event');
+  }
+""")
+
     def test_page_projects_goal_block_and_close_deferred_events(self):
         self._assert_page_action(r"""
   onEvent({data: JSON.stringify({

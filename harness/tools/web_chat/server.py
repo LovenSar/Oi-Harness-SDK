@@ -2276,6 +2276,13 @@ class ChatSession:
             "model": result.model,
             "response_sha256": result.response_sha256,
         }
+        if advisor_budget is not None and request_budget is not None:
+            event_fields["advisor_budget"] = {
+                **advisor_budget,
+                "attempts_used": request_budget.attempts_used,
+                "tokens_used": request_budget.tokens_used,
+                "enforced": True,
+            }
         if plan_retry is not None:
             event_fields["plan_retry"] = plan_retry
         if safe_route is not None:
