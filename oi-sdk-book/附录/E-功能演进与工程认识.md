@@ -4037,3 +4037,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实证据**　同一真实SVIP强杀夹具在工具执行中终止子进程，人工确认只读工具结果并显式确认预算后，第二次模型请求真实发起授权`read_file`，最终Goal为`completed/done`，`last_run.status=completed`，事件中有两次工具调用和一次`goal_runner_result=completed`。这证明本修复闭合了“对账→预算确认→新代次运行”的控制链。
 - **设计决策**　缺失旧预算快照仍不能自动续跑，必须由用户明确确认既有有限预算；确认后只重用同一任务和授权合同，不把未知历史Token当作零，也不自动重放未知工具副作用。
 - **适用边界**　当前是真实SVIP单次成功样本，尚未形成每个夹具五次的恢复统计，也未证明Provider缓存迁移、多机文件系统或外部工具副作用可逆。
+
+### 2026-12-30　跨进程SSE轮询与多工程师Prompt profile批次的真实验证
+
+定位　`harness/tools/web_chat/server.py`的`EventHub._EXTERNAL_POLL_INTERVAL`与`start_engineer_batch`，定向测试`test_web_chat.py`和`test_web_chat_goal_svip.py`，真实运行目录`_temp/real-plan-batch-1798623129/`。
+
+- **原始问题**　需要确认SQLite事件账本写入后，另一连接的SSE能在不重启服务的情况下收到事件，并确认顾问生成的多个工程师Envelope能被批次入口按各自Prompt profile启动。
+- **最小方案**　复用现有EventHub的0.1秒有界轮询和SQLite序号，不新建事件账本；复用`plan→approve_plan→start`与`start_engineer_batch`，首个bundle由父Goal启动，其余bundle通过批次入口并行派发。
+- **消融证据**　SSE定向回归3项通过，跨进程子进程连续写入3个事件，接收端按`[1,2,3]`严格递增收到完整数据块。Prompt profile与批次定向回归19项通过，另有24个子测试通过。
+- **真实证据**　SVIP顾问在同一授权任务中生成6个bundle并审批成功，父Goal启动第1个bundle，随后`start_engineer_batch`成功启动其余5个工程师。Journal记录5个`subagent_started`、5个`subagent_receipt`、1个`engineer_batch_started`和1个`engineer_batch_reconciled`。5个子Envelope均记录`model_prompt.astra.authorization_first`、版本`2`、模型`gpt-6.3-astra`和同一模板哈希。父Goal最终为`completed/done/verified`。
+- **设计决策**　保留“父运行先建立活动窗口，再批次派发剩余bundle”的顺序。顾问的DeepSeek profile与工程师的Astra profile分别保存在合同和批次子记录中，不能把不同profile的结果当成同Prompt比较。
+- **适用边界**　本次真实批次证明5个子任务被启动并有事件回执，不等于5个子任务都完成了独立验收，也不证明跨进程Goal JSON与SQLite具备跨文件原子事务。工程师批次的终态聚合和失败恢复仍需单独做真实重复验证。
