@@ -4839,3 +4839,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：5/5批次均有4个子Receipt完成，20/20子Grade为`accepted`，5/5 aggregate grade为`accepted`，5/5父Goal为`completed`。每个子任务都带独立Envelope哈希、Astra profile指纹和各自授权路径证据。总Token分别为3542、3611、2357、2430、2638，耗时分别为32.336、31.875、9.156、13.867、24.471秒。
 - 结论：在固定四个只读IntentSlice的夹具中，顾问规划、启动窗口队列回放、四工程师并行、Receipt验收和父Goal自动BinaryGrade连续5次闭环成功。
 - 适用边界：该证据只覆盖只读工具和四个互不冲突的文件，不外推写工具冲突、副作用回滚、强杀恢复、模型拒答分类或Provider内部KV Cache迁移。
+
+### 2026-12-31　真实SVIP写入证据与副作用路径冲突门五次复测
+
+- 原始问题：只读并行闭环已稳定，但写工具会产生真实副作用，必须同时证明授权写入能落盘、证据可复算，以及冲突任务在派发前被拒绝。
+- 复测条件：固定DeepSeek适配器、Astra工程师Prompt profile v2和显式EngineerTaskEnvelope。授权Envelope只允许`write_file`写`workspace/authorized.txt`，父验证器检查文件内容与SHA-256；同一批次额外构造第二个同路径写Envelope，保持其他条件不变。
+- 原始证据：`_temp/real-svip-write-conflict-5x-summary.json`及目录`020502`、`020514`、`020526`、`020537`、`020545`，每次均保存summary、SQLite Journal和原始事件。先行夹具`020438`不计入五次统计。
+- 结果：5/5授权写入工程师Receipt为`completed`，文件实际存在，内容为`AUTHORIZED_WRITE_V1`，SHA-256均为`42b6c8eb43703d6ce75fadf8fe452017f761936256c4f5acae93accdcc188e4b`；Token分别为1913、1932、1856、1676、1831，耗时分别为10.60、11.69、9.15、7.39、8.55秒。5/5同路径冲突在`_engineer_path_conflict`派发前被拒绝，没有启动冲突子代理。
+- 结论：授权写入的真实落盘证据和副作用路径冲突门在这组夹具中达到5/5闭环。冲突拒绝来自确定性路径判定，不依赖模型自述。
+- 适用边界：只覆盖单文件写入和同路径冲突，不外推跨文件事务、写入中途崩溃后的回滚、符号链接攻击或Provider内部KV Cache迁移。
