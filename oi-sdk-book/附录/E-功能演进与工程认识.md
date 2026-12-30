@@ -3858,3 +3858,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　注入结果事件异常后，Goal仍保持`completed/done`，执行元数据保留`event_publish_failed`和事件类型。既有运行结果、用量投影和异常收敛回归继续通过。
 - **设计决策**　运行结果和Goal终态是执行真相，结果事件是旁路观测，不能成为第二个异常源。
 - **适用边界**　覆盖`goal_runner_result`发布异常。运行结果计算、Goal持久化或`goal_state`发布自身失败仍由各自机制处理，不宣称全链路原子性。
+
+### 2026-12-30　当前HEAD真实SVIP回放式接管复测
+
+定位　真实夹具`_temp/real_svip_durable_handoff_profile10_fresh_160846.py`及其独立工作区。
+
+- **原始问题**　此前相同夹具目录被重复使用，内存投影与旧的`goal-state.json`不一致，结果停在`task_generation_mismatch`，不能作为当前HEAD的生产回归结论。
+- **最小方案**　只更换为全新工作区和唯一会话ID，保持SVIP环境、授权文件、EngineerTaskEnvelope、Prompt profile和工具白名单不变，不修改生产逻辑。
+- **消融证据**　新工作区真实运行返回`start_ok=true`，先完成DeepSeek请求并进入`paused`，随后触发`DEBUG_RESUME`并完成两次Astra请求。第二次请求包含`[COMPACTED CONTEXT]`回放标记和交接摘要，最终Goal为`completed/verified`，`handoff_mode=replay_prefix`且`handoff_confirmed=true`。
+- **设计决策**　真实复测必须使用隔离工作区，避免把历史终态污染当成实现失败。该实验只复测已有回放路径，不引入Provider缓存句柄。
+- **适用边界**　本次是单次真实SVIP复测，证明当前HEAD的稀疏回放接管可以完成该授权夹具，不代表通用完成率，也不证明Provider内部KV Cache迁移、跨进程接管或五次稳定率。
