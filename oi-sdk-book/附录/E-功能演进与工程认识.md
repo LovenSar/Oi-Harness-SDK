@@ -4568,3 +4568,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　真实SVIP两个子项均为`completed`，批次为`completed`，两个Grade均为`accepted`。A子项证据为`tool_output_sha256:a.txt`，B子项证据为`tool_output_sha256:b.txt`，两个Envelope各自保留独立哈希和回执。
 - **新增认识**　路径级证据别名已经贯通真实模型、工具执行、跨进程回执、SQLite批次对账和BinaryGrade，不需要放宽严格证据匹配。此前的失败来自任务要求模型自行计算哈希，不是证据别名失效。
 - **适用边界**　本次是单次双工程师只读闭环，不是五次稳定率、写工具冲突、强杀恢复或性能收益结论。
+
+### 2026-12-30　路径证据五次真实复测的拆分与收敛边界
+
+定位　真实夹具`_temp/real_goal_parallel_path_only_5x.py`及运行目录`_temp/real-goal-parallel-fixed-18/`至`_temp/real-goal-parallel-fixed-22/`。
+
+- **原始问题**　单次双工程师闭环已通过，但需要重复运行观察证据稳定性。夹具原先把“顾问必须返回两个Bundle”写成成功前提，可能把顾问合法合并IntentSlice误判为失败。
+- **最小复验**　固定DeepSeek模型、工程师Prompt profile、两个授权文件、`read_file`工具和路径级证据Rubric，连续运行5次，不改变生产代码。按实际Bundle数量读取Goal状态和每次Grade。
+- **消融证据**　5次计划均被接受，顾问有时把两个文件合并为一个工程师Bundle。原始账本分别显示attempt18为`completed/verified`、attempt19和21至22在父会话关闭时为`cancelled`、attempt20为`needs_reconciliation`，因此不能把这5次汇总为稳定完成率。已确认的完成样本中，Grade同时包含`tool_output_sha256:a.txt`和`tool_output_sha256:b.txt`，工具批次均记录两次`read_file`完成事件。
+- **新增认识**　顾问拆分粒度具有模型波动，验收器必须按实际IntentSlice和Goal代次统计，不能用预设子项数量硬判。父会话在子项完成后立即关闭还会暴露取消或待对账边界，后续需要专门验证父Goal收敛时序。
+- **设计决策**　不放宽顾问合同，也不把合并IntentSlice强行拆开。保留路径级证据严格匹配，并将“顾问拆分成功”“工程师工具完成”“父Goal最终收敛”分成三项指标。
+- **适用边界**　本次只证明路径级证据在重复真实运行中可出现并被接受，不是双工程师五次稳定率，也没有改动父Goal关闭时序或并行调度代码。
