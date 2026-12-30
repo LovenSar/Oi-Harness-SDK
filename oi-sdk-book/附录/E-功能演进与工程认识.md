@@ -4225,3 +4225,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　写副作用的批次验收需要每个工程师自己的确定性验证器或批次级验证器，不能只复用工具成功证据。验证器必须检查文件状态、冲突和回滚结果，模型报告不能替代它。
 - **设计决策**　暂不放宽`verifier:*`证据，也不把`tool_success`直接升级为写任务完成。下一步单独设计最小工程师批次验证器契约，再做写入、冲突和失败回滚消融。
 - **适用边界**　本次只证明当前安全门会阻止未经验证的并行写任务完成，不代表写工具执行失败，也没有证明多文件原子回滚能力。
+
+### 2026-12-30　补齐工程师批次父侧确定性验证器契约
+
+定位　`harness/tools/web_chat/server.py`、`harness/tools/web_chat/subagents.py`及`test_web_chat_subagent_async.py`。
+
+- **原始问题**　并行写工具已经完成文件副作用，但每个工程师的Rubric要求独立验证证据。旧路径没有父侧验证器入口，批次只能停在`awaiting_verification`或`recovery_required`。
+- **最小方案**　复用现有`ChatSession`和`WebSubagentBridge`。新增可选`engineer_batch_verifier(envelope, child_id, workspace)`回调，仅在工程师回执为`completed`后执行。回调返回的证据必须已出现在该Envelope的`required_evidence`或Rubric证据中，未知、超长、非字符串和异常结果全部丢弃，不改变权限、工具Allowlist、Goal状态机或账本。
+- **消融证据**　新增验证器绑定证据和拒绝越界证据测试，相关Web子代理测试`23 passed`，工程师批次与Prompt profile定向测试`33 passed`、24个子测试通过，`arch_guard.py`通过，`git diff --check`通过。真实SVIP夹具已执行，现有任务Envelope未声明`verifier:*`证据，结果继续停在验证阶段，证明验证器不会越过原有Rubric。
+- **设计决策**　保留父侧验证器作为显式注入点，不把文件存在或模型自述升级为完成证据。真实批次要进入完成态，下一步必须在任务契约中明确可复算的`verifier:*`证据并验证冲突、失败和回滚边界。
+- **适用边界**　本次只验证回调契约和证据门，未证明多文件原子回滚、跨进程批次恢复或真实写冲突处理。

@@ -30,6 +30,8 @@ from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks import ChildRuntime
+from oi_core.tasks.kernel import ChildRecord
+from oi_core.tasks.subagent import SubagentReceipt
 
 
 class _NullHub:
@@ -51,6 +53,8 @@ class _Session:
         self.lock = threading.RLock()
         self.cancel_event = threading.Event()
         self.hub = _NullHub()
+        self.workspace = "."
+        self.engineer_batch_verifier = None
 
 
 class _GatedChild:
@@ -220,6 +224,60 @@ def test_control_plane_engineer_dispatch_derives_bound_metadata_and_target_model
         assert _trusted_engineer_target_model(session, request) == "gpt-6.3-astra"
     finally:
         bridge.finish_run()
+
+
+def _receipt_for_verifier(child_id: str) -> SubagentReceipt:
+    return SubagentReceipt(
+        child_id=child_id, session_id="child-session", run_id="child-run",
+        status="completed", summary="", turns=1, usage={}, payload={},
+        record=ChildRecord(child_id, "completed", status="completed"),
+    )
+
+
+def test_engineer_batch_verifier_adds_only_bound_evidence():
+    session = _Session()
+    bundle = _engineer_bundle("-verifier")
+    envelope = replace(
+        bundle.engineer_envelope,
+        acceptance_rubric=(BinaryRubric(
+            "write", "the verifier confirmed the side effect",
+            ("verifier:result.txt",),
+        ),),
+        required_evidence=("verifier:result.txt",),
+        envelope_hash="",
+    )
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    bridge._engineer_envelopes["child-verifier"] = envelope
+    session.engineer_batch_verifier = (
+        lambda _envelope, _child_id, _workspace: ("verifier:result.txt",))
+
+    bridge._record_receipt(_receipt_for_verifier("child-verifier"))
+
+    grade = bridge.records["child-verifier"]["grade"]
+    assert grade["status"] == "accepted"
+    assert grade["evidence_refs"] == ["verifier:result.txt"]
+
+
+def test_engineer_batch_verifier_rejects_unbound_evidence():
+    session = _Session()
+    bundle = _engineer_bundle("-verifier-reject")
+    envelope = replace(
+        bundle.engineer_envelope,
+        acceptance_rubric=(BinaryRubric(
+            "write", "the verifier confirmed the side effect",
+            ("verifier:result.txt",),
+        ),),
+        required_evidence=("verifier:result.txt",),
+        envelope_hash="",
+    )
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    bridge._engineer_envelopes["child-unbound"] = envelope
+    session.engineer_batch_verifier = (
+        lambda _envelope, _child_id, _workspace: ("verifier:other.txt",))
+
+    bridge._record_receipt(_receipt_for_verifier("child-unbound"))
+
+    assert "grade" not in bridge.records["child-unbound"]
 
 
 def test_control_plane_rejects_bound_engineer_without_prompt_profile_before_child_start():

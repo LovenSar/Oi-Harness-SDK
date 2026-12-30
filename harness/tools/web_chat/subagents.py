@@ -477,6 +477,48 @@ class WebSubagentBridge:
         return BinaryGrade.from_envelope(
             envelope, tuple(scores), "automated_check")
 
+    def _engineer_verified_evidence(self, envelope: EngineerTaskEnvelope,
+                                    child_id: str) -> set[str]:
+        """Ask an explicit parent-owned verifier for bounded child evidence.
+
+        The verifier is optional and runs only after a completed engineer child.
+        It may return evidence already required by the envelope, for example a
+        file-content or conflict check.  Unknown evidence is discarded so this
+        hook cannot silently expand a child rubric.
+        """
+        verifier = getattr(self.session, "engineer_batch_verifier", None)
+        if not callable(verifier):
+            return set()
+        try:
+            raw = verifier(
+                envelope, child_id, str(getattr(self.session, "workspace", "")),
+            )
+        except Exception:
+            return set()
+        if isinstance(raw, (str, bytes)):
+            return set()
+        try:
+            candidates = tuple(raw)
+        except Exception:
+            return set()
+        if len(candidates) > 64:
+            return set()
+        allowed = tuple(
+            evidence
+            for rubric in envelope.acceptance_rubric
+            for evidence in rubric.required_evidence
+        ) + tuple(envelope.required_evidence)
+        accepted: set[str] = set()
+        for candidate in candidates:
+            if (not isinstance(candidate, str) or not candidate.strip()
+                    or len(candidate) > 512):
+                return set()
+            if not any(evidence_ref_satisfies(required, {candidate})
+                       for required in allowed):
+                return set()
+            accepted.add(candidate)
+        return accepted
+
     def _observe_engineer_tool_result(self, child_id: str,
                                       envelope: EngineerTaskEnvelope,
                                       call: ToolCall, result: ToolResult) -> None:
@@ -514,6 +556,11 @@ class WebSubagentBridge:
         # A terminal receipt that is not completed cannot receive an accepted
         # BinaryGrade, even when an earlier tool callback left enough evidence
         # in the parent.  The receipt status is part of the acceptance gate.
+        if (str(getattr(receipt, "status", "") or "") == "completed"
+                and envelope is not None):
+            evidence_refs.update(
+                self._engineer_verified_evidence(envelope, receipt.child_id))
+            tool_seen = tool_seen or bool(evidence_refs)
         if (str(getattr(receipt, "status", "") or "") == "completed"
                 and envelope is not None and tool_seen):
             try:

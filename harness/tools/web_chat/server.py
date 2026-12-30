@@ -615,6 +615,7 @@ class ChatSession:
                  engineer_prompt_profile: PromptProfile | None = None,
                  prompt_profile_resolver: PromptProfileResolver | Any | None = None,
                  goal_verifier: Any | None = None,
+                 engineer_batch_verifier: Any | None = None,
                  goal_contract_bundle: GoalContractBundle | None = None,
                  on_model_change: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
@@ -635,6 +636,9 @@ class ChatSession:
                 "engineer_prompt_profile must be a PromptProfile or None")
         if goal_verifier is not None and not callable(goal_verifier):
             raise TypeError("goal_verifier must be callable or None")
+        if (engineer_batch_verifier is not None
+                and not callable(engineer_batch_verifier)):
+            raise TypeError("engineer_batch_verifier must be callable or None")
         if goal_contract_bundle is not None and not isinstance(
                 goal_contract_bundle, GoalContractBundle):
             raise TypeError("goal_contract_bundle must be a GoalContractBundle or None")
@@ -652,6 +656,7 @@ class ChatSession:
                 "prompt_profile_resolver must be callable or expose resolve(profile)")
         self.prompt_profile_resolver = candidate_resolver
         self.goal_verifier = goal_verifier
+        self.engineer_batch_verifier = engineer_batch_verifier
         self.goal_contract_bundle = goal_contract_bundle
         self.goal_contract_bundle_set = (
             GoalContractBundleSet((goal_contract_bundle,))
