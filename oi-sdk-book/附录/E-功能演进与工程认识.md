@@ -4866,6 +4866,7 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **A/B消融证据**　A为无匹配注册表，恢复返回`engineer_batch_verifier_required`，不启动模型；B为新Session加载同一Goal descriptor并从同一registry解析，完整Receipt直接完成Goal，模型调用数为0。定向新增测试通过，Verifier/批次回归为37项通过、4个子测试通过，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界**　只支持显式注册的确定性Verifier，不能从任意Python对象自动重建业务逻辑。跨机器部署仍需各进程安全装配相同registry，descriptor缺失、版本或Rubric哈希不匹配继续闭锁。该改动不涉及Provider缓存迁移，也不宣称Goal JSON与SQLite具备跨文件物理原子性。
 - **真实SVIP边界探针**　`_temp/real-svip-verifier-descriptor-20261231-023007/summary.json`证明真实DeepSeek运行后，新进程可以仅凭同一registry解析Goal中的descriptor，授权文件SHA为`10e8294b30eb76f43cbe05a969a7e02a11f0fc569ae7babadc99a1c6a632d221`。强杀时工程师Receipt尚未完整落盘，恢复从generation 1进入generation 2并再次调用模型，Token由2185增至4354。因此该样本只证明descriptor解析，不计入完整Receipt的零模型恢复成功率。
+- **真实SVIP批次监控边界**　`_temp/real-descriptor-takeover-20261231-025023/summary.json`复用了`plan → approve_plan → start → start_engineer_batch`流程。工程师真实调用`write_file`并生成授权文件，Journal记录2次`model_completed`和1次工具完成事件，Goal已保存descriptor，但批次仍为`running`、没有完整EngineerReceipt。该样本不进入恢复成功率，提示需要单独审查“子进程运行完成到批次Receipt终态”的监控收敛路径。
 
 ### 2026-12-31　SQLite已提交而合法Goal投影过期时的重启修复
 
