@@ -4806,4 +4806,5 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 复测条件：同一真实SVIP模型`deepseek-v4.1-flash-1214`作为适配器、同一`model_prompt.astra.authorization_first`版本2、四个独立只读路径、相同工具白名单和子任务预算，使用五个全新时间戳工作区运行。
 - 原始证据：`_temp/real-svip-parallel-engineers-budget8-fixed-rerun-20261231-011934/summary.json`、`011944/summary.json`、`011954/summary.json`、`012003/summary.json`、`012014/summary.json`，每次均保留Journal和事件记录。
 - 结果：5/5批次启动4个子代理，20/20工程师Receipt为`completed`，每批事件均记录4个`subagent_started`；总Token分别为6503、6543、6434、6493、6454，墙钟耗时分别为9.39、9.29、7.80、9.92、8.60秒。每个子代理均带有同一Prompt profile版本和独立Envelope哈希，工具证据仅指向自己的授权文件。
-- 结论：显式四Envelope的工程师层并行在这组真实SVIP只读夹具中达到5/5批次、20/20子任务完成。该结果不证明顾问自动拆分稳定，不证明父Goal自动BinaryGrade收敛，也不覆盖写工具、副作用回滚、强杀恢复或Provider内部缓存迁移。
+- 口径限定：这5次的实际适配器模型仍是`deepseek-v4.1-flash-1214`，Astra档案用于工程师Envelope和运行前校验，不能把本批次写成DeepSeek顾问到Astra真实backbone切换证据。\n- 结论：显式四Envelope的工程师层并行在这组真实SVIP只读夹具中达到5/5批次、20/20子任务完成。该结果不证明顾问自动拆分稳定，不证明父Goal自动BinaryGrade收敛，不证明真实模型切换，也不覆盖写工具、副作用回滚、强杀恢复或Provider内部缓存迁移。
+
