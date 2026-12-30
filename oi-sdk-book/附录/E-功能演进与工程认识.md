@@ -3063,3 +3063,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用现有长程driver和压缩器，只把校准运行的显式上下文窗口缩小到4096 Token，不改变生产默认窗口和任务循环。
 - **A/B证据**　A为默认窗口校准，60秒内未触发压缩。B为4096窗口真实SVIP校准，7轮、7次工具调用全部完成，失败工具调用为0，触发3次压缩，其中2次为有效overflow压缩，估算请求从8036降到1282、从4182降到2597，SQLite事件序号连续，`integrity_check`为`ok`。
 - **适用边界与未验证范围**　这证明压缩触发和短时恢复链路可运行，不代表6小时稳定性，也不代表Provider内部KV缓存可迁移。该校准因60秒时限和工具调用投影不足仍不满足长程红线，后续需要更长时长、多次中断和真实Goal恢复验证。
+
+### 2026-12-30　真实SVIP顾问规划与工程师交接提案
+
+定位　`_temp/real-goal-plan-rerun-20261230-080854/journal/goal.json` · Web `ChatSession.goal_action(plan)`
+
+- **原始问题**　Prompt profile、AdvisorPlan和工程师交接此前主要由替身模型测试，尚未证明真实SVIP顾问输出能落成受约束的工程师提案。
+- **最小方案**　使用DeepSeek真实SVIP请求同一授权任务，只调用顾问规划入口，不启动工程师执行，保留现有Prompt profile、Envelope、稀疏ContextHandoff和SQLite提案落盘路径。
+- **A/B证据**　A使用未排序的禁止事项，入口按确定性契约拒绝并返回`invalid_plan_request`。B按契约排序后真实SVIP规划成功，提案状态为`pending`，生成1个工程师Envelope，包含`read_file`与单一路径白名单、Binary Rubric、Prompt profile版本和哈希。SQLite journal与`goal.json`均存在，ContextHandoff为`sparse_projection`，目标模型记录为`gpt-6.3-astra`，顾问模型为`deepseek-v4.1-flash-1214`。
+- **适用边界与未验证范围**　本次证明真实顾问规划和交接提案可以落盘，不证明Astra工程师端点可用，也没有启动真实工程师工具执行。下一步需要在可用工程师模型配置下完成一次受限执行，并记录工具事件和Binary Grading证据。
