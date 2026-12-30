@@ -3439,6 +3439,67 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_reconcile_budget_confirmation_starts_fresh_generation(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("manual-budget-reconfirm", self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                task_id = bundle.engineer_envelope.task_id
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="needs_reconciliation")
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile",
+                    reason="budget_snapshot_missing",
+                    intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash,
+                    handoff_id=bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    pending_task_start={
+                        "task_id": task_id, "generation": 1,
+                        "checkpoint_ref": "", "reason": "runtime_start_intent",
+                    },
+                )
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "budget_snapshot_missing",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "needs_reconciliation",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                    "execution": {"budget": {"max_tokens": 1000}},
+                }
+                with patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    result = session.goal_action({
+                        "action": "continue_after_reconciliation",
+                        "confirmed": True,
+                        "budget_confirmed": True,
+                        "evidence": "operator confirmed read-only result",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["budget_reconfirmed"])
+                self.assertEqual(result["goal"]["status"], "running")
+                start.assert_called_once_with(bundle.intent_slice.objective,
+                                              resume=False)
+            finally:
+                session.close()
+
     def test_goal_reconcile_requires_confirmation_and_evidence(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("manual-goal-reconcile-validation",

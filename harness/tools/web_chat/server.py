@@ -4181,12 +4181,22 @@ class ChatSession:
         if not evidence:
             return self._goal_error(
                 "non-empty evidence is required", "reconciliation_evidence_required")
+        budget_confirmed = payload.get("budget_confirmed") is True
         with self.lock:
             goal = self._goal_copy_locked()
             bundle = self.goal_contract_bundle
         if not isinstance(goal, dict) or not isinstance(bundle, GoalContractBundle):
             return self._goal_error("Goal contract bundle is required",
                                     "contract_bundle_required")
+        if budget_confirmed:
+            execution = goal.get("execution")
+            budget = execution.get("budget") if isinstance(execution, Mapping) else None
+            if (not isinstance(budget, Mapping)
+                    or not any(type(budget.get(name)) is int and budget.get(name) > 0
+                               for name in ("max_tokens", "max_attempts"))):
+                return self._goal_error(
+                    "an existing finite Goal budget is required",
+                    "budget_confirmation_required")
         if goal.get("status") != "needs_reconciliation":
             return self._goal_error(
                 "Goal is not waiting for reconciliation", "invalid_goal_state")
@@ -4302,6 +4312,32 @@ class ChatSession:
                 self._goal["status"] = "paused"
                 self._goal["can_resume"] = True
                 self._persist_goal_locked()
+        if budget_confirmed:
+            prompt = str(goal.get("objective") or "").strip()
+            accepted, error = self._start_durable_goal(prompt, resume=False)
+            with self.lock:
+                if self._goal is not None:
+                    if accepted:
+                        self._goal.update(
+                            status="running", phase="recovery",
+                            next_action="model_run", reason="",
+                            can_resume=False)
+                    else:
+                        self._goal.update(
+                            status="paused", phase="recovery",
+                            next_action="recover",
+                            reason=str(error or "resume refused")[:200],
+                            can_resume=True)
+            self._publish_goal_state()
+            return self._goal_result(
+                bool(accepted), resumed=bool(accepted),
+                budget_reconfirmed=True,
+                ready_for_recovery=not accepted,
+                error="" if accepted else (error or "resume refused"),
+                error_code="" if accepted else "start_refused",
+                recovery={"kind": "manual_goal_reconciliation",
+                          "status": "running" if accepted else "paused"},
+            )
         result = self._goal_result(
             True, ready_for_recovery=True, reconciled=True,
             recovery={"kind": "manual_goal_reconciliation", "status": "paused"},
