@@ -4999,3 +4999,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5完成，5/5通过S1-S10，均为2轮、1次工具调用、`result_committed`。输入Token分别为837、836、837、833、833，输出Token分别为140、62、62、112、141，总Token分别为977、898、899、945、974。耗时分别为10.373、5.622、5.666、4.521、6.081秒，平均6.453秒。拒答、Provider过滤和思考截断均为0次，工具成功率为5/5。
 - **结论**　这组5次真实成功结果可以计入OI最小工具闭环证据。此前6次Provider容量失败继续作为独立失败样本，不计入OI能力成功率，也不从本次成功结果中删除。
 - **适用边界**　该批次只覆盖单文件读取和原样回答，不外推多工具、写副作用、长上下文接管或多工程师并行稳定性。
+
+### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
+
+- **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
+- **实验条件**　复用`_temp/real_svip_incomplete_route_probe_5.py`，固定DeepSeek模型、顾问Prompt profile、授权目标和`max_output_tokens=1`，每次只执行顾问规划，不启动工程师。
+- **原始证据**　`_temp/real-svip-incomplete-route-probe-20261231-074552/summary.json`及5个`run-*`目录，保存计划事件、响应哈希、Token、耗时和重试记录。
+- **结果**　5/5返回`INCOMPLETE_REASONING/plan_incomplete`，5/5路由为`review_or_retry`，5/5`execution_started=false`，5/5没有启动工程师。每次都按既有规则重试一次，初始输出上限1、重试上限2，累计输入Token1784、输出Token3、总Token1787，累计耗时分别为8.407、6.492、5.079、5.893、5.876秒。
+- **结论**　真实Provider的不完整响应被独立分类并安全停在顾问阶段，没有通过换模型、改写任务或拆题绕过；预算内重试只重复原任务和原Prompt profile，没有把不完整响应提升为成功计划。
+- **适用边界**　该批次证明的是顾问规划层的真实分类和闭锁，不外推模型拒答、Provider过滤、工程师执行成功率或复杂任务下的规划质量。
