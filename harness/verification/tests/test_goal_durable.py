@@ -1238,6 +1238,37 @@ def test_incomplete_budget_snapshot_blocks_cross_process_resume(
     assert resumed_adapter.build_count == 0
 
 
+def test_budget_snapshot_read_failure_reconciles_without_generation_progress(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    first_adapter = _BudgetAdapter([
+        GoalDecision(True, "running", progress=True),
+    ])
+    first_controller = _controller(tmp_path, first_adapter, max_tokens=10)
+    first = _runner(first_controller, runtime_store).run(resume=False)
+
+    assert first["status"] == "running"
+    task_before = runtime_store.get_task("task-1")
+    assert task_before is not None
+
+    def fail_resume_plan(_session_id):
+        raise RuntimeError("synthetic checkpoint corruption")
+
+    monkeypatch.setattr(runtime_store, "build_resume_plan", fail_resume_plan)
+    resumed_adapter = _BudgetAdapter()
+    resumed_controller = _controller(tmp_path, resumed_adapter, max_tokens=10)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    task_after = runtime_store.get_task("task-1")
+    state = resumed_controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert result["reason"] == "budget_snapshot_read_failed"
+    assert result["generation"] == task_before["generation"]
+    assert state.reason == "budget_snapshot_read_failed"
+    assert task_after["generation"] == task_before["generation"]
+    assert task_after["status"] == task_before["status"]
+    assert resumed_adapter.build_count == 0
+
+
 @pytest.mark.parametrize("failure", ["false", "raises"])
 def test_incomplete_budget_snapshot_commit_failure_reconciles_without_progress(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch,

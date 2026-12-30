@@ -1233,7 +1233,29 @@ class DurableGoalRunner:
         try:
             resume_plan = builder(self.session_id)
         except Exception:
-            return None
+            checkpoint_ref = task.get("checkpoint_ref", "")
+            state = self.controller._require_state()
+            self._set_reconciliation_evidence(
+                state, task, "budget_snapshot_read_failed",
+                checkpoint_ref=checkpoint_ref,
+            )
+            state.status = "needs_reconciliation"
+            state.reason = "budget_snapshot_read_failed"
+            write_failure = self._write_state_safely(sync_binding=False)
+            if write_failure is not None:
+                self._state_write_failure = write_failure
+                return write_failure
+            return self._result(
+                {
+                    "task_id": task["task_id"],
+                    "generation": task["generation"],
+                    "status": "needs_reconciliation",
+                },
+                task_status=(
+                    task.get("status")
+                    if isinstance(task.get("status"), str) else None
+                ),
+            )
         if not _GoalTaskBridge._budget_snapshot_incomplete(resume_plan):
             return None
         checkpoint_ref = task.get("checkpoint_ref", "")

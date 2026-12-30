@@ -3718,3 +3718,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增离线回归覆盖迟到旧事件、真实目标窗口继承及未显式窗口不继承，相关Goal/Web回归均通过。真实SVIP夹具中观察到`context_compacted`、新的`handoff_id`、`handoff_confirmed=true`和`task_generation=4`，最终Goal为`completed/verified`，证据为`tool_success:read_file`，自动Binary Grading为1。该运行包含多次接管恢复，未使用Provider缓存句柄。
 - **设计决策**　迟到事件按Runtime代次和handoff绑定区分，保留真正的绑定错误闭锁。显式执行窗口属于控制面契约，目标模型目录能力仍只作为独立能力来源，不跨模型复制供应商目录事实。
 - **适用边界**　真实证据证明SVIP回放式上下文接管和Goal恢复可完成授权任务，不证明Provider内部KV Cache迁移、缓存折扣或任意超大禁止项下的无限接管。超出最小上下文容量的夹具仍可能重复触发压缩，需由上层预算和稀疏投影控制。
+
+### 2026-12-30　恢复计划读取异常必须在续代前闭锁
+
+定位　`harness/src/oi_core/goal_durable.py` 的`_budget_snapshot_resume_block`与`test_goal_durable.py`的跨实例恢复回归。
+
+- **原始问题**　恢复前读取checkpoint预算快照时，`build_resume_plan()`抛出存储异常会被当作“没有预算阻塞”。随后`TaskDriver`先推进SQLite generation，再进入恢复，最终把账本损坏误归因为`adapter_error`，造成不可逆续代。
+- **最小方案**　复用已有`needs_reconciliation`和`reconciliation_evidence`路径。读取异常立即写入`budget_snapshot_read_failed`，不调用`commit_task_turn`，不同步任务绑定，不构造runtime，保留原任务generation和状态。
+- **消融证据**　新增异常注入回归确认Goal与Task均进入可审计的对账状态，generation保持不变，工程师适配器构造次数为0。原有不完整快照、提交失败和跨进程恢复回归继续通过。
+- **设计决策**　预算快照读取属于恢复前置条件，失败时必须停在对账边界，不能让TaskDriver先做续代。该修复没有改变正常预算恢复或有效checkpoint路径。
+- **适用边界**　覆盖恢复计划构造异常，不等同于跨文件JSON/SQLite原子事务；文件系统断电、WAL耐久性和真实工具副作用后的硬杀窗口仍需单独验证。
