@@ -3688,3 +3688,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增恢复夹具覆盖第一次暂停、TaskDriver内部续代和第二次runtime启动。修复后SQLite与GoalState均为generation 2，第二代runtime启动并完成。原有外部篡改代次夹具仍保持`needs_reconciliation`。
 - **设计决策**　任务账本generation与Intent generation分开维护。GoalState只绑定当前SQLite任务代次，旧代次结果仍不能覆盖新状态。
 - **适用边界**　离线回归证明代次绑定顺序，真实SVIP之前已观察到该失败样本。仍需重新跑真实长程接管确认目标模型实际完成，不能把本条离线通过当作真实完成率。
+
+### 2026-12-30　仅允许ContextHandoff推进任务代次
+
+定位　`harness/src/oi_core/goal_durable.py` 的 `_resume_gate` 前置绑定校验。
+
+- **原始问题**　真实自动接管中SQLite任务已从generation 1续到2，但Goal仍在`context_handoff`阶段保留1，恢复在进入`before_runtime_start`前被`task_binding_mismatch`拦截。
+- **最小方案**　仅当Goal phase为`context_handoff`、任务ID一致、SQLite代次为更高正整数且任务未终态时，先将Goal绑定原子写入当前代次，再继续既有resume gate。普通paused及非递增代次保持原闭锁。
+- **消融证据**　离线回归覆盖handoff续代可同步并通过绑定门，普通paused篡改仍返回`needs_reconciliation`且保留旧Goal代次。
+- **设计决策**　同步是恢复入口的窄例外，不改变TaskDriver条件提交和旧代次CAS；其他phase不获得自动修复权限。
+- **适用边界**　覆盖同进程SQLite续代与Goal JSON写入，不证明进程崩溃、并发续代冲突的全部组合。

@@ -1071,13 +1071,38 @@ class DurableGoalRunner:
     def _resume_gate(self, state: Any,
                      task: Mapping[str, Any] | None) -> str | None:
         if self._task_binding_mismatch(state, task):
-            self._set_reconciliation_evidence(state, task, "task_binding_mismatch")
-            state.status = "needs_reconciliation"
-            state.reason = "task_binding_mismatch"
-            write_failure = self._write_state_safely(sync_binding=False)
-            if write_failure is not None:
-                self._state_write_failure = write_failure
-            return "needs_reconciliation"
+            state_generation = getattr(state, "task_generation", None)
+            task_generation = task.get("generation") if task is not None else None
+            can_advance_handoff = (
+                getattr(state, "phase", "") == "context_handoff"
+                and isinstance(getattr(state, "task_id", ""), str)
+                and state.task_id == task.get("task_id")
+                and type(state_generation) is int
+                and type(task_generation) is int
+                and task_generation > state_generation
+                and task_generation >= 1
+                and task.get("status") not in _TASK_TERMINAL_STATUSES
+            )
+            if can_advance_handoff:
+                previous_binding = (state.task_id, state.task_generation)
+                state.task_id = task["task_id"]
+                state.task_generation = task_generation
+                try:
+                    self.controller._write_state()
+                except Exception:
+                    state.task_id, state.task_generation = previous_binding
+                else:
+                    # Continue through the existing status and reconciliation
+                    # checks after the binding is durably synchronized.
+                    task = self._task() or task
+            if self._task_binding_mismatch(state, task):
+                self._set_reconciliation_evidence(state, task, "task_binding_mismatch")
+                state.status = "needs_reconciliation"
+                state.reason = "task_binding_mismatch"
+                write_failure = self._write_state_safely(sync_binding=False)
+                if write_failure is not None:
+                    self._state_write_failure = write_failure
+                return "needs_reconciliation"
         goal_status_value = _goal_status_value(state.status)
         goal_status = self._blocked_status(goal_status_value)
         task_status_value = task.get("status") if task is not None else None

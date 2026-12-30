@@ -2057,6 +2057,48 @@ def test_before_runtime_start_binds_goal_to_renewed_generation(
     ) is False
 
 
+def test_resume_gate_advances_only_context_handoff_generation(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _CompactingDurableAdapter({
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(b"handoff").hexdigest(),
+        "context_digest_text": "handoff",
+    })
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(goal_id="goal-1", objective="完成目标", acceptance="有证据",
+                 max_beats=3, contract_bundle=_handoff_bundle()),
+        adapter,
+    )
+    assert _runner(controller, runtime_store).run(resume=False)["phase"] == (
+        "context_handoff"
+    )
+    runtime_store.renew_task_generation("task-1", allow_finished=True)
+    runner = _runner(controller, runtime_store)
+    state = controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert task is not None
+    assert runner._resume_gate(state, task) is None
+    assert controller.load_state().task_generation == 2
+
+
+def test_resume_gate_keeps_regular_paused_generation_mismatch_blocked(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    controller = _controller(
+        tmp_path, _Adapter([GoalDecision(False, "paused")]))
+    assert _runner(controller, runtime_store).run(resume=False)["status"] == (
+        "paused"
+    )
+    runtime_store.renew_task_generation("task-1", allow_finished=True)
+    runner = _runner(controller, runtime_store)
+    state = controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert task is not None
+    assert runner._resume_gate(state, task) == "needs_reconciliation"
+    assert controller.load_state().task_generation == 1
+
+
 def test_legacy_goal_snapshot_without_task_binding_loads(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     controller = _controller(
