@@ -26,7 +26,7 @@ from oi_core.context_handoff import ContextHandoff, ContextHandoffError
 from oi_core.engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerBudgetContract,
     EngineerReceipt, EngineerTaskEnvelope,
-    engineer_subagent_request,
+    engineer_subagent_request, _rubric_hash,
 )
 from oi_core.errors import ModelRequestError, ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet, GoalState
@@ -49,6 +49,9 @@ from harness.tools.web_chat.prompt_profiles import (
 )
 from harness.tools.web_chat.server import (
     GOAL_EVENT_KINDS, ChatSession, EventHub, WEB_TOOL_SPECS, serve,
+)
+from harness.tools.web_chat.verifier_registry import (
+    VerifierDescriptor, VerifierRegistry,
 )
 
 
@@ -6544,6 +6547,133 @@ class GoalWebContractTests(unittest.TestCase):
                 start.assert_not_called()
             finally:
                 session.close()
+
+    def test_goal_recover_rebuilds_registered_verifier_from_descriptor(self):
+        """A new session resolves only the persisted descriptor, never a callable."""
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("batch-cross-process-verifier", self._engineer_profile())
+            descriptor = VerifierDescriptor(
+                "tests.parent_receipt", "1", _rubric_hash(bundle.engineer_envelope))
+            registry = VerifierRegistry()
+            registry.register(descriptor, lambda _projection: {
+                "verified": True, "evidence_refs": ["tool_success"]})
+            first = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                engineer_batch_verifier_descriptor=descriptor,
+                engineer_batch_verifier_registry=registry)
+            task_id = bundle.engineer_envelope.task_id
+            batch_id = "batch-cross-process-verifier"
+            receipt = EngineerReceipt.issue(
+                batch_id=batch_id, child_id="child-1",
+                envelope=bundle.engineer_envelope, status="completed")
+            try:
+                first.goal_contract_bundle = bundle
+                first.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                first._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "task_status_mismatch",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "needs_reconciliation",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                    "verifier_descriptor": descriptor.to_dict(),
+                    "last_grade": None,
+                }
+                first.store.create_task(
+                    first.session_id, task_id,
+                    f"web-goal-request:{first.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="needs_reconciliation",
+                    checkpoint_ref="cp-receipt")
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile",
+                    reason="task_status_mismatch", intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash, handoff_id=bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    checkpoint_ref="cp-receipt",
+                    pending_task_start={"task_id": task_id, "generation": 1,
+                                        "checkpoint_ref": "cp-receipt",
+                                        "reason": "runtime_start_intent"},
+                )
+                (first.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+                first._persist_goal_locked()
+            finally:
+                first.close()
+
+            mismatch_registry = VerifierRegistry()
+            mismatch_registry.register(
+                VerifierDescriptor("tests.parent_receipt", "1", "a" * 64),
+                lambda _projection: {"verified": True,
+                                     "evidence_refs": ["tool_success"]})
+            mismatch = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                engineer_batch_verifier_registry=mismatch_registry)
+            try:
+                self.assertIsNone(mismatch.engineer_batch_verifier)
+                batch = {
+                    "batch_id": batch_id, "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "completed", "children": [{
+                        "child_id": "child-1", "task_id": task_id, "generation": 1,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "completed", "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }],
+                }
+                with patch.object(mismatch, "_engineer_batches_projection",
+                                  return_value=[batch]), \
+                     patch.object(mismatch, "recover_session") as recover, \
+                     patch.object(mismatch, "_start_durable_goal") as start:
+                    blocked = mismatch.goal_action({"action": "recover", "owner": "mismatch"})
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error_code"], "engineer_batch_verifier_required")
+                recover.assert_not_called()
+                start.assert_not_called()
+            finally:
+                mismatch.close()
+
+            model = _FakeModel()
+            second = ChatSession(
+                Path(tmp), adapter=model, executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                engineer_batch_verifier_registry=registry)
+            try:
+                self.assertIsNotNone(second.engineer_batch_verifier)
+                second._goal_adapter = SimpleNamespace(
+                    contract_bundle=bundle,
+                    _engineer_batch_verifier_verdict=lambda: (
+                        True, ("tool_success",)),
+                )
+                batch = {
+                    "batch_id": batch_id, "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "completed", "children": [{
+                        "child_id": "child-1", "task_id": task_id, "generation": 1,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "completed", "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }],
+                }
+                with patch.object(second, "_engineer_batches_projection",
+                                  return_value=[batch]), \
+                     patch.object(second, "recover_session") as recover, \
+                     patch.object(second, "_start_durable_goal") as start:
+                    result = second.goal_action({"action": "recover", "owner": "new-process"})
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["goal"]["status"], "completed")
+                self.assertEqual(model.calls, 0)
+                recover.assert_not_called()
+                start.assert_not_called()
+            finally:
+                second.close()
 
     def test_goal_recover_finalizes_completed_receipt_with_parent_verifier(self):
         with TemporaryDirectory() as tmp:

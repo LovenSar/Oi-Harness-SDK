@@ -60,6 +60,7 @@ from oi_core.engineer_envelope import (
     evidence_ref_satisfies,
     EngineerTaskEnvelope,
     envelope_path_allowed,
+    _rubric_hash,
 )
 from oi_core.file_versions import resolve_workspace_path
 from oi_core.errors import ModelErrorKind, ModelRequestError
@@ -87,6 +88,7 @@ from .prompt_profiles import (
     PromptProfileResolver,
     get_builtin_prompt_profile_registry,
 )
+from .verifier_registry import VerifierDescriptor, VerifierRegistry
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
 from .skill_loader import SkillSelectionError, resolve_skills
@@ -237,6 +239,7 @@ GOAL_FIELDS = (
     "run_id", "reason", "can_resume", "execution", "task_id", "task_status",
     "task_generation", "contract_bound", "intent_hash", "envelope_hash",
     "handoff_id", "last_grade",
+    "verifier_descriptor",
 )
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
@@ -638,6 +641,8 @@ class ChatSession:
                  prompt_profile_resolver: PromptProfileResolver | Any | None = None,
                  goal_verifier: Any | None = None,
                  engineer_batch_verifier: Any | None = None,
+                 engineer_batch_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
+                 engineer_batch_verifier_registry: VerifierRegistry | Any | None = None,
                  goal_contract_bundle: GoalContractBundle | None = None,
                  on_model_change: Any | None = None) -> None:
         self.workspace = Path(workspace).resolve()
@@ -661,6 +666,24 @@ class ChatSession:
         if (engineer_batch_verifier is not None
                 and not callable(engineer_batch_verifier)):
             raise TypeError("engineer_batch_verifier must be callable or None")
+        if engineer_batch_verifier_descriptor is not None:
+            if isinstance(engineer_batch_verifier_descriptor, VerifierDescriptor):
+                descriptor = engineer_batch_verifier_descriptor
+            elif isinstance(engineer_batch_verifier_descriptor, Mapping):
+                descriptor = VerifierDescriptor.from_dict(
+                    engineer_batch_verifier_descriptor)
+            else:
+                raise TypeError(
+                    "engineer_batch_verifier_descriptor must be a VerifierDescriptor or mapping")
+        else:
+            descriptor = None
+        verifier_registry = (engineer_batch_verifier_registry
+                             if engineer_batch_verifier_registry is not None
+                             else VerifierRegistry())
+        if not hasattr(verifier_registry, "resolve"):
+            raise TypeError("engineer_batch_verifier_registry must expose resolve(descriptor)")
+        if descriptor is not None and engineer_batch_verifier is None:
+            engineer_batch_verifier = verifier_registry.resolve(descriptor)
         if goal_contract_bundle is not None and not isinstance(
                 goal_contract_bundle, GoalContractBundle):
             raise TypeError("goal_contract_bundle must be a GoalContractBundle or None")
@@ -679,6 +702,8 @@ class ChatSession:
         self.prompt_profile_resolver = candidate_resolver
         self.goal_verifier = goal_verifier
         self.engineer_batch_verifier = engineer_batch_verifier
+        self.engineer_batch_verifier_descriptor = descriptor
+        self.engineer_batch_verifier_registry = verifier_registry
         self.goal_contract_bundle = goal_contract_bundle
         self.goal_contract_bundle_set = (
             GoalContractBundleSet((goal_contract_bundle,))
@@ -828,6 +853,7 @@ class ChatSession:
         self._goal_projection_grade_invalid = False
         self._goal_projection_conflict = ""
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
+        self._restore_engineer_batch_verifier_from_goal()
         self._mark_restarted_engineer_batches()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
@@ -1159,6 +1185,15 @@ class ChatSession:
                 or not isinstance(raw_goal.get("status"), str)):
             return None
         goal = {key: raw_goal.get(key) for key in GOAL_FIELDS}
+        raw_verifier_descriptor = goal.get("verifier_descriptor")
+        if raw_verifier_descriptor is not None:
+            try:
+                goal["verifier_descriptor"] = VerifierDescriptor.from_dict(
+                    raw_verifier_descriptor).to_dict()
+            except (TypeError, ValueError):
+                # Keep a bounded marker so recovery fails closed with the
+                # normal verifier-required response instead of guessing.
+                goal["verifier_descriptor"] = {"invalid": True}
         if not isinstance(goal.get("objective"), str) or not goal["objective"].strip():
             return None
         if not isinstance(goal.get("acceptance"), str) or not goal["acceptance"].strip():
@@ -1253,6 +1288,26 @@ class ChatSession:
                 can_resume=True,
             )
         return goal
+
+    def _restore_engineer_batch_verifier_from_goal(self) -> None:
+        """Resolve a persisted verifier descriptor through the local allowlist."""
+        if callable(getattr(self, "engineer_batch_verifier", None)):
+            return
+        goal = getattr(self, "_goal", None)
+        raw = goal.get("verifier_descriptor") if isinstance(goal, Mapping) else None
+        if not isinstance(raw, Mapping) or raw.get("invalid"):
+            return
+        try:
+            descriptor = VerifierDescriptor.from_dict(raw)
+        except (TypeError, ValueError):
+            return
+        self.engineer_batch_verifier_descriptor = descriptor
+        try:
+            resolved = self.engineer_batch_verifier_registry.resolve(descriptor)
+        except Exception:
+            resolved = None
+        if callable(resolved):
+            self.engineer_batch_verifier = resolved
 
     def _persist_goal_locked(self) -> bool:
         if self.store is None:
@@ -2618,6 +2673,9 @@ class ChatSession:
                     self.goal_contract_bundle.handoff_id
                     if self.goal_contract_bundle is not None else ""),
                 "last_grade": None,
+                "verifier_descriptor": (
+                    self.engineer_batch_verifier_descriptor.to_dict()
+                    if self.engineer_batch_verifier_descriptor is not None else None),
             }
         self._publish_goal_state()
         accepted, error = self._start_durable_goal(prompt)
@@ -3318,6 +3376,13 @@ class ChatSession:
         adapter = self._goal_adapter
         verifier = getattr(adapter, "_engineer_batch_verifier_verdict", None)
         bundle = getattr(adapter, "contract_bundle", None)
+        descriptor = getattr(self, "engineer_batch_verifier_descriptor", None)
+        if descriptor is not None and bundle is not None:
+            try:
+                if _rubric_hash(bundle.engineer_envelope) != descriptor.rubric_hash:
+                    return False
+            except Exception:
+                return False
         if (not callable(verifier)
                 and callable(getattr(self, "engineer_batch_verifier", None))
                 and self.goal_contract_bundle is not None):

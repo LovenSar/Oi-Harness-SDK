@@ -4857,3 +4857,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：两次写入文件均存在，SHA-256为`10e8294b30eb76f43cbe05a969a7e02a11f0fc569ae7babadc99a1c6a632d221`，各只发生1次工具调用，没有重复模型或工具执行。提交前恢复前后均为`needs_reconciliation`，原因`pending_task_start_requires_reconciliation`；提交后子进程退出码为1，恢复前后均为`needs_reconciliation`，原因`task_status_mismatch`，`recovery.kind=none`。
 - 结论：OI不会把已落盘文件副作用直接等价为Goal完成，遇到跨文件或未决任务状态不一致时保持对账闭锁，也不会自动重复写入。
 - 适用边界：该实验覆盖单文件写入的提交前后强杀，不证明人工对账后的自动完成、跨文件原子事务、文件回滚或符号链接安全。
+### 2026-12-31　跨进程父Goal Verifier descriptor与安全重建
+
+定位　`harness/tools/web_chat/verifier_registry.py` · `harness/tools/web_chat/server.py` · `harness/verification/tests/test_web_chat_goal_svip.py`
+
+- **原始问题**　工程师Receipt已经持久化，但父Goal verifier只存在当前进程的Python callable中。进程重启后，即使Receipt完整，恢复也无法安全重建同一个业务验收逻辑。
+- **复用与最小方案**　新增无密钥的`VerifierDescriptor`，只保存`verifier_id`、版本和Rubric SHA-256，并通过显式`VerifierRegistry`解析进程内已注册的确定性 callable。Goal JSON不保存代码、闭包或凭据，继续复用既有`_finalize_verified_engineer_goal`与Receipt校验。
+- **A/B消融证据**　A为无匹配注册表，恢复返回`engineer_batch_verifier_required`，不启动模型；B为新Session加载同一Goal descriptor并从同一registry解析，完整Receipt直接完成Goal，模型调用数为0。定向新增测试通过，Verifier/批次回归为37项通过、4个子测试通过，`arch_guard.py`为7/7，`git diff --check`通过。
+- **适用边界**　只支持显式注册的确定性Verifier，不能从任意Python对象自动重建业务逻辑。跨机器部署仍需各进程安全装配相同registry，descriptor缺失、版本或Rubric哈希不匹配继续闭锁。该改动不涉及Provider缓存迁移，也不宣称Goal JSON与SQLite具备跨文件物理原子性。
