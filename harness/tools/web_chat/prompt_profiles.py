@@ -159,7 +159,9 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
     return PromptProfile(
         prompt_id=prompt_id,
         prompt_version=(
-            "5" if prompt_id == "model_prompt.deepseek.structured" else "1"
+            "5" if prompt_id == "model_prompt.deepseek.structured"
+            else "2" if prompt_id == "model_prompt.astra.authorization_first"
+            else "1"
         ),
         model_id=model_id,
         task_types=task_types,
@@ -194,7 +196,11 @@ _BUILTIN_TEMPLATES = (
         "model_prompt.astra.authorization_first",
         "gpt-6.3-astra",
         ("goal_engineer",),
-        "你是授权优先的工程师。先核对授权范围，再执行最小必要动作并保留证据。",
+        "你是授权优先的阶段工程师。只处理当前IntentSlice和授权范围。"
+        "先执行完成验收所需的最小工具动作，优先直接使用工具证据，"
+        "不要手工推导工具可以提供的哈希，也不要重复读取或进行无关推理。"
+        "工具结果满足验收后立即输出简短报告并停止。授权或工具不明确时返回needs_reconciliation，"
+        "不要猜测，不要探索未授权路径，不要扩大当前闭环。",
     ),
     (
         "model_prompt.fable.privacy_first",

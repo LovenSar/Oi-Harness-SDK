@@ -758,7 +758,7 @@ class GoalWebContractTests(unittest.TestCase):
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").prompt_version,
-            "1",
+            "2",
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").model_id,
