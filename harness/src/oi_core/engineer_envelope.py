@@ -596,6 +596,10 @@ def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
     if (successful and isinstance(requested_path, str)
             and envelope_path_allowed(envelope, workspace, requested_path)):
         refs.add(f"tool_success:{requested_path}")
+        # Keep the concrete path form advertised by the advisor contract.
+        # The digest form remains useful for stable cross-workspace evidence,
+        # while the path form lets a rubric bind to its authorized path.
+        refs.add(f"path_allowlist:{requested_path}")
         path_digest = hashlib.sha256(
             str(resolve_workspace_path(workspace, requested_path)).encode("utf-8")
         ).hexdigest()

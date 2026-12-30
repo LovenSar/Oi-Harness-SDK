@@ -300,11 +300,41 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertIn("tool_success:read_file:call-1", refs)
         self.assertIn("tool_success:workspace/artifact-A", refs)
         self.assertIn("path_allowlist", refs)
+        self.assertIn("path_allowlist:workspace/artifact-A", refs)
         self.assertIn("tool_output_sha256", refs)
         self.assertIn("tool_output_sha256:call-1", refs)
         self.assertTrue(any(ref.startswith("tool_output_sha256:call-1:") for ref in refs))
         self.assertIn("tool_output_sha256:workspace/artifact-A", refs)
         self.assertFalse(any("file_sha256" in ref for ref in refs))
+
+    def test_concrete_path_allowlist_evidence_satisfies_binary_grade(self):
+        envelope = make_envelope(acceptance_rubric=(BinaryRubric(
+            "authorized-path", "successful tool used the authorized path",
+            ("path_allowlist:workspace/artifact-A",),
+        ),), required_evidence=("path_allowlist:workspace/artifact-A",))
+        call = ToolCall("call-path-grade", "read_file", {
+            "path": "workspace/artifact-A",
+        })
+        result = ToolResult("call-path-grade", "read_file", "file contents")
+
+        grade = binary_grade_from_tool_result(envelope, call, result, "C:/work")
+
+        self.assertEqual(grade.status, "accepted")
+
+    def test_concrete_path_allowlist_evidence_is_absent_for_unauthorized_path(self):
+        envelope = make_envelope(acceptance_rubric=(BinaryRubric(
+            "authorized-path", "successful tool used the authorized path",
+            ("path_allowlist:workspace/other.txt",),
+        ),), required_evidence=("path_allowlist:workspace/other.txt",))
+        call = ToolCall("call-path-denied", "read_file", {
+            "path": "workspace/other.txt",
+        })
+        result = ToolResult("call-path-denied", "read_file", "denied",
+                            status="failed", error="denied")
+
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+
+        self.assertNotIn("path_allowlist:workspace/other.txt", refs)
 
     def test_tool_output_path_alias_requires_authorized_path(self):
         envelope = make_envelope()
