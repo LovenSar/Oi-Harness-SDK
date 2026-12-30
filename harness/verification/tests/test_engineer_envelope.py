@@ -298,6 +298,7 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertIn("tool_success", refs)
         self.assertIn("tool_success:read_file", refs)
         self.assertIn("tool_success:read_file:call-1", refs)
+        self.assertIn("tool_success:workspace/artifact-A", refs)
         self.assertIn("path_allowlist", refs)
         self.assertIn("tool_output_sha256", refs)
         self.assertIn("tool_output_sha256:call-1", refs)

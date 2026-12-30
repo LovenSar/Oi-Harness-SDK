@@ -545,6 +545,7 @@ def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
         refs.add(f"tool_success:{call.name}:{call.id}")
     if (successful and isinstance(requested_path, str)
             and envelope_path_allowed(envelope, workspace, requested_path)):
+        refs.add(f"tool_success:{requested_path}")
         path_digest = hashlib.sha256(
             str(resolve_workspace_path(workspace, requested_path)).encode("utf-8")
         ).hexdigest()

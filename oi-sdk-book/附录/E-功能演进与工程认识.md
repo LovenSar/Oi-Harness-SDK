@@ -4195,3 +4195,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　模型专属Prompt profile可以在同一Goal控制链中分别绑定和审计，且不改变任务验收标准。顾问与工程师的模板哈希、版本和模型标识均进入运行证据。
 - **设计决策**　保留“同任务同Rubric、模型可使用各自profile”的比较口径，不把不同profile结果当成同Prompt横比。
 - **适用边界**　本次是单Goal、单工程师、只读工具的真实成功样本，尚未覆盖并行工程师、跨进程恢复后重新绑定两个profile和写工具副作用。
+
+### 2026-12-30　并行工程师按授权路径生成确定性证据别名
+
+定位　`harness/src/oi_core/engineer_envelope.py` 的 `tool_evidence_refs`，以及真实夹具`_temp/real-plan-batch-1798628380/`的SQLite批次、终端标记和回执。
+
+- **原始问题**　修复前真实并行批次中5个工程师都完成了1次工具调用，但顾问生成的Rubric要求`tool_success:allowed-N.txt`，确定性证据只产生工具名和哈希引用，导致5个终端标记均为`evidence_incomplete`，批次进入`recovery_required`。
+- **最小方案**　复用已有成功工具结果和路径Allowlist判定。在工具成功且请求路径通过Allowlist时，额外生成`tool_success:<授权相对路径>`别名。没有改变工具权限、路径解析、模型自述信任边界或Binary Grading规则。
+- **消融证据**　离线直接依赖测试`114 passed`，Web批次与Prompt profile定向`34 passed`、24个子测试通过，架构检查`7/7`。真实SVIP重跑中5个Astra工程师全部`completed`，每个Grade均为`accepted`，批次为`completed`，父Goal为`completed/verified`，5个回执均有`tool_success`、`path_allowlist`和`tool_output_sha256`证据。
+- **设计决策**　保留路径别名作为确定性事实的补充表达，允许顾问按单文件Rubric验收。之前的全拒绝样本继续保留，作为修复前消融对照，不能把一次成功外推为所有并行任务稳定成功。
+- **适用边界**　本次验证是5个只读工程师的单次真实批次，尚未覆盖写工具副作用、跨进程批次恢复和多批次连续运行。
