@@ -1054,6 +1054,7 @@ class WebSubagentBridge:
         )
         engineer_profile = _request_engineer_prompt_profile(request)
         system_prompt = None
+        engineer_prompt_template = None
         if engineer_profile is None:
             system_prompt = (
                 SUBAGENT_INSTRUCTION
@@ -1076,9 +1077,9 @@ class WebSubagentBridge:
             raise RuntimeError(
                 "Web child adapters must be reconstructible in a spawn worker")
         if engineer_profile is not None:
-            template = _resolve_engineer_prompt_template(
+            engineer_prompt_template = _resolve_engineer_prompt_template(
                 session, engineer_profile, child_adapter)
-            system_prompt = f"{template}\n{SUBAGENT_INSTRUCTION}"
+            system_prompt = f"{engineer_prompt_template}\n{SUBAGENT_INSTRUCTION}"
         messages = [{"role": "system", "content": system_prompt},
                     {"role": "user", "content": request.task}]
         if session.store is not None and engineer_envelope is None:
@@ -1157,6 +1158,9 @@ class WebSubagentBridge:
             "max_output_tokens": child_adapter.output_token_limit,
             "policy_version": str(getattr(session.policy, "version", "1")),
         }
+        if engineer_profile is not None:
+            payload["prompt_profile"] = engineer_profile.to_dict()
+            payload["engineer_prompt_template"] = engineer_prompt_template
         if engineer_envelope is not None and marker_batch_id and session.store is not None:
             payload["engineer_terminal_marker"] = {
                 "store_path": str(session.store.path),

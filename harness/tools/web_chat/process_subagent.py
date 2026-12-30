@@ -5,7 +5,7 @@ import json
 from typing import Any, Mapping
 
 from oi_core.model_capabilities import ModelCapabilities
-from oi_core.contracts import ToolCall, ToolResult
+from oi_core.contracts import PromptProfile, ToolCall, ToolResult
 from oi_core.engineer_envelope import (
     EngineerTaskEnvelope, tool_evidence_refs,
 )
@@ -15,6 +15,7 @@ from oi_core.tasks.protocol import outcome_for_run_status
 from oi_core.tasks.process_worker_api import from_wire, tool_specs_from_wire
 from ..subagent_process_runtime import build_agent_runtime
 from .model import OpenAIChatAdapter
+from .prompt_profiles import sha256_utf8
 
 
 class _EngineerEvidenceExecutor:
@@ -133,6 +134,51 @@ def _engineer_envelope_from_task(task: Any) -> EngineerTaskEnvelope | None:
         return None
 
 
+def _validate_engineer_prompt_payload(payload: Mapping[str, Any],
+                                      adapter: Any) -> EngineerTaskEnvelope | None:
+    """Re-verify the parent-resolved engineer prompt inside the child process.
+
+    The child never resolves a profile itself.  It accepts only the serialized
+    envelope, the parent-resolved template, and the exact system prompt whose
+    hash and model identity agree with that envelope.
+    """
+    envelope = _engineer_envelope_from_task(payload.get("task"))
+    has_template = "engineer_prompt_template" in payload
+    has_profile = "prompt_profile" in payload
+    if not has_template and not has_profile:
+        if envelope is not None and envelope.prompt_profile is not None:
+            raise ValueError("engineer prompt payload is missing profile and template")
+        return None
+    if not has_template or not has_profile:
+        raise ValueError("engineer prompt payload must include profile and template")
+    if envelope is None or envelope.prompt_profile is None:
+        raise ValueError("engineer prompt payload envelope is invalid")
+    raw_profile = payload.get("prompt_profile")
+    if not isinstance(raw_profile, Mapping):
+        raise ValueError("engineer prompt_profile must be an object")
+    try:
+        profile = PromptProfile.from_dict(raw_profile)
+    except Exception as exc:
+        raise ValueError("engineer prompt_profile is invalid") from exc
+    expected = envelope.prompt_profile.to_dict()
+    if dict(raw_profile) != expected or profile != envelope.prompt_profile:
+        raise ValueError("engineer prompt_profile does not match envelope")
+    if "goal_engineer" not in profile.task_types:
+        raise ValueError("engineer prompt_profile task_types must include goal_engineer")
+    if str(getattr(adapter, "model", "")) != profile.model_id:
+        raise ValueError("engineer prompt_profile model does not match child adapter")
+    template = payload.get("engineer_prompt_template")
+    if not isinstance(template, str) or not template.strip():
+        raise ValueError("engineer_prompt_template must be non-empty text")
+    if sha256_utf8(template) != profile.template_sha256:
+        raise ValueError("engineer_prompt_template hash does not match profile")
+    from .subagents import SUBAGENT_INSTRUCTION
+    expected_system_prompt = f"{template}\n{SUBAGENT_INSTRUCTION}"
+    if payload.get("system_prompt") != expected_system_prompt:
+        raise ValueError("engineer system_prompt does not match resolved template")
+    return envelope
+
+
 def build_worker(payload: Mapping[str, Any], private_config: Any,
                  channel: Any, cancel_event: Any) -> Any:
     """Rebuild a Web child from JSON settings and parent-owned RPC proxies."""
@@ -172,6 +218,7 @@ def build_worker(payload: Mapping[str, Any], private_config: Any,
         if not callable(apply_capabilities):
             raise TypeError("web child adapter cannot apply model capabilities")
         apply_capabilities(capabilities)
+    _validate_engineer_prompt_payload(payload, adapter)
     product = build_agent_runtime(payload, channel, cancel_event, adapter)
     marker = payload.get("engineer_terminal_marker")
     if not isinstance(marker, Mapping):

@@ -4446,6 +4446,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　敏感信息防线放在共享契约和投影边界，不依赖工程师模型自行忽略字段。没有对已经批准的局部目标文本做关键词猜测，避免把语义判定伪装成安全过滤。
 - **适用边界**　本步未覆盖顾问误把完整工程全貌写入`IntentSlice.objective`的语义性错误，也未覆盖跨进程子代理对篡改`system_prompt`的再次模板校验。
 
+### 2026-12-30　跨进程工程师Prompt profile重校验
+
+定位　`harness/tools/web_chat/subagents.py`的子进程payload装配、`harness/tools/web_chat/process_subagent.py`的worker入口和`harness/verification/tests/test_web_chat_subagent_async.py`。
+
+- **原始问题**　父进程虽然根据Prompt profile生成了工程师`system_prompt`，跨进程worker却直接信任payload中的system prompt。攻击者或损坏的进程间消息可以在保留任务元数据的同时替换模板或模型标识。
+- **最小方案**　父进程同时传递已解析模板和profile。worker在构造运行时前重新解析EngineerTaskEnvelope和PromptProfile，校验profile完全一致、模型身份、`goal_engineer`任务类型、模板SHA-256以及`template + SUBAGENT_INSTRUCTION`的精确system prompt。普通子代理没有profile字段时保持原有路径。
+- **消融证据**　正常payload通过，篡改模型、模板、system prompt，或同时删除profile和模板字段均在worker入口抛出`ValueError`，普通子代理回归通过。定向Web子代理与Web回归共`158 passed`、`2 skipped`、`4`个子测试，架构检查`7/7`通过。
+- **设计决策**　校验放在子进程运行时创建之前，避免不可信prompt先进入模型适配器。没有让子进程重新解析profile注册表，保持父进程选择结果与现有自定义profile解析路径一致。
+- **适用边界**　本步校验跨进程传输内容的一致性，不证明顾问生成的`IntentSlice.objective`一定是最小充分切片，也不覆盖供应商内部缓存句柄的跨模型迁移。若整个`task`字段被替换成普通子代理文本而不是只篡改profile字段，当前入口没有额外的`engineer_prompt_required`标记，暂不把该场景宣称为已验证。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

@@ -18,6 +18,8 @@ import pytest
 
 from harness.tools.web_chat.subagents import WebSubagentBridge
 from harness.tools.web_chat.subagents import _trusted_engineer_target_model
+from harness.tools.web_chat.process_subagent import _validate_engineer_prompt_payload
+from harness.tools.web_chat.prompt_profiles import sha256_utf8
 from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import PromptProfile, RunResult, RunStatus, ToolCall
@@ -145,6 +147,82 @@ def _poll_receipt(executor: WebToolExecutor, child_id: str,
             return last
         time.sleep(0.02)
     raise AssertionError(f"child {child_id} did not finish: {last}")
+
+
+def _child_prompt_payload(bundle: GoalContractBundle,
+                          template: str = "trusted engineer prompt") -> dict:
+    profile = PromptProfile(
+        prompt_id="engineer.authorization_first", prompt_version="1",
+        model_id="gpt-6.3-astra", task_types=("goal_engineer",),
+        template_sha256=sha256_utf8(template),
+    )
+    envelope = replace(bundle.engineer_envelope, envelope_hash="",
+                       prompt_profile=profile)
+    request = engineer_subagent_request(envelope)
+    from harness.tools.web_chat.subagents import SUBAGENT_INSTRUCTION
+    return {
+        "task": request.task,
+        "model": profile.model_id,
+        "prompt_profile": profile.to_dict(),
+        "engineer_prompt_template": template,
+        "system_prompt": f"{template}\n{SUBAGENT_INSTRUCTION}",
+    }
+
+
+def test_child_revalidates_parent_resolved_engineer_prompt_payload():
+    payload = _child_prompt_payload(_engineer_bundle())
+    envelope = _validate_engineer_prompt_payload(
+        payload, SimpleNamespace(model=payload["model"]),
+    )
+    assert envelope is not None
+    assert envelope.prompt_profile is not None
+
+
+@pytest.mark.parametrize("field, value", [
+    ("model", "gpt-6.3-fable"),
+    ("engineer_prompt_template", "tampered template"),
+    ("system_prompt", "tampered system prompt"),
+])
+def test_child_rejects_tampered_engineer_prompt_payload(field, value):
+    payload = _child_prompt_payload(_engineer_bundle())
+    payload[field] = value
+    with pytest.raises(ValueError):
+        _validate_engineer_prompt_payload(
+            payload, SimpleNamespace(model=payload["model"]),
+        )
+
+
+@pytest.mark.parametrize("profile_change", [
+    {"model_id": "gpt-6.3-fable"},
+    {"task_types": ["ordinary"]},
+    {"template_sha256": "0" * 64},
+])
+def test_child_rejects_tampered_prompt_profile_fields(profile_change):
+    payload = _child_prompt_payload(_engineer_bundle())
+    payload["prompt_profile"] = {
+        **payload["prompt_profile"], **profile_change,
+    }
+    with pytest.raises(ValueError):
+        _validate_engineer_prompt_payload(
+            payload, SimpleNamespace(model=payload["model"]),
+        )
+
+
+def test_child_rejects_missing_profile_and_template_for_engineer_envelope():
+    payload = _child_prompt_payload(_engineer_bundle())
+    payload.pop("prompt_profile")
+    payload.pop("engineer_prompt_template")
+    with pytest.raises(ValueError):
+        _validate_engineer_prompt_payload(
+            payload, SimpleNamespace(model="gpt-6.3-astra"),
+        )
+
+
+def test_child_keeps_ordinary_subagent_payload_unchanged():
+    assert _validate_engineer_prompt_payload(
+        {"task": "ordinary child", "model": "gpt-6.3-astra"},
+        SimpleNamespace(model="gpt-6.3-astra"),
+    ) is None
 
 
 def test_subagent_tool_submits_without_blocking_and_receipt_comes_from_future(tmp_path):
