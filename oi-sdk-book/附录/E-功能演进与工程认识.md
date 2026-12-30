@@ -3128,3 +3128,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　`reconcile_failed_snapshot_projects_first_safe_failure_without_leaks`、`reconcile_engineer_batch_missing_child_requires_recovery`和`reconcile_accepts_grade_matching_approved_envelope`三项测试通过。
 - **验证结论**　提供绑定正确的失败快照时，批次安全进入`failed`并只暴露确定性分类；缺失子任务继续进入`recovery_required`；匹配Envelope的Grade可以被接受并持久化。测试同时确认原始错误、任务文本、工具输出和运行标识不会泄漏到安全投影。
 - **适用边界与未验证范围**　这是确定性对账验证，真实SVIP批次尚未产生可供恢复动作消费的权威失败Receipt，因此真实恢复仍保持阻断，下一步需要验证新代次重试或管理员补Receipt后的完整收敛。
+
+### 2026-12-30　绑定Receipt后的Goal恢复与代次校验
+
+定位　`harness/verification/tests/test_web_chat_goal_svip.py` 的Goal恢复与ContextHandoff回归
+
+- **实验结果**　绑定且哈希匹配的EngineerReceipt允许Goal恢复并启动新的持久运行；恢复前会再次读取工程师批次，避免TOCTOU；代次或绑定不一致时恢复被拒绝；旧ContextHandoff不能直接跨代次复用。
+- **设计决策**　恢复必须先通过批次Receipt和Envelope绑定校验，再进入新的Goal运行。工具证据、失败状态和新代次状态分开处理，旧代次不能覆盖新状态。
+- **适用边界与未验证范围**　确定性测试已覆盖Receipt存在和代次隔离，真实SVIP批次仍未产生可供恢复动作消费的权威失败Receipt，真实失败后的新代次重试尚未完成。
