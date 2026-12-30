@@ -566,7 +566,6 @@ class SvitConfigTests(unittest.TestCase):
                 release_second.set()
                 session.close()
 
-
     def _assert_paused_svip_action_blocked(self, env: dict[str, str],
                                            action: str, expected_code: str):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
