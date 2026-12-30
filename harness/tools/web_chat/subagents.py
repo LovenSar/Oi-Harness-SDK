@@ -511,7 +511,11 @@ class WebSubagentBridge:
                 self._engineer_tool_evidence_refs.get(receipt.child_id, set()))
             tool_seen = receipt.child_id in self._engineer_tool_seen
         grade = None
-        if envelope is not None and tool_seen:
+        # A terminal receipt that is not completed cannot receive an accepted
+        # BinaryGrade, even when an earlier tool callback left enough evidence
+        # in the parent.  The receipt status is part of the acceptance gate.
+        if (str(getattr(receipt, "status", "") or "") == "completed"
+                and envelope is not None and tool_seen):
             try:
                 grade = self._grade_from_evidence(envelope, evidence_refs).to_dict()
             except Exception:
@@ -536,6 +540,8 @@ class WebSubagentBridge:
                 })
             if grade is not None:
                 record["grade"] = grade
+            elif engineer:
+                record.pop("grade", None)
         if publish:
             payload = {
                 "child_id": receipt.child_id,

@@ -5645,6 +5645,45 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_receipt_status_gates_binary_grade(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                bundle = self._bundle("receipt-status-gate")
+                bridge = session.subagent_bridge
+                child_id = "receipt-status-child"
+                with bridge._lock:
+                    bridge._engineer_envelopes[child_id] = bundle.engineer_envelope
+                    bridge._engineer_tool_evidence_refs[child_id] = {"tool_success"}
+                    bridge._engineer_tool_seen.add(child_id)
+
+                for status in ("failed", "cancelled", "needs_reconciliation"):
+                    bridge.records[child_id] = {
+                        "child_id": child_id, "role": "engineer",
+                        "engineer_envelope": True,
+                    }
+                    bridge._record_receipt(SimpleNamespace(
+                        child_id=child_id, status=status, turns=1,
+                        usage={"tokens": 1}, summary="private answer",
+                        run_id=f"run-{status}",
+                    ))
+                    self.assertNotIn("grade", bridge.records[child_id])
+
+                bridge.records[child_id] = {
+                    "child_id": child_id, "role": "engineer",
+                    "engineer_envelope": True,
+                }
+                bridge._record_receipt(SimpleNamespace(
+                    child_id=child_id, status="completed", turns=1,
+                    usage={"tokens": 1}, summary="private answer",
+                    run_id="run-completed",
+                ))
+                self.assertEqual(
+                    bridge.records[child_id]["grade"]["status"], "accepted")
+            finally:
+                session.close()
+
     def test_engineer_bridge_tool_callback_grades_and_reconciles_to_sqlite(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

@@ -3340,3 +3340,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **结果**　`/v1/models`未返回可解析的`ModelCapabilities`，适配器的`supports_provider_cache_handoff`为`false`。
 - **设计决策**　不把`cache_read_tokens`或普通模型目录信息当作opaque cache handle。跨模型继续使用`replay_prefix`，同模型只有在Provider明确给出句柄且适配器显式支持时才允许`provider_cache`。
 - **适用边界**　这是当前SVIP端点的能力发现结果，不代表所有OpenAI兼容Provider都不支持缓存句柄。后续更换端点时必须重新获取真实能力证据。
+
+### 2026-12-30　工程师失败终态与BinaryGrade一致性收紧
+
+定位　`harness/tools/web_chat/subagents.py` 的`_record_receipt`与`harness/verification/tests/test_web_chat_goal_svip.py`。
+
+- **原始问题**　真实四工程师批次中，某Child终端标记为`failed`，父进程却仅凭已收集的`tool_success`和`path_allowlist`证据生成`accepted` Grade，形成Receipt状态与验收结论矛盾，并把批次推入对账状态。
+- **最小方案**　复用现有`_grade_from_evidence`，把Receipt终态作为生成Grade的前置门。仅当Receipt为`completed`、工程师Envelope存在且工具证据已收集时调用自动评分；`failed`、`cancelled`和`needs_reconciliation`不生成Grade，并清理工程师记录中可能残留的Grade。
+- **消融证据**　A为原逻辑，failed+完整工具证据仍能留下Grade。B为单一Receipt状态门，新增回归确认三种非完成状态均无Grade，completed+同一证据仍为`accepted`。定向Goal与子代理回归共160项通过、63个子测试通过，`arch_guard`与差异检查通过。
+- **适用边界**　该修复只保证Receipt与Grade不再矛盾，不把Child失败变成成功，也不改变批次对账、取消和恢复策略。四并发真实批次中Child失败的根因、Receipt缺失和跨进程恢复仍需独立分析。
