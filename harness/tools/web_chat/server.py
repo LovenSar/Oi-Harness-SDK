@@ -3320,9 +3320,13 @@ class ChatSession:
         except (OSError, TypeError, ValueError, RuntimeError):
             return False
         if (state.status not in {"needs_reconciliation", "paused"}
-                or state.reason not in {"binary_grade_required", "awaiting_verification"}
+                or state.reason not in {
+                    "binary_grade_required", "awaiting_verification",
+                    "pending_task_start_requires_reconciliation",
+                    "task_generation_mismatch",
+                }
                 or not isinstance(task, Mapping)
-                or task.get("status") != "completed"
+                or task.get("status") not in {"completed", "needs_reconciliation"}
                 or task.get("generation") != state.task_generation
                 or state.goal_id != self._goal.get("goal_id")):
             return False
@@ -3332,6 +3336,7 @@ class ChatSession:
         state.reason = "verified"
         state.can_resume = False
         state.last_grade = grade
+        state.pending_task_start = None
         state.evidence_refs = tuple(sorted(set(state.evidence_refs + grade.evidence_refs)))
         state.last_verified_at = time.time()
         state.revision += 1
@@ -4797,6 +4802,21 @@ class ChatSession:
                 error="completed engineer batch requires a parent Goal verifier",
                 error_code="engineer_batch_verifier_required",
                 recovery_blocked="engineer_batch_verifier_required",
+            )
+        if has_completed_receipt:
+            if self._finalize_verified_engineer_goal():
+                result = self._goal_result(
+                    True, resumed=False, reconciled=True,
+                    recovery={"kind": "engineer_batch_verifier",
+                              "status": "completed"},
+                )
+                self._publish_goal_recovery_result(result)
+                return result
+            return self._block_goal_recovery_for_engineer_batch(
+                owner, engineer_batches,
+                error="completed engineer batch verifier could not close Goal",
+                error_code="engineer_batch_verifier_failed",
+                recovery_blocked="engineer_batch_verifier_failed",
             )
         completed_snapshot = self._recover_completed_goal_snapshot(owner)
         if completed_snapshot is not None:

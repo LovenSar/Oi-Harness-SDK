@@ -4695,3 +4695,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：恢复返回`engineer_batch_verifier_required`，父Goal保持`needs_reconciliation`，代次仍为1，没有调用模型重启。
 - 结论：有Receipt不等于顾问已经完成最终解释。跨进程恢复会等待父Goal verifier，避免工程师结果越权替代顾问结论。
 - 未验证范围：跨进程传入同一可复现Verifier后的自动完成，以及Verifier完成后的Goal快照原子更新。
+### 2026-12-30　有父级Verifier时消费完成Receipt并收敛Goal
+
+- 原始问题：强杀后新Session能够读到已完成工程师批次和Receipt，但父Goal仍停在`needs_reconciliation`，有Verifier时也没有安全的跨进程接管路径。
+- 设计决策：恢复入口先检查已完成且Receipt完整的批次。存在父级Verifier时，只调用既有`_finalize_verified_engineer_goal`，按Goal代次、Envelope、BinaryGrade和证据引用校验后，用SQLite条件事务同时收敛task与Goal快照；不存在Verifier时继续返回`engineer_batch_verifier_required`。
+- 消融证据：新增离线回归`test_goal_recover_finalizes_completed_receipt_with_parent_verifier`，持久化`needs_reconciliation` task和GoalState后，恢复直接得到`completed/verified`，代次保持1，模型调用为0；无Verifier闭锁回归仍通过。
+- 适用边界：当前测试注入的是可复现的父级Verifier，尚未证明真实SVIP跨进程重建Verifier，也不宣称供应商内部缓存可迁移。
