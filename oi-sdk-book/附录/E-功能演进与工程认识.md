@@ -4505,3 +4505,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增通用Goal上下文夹具，完整profile字段均可恢复，修改`prompt_version`后现有Envelope哈希校验拒绝。无profile的旧Envelope继续兼容。`test_goal.py`全量`62 passed`，差异检查通过。
 - **设计决策**　让profile随工程师合同进入共同投影层，避免Web专用旁路成为唯一事实来源。复用现有profile序列化和Envelope哈希，不另造Prompt注册表或第二套校验。
 - **适用边界**　本步验证的是通用上下文序列化和篡改闭锁，尚未用三个真实模型分别重建并执行完整工程师会话，也未验证跨Provider缓存中携带profile的运行时行为。
+
+### 2026-12-30　真实SVIP工程师批次启动失败边界复核
+
+定位　真实Goal夹具`_temp/real-goal-parallel-20261230-2131/`与`_temp/real-goal-parallel-20261230-2132/`，以及当前跨进程工程师入口和SQLite批次记录。
+
+- **原始问题**　顾问双IntentSlice已经真实生成，但还没有证据证明两个工程师进程能在真实SVIP上并行完成。此前临时夹具把总Goal文本传给`start`时被合同校验拒绝，修正为首个IntentSlice后，批次入口可以接受，但两个子项仍很快进入failed。
+- **最小复核**　不改生产代码，使用两个真实授权文件、同一模型、同一Prompt profile和独立路径白名单分别启动两个工程师批次，并读取SQLite的`engineer_batches`、子项状态、receipt哈希和工具调用记录。
+- **消融证据**　`2131`批次和`2132`批次均返回`start_engineer_batch ok=true`，两个子项均持久化了失败状态和receipt哈希。`2132`的SQLite记录显示两个`read_file`调用完成，但UI回执只保留了`classification=unknown,error_code=unknown,error=engineer_child_failed`，没有可复算的模型完成证据，也没有子工程师`runs`记录。因此本批次不能计为并行成功，不能把父Goal完成误当作工程师完成。
+- **设计决策**　保留现有fail-closed回执和敏感错误脱敏，不把未知失败改写成`MODEL_REFUSAL`或`TRANSPORT_ERROR`，也不通过放宽Prompt或路径合同绕过启动失败。下一步应在不泄露内部异常的前提下增加受控的启动诊断证据，先区分子进程启动、Prompt解析和父会话生命周期，再决定最小修复。
+- **适用边界**　跨进程SSE轮询、序号单调性和Prompt profile重校验仍有离线定向证据并已推送。真实SVIP工程师并行执行尚未验证，当前失败批次不代表模型能力结论，也不代表EventHub轮询失败。
