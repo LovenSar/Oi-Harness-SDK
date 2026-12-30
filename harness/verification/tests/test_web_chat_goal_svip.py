@@ -2886,6 +2886,32 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_web_goal_runtime_usage_over_budget_stops_before_next_beat(self):
+        with TemporaryDirectory() as tmp:
+            model = _FakeModel(input_tokens=100, output_tokens=100)
+            session = ChatSession(Path(tmp), adapter=model,
+                                  executor=_FakeExecutor())
+            try:
+                started = session.goal_action({
+                    "action": "start", "objective": "objective",
+                    "acceptance": "acceptance",
+                    "budget": {"max_tokens": 20, "max_attempts": 3},
+                })
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "budget_exceeded")
+                self.assertEqual(goal["phase"], "budget")
+                self.assertEqual(goal["reason"], "model_tokens")
+                self.assertEqual(model.calls, 1)
+                task = session.store.task_by_request(
+                    session.session_id,
+                    f"web-goal-request:{session.session_id}:{goal['goal_id']}")
+                self.assertEqual(task["status"], "failed")
+                self.assertEqual(task["budget"]["max_tokens"], 20)
+            finally:
+                session.close()
+
     def test_goal_start_uses_durable_task_ledger_and_safe_verification_pause(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

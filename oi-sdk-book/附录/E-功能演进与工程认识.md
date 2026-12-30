@@ -3868,3 +3868,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新工作区真实运行返回`start_ok=true`，先完成DeepSeek请求并进入`paused`，随后触发`DEBUG_RESUME`并完成两次Astra请求。第二次请求包含`[COMPACTED CONTEXT]`回放标记和交接摘要，最终Goal为`completed/verified`，`handoff_mode=replay_prefix`且`handoff_confirmed=true`。
 - **设计决策**　真实复测必须使用隔离工作区，避免把历史终态污染当成实现失败。该实验只复测已有回放路径，不引入Provider缓存句柄。
 - **适用边界**　本次是单次真实SVIP复测，证明当前HEAD的稀疏回放接管可以完成该授权夹具，不代表通用完成率，也不证明Provider内部KV Cache迁移、跨进程接管或五次稳定率。
+
+### 2026-12-30　Web Goal实际Token用量超限停止下一轮
+
+定位　`harness/tools/web_chat/server.py` 的`_start_durable_goal`预算装配、`test_web_chat_goal_svip.py`的运行时用量回归，以及`DurableGoalRunner`现有预算结算。
+
+- **原始问题**　Web层已有预算投影和SDK预算测试，但缺少一条直接证明模型实际回报Token超过Goal上限后不会进入下一轮的Web夹具。
+- **最小方案**　只增加确定性回归，使用现有Fake模型返回100输入Token和100输出Token，设置Goal上限20和最多3次请求，不改生产逻辑。
+- **消融证据**　模型只调用1次，Goal进入`budget_exceeded/budget`，原因是`model_tokens`，SQLite任务为`failed`且保留`max_tokens=20`。这证明当前Web入口已把预算传给DurableGoalRunner并按实际用量闭锁下一轮。
+- **设计决策**　复用现有RequestAttemptBudget、TaskDriver和Goal状态机，不在Web层重复计算或新增Token账本。
+- **适用边界**　该证据是确定性离线运行时回归，不替代真实SVIP提供商用量回报验证，也不证明Provider缓存折扣、流式中途超额和跨进程账单补报。
