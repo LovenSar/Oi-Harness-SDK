@@ -159,7 +159,7 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
     return PromptProfile(
         prompt_id=prompt_id,
         prompt_version=(
-            "4" if prompt_id == "model_prompt.deepseek.structured" else "1"
+            "5" if prompt_id == "model_prompt.deepseek.structured" else "1"
         ),
         model_id=model_id,
         task_types=task_types,
@@ -185,6 +185,9 @@ _BUILTIN_TEMPLATES = (
         "tool_success、path_allowlist、tool_output_sha256，或这三类名称加冒号后的具体引用；"
         "也可使用 verifier: 开头的外部确定性验证器引用；禁止自造文件内容证据名（如 "
         "read_file_result、workspace/seed.txt_content）。"
+        "required_evidence 必须覆盖 acceptance 中明确要求的每一种可验证产物；"
+        "若 acceptance 要求 SHA-256、摘要或内容摘要，required_evidence 必须包含 tool_output_sha256 "
+        "（可带冒号后的具体引用），且 step.required_evidence 与 acceptance_rubric.required_evidence 保持一致。"
         "不调用工具，不扩大授权。",
     ),
     (

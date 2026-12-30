@@ -3092,3 +3092,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　第一次并行夹具从标准输入启动，Windows`spawn`无法定位主脚本，两个子进程没有执行。第二次改为带`__main__`的文件脚本，但复制已存在的JSON提案后被`proposal is missing or corrupt`拒绝。两次都没有产生可计入的真实并行工具事件。
 - **设计决策**　不为绕过持久化校验而放宽Envelope或提案契约，也不把两个独立串行任务算作并行成功。下一步应在真实顾问重新生成双步骤提案后，使用仓库正式Web入口启动父运行，再由`start_engineer_batch`派发并从`engineer_batches`和工具事件验收。
 - **适用边界**　当前只能确认双Envelope规划证据，不能确认双工程师并行执行、互不阻塞或并行Token预算分配。
+
+### 2026-12-30　顾问验收证据必须覆盖明确产物
+
+定位　`harness/tools/web_chat/prompt_profiles.py` 的 DeepSeek 顾问模板与 `test_web_chat_goal_svip.py` Prompt profile 回归
+
+- **原始问题**　真实双工程师批次已经完成两个子进程和各自 `read_file`，但 Binary Grade 均为 0。顾问在 acceptance 中要求 SHA-256 摘要时，`acceptance_rubric.required_evidence` 只返回了 `tool_success`，确定性验收因此判定 `evidence_incomplete`。
+- **复用与位置取舍**　复用现有 canonical evidence 名称和 Binary Grading 证据门，只在顾问 Prompt profile 增加生成约束，不放宽规划器或评分器校验。
+- **设计决策**　DeepSeek 顾问模板升级到版本5，要求 `required_evidence` 覆盖 acceptance 明确要求的每一种可验证产物。若 acceptance 涉及 SHA-256、摘要或内容摘要，必须包含 `tool_output_sha256`，并要求步骤级和 rubric 级证据集合一致。模板哈希由现有注册逻辑自动重算。
+- **消融证据**　A为旧模板，真实双工程师工具执行完成但证据门因缺少 `tool_output_sha256` 判0。B为新模板，直接回归断言版本5及SHA-256证据约束，规划器和Binary Grading实现未改变。
+- **适用边界与未验证范围**　本步只约束顾问生成的证据要求，不替代运行时工具结果或确定性评分；尚未用新模板重新跑完整真实双工程师批次。
