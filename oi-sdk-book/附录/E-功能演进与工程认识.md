@@ -3145,3 +3145,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小修复**　将`needs_reconciliation`加入恢复入口允许集合，保持原有Receipt、Envelope、代次和SVIP校验不变。没有完整Receipt时仍走原有fail-closed阻断。
 - **消融证据**　A为修复前状态，完整Receipt下generation从1无法进入新运行。B为修复后状态，定向测试验证`recover_session`和`_start_durable_goal`被调用，generation从1递增到2；缺Receipt阻断回归仍通过。
 - **适用边界与未验证范围**　确定性恢复链路已通过，真实SVIP批次的下一代模型请求仍需再次运行确认；失败子任务仍保留失败状态，不会被提升为成功。
+
+### 2026-12-30　真实SVIP验证Receipt恢复入口和代次递增
+
+定位　`_temp/real-svip-authoritative-failure-recovery-20261230-090953/summary.json`
+
+- **实验结果**　在真实SVIP批次上补齐Envelope绑定的权威失败Receipt后，正式`recover`入口返回`ok=true`，Goal generation从3递增到4，说明`needs_reconciliation`不再阻断合法恢复。
+- **证据边界**　恢复入口和代次切换来自真实运行记录，后续模型运行继承了原实验批次的已取消父运行状态，最终状态为`cancelled`。因此本次不把模型完成率计为成功，只确认恢复门和代次隔离已经真实生效。
+- **下一步**　使用全新、无历史取消状态的真实Goal目录重复一次恢复，单独测量新代次模型请求的完成状态和Token。
