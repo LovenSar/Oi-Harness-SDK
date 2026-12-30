@@ -1399,6 +1399,12 @@ class ChatSession:
             reconciliation_reason = reconciliation_reason or "checkpoint_ref_mismatch"
         if reconciliation_reason:
             self._goal_projection_conflict = reconciliation_reason
+        # A missing budget snapshot is a stronger, deterministic recovery
+        # reason than the secondary projection mismatch it may expose. Keep
+        # the budget gate visible without relaxing the fail-closed decision.
+        if (str(self._goal.get("reason") or "") == "budget_snapshot_missing"
+                and reconciliation_reason):
+            reconciliation_reason = "budget_snapshot_missing"
         if (durable_beat < current_beat
                 and projection_status_for_validation == durable_status
                 and not (type(durable_generation) is int

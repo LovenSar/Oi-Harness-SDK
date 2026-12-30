@@ -2538,6 +2538,44 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_budget_snapshot_reason_survives_projection_reconciliation(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                task_id = "task-budget-recovery"
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:goal-budget-recovery",
+                    {"max_tokens": 12000}, status="queued")
+                durable = GoalState(
+                    status="paused", goal_id="goal-budget-recovery",
+                    objective="resume safely", acceptance="budget is known",
+                    phase="recovery", next_action="recover",
+                    task_id=task_id, task_generation=1)
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(durable.to_dict(), ensure_ascii=False),
+                    encoding="utf-8")
+                session._goal = {
+                    "goal_id": "goal-budget-recovery",
+                    "objective": "resume safely", "acceptance": "budget is known",
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "reason": "budget_snapshot_missing",
+                    "can_resume": False, "beat_count": 0, "generation": 1,
+                    "checkpoint_ref": "", "evidence_refs": [], "owner": "recovery",
+                    "run_id": "", "task_id": task_id, "task_status": "queued",
+                    "task_generation": 1, "contract_bound": False,
+                    "intent_hash": "", "envelope_hash": "", "handoff_id": "",
+                    "last_grade": None,
+                }
+                session._persist_goal_locked()
+                session._reconcile_goal_projection()
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["reason"],
+                    "budget_snapshot_missing")
+            finally:
+                session.close()
+
     def test_bundle_grade_and_evidence_survive_web_session_restart(self):
         with TemporaryDirectory() as tmp:
             workspace = Path(tmp)

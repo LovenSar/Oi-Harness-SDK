@@ -3947,3 +3947,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **证据复核**　最终`goal-state.json`的权威原因是`budget_snapshot_missing`，任务仍是`queued/generation=1`，没有发生模型重复调用。强杀发生在首个模型响应和预算快照落盘之前，因此恢复无法证明已使用Token数。
 - **设计决策**　有限Token预算缺少可靠快照时必须fail-closed，不能把未知用量当作0自动继续。该行为保护预算和成本边界，不应通过改写状态或换模型绕过。
 - **适用边界**　本条证明真实SVIP首拍强杀后的预算安全门。若要在人工确认后继续，需要单独设计“重新确认预算并产生新代次”的受控动作，本轮不把它伪装成已实现自动恢复。
+
+### 2026-12-30　保留预算快照缺失的主恢复原因
+
+定位　`harness/tools/web_chat/server.py`的`_reconcile_goal_projection`和`test_web_chat_goal_svip.py`的恢复投影回归。
+
+- **原始问题**　强杀后`DurableGoalRunner`正确返回`budget_snapshot_missing`，但随后Goal/Task投影对账又把可见原因覆盖为`task_status_mismatch`，用户难以判断真正的安全闭锁原因。
+- **最小方案**　只保留`budget_snapshot_missing`作为主原因，不改变`needs_reconciliation`状态、不放宽预算门、不自动重试；投影冲突仍由内部对账路径处理。
+- **消融证据**　新增回归注入有限预算、无预算快照和任务状态投影差异，恢复后页面Goal原因仍为`budget_snapshot_missing`。原有安全暂停和Web Goal回归保持通过。
+- **设计决策**　错误原因应优先表达决定性安全门，不能被次级投影差异遮蔽。
+- **适用边界**　本条只改善原因可见性，不提供缺失预算快照时的自动续跑。继续执行仍需新的预算确认与代次策略。
