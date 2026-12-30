@@ -4980,3 +4980,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用现有EventHub和页面事件渲染，向真实Chromium发布三类事件，分别检查分类标签和唯一标记，不修改生产逻辑。
 - **消融证据**　`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`和`INCOMPLETE_REASONING`在页面中各出现1次，标签保持区分，页面无`pageerror`和横向溢出。定向测试通过。
 - **适用边界**　该批次验证页面事件投影，不外推真实Provider返回分类的端到端覆盖或模型拒答策略正确性。
+
+### 2026-12-31　真实SVIP最小工具夹具的Provider容量失败边界
+
+- **原始问题**　需要用真实SVIP确认当前适配器和工具账本仍能完成最小`read_file`任务，不能只依赖离线替身测试。
+- **实验条件**　复用现有`smoke_real_model.py`，从本地`.env`只注入`SVIP_BASE_URL`、`SVIP_MODEL_NAME`和`SVIP_API_KEY`，固定3次同一任务，原始请求、响应和SQLite证据均落在`_temp`，没有写入凭据。
+- **结果**　两轮各3次真实请求全部在首请求返回`HTTP 503`，Provider错误码为`system_cpu_overloaded`，CPU读数约93.5%至95.2%，OI没有进入工具调用、Token计量或完成态。失败目录为`_temp/smoke-v6-20261231-042143`和`_temp/smoke-v6-20261231-042239`。
+- **新增认识**　这组失败属于Provider容量状态，不能归因于OI的工具调用、Prompt profile或SSE实现，也不能把0/3当作任务正确率结论。后续真实SVIP复测需要Provider恢复后重新执行同一夹具，并保留本次失败作为独立失败样本。
+- **适用边界**　当前没有产生新的真实成功证据，不能据此宣称适配器或工具链退化，也不把Provider 503自动重试成成功。
