@@ -3878,3 +3878,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　模型只调用1次，Goal进入`budget_exceeded/budget`，原因是`model_tokens`，SQLite任务为`failed`且保留`max_tokens=20`。这证明当前Web入口已把预算传给DurableGoalRunner并按实际用量闭锁下一轮。
 - **设计决策**　复用现有RequestAttemptBudget、TaskDriver和Goal状态机，不在Web层重复计算或新增Token账本。
 - **适用边界**　该证据是确定性离线运行时回归，不替代真实SVIP提供商用量回报验证，也不证明Provider缓存折扣、流式中途超额和跨进程账单补报。
+
+### 2026-12-30　真实SVIP双工程师并行与路径白名单复测
+
+定位　真实夹具`_temp/real_svip_parallel_engineers_budget8_fixed_rerun.py`及独立运行目录`_temp/real-svip-parallel-engineers-budget8-fixed-rerun-20261230-161328/`。
+
+- **原始问题**　离线工程师路径白名单和并行调度回归已经通过，但此前真实双工程师批次预算过低，两个子任务都正确停在`budget_exceeded`，尚不足以证明成功并行和独立证据回执。
+- **最小方案**　只提高真实夹具的每子任务Token预算，保持同一SVIP模型、两个独立EngineerTaskEnvelope、各自单文件路径白名单和`read_file`工具，不修改生产逻辑。
+- **消融证据**　两个Astra工程师同时启动并各完成2轮请求。子任务A只读取`workspace/a.txt`，子任务B只读取`workspace/b.txt`，两者均返回`completed`、独立工具成功证据和独立回执。低预算对照组两者均进入`budget_exceeded`，证明预算闭锁仍生效。
+- **设计决策**　并行调度复用现有`ParallelOrchestrator`/`WebSubagentBridge`和子进程Broker，权限由Envelope投影到实际工具执行，不新增全局上下文或共享路径权限。
+- **适用边界**　本次为一次真实双工程师复测，证明该授权夹具上的并行、Prompt profile和路径白名单闭环，不代表长期成功率，也不覆盖进程强杀后的并行批次恢复、跨文件事务或Provider缓存迁移。
