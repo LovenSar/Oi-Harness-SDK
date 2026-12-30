@@ -2201,6 +2201,40 @@ class EventHubTests(unittest.TestCase):
         self.assertEqual([item["seq"] for item in hub.snapshot()], [1, 2])
         self.assertEqual(store.calls, 1)
 
+    def test_event_hub_recovers_commit_then_raise_and_keeps_persisting(self):
+        class CommitThenRaiseStore:
+            def __init__(self):
+                self.events = []
+                self.calls = 0
+
+            def latest_ui_event_sequence(self, _session_id):
+                return max((event["sequence"] for event in self.events), default=0)
+
+            def ui_events_after(self, _session_id, *, after, limit):
+                return {"events": [
+                    event for event in self.events if event["sequence"] > after
+                ][:limit]}
+
+            def append_ui_event(self, _session_id, event):
+                self.calls += 1
+                stored = {**event, "sequence": len(self.events) + 1}
+                self.events.append(stored)
+                if self.calls == 1:
+                    raise OSError("committed before reporting failure")
+                return stored
+
+        store = CommitThenRaiseStore()
+        hub = EventHub(store=store, session_id="session-1")
+        first = hub.publish("goal_state", status="running")
+        second = hub.publish("goal_checkpoint", checkpoint_ref="cp-1")
+
+        self.assertEqual(first["seq"], 1)
+        self.assertEqual(second["seq"], 2)
+        self.assertEqual([event["sequence"] for event in store.events], [1, 2])
+        restarted = EventHub()
+        restarted.bind_store(store, "session-1")
+        self.assertEqual([item["seq"] for item in restarted.snapshot()], [1, 2])
+
     def test_event_hub_rehydrates_from_durable_ui_event_tail(self):
         with _temp_dir() as tmp:
             store = SQLiteRuntimeStore(Path(tmp) / "runtime.db")

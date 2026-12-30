@@ -4426,6 +4426,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　终态和故障证据属于同一Goal投影，沿用现有原子JSON写入，不另造事件失败账本。SSE仍只负责观测，不能反向改变Goal终态。
 - **适用边界**　本步未单独模拟`atomic_json`自身失败时的降级测试，也未声称Goal JSON与SQLite快照形成跨文件原子事务。
 
+### 2026-12-30　EventHub提交后抛错时回读并认领已落盘事件
+
+定位　`harness/tools/web_chat/server.py`中的`EventHub.publish`和`harness/verification/tests/test_web_chat.py`的事件账本故障夹具。
+
+- **原始问题**　`append_ui_event`可能已经提交SQLite事件，随后才向调用方抛异常。原逻辑会立即解绑store，后续事件只在内存中递增，重启或其他进程无法看到后续终态事件。
+- **最小方案**　复用现有`_hydrate_external_locked`，异常后先回读序号大于本地游标的事件，并按本次body精确匹配已落盘事件。匹配成功则认领原序号并保持store绑定，不重复追加。没有匹配时仍沿用原有解绑和内存降级。
+- **消融证据**　提交后抛错夹具中首事件保持seq=1，第二事件继续持久化为seq=2，新EventHub可以回读两条事件。raise-before-commit既有测试保持通过。Web测试`125 passed`、`2 skipped`、`4`个子测试通过，架构检查`7/7`通过。
+- **设计决策**　不新增幂等键或第二本事件账本，优先利用已有SQLite序号和事件内容恢复。无法确认已落盘时宁可解绑降级，也不猜测序号归属。
+- **适用边界**　事件API没有幂等键，极端情况下另一个进程同时写入完全相同body时，内容匹配的所有权尚未形式化证明。该边界未作为已验证能力宣称。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

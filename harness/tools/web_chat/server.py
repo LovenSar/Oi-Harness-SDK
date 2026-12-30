@@ -388,6 +388,7 @@ class EventHub:
             sequence = None
             item = None
             if self._store is not None and self._session_id:
+                previous = self._sequence
                 try:
                     self._hydrate_external_locked()
                     previous = self._sequence
@@ -416,13 +417,31 @@ class EventHub:
                     else:
                         sequence = candidate
                 except Exception:
-                    # Stop retrying a broken ledger in this process. Retrying
-                    # could reuse a SQLite sequence after the in-memory
-                    # fallback has already emitted the same number.
-                    sequence = None
-                    item = None
-                    self._store = None
-                    self._session_id = ""
+                    # The append may have committed before its caller raised.
+                    # Rehydrate first and claim the exact durable body when it
+                    # is present. Only detach the ledger when no such event is
+                    # visible, preserving the existing raise-before-commit
+                    # fallback without duplicating a committed event.
+                    recovered = None
+                    try:
+                        self._hydrate_external_locked()
+                        recovered = next(
+                            (entry for entry in reversed(self._items)
+                             if entry.get("seq", 0) > previous
+                             and all(entry.get(key) == value
+                                    for key, value in body.items())),
+                            None,
+                        )
+                    except Exception:
+                        recovered = None
+                    if recovered is not None:
+                        item = recovered
+                        sequence = int(recovered["seq"])
+                    else:
+                        sequence = None
+                        item = None
+                        self._store = None
+                        self._session_id = ""
             if sequence is None:
                 sequence = self._sequence + 1
             self._sequence = max(self._sequence, sequence)
