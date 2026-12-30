@@ -3614,6 +3614,45 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_runner_result_event_failure_keeps_terminal_goal_state(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "runner-event-failure",
+                    "objective": "finish safely",
+                    "acceptance": "terminal state is retained",
+                    "status": "running", "phase": "model_run",
+                    "next_action": "model_run", "generation": 1,
+                    "can_resume": False, "reason": "",
+                    "execution": {},
+                }
+                original_publish = session.hub.publish
+
+                def publish(kind, **kwargs):
+                    if kind == "goal_runner_result":
+                        raise RuntimeError("event hub unavailable")
+                    return original_publish(kind, **kwargs)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=publish):
+                    session._goal_runner_finished({
+                        "status": "completed", "reason": "verified",
+                        "phase": "done", "next_action": "",
+                        "classification": "", "route_action": "",
+                        "task_id": "", "task_status": "completed",
+                        "generation": 1, "evidence_refs": ["tool_success"],
+                    })
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "completed")
+                self.assertEqual(goal["phase"], "done")
+                self.assertTrue(goal["execution"]["event_publish_failed"])
+                self.assertEqual(goal["execution"]["event_kind"],
+                                 "goal_runner_result")
+            finally:
+                session.close()
+
     def test_goal_checkpoint_persists_when_checkpoint_event_publish_fails(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

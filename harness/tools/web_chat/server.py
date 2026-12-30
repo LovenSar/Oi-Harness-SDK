@@ -3891,14 +3891,28 @@ class ChatSession:
             if isinstance(goal_snapshot, dict)
             and isinstance(goal_snapshot.get("execution"), dict) else None
         )
-        self.hub.publish("goal_runner_result", result={
-            "status": status, "reason": reason,
-            "phase": phase, "next_action": next_action,
-            "classification": classification, "route_action": route_action,
-            "task_id": result.get("task_id"),
-            "task_status": result.get("task_status"),
-            "usage": published_usage,
-        }, goal=goal_snapshot, session_id=self.session_id)
+        try:
+            self.hub.publish("goal_runner_result", result={
+                "status": status, "reason": reason,
+                "phase": phase, "next_action": next_action,
+                "classification": classification, "route_action": route_action,
+                "task_id": result.get("task_id"),
+                "task_status": result.get("task_status"),
+                "usage": published_usage,
+            }, goal=goal_snapshot, session_id=self.session_id)
+        except Exception as exc:
+            # 运行结果和Goal终态已经完成收敛。事件只负责观测，不能再次制造运行失败。
+            with self.lock:
+                if self._goal is not None:
+                    execution = self._goal.get("execution")
+                    if not isinstance(execution, dict):
+                        execution = {}
+                        self._goal["execution"] = execution
+                    execution.update(
+                        event_publish_failed=True,
+                        event_kind="goal_runner_result",
+                        event_publish_error=str(exc)[:200],
+                    )
 
     @staticmethod
     def _goal_evidence_refs(value: Any) -> list[str] | None:
