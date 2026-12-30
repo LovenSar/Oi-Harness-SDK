@@ -4740,3 +4740,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：复用`_recover_completed_goal_snapshot`，当当前投影已是completed时直接返回成功恢复结果，不增加代次、不调用模型。
 - 消融证据：同一Session连续两次recover的回归通过，第二次保持`completed`和原代次，模型调用为0。
 - 适用边界：仅适用于当前Goal投影已完成的幂等恢复，不替代未完成状态的Receipt验证。
+
+### 2026-12-31　真实第二进程幂等恢复证据
+
+- 证据：`_temp/real-svip-second-process-recovery-20261231.json`记录第二进程恢复前后均为`completed`。
+- 结果：恢复类型为`already_completed`，代次保持0，`adapter_calls=0`。
+- 边界：该证据覆盖已完成Goal的幂等恢复，不代表未完成Goal恢复或Provider缓存迁移。
