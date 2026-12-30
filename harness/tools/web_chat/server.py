@@ -4342,8 +4342,25 @@ class ChatSession:
                 owner=owner, status="recovering", phase="recovery",
                 next_action="recover_session", can_resume=True)
             goal = self._goal_copy_locked()
-        self.hub.publish("goal_recovery", owner=owner, goal=goal,
-                         session_id=self.session_id)
+        recovery_event_error = ""
+        try:
+            self.hub.publish("goal_recovery", owner=owner, goal=goal,
+                             session_id=self.session_id)
+        except Exception as exc:
+            # 持久状态已经标记为recovering。EventHub只负责观测，发布不可用
+            # 时不能阻断recover_session()收敛Goal状态。
+            recovery_event_error = str(exc)[:200]
+            with self.lock:
+                if self._goal is not None:
+                    execution = self._goal.get("execution")
+                    if not isinstance(execution, dict):
+                        execution = {}
+                        self._goal["execution"] = execution
+                    execution.update(
+                        event_publish_failed=True,
+                        event_kind="goal_recovery",
+                        event_publish_error=recovery_event_error,
+                    )
         result = self.recover_session()
         session_recovered = bool(result.get("ok")) or (
             result.get("error") == "nothing to recover" and runner_allowed)
@@ -4375,16 +4392,21 @@ class ChatSession:
                             status="running", phase="recovery",
                             next_action="model_run", reason="", can_resume=False)
                 self._publish_goal_state()
-                return self._goal_result(True, resumed=True, recovery=result.get("recovery"))
+                return self._goal_result(
+                    True, resumed=True, recovery=result.get("recovery"),
+                    event_publish_failed=bool(recovery_event_error),
+                    event_publish_error=recovery_event_error)
             with self.lock:
                 if self._goal is not None:
                     self._goal.update(
                         status="paused", phase="recovery", next_action="resume",
                         reason=str(error or "resume refused")[:200], can_resume=True)
             self._publish_goal_state()
-            return self._goal_result(False, error=error or "resume refused",
-                                     error_code="start_refused",
-                                     recovery=result.get("recovery"))
+            return self._goal_result(
+                False, error=error or "resume refused",
+                error_code="start_refused", recovery=result.get("recovery"),
+                event_publish_failed=bool(recovery_event_error),
+                event_publish_error=recovery_event_error)
         with self.lock:
             if self._goal is not None:
                 if result.get("ok"):
@@ -4397,9 +4419,12 @@ class ChatSession:
                                       recovery.get("message") or "recovery failed")[:200],
                                       can_resume=bool(recovery.get("can_recover")))
         self._publish_goal_state()
-        return self._goal_result(bool(result.get("ok")),
-                                 error=result.get("error") if not result.get("ok") else "",
-                                 recovery=result.get("recovery"))
+        return self._goal_result(
+            bool(result.get("ok")),
+            error=result.get("error") if not result.get("ok") else "",
+            recovery=result.get("recovery"),
+            event_publish_failed=bool(recovery_event_error),
+            event_publish_error=recovery_event_error)
 
     def _goal_stop(self) -> dict[str, Any]:
         result = self.stop_run()

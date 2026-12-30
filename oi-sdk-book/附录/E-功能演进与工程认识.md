@@ -3798,3 +3798,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　注入`budget_exceeded`事件发布异常后，Goal仍为`budget_exceeded`，预算阶段和状态广播均保留。Web相关277项测试、67个子测试和架构检查7/7通过。
 - **设计决策**　Goal持久状态优先于旁路事件。事件失败只能降低可观测性，不能触发第二次运行异常或改变预算与对账语义。
 - **适用边界**　覆盖`_goal_run_finished`的终态事件失败。`checkpoint`、`recover`和`approve_plan`等控制动作仍有独立的事件失败边界，后续需分别验证，不能由本条外推。
+
+### 2026-12-30　恢复前置事件失败不得阻断Goal恢复
+
+定位　`harness/tools/web_chat/server.py` 的`_goal_recover`，以及`test_web_chat_goal_svip.py`的恢复事件失败回归。
+
+- **原始问题**　Goal已经在内存中切换为`recovering`后，`goal_recovery`事件发布异常会直接中断`recover_session()`，控制动作无法继续，状态可能停留在无后续动作的`recovering`。
+- **最小方案**　仅捕获恢复开始事件的发布异常，记录到Goal执行元数据后继续调用现有`recover_session()`。恢复、续代、失败闭锁和最终状态投影仍复用原路径，不新增事件账本或恢复状态机。
+- **消融证据**　注入`goal_recovery`发布异常的回归确认`recover_session()`仍被调用，返回结果按原`start_refused`路径收敛，Goal最终为`paused`而非`recovering`，并保留`event_publish_failed`与事件类型证据。恢复相关既有回归继续通过。
+- **设计决策**　持久Goal状态和恢复执行是真相，开始事件只承担可观测性。只隔离该前置事件，避免吞掉`recover_session()`内部的真实状态或数据异常。
+- **适用边界**　覆盖恢复开始事件的发布异常。恢复过程中的状态事件、恢复结果事件或最终持久化失败仍由各自既有边界处理，不能由本条外推为全链路原子性。

@@ -3132,6 +3132,52 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_goal_recover_continues_when_recovery_event_publish_fails(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "recover-event-failure",
+                    "objective": "recover safely",
+                    "acceptance": "recovery must run",
+                    "status": "paused", "phase": "paused",
+                    "next_action": "recover", "generation": 1,
+                    "can_resume": True, "reason": "",
+                }
+                original_publish = session.hub.publish
+
+                def publish(kind, **kwargs):
+                    if kind == "goal_recovery":
+                        raise RuntimeError("event hub unavailable")
+                    return original_publish(kind, **kwargs)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=publish), \
+                     patch.object(session, "recover_session",
+                                  return_value={
+                                      "ok": False,
+                                      "error": "nothing to recover",
+                                      "recovery": {"can_recover": False},
+                                  }) as recover, \
+                     patch.object(session, "_start_durable_goal",
+                                  return_value=(False, "resume refused")):
+                    result = session.goal_action({
+                        "action": "recover", "owner": "event-test",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "start_refused")
+                self.assertTrue(result["event_publish_failed"])
+                self.assertNotEqual(result["goal"]["status"], "recovering")
+                self.assertTrue(
+                    result["goal"]["execution"]["event_publish_failed"])
+                self.assertEqual(
+                    result["goal"]["execution"]["event_kind"],
+                    "goal_recovery")
+                recover.assert_called_once_with()
+            finally:
+                session.close()
+
     def test_goal_recover_repairs_completed_sqlite_snapshot_without_new_generation(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
