@@ -4762,3 +4762,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 
 - 真实SVIP复测：`_temp/real-svip-goal-force-kill-20261231-004301/summary.json`记录强杀前已写入`run_started`预算快照，恢复先进入`pending_task_start_requires_reconciliation`，显式对账后再次恢复为`completed`。
 - 结论：启动快照解决了预算快照缺失这一断点，但跨进程恢复仍要求人工确认未决启动意图，未自动绕过对账门禁。
+
+### 2026-12-31　真实SVIP晚到批次收敛修复复测
+
+- 复测条件：使用带时间戳的全新工作区，固定`deepseek-v4.1-flash-1214`、顾问Prompt profile版本5、工程师Prompt profile`model_prompt.deepseek.engineer_test`版本`test-1`、同一双文件授权任务和同一Binary Rubric，连续5次。
+- 原始证据：`_temp/real-goal-parallel-fresh-1798649459-1`至`_temp/real-goal-parallel-fresh-1798649669-5`。
+- 结果：5/5顾问计划被接受，5/5工程师批次完成，5/5工具证据包含`tool_output_sha256:a.txt`和`tool_output_sha256:b.txt`，5/5父Goal为`completed/verified`，父级自动验证器均为`accepted`。
+- 结论：晚到工程师批次收敛修复在这组隔离真实SVIP复测中达到5/5闭环。该结果只证明当前只读双文件夹具的稳定性，不外推写工具、副作用回滚、跨进程强杀或Provider缓存迁移。
