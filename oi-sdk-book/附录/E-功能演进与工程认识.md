@@ -4088,3 +4088,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　回归把`request-run`与`runtime-run`刻意分开，批次归属`runtime-run`。修复后父Goal结束仍能找到批次并执行自动对账。Goal Web全量`163 passed, 63 subtests`，批次/Prompt profile定向`35 passed`，跨进程SSE`3 passed`，Goal durable`119 passed`，`arch_guard`为7/7。
 - **设计决策**　继续复用dispatcher现有父运行绑定，不以`active_run_id`清空与否作为批次是否存活的依据。未改变失败、恢复或事件发布语义。
 - **适用边界**　该修复证明Run ID错配不再阻断批次收尾，真实Provider并发完成率和批次墙钟超时仍需独立统计。
+
+### 2026-12-30　父Run ID修复后的真实五子批次终态复测
+
+定位　真实运行目录`_temp/real-plan-batch-1798624770/`的`journal/runtime.db`、`goal-state.json`和事件账本。
+
+- **原始问题**　上一轮高Token并发样本在观察窗口结束时仍为`running`，需要验证父Run ID清理修复是否能让真实批次在父Goal结束前完成终态聚合。
+- **消融条件**　固定同一DeepSeek顾问计划、5个Astra工程师、同一只读文件夹具、同一`plan→approve_plan→start→start_engineer_batch`链路、每子任务4096Token和3次请求上限。唯一变量是采用父Run ID修复后的当前代码。
+- **真实证据**　SQLite`engineer_batches.status=completed`，5个子任务全部为`completed`，每个子任务均有`accepted`二值评分、`tool_success`证据、`receipt_hash`以及Astra profile版本2和模板哈希。5条`engineer_terminal_markers`均已落账，未发现遗留`running`子任务。
+- **设计决策**　保留从dispatcher读取有效父Run ID的最小修复，不增加批次超时或伪造终态逻辑。批次只有在子任务回执和账本终态都满足时才标记完成。
+- **适用边界**　本次证明父Run ID错配不再阻断该安全只读夹具的批次收敛，不代表高并发、写工具副作用、Provider缓存迁移或跨机器文件系统下的长程稳定性。
