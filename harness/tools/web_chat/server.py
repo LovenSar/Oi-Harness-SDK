@@ -3704,20 +3704,33 @@ class ChatSession:
                     "status": "failed", "reason": f"{type(exc).__name__}: {exc}",
                 })
             finally:
-                keep_engineer_batch = self._has_live_engineer_batch(parent_run_id)
+                # The dispatcher binds children to the concrete runtime run id
+                # after the Goal worker is created.  The id captured before
+                # starting the worker can still be the adapter request id.
+                # Use the dispatcher owner for cleanup and reconciliation so a
+                # live batch is not mistaken for a foreign batch.
+                dispatcher = getattr(self.subagent_bridge, "dispatcher", None)
+                if dispatcher is None:
+                    dispatcher = getattr(self.subagent_bridge, "_dispatcher", None)
+                effective_parent_run_id = str(
+                    getattr(dispatcher, "_parent_run_id", "") or "").strip()
+                if not effective_parent_run_id:
+                    effective_parent_run_id = parent_run_id
+                keep_engineer_batch = self._has_live_engineer_batch(
+                    effective_parent_run_id)
                 if not keep_engineer_batch:
-                    self._stop_engineer_batch_monitors(parent_run_id)
+                    self._stop_engineer_batch_monitors(effective_parent_run_id)
                     try:
                         self.subagent_bridge.finish_run()
                     except Exception:
                         pass
                 try:
-                    self._auto_reconcile_engineer_batches(parent_run_id)
+                    self._auto_reconcile_engineer_batches(effective_parent_run_id)
                 except Exception:
                     pass
                 if keep_engineer_batch:
                     self._finish_engineer_batch_parent_if_idle(
-                        parent_run_id, self.subagent_bridge)
+                        effective_parent_run_id, self.subagent_bridge)
                 with self.lock:
                     self._restore_runtime_tool_specs()
                     self._run_started = 0.0

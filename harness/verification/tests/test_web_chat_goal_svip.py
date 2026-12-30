@@ -6943,12 +6943,13 @@ class GoalWebContractTests(unittest.TestCase):
                         handoff_id=bundle.handoff_id, execution={},
                         status="running")
 
-                parent_run_id = "parent-run"
-                bridge = _ReconcileBridge(parent_run_id=parent_run_id)
+                request_parent_run_id = "request-run"
+                runtime_parent_run_id = "runtime-run"
+                bridge = _ReconcileBridge(parent_run_id=runtime_parent_run_id)
                 bridge.finished = False
                 bridge.finish_run = lambda: setattr(bridge, "finished", True)
                 session.subagent_bridge = bridge
-                session.active_run_id = parent_run_id
+                session.active_run_id = request_parent_run_id
                 cases = (
                     ("batch-auto-complete", "child-complete",
                      bundle.engineer_envelope.task_id,
@@ -6962,7 +6963,8 @@ class GoalWebContractTests(unittest.TestCase):
                 )
                 for batch_id, child_id, task_id, snapshot_status, _expected in cases:
                     session.store.create_engineer_batch(
-                        session.session_id, batch_id, "goal-web", parent_run_id,
+                        session.session_id, batch_id, "goal-web",
+                        runtime_parent_run_id,
                         proposal["proposal_id"], proposal["bundle_set_hash"],
                         [task_id], status="starting")
                     session.store.update_engineer_batch(
@@ -6994,7 +6996,7 @@ class GoalWebContractTests(unittest.TestCase):
                 with patch(
                         "harness.tools.web_chat.server.GoalController.run_durable",
                         return_value={
-                            "status": "completed", "run_id": parent_run_id,
+                            "status": "completed", "run_id": runtime_parent_run_id,
                             "phase": "done", "next_action": "", "reason": "",
                         }):
                     accepted, error = session._start_durable_goal("parent prompt")

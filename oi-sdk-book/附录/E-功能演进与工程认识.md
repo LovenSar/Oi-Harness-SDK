@@ -4078,3 +4078,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实证据**　5个工程师均启动并产生终态。1个子任务完成并通过自动Binary Grade，证据为`tool_success:read_file`；4个子任务在各自两轮模型请求后达到4096Token上限并被标为`cancelled`。批次终态为`failed`，没有把部分通过计为整体成功。
 - **新增认识**　批次的成功率必须按子任务和父批次分开统计。一个子任务的有效证据不能替代其他子任务，也不能把`failed`批次写成完成。
 - **适用边界**　这是单次真实并行样本，不能推出稳定完成率。更高上限的下一次复测出现Provider并发失败和账本未收敛，已另行记录为失败证据。
+
+### 2026-12-30　父Goal与工程师批次使用不同Run ID时的清理误判
+
+定位　`harness/tools/web_chat/server.py`的`_start_durable_goal`收尾逻辑，以及`test_durable_goal_finish_reconciles_engineer_batches_after_parent_close`回归。
+
+- **原始问题**　Goal启动前保存的请求ID可能与`WebGoalTaskAdapter`创建Runtime后绑定到dispatcher的实际`run_id`不同。父Goal结束时若继续使用旧ID，`_has_live_engineer_batch`会误判没有本Goal批次，随后停止监控并释放桥接，真实Provider并发失败时就可能留下`running`批次。
+- **最小方案**　收尾阶段读取现有dispatcher的`_parent_run_id`作为有效父运行ID，缺失时回退旧ID。只替换批次存活检查、监控停止、自动对账和父桥接释放的查找键，不新增状态机或账本。
+- **消融证据**　回归把`request-run`与`runtime-run`刻意分开，批次归属`runtime-run`。修复后父Goal结束仍能找到批次并执行自动对账。Goal Web全量`163 passed, 63 subtests`，批次/Prompt profile定向`35 passed`，跨进程SSE`3 passed`，Goal durable`119 passed`，`arch_guard`为7/7。
+- **设计决策**　继续复用dispatcher现有父运行绑定，不以`active_run_id`清空与否作为批次是否存活的依据。未改变失败、恢复或事件发布语义。
+- **适用边界**　该修复证明Run ID错配不再阻断批次收尾，真实Provider并发完成率和批次墙钟超时仍需独立统计。
