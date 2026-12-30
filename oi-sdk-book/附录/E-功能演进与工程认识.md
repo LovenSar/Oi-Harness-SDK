@@ -4830,3 +4830,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：5/5顾问计划`accepted`，5/5请求先产生`engineer_batch_queued`，随后`engineer_batch_started`和`engineer_batch_queue_result(ok=true)`；5/5批次完成，5/5父Goal为`completed/done`，5/5自动BinaryGrade为`accepted`，工程师Prompt profile均为Astra v2。总Token分别为2694、3802、2630、3895、3957，耗时分别为11.829、10.349、10.613、15.735、15.520秒。
 - 消融证据：与修复前失败样本`real-svip-advisor-astra-queue-20261231-013715`对照，修复前队列回放因`parent_run_mismatch`失败且没有`engineer_batch_started`；修复后保持严格运行ID匹配并完成5/5。
 - 适用边界：该批次是单工程师只读任务，证明的是顾问到Astra工程师的队列接管和父Goal终态收敛，不外推多工程师并行稳定性、写工具副作用回滚、Provider内部KV Cache迁移或其他任务类型。
+
+### 2026-12-31　四工程师并行与父Goal自动验收五次真实SVIP复测
+
+- 原始问题：单工程师顾问到Astra接管已经达到5/5，但多工程师批次此前只有工程师层证据，且早期夹具未创建全部授权文件或未注入父级验证器，不能计入父Goal稳定性。
+- 复测条件：每次使用全新工作区和Goal ID，创建`a.txt`、`b.txt`、`c.txt`、`d.txt`四个授权文件，固定四个显式EngineerTaskEnvelope，均绑定Astra Prompt profile v2；DeepSeek顾问负责计划，启动后立即提交批次，注入只读取Receipt证据引用的确定性父Goal verifier，并等待四个子Receipt、aggregate grade和父Goal终态后再关闭。
+- 原始证据：`_temp/real-svip-four-engineer-parent-goal-5x-summary.json`，有效目录为`015657`、`015741`、`015824`、`015853`、`020002`。早期`015139`等夹具因缺少c/d文件或未完整等待父Goal，明确排除。
+- 结果：5/5批次均有4个子Receipt完成，20/20子Grade为`accepted`，5/5 aggregate grade为`accepted`，5/5父Goal为`completed`。每个子任务都带独立Envelope哈希、Astra profile指纹和各自授权路径证据。总Token分别为3542、3611、2357、2430、2638，耗时分别为32.336、31.875、9.156、13.867、24.471秒。
+- 结论：在固定四个只读IntentSlice的夹具中，顾问规划、启动窗口队列回放、四工程师并行、Receipt验收和父Goal自动BinaryGrade连续5次闭环成功。
+- 适用边界：该证据只覆盖只读工具和四个互不冲突的文件，不外推写工具冲突、副作用回滚、强杀恢复、模型拒答分类或Provider内部KV Cache迁移。
