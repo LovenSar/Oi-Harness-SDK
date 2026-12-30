@@ -4667,3 +4667,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：`real-goal-parallel-fixed-47`至`51`全部完成顾问规划、工程师批次、直接验证器和父Goal`completed/verified`，父Goal闭环5/5。
 - 结论：预算内`INCOMPLETE_REASONING`重试改动没有破坏正常闭环。该组未实际触发规划重试，因此不能单独证明重试对规划失败率的提升。
 - 未验证范围：真实触发一次规划不完整后自动重试并最终成功、强杀恢复、跨进程Goal继续执行和长时间任务。
+
+### 2026-12-30　真实SVIP强杀后的Goal恢复闭锁
+
+- 复测条件：真实SVIP启动同一双文件工程师批次，在日志确认`batch`已启动后强制终止父进程，再由新`ChatSession`打开原会话目录。
+- 结果：`real-goal-parallel-fixed-52`的父Goal进入`needs_reconciliation`，工程师批次进入`recovery_required`，恢复原因是`restarted_before_engineer_recovery`。子任务没有被自动重新执行，父Goal没有伪造完成证据。
+- 结论：当前实现具备真实强杀后的失败闭锁和可审计恢复门，能避免未知执行状态被误判为成功。
+- 未验证范围：带有权威Receipt的自动恢复、强杀后继续同一Goal闭环、跨进程批次接管和多批次并行恢复。
