@@ -3293,3 +3293,5 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　A为修复前真实正式入口，Alpha完成、Beta有工具Grade但被父收尾取消，批次为`failed`。B为修复后真实`plan→approve→start_engineer_batch`，两个Child均`completed`，Grade均`accepted`，Receipt和terminal marker均存在，SSE包含两次`subagent_started`、两次`subagent_receipt`和两次`engineer_batch_reconciled`。定向批次回归24项/24个子测试、完整Web Goal测试138项/63个子测试、SSE与子代理回归44项通过，`arch_guard` 7/7通过。
 - **适用边界与未验证范围**　已验证同一父运行下双工程师并行完成和父先结束竞态，不等于跨进程批次恢复已经自动完成。进程强杀、Receipt缺失或SQLite不可恢复时仍保持现有对账闭锁。
 
+补充验证　将验收条件收敛为“使用只读工具确认授权文件存在，证据包含`tool_success`和`path_allowlist`”，避免把工具未提供的SHA-256要求混入批次保活验证。真实SVIP正式入口连续5次均为`plan_ok=true`、`batch_ok=true`、批次`completed`，每次两个Child均`completed`、Grade均`accepted`、Receipt authority均为`oi_supervisor`。原始证据目录为`_temp/real-svip-advisor-parallel-v5-20261230-105406`、`105436`、`105457`、`105520`和`105547`。此前SHA-256任务中出现的`needs_reconciliation`保留为工具能力与验收不匹配的边界，不计入本组稳定性成功率。
+
