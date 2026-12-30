@@ -4621,3 +4621,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　父Goal verifier已经从真实SVIP工程师回执完成一次端到端闭环，且父Goal结论依赖绑定后的批次证据集合。之前的取消样本来自夹具在父运行未收敛时立即关闭，不能与本次自然收敛样本混合统计。
 - **设计决策**　保留显式验证器和关闭等待边界，不把一次成功外推为稳定率，也不把父运行自己的局部工具Grade当成批次验证器证据。
 - **适用边界**　本次是一次真实双文件闭环，尚未完成多次稳定率、强杀恢复、跨进程Goal恢复和写工具冲突验证。
+
+### 2026-12-30　真实SVIP五次复测暴露父Goal批次完成竞态
+
+- 原始问题：五次相同任务真实运行中，工程师批次和显式验证器均为5/5通过，但第27次父Goal先在工程师证据尚未落盘时进入`binary_grade_required`，批次随后完成后监控器只结束桥接，没有再次收敛父Goal。
+- 原有认识：批次监控只要完成SQLite批次对账即可，父Goal状态可以等待人工恢复。
+- 新增认识：批次是父Goal验收证据的异步上游。父Goal已经进入待验证状态时，批次终态仍必须触发一次受约束的父级验证，否则会把可验证成功错误保留为`needs_reconciliation`。
+- 设计决策：复用现有批次监控、显式验证器、`BinaryGrade`和`commit_task_turn_with_goal_snapshot`。仅当Goal仍处于`binary_grade_required`或`awaiting_verification`、任务状态为`completed`且代次一致时，按验证器证据构造受Envelope约束的`accepted` BinaryGrade，并以SQLite条件事务更新Goal快照，再刷新JSON投影。任何绑定、证据或事务失败都保持失败闭锁。
+- 消融证据：A为修复前真实五次复测，工程师批次5/5、直接验证器5/5，但父Goal最终4/5完成、1/5为`needs_reconciliation`。B为增加晚到批次收敛路径后的离线回归，新增监控器测试通过，完整`test_web_chat_goal_svip.py`为190 passed、69 subtests。真实SVIP B组尚未重跑，不能宣称稳定率已达到5/5。
+- 适用边界：本修复只处理父Goal与已完成工程师批次之间的异步收敛竞态，不放宽代次、Envelope、Receipt或BinaryGrade校验，不覆盖强杀进程后的跨进程Goal恢复，也不证明Provider缓存句柄可跨模型迁移。

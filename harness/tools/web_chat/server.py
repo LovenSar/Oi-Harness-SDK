@@ -57,6 +57,7 @@ from oi_core.goal import (
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
     BinaryGrade, BinaryScore, EngineerBudgetContract, EngineerReceipt,
+    evidence_ref_satisfies,
     EngineerTaskEnvelope,
     envelope_path_allowed,
 )
@@ -3253,10 +3254,106 @@ class ChatSession:
         """Release a retained parent bridge after all its child batches settle."""
         if self._has_live_engineer_batch(parent_run_id):
             return
+        for _ in range(10):
+            if self._finalize_verified_engineer_goal():
+                break
+            time.sleep(0.1)
         try:
             bridge.finish_run()
         except Exception:
             pass
+
+    def _finalize_verified_engineer_goal(self) -> bool:
+        """Atomically close a parent Goal after a late engineer-batch verdict."""
+        adapter = self._goal_adapter
+        verifier = getattr(adapter, "_engineer_batch_verifier_verdict", None)
+        bundle = getattr(adapter, "contract_bundle", None)
+        if not callable(verifier) or bundle is None or self.store is None:
+            return False
+        try:
+            verdict = verifier()
+        except Exception:
+            return False
+        if (not isinstance(verdict, tuple) or len(verdict) != 2
+                or verdict[0] is not True):
+            return False
+        raw_refs = verdict[1]
+        if not isinstance(raw_refs, (tuple, list)):
+            return False
+        evidence_refs = tuple(
+            ref for ref in raw_refs if isinstance(ref, str) and ref.strip())
+        if not evidence_refs:
+            return False
+        scores = []
+        available = set(evidence_refs)
+        for rubric in bundle.engineer_envelope.acceptance_rubric:
+            matching = tuple(sorted(
+                ref for ref in rubric.required_evidence
+                if evidence_ref_satisfies(ref, available)))
+            score = int(len(matching) == len(rubric.required_evidence))
+            scores.append(BinaryScore(rubric.rubric_id, score, matching))
+        try:
+            grade = BinaryGrade.from_envelope(
+                bundle.engineer_envelope, tuple(scores), "automated_check")
+        except Exception:
+            return False
+        if grade.status != "accepted":
+            return False
+        try:
+            raw = json.loads(
+                (self.journal_dir / "goal-state.json").read_text(encoding="utf-8"))
+            state = GoalState.from_dict(raw)
+            task = self.store.get_task(str(state.task_id or ""))
+        except (OSError, TypeError, ValueError, RuntimeError):
+            return False
+        if (state.status not in {"needs_reconciliation", "paused"}
+                or state.reason not in {"binary_grade_required", "awaiting_verification"}
+                or not isinstance(task, Mapping)
+                or task.get("status") != "completed"
+                or task.get("generation") != state.task_generation
+                or state.goal_id != self._goal.get("goal_id")):
+            return False
+        state.status = "completed"
+        state.phase = "done"
+        state.next_action = ""
+        state.reason = "verified"
+        state.can_resume = False
+        state.last_grade = grade
+        state.evidence_refs = tuple(sorted(set(state.evidence_refs + grade.evidence_refs)))
+        state.last_verified_at = time.time()
+        state.revision += 1
+        commit = getattr(self.store, "commit_task_turn_with_goal_snapshot", None)
+        if not callable(commit):
+            return False
+        try:
+            committed = commit(
+                str(state.task_id), int(state.task_generation), "completed",
+                str(state.checkpoint_ref or ""), state.to_dict())
+        except Exception:
+            return False
+        if not committed:
+            return False
+        controller = GoalController(
+            self.journal_dir / "goal-state.json",
+            GoalSpec(goal_id=state.goal_id, objective=state.objective,
+                     acceptance=state.acceptance, contract_bundle=bundle),
+            adapter, cancel_event=self.cancel_event)
+        controller._state = state
+        try:
+            controller._write_state()
+        except Exception:
+            return False
+        with self.lock:
+            if self._goal is not None:
+                self._goal.update(
+                    status="completed", phase="done", next_action="",
+                    reason="verified", can_resume=False,
+                    evidence_refs=list(state.evidence_refs),
+                    last_grade=grade.to_dict(),
+                    task_status="completed")
+                self._persist_goal_locked()
+        self._publish_goal_state()
+        return True
 
     def _poll_engineer_batch(self, batch_id: str, parent_run_id: str,
                              futures: tuple[Any, ...],
@@ -3291,6 +3388,11 @@ class ChatSession:
                     self._finish_engineer_batch_parent_if_idle(parent_run_id, bridge)
                     return
                 if str(batch.get("status") or "") in terminal_statuses:
+                    for _ in range(10):
+                        if self._finalize_verified_engineer_goal():
+                            break
+                        if stop_event.wait(0.1):
+                            return
                     self._finish_engineer_batch_parent_if_idle(parent_run_id, bridge)
                     return
 
@@ -3362,6 +3464,11 @@ class ChatSession:
                 except Exception:
                     continue
                 if current is None or str(current.get("status") or "") in terminal_statuses:
+                    for _ in range(10):
+                        if self._finalize_verified_engineer_goal():
+                            break
+                        if stop_event.wait(0.1):
+                            return
                     self._finish_engineer_batch_parent_if_idle(parent_run_id, bridge)
                     return
         finally:

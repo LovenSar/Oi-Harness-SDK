@@ -6727,6 +6727,35 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_monitor_retries_parent_verification_after_batch_terminal(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-monitor-parent-verifier", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _AutoReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                with patch.object(session, "_finalize_verified_engineer_goal",
+                                  return_value=True) as finalize:
+                    started = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [bundle.engineer_envelope.task_id],
+                    })
+                    self.assertTrue(started["ok"])
+                    bridge.futures[0].done_state = True
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline and not finalize.called:
+                        time.sleep(0.01)
+                    self.assertTrue(finalize.called)
+            finally:
+                session.close()
+
     def test_engineer_batch_monitor_uses_observed_terminal_status_over_stale_snapshot(self):
         """桥接 result 已给出失败终态时，不得被旧 snapshot 降级为待对账。"""
         with TemporaryDirectory() as tmp:
