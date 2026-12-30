@@ -6355,7 +6355,7 @@ class GoalWebContractTests(unittest.TestCase):
                 if first is not None:
                     first.close()
 
-    def test_goal_recover_finalizes_completed_receipt_with_parent_verifier(self):
+    def test_goal_recover_finalizes_queued_receipt_with_parent_verifier_fallback(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("batch-recover-completed-with-verifier",
                                   self._engineer_profile())
