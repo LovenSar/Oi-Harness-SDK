@@ -5314,18 +5314,24 @@ class ChatSession:
                 "output_tokens": result.output_tokens,
                 "finished_at": time.time(),
             }
-            self.hub.publish(
-                "run_finished",
-                run_id=run_id,
-                status=self.status,
-                turns=result.turns,
-                input_tokens=result.input_tokens,
-                output_tokens=result.output_tokens,
-                estimated_output_tokens=round(self._delta_chars / 4, 1),
-                error=result.error,
-                error_kind=result.error_kind,
-                seconds=seconds,
-                messages=len(self.messages))
+            try:
+                self.hub.publish(
+                    "run_finished",
+                    run_id=run_id,
+                    status=self.status,
+                    turns=result.turns,
+                    input_tokens=result.input_tokens,
+                    output_tokens=result.output_tokens,
+                    estimated_output_tokens=round(self._delta_chars / 4, 1),
+                    error=result.error,
+                    error_kind=result.error_kind,
+                    seconds=seconds,
+                    messages=len(self.messages))
+            except Exception:
+                # The runtime result and Goal transition are authoritative.
+                # A telemetry failure must not rewrite a completed run as an
+                # exception in the outer cleanup path.
+                self.last_run["event_publish_failed"] = True
             raw_error_kind = getattr(result, "error_kind", "")
             result_error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "")
             self._goal_run_finished(

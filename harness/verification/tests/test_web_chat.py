@@ -1736,6 +1736,29 @@ class SessionTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_run_finished_event_failure_does_not_rewrite_completed_run(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                original_publish = session.hub.publish
+
+                def fail_finished_event(kind, **payload):
+                    if kind == "run_finished":
+                        raise RuntimeError("event ledger unavailable")
+                    return original_publish(kind, **payload)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=fail_finished_event):
+                    self.assertTrue(session.start_run("hello"))
+                    _wait_idle(session)
+                self.assertEqual(session.status, "completed")
+                self.assertEqual(session.last_run["status"], "completed")
+                self.assertTrue(session.last_run["event_publish_failed"])
+                self.assertEqual(session.messages[-1]["role"], "assistant")
+            finally:
+                session.close()
+
     def test_snapshot_exposes_secret_free_advisor_and_engineer_profiles(self):
         with _temp_dir() as tmp:
             advisor = PromptProfile(
