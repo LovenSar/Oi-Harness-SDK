@@ -4035,17 +4035,12 @@ class ChatSession:
                     effective_parent_run_id)
                 if not keep_engineer_batch:
                     self._stop_engineer_batch_monitors(effective_parent_run_id)
-                    try:
-                        self.subagent_bridge.finish_run()
-                    except Exception:
-                        pass
                 try:
                     self._auto_reconcile_engineer_batches(effective_parent_run_id)
                 except Exception:
                     pass
-                if keep_engineer_batch:
-                    self._finish_engineer_batch_parent_if_idle(
-                        effective_parent_run_id, self.subagent_bridge)
+                self._finish_engineer_batch_parent_if_idle(
+                    effective_parent_run_id, self.subagent_bridge)
                 with self.lock:
                     self._restore_runtime_tool_specs()
                     self._run_started = 0.0

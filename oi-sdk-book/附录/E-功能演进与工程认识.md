@@ -3050,7 +3050,8 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **原始问题**　PromptProfile已经记录提示词标识、版本、模型、任务类型和模板哈希，但工程师Envelope无法从profile身份判断适用样本集合或运行配置引用，真实运行后的Prompt装配证据仍不完整。
 - **原有认识**　只要绑定prompt_id和	emplate_sha256，就能复算模板身份。
 - **新增认识**　模板身份能证明“用了哪个模板”，不能说明“用于哪类样本”以及“由哪份无密钥运行配置装配”。这两个字段属于Prompt profile元数据，不应写入完整Prompt正文或凭据。
-- **复用与位置取舍**　复用PromptProfile值对象、PromptProfileRegistry和EngineerTaskEnvelope现有哈希链。新增可选pplicable_samples与untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope canonical哈希并由注册表逐字段校验。
+- **复用与位置取舍**　复用PromptProfile值对象、PromptProfileRegistry和EngineerTaskEnvelope现有哈希链。新增可选pplicable_samples与
+untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope canonical哈希并由注册表逐字段校验。
 - **设计决策**　内置顾问和工程师profile生成稳定的默认样本标签与配置引用。字段保持secret-free，工程师仍只能读取Envelope中的不可变profile身份，不能修改顾问侧选择。
 - **消融证据**　新增profile元数据往返、乱序样本拒绝、Envelope/注册表扩展字段校验回归，定向测试40 passed、Prompt profile子代理回归5 passed，rch_guard.py为7/7，git diff --check通过。删除扩展字段时旧profile仍保持兼容，但无法满足新的可追溯性要求。
 - **适用边界**　本步只证明profile元数据契约和不可变记录，不证明模型自动选择最优profile、Provider缓存迁移或真实SVIP多模型性能收益。运行配置引用仍是无密钥标识，不代表配置内容已持久化。
@@ -4630,3 +4631,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - 设计决策：复用现有批次监控、显式验证器、`BinaryGrade`和`commit_task_turn_with_goal_snapshot`。仅当Goal仍处于`binary_grade_required`或`awaiting_verification`、任务状态为`completed`且代次一致时，按验证器证据构造受Envelope约束的`accepted` BinaryGrade，并以SQLite条件事务更新Goal快照，再刷新JSON投影。任何绑定、证据或事务失败都保持失败闭锁。
 - 消融证据：A为修复前真实五次复测，工程师批次5/5、直接验证器5/5，但父Goal最终4/5完成、1/5为`needs_reconciliation`。B为增加晚到批次收敛路径后的离线回归，新增监控器测试通过，完整`test_web_chat_goal_svip.py`为190 passed、69 subtests。真实SVIP B组尚未重跑，不能宣称稳定率已达到5/5。
 - 适用边界：本修复只处理父Goal与已完成工程师批次之间的异步收敛竞态，不放宽代次、Envelope、Receipt或BinaryGrade校验，不覆盖强杀进程后的跨进程Goal恢复，也不证明Provider缓存句柄可跨模型迁移。
+
+### 2026-12-30　补齐Goal runner提前释放桥接的竞态
+
+- 原始问题：上一版修复在批次监控线程中增加了晚到验证，但Goal runner判断没有活动批次后会先停止监控并释放桥接，仍可能留下`task_generation_mismatch`。
+- 新增认识：批次是否仍被标记为`running`不能作为是否需要父级最终验证的唯一条件。父Goal退出路径也必须执行同一条验证收敛路径。
+- 设计决策：复用`_finish_engineer_batch_parent_if_idle`，在释放桥接前有限重试显式验证器，并让Goal runner无论活动批次判断结果如何都经过该路径。所有代次、Envelope、证据和BinaryGrade校验保持不变。
+- 消融证据：修复前真实运行`real-goal-parallel-fixed-39`仍为`needs_reconciliation`。加入统一退出路径后，真实SVIP运行`real-goal-parallel-fixed-41`的工程师批次、直接验证器和父Goal投影均完成，父Goal为`completed/verified`。这是一条成功样本，尚不足以证明长期稳定率。
+- 适用边界：仍未覆盖强杀进程、跨进程Goal恢复、长时间批次超时及多批次交错提交。
