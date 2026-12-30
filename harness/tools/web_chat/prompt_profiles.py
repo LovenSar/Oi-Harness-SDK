@@ -159,7 +159,7 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
     return PromptProfile(
         prompt_id=prompt_id,
         prompt_version=(
-            "3" if prompt_id == "model_prompt.deepseek.structured" else "1"
+            "4" if prompt_id == "model_prompt.deepseek.structured" else "1"
         ),
         model_id=model_id,
         task_types=task_types,
@@ -176,7 +176,8 @@ _BUILTIN_TEMPLATES = (
         ("goal_advisor",),
         "只输出一个纯 JSON 对象；不要 Markdown 或解释。严格复制宿主 goal_id 和 generation。"
         "默认把任务压缩成一个最小闭环；当宿主明确要求多个互不依赖的步骤时，必须按要求拆分，"
-        "每一步都保持最小闭环，最多生成8步。每个 step 必须包含合同字段：task_id、step_id、"
+        "每一步都保持最小闭环，最多生成8步。每个 step 必须生成全局唯一的task_id和step_id，"
+        "两者都不能等于goal_id，多个step之间也不能重复。每个 step 必须包含合同字段：task_id、step_id、"
         "objective、authorization_scope、prohibitions、acceptance、tool_allowlist、"
         "path_allowlist、acceptance_rubric、required_evidence、report_schema。"
         "数组按字典序且无重复。authorization_scope 只能使用宿主 path_allowlist 中的授权路径。"
