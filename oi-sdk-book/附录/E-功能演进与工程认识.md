@@ -4205,3 +4205,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　离线直接依赖测试`114 passed`，Web批次与Prompt profile定向`34 passed`、24个子测试通过，架构检查`7/7`。真实SVIP重跑中5个Astra工程师全部`completed`，每个Grade均为`accepted`，批次为`completed`，父Goal为`completed/verified`，5个回执均有`tool_success`、`path_allowlist`和`tool_output_sha256`证据。
 - **设计决策**　保留路径别名作为确定性事实的补充表达，允许顾问按单文件Rubric验收。之前的全拒绝样本继续保留，作为修复前消融对照，不能把一次成功外推为所有并行任务稳定成功。
 - **适用边界**　本次验证是5个只读工程师的单次真实批次，尚未覆盖写工具副作用、跨进程批次恢复和多批次连续运行。
+
+### 2026-12-30　真实SVIP写工具必须经过独立验证器才能完成Goal
+
+定位　真实夹具`_temp/real_svip_write_tool_goal.py`和`_temp/real_svip_write_tool_goal_verified.py`，运行目录分别为`_temp/real-write-goal-20261230/`与`_temp/real-write-goal-verified-20261230/`。
+
+- **消融条件**　固定DeepSeek顾问、Astra工程师profile、同一`write_file`工具、同一`result.txt`路径、同一授权Envelope和同一`OI_WRITE_AUTHORIZED`内容。唯一变量是是否提供确定性`goal_verifier`。
+- **真实证据**　无验证器样本真实写入文件，文件内容和SHA-256正确，但Goal停在`paused/verification/awaiting_verification`，没有Grade。加入验证器后Goal为`completed/verified`，`handoff_confirmed=true`，Binary Grade为`accepted`，Rubric得分1，证据为`tool_success:result.txt`，文件SHA-256为`8a372029ec074c33000d37afa3022eeccb52ebc5be28009a11929ff5a4a6ee18`。
+- **新增认识**　写工具执行成功不等于业务完成。OI默认不把模型自述或副作用本身当作最终验收，必须由独立确定性验证器确认文件状态，避免错误完成。
+- **设计决策**　保留写工具的显式验证门，不把只读工具的自动Binary Grade逻辑扩展到有副作用的写工具。验证器可以引用确定性证据，但不能改变授权路径或工具Allowlist。
+- **适用边界**　本次是单文件写入的真实样本，尚未覆盖多文件原子写入、失败回滚、并行写冲突和进程崩溃后的副作用对账。
