@@ -2514,6 +2514,49 @@ def test_goal_snapshot_repairs_corrupt_json_after_task_commit_crash(
     assert repaired["status"] == "completed"
 
 
+def test_goal_snapshot_repairs_old_json_projection_after_task_commit_crash(
+        tmp_path: Path):
+    """A committed SQLite snapshot wins over a stale pre-commit projection."""
+    db_path = tmp_path / "runtime.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_crash_after_task_commit,
+        args=(str(tmp_path), str(db_path)),
+    )
+    crash.start()
+    crash.join(30)
+    assert crash.exitcode == 17
+
+    stale = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    stale.pop("pending_task_commit", None)
+    stale.update({
+        "status": "running",
+        "phase": "run",
+        "next_action": "model_run",
+        "reason": "",
+        "can_resume": True,
+    })
+    (tmp_path / "goal.json").write_text(
+        json.dumps(stale, ensure_ascii=False), encoding="utf-8")
+
+    output_queue = context.Queue()
+    resumed = context.Process(
+        target=_resume_after_subprocess_crash,
+        args=(str(tmp_path), str(db_path), output_queue),
+    )
+    resumed.start()
+    resumed.join(30)
+    assert resumed.exitcode == 0
+    evidence = output_queue.get(timeout=5)
+    assert evidence["status"] == "completed"
+    assert evidence["goal_status"] == "completed"
+    assert evidence["task_status"] == "completed"
+    assert evidence["first_build_count"] == 0
+    assert evidence["second_build_count"] == 0
+    repaired = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
+    assert repaired["status"] == "completed"
+
+
 def test_goal_snapshot_repairs_same_revision_divergent_json_without_rerun(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     """A same-revision sidecar conflict uses the SQLite snapshot authority."""

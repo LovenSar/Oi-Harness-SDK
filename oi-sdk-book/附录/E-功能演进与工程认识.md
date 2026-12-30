@@ -4866,3 +4866,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **A/B消融证据**　A为无匹配注册表，恢复返回`engineer_batch_verifier_required`，不启动模型；B为新Session加载同一Goal descriptor并从同一registry解析，完整Receipt直接完成Goal，模型调用数为0。定向新增测试通过，Verifier/批次回归为37项通过、4个子测试通过，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界**　只支持显式注册的确定性Verifier，不能从任意Python对象自动重建业务逻辑。跨机器部署仍需各进程安全装配相同registry，descriptor缺失、版本或Rubric哈希不匹配继续闭锁。该改动不涉及Provider缓存迁移，也不宣称Goal JSON与SQLite具备跨文件物理原子性。
 - **真实SVIP边界探针**　`_temp/real-svip-verifier-descriptor-20261231-023007/summary.json`证明真实DeepSeek运行后，新进程可以仅凭同一registry解析Goal中的descriptor，授权文件SHA为`10e8294b30eb76f43cbe05a969a7e02a11f0fc569ae7babadc99a1c6a632d221`。强杀时工程师Receipt尚未完整落盘，恢复从generation 1进入generation 2并再次调用模型，Token由2185增至4354。因此该样本只证明descriptor解析，不计入完整Receipt的零模型恢复成功率。
+
+### 2026-12-31　SQLite已提交而合法Goal投影过期时的重启修复
+
+- **原始问题**　已有回归覆盖损坏的`goal.json`和带`pending_task_commit`的崩溃投影，但没有单独证明投影仍是合法旧状态时，SQLite已提交的Goal快照会在新进程中胜出。
+- **复用与最小方案**　复用`commit_task_turn_with_goal_snapshot`的SQLite事务、`goal_snapshots`恢复源和现有跨进程`DurableGoalRunner`入口。测试只把强杀后的`goal.json`改回合法的`running/model_run`投影，不改生产代码，也不引入跨文件事务或第二套锁。
+- **消融证据**　新测试`test_goal_snapshot_repairs_old_json_projection_after_task_commit_crash`与既有强杀、损坏投影测试共`3 passed`。SQLite中的任务状态和Goal快照均为`completed`时，新进程两次恢复都不构建运行时，最终把旧投影修复为`completed`，证明恢复不依赖投影是否损坏。
+- **适用边界**　该回归只证明SQLite事务提交后的旧投影修复，不宣称`goal.json`与SQLite具备跨文件物理原子性，也不覆盖断电导致SQLite本身未持久化、文件系统回滚或外部工具副作用回滚。
