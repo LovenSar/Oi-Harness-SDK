@@ -566,6 +566,60 @@ class SvitConfigTests(unittest.TestCase):
                 release_second.set()
                 session.close()
 
+    def test_automatic_context_handoff_replaces_cancel_event_per_beat(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", defer_catalog=True)
+            first_event = None
+            second_event = None
+            first_finished = threading.Event()
+            second_started = threading.Event()
+            release_second = threading.Event()
+            calls = 0
+
+            def run_durable(*args, **kwargs):
+                nonlocal calls, first_event, second_event
+                calls += 1
+                if calls == 1:
+                    first_event = session.cancel_event
+                    first_finished.set()
+                    return {
+                        "status": "paused", "phase": "context_handoff",
+                        "reason": "advisor context threshold reached",
+                    }
+                second_event = session.cancel_event
+                second_started.set()
+                release_second.wait(timeout=5)
+                return {
+                    "status": "completed", "phase": "done",
+                    "next_action": "", "reason": "verified",
+                }
+
+            try:
+                with patch(
+                        "harness.tools.web_chat.server.GoalController.run_durable",
+                        side_effect=run_durable):
+                    result = session.goal_action({
+                        "action": "start", "objective": "objective",
+                        "acceptance": "acceptance",
+                    })
+                    self.assertTrue(result["ok"])
+                    self.assertTrue(first_finished.wait(timeout=2))
+                    self.assertTrue(second_started.wait(timeout=2))
+                    self.assertIsNot(first_event, second_event)
+                    first_event.set()
+                    self.assertTrue(first_event.is_set())
+                    self.assertFalse(second_event.is_set())
+                    release_second.set()
+                    _wait_idle(session)
+                self.assertEqual(calls, 2)
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "completed")
+            finally:
+                release_second.set()
+                session.close()
+
     def _assert_paused_svip_action_blocked(self, env: dict[str, str],
                                            action: str, expected_code: str):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):

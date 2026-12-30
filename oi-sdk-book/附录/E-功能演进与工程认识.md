@@ -3658,3 +3658,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增离线夹具让第一次`run_durable`返回`context_handoff`暂停，第二次调用阻塞等待。回归确认第二次线程启动前后没有可观察的空闲窗口，接管完成后Goal进入`completed`。旧的普通关闭和暂停测试保持通过。
 - **设计决策**　不改变接管判定、代次、上下文摘要或取消事件，只把线程切换当成一个连续的控制面临界区。
 - **适用边界**　该回归覆盖同一进程内的线程切换竞态，不证明进程崩溃、跨进程关闭或Provider网络中断下的接管成功率。
+
+### 2026-12-30　自动接管旧取消事件不得污染新代次
+
+定位　`harness/tools/web_chat/server.py` 的 `_start_durable_goal` 取消事件装配，以及自动ContextHandoff回归夹具。
+
+- **原始问题**　真实接管复测发现，旧Runtime在交接收尾阶段可能晚到设置共享`cancel_event`。新代次若复用并清空同一个Event，第二次模型请求会在启动后立即收到旧的取消信号。
+- **最小方案**　每次Goal beat启动时创建新的`threading.Event`，旧Runtime继续持有旧Event。没有新增取消协议，也不改变显式`stop_run()`对当前代次的语义。
+- **消融证据**　新增两代次离线夹具，第一代返回`context_handoff`暂停，第二代启动后手动设置第一代Event。回归确认两个Event对象不同，旧Event为set时第二代Event仍未set，第二代完成并进入`completed`。
+- **设计决策**　取消信号按Runtime代次隔离，和已有Goal generation/ContextHandoff边界一致。该修复与busy过渡标记配合，避免线程竞态和取消信号串代。
+- **适用边界**　夹具覆盖同一进程线程接管和延迟取消，不证明进程崩溃后外部取消源的恢复语义。

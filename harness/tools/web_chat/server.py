@@ -3581,7 +3581,11 @@ class ChatSession:
             parent_run_id = str(self.active_run_id or bridge.request_id).strip()
             self.active_run_id = parent_run_id
             self.busy = True
-            self.cancel_event.clear()
+            # Each Goal beat owns a distinct cancellation event.  The prior
+            # Runtime may still set its event while the handoff continuation
+            # is being installed, and that late signal must not cancel the
+            # new generation.
+            self.cancel_event = threading.Event()
 
         def run_goal() -> None:
             auto_handoff = False
