@@ -3470,23 +3470,32 @@ class ChatSession:
             }
             break
         recovery_scope = "metadata_discovery_only"
-        self.hub.publish(
-            "engineer_batch_reconciled",
-            batch=reconciled,
-            batch_id=reconciled["batch_id"],
-            status=reconciled["status"],
-            children=reconciled["children"],
-            recovery_scope=recovery_scope,
-            **failure_projection,
-            session_id=self.session_id,
-        )
-        return self._goal_result(
+        event_publish_failed = False
+        try:
+            self.hub.publish(
+                "engineer_batch_reconciled",
+                batch=reconciled,
+                batch_id=reconciled["batch_id"],
+                status=reconciled["status"],
+                children=reconciled["children"],
+                recovery_scope=recovery_scope,
+                **failure_projection,
+                session_id=self.session_id,
+            )
+        except Exception:
+            # SQLite reconciliation already committed.  Observability failure
+            # must not turn a durable success into an API failure.
+            event_publish_failed = True
+        result = self._goal_result(
             True,
             batch_id=batch_id.strip(),
             recovery_scope=recovery_scope,
             reconciled=True,
             **failure_projection,
         )
+        if event_publish_failed:
+            result["event_publish_failed"] = True
+        return result
 
     def _auto_reconcile_engineer_batches(self, parent_run_id: str) -> None:
         """Reconcile unfinished batches owned by one parent run at shutdown."""

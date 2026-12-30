@@ -5787,6 +5787,51 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_reconcile_engineer_batch_keeps_durable_success_when_event_publish_fails(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-reconcile-event-failure", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "completed",
+                }]
+                original_publish = session.hub.publish
+
+                def fail_reconciled_event(kind, **payload):
+                    if kind == "engineer_batch_reconciled":
+                        raise RuntimeError("event ledger unavailable")
+                    return original_publish(kind, **payload)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=fail_reconciled_event):
+                    result = session.goal_action({
+                        "action": "reconcile_engineer_batch",
+                        "batch_id": started["batch_id"],
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["event_publish_failed"])
+                stored = session.store.get_engineer_batch(started["batch_id"])
+                self.assertEqual(stored["status"], "completed")
+                self.assertEqual(stored["children"][0]["status"], "completed")
+            finally:
+                session.close()
+
     def test_reconcile_failed_snapshot_projects_first_safe_failure_without_leaks(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
