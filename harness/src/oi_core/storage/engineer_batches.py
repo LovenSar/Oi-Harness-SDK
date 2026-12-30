@@ -56,7 +56,7 @@ _OPTIONAL_PROMPT_PROFILE_FINGERPRINT_KEYS = frozenset({
 _RUNTIME_CONFIG_KEYS = (
     "max_turns", "max_request_attempts", "max_model_tokens",
 )
-_RUNTIME_CONFIG_KEY_SET = frozenset(_RUNTIME_CONFIG_KEYS)
+_RUNTIME_CONFIG_KEY_SET = frozenset((*_RUNTIME_CONFIG_KEYS, "per_engineer_limits"))
 
 
 def _safe_grade_projection(value: Any, *, task_id: str | None = None,
@@ -124,8 +124,8 @@ def _required_text(name: str, value: Any, *, limit: int = 256) -> str:
     return value
 
 
-def _safe_runtime_config(value: Any) -> dict[str, int | None]:
-    """Normalize the small, secret-free runtime configuration allowlist."""
+def _safe_runtime_config(value: Any) -> dict[str, Any]:
+    """Normalize secret-free batch and per-engineer budget configuration."""
     if value is None:
         value = {}
     elif not isinstance(value, Mapping):
@@ -133,7 +133,7 @@ def _safe_runtime_config(value: Any) -> dict[str, int | None]:
     if any(key not in _RUNTIME_CONFIG_KEY_SET for key in value):
         raise RuntimeStoreError(
             "engineer batch runtime_config contains unsupported keys")
-    result: dict[str, int | None] = {}
+    result: dict[str, Any] = {}
     for key in _RUNTIME_CONFIG_KEYS:
         item = value.get(key)
         if item is not None and (type(item) is not int or item < 0):
@@ -141,6 +141,33 @@ def _safe_runtime_config(value: Any) -> dict[str, int | None]:
                 f"engineer batch runtime_config {key} must be a non-negative "
                 "integer or null")
         result[key] = item
+    if "per_engineer_limits" in value:
+        raw_limits = value.get("per_engineer_limits")
+        if not isinstance(raw_limits, Mapping):
+            raise RuntimeStoreError(
+                "engineer batch per_engineer_limits must be an object")
+        fields = frozenset(_RUNTIME_CONFIG_KEYS)
+        normalized: dict[str, dict[str, int | None]] = {}
+        for raw_task_id, raw_budget in raw_limits.items():
+            task_id = _required_text(
+                "engineer batch per-engineer task_id", raw_task_id)
+            if not isinstance(raw_budget, Mapping):
+                raise RuntimeStoreError(
+                    "engineer batch per-engineer budget must be an object")
+            if any(field not in fields for field in raw_budget):
+                raise RuntimeStoreError(
+                    "engineer batch per-engineer budget contains unsupported keys")
+            budget: dict[str, int | None] = {}
+            for field in _RUNTIME_CONFIG_KEYS:
+                item = raw_budget.get(field)
+                if item is not None and (type(item) is not int or item < 0):
+                    raise RuntimeStoreError(
+                        f"engineer batch per-engineer budget {field} must be a "
+                        "non-negative integer or null")
+                budget[field] = item
+            normalized[task_id] = budget
+        result["per_engineer_limits"] = dict(
+            sorted(normalized.items(), key=lambda item: item[0]))
     return result
 
 

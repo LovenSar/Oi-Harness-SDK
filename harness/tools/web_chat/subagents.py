@@ -734,6 +734,7 @@ class WebSubagentBridge:
                         max_turns: int = 0,
                         max_request_attempts: int | None = None,
                         max_model_tokens: int | None = None,
+                        per_engineer_limits: Mapping[str, Mapping[str, int | None]] | None = None,
                         batch_id: str | None = None,
                         ) -> tuple[SubagentFuture, ...]:
         """Dispatch approved engineer envelopes in input order.
@@ -763,8 +764,44 @@ class WebSubagentBridge:
             self._validate_engineer_prompt_profile(item)
         if self._dispatcher is None:
             raise RuntimeError("engineer dispatch requires an active parent budget")
+        normalized_limits: dict[str, dict[str, int | None]] | None = None
+        if per_engineer_limits is not None:
+            if not isinstance(per_engineer_limits, Mapping):
+                raise TypeError("per_engineer_limits must be a mapping")
+            expected = {item.task_id for item in items}
+            if set(per_engineer_limits) != expected:
+                raise ValueError("per_engineer_limits must match engineer tasks exactly")
+            normalized_limits = {}
+            fields = {"max_turns", "max_request_attempts", "max_model_tokens"}
+            for item in items:
+                raw = per_engineer_limits[item.task_id]
+                if not isinstance(raw, Mapping) or set(raw) - fields:
+                    raise ValueError("invalid per-engineer budget fields")
+                values = {
+                    "max_turns": max_turns,
+                    "max_request_attempts": max_request_attempts,
+                    "max_model_tokens": max_model_tokens,
+                }
+                for field, value in raw.items():
+                    if value is not None and (type(value) is not int or value < 0):
+                        raise ValueError("per-engineer budget values must be non-negative integers")
+                    values[field] = value
+                normalized_limits[item.task_id] = values
+            token_values = tuple(
+                values["max_model_tokens"] for values in normalized_limits.values()
+            )
+            available_tokens = self._budget.tokens_remaining
+            if (type(available_tokens) is int
+                    and all(type(value) is int for value in token_values)
+                    and sum(token_values) > available_tokens):
+                raise ValueError("per-engineer token budgets exceed parent budget")
         attempt_quotas: tuple[int | None, ...]
-        if len(items) > 1:
+        if normalized_limits is not None:
+            attempt_quotas = tuple(
+                normalized_limits[item.task_id]["max_request_attempts"]
+                for item in items
+            )
+        elif len(items) > 1:
             available_attempts = self._budget.attempts_remaining
             if type(max_request_attempts) is int:
                 batch_attempts = max_request_attempts * len(items)
@@ -785,7 +822,12 @@ class WebSubagentBridge:
         else:
             attempt_quotas = (max_request_attempts,) * len(items)
         quotas: tuple[int | None, ...]
-        if max_model_tokens is None and len(items) > 1:
+        if normalized_limits is not None:
+            quotas = tuple(
+                normalized_limits[item.task_id]["max_model_tokens"]
+                for item in items
+            )
+        elif max_model_tokens is None and len(items) > 1:
             total = self._budget.tokens_remaining
             if type(total) is int and total >= 0:
                 base, remainder = divmod(total, len(items))
@@ -798,8 +840,12 @@ class WebSubagentBridge:
         else:
             quotas = (max_model_tokens,) * len(items)
         for item, attempt_quota, quota in zip(items, attempt_quotas, quotas):
+            child_turns = (
+                normalized_limits[item.task_id]["max_turns"]
+                if normalized_limits is not None else max_turns
+            )
             request = engineer_subagent_request(
-                item, max_turns=max_turns,
+                item, max_turns=child_turns,
                 max_request_attempts=attempt_quota,
                 max_model_tokens=quota,
             )
@@ -807,8 +853,12 @@ class WebSubagentBridge:
         started: list[SubagentFuture] = []
         try:
             for item, attempt_quota, quota in zip(items, attempt_quotas, quotas):
+                child_turns = (
+                    normalized_limits[item.task_id]["max_turns"]
+                    if normalized_limits is not None else max_turns
+                )
                 started.append(self.start_engineer(
-                    item, max_turns=max_turns,
+                    item, max_turns=child_turns,
                     max_request_attempts=attempt_quota,
                     max_model_tokens=quota, batch_id=marker_batch_id or None,
                 ))

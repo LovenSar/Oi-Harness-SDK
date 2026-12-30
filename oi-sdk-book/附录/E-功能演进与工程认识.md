@@ -3229,3 +3229,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **失败边界**　自动接管下一请求被取消，Goal最终为`failed`，原因链包含`goal_state_write_failed`/`adapter_error`。实验夹具声明目标模型为Astra，但当前真实会话仍由DeepSeek适配器执行，没有形成可证明的跨模型完成结果。
 - **设计决策**　保留当前provider/model一致性和接管确认校验，不为了让实验通过而把DeepSeek伪装成Astra，也不把压缩事件当作接管成功。真实Astra/Fable适配器与接管后完成态需要后续单独验证。
 - **适用边界**　本次证明真实SVIP的上下文压缩、稀疏摘要、接管状态和安全停机链路，不证明跨Provider缓存迁移、跨模型下一轮成功、长任务完成率或多工程师并行恢复。
+
+### 2026-12-30　多工程师独立预算与Goal级预算边界
+
+定位　`harness/tools/web_chat/server.py`、`harness/tools/web_chat/subagents.py`、`harness/src/oi_core/storage/engineer_batches.py` 及对应Bridge回归
+
+- **原始问题**　工程师批次只有统一的`max_model_tokens`、`max_turns`和`max_request_attempts`，无法让不同IntentSlice按风险和工作量使用独立预算，也无法从账本复算每个子任务的预算。
+- **复用与最小方案**　保留现有父预算、`start_engineers`和SQLite批次账本，在Web批次请求中增加可选的`child_budgets`映射。映射必须与`task_ids`完全一致，每项只允许三个预算字段和非负整数或null。Bridge按Envelope顺序传递给每个Child，账本按task_id排序规范化并保存，旧共享预算请求不变。
+- **消融证据**　A为旧共享预算，两个工程师只能收到相同上限。B为独立映射，Bridge直接回归确认两个工程师分别收到111和222 Token，Web Goal回归确认结果和SQLite `per_engineer_limits`一致。相关Web Goal与Subagent测试共158项、63个子测试通过，`arch_guard` 7/7通过。
+- **设计决策**　独立预算属于Goal控制面约束，不能由工程师自行修改。父预算仍是总上限，子预算之和超过父Token余额时Bridge拒绝启动；未提供映射时继续使用原有均分或共享语义。
+- **适用边界与未验证范围**　本次证明预算传递、持久化和拒绝边界，尚未用真实SVIP跑两个不同预算的并行工程师并统计各自耗尽行为，也未把预算字段加入不可变EngineerTaskEnvelope哈希。后续真实实验必须固定同一任务和模型并记录每个Child的Token消耗。

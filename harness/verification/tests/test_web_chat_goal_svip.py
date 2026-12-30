@@ -4447,6 +4447,79 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_start_engineer_batch_passes_independent_child_budgets(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle("budget-first", profile, step_id="step-a",
+                                 path="workspace/a.txt", intent_id="intent-a")
+            second = self._bundle("budget-second", profile, step_id="step-b",
+                                  path="workspace/b.txt", intent_id="intent-b")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                budgets = {
+                    first.engineer_envelope.task_id: {"max_model_tokens": 111},
+                    second.engineer_envelope.task_id: {"max_model_tokens": 222},
+                }
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                    "child_budgets": budgets,
+                })
+                self.assertTrue(result["ok"], (result, bridge.calls))
+                call = bridge.calls[0][1]
+                self.assertEqual(call["per_engineer_limits"], {
+                    first.engineer_envelope.task_id: {
+                        "max_turns": 0, "max_request_attempts": None,
+                        "max_model_tokens": 111},
+                    second.engineer_envelope.task_id: {
+                        "max_turns": 0, "max_request_attempts": None,
+                        "max_model_tokens": 222},
+                })
+                self.assertEqual(
+                    [child["budget"]["max_model_tokens"] for child in result["children"]],
+                    [111, 222])
+                ledger = session.store.get_engineer_batch(result["batch_id"])
+                self.assertEqual(
+                    ledger["runtime_config"]["per_engineer_limits"],
+                    call["per_engineer_limits"])
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_rejects_unknown_child_budget_task(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle("budget-invalid", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (first,))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id],
+                    "child_budgets": {"unknown-task": {"max_model_tokens": 1}},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "invalid_child_budgets")
+                self.assertFalse(bridge.calls)
+            finally:
+                session.close()
+
     def test_start_engineer_batch_restart_discovers_batch(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

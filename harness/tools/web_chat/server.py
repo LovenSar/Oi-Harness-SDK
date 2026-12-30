@@ -2388,6 +2388,7 @@ class ChatSession:
         allowed = {
             "action", "proposal_id", "bundle_set_hash", "task_ids",
             "max_model_tokens", "max_turns", "max_request_attempts",
+            "child_budgets",
         }
         if set(payload) - allowed:
             return self._goal_error("invalid batch request", "invalid_batch_request")
@@ -2420,6 +2421,37 @@ class ChatSession:
             "max_request_attempts": limits.get("max_request_attempts"),
             "max_model_tokens": limits.get("max_model_tokens"),
         }
+        child_budgets = payload.get("child_budgets")
+        per_engineer_limits = None
+        if child_budgets is not None:
+            if not isinstance(child_budgets, Mapping):
+                return self._goal_error("child_budgets must be an object",
+                                        "invalid_batch_request")
+            if set(child_budgets) != set(normalized_task_ids):
+                return self._goal_error(
+                    "child_budgets must match task_ids exactly",
+                    "invalid_child_budgets")
+            per_engineer_limits = {}
+            for task_id in normalized_task_ids:
+                raw_limits = child_budgets.get(task_id)
+                if not isinstance(raw_limits, Mapping):
+                    return self._goal_error(
+                        "each child budget must be an object",
+                        "invalid_child_budgets")
+                unknown = set(raw_limits) - {
+                    "max_model_tokens", "max_turns", "max_request_attempts"}
+                if unknown:
+                    return self._goal_error(
+                        "child budget contains unsupported fields",
+                        "invalid_child_budgets")
+                normalized = dict(effective_limits)
+                for field, value in raw_limits.items():
+                    if type(value) is not int or value < 0:
+                        return self._goal_error(
+                            "child budget values must be non-negative integers",
+                            "invalid_child_budgets")
+                    normalized[field] = value
+                per_engineer_limits[task_id] = normalized
 
         stored = self._load_goal_proposal()
         if stored is None:
@@ -2528,7 +2560,11 @@ class ChatSession:
                         bundle_set.bundle_set_hash,
                         normalized_task_ids,
                         status="starting",
-                        runtime_config=effective_limits,
+                        runtime_config=(
+                            {**effective_limits,
+                             "per_engineer_limits": per_engineer_limits}
+                            if per_engineer_limits is not None else effective_limits
+                        ),
                     )
                 except Exception:
                     result = self._goal_error(
@@ -2541,6 +2577,7 @@ class ChatSession:
                     max_turns=effective_limits["max_turns"],
                     max_request_attempts=effective_limits["max_request_attempts"],
                     max_model_tokens=effective_limits["max_model_tokens"],
+                    per_engineer_limits=per_engineer_limits,
                     batch_id=batch_id,
                 ))
             except Exception as exc:
@@ -2574,7 +2611,7 @@ class ChatSession:
                     if not child_id:
                         raise ValueError("engineer child metadata is incomplete")
                     done = bool(getattr(future, "done", lambda: False)())
-                    children.append({
+                    child = {
                         "child_id": child_id,
                         "task_id": bundle.engineer_envelope.task_id,
                         "generation": bundle.engineer_envelope.generation,
@@ -2584,7 +2621,11 @@ class ChatSession:
                         "prompt_profile_model_id": profile_model_id,
                         "prompt_profile_template_sha256": profile_template_sha256,
                         "status": "completed" if done else "running",
-                    })
+                    }
+                    if per_engineer_limits is not None:
+                        child["budget"] = per_engineer_limits[
+                            bundle.engineer_envelope.task_id]
+                    children.append(child)
             except Exception:
                 if self.store is not None:
                     try:
