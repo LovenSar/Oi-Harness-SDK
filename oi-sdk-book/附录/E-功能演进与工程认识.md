@@ -3391,3 +3391,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **适用边界**　本次验证覆盖单Goal、单工程师、单只读工具和一次强杀后的真实继续，不代表并行批次强杀、工具副作用未知、跨进程多代次并发恢复或Provider缓存迁移已经完成。
 
 - **五次稳定性复测**　使用同一真实SVIP强杀夹具重复5次，摘要目录为`_temp/real-svip-goal-force-kill-20261230-121640`、`_temp/real-svip-goal-force-kill-20261230-121745`、`_temp/real-svip-goal-force-kill-20261230-121802`、`_temp/real-svip-goal-force-kill-20261230-121820`和`_temp/real-svip-goal-force-kill-20261230-121831`。5/5次先保持`needs_reconciliation`，5/5次人工确认返回`ready_for_recovery=true`，5/5次显式`recover`后新代次均完成，最终Goal与任务均为`completed`。这证明当前单Goal、单工程师、单只读工具的强杀恢复闭环具有重复稳定性。
+
+
+### 2026-12-30　真实SVIP并行工程师批次跨进程强杀恢复边界
+
+定位　`_temp/real-svip-parallel-force-kill-20261230-122326/summary.json`、`_temp/real-svip-parallel-force-kill-20261230-123037/summary.json`及现有`ChatSession._goal_recover`、工程师批次Receipt校验。
+
+- **原始问题**　跨进程SSE轮询和Prompt profile契约已有离线验收，但并行工程师父进程强杀后的Goal恢复仍缺少真实SVIP证据。
+- **最小方案**　只扩展临时夹具，不改生产逻辑。父进程先持久化Goal和已批准的EngineerTaskEnvelope，再启动四个Astra工程师。新进程复用同一SQLite Journal读取Goal、批次、终止标记和Receipt，随后调用现有`recover`入口。
+- **消融证据**　部分终止证据批次中，父进程被强杀时仅有1个Child终止标记，新进程读回同一Goal并把其余Child置为`needs_reconciliation`，`recover`返回`engineer_batch_recovery_required`，没有伪造完成。完整证据对照中，4个Child均有权威`oi_supervisor` Receipt且Prompt profile字段完整，强杀后新进程读回批次为`completed`，显式`recover`返回`resumed=true`，Goal进入`running`。原始摘要为`_temp/real-svip-parallel-force-kill-20261230-122326/summary.json`和`_temp/real-svip-parallel-force-kill-20261230-123037/summary.json`。
+- **设计决策**　保留“Receipt齐全才允许跨进程恢复”的fail-closed门槛。SSE轮询负责让新进程观察持久事件，不能替代工程师Receipt、Envelope绑定和BinaryGrade证据。
+- **适用边界**　本次为两次真实SVIP并行强杀实验，不足以给出长期故障率。尚未覆盖父进程强杀与SQLite写入同一瞬间、工程师产生写副作用、浏览器网络断线重连和多代次并发恢复。临时夹具修正了Goal持久化和handoff绑定，未产生生产逻辑改动。
