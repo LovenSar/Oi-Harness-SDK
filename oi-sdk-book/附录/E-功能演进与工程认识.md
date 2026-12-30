@@ -4526,3 +4526,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增预算终态回归后，`budget_exceeded`子项收敛为`failed`并带`receipt_hash`，批次收敛为`failed`。Goal SVIP测试`185 passed`、`65`个子测试通过，SSE定向回归`23 passed`，架构检查`7/7`通过。
 - **设计决策**　保留运行事件中的原始`budget_exceeded`，只在持久化对账边界使用既有标准失败状态，避免模型终态污染账本协议，也不把预算耗尽伪装成成功或拒答。
 - **适用边界**　本步没有证明预算增加后真实SVIP双工程师稳定完成，也没有覆盖强杀恢复和多次重复实验。
+
+
+### 2026-12-30　真实SVIP预算终态回归
+
+定位　真实夹具`_temp/real-goal-parallel-fixed-13/`、当前`budget_exceeded`归一化提交和SQLite`engineer_batches`记录。
+
+- **原始问题**　需要确认修复不是只对替身生效，且真实子进程的预算终态不会再被误报为启动失败或无证据恢复状态。
+- **最小复验**　使用同一DeepSeek SVIP模型、两个授权文件和同一工程师Prompt profile，固定每个子项一次请求预算，读取事件账本和批次投影。
+- **消融证据**　两个子进程都发出真实`tool_completed`事件，随后记录原始`budget_exceeded`运行事件。Goal批次最终为`failed`，两个子项均有OI生成的`receipt_hash`，没有BinaryGrade，未出现`worker exited before runtime startup`。
+- **设计决策**　运行事件保留模型真实终态，批次账本使用标准失败状态，证据门不把预算耗尽提升为成功。
+- **适用边界**　本次验证预算边界和失败receipt收敛，不是双工程师完成率或并行性能结论。
