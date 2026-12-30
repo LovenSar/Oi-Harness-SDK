@@ -6355,6 +6355,97 @@ class GoalWebContractTests(unittest.TestCase):
                 if first is not None:
                     first.close()
 
+    def test_goal_recover_finalizes_completed_receipt_with_parent_verifier(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("batch-recover-completed-with-verifier",
+                                  self._engineer_profile())
+            model = _FakeModel()
+            session = ChatSession(Path(tmp), adapter=model,
+                                  executor=_FakeExecutor())
+            try:
+                task_id = bundle.engineer_envelope.task_id
+                batch_id = "batch-completed-with-verifier"
+                child_id = "child-1"
+                receipt = EngineerReceipt.issue(
+                    batch_id=batch_id, child_id=child_id,
+                    envelope=bundle.engineer_envelope, status="completed")
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile_engineer_batch", "can_resume": False,
+                    "reason": "task_status_mismatch",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "needs_reconciliation",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                }
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="queued",
+                    checkpoint_ref="cp-receipt")
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile_engineer_batch",
+                    reason="task_status_mismatch",
+                    intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash,
+                    handoff_id=bundle.handoff_id, task_id=task_id,
+                    task_generation=1, checkpoint_ref="cp-receipt",
+                    pending_task_start={
+                        "task_id": task_id, "generation": 1,
+                        "checkpoint_ref": "cp-receipt",
+                        "reason": "runtime_start_intent",
+                    },
+                )
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+                session.engineer_batch_verifier = lambda projection: {
+                    "verified": True, "evidence_refs": ["tool_success"]}
+                session._goal_adapter = None
+                batch = {
+                    "batch_id": batch_id,
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "completed",
+                    "children": [{
+                        "child_id": child_id, "task_id": task_id,
+                        "generation": 1,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "completed",
+                        "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }],
+                }
+                with patch.object(session, "_engineer_batches_projection",
+                                  return_value=[batch]), \
+                     patch.object(session, "recover_session",
+                                  side_effect=AssertionError("model recovery must not start")) as recover, \
+                     patch.object(session, "_start_durable_goal",
+                                  side_effect=AssertionError("new Goal run must not start")) as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "receipt-verifier-test",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["reconciled"])
+                self.assertEqual(result["goal"]["status"], "completed")
+                self.assertEqual(result["goal"]["generation"], 1)
+                self.assertEqual(result["goal"]["reason"], "verified")
+                self.assertEqual(session.store.get_task(task_id)["status"],
+                                 "completed")
+                self.assertEqual(model.calls, 0)
+                recover.assert_not_called()
+                start.assert_not_called()
+            finally:
+                session.close()
+
     def test_goal_recover_blocks_completed_receipt_without_parent_verifier(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("batch-recover-completed-no-verifier",

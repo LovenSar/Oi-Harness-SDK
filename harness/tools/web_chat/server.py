@@ -3281,6 +3281,22 @@ class ChatSession:
         adapter = self._goal_adapter
         verifier = getattr(adapter, "_engineer_batch_verifier_verdict", None)
         bundle = getattr(adapter, "contract_bundle", None)
+        if (not callable(verifier)
+                and callable(getattr(self, "engineer_batch_verifier", None))
+                and self.goal_contract_bundle is not None):
+            bundle = self.goal_contract_bundle
+            try:
+                projection = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "batches": self._engineer_batches_projection(),
+                }
+                raw_verdict = self.engineer_batch_verifier(projection)
+                if isinstance(raw_verdict, Mapping):
+                    raw_refs = raw_verdict.get("evidence_refs")
+                    verifier = lambda: (
+                        raw_verdict.get("verified") is True, raw_refs)
+            except Exception:
+                verifier = None
         if not callable(verifier) or bundle is None or self.store is None:
             return False
         try:
@@ -3323,10 +3339,12 @@ class ChatSession:
                 or state.reason not in {
                     "binary_grade_required", "awaiting_verification",
                     "pending_task_start_requires_reconciliation",
+                    "pending_task_start_binding_mismatch",
+                    "task_status_mismatch",
                     "task_generation_mismatch",
                 }
                 or not isinstance(task, Mapping)
-                or task.get("status") not in {"completed", "needs_reconciliation"}
+                or task.get("status") not in {"completed", "needs_reconciliation", "queued"}
                 or task.get("generation") != state.task_generation
                 or state.goal_id != self._goal.get("goal_id")):
             return False

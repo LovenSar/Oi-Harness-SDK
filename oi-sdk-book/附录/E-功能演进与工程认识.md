@@ -4701,3 +4701,35 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：恢复入口先检查已完成且Receipt完整的批次。存在父级Verifier时，只调用既有`_finalize_verified_engineer_goal`，按Goal代次、Envelope、BinaryGrade和证据引用校验后，用SQLite条件事务同时收敛task与Goal快照；不存在Verifier时继续返回`engineer_batch_verifier_required`。
 - 消融证据：新增离线回归`test_goal_recover_finalizes_completed_receipt_with_parent_verifier`，持久化`needs_reconciliation` task和GoalState后，恢复直接得到`completed/verified`，代次保持1，模型调用为0；无Verifier闭锁回归仍通过。
 - 适用边界：当前测试注入的是可复现的父级Verifier，尚未证明真实SVIP跨进程重建Verifier，也不宣称供应商内部缓存可迁移。
+
+### 2026-12-30　接纳真实恢复中的pending_task_start_binding_mismatch
+
+- 原始问题：真实SVIP恢复样本已具备完整Receipt、合同和Session绑定，但GoalState.reason为`pending_task_start_binding_mismatch`，被既有Verifier收敛白名单拒绝。
+- 设计决策：仅将该已知恢复原因加入`_finalize_verified_engineer_goal`允许集合，继续沿用代次、Envelope、BinaryGrade、证据引用和SQLite条件事务校验，不改变其他恢复分支。
+- 消融证据：复用Receipt接管离线回归，将Goal原因替换为该真实原因后，恢复仍完成`completed/verified`，代次保持1且模型调用为0；无Verifier闭锁回归保持通过。
+- 适用边界：这是原因分类的最小兼容修复，不代表所有`needs_reconciliation`原因都可自动完成；真实SVIP样本的完整跨进程Verifier重建仍需单独验证。
+### 2026-12-30　兼容Receipt恢复时queued父task
+
+- 原始问题：真实SVIP恢复样本的工程师批次和Receipt均有效，但父task在恢复窗口仍为`queued`，旧收敛路径将其误判为不可完成。
+- 设计决策：仅在`_finalize_verified_engineer_goal`已有状态集合中加入`queued`，继续要求task代次、Goal/Envelope绑定、BinaryGrade和证据引用全部通过，并仍使用SQLite条件事务。
+- 消融证据：Receipt接管离线回归改用`queued` task后仍完成`completed/verified`，代次保持1且没有模型重启；其他Receipt闭锁回归保持通过。
+- 适用边界：只兼容恢复期间尚未转态的父task，不放宽未知状态，也不改变批次和工程师子任务的终态判定。
+
+### 2026-12-30　恢复原因归一化到task_status_mismatch
+
+- 原始问题：恢复初始化会将`pending_task_start_binding_mismatch`归一化为`task_status_mismatch`，导致真实Receipt恢复无法进入既有验证收敛路径。
+- 设计决策：仅将归一化后的`task_status_mismatch`加入同一原因白名单，继续执行task状态、代次、合同、BinaryGrade和证据校验。
+- 适用边界：这是原因归一化兼容修复，不代表任意task状态不一致都能自动完成。
+
+### 2026-12-30　adapter缺失时使用显式父Verifier完成Receipt接管
+
+- 原始问题：强杀后新Session可能只有同一合同、Session标识和父Verifier，没有可复用的`_goal_adapter`，原收敛器因此无法读取Verifier结果。
+- 设计决策：adapter缺失时复用已有工程师批次安全投影，调用显式父Verifier并继续沿用BinaryGrade、代次、合同、证据与SQLite条件事务校验，不新建第二套恢复路径。
+- 消融证据：离线回归覆盖`_goal_adapter=None`，验证恢复完成、代次不变且无模型重启。
+- 适用边界：fallback要求显式父Verifier和完整Goal合同，缺少任一条件仍保持失败闭锁。
+
+### 2026-12-30　真实SVIP正常链路的强杀接管证据
+
+- 复测条件：真实SVIP normal run 58中两个工程师子任务均为`completed`且Receipt完整。强杀后注入同一合同、Session标识和父Verifier，再调用`recover`。
+- 结果：父Goal恢复为`completed/verified`，保留证据`tool_output_sha256:a.txt`，未重新启动模型。
+- 适用边界：该样本证明当前合同和父Verifier可完成一次真实接管，不代表供应商内部缓存跨进程迁移，也不覆盖缺少合同或Verifier的恢复。
