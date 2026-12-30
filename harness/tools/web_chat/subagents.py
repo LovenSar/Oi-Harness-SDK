@@ -1168,8 +1168,13 @@ class WebSubagentBridge:
                 "batch_id": marker_batch_id,
                 "child_id": child_id,
             }
+        worker_factory = (
+            "harness.tools.web_chat.process_subagent:build_engineer_worker"
+            if engineer_profile is not None
+            else "harness.tools.web_chat.process_subagent:build_worker"
+        )
         spec = ProcessWorkerSpec(
-            factory="harness.tools.web_chat.process_subagent:build_worker",
+            factory=worker_factory,
             child_id=child_id,
             parent_run_id=parent_run_id,
             generation=uuid4().hex,

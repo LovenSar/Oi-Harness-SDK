@@ -21,10 +21,11 @@ from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_w
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 from oi_core.tools import ToolEffect, ToolInputContract, ToolSpec
 from harness.tools.subagent_process_broker import ParentSubagentBroker
-from harness.tools.web_chat.process_subagent import build_worker
+from harness.tools.web_chat.process_subagent import build_engineer_worker, build_worker
+from harness.tools.web_chat.prompt_profiles import sha256_utf8
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.server import ChatSession
-from harness.tools.web_chat.subagents import WebSubagentBridge
+from harness.tools.web_chat.subagents import SUBAGENT_INSTRUCTION, WebSubagentBridge
 from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.tasks.subagent import SubagentRequest
 
@@ -109,7 +110,7 @@ class WebSubagentProcessTests(unittest.TestCase):
             prompt_profile=PromptProfile(
                 prompt_id="engineer.authorization_first", prompt_version="1",
                 model_id="gpt-6.3-astra", task_types=("goal_engineer",),
-                template_sha256="c" * 64,
+                template_sha256=sha256_utf8("trusted engineer prompt"),
             ),
         )
     @staticmethod
@@ -561,20 +562,23 @@ class WebSubagentProcessTests(unittest.TestCase):
             envelope = self._engineer_envelope()
             payload = {
                 "session_id": "child", "parent_run_id": "parent-run",
-                "workspace": tmp, "system_prompt": "system",
+                "workspace": tmp,
+                "system_prompt": "trusted engineer prompt\n" + SUBAGENT_INSTRUCTION,
                 "task": json.dumps({"engineer_envelope": envelope.to_dict()}),
                 "tool_specs": tool_specs_to_wire({spec.name: spec}),
                 "journal_enabled": False, "api_format": "openai",
                 "base_url": "http://127.0.0.1:1/v1",
-                "model": "engineer-marker-test", "max_attempts": 1,
+                "model": "gpt-6.3-astra", "max_attempts": 1,
                 "max_output_tokens": 4096,
+                "prompt_profile": envelope.prompt_profile.to_dict(),
+                "engineer_prompt_template": "trusted engineer prompt",
                 "engineer_terminal_marker": {
                     "store_path": str(Path(tmp) / "runtime.db"),
                     "session_id": "child", "batch_id": "batch-worker",
                     "child_id": "child-worker",
                 },
             }
-            product = build_worker(
+            product = build_engineer_worker(
                 payload, {"api_key": ""}, object(), threading.Event())
             self.assertTrue(callable(product.runtime.run))
 

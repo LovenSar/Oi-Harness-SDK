@@ -4446,6 +4446,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　敏感信息防线放在共享契约和投影边界，不依赖工程师模型自行忽略字段。没有对已经批准的局部目标文本做关键词猜测，避免把语义判定伪装成安全过滤。
 - **适用边界**　本步未覆盖顾问误把完整工程全貌写入`IntentSlice.objective`的语义性错误，也未覆盖跨进程子代理对篡改`system_prompt`的再次模板校验。
 
+### 2026-12-30　跨进程工程师模式绑定阻断整包task替换
+
+定位　`harness/tools/web_chat/subagents.py`的worker工厂选择、`harness/tools/web_chat/process_subagent.py`的工程师专用入口，以及Web子代理进程测试。
+
+- **原始问题**　子进程已经能校验profile和模板字段，但如果整个`task`被替换为普通文本，同时删除profile和模板字段，通用入口会按普通子代理继续运行。
+- **最小方案**　为带Prompt profile的工程师子进程选择独立的`build_engineer_worker`工厂。该入口强制要求EngineerTaskEnvelope、profile和已解析模板，普通`build_worker`继续接受旧payload。
+- **消融证据**　正常工程师终端标记夹具通过，替换整个task并删除绑定字段会失败，普通子代理和旧入口回归通过。两组Web子代理测试共`55 passed`，架构检查`7/7`通过。
+- **设计决策**　把工程师模式放在跨进程工厂选择上，使校验要求独立于task正文，避免只靠可被同时删除的payload字段判断角色。
+- **适用边界**　工厂名称本身仍属于启动描述的一部分，本步没有增加启动描述签名，也未覆盖攻击者替换整个ProcessWorkerSpec的场景。
+
 ### 2026-12-30　跨进程工程师Prompt profile重校验
 
 定位　`harness/tools/web_chat/subagents.py`的子进程payload装配、`harness/tools/web_chat/process_subagent.py`的worker入口和`harness/verification/tests/test_web_chat_subagent_async.py`。

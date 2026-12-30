@@ -135,7 +135,8 @@ def _engineer_envelope_from_task(task: Any) -> EngineerTaskEnvelope | None:
 
 
 def _validate_engineer_prompt_payload(payload: Mapping[str, Any],
-                                      adapter: Any) -> EngineerTaskEnvelope | None:
+                                      adapter: Any,
+                                      *, required: bool = False) -> EngineerTaskEnvelope | None:
     """Re-verify the parent-resolved engineer prompt inside the child process.
 
     The child never resolves a profile itself.  It accepts only the serialized
@@ -146,7 +147,7 @@ def _validate_engineer_prompt_payload(payload: Mapping[str, Any],
     has_template = "engineer_prompt_template" in payload
     has_profile = "prompt_profile" in payload
     if not has_template and not has_profile:
-        if envelope is not None and envelope.prompt_profile is not None:
+        if required or (envelope is not None and envelope.prompt_profile is not None):
             raise ValueError("engineer prompt payload is missing profile and template")
         return None
     if not has_template or not has_profile:
@@ -179,8 +180,9 @@ def _validate_engineer_prompt_payload(payload: Mapping[str, Any],
     return envelope
 
 
-def build_worker(payload: Mapping[str, Any], private_config: Any,
-                 channel: Any, cancel_event: Any) -> Any:
+def _build_worker(payload: Mapping[str, Any], private_config: Any,
+                  channel: Any, cancel_event: Any,
+                  *, require_engineer_prompt: bool = False) -> Any:
     """Rebuild a Web child from JSON settings and parent-owned RPC proxies."""
     if not isinstance(payload, Mapping):
         raise TypeError("web worker payload must be an object")
@@ -218,7 +220,8 @@ def build_worker(payload: Mapping[str, Any], private_config: Any,
         if not callable(apply_capabilities):
             raise TypeError("web child adapter cannot apply model capabilities")
         apply_capabilities(capabilities)
-    _validate_engineer_prompt_payload(payload, adapter)
+    _validate_engineer_prompt_payload(
+        payload, adapter, required=require_engineer_prompt)
     product = build_agent_runtime(payload, channel, cancel_event, adapter)
     marker = payload.get("engineer_terminal_marker")
     if not isinstance(marker, Mapping):
@@ -239,3 +242,16 @@ def build_worker(payload: Mapping[str, Any], private_config: Any,
         _EngineerTerminalMarkerRuntime(runtime, executor, marker, envelope, workspace),
         cleanup=product.cleanup,
     )
+
+
+def build_worker(payload: Mapping[str, Any], private_config: Any,
+                 channel: Any, cancel_event: Any) -> Any:
+    """Build an ordinary Web child, preserving legacy payload compatibility."""
+    return _build_worker(payload, private_config, channel, cancel_event)
+
+
+def build_engineer_worker(payload: Mapping[str, Any], private_config: Any,
+                          channel: Any, cancel_event: Any) -> Any:
+    """Build a profile-bound engineer child and fail closed on missing binding."""
+    return _build_worker(payload, private_config, channel, cancel_event,
+                         require_engineer_prompt=True)

@@ -218,6 +218,17 @@ def test_child_rejects_missing_profile_and_template_for_engineer_envelope():
         )
 
 
+def test_child_required_engineer_profile_rejects_replaced_task():
+    payload = _child_prompt_payload(_engineer_bundle())
+    payload["task"] = "ordinary replacement"
+    payload.pop("prompt_profile")
+    payload.pop("engineer_prompt_template")
+    with pytest.raises(ValueError):
+        _validate_engineer_prompt_payload(
+            payload, SimpleNamespace(model="gpt-6.3-astra"), required=True,
+        )
+
+
 def test_child_keeps_ordinary_subagent_payload_unchanged():
     assert _validate_engineer_prompt_payload(
         {"task": "ordinary child", "model": "gpt-6.3-astra"},
