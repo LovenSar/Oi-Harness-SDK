@@ -2961,6 +2961,9 @@ class ChatSession:
                     continue
                 if not self._engineer_batch_monitor_ready(parent_run_id, bridge):
                     return
+                # Child terminal markers are the durable source of truth when
+                # the bridge snapshot lags during process shutdown.
+                self._promote_engineer_terminal_markers()
                 try:
                     reconciled = self._goal_reconcile_engineer_batch({
                         "action": "reconcile_engineer_batch",

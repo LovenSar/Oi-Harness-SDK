@@ -3367,3 +3367,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用已有`_promote_engineer_terminal_markers()`，在自动对账读取批次前先晋级完整、合法、不可疑的子进程终态标记。晋级后批次进入真实终态，滞后的桥接快照不再覆盖已落盘的Receipt。
 - **消融证据**　新增回归构造`failed`终态标记与滞后`needs_reconciliation`快照。加入晋级前置后，Child保持`failed`并生成`oi_supervisor` Receipt，兄弟任务不会被标成`cancelled`。真实SVIP四子批次原始日志显示4个Child均有终态标记，其中1个`completed`、3个`failed`，没有兄弟取消证据。
 - **适用边界**　只有绑定、代次、证据引用和`needs_reconciliation=false`均满足时才晋级。缺证据、绑定错误或标记不存在时仍进入原有fail-closed对账路径。
+
+### 2026-12-30　并行监控阶段提前晋级工程师终态
+
+定位　`harness/tools/web_chat/server.py` 的`_poll_engineer_batch`与工程师批次监控回归。
+
+- **原始问题**　真实SVIP四子批次的SQLite终态标记已经是`failed`，但监控线程在父Goal收尾前先读取滞后的桥接快照，并将失败Child写成`needs_reconciliation`。父收尾时再晋级已来不及。
+- **最小方案**　在监控线程对账前复用已有`_promote_engineer_terminal_markers()`，先把完整且绑定正确的Child终态写入Receipt，再读取桥接快照。没有新增账本或状态机。
+- **消融证据**　沿用“`result()`终态+旧`snapshot()`”回归，并断言监控路径至少调用一次终态晋级。回归通过，Child保持`failed`，不被降级或连带标记为`cancelled`。
+- **适用边界**　只晋级`needs_reconciliation=false`且绑定、代次和证据引用均合法的标记。缺失或不一致的标记仍按原有fail-closed路径处理。真实SVIP复跑仍需继续观察失败原因，不把失败Child计为任务成功。

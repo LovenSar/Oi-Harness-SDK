@@ -5120,19 +5120,23 @@ class GoalWebContractTests(unittest.TestCase):
                 bridge.futures[0].done_state = True
 
                 with patch.object(
-                        bridge, "snapshot",
-                        return_value=[{
-                            "child_id": child_id,
-                            "status": "needs_reconciliation",
-                        }]):
-                    deadline = time.monotonic() + 1.0
-                    batch = None
-                    while time.monotonic() < deadline:
-                        batch = session.store.get_engineer_batch(started["batch_id"])
-                        if (batch is not None
-                                and batch["children"][0]["status"] == "failed"):
-                            break
-                        time.sleep(0.01)
+                        session, "_promote_engineer_terminal_markers",
+                        wraps=session._promote_engineer_terminal_markers) as promote:
+                    with patch.object(
+                            bridge, "snapshot",
+                            return_value=[{
+                                "child_id": child_id,
+                                "status": "needs_reconciliation",
+                            }]):
+                        deadline = time.monotonic() + 1.0
+                        batch = None
+                        while time.monotonic() < deadline:
+                            batch = session.store.get_engineer_batch(started["batch_id"])
+                            if (batch is not None
+                                    and batch["children"][0]["status"] == "failed"):
+                                break
+                            time.sleep(0.01)
+                self.assertGreaterEqual(promote.call_count, 1)
                 self.assertIsNotNone(batch)
                 self.assertEqual(batch["status"], "failed")
                 self.assertEqual(batch["children"][0]["status"], "failed")
