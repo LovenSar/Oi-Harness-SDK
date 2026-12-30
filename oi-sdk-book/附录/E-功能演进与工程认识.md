@@ -3888,3 +3888,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　两个Astra工程师同时启动并各完成2轮请求。子任务A只读取`workspace/a.txt`，子任务B只读取`workspace/b.txt`，两者均返回`completed`、独立工具成功证据和独立回执。低预算对照组两者均进入`budget_exceeded`，证明预算闭锁仍生效。
 - **设计决策**　并行调度复用现有`ParallelOrchestrator`/`WebSubagentBridge`和子进程Broker，权限由Envelope投影到实际工具执行，不新增全局上下文或共享路径权限。
 - **适用边界**　本次为一次真实双工程师复测，证明该授权夹具上的并行、Prompt profile和路径白名单闭环，不代表长期成功率，也不覆盖进程强杀后的并行批次恢复、跨文件事务或Provider缓存迁移。
+
+### 2026-12-30　四进程Goal恢复探针保持租约和对账闭锁
+
+定位　真实多进程夹具`_temp/parallel_goal_recovery_probe.py`及其运行目录。
+
+- **原始问题**　多个进程可能同时从同一SQLite任务恢复。必须证明恢复入口不会让多个进程各自构造Runtime，也不会在缺少权威提交回执时猜测已完成状态。
+- **最小方案**　复用现有Goal lease、`pending_task_commit`和`TaskDriver`恢复门，只并发启动四个独立恢复进程，不改生产逻辑。
+- **消融证据**　四个进程全部正常退出，`build_count`均为0。三个进程返回`paused/goal_lease_busy`，一个进程返回`needs_reconciliation/pending_task_commit_status_mismatch`，没有任何进程重复执行任务。
+- **设计决策**　租约负责互斥，对账门负责阻止无权威回执的猜测。该探针没有把“安全闭锁”伪装成自动恢复成功。
+- **适用边界**　本次证明并发恢复的拒绝和闭锁边界，不证明存在权威Receipt后的自动继续，也不证明Goal JSON与SQLite具备跨文件物理事务。
