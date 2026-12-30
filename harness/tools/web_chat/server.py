@@ -4044,26 +4044,50 @@ class ChatSession:
             return
 
     def _validate_resume_execution_identity(self, execution: Mapping[str, Any]) -> str | None:
-        """Reject a resume when its persisted advisor identity was changed."""
+        """Reject a resume when persisted model identities were changed."""
         persisted_profile = execution.get("prompt_profile")
         persisted_model = str(execution.get("model") or "").strip()
-        # Old Goal projections did not persist a profile. Keep those readable.
-        if persisted_profile is None:
-            return None
-        try:
-            expected = PromptProfile.from_dict(persisted_profile)
-        except (TypeError, ValueError, ProtocolError) as exc:
-            return f"persisted advisor prompt profile is invalid: {type(exc).__name__}"
-        current = self.prompt_profile
-        if not isinstance(current, PromptProfile):
-            return "advisor prompt profile is missing for Goal resume"
-        if current.to_dict() != expected.to_dict():
-            return "advisor prompt profile does not match persisted Goal execution"
-        current_model = str(getattr(self.adapter, "model", "") or "").strip()
-        if not persisted_model or not current_model or persisted_model != current_model:
-            return "advisor model does not match persisted Goal execution"
-        if expected.model_id != current_model:
-            return "advisor prompt profile model does not match current adapter"
+        if persisted_profile is not None:
+            try:
+                expected = PromptProfile.from_dict(persisted_profile)
+            except (TypeError, ValueError, ProtocolError) as exc:
+                return f"persisted advisor prompt profile is invalid: {type(exc).__name__}"
+            current = self.prompt_profile
+            if not isinstance(current, PromptProfile):
+                return "advisor prompt profile is missing for Goal resume"
+            if current.to_dict() != expected.to_dict():
+                return "advisor prompt profile does not match persisted Goal execution"
+            current_model = str(getattr(self.adapter, "model", "") or "").strip()
+            if (not persisted_model or not current_model
+                    or persisted_model != current_model):
+                return "advisor model does not match persisted Goal execution"
+            if expected.model_id != current_model:
+                return "advisor prompt profile model does not match current adapter"
+
+        persisted_engineer_profile = execution.get("engineer_prompt_profile")
+        persisted_engineer_model = str(execution.get("engineer_model") or "").strip()
+        if persisted_engineer_profile is not None or persisted_engineer_model:
+            bundle = self.goal_contract_bundle
+            if bundle is None:
+                return "engineer prompt profile requires Goal contract bundle for resume"
+            try:
+                expected_engineer = PromptProfile.from_dict(
+                    persisted_engineer_profile)
+            except (TypeError, ValueError, ProtocolError) as exc:
+                return ("persisted engineer prompt profile is invalid: "
+                        f"{type(exc).__name__}")
+            bound_engineer = bundle.engineer_envelope.prompt_profile
+            if not isinstance(bound_engineer, PromptProfile):
+                return "engineer prompt profile is missing from Goal contract bundle"
+            if bound_engineer.to_dict() != expected_engineer.to_dict():
+                return "engineer prompt profile does not match persisted Goal execution"
+            if (not persisted_engineer_model
+                    or persisted_engineer_model != expected_engineer.model_id):
+                return "engineer model does not match persisted Goal execution"
+            handoff = bundle.context_handoff
+            target_model = str(getattr(handoff, "target_model_id", "") or "").strip()
+            if target_model and target_model != expected_engineer.model_id:
+                return "engineer prompt profile model does not match ContextHandoff"
         return None
 
     def _start_durable_goal(self, prompt: str, *, resume: bool = False) -> tuple[bool, str]:

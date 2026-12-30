@@ -4897,3 +4897,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用现有`PromptProfile`反序列化和`_start_durable_goal(resume=True)`入口，仅比较持久化profile、当前profile、模型标识和profile模型一致性。缺失或不一致时在创建运行时前闭锁，旧快照没有profile时保持兼容。
 - **消融证据**　新增模型篡改、Prompt profile篡改和旧快照兼容回归，共3项通过，且`GoalController.run_durable`未被调用。
 - **适用边界**　该校验只保证恢复身份连续性，不证明Provider缓存句柄可迁移，也不替代工程师Envelope和ContextHandoff的独立校验。
+
+### 2026-12-31　Goal恢复锁定工程师Prompt profile与目标模型
+
+- **原始问题**　Goal执行快照同时保存工程师Prompt profile和目标模型，但恢复校验此前只覆盖Advisor身份。篡改工程师档案可能让旧Goal使用不同工程师配置继续执行。
+- **复用与最小方案**　复用同一恢复身份校验入口，将持久化工程师profile与`EngineerTaskEnvelope`绑定档案逐字段比较，并校验工程师模型和`ContextHandoff.target_model_id`。不一致时在创建运行时前闭锁，没有工程师profile的旧Goal保持兼容。
+- **消融证据**　新增工程师profile篡改、工程师模型篡改和旧快照兼容回归，均在恢复运行时创建前完成判定。
+- **适用边界**　该校验锁定的是配置连续性，不证明Provider缓存迁移，也不替代Envelope中的工具、路径和Binary Grade校验。

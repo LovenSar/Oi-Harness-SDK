@@ -868,6 +868,49 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_resume_rejects_changed_engineer_prompt_profile(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            profile = self._engineer_profile()
+            bundle = self._bundle(prompt_profile=profile)
+            session.goal_contract_bundle = bundle
+            try:
+                changed = {**profile.to_dict(), "prompt_version": "tampered"}
+                error = session._validate_resume_execution_identity({
+                    "engineer_prompt_profile": changed,
+                    "engineer_model": profile.model_id,
+                })
+                self.assertIn("engineer prompt profile", error)
+            finally:
+                session.close()
+
+    def test_resume_rejects_changed_engineer_model(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            profile = self._engineer_profile()
+            bundle = self._bundle(prompt_profile=profile)
+            session.goal_contract_bundle = bundle
+            try:
+                error = session._validate_resume_execution_identity({
+                    "engineer_prompt_profile": profile.to_dict(),
+                    "engineer_model": "different-engineer-model",
+                })
+                self.assertIn("engineer model", error)
+            finally:
+                session.close()
+
+    def test_resume_keeps_legacy_engineer_identity_without_profile(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                self.assertIsNone(
+                    session._validate_resume_execution_identity({"budget": {}}))
+            finally:
+                session.close()
+
     @staticmethod
     def _advisor_profile(model: str = "deepseek-v4.1-flash-1214") -> PromptProfile:
         profile = get_builtin_prompt_profile("model_prompt.deepseek.structured")
