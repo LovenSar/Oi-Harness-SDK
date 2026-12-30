@@ -4783,3 +4783,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 原始证据：`_temp/real-svip-fable-goal-20261231-010041/summary.json`及同目录五个运行子目录。
 - 结果：5次中4次`completed/verified`，1次为`INCOMPLETE_REASONING`并停止。成功运行均只调用授权`read_file`，拒答分类为`NONE`，没有观察到`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`。
 - 结论：Fable档案在该固定只读任务上的真实完成率为4/5。未把不完整推理重写成拒答，也未把4/5外推成稳定长程成功率。
+
+### 2026-12-31　Fable顾问预算重试配置对照
+
+- 原始问题：前一组Fable复测的`INCOMPLETE_REASONING/ADVISOR_PLAN_INVALID`夹具没有传入有限`advisor_budget.max_attempts`，现有预算内重试因此不会触发。
+- 对照条件：保持任务、模型、Prompt profile和验收标准不变，仅在临时夹具增加`advisor_budget={max_tokens:8192,max_attempts:2}`，连续5次独立运行。
+- 原始证据：`_temp/real-svip-fable-goal-retry-20261231-010443/summary.json`。
+- 结果：5/5成功，5次均为`NONE`，但没有一次实际触发二次规划重试。
+- 结论：该对照只证明预算字段被正确接受并未破坏正常闭环，不能把5/5提升归因于重试，也不能覆盖真实再次触发`INCOMPLETE_REASONING`后的收益。
