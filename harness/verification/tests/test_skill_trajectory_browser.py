@@ -162,3 +162,44 @@ def test_goal_events_reconnect_after_real_browser_network_drop(tmp_path, monkeyp
         server.server_close()
         worker.join(2)
         session.close()
+
+
+def test_goal_event_burst_is_rendered_without_duplicates(tmp_path, monkeypatch):
+    """Verify a real Chromium page renders a bounded burst of Goal events."""
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    model = Script()
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pw.sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=binary, args=["--disable-gpu"])
+            page = browser.new_page(viewport={"width": 1280, "height": 844})
+            page.set_default_timeout(12000)
+            errors = []
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/",
+                      wait_until="domcontentloaded")
+            page.wait_for_timeout(500)
+            count = 24
+            for index in range(count):
+                session.hub.publish(
+                    "goal_recovery_result", ok=False,
+                    error=f"burst-{index:02d}", recovery={"kind": "blocked"})
+            page.wait_for_function(
+                f"document.querySelector('#event-list').textContent.includes('burst-{count - 1:02d}')")
+            events = page.locator("#event-list details.evt")
+            for index in range(count):
+                assert events.filter(has_text=f"burst-{index:02d}").count() == 1
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()
