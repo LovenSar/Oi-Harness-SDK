@@ -738,7 +738,7 @@ class GoalWebContractTests(unittest.TestCase):
         )
         self.assertEqual(
             deepseek.prompt_version,
-            "2",
+            "3",
         )
         self.assertEqual(
             deepseek.model_id,
@@ -748,6 +748,7 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertIn("tool_success、path_allowlist、tool_output_sha256", deepseek_template)
         self.assertIn("verifier:", deepseek_template)
         self.assertIn("禁止自造文件内容证据名", deepseek_template)
+        self.assertIn("宿主明确要求多个互不依赖的步骤时，必须按要求拆分", deepseek_template)
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").task_types,
             ("goal_engineer",),
