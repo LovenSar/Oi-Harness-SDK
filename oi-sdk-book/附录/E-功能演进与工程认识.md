@@ -4164,3 +4164,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增同runtime压缩回归通过，Goal全量`60 passed`，Web恢复与工程师Prompt profile定向`5 passed`，架构检查`7/7`。此前跨beat连续handoff测试仍保持通过，说明没有把所有后续接管错误合并掉。
 - **设计决策**　保留内核对同一runtime和下一beat的区分，暂不把Provider缓存句柄或跨模型KV迁移写入实现。真实SVIP复测尚未证明该修复已完成整条任务，只证明了目标模型运行和原问题边界。
 - **适用边界**　内存标记只覆盖单个GoalController生命周期。进程崩溃后依靠持久化handoff重新确认，不能把该标记当作跨进程恢复凭据。
+
+### 2026-12-30　预置接管合同首次启动进入确认阶段并通过真实SVIP复测
+
+定位　`harness/src/oi_core/goal.py` 的 `_new_state`，真实夹具`_temp/real_svip_durable_handoff_probe_next2.py`及运行目录`_temp/real-durable-handoff-probe-next2-20261230/`。
+
+- **原始问题**　带有预置`ContextHandoff`的首次Goal启动，GoalState阶段为空，`model_started`事件无法自动确认目标模型绑定。即使目标Astra收到接管上下文，持久状态仍可能保持未确认。
+- **最小方案**　复用现有GoalState字段。仅当`GoalContractBundle`包含待接管合同且没有旧快照时，将初始`phase`设为`context_handoff`、`next_action`设为`takeover`，让现有`model_started`确认逻辑接管，不新增状态字段或入口协议。
+- **离线证据**　Goal全量`61 passed`，新增初始阶段回归通过，Web恢复与工程师Prompt profile定向`5 passed`，架构检查`7/7`。
+- **真实SVIP证据**　Astra真实请求的`request_message_count=3`，包含`[COMPACTED CONTEXT]`和接管摘要哈希，最终`handoff_confirmed=true`。同runtime压缩未再次产生待确认合同。任务后续因`budget_exhausted/model_tokens`停止，未形成完整任务成功证据。
+- **设计决策**　确认“目标模型启动并完成接管”与“Goal最终完成”是两个独立验收项。保留预算终止事实，不把本次样本计为完成率成功。
+- **适用边界**　尚未验证多次跨进程恢复、Provider缓存句柄复用和真实工具任务在预算充足时的最终Binary Grade。

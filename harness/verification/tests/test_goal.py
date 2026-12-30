@@ -657,6 +657,17 @@ def test_confirmed_model_start_ignores_compaction_in_same_runtime(
     assert state.handoff_id == handoff.handoff_id
 
 
+def test_pending_handoff_starts_in_takeover_phase(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / "pending-handoff-initial-state.json",
+        _spec(contract_bundle=bundle), _CompactionAdapter(_compact_payload()),
+    )
+    state = controller.load_state()
+    assert state.phase == "context_handoff"
+    assert state.next_action == "takeover"
+
+
 def test_late_model_started_from_replaced_handoff_is_ignored(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(

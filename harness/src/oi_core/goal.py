@@ -837,11 +837,17 @@ class GoalController:
         return ""
 
     def _new_state(self) -> GoalState:
+        pending_handoff = (
+            self.contract_bundle is not None
+            and self.contract_bundle.context_handoff is not None
+        )
         return GoalState(
             status="running",
             goal_id=self.spec.goal_id,
             objective=self.spec.objective,
             acceptance=self.spec.acceptance,
+            phase="context_handoff" if pending_handoff else "",
+            next_action="takeover" if pending_handoff else "",
             intent_hash=self.spec.intent_hash,
             envelope_hash=self.spec.envelope_hash,
             handoff_id=self.spec.handoff_id,
