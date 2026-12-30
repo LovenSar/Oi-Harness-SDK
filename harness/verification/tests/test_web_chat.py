@@ -1319,6 +1319,11 @@ class PageTests(unittest.TestCase):
         self.assertIn('.header-actions > .status:not(.goal-status) { display: none; }', THEME_CSS)
         self.assertNotIn('  .status { display: none; }', THEME_CSS)
 
+    def test_model_roles_can_shrink_on_narrow_statusbar(self):
+        self.assertIn(
+            '.model-roles { flex: 1 1 auto; min-width: 0; overflow: hidden; '
+            'text-overflow: ellipsis; }', THEME_CSS)
+
     def test_page_restores_full_history_without_dropping_raw_parts(self):
         for marker in ("/api/history", "loadFullHistory", "renderHistory",
                        "reasoning_content", "tool_calls", "historyToolCall",

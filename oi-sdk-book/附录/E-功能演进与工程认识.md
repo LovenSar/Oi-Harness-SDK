@@ -3432,3 +3432,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　将选择器收窄为`.header-actions > .status:not(.goal-status)`，继续隐藏非Goal状态，保留Goal状态的现有样式和布局，不新增脚本逻辑。
 - **A/B证据**　A为通用`.status`隐藏规则，静态页面中Goal状态不可见。B为限定选择器，新增回归确认Goal状态不被隐藏。专项测试`1 passed, 116 deselected`，完整页面测试`115 passed, 2 skipped, 4 subtests passed`，`arch_guard.py`通过7/7。
 - **适用边界**　本次只验证CSS规则和页面源码，不代表真实浏览器不同字体、系统缩放、横向溢出或移动端网络行为已经通过验收。
+
+
+### 2026-12-30　窄屏模型角色栏收缩与省略
+
+定位　`harness/tools/web_chat/page_theme.py`的`#statusbar`布局和`harness/verification/tests/test_web_chat.py`页面静态回归。
+
+- **原始问题**　顾问与工程师模型及Prompt profile显示在同一状态栏，原有`.stat`强制不换行，长模型或档案标识可能撑出窄屏横向布局。
+- **最小方案**　仅为`.model-roles`增加`flex: 1 1 auto`、`min-width: 0`、`overflow: hidden`和`text-overflow: ellipsis`，不改变角色数据或事件处理。
+- **A/B证据**　A为无收缩规则，长文本没有明确省略边界。B为本次CSS规则，静态回归确认收缩和省略声明存在。专项测试`2 passed, 116 deselected`，完整页面测试`116 passed, 2 skipped, 4 subtests passed`，`arch_guard.py`通过7/7。代理复核中另观察到一次与本改动无关的Windows BashTool残留进程间歇性失败，本次主运行未复现。
+- **适用边界**　这是CSS源码级验证，不等于真实浏览器Viewport、字体缩放和不同系统渲染已经验收。

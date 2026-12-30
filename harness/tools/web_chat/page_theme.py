@@ -407,6 +407,7 @@ button.expand:hover { text-decoration: underline; }
   color: var(--muted); font: var(--fs-micro)/1.4 var(--mono);
 }
 .stat { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.model-roles { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .stat i { font-style: normal; color: var(--faint); }
 .stat b { color: var(--text); font-weight: 650; }
 .stat em { font-style: normal; color: var(--faint); }
