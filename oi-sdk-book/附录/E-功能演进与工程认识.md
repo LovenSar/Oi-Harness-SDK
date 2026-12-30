@@ -3171,3 +3171,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实结果**　权威Receipt恢复通过，Goal generation从1递增到2。新代次产生真实`run_finished`事件，状态为`completed`，耗时16.37秒，输入Token 2410，输出Token 319，总Token 2729，`usage_complete=true`。Goal终态为`completed`，checkpoint为`3`，证据为`tool_success`。
 - **消融结论**　A为显式适配器夹具，因provider绑定不一致在模型请求前失败。B为环境驱动SVIP装配，真实请求完成。保留生产的provider一致性校验，舍弃错误夹具的显式适配器注入。
 - **适用边界与未验证范围**　本次只证明单工程师、单只读工具、单次恢复在DeepSeek SVIP上的真实新代次闭环，不代表Astra或Fable模型接管、长上下文80%切换、多工程师恢复和跨进程恢复已经通过。实验Prompt profile是临时注册的DeepSeek工程师档案，未作为内置profile提交。
+
+### 2026-12-30　真实SVIP运行中强杀后的跨进程恢复闭锁
+
+定位　`_temp/real-svip-goal-force-kill-20261230-092039/summary.json` 和 `workspace/journal/events.jsonl`
+
+- **实验条件**　父进程启动真实DeepSeek SVIP Goal，使用环境驱动的SVIP会话、单个只读授权文件和临时`goal_engineer` Prompt profile。子进程已写入`model_started`和真实`model_attempt`事件后，由父进程强杀，再由新Web会话打开同一工作区并调用`recover`。
+- **实测结果**　新进程观察到原任务为`needs_reconciliation`，恢复入口返回`ok=true`并递增generation到2，但TaskDriver在新的代次启动前发现`pending_task_start_requires_reconciliation`，没有重复发起模型请求，最终Goal仍为`needs_reconciliation`。原始Journal保留了真实请求的模型、Prompt profile、预算和阶段事件。
+- **设计决策**　保留强杀后的fail-closed行为。进程被杀时不能从“已准备请求”推断模型是否产生了工具副作用，恢复必须等待权威Receipt或人工对账，禁止自动重放造成重复副作用。
+- **消融结论**　A为强杀后直接继续模型请求，会丢失请求与副作用边界。B为当前对账闭锁，重复执行被阻止但任务需要Receipt才能继续。当前选择B，优先保证幂等和证据完整。
+- **适用边界与未验证范围**　本次证明真实模型请求中的跨进程安全阻断，不证明强杀后无需对账即可自动完成。后续需要补测“模型请求已完成且任务提交已落SQLite后强杀”的真实恢复，以及权威Receipt补齐后新代次继续执行的完整链路。
