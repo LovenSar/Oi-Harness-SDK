@@ -3239,3 +3239,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　A为旧共享预算，两个工程师只能收到相同上限。B为独立映射，Bridge直接回归确认两个工程师分别收到111和222 Token，Web Goal回归确认结果和SQLite `per_engineer_limits`一致。相关Web Goal与Subagent测试共158项、63个子测试通过，`arch_guard` 7/7通过。
 - **设计决策**　独立预算属于Goal控制面约束，不能由工程师自行修改。父预算仍是总上限，子预算之和超过父Token余额时Bridge拒绝启动；未提供映射时继续使用原有均分或共享语义。
 - **适用边界与未验证范围**　本次证明预算传递、持久化和拒绝边界，尚未用真实SVIP跑两个不同预算的并行工程师并统计各自耗尽行为，也未把预算字段加入不可变EngineerTaskEnvelope哈希。后续真实实验必须固定同一任务和模型并记录每个Child的Token消耗。
+
+### 2026-12-30　真实SVIP双工程师独立预算验证
+
+定位　`_temp/real-svip-parallel-engineers-child-budget-20261230-100530/summary.json`
+
+- **实验条件**　两个工程师使用同一个DeepSeek SVIP模型、同一父运行和两个不同授权文件，分别配置`max_model_tokens=1111`与`2222`，其余工具、Prompt profile和执行入口一致。
+- **真实结果**　两个Child均产生真实`subagent_dispatched`、`subagent_granted`和模型工具事件。Journal分别记录`max_model_tokens/tokens=1111`和`2222`，实际消耗约995与1003Token，均在自身预算门停止，未共享或覆盖对方预算。
+- **结论与边界**　独立预算已经在真实SVIP调用链生效。本次两个任务都因预算不足以完成后续闭环而`budget_exceeded`，不能计为成功率提升或工具任务完成证据；下一步需要在固定足够预算的真实任务上验证单个Child耗尽不会阻塞其他Child，并记录总Goal预算消耗。
