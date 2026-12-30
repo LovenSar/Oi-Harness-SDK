@@ -775,6 +775,10 @@ class ChatSession:
         self.busy = False
         self.thread: threading.Thread | None = None
         self._closing = False
+        # Keep the session non-idle while an automatic context handoff swaps
+        # the worker thread.  This closes the old-thread/new-thread gap where
+        # an observer could call close() after seeing busy=False.
+        self._handoff_transitioning = False
         # The kernel checks this at every turn/tool boundary. A fresh event is
         # created per run so a previous stop cannot cancel the next message.
         self.cancel_event = threading.Event()
@@ -3515,7 +3519,8 @@ class ChatSession:
         if self.store is None:
             return False, "journal disabled"
         with self.lock:
-            if self._closing or self.busy or self._goal is None:
+            if (self._closing or (self.busy and not self._handoff_transitioning)
+                    or self._goal is None):
                 return False, "run could not start"
             svip_guard = self._publish_goal_svip_blocked()
             if svip_guard is not None:
@@ -3617,15 +3622,26 @@ class ChatSession:
                         parent_run_id, self.subagent_bridge)
                 with self.lock:
                     self._restore_runtime_tool_specs()
-                    self.busy = False
                     self._run_started = 0.0
                     self._active_runtime_adapter = None
                     self.active_run_id = ""
-                    self._publish_goal_state()
+                    if auto_handoff:
+                        self._handoff_transitioning = True
+                        # Keep busy=True until _start_durable_goal has
+                        # installed the continuation thread.
+                        self._publish_goal_state()
+                    else:
+                        self.busy = False
+                        self._publish_goal_state()
                 if auto_handoff:
                     self._resume_context_handoff(
                         "继续当前Goal接管闭环。只执行已授权的下一步并返回证据。"
                     )
+                    with self.lock:
+                        if self.thread is threading.current_thread():
+                            self.busy = False
+                        self._handoff_transitioning = False
+                        self._publish_goal_state()
 
         with self.lock:
             if self._closing:
