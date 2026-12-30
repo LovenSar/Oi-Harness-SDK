@@ -3968,6 +3968,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　新运行必须有明确预算证据，不能自动把未知历史用量归零。该分支不绕过拒答、工具未知副作用或工程师权限检查。
 - **适用边界**　当前只验证控制面契约和离线状态转换，真实工具强杀后的显式预算确认续跑仍需模型稳定触发工具并进行五次重复验证。
 
+### 2026-12-30　预算确认后的强杀恢复完成五次真实SVIP复测
+
+定位　`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`、`170038/summary.json`、`170108/summary.json`、`170127/summary.json`和`170145/summary.json`。
+
+- **原始问题**　上一条修复后的真实成功只有一次，不能把一次运行写成恢复稳定性结论。
+- **消融条件**　五次运行固定同一授权文件、同一强杀时机、同一`deepseek-v4.1-flash-1214`、同一12000 Token有限预算、同一人工只读工具回执和`budget_confirmed=true`。唯一变量是独立运行目录和Provider请求实例。
+- **真实证据**　五次均满足`child_ready=true`、`killed=true`、人工对账成功、`budget_reconfirmed=true`，每次均再次发起授权`read_file`，最终`goal.status=completed`、`phase=done`、`reason=verified`，每次事件中均有两次工具调用。通过率为5/5。
+- **设计决策**　保留“未知工具结果先对账、缺失预算快照先显式确认、确认后加载持久化Goal快照再启动新代次”的顺序，不自动猜测副作用或历史Token。
+- **适用边界**　这五次只证明该单一授权夹具的恢复闭环，不能外推到写工具、网络中断、多工程师批次、Provider缓存迁移或多机文件系统。
+
 ### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
 
 定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
