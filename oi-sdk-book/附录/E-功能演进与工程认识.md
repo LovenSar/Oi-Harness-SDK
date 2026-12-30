@@ -3983,7 +3983,7 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 定位　当前复测目录`_temp/real-durable-handoff-v12/journal/events.jsonl`和`goal-state.json`。
 
 - **原始问题**　已有一次真实DeepSeek→Astra接管成功记录，但单次证据不足以证明源模型在窗口压力下稳定停下并交给目标模型。
-- **真实证据**　本次同口径复测真实触发多次`context_compacted`，源模型继续重复`read_file`工具调用，未形成新的目标模型运行，最终出现`budget_exceeded`，Goal落为`failed/adapter_error`。事件账本记录了模型请求、压缩、工具调用和预算终态，不能把该样本计入接管成功。
+- **真实证据**　复用固定目录的本次运行确实记录了多次`context_compacted`，源模型继续重复`read_file`工具调用，未形成新的目标模型运行，最终出现`budget_exceeded`，Goal落为`failed/adapter_error`。由于夹具复用了既有`session_id`和工作目录，这个样本不能作为独立重复统计。随后用全新会话和目录复测，Provider在首个请求以`length`错误结束，也没有形成接管，因此当前仍没有新的接管成功样本。
 - **新增认识**　“已生成handoff”与“目标模型已接管并完成”是两个独立条件。源模型在压缩后仍继续运行时，需要单独验证停止信号、代次切换和预算消耗的先后关系。
 - **设计决策**　本条只记录失败证据，不通过改写Prompt、拆题或切换模型绕过Provider或预算边界。下一步应先用离线夹具定位handoff停止/恢复的确定性状态转换，再做真实SVIP重复验证。
 - **适用边界**　该样本是单次真实复测，不能推出所有接管都会失败；当前也没有新的生产修复，旧的单次成功证据仍只能作为控制链已具备的事实。
