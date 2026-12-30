@@ -4125,3 +4125,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复核方法**　固定既有真实SVIP批次的原始SQLite事实，在当前源码上重新计算`aggregate_grade`，不修改数据库、不使用历史自评分。
 - **真实证据**　批次状态为`completed`，5个子任务均为`completed`和`accepted`，聚合摘要的`child_count=5`、`accepted_count=5`，包含5个task_id、5个Rubric哈希、5组子任务绑定和`tool_success`证据引用。
 - **边界**　本次是对真实原始批次的确定性回放验证，不是新的模型请求样本。随后尝试的新SVIP计划在顾问阶段返回`plan_ok=false`，未形成批次，不能作为聚合功能失败或成功率样本。
+
+### 2026-12-30　真实SVIP上下文接管复测仍未形成目标模型运行
+
+定位　复用夹具`_temp/real_svip_durable_handoff_profile_1726.py`，运行目录`_temp/real-durable-handoff-profile-1726/`的Goal Journal和事件投影。
+
+- **真实证据**　请求成功启动并落下`sparse_projection`接管合同，`handoff_confirmed=true`，摘要文本和哈希均持久化。但本次在`budget_exhausted/model_tokens`终止，事件中没有新的`model_started`，没有观察到目标Astra适配器运行，也没有`context_compacted`控制事件。
+- **新增认识**　已持久化handoff合同不等于达到自动切换边界。当前夹具在预算耗尽前未跨过可触发接管的运行时事件，不能把它写成DeepSeek→Astra接管成功或失败率样本。
+- **设计决策**　保留当前失败边界，不通过改写任务、伪造压缩事件或提高预算把样本包装成成功。下一步需要让真实运行先产生可观察的`context_compacted`事件，再验证旧模型停止、目标模型启动和Goal继续完成三个条件。
+- **适用边界**　本样本只证明接管合同的真实持久化和预算终止可观察，不能证明Provider缓存迁移或自动跨模型接管。
