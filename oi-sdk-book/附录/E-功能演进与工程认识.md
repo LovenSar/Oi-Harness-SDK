@@ -3908,3 +3908,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　四个进程全部正常退出，`build_count`均为0。三个进程返回`paused/goal_lease_busy`，一个进程返回`needs_reconciliation/pending_task_commit_status_mismatch`，没有任何进程重复执行任务。
 - **设计决策**　租约负责互斥，对账门负责阻止无权威回执的猜测。该探针没有把“安全闭锁”伪装成自动恢复成功。
 - **适用边界**　本次证明并发恢复的拒绝和闭锁边界，不证明存在权威Receipt后的自动继续，也不证明Goal JSON与SQLite具备跨文件物理事务。
+
+### 2026-12-30　Web模型终态前端安全分类投影
+
+定位　`harness/tools/web_chat/page.py`的模型终态事件处理和`harness/verification/tests/test_web_chat.py`的页面事件夹具。
+
+- **原始问题**　后端已分别发布`model_refusal`、`provider_content_filter`和`incomplete_reasoning`，但前端事件摘要统一显示为“stopped”，容易把正确拒答、Provider过滤和思考不完整误看成同一种失败。
+- **最小方案**　只在前端安全投影层增加三类固定文案，保留原事件kind、classification和既有停止语义，不新增重试、改写或模型切换。
+- **消融证据**　页面夹具同时注入四类终态，定向测试通过。事件列表分别出现`refusal recorded`、`provider filter recorded`、`incomplete reasoning recorded`和`action required`，状态仍保持停止或需要人工处理。
+- **设计决策**　分类语义由后端决定，前端只负责可见性投影，避免前端自行推断安全边界。
+- **适用边界**　只验证页面事件文本和状态栏，不替代真实Provider返回分类，也不改变拒答分支的安全路由。

@@ -800,6 +800,18 @@ class PageScriptTests(unittest.TestCase):
   if (new Set(classifications).size !== outcomes.length) {
     throw new Error('raw model outcome classifications were not distinct');
   }
+  const labels = [
+    'refusal recorded', 'provider filter recorded',
+    'incomplete reasoning recorded', 'action required'
+  ];
+  for (const label of labels) {
+    if (!eventsPane.textContent.includes(label)) {
+      throw new Error('model outcome label was not visible: ' + label);
+    }
+  }
+  if (statusEl.textContent !== 'model error · action required') {
+    throw new Error('model error status was not preserved');
+  }
   const unknown = rows.find((row) => row.textContent.includes('unknown_model_outcome'));
   if (!unknown || unknown.classList.contains('error')) {
     throw new Error('unknown model outcome was incorrectly classified as an error');

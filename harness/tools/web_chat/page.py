@@ -2370,12 +2370,17 @@ function onEvent(event) {
   else if (['model_refusal', 'provider_content_filter',
             'incomplete_reasoning', 'model_error'].includes(kind)) {
     clearModelWait();
-    const status = kind === 'model_error'
-      ? 'model error · action required'
-      : 'model stopped · ' + kind.replace(/_/g, ' ');
+    const outcomeLabels = {
+      model_refusal: ['model refused · stop and review', 'refusal recorded'],
+      provider_content_filter: ['provider filtered · stop and review',
+        'provider filter recorded'],
+      incomplete_reasoning: ['reasoning incomplete · inspect and resume',
+        'incomplete reasoning recorded'],
+      model_error: ['model error · action required', 'action required']
+    };
+    const [status, eventLabel] = outcomeLabels[kind];
     statusEl.textContent = status;
-    addEvent(kind, kind === 'model_error' ? 'action required' : 'stopped',
-             data, data.ts);
+    addEvent(kind, eventLabel, data, data.ts);
   }
   else if (kind === 'provider_changed') {
     const providerId = String(data.provider || '');
