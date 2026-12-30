@@ -3069,6 +3069,173 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_reconcile_explicitly_rearms_pending_task_without_starting_model(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("manual-goal-reconcile", self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                task_id = bundle.engineer_envelope.task_id
+                checkpoint = "cp-reconcile"
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="needs_reconciliation",
+                    checkpoint_ref=checkpoint)
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile",
+                    reason="runtime_start_intent",
+                    intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash,
+                    handoff_id=bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    pending_task_start={
+                        "task_id": task_id, "generation": 1,
+                        "checkpoint_ref": checkpoint,
+                        "reason": "runtime_start_intent",
+                    },
+                )
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "runtime_start_intent",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "needs_reconciliation",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                }
+                with patch.object(session, "_start_durable_goal",
+                                  side_effect=AssertionError("model must not start")):
+                    result = session.goal_action({
+                        "action": "continue_after_reconciliation",
+                        "confirmed": True, "evidence": "operator confirmed read-only result",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["ready_for_recovery"])
+                self.assertEqual(result["goal"]["status"], "paused")
+                self.assertEqual(result["goal"]["next_action"], "recover")
+                task = session.store.get_task(task_id)
+                self.assertEqual(task["status"], "queued")
+                restored = GoalState.from_dict(json.loads(
+                    (session.journal_dir / "goal-state.json").read_text(encoding="utf-8")))
+                self.assertIsNone(restored.pending_task_start)
+                self.assertTrue(any(
+                    item.startswith("manual_reconciliation:")
+                    for item in restored.evidence_refs))
+            finally:
+                session.close()
+
+    def test_goal_reconcile_accepts_queued_task_after_tool_reconcile(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("manual-goal-reconcile", self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                task_id = bundle.engineer_envelope.task_id
+                checkpoint = "cp-reconcile"
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="queued",
+                    checkpoint_ref=checkpoint)
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile",
+                    reason="runtime_start_intent",
+                    intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash,
+                    handoff_id=bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    pending_task_start={
+                        "task_id": task_id, "generation": 1,
+                        "checkpoint_ref": checkpoint,
+                        "reason": "runtime_start_intent",
+                    },
+                )
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation", "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "runtime_start_intent",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "queued",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                }
+                with patch.object(session, "_start_durable_goal",
+                                  side_effect=AssertionError("model must not start")):
+                    result = session.goal_action({
+                        "action": "continue_after_reconciliation",
+                        "confirmed": True, "evidence": "operator confirmed read-only result",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["ready_for_recovery"])
+                self.assertEqual(result["goal"]["status"], "paused")
+                self.assertEqual(result["goal"]["next_action"], "recover")
+                task = session.store.get_task(task_id)
+                self.assertEqual(task["status"], "queued")
+                restored = GoalState.from_dict(json.loads(
+                    (session.journal_dir / "goal-state.json").read_text(encoding="utf-8")))
+                self.assertIsNone(restored.pending_task_start)
+                self.assertTrue(any(
+                    item.startswith("manual_reconciliation:")
+                    for item in restored.evidence_refs))
+            finally:
+                session.close()
+
+    def test_goal_reconcile_requires_confirmation_and_evidence(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("manual-goal-reconcile-validation",
+                                  self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1,
+                    "contract_bound": True,
+                    "status": "needs_reconciliation",
+                }
+                missing = session.goal_action({
+                    "action": "continue_after_reconciliation", "confirmed": True,
+                })
+                self.assertFalse(missing["ok"])
+                self.assertEqual(missing["error_code"],
+                                 "reconciliation_evidence_required")
+                unconfirmed = session.goal_action({
+                    "action": "continue_after_reconciliation",
+                    "evidence": "operator confirmed read-only result",
+                })
+                self.assertFalse(unconfirmed["ok"])
+                self.assertEqual(unconfirmed["error_code"],
+                                 "reconciliation_confirmation_required")
+            finally:
+                session.close()
+
     def test_new_session_reconciles_stale_web_goal_projection_from_durable_state(self):
         with TemporaryDirectory() as tmp:
             workspace = Path(tmp)

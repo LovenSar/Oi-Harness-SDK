@@ -24,6 +24,7 @@ Routes:
 from __future__ import annotations
 
 import ipaddress
+import hashlib
 import inspect
 import json
 import logging
@@ -49,7 +50,7 @@ from oi_core.context_handoff import ContextHandoff
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import (
-    GoalContractBundle, GoalContractBundleSet, GoalController, GoalSpec,
+    GoalContractBundle, GoalContractBundleSet, GoalController, GoalSpec, GoalState,
     _MAX_EVIDENCE_REF_LENGTH,
 )
 from oi_core.orchestration import AdvisorPlanService
@@ -3743,6 +3744,155 @@ class ChatSession:
         self._publish_goal_recovery_result(result)
         return result
 
+    def _goal_continue_after_reconciliation(
+            self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Arm one reconciled Goal for an explicit, later recovery run.
+
+        Tool-level reconciliation is deliberately insufficient to resume a
+        Goal.  This action requires the pending task-start binding, an empty
+        unknown-operation set, and an explicit human confirmation.  It only
+        moves the task back to ``queued`` and leaves model execution to a
+        subsequent ``recover`` action.
+        """
+        blocked = self._contract_bundle_missing_error()
+        if blocked is not None:
+            return blocked
+        if payload.get("confirmed") is not True:
+            return self._goal_error(
+                "confirmed=true is required", "reconciliation_confirmation_required")
+        evidence = str(payload.get("evidence") or "").strip()
+        if not evidence:
+            return self._goal_error(
+                "non-empty evidence is required", "reconciliation_evidence_required")
+        with self.lock:
+            goal = self._goal_copy_locked()
+            bundle = self.goal_contract_bundle
+        if not isinstance(goal, dict) or not isinstance(bundle, GoalContractBundle):
+            return self._goal_error("Goal contract bundle is required",
+                                    "contract_bundle_required")
+        if goal.get("status") != "needs_reconciliation":
+            return self._goal_error(
+                "Goal is not waiting for reconciliation", "invalid_goal_state")
+        try:
+            raw = json.loads(
+                (self.journal_dir / "goal-state.json").read_text(encoding="utf-8"))
+            state = GoalState.from_dict(raw)
+        except (OSError, TypeError, ValueError) as exc:
+            return self._goal_error(
+                f"Goal state is unavailable: {type(exc).__name__}",
+                "goal_state_unavailable")
+        pending = state.pending_task_start
+        envelope = bundle.engineer_envelope
+        task_id = str(goal.get("task_id") or pending.get("task_id")
+                      if isinstance(pending, Mapping) else "").strip()
+        if not task_id:
+            task_id = envelope.task_id
+        generation = pending.get("generation") if isinstance(pending, Mapping) else None
+        if type(generation) is not int:
+            generation = goal.get("task_generation")
+        if (not isinstance(pending, Mapping)
+                or pending.get("task_id") != task_id
+                or pending.get("generation") != generation
+                or task_id != envelope.task_id
+                or generation != envelope.generation
+                or state.goal_id != goal.get("goal_id")
+                or state.intent_hash != bundle.intent_hash
+                or state.envelope_hash != bundle.envelope_hash
+                or state.handoff_id != bundle.handoff_id):
+            return self._goal_error(
+                "pending task binding does not match the Goal contract",
+                "reconciliation_binding_mismatch")
+        try:
+            task = self.store.get_task(task_id)
+            operations = self.store.list_reconciliation_operations(self.session_id)
+            batches = self._engineer_batches_projection(fail_closed=True)
+        except Exception as exc:
+            return self._goal_error(
+                f"reconciliation metadata unavailable: {type(exc).__name__}",
+                "reconciliation_metadata_unavailable")
+        if not isinstance(task, Mapping) or (
+                task.get("status") not in {"needs_reconciliation", "queued"}
+                or task.get("generation") != generation):
+            return self._goal_error(
+                "task is not conditionally reconcilable", "reconciliation_task_mismatch")
+        if operations:
+            return self._goal_error(
+                "unknown tool operations remain", "reconciliation_operations_pending")
+        if any(
+                isinstance(batch, Mapping)
+                and (batch.get("status") == "recovery_required"
+                     or any(isinstance(child, Mapping)
+                            and child.get("status") in {
+                                "needs_reconciliation", "timed_out", "killed",
+                            }
+                            for child in (batch.get("children") or ())))
+                for batch in batches):
+            return self._goal_error(
+                "engineer batch recovery is still required",
+                "engineer_batch_recovery_required")
+        state.status = "paused"
+        state.phase = "recovery"
+        state.next_action = "recover"
+        state.reason = "manual_reconciliation_confirmed"
+        state.revision += 1
+        marker = "manual_reconciliation:" + hashlib.sha256(
+            evidence.encode("utf-8")).hexdigest()
+        state.evidence_refs = tuple(sorted(set(state.evidence_refs + (marker,))))
+        state.pending_task_start = None
+        commit = getattr(self.store, "commit_task_turn_with_goal_snapshot", None)
+        if not callable(commit):
+            return self._goal_error(
+                "conditional Goal snapshot commit is unavailable",
+                "reconciliation_commit_unavailable")
+        try:
+            committed = commit(
+                task_id, generation, "queued", pending["checkpoint_ref"],
+                state.to_dict(),
+            )
+        except Exception as exc:
+            return self._goal_error(
+                f"reconciliation commit failed: {type(exc).__name__}",
+                "reconciliation_commit_failed")
+        if not committed:
+            return self._goal_error(
+                "task generation changed during reconciliation",
+                "reconciliation_commit_conflict")
+        controller = GoalController(
+            self.journal_dir / "goal-state.json",
+            GoalSpec(goal_id=goal.get("goal_id"), objective=goal.get("objective"),
+                     acceptance=goal.get("acceptance"), contract_bundle=bundle),
+            self._goal_adapter or WebGoalTaskAdapter(
+                self, goal_id=goal.get("goal_id"), prompt=goal.get("objective"),
+                contract_bundle=bundle),
+            cancel_event=self.cancel_event,
+        )
+        controller._state = state
+        try:
+            controller._write_state()
+        except Exception:
+            return self._goal_error(
+                "Goal projection write failed after conditional commit",
+                "reconciliation_projection_failed")
+        with self.lock:
+            if self._goal is not None:
+                for field in ("status", "phase", "next_action", "reason",
+                              "evidence_refs", "task_id", "task_generation",
+                              "task_status"):
+                    if field == "task_status":
+                        self._goal[field] = "queued"
+                    elif hasattr(state, field):
+                        self._goal[field] = getattr(state, field)
+                self._goal["status"] = "paused"
+                self._goal["can_resume"] = True
+                self._persist_goal_locked()
+        result = self._goal_result(
+            True, ready_for_recovery=True, reconciled=True,
+            recovery={"kind": "manual_goal_reconciliation", "status": "paused"},
+        )
+        self._publish_goal_state()
+        self._publish_goal_recovery_result(result)
+        return result
+
     def _goal_recover(self, payload: dict[str, Any]) -> dict[str, Any]:
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
@@ -3953,9 +4103,11 @@ class ChatSession:
             return self._goal_control(action, body)
         if action == "recover":
             return self._goal_recover(body)
+        if action in {"continue_after_reconciliation", "reconcile_goal"}:
+            return self._goal_continue_after_reconciliation(body)
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be plan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/stop",
+        return self._goal_error("action must be plan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/continue_after_reconciliation/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,

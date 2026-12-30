@@ -3210,3 +3210,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实测结果**　工具对账成功，SQLite将该调用改为`completed`并记录`human_reconciliation=true`、原始unknown结果和人工证据。Goal恢复没有把任务直接判定为完成，仍因`pending_task_start_requires_reconciliation`停在`needs_reconciliation`，没有自动重放模型或工具。
 - **设计决策**　工具调用对账和Goal任务对账保持两道门。人工确认某个工具结果不等于确认整个Goal闭环已完成，不能直接清除任务启动意图或生成成功Grade。
 - **适用边界与未验证范围**　本次证明人工证据能安全修正工具账，但尚未实现人工确认后的Goal级继续执行入口。后续若要支持继续，必须新增绑定任务、代次、Envelope和验收证据的确定性操作，不能由普通`reconcile_session`隐式放行。
+
+### 2026-12-30　显式Goal级人工对账后继续入口
+
+定位　`harness/tools/web_chat/server.py` 的 `_goal_continue_after_reconciliation` 与 `harness/verification/tests/test_web_chat_goal_svip.py` 的显式继续回归
+
+- **原始问题**　工具级 `reconcile_session` 可以把未知工具调用改为人工确认的结果，但不能说明整个Goal已经安全完成。原有Goal仍停在`needs_reconciliation`，普通`recover`不能清除任务启动意图，也没有一个显式的Goal级继续动作。
+- **复用与最小方案**　复用现有Goal合同、EngineerEnvelope、`GoalState`、SQLite条件写入、工程师批次投影和事件发布。新增`continue_after_reconciliation`动作，只接受`confirmed=true`和非空人工证据，核对Goal、任务、代次、Intent/Envelope/Handoff哈希、未知操作集合和工程师批次恢复门。通过后只把任务条件写回`queued`、Goal置为`paused/recover`并清除待启动标记，模型执行必须由后续显式`recover`触发。
+- **消融证据**　A为普通工具对账后直接调用`recover`，真实SVIP记录显示Goal仍因`pending_task_start_requires_reconciliation`保持闭锁，没有重复模型或工具执行。B为显式继续入口，离线覆盖了`needs_reconciliation`任务和工具对账后已为`queued`任务两条路径，均要求绑定证据且不启动模型；Web Goal测试135项、Goal持久化109项和`arch_guard` 7/7通过。
+- **真实SVIP边界**　`_temp/real-svip-goal-force-kill-20261230-094136/summary.json` 证明真实DeepSeek工具强杀、unknown操作、人工工具对账均被记录，但由于强杀后的Goal启动意图投影缺失，显式继续返回`reconciliation_task_mismatch`。该拒绝是安全结果，不能从任务或工具结果猜测缺失的Goal绑定。尚未证明真实SVIP在保留完整`pending_task_start`的条件下执行显式继续后的下一次模型请求。
+- **工程边界**　SQLite条件提交和JSON投影仍是两个文件系统边界，不宣称跨文件物理原子事务；未知工具操作、批次恢复阻塞、代次或哈希不一致时继续保持fail-closed。
