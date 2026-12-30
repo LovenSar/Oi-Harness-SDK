@@ -4890,3 +4890,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用`_bound_engineer_envelope`现有解析入口，仅把带Goal身份标识但缺少`report_schema`的请求改为fail-closed。没有Goal身份标识的普通legacy subagent仍保持兼容。
 - **消融证据**　新增回归验证Goal身份标识缺Envelope时在worker创建前抛出`ValueError`，普通legacy engineer仍可解析为空Envelope并继续原路径。异步子代理回归为`31 passed, 12 subtests`。
 - **适用边界**　该修复阻断的是不完整内部工程师请求，不替代完整Envelope中的工具和路径执行校验，也不证明模型一定遵守授权范围；真实SVIP越权拒绝仍需单独验证。
+
+### 2026-12-31　Goal恢复校验顾问模型与Prompt profile连续性
+
+- **原始问题**　Goal执行快照已经保存顾问模型和Prompt profile，但恢复入口只校验Goal合同哈希。新进程若使用不同模型或Prompt版本，可能接管原Goal。
+- **复用与最小方案**　复用现有`PromptProfile`反序列化和`_start_durable_goal(resume=True)`入口，仅比较持久化profile、当前profile、模型标识和profile模型一致性。缺失或不一致时在创建运行时前闭锁，旧快照没有profile时保持兼容。
+- **消融证据**　新增模型篡改、Prompt profile篡改和旧快照兼容回归，共3项通过，且`GoalController.run_durable`未被调用。
+- **适用边界**　该校验只保证恢复身份连续性，不证明Provider缓存句柄可迁移，也不替代工程师Envelope和ContextHandoff的独立校验。

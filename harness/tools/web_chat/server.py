@@ -4043,6 +4043,29 @@ class ChatSession:
         except (OSError, TypeError, ValueError, KeyError):
             return
 
+    def _validate_resume_execution_identity(self, execution: Mapping[str, Any]) -> str | None:
+        """Reject a resume when its persisted advisor identity was changed."""
+        persisted_profile = execution.get("prompt_profile")
+        persisted_model = str(execution.get("model") or "").strip()
+        # Old Goal projections did not persist a profile. Keep those readable.
+        if persisted_profile is None:
+            return None
+        try:
+            expected = PromptProfile.from_dict(persisted_profile)
+        except (TypeError, ValueError, ProtocolError) as exc:
+            return f"persisted advisor prompt profile is invalid: {type(exc).__name__}"
+        current = self.prompt_profile
+        if not isinstance(current, PromptProfile):
+            return "advisor prompt profile is missing for Goal resume"
+        if current.to_dict() != expected.to_dict():
+            return "advisor prompt profile does not match persisted Goal execution"
+        current_model = str(getattr(self.adapter, "model", "") or "").strip()
+        if not persisted_model or not current_model or persisted_model != current_model:
+            return "advisor model does not match persisted Goal execution"
+        if expected.model_id != current_model:
+            return "advisor prompt profile model does not match current adapter"
+        return None
+
     def _start_durable_goal(self, prompt: str, *, resume: bool = False) -> tuple[bool, str]:
         """Start one Goal through the shared durable runner on a worker thread."""
         if self.store is None:
@@ -4058,6 +4081,10 @@ class ChatSession:
                 self._rebind_persisted_handoff_locked()
             goal = self._goal_copy_locked()
             execution = goal.get("execution") or {}
+            if resume and isinstance(execution, Mapping):
+                identity_error = self._validate_resume_execution_identity(execution)
+                if identity_error is not None:
+                    return False, identity_error
             budget = execution.get("budget") if isinstance(execution, dict) else {}
             if not isinstance(budget, dict):
                 budget = {}

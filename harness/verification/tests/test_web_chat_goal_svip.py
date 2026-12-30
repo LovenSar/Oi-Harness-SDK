@@ -3348,6 +3348,70 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_resume_rejects_changed_advisor_prompt_profile_without_runtime(self):
+        profile = self._advisor_profile("deepseek-v4.1-flash-1214")
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor(), prompt_profile=profile)
+            try:
+                session._goal = {
+                    "goal_id": "resume-profile",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "status": "needs_reconciliation", "phase": "recovery",
+                    "generation": 1, "contract_bound": False,
+                    "execution": {
+                        "model": profile.model_id,
+                        "prompt_profile": {
+                            **profile.to_dict(), "prompt_version": "tampered",
+                        },
+                        "budget": {},
+                    },
+                }
+                with patch("harness.tools.web_chat.server.GoalController.run_durable") as run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                self.assertFalse(accepted)
+                self.assertIn("prompt profile", error)
+                run.assert_not_called()
+            finally:
+                session.close()
+
+    def test_goal_resume_rejects_changed_advisor_model_without_runtime(self):
+        profile = self._advisor_profile("deepseek-v4.1-flash-1214")
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor(), prompt_profile=profile)
+            try:
+                session._goal = {
+                    "goal_id": "resume-model",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "status": "needs_reconciliation", "phase": "recovery",
+                    "generation": 1, "contract_bound": False,
+                    "execution": {
+                        "model": "different-model",
+                        "prompt_profile": profile.to_dict(), "budget": {},
+                    },
+                }
+                with patch("harness.tools.web_chat.server.GoalController.run_durable") as run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                self.assertFalse(accepted)
+                self.assertIn("model", error)
+                run.assert_not_called()
+            finally:
+                session.close()
+
+    def test_goal_resume_keeps_legacy_execution_without_prompt_profile_readable(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                self.assertIsNone(session._validate_resume_execution_identity({
+                    "model": "legacy-model", "budget": {},
+                }))
+            finally:
+                session.close()
+
     def test_web_goal_runtime_usage_over_budget_stops_before_next_beat(self):
         with TemporaryDirectory() as tmp:
             model = _FakeModel(input_tokens=100, output_tokens=100)
