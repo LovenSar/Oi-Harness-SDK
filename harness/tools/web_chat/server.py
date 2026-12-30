@@ -2839,8 +2839,7 @@ class ChatSession:
         if self.store is None:
             return False
         with self.lock:
-            if (not self.busy
-                    or str(self.active_run_id or "").strip() != parent_run_id):
+            if self._closing:
                 return False
         if self.subagent_bridge is not bridge:
             return False
@@ -2853,6 +2852,38 @@ class ChatSession:
         except Exception:
             return False
         return dispatcher_parent_run_id == parent_run_id
+
+    def _has_live_engineer_batch(self, parent_run_id: str) -> bool:
+        """Keep the parent bridge alive while a durable child batch is running."""
+        if self.store is None or not parent_run_id:
+            return False
+        try:
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            # Do not cancel a child merely because its durable status cannot
+            # be read during parent shutdown.  close() remains the explicit
+            # escape hatch for a permanently unavailable ledger.
+            with self._engineer_batch_monitor_lock:
+                return any(
+                    owner == parent_run_id
+                    for owner in self._engineer_batch_monitor_parent_runs.values()
+                )
+        return any(
+            isinstance(batch, Mapping)
+            and str(batch.get("parent_run_id") or "") == parent_run_id
+            and str(batch.get("status") or "") in {"starting", "running"}
+            for batch in batches
+        )
+
+    def _finish_engineer_batch_parent_if_idle(self, parent_run_id: str,
+                                              bridge: Any) -> None:
+        """Release a retained parent bridge after all its child batches settle."""
+        if self._has_live_engineer_batch(parent_run_id):
+            return
+        try:
+            bridge.finish_run()
+        except Exception:
+            pass
 
     def _poll_engineer_batch(self, batch_id: str, parent_run_id: str,
                              futures: tuple[Any, ...],
@@ -2883,8 +2914,10 @@ class ChatSession:
                 except Exception:
                     continue
                 if batch is None or batch.get("session_id") != self.session_id:
+                    self._finish_engineer_batch_parent_if_idle(parent_run_id, bridge)
                     return
                 if str(batch.get("status") or "") in terminal_statuses:
+                    self._finish_engineer_batch_parent_if_idle(parent_run_id, bridge)
                     return
 
                 result_method = getattr(bridge, "result", None)
@@ -2949,6 +2982,7 @@ class ChatSession:
                 except Exception:
                     continue
                 if current is None or str(current.get("status") or "") in terminal_statuses:
+                    self._finish_engineer_batch_parent_if_idle(parent_run_id, bridge)
                     return
         finally:
             with self._engineer_batch_monitor_lock:
@@ -3414,15 +3448,20 @@ class ChatSession:
                 })
             finally:
                 parent_run_id = str(self.active_run_id or "").strip()
-                self._stop_engineer_batch_monitors(parent_run_id)
-                try:
-                    self.subagent_bridge.finish_run()
-                except Exception:
-                    pass
+                keep_engineer_batch = self._has_live_engineer_batch(parent_run_id)
+                if not keep_engineer_batch:
+                    self._stop_engineer_batch_monitors(parent_run_id)
+                    try:
+                        self.subagent_bridge.finish_run()
+                    except Exception:
+                        pass
                 try:
                     self._auto_reconcile_engineer_batches(parent_run_id)
                 except Exception:
                     pass
+                if keep_engineer_batch:
+                    self._finish_engineer_batch_parent_if_idle(
+                        parent_run_id, self.subagent_bridge)
                 with self.lock:
                     self._restore_runtime_tool_specs()
                     self.busy = False
@@ -5526,6 +5565,10 @@ class ChatSession:
                 )
                 return False
         self._stop_engineer_batch_monitors()
+        try:
+            self.subagent_bridge.finish_run()
+        except Exception:
+            pass
         handler = self._log_handler
         if handler is not None:
             for name in ("oi_core", "harness.tools.web_chat"):

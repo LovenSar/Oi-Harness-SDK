@@ -5096,6 +5096,20 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_monitor_survives_parent_goal_idle(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                bridge = _ReconcileBridge(parent_run_id="parent-run")
+                session.subagent_bridge = bridge
+                session.busy = False
+                session.active_run_id = ""
+                self.assertTrue(
+                    session._engineer_batch_monitor_ready("parent-run", bridge))
+            finally:
+                session.close()
+
     def test_engineer_batch_monitor_retries_failed_reconcile_without_reconsuming_result(self):
         """单 bundle、单 done child：对账失败须重试，result 只能消费一次。"""
         with TemporaryDirectory() as tmp:

@@ -3284,3 +3284,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　A为旧模板，真实正式入口中一个Child虽有accepted Grade但因无关SHA-256推理进入`needs_reconciliation`。B为版本2模板，离线相关回归187项/75个子测试通过，真实重跑中两个Child都完成，两个Grade均为`accepted`，两个Receipt和终止标记均存在。
 - **适用边界与未验证范围**　本次只证明固定只读双步骤任务的输出收敛改善，不代表所有工程任务都应限制推理长度，也未证明其他模型的同一模板收益。跨模型比较仍需记录各自Prompt profile版本和哈希。
 
+### 2026-12-30　正式工程师批次的父Goal保活
+
+定位　`harness/tools/web_chat/server.py` 的工程师批次monitor、父Goal收尾和`test_engineer_batch_monitor_survives_parent_goal_idle`
+
+- **原始问题**　`start_engineer_batch`返回后父Goal可能先完成。父线程原有的统一`finish_run()`会取消仍在运行的工程师，导致已有工具证据的Child被标为`cancelled`，正式批次无法稳定收敛。
+- **最小修复**　仅对已登记且状态为`starting/running`的持久工程师批次保留Bridge和monitor。monitor在父会话`busy=false`、`active_run_id`为空时仍以SQLite批次和dispatcher父运行绑定继续轮询。所有批次进入终态后才释放Bridge，显式`close()`仍立即终止。普通子代理和未登记批次继续使用原有收尾路径。
+- **消融证据**　A为修复前真实正式入口，Alpha完成、Beta有工具Grade但被父收尾取消，批次为`failed`。B为修复后真实`plan→approve→start_engineer_batch`，两个Child均`completed`，Grade均`accepted`，Receipt和terminal marker均存在，SSE包含两次`subagent_started`、两次`subagent_receipt`和两次`engineer_batch_reconciled`。定向批次回归24项/24个子测试、完整Web Goal测试138项/63个子测试、SSE与子代理回归44项通过，`arch_guard` 7/7通过。
+- **适用边界与未验证范围**　已验证同一父运行下双工程师并行完成和父先结束竞态，不等于跨进程批次恢复已经自动完成。进程强杀、Receipt缺失或SQLite不可恢复时仍保持现有对账闭锁。
+
