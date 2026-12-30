@@ -4931,3 +4931,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用现有Web服务器、EventHub和页面EventSource入口，只新增一条Chromium回归，不修改Goal控制逻辑。测试发布`goal_recovery_result`与`model_refusal`，检查页面事件列表和浏览器脚本错误。
 - **消融证据**　真实Chromium测试通过，Web服务发出的两个事件均在页面事件列表中可见，且没有`pageerror`。同文件共3项测试通过，`git diff --check`通过。
 - **适用边界**　该证据覆盖真实浏览器事件接收和基本渲染，不覆盖移动端多浏览器兼容、长时间高频事件性能和断网后的真实网络重连压力。
+
+### 2026-12-31　真实Chromium验证SSE断线重连与游标续传
+
+- **原始问题**　基础浏览器事件渲染已经通过，但此前没有真实网络中断后自动重连并继续接收后续Goal事件的证据。
+- **复用与最小方案**　复用现有EventSource、SSE游标和EventHub，只在Chromium回归中通过CDP模拟离线与恢复，不修改生产SSE逻辑。
+- **消融证据**　断线前收到`goal_recovery_result`，离线期间发布`model_refusal`，恢复网络后页面收到后续事件；两类事件各出现1次，浏览器没有`pageerror`。真实Chromium测试共4项通过。
+- **适用边界**　该证据覆盖真实Chrome与本地Web服务的一次断线恢复，不外推移动端、多浏览器兼容、长时间网络抖动或高频事件压力。
