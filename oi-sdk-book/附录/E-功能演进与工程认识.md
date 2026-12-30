@@ -3136,3 +3136,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　绑定且哈希匹配的EngineerReceipt允许Goal恢复并启动新的持久运行；恢复前会再次读取工程师批次，避免TOCTOU；代次或绑定不一致时恢复被拒绝；旧ContextHandoff不能直接跨代次复用。
 - **设计决策**　恢复必须先通过批次Receipt和Envelope绑定校验，再进入新的Goal运行。工具证据、失败状态和新代次状态分开处理，旧代次不能覆盖新状态。
 - **适用边界与未验证范围**　确定性测试已覆盖Receipt存在和代次隔离，真实SVIP批次仍未产生可供恢复动作消费的权威失败Receipt，真实失败后的新代次重试尚未完成。
+
+### 2026-12-30　修复Receipt对账后无法启动新代次
+
+定位　`harness/tools/web_chat/server.py` 的 `_goal_recover` 与 `test_goal_recover_allows_needs_reconciliation_with_bound_receipt`
+
+- **原始问题**　真实批次补齐完整失败Receipt后，批次已经具备可验证的权威对账信息，但Goal仍处于`needs_reconciliation`，恢复入口只允许`paused`、`recovery_required`和`budget_exceeded`，因此没有启动新代次。
+- **最小修复**　将`needs_reconciliation`加入恢复入口允许集合，保持原有Receipt、Envelope、代次和SVIP校验不变。没有完整Receipt时仍走原有fail-closed阻断。
+- **消融证据**　A为修复前状态，完整Receipt下generation从1无法进入新运行。B为修复后状态，定向测试验证`recover_session`和`_start_durable_goal`被调用，generation从1递增到2；缺Receipt阻断回归仍通过。
+- **适用边界与未验证范围**　确定性恢复链路已通过，真实SVIP批次的下一代模型请求仍需再次运行确认；失败子任务仍保留失败状态，不会被提升为成功。

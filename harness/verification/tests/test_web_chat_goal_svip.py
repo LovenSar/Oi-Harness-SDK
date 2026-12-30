@@ -4446,6 +4446,58 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_recover_allows_needs_reconciliation_with_bound_receipt(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("batch-recover-reconcile", self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                batch_id = "batch-recover-reconcile"
+                child_id = "child-reconcile"
+                receipt = EngineerReceipt.issue(
+                    batch_id=batch_id, child_id=child_id,
+                    envelope=bundle.engineer_envelope, status="failed")
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1,
+                    "contract_bound": True, "status": "needs_reconciliation",
+                    "phase": "reconciliation", "next_action": "reconcile",
+                    "can_resume": False, "reason": "authoritative receipt added",
+                    "objective": "recover after reconciliation", "acceptance": "receipt",
+                }
+                batch = {
+                    "batch_id": batch_id,
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "recovery_required",
+                    "children": [{
+                        "child_id": child_id,
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "generation": bundle.engineer_envelope.generation,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "failed",
+                        "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }],
+                }
+                with patch.object(session, "_engineer_batches_projection",
+                                  return_value=[batch]), \
+                     patch.object(session, "recover_session",
+                                  return_value={"ok": True}) as recover, \
+                     patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "reconcile-test",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["resumed"])
+                recover.assert_called_once_with()
+                start.assert_called_once()
+                self.assertEqual(result["goal"]["generation"], 2)
+            finally:
+                session.close()
+
     def test_goal_recover_fails_closed_when_engineer_batch_metadata_is_unavailable(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

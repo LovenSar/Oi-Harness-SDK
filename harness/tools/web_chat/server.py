@@ -3750,7 +3750,8 @@ class ChatSession:
                 return self._goal_error("no active Goal", "no_goal")
             previous_status = str(self._goal.get("status") or "")
             runner_allowed = previous_status in {
-                "paused", "recovery_required", "budget_exceeded",
+                "paused", "needs_reconciliation", "recovery_required",
+                "budget_exceeded",
             }
             if runner_allowed:
                 svip_guard = self._publish_goal_svip_blocked()
