@@ -3380,3 +3380,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实复测**　`_temp/real-svip-advisor-parallel-v5-20261230-120631/summary.json`显示四个真实工程师均已启动，三项为`completed`、一项为`failed`。失败项保留为`failed`并带有`oi_supervisor` Receipt，四个终态标记均为`needs_reconciliation=false`，未观察到兄弟任务被取消。该结果只证明终态投影和并行保活，不代表四项任务全部成功。
 
 - **五次真实复测**　同一DeepSeek顾问、Astra工程师档案和四文件授权夹具共运行5次，原始摘要分别为`_temp/real-svip-advisor-parallel-v5-20261230-120835/summary.json`、`_temp/real-svip-advisor-parallel-v5-20261230-120948/summary.json`、`_temp/real-svip-advisor-parallel-v5-20261230-121058/summary.json`、`_temp/real-svip-advisor-parallel-v5-20261230-121244/summary.json`和`_temp/real-svip-advisor-parallel-v5-20261230-121353/summary.json`。5次均启动4个Child，批次均为真实失败或完成混合结果。第1次有2个完成标记因证据不足保留`needs_reconciliation`，其余4次的终态标记全部完成合法对账。所有失败Child均保持`failed`，没有观察到兄弟取消。该实验衡量的是并行终态与证据门，不把失败任务计为成功。
+
+### 2026-12-30　真实SVIP强杀后的人工对账与Goal继续
+
+定位　`_temp/real-svip-goal-force-kill-20261230-121640/summary.json`，覆盖强杀、恢复、人工证据确认和新代次继续执行。
+
+- **原始问题**　强杀后的真实Goal可以进入恢复入口，但若缺少权威Receipt或人工确认，必须停在`needs_reconciliation`，不能直接重放模型。
+- **真实证据**　子进程使用真实SVIP启动并被强杀。恢复入口返回`ok=true`，Goal代次推进到2但保持`needs_reconciliation`。随后提交带绑定证据的`continue_after_reconciliation`，返回`ready_for_recovery=true`并将任务重新置为`queued`。显式`recover`后代次推进到3，真实SVIP再次请求并成功调用`read_file`，最终Goal为`completed`，任务为`completed`，BinaryGrade为`accepted`。
+- **设计决策**　保留两步门控。恢复发现与人工确认分离，确认动作只恢复已绑定任务和证据，不直接替代模型执行；新代次必须再经过显式`recover`。
+- **适用边界**　本次验证覆盖单Goal、单工程师、单只读工具和一次强杀后的真实继续，不代表并行批次强杀、工具副作用未知、跨进程多代次并发恢复或Provider缓存迁移已经完成。
