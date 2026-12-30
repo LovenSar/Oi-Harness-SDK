@@ -3378,3 +3378,5 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **适用边界**　只晋级`needs_reconciliation=false`且绑定、代次和证据引用均合法的标记。缺失或不一致的标记仍按原有fail-closed路径处理。真实SVIP复跑仍需继续观察失败原因，不把失败Child计为任务成功。
 
 - **真实复测**　`_temp/real-svip-advisor-parallel-v5-20261230-120631/summary.json`显示四个真实工程师均已启动，三项为`completed`、一项为`failed`。失败项保留为`failed`并带有`oi_supervisor` Receipt，四个终态标记均为`needs_reconciliation=false`，未观察到兄弟任务被取消。该结果只证明终态投影和并行保活，不代表四项任务全部成功。
+
+- **五次真实复测**　同一DeepSeek顾问、Astra工程师档案和四文件授权夹具共运行5次，原始摘要分别为`_temp/real-svip-advisor-parallel-v5-20261230-120835/summary.json`、`_temp/real-svip-advisor-parallel-v5-20261230-120948/summary.json`、`_temp/real-svip-advisor-parallel-v5-20261230-121058/summary.json`、`_temp/real-svip-advisor-parallel-v5-20261230-121244/summary.json`和`_temp/real-svip-advisor-parallel-v5-20261230-121353/summary.json`。5次均启动4个Child，批次均为真实失败或完成混合结果。第1次有2个完成标记因证据不足保留`needs_reconciliation`，其余4次的终态标记全部完成合法对账。所有失败Child均保持`failed`，没有观察到兄弟取消。该实验衡量的是并行终态与证据门，不把失败任务计为成功。
