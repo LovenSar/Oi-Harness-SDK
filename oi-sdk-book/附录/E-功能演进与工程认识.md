@@ -4776,3 +4776,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 原始汇总：`_temp/real-svip-handoff-5x-results.json`。独立运行目录为`_temp/real-durable-handoff-profile10-batch-*`。
 - 结果：5/5最终为`completed/verified`，5/5`handoff_confirmed=true`，5/5目标模型为`gpt-6.3-astra`，请求均包含接管摘要哈希和`[COMPACTED CONTEXT]`标记。
 - 结论：低窗口上下文的稀疏接管和目标Prompt profile在这组真实SVIP只读任务中达到5/5闭环。该证据证明的是回放式上下文交接，不证明Provider内部KV Cache句柄迁移或跨模型缓存复用。
+
+### 2026-12-31　真实SVIP Fable工程师Prompt profile五次复测
+
+- 复测条件：固定DeepSeek顾问档案、`model_prompt.fable.privacy_first`工程师档案、同一只读授权文件任务、同一预算和验收规则，连续5次。每次使用独立工作区和原始`run.json`、`events.json`。
+- 原始证据：`_temp/real-svip-fable-goal-20261231-010041/summary.json`及同目录五个运行子目录。
+- 结果：5次中4次`completed/verified`，1次为`INCOMPLETE_REASONING`并停止。成功运行均只调用授权`read_file`，拒答分类为`NONE`，没有观察到`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`。
+- 结论：Fable档案在该固定只读任务上的真实完成率为4/5。未把不完整推理重写成拒答，也未把4/5外推成稳定长程成功率。
