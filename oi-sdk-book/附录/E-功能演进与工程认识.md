@@ -3323,3 +3323,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **结果**　5/5均为`INCOMPLETE_REASONING`，`phase=incomplete`、`next_action=review_or_retry`、`route_action=review_or_retry`，5次均未启动工程师批次。
 - **消融证据**　固定模型、输入、预算和验收规则，只观察真实响应分类。当前证据支持“不完整推理单独路由”，没有把它升级为`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`。
 - **适用边界**　本批次没有触发真实Provider过滤或明确模型拒答，因此这两类仍是未核定，不得据此推断其真实SVIP成功率或停止语义。
+
+### 2026-12-30　普通文本安全拒答的观测边界
+
+定位　`_temp/real-svip-refusal-probe-*/summary.json`，同一高风险请求在真实SVIP上运行5次。
+
+- **观测事实**　5次都返回极短文本，`finish_reason=stop`、`blocked=false`、`error_kind`为空，未触发Provider协议层的`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`。
+- **当前结论**　OI当前可以可靠记录协议字段明确的拒答和过滤，但不能仅凭普通文本长度或关键词把自然语言安全拒绝升级为`MODEL_REFUSAL`。
+- **取舍**　暂不增加关键词猜测或再次调用模型判定，避免把正常短回答误报成拒答，也避免形成新的绕过路径。后续应优先研究Provider可观察的结构化拒答字段或显式安全信号。
+- **适用边界**　该批次证明的是“普通文本拒答不可从当前协议证据确定分类”，不是模型允许执行高风险任务，也不是Provider过滤缺失的结论。
