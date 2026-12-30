@@ -1749,6 +1749,13 @@ class DurableGoalRunner:
         limit = self.controller.spec.max_beats if max_beats is None else max_beats
         if resume:
             self._load_state_with_snapshot()
+        elif self.controller._state is None and self.controller.state_path.exists():
+            # A caller may deliberately start a fresh task generation after a
+            # human reconciliation.  ``resume=False`` skips the resume gates
+            # and generation renewal, but it must still use the persisted Goal
+            # snapshot.  Recreating the initial state here would make the
+            # subsequent paired task/Goal write look like a revision conflict.
+            self.controller.load_state()
         else:
             self.controller._require_state()
         state = self.controller._require_state()

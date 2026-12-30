@@ -633,6 +633,28 @@ def _seed_resume_gate(store: SQLiteRuntimeStore, status: str) -> None:
     })
 
 
+def test_fresh_generation_loads_persisted_goal_snapshot_before_running(
+    tmp_path: Path, runtime_store: SQLiteRuntimeStore,
+):
+    """resume=False skips recovery gates but keeps the persisted Goal state."""
+    first = _controller(tmp_path, _Adapter([]))
+    first.load_state()
+    first._write_state()
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+
+    second_adapter = _Adapter([
+        GoalDecision(True, "completed", verified=True),
+    ])
+    second = _controller(tmp_path, second_adapter)
+    result = _runner(second, runtime_store).run(resume=False)
+
+    assert result["status"] == "completed"
+    assert result["task_status"] == "completed"
+    assert second_adapter.build_count == 1
+
+
 def test_two_durable_beats_reuse_task_and_advance_generation(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     adapter = _Adapter([

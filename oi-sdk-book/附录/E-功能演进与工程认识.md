@@ -3967,3 +3967,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　离线回归确认显式预算确认会调用`_start_durable_goal(..., resume=False)`并进入`running`，未确认预算的旧测试保持原行为。真实SVIP复测中模型未稳定触发工具调用，未把该批次当作强杀成功率证据。
 - **设计决策**　新运行必须有明确预算证据，不能自动把未知历史用量归零。该分支不绕过拒答、工具未知副作用或工程师权限检查。
 - **适用边界**　当前只验证控制面契约和离线状态转换，真实工具强杀后的显式预算确认续跑仍需模型稳定触发工具并进行五次重复验证。
+
+### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
+
+定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
+
+- **原始问题**　强杀后的工具对账和`budget_confirmed=true`已经通过控制面校验，但新线程以`resume=False`启动时没有读取已落盘的Goal快照，而是重新构造初始快照。真实SVIP v8因此在重新运行后返回`goal_state_write_failed`，投影原因又表现为`task_status_mismatch`。
+- **最小方案**　保留`resume=False`跳过旧代次恢复门和代次续租的语义，只在控制器尚未装载状态且已有Goal文件时调用现有`GoalController.load_state()`。不新增状态机、账本或恢复循环。
+- **消融证据**　新增确定性回归先写入Goal快照和`queued`任务，再用新控制器以`resume=False`运行，修复前触发版本冲突，修复后正常完成且只构造一次Runtime。`test_goal_durable.py`为`119 passed`，Web预算确认定向回归为`1 passed`，`arch_guard`为`7/7`通过。
+- **真实证据**　同一真实SVIP强杀夹具在工具执行中终止子进程，人工确认只读工具结果并显式确认预算后，第二次模型请求真实发起授权`read_file`，最终Goal为`completed/done`，`last_run.status=completed`，事件中有两次工具调用和一次`goal_runner_result=completed`。这证明本修复闭合了“对账→预算确认→新代次运行”的控制链。
+- **设计决策**　缺失旧预算快照仍不能自动续跑，必须由用户明确确认既有有限预算；确认后只重用同一任务和授权合同，不把未知历史Token当作零，也不自动重放未知工具副作用。
+- **适用边界**　当前是真实SVIP单次成功样本，尚未形成每个夹具五次的恢复统计，也未证明Provider缓存迁移、多机文件系统或外部工具副作用可逆。
