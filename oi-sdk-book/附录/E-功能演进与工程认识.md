@@ -4600,3 +4600,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　工程师Grade只证明阶段闭环，不能替代顾问或确定性Goal verifier的最终验收。当前恢复门把已完成任务与待对账Goal的状态不一致视为安全阻断，避免越权继续或重复执行。
 - **设计决策**　保留恢复闭锁和预算确认要求，不修改任务状态来迎合恢复动作。后续要让父Goal完成，必须先提供绑定同一Rubric和证据账本的Goal级验证器，再由顾问决定继续、完成或回滚。
 - **适用边界**　本次验证了真实账本的拒绝路径，没有实现Goal verifier，也没有宣称父Goal自动完成或恢复成功。
+
+### 2026-12-30　显式工程师批次验证器接入父Goal
+
+定位　`harness/tools/web_chat/goal_bridge.py`中的`WebGoalTaskAdapter._engineer_batch_verifier_verdict`及`harness/verification/tests/test_web_chat_goal_svip.py`的批次验证回归。
+
+- **原始问题**　工程师批次的AggregateGrade只能证明阶段闭环。此前无`engineer_batch_verifier`时，父Goal可能把批次证据直接提升为完成，或者在账本状态不一致时只能笼统停在`task_status_mismatch`。
+- **最小方案**　复用已有`ChatSession.engineer_batch_verifier`注入点，在父Runtime完成且批次账本已完成、子项均有accepted Grade和OI receipt后，构造只含Goal/Bundle哈希、状态、回执哈希和证据引用的安全投影。验证器必须返回`verified=true`和账本中已有的证据引用，缺失、异常或越权引用均保持`awaiting_verification`。
+- **消融证据**　新增无验证器、验证器返回未绑定证据、Grade task_id篡改和正常绑定四组回归。Goal SVIP测试`188 passed`、`65`个子测试通过，架构检查`7/7`通过。投影不包含原始工具输出或全局Goal文本。
+- **设计决策**　不再使用工程师AggregateGrade作为默认父Goal完成依据。验证器校验Goal、task、generation、Envelope和Rubric哈希绑定，并复用现有严格证据集合，避免顾问全局解释权被阶段工程师越权替代。
+- **适用边界**　本步只建立确定性父Goal验证器契约，尚未装配真实业务Goal verifier，也未宣称真实SVIP父Goal自动完成率提升。

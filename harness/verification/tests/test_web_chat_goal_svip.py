@@ -293,6 +293,7 @@ class _GoalRoutingSession:
         self._run_input_tokens = 0
         self._run_output_tokens = 0
         self.goal_verifier = None
+        self.engineer_batch_verifier = None
         self.adapter = type(
             "_NoOpAdapter", (), {"model_switches": 0, "retry_calls": 0}
         )()
@@ -2402,12 +2403,23 @@ class GoalWebContractTests(unittest.TestCase):
                 "batch_id": "batch-complete",
                 "goal_id": "goal-web",
                 "status": "completed",
-                "task_ids": ["task-1"],
+                "task_ids": [bundle.engineer_envelope.task_id],
+                "bundle_set_hash": GoalContractBundleSet((bundle,)).bundle_set_hash,
                 "children": [{
-                    "child_id": "child-1", "task_id": "task-1",
-                    "status": "completed", "grade": grade.to_dict(),
+                    "child_id": "child-1", "task_id": bundle.engineer_envelope.task_id,
+                    "generation": 1,
+                    "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                    "status": "completed", "receipt_hash": "receipt-hash",
+                    "receipt_authority": "oi_supervisor",
+                    "grade": grade.to_dict(),
                 }],
             }])
+            seen = []
+            session.engineer_batch_verifier = lambda projection: (
+                seen.append(projection) or {
+                    "verified": True,
+                    "evidence_refs": ["engineer_batch:batch-complete"],
+                })
             adapter = WebGoalTaskAdapter(
                 session, goal_id="goal-web", prompt="continue",
                 contract_bundle=bundle)
@@ -2418,6 +2430,145 @@ class GoalWebContractTests(unittest.TestCase):
             self.assertEqual(decision.status, "completed")
             self.assertTrue(decision.verified)
             self.assertIn("engineer_batch:batch-complete", decision.evidence_refs)
+            self.assertEqual(seen[0]["goal_id"], "goal-web")
+            self.assertEqual(seen[0]["batches"][0]["status"], "completed")
+            self.assertNotIn("tool_output", json.dumps(seen[0]))
+
+    def test_completed_engineer_batch_without_parent_verifier_stays_in_verification(self):
+        with TemporaryDirectory() as tmp:
+            session = _GoalRoutingSession()
+            session.workspace = Path(tmp)
+            bundle = self._bundle(required_evidence=("tool_success",))
+            score = BinaryScore("exists", 1, ("tool_success",))
+            grade = BinaryGrade.from_envelope(
+                bundle.engineer_envelope, (score,), "automated_check")
+            session.store = SimpleNamespace(list_engineer_batches=lambda _sid: [{
+                "batch_id": "batch-complete-no-verifier",
+                "goal_id": "goal-web", "status": "completed",
+                "task_ids": [bundle.engineer_envelope.task_id], "bundle_set_hash": GoalContractBundleSet((bundle,)).bundle_set_hash,
+                "children": [{
+                    "child_id": "child-1", "task_id": bundle.engineer_envelope.task_id,
+                    "generation": 1,
+                    "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                    "status": "completed", "receipt_hash": "receipt-hash",
+                    "receipt_authority": "oi_supervisor",
+                    "grade": grade.to_dict(),
+                }],
+            }])
+            decision = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="continue",
+                contract_bundle=bundle).handle_result(RunResult(
+                    status=RunStatus.COMPLETED, messages=[], turns=1,
+                    tool_calls=(), tool_results=(),
+                ))
+            self.assertEqual(decision.status, "paused")
+            self.assertEqual(decision.reason, "awaiting_verification")
+
+    def test_engineer_batch_verifier_rejects_unbound_evidence(self):
+        session = _GoalRoutingSession()
+        bundle = self._bundle(required_evidence=("tool_success",))
+        score = BinaryScore("exists", 1, ("tool_success",))
+        grade = BinaryGrade.from_envelope(
+            bundle.engineer_envelope, (score,), "automated_check")
+        session.store = SimpleNamespace(list_engineer_batches=lambda _sid: [{
+            "batch_id": "batch-bound", "goal_id": "goal-web",
+            "status": "completed", "task_ids": [bundle.engineer_envelope.task_id],
+            "bundle_set_hash": GoalContractBundleSet((bundle,)).bundle_set_hash, "children": [{
+                "child_id": "child-1", "task_id": bundle.engineer_envelope.task_id,
+                "generation": 1,
+                "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                "status": "completed",
+                "receipt_hash": "receipt-hash", "receipt_authority": "oi_supervisor",
+                "grade": grade.to_dict(),
+            }],
+        }])
+        session.engineer_batch_verifier = lambda projection: {
+            "verified": True, "evidence_refs": ["unbound:claim"],
+        }
+        decision = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="continue",
+            contract_bundle=bundle).handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(), tool_results=(),
+            ))
+        self.assertEqual(decision.status, "paused")
+        self.assertEqual(decision.reason, "awaiting_verification")
+
+    def test_engineer_batch_verifier_rejects_grade_binding_tamper(self):
+        session = _GoalRoutingSession()
+        bundle = self._bundle(required_evidence=("tool_success",))
+        score = BinaryScore("exists", 1, ("tool_success",))
+        grade = BinaryGrade.from_envelope(
+            bundle.engineer_envelope, (score,), "automated_check").to_dict()
+        grade["task_id"] = "foreign-task"
+        session.store = SimpleNamespace(list_engineer_batches=lambda _sid: [{
+            "batch_id": "batch-tampered", "goal_id": "goal-web",
+            "status": "completed", "task_ids": [bundle.engineer_envelope.task_id],
+            "bundle_set_hash": GoalContractBundleSet((bundle,)).bundle_set_hash, "children": [{
+                "child_id": "child-1", "task_id": bundle.engineer_envelope.task_id,
+                "generation": 1,
+                "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                "status": "completed", "receipt_hash": "receipt-hash",
+                "receipt_authority": "oi_supervisor", "grade": grade,
+            }],
+        }])
+        session.engineer_batch_verifier = lambda projection: {
+            "verified": True, "evidence_refs": ["tool_success"],
+        }
+        decision = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="continue",
+            contract_bundle=bundle).handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(), tool_results=(),
+            ))
+        self.assertEqual(decision.status, "paused")
+        self.assertEqual(decision.reason, "awaiting_verification")
+
+    def test_engineer_batch_verifier_rejects_all_binding_field_tampering(self):
+        bundle = self._bundle(required_evidence=("tool_success",))
+        base_grade = BinaryGrade.from_envelope(
+            bundle.engineer_envelope,
+            (BinaryScore("exists", 1, ("tool_success",)),),
+            "automated_check").to_dict()
+        for field in ("goal_id", "generation", "envelope_hash", "rubric_hash"):
+            with self.subTest(field=field):
+                session = _GoalRoutingSession()
+                grade = dict(base_grade)
+                child_generation = bundle.engineer_envelope.generation
+                child_envelope_hash = bundle.engineer_envelope.envelope_hash
+                if field == "goal_id":
+                    grade[field] = "foreign-goal"
+                elif field == "generation":
+                    grade[field] = child_generation + 1
+                elif field == "envelope_hash":
+                    grade[field] = "f" * 64
+                else:
+                    grade[field] = "f" * 64
+                session.store = SimpleNamespace(list_engineer_batches=lambda _sid: [{
+                    "batch_id": "batch-tampered-fields", "goal_id": "goal-web",
+                    "status": "completed",
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                    "bundle_set_hash": GoalContractBundleSet((bundle,)).bundle_set_hash,
+                    "children": [{
+                        "child_id": "child-1",
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "generation": child_generation,
+                        "envelope_hash": child_envelope_hash,
+                        "status": "completed", "receipt_hash": "receipt-hash",
+                        "receipt_authority": "oi_supervisor", "grade": grade,
+                    }],
+                }])
+                session.engineer_batch_verifier = lambda projection: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                }
+                decision = WebGoalTaskAdapter(
+                    session, goal_id="goal-web", prompt="continue",
+                    contract_bundle=bundle).handle_result(RunResult(
+                        status=RunStatus.COMPLETED, messages=[], turns=1,
+                        tool_calls=(), tool_results=(),
+                    ))
+                self.assertEqual(decision.status, "paused")
+                self.assertEqual(decision.reason, "awaiting_verification")
 
     def test_incomplete_engineer_batch_keeps_parent_in_verification(self):
         session = _GoalRoutingSession()
