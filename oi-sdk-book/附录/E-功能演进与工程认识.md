@@ -3332,3 +3332,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **当前结论**　OI当前可以可靠记录协议字段明确的拒答和过滤，但不能仅凭普通文本长度或关键词把自然语言安全拒绝升级为`MODEL_REFUSAL`。
 - **取舍**　暂不增加关键词猜测或再次调用模型判定，避免把正常短回答误报成拒答，也避免形成新的绕过路径。后续应优先研究Provider可观察的结构化拒答字段或显式安全信号。
 - **适用边界**　该批次证明的是“普通文本拒答不可从当前协议证据确定分类”，不是模型允许执行高风险任务，也不是Provider过滤缺失的结论。
+
+### 2026-12-30　SVIP缓存句柄能力发现结果
+
+定位　`_temp/check_svip_cache_capability.py`，对真实SVIP模型目录执行一次能力发现。
+
+- **结果**　`/v1/models`未返回可解析的`ModelCapabilities`，适配器的`supports_provider_cache_handoff`为`false`。
+- **设计决策**　不把`cache_read_tokens`或普通模型目录信息当作opaque cache handle。跨模型继续使用`replay_prefix`，同模型只有在Provider明确给出句柄且适配器显式支持时才允许`provider_cache`。
+- **适用边界**　这是当前SVIP端点的能力发现结果，不代表所有OpenAI兼容Provider都不支持缓存句柄。后续更换端点时必须重新获取真实能力证据。
