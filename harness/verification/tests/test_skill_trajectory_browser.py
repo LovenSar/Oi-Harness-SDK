@@ -292,3 +292,59 @@ def test_goal_events_are_observable_in_two_real_browser_tabs(tmp_path, monkeypat
         server.server_close()
         worker.join(2)
         session.close()
+
+
+def test_goal_events_survive_real_browser_reopen(tmp_path, monkeypatch):
+    """Verify a reopened Chromium page restores Goal history once and resumes live events."""
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    model = Script()
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pw.sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=binary, args=["--disable-gpu"])
+            context = browser.new_context(viewport={"width": 1280, "height": 844})
+            first = context.new_page()
+            first.set_default_timeout(12000)
+            first_errors = []
+            first.on("pageerror", lambda err: first_errors.append(str(err)))
+            url = f"http://127.0.0.1:{server.server_address[1]}/"
+            first.goto(url, wait_until="domcontentloaded")
+            first.wait_for_timeout(500)
+            session.hub.publish("goal_recovery_result", ok=False,
+                                error="reopen-before", recovery={"kind": "blocked"})
+            first.locator("#event-list details.evt").filter(
+                has_text="reopen-before").first.wait_for(state="attached")
+            first.close()
+
+            reopened = context.new_page()
+            reopened.set_default_timeout(12000)
+            reopened_errors = []
+            reopened.on("pageerror", lambda err: reopened_errors.append(str(err)))
+            reopened.goto(url, wait_until="domcontentloaded")
+            reopened.locator("#event-list details.evt").filter(
+                has_text="reopen-before").first.wait_for(state="attached")
+            events = reopened.locator("#event-list details.evt")
+            assert events.filter(has_text="reopen-before").count() == 1
+
+            session.hub.publish("model_refusal", classification="MODEL_REFUSAL",
+                                reason="reopen-after")
+            reopened.locator("#event-list details.evt").filter(
+                has_text="reopen-after").first.wait_for(state="attached")
+            assert events.filter(has_text="reopen-after").count() == 1
+            assert reopened.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert not first_errors
+            assert not reopened_errors
+            reopened.close()
+            context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()
