@@ -5761,6 +5761,189 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def _assert_parallel_write_path_conflict(
+            self, label: str, first_path: str, second_path: str) -> None:
+        profile = self._engineer_profile()
+        with TemporaryDirectory() as tmp:
+            first = self._bundle(
+                f"path-conflict-{label}-a", profile, path=first_path,
+                step_id=f"step-conflict-{label}-a", tool_name="write_file")
+            second = self._bundle(
+                f"path-conflict-{label}-b", profile, path=second_path,
+                intent_id=f"intent-{label}-b",
+                step_id=f"step-conflict-{label}-b", tool_name="write_file")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "invalid_engineer_path_conflict")
+                self.assertFalse(bridge.calls)
+            finally:
+                session.close()
+
+    def test_parallel_exact_write_path_conflict_rejected(self):
+        self._assert_parallel_write_path_conflict(
+            "exact", "workspace/shared.txt", "workspace/shared.txt")
+
+    def test_parallel_parent_child_write_path_conflict_rejected(self):
+        self._assert_parallel_write_path_conflict(
+            "parent", "workspace", "workspace/nested.txt")
+
+    def test_parallel_write_path_aliases_rejected_before_dispatch(self):
+        profile = self._engineer_profile()
+        with TemporaryDirectory() as tmp:
+            absolute = str((Path(tmp) / "workspace" / "shared.txt").resolve())
+            first = self._bundle(
+                "path-alias-a", profile, path="workspace/shared.txt",
+                step_id="step-alias-a", tool_name="write_file")
+            second = self._bundle(
+                "path-alias-b", profile,
+                path="workspace/../workspace/shared.txt",
+                intent_id="intent-alias-b", step_id="step-alias-b",
+                tool_name="write_file")
+            absolute_bundle = self._bundle(
+                "path-alias-c", profile, path=absolute,
+                intent_id="intent-alias-c", step_id="step-alias-c",
+                tool_name="write_file")
+            for bundles in ((first, second), (first, absolute_bundle)):
+                session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                      executor=_FakeExecutor())
+                try:
+                    proposal = self._persist_approved_batch_proposal(
+                        session, bundles)
+                    bridge = _BatchBridge()
+                    session.subagent_bridge = bridge
+                    session.busy = True
+                    session.active_run_id = "parent-run"
+                    result = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [bundle.engineer_envelope.task_id
+                                     for bundle in bundles],
+                    })
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(
+                        result["error_code"], "invalid_engineer_path_conflict")
+                    self.assertFalse(bridge.calls)
+                finally:
+                    session.close()
+
+    def test_parallel_write_symlink_target_conflict_rejected(self):
+        profile = self._engineer_profile()
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "workspace"
+            workspace.mkdir()
+            target = workspace / "target.txt"
+            link = workspace / "link.txt"
+            try:
+                link.symlink_to(target)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlink unavailable: {exc}")
+            first = self._bundle(
+                "path-symlink-a", profile, path="workspace/target.txt",
+                step_id="step-symlink-a", tool_name="write_file")
+            second = self._bundle(
+                "path-symlink-b", profile, path="workspace/link.txt",
+                intent_id="intent-symlink-b", step_id="step-symlink-b",
+                tool_name="write_file")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "invalid_engineer_path_conflict")
+                self.assertFalse(bridge.calls)
+            finally:
+                session.close()
+
+    def test_parallel_read_shared_path_remains_allowed(self):
+        profile = self._engineer_profile()
+        first = self._bundle("path-shared-read-a", profile,
+                             step_id="step-shared-read-a")
+        second = self._bundle(
+            "path-shared-read-b", profile, intent_id="intent-shared-read-b",
+            step_id="step-shared-read-b")
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                })
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(len(bridge.calls), 1)
+            finally:
+                session.close()
+
+    def test_parallel_read_only_tools_share_parent_path(self):
+        profile = self._engineer_profile()
+        first = self._bundle(
+            "path-shared-list-a", profile, path="workspace",
+            step_id="step-shared-list-a", tool_name="list_dir")
+        second = self._bundle(
+            "path-shared-list-b", profile, path="workspace/nested",
+            intent_id="intent-shared-list-b", step_id="step-shared-list-b",
+            tool_name="list_dir")
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                })
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(len(bridge.calls), 1)
+            finally:
+                session.close()
+
     def test_start_engineer_batch_restart_discovers_batch(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

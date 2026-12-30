@@ -60,6 +60,7 @@ from oi_core.engineer_envelope import (
     EngineerTaskEnvelope,
     envelope_path_allowed,
 )
+from oi_core.file_versions import resolve_workspace_path
 from oi_core.errors import ModelErrorKind, ModelRequestError
 from oi_core.model_capabilities import (
     CapabilitySource, adapter_capabilities, advertised_window, capabilities_from_catalog,
@@ -2593,6 +2594,57 @@ class ChatSession:
             return self._goal_result(False, error=error, error_code="start_refused")
         return self._goal_result(True, accepted=True, prompt=prompt)
 
+    def _engineer_path_conflict(
+            self,
+            bundles: tuple[GoalContractBundle, ...],
+            ) -> str | None:
+        """Return a write-path overlap before parallel engineers are launched.
+
+        Read-only engineers may share a path. Any overlap involving a tool with
+        a side effect is rejected, including exact and parent/child paths.
+        """
+        def normalized(path: str) -> Path | None:
+            try:
+                return resolve_workspace_path(self.workspace, path)
+            except Exception:
+                return None
+
+        def has_side_effect(envelope: EngineerTaskEnvelope) -> bool:
+            for name in envelope.tool_allowlist:
+                spec = WEB_TOOL_SPECS.get(name) or TOOL_SPECS.get(name)
+                if spec is None or not getattr(spec, "read_only", False):
+                    return True
+            return False
+
+        for index, left in enumerate(bundles):
+            left_paths = tuple(normalized(path)
+                               for path in left.engineer_envelope.path_allowlist)
+            if any(path is None for path in left_paths):
+                return "<unresolvable-path>"
+            for right in bundles[index + 1:]:
+                if (not has_side_effect(left.engineer_envelope)
+                        and not has_side_effect(right.engineer_envelope)):
+                    continue
+                right_paths = tuple(normalized(path)
+                                    for path in right.engineer_envelope.path_allowlist)
+                if any(path is None for path in right_paths):
+                    return "<unresolvable-path>"
+                for left_path in left_paths:
+                    for right_path in right_paths:
+                        if left_path is None or right_path is None:
+                            return "<unresolvable-path>"
+                        try:
+                            left_path.relative_to(right_path)
+                            return str(left_path)
+                        except ValueError:
+                            pass
+                        try:
+                            right_path.relative_to(left_path)
+                            return str(right_path)
+                        except ValueError:
+                            pass
+        return None
+
     def _goal_start_engineer_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Start the approved engineer Bundle set under the active parent run."""
         allowed = {
@@ -2720,6 +2772,12 @@ class ChatSession:
                                     "invalid_task_ids")
         bundles = tuple(by_task[task_id] for task_id in normalized_task_ids)
         envelopes = tuple(bundle.engineer_envelope for bundle in bundles)
+        path_conflict = self._engineer_path_conflict(bundles)
+        if path_conflict is not None:
+            return self._goal_error(
+                f"engineer path conflict: {path_conflict}",
+                "invalid_engineer_path_conflict",
+            )
         if (per_engineer_limits is None
                 and any(envelope.budget_contract is not None
                         for envelope in envelopes)):
