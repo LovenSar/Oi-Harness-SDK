@@ -3102,3 +3102,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　DeepSeek 顾问模板升级到版本5，要求 `required_evidence` 覆盖 acceptance 明确要求的每一种可验证产物。若 acceptance 涉及 SHA-256、摘要或内容摘要，必须包含 `tool_output_sha256`，并要求步骤级和 rubric 级证据集合一致。模板哈希由现有注册逻辑自动重算。
 - **消融证据**　A为旧模板，真实双工程师工具执行完成但证据门因缺少 `tool_output_sha256` 判0。B为新模板，直接回归断言版本5及SHA-256证据约束，规划器和Binary Grading实现未改变。
 - **适用边界与未验证范围**　本步只约束顾问生成的证据要求，不替代运行时工具结果或确定性评分；尚未用新模板重新跑完整真实双工程师批次。
+
+### 2026-12-30　真实正式入口验证顾问证据门与并行工程师
+
+定位　`_temp/real-svip-advisor-parallel-v5-20261230-085205/summary.json` 与其 `workspace/journal/runtime.db`
+
+- **原始问题**　上一轮只完成了Prompt profile修复和离线回归，尚未证明新模板能在正式Goal入口生成可评分的证据要求。
+- **实验结果**　DeepSeek v5真实生成两个独立Envelope，分别授权`workspace/alpha.txt`和`workspace/beta.txt`。两个Astra工程师均产生真实`read_file`工具完成事件，SQLite中两个Binary Grade均为`accepted`且分数为1，证据包含`tool_output_sha256`和`tool_success`。
+- **设计决策**　保留顾问生成证据要求、工程师独立Prompt profile和正式`start_engineer_batch`入口，不把模型自述当作证据。Grade由OI确定性工具结果计算并持久化。
+- **边界与未验证范围**　一个子进程的终止标记为`failed`，批次状态为`recovery_required`，父运行在300秒实验上限后被取消。此次证明了证据门和并行工具执行链路，尚未证明两个子进程都能在长等待下稳定收敛为`completed`，也未证明批次恢复后自动重试能够安全完成。
