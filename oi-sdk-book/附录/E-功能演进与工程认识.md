@@ -4589,3 +4589,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　相关定向测试`8 passed`。现有实现会在关闭前等待Goal worker，监控线程使用SQLite批次状态和终端marker进行对账，并在父Goal空闲时保持监控条件。真实夹具的取消发生在夹具看到子项终态后立即调用`session.close()`，其等待条件没有覆盖父Goal最终状态写入，不能单独归因于生产代码。
 - **设计决策**　不为一次临时夹具竞态增加新的状态机或延迟参数。后续真实实验必须等待父Goal状态达到终态或明确`needs_reconciliation`后再关闭，并同时保存子项、批次和Goal三层状态。
 - **适用边界**　离线收尾语义已验证，真实父Goal最终收敛的重复证据仍不足。当前不能宣称强杀恢复或长程父Goal稳定率已完成。
+
+### 2026-12-30　真实工程师批次后的父Goal恢复门
+
+定位　真实运行目录`_temp/real-goal-parallel-fixed-20/`、`ChatSession.goal_action`的`continue_after_reconciliation`路径，以及父Goal恢复契约测试。
+
+- **原始问题**　工程师批次已经有`aggregate_grade.status=accepted`和完整路径证据，但父Goal仍为`needs_reconciliation`。需要确认是否可以直接继续或自动提升为父Goal完成。
+- **最小复验**　只读重载真实SQLite账本，检查Goal、任务、批次、终端marker和Envelope哈希，再分别尝试带预算确认和不带预算确认的`continue_after_reconciliation`，不再次调用模型。
+- **消融证据**　真实账本显示批次Grade为`accepted`，任务状态为`completed`，父Goal原因是`task_status_mismatch`。带`budget_confirmed=true`时因账本没有有限Goal预算被拒绝，去掉预算确认后仍因待恢复任务必须处于`needs_reconciliation`或`queued`而拒绝，返回`reconciliation_binding_mismatch`。父Goal没有被错误提升为`completed`。
+- **新增认识**　工程师Grade只证明阶段闭环，不能替代顾问或确定性Goal verifier的最终验收。当前恢复门把已完成任务与待对账Goal的状态不一致视为安全阻断，避免越权继续或重复执行。
+- **设计决策**　保留恢复闭锁和预算确认要求，不修改任务状态来迎合恢复动作。后续要让父Goal完成，必须先提供绑定同一Rubric和证据账本的Goal级验证器，再由顾问决定继续、完成或回滚。
+- **适用边界**　本次验证了真实账本的拒绝路径，没有实现Goal verifier，也没有宣称父Goal自动完成或恢复成功。
