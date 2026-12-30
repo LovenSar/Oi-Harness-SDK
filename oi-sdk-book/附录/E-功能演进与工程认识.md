@@ -3708,3 +3708,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　带档案的真实运行Goal终态为`completed/verified`，`beat_count=1`，证据为`tool_success:read_file`，`last_grade.authority=automated_check`且分数为1。运行时捕获到工程师模型`gpt-6.3-astra`请求，请求包含工程师稀疏上下文摘要。此前未绑定档案的夹具在启动阶段返回`adapter_error`，没有模型请求，因此不能把它当作能力失败。
 - **设计决策**　Prompt profile契约和真实模型调用继续复用现有`EngineerTaskEnvelope`、`GoalBridge`与内置注册表，不另造模型切换路径。
 - **适用边界**　本次真实运行未触发`context_compacted`，所以只验证真实Prompt profile注入、工具执行和Binary Grading，不证明真实Provider缓存句柄复用，也不证明80%上下文阈值下的跨模型接管成功。EventHub跨进程轮询仍以已有独立子进程SSE回归为证据。
+
+### 2026-12-30　真实上下文压缩后的迟到事件与目标窗口继承
+
+定位　`harness/src/oi_core/goal.py` 的`model_started`接管确认、`harness/tools/web_chat/server.py` 的目标模型运行时窗口选择、`harness/verification/tests/test_goal.py`和`test_web_chat.py`的回归，以及真实夹具`_temp/real_svip_durable_handoff_profile10.py`。
+
+- **原始问题**　真实两轮SVIP任务在`context_compacted`后，旧Runtime会迟到发出带旧`handoff_id`的`model_started`。控制器把它误判为新接管绑定错误。另一个问题是目标模型没有独立目录窗口时，显式配置的Goal窗口被清空为`None`，压缩阈值无法稳定作用于目标模型。
+- **最小方案**　控制器只在“已触发接管、事件带有非空且不同旧handoff_id”时忽略迟到事件，空载荷和同handoff_id的哈希/代次错误仍然失败闭锁。运行时只在目标模型没有目录声明且调用方显式设置窗口时沿用该执行窗口，未显式设置时继续不继承源模型目录能力。
+- **消融证据**　新增离线回归覆盖迟到旧事件、真实目标窗口继承及未显式窗口不继承，相关Goal/Web回归均通过。真实SVIP夹具中观察到`context_compacted`、新的`handoff_id`、`handoff_confirmed=true`和`task_generation=4`，最终Goal为`completed/verified`，证据为`tool_success:read_file`，自动Binary Grading为1。该运行包含多次接管恢复，未使用Provider缓存句柄。
+- **设计决策**　迟到事件按Runtime代次和handoff绑定区分，保留真正的绑定错误闭锁。显式执行窗口属于控制面契约，目标模型目录能力仍只作为独立能力来源，不跨模型复制供应商目录事实。
+- **适用边界**　真实证据证明SVIP回放式上下文接管和Goal恢复可完成授权任务，不证明Provider内部KV Cache迁移、缓存折扣或任意超大禁止项下的无限接管。超出最小上下文容量的夹具仍可能重复触发压缩，需由上层预算和稀疏投影控制。

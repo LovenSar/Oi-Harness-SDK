@@ -628,6 +628,34 @@ def test_model_started_mismatch_keeps_recovery_required_and_skips_result(
     assert adapter.handle_result_calls == 0
 
 
+def test_late_model_started_from_replaced_handoff_is_ignored(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / "late-model-started.json", _spec(contract_bundle=bundle),
+        _CompactionAdapter(_compact_payload()),
+    )
+
+    result = controller.run()
+    assert result["status"] == "paused"
+    current = controller.spec.contract_bundle.context_handoff
+    assert current is not None
+    assert current.handoff_id != bundle.handoff_id
+
+    controller._on_runtime_event(SimpleNamespace(
+        kind="model_started",
+        payload={
+            "handoff_id": bundle.handoff_id,
+            "generation": bundle.intent_slice.generation,
+            "intent_hash": bundle.intent_hash,
+            "envelope_hash": bundle.engineer_envelope.envelope_hash,
+        },
+    ))
+
+    state = controller.load_state()
+    assert state.status == "paused"
+    assert state.handoff_confirmed is False
+
+
 def test_handoff_confirmation_mismatch_requires_recovery(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(

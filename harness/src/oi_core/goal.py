@@ -1012,6 +1012,19 @@ class GoalController:
             payload = getattr(event, "payload", {})
             if not isinstance(payload, Mapping):
                 payload = {}
+            bundle = self.contract_bundle
+            current_handoff = None if bundle is None else bundle.context_handoff
+            incoming_handoff_id = str(payload.get("handoff_id") or "")
+            # The runtime that crossed the compaction threshold can emit one
+            # already-started event after the controller has replaced the
+            # handoff bundle. It carries the old handoff id and is a late
+            # event from the stopped runtime, not a new confirmation attempt.
+            # Keep genuine empty or same-id binding failures fail-closed.
+            if (self._handoff_triggered
+                    and incoming_handoff_id
+                    and current_handoff is not None
+                    and incoming_handoff_id != current_handoff.handoff_id):
+                return
             try:
                 self.confirm_handoff(
                     handoff_id=str(payload.get("handoff_id") or ""),

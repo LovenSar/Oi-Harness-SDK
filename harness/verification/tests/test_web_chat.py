@@ -1787,6 +1787,33 @@ class SessionTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_target_runtime_keeps_explicit_context_window_without_catalog(self):
+        with _temp_dir() as tmp:
+            parent = FakeModel()
+            target = FakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=parent, executor=FakeExecutor(),
+                context_window=1234, compact_budget=900)
+            try:
+                runtime = session._runtime([], adapter=target)
+                self.assertEqual(runtime.context_window_tokens, 1234)
+                self.assertEqual(runtime.compact_budget_tokens, 900)
+            finally:
+                session.close()
+
+    def test_target_runtime_without_explicit_window_does_not_inherit_catalog(self):
+        with _temp_dir() as tmp:
+            parent = FakeModel()
+            target = FakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=parent, executor=FakeExecutor())
+            try:
+                runtime = session._runtime([], adapter=target)
+                self.assertIsNone(runtime.context_window_tokens)
+                self.assertIsNone(runtime.compact_budget_tokens)
+            finally:
+                session.close()
+
     def test_second_message_is_rejected_while_busy(self):
         with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel(), executor=FakeExecutor())

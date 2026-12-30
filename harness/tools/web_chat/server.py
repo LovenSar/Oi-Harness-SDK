@@ -5131,6 +5131,15 @@ class ChatSession:
                 runtime_context_window = declared_window
                 runtime_compact_budget = min(
                     self._budget_override or declared_window, declared_window)
+            elif self._window_override is not None:
+                # An explicit Goal/session window is an execution contract,
+                # not a source-model catalog fact. Keep it for a target model
+                # whose independent catalog has no advertised window so that
+                # sparse handoff can still reach the configured threshold.
+                runtime_context_window = self._window_override
+                runtime_compact_budget = min(
+                    self._budget_override or self._window_override,
+                    self._window_override)
             else:
                 runtime_context_window = None
                 runtime_compact_budget = None
