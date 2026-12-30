@@ -911,6 +911,19 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_resume_rejects_missing_engineer_identity_for_bound_goal(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            profile = self._engineer_profile()
+            session.goal_contract_bundle = self._bundle(prompt_profile=profile)
+            session._goal = {"contract_bound": True}
+            try:
+                error = session._validate_resume_execution_identity({"budget": {}})
+                self.assertIn("missing from persisted Goal execution", error)
+            finally:
+                session.close()
+
     def test_resume_rejects_changed_provider_source(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

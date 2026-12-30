@@ -4071,6 +4071,15 @@ class ChatSession:
 
         persisted_engineer_profile = execution.get("engineer_prompt_profile")
         persisted_engineer_model = str(execution.get("engineer_model") or "").strip()
+        current_goal = self._goal if isinstance(self._goal, Mapping) else {}
+        bound_engineer = None
+        if (current_goal.get("contract_bound")
+                and self.goal_contract_bundle is not None):
+            bound_engineer = self.goal_contract_bundle.engineer_envelope.prompt_profile
+        if (isinstance(bound_engineer, PromptProfile)
+                and persisted_engineer_profile is None
+                and not persisted_engineer_model):
+            return "engineer prompt profile is missing from persisted Goal execution"
         if persisted_engineer_profile is not None or persisted_engineer_model:
             bundle = self.goal_contract_bundle
             if bundle is None:
