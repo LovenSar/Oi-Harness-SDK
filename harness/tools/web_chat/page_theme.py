@@ -914,7 +914,7 @@ button.expand:hover { text-decoration: underline; }
   header { gap: 8px; padding: 0 10px; }
   .header-actions { gap: 4px; }
   header select { max-width: 112px; }
-  .status { display: none; }
+  .header-actions > .status:not(.goal-status) { display: none; }
   .brand-text b {
     max-width: 120px; overflow: hidden; text-overflow: ellipsis;
   }

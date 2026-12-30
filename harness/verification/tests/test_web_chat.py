@@ -27,6 +27,7 @@ from oi_core.storage import SQLiteRuntimeStore
 
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.page import PAGE
+from harness.tools.web_chat.page_theme import THEME_CSS
 from harness.tools.web_chat.server import (STATE_TOOL_PREVIEW_CHARS, SYSTEM_PROMPT,
                                    ChatSession, EventHub, HubLogHandler,
                                    SESSION_LOG_CONTEXT,
@@ -1313,6 +1314,10 @@ class PageTests(unittest.TestCase):
                        'goal_runner_result', 'goal_recovery_result',
                        'budget_exceeded', 'needs_reconciliation'):
             self.assertIn(marker, PAGE)
+
+    def test_mobile_css_keeps_goal_status_visible(self):
+        self.assertIn('.header-actions > .status:not(.goal-status) { display: none; }', THEME_CSS)
+        self.assertNotIn('  .status { display: none; }', THEME_CSS)
 
     def test_page_restores_full_history_without_dropping_raw_parts(self):
         for marker in ("/api/history", "loadFullHistory", "renderHistory",
