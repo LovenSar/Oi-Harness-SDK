@@ -4117,3 +4117,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增回归覆盖完整接受批次生成摘要、缺失Grade保持`null`、拒绝Grade保持`null`。定向批次评分测试5项通过，运行时存储相关测试无匹配项，架构检查7/7通过。
 - **设计决策**　摘要明确标为批次级证据，包含子任务绑定、Rubric哈希和证据引用，不伪造成单一父Rubric。父Goal的`last_grade`继续只表示父任务自身评分。
 - **适用边界**　当前摘要是确定性只读投影，仍不负责跨Rubric业务合并、顾问最终解释或跨文件物理原子事务。
+
+### 2026-12-30　真实SVIP批次回放验证聚合摘要
+
+定位　真实运行目录`_temp/real-plan-batch-1798624770/journal/runtime.db`，使用当前`SQLiteRuntimeStore.list_engineer_batches`重新读取，不重放模型请求。
+
+- **复核方法**　固定既有真实SVIP批次的原始SQLite事实，在当前源码上重新计算`aggregate_grade`，不修改数据库、不使用历史自评分。
+- **真实证据**　批次状态为`completed`，5个子任务均为`completed`和`accepted`，聚合摘要的`child_count=5`、`accepted_count=5`，包含5个task_id、5个Rubric哈希、5组子任务绑定和`tool_success`证据引用。
+- **边界**　本次是对真实原始批次的确定性回放验证，不是新的模型请求样本。随后尝试的新SVIP计划在顾问阶段返回`plan_ok=false`，未形成批次，不能作为聚合功能失败或成功率样本。
