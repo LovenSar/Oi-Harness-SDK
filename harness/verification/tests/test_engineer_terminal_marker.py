@@ -11,7 +11,7 @@ from oi_core.contracts import PromptProfile
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
-from oi_core.storage import SQLiteRuntimeStore
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 from harness.tools.web_chat.process_subagent import (
     _EngineerTerminalMarkerRuntime,
 )
@@ -246,7 +246,7 @@ class EngineerTerminalMarkerTests(unittest.TestCase):
             finally:
                 session.close()
 
-    def test_wrong_binding_marker_keeps_recovery_blocked(self):
+    def test_wrong_binding_marker_is_rejected_before_recovery(self):
         bundle = _bundle()
         with TemporaryDirectory() as root:
             workspace = Path(root)
@@ -257,16 +257,19 @@ class EngineerTerminalMarkerTests(unittest.TestCase):
             try:
                 session._goal_proposal = _approved_proposal(bundle)
                 _create_running_batch(session.store, bundle)
-                session.store.record_engineer_terminal_marker(
-                    session.session_id, "batch-marker", "child-marker",
-                    bundle.engineer_envelope.task_id,
-                    bundle.engineer_envelope.generation,
-                    "f" * 64, "failed", "child-run",
-                )
-                session._promote_engineer_terminal_markers()
+                with self.assertRaises(RuntimeStoreError):
+                    session.store.record_engineer_terminal_marker(
+                        session.session_id, "batch-marker", "child-marker",
+                        bundle.engineer_envelope.task_id,
+                        bundle.engineer_envelope.generation,
+                        "f" * 64, "failed", "child-run",
+                    )
+                self.assertEqual(
+                    session.store.list_engineer_terminal_markers(
+                        session.session_id, "batch-marker"), [])
                 child = session.store.get_engineer_batch(
                     "batch-marker")["children"][0]
-                self.assertEqual(child["status"], "needs_reconciliation")
+                self.assertEqual(child["status"], "running")
                 self.assertNotIn("receipt_hash", child)
             finally:
                 session.close()

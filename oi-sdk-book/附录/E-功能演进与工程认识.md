@@ -4376,6 +4376,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　把闭锁放在批次入口而不是单个工具执行器，保证顾问批准后的并行集合在任何工程师启动前整体校验，避免部分派发后再回滚。只读共享不增加不必要的串行化。
 - **适用边界**　本步是确定性离线保护，尚未用真实写工具SVIP夹具验证文件竞争，也未覆盖跨进程写入、强杀恢复和工作区外部进程同时修改文件的情形。
 
+### 2026-12-30　工程师终态marker绑定持久化子项并兼容旧代次
+
+定位　`harness/src/oi_core/storage/engineer_batches.py`中的`record_engineer_terminal_marker`与`harness/verification/tests/test_engineer_batch_storage.py`。
+
+- **原始问题**　终态marker入口此前只校验批次和会话，任意`child_id`、任务、代次或Envelope哈希都可能写入账本，形成无法归属的孤儿证据。审计还发现旧批次子项可能没有持久化`generation`。
+- **最小方案**　在同一SQLite事务中读取并安全投影`children_json`，要求`child_id`已经属于该批次且`task_id`和`envelope_hash`一致。带代次的子项必须精确匹配。缺代次的旧子项只接受marker`generation=0`，自动标记`needs_reconciliation`并写入`legacy_child_generation_missing`，禁止把未知代次当作成功事实。
+- **消融证据**　孤儿child、任务、代次和哈希篡改均在插入前拒绝。旧子项兼容写入被强制进入对账状态，重复写保持幂等，非零代次拒绝。存储回归`32 passed`、`20`个子测试通过，差异检查通过。
+- **设计决策**　复用现有批次`children_json`和marker事务，不新增外键表或第二本账。旧数据采取可追溯降级，而不是猜测历史代次。
+- **适用边界**　本步尚未进行真实进程崩溃时marker写入的SVIP压力测试，也未覆盖外部进程在校验与提交之间改写SQLite文件的极端场景。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

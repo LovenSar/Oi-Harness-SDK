@@ -949,13 +949,40 @@ class EngineerBatchStorageMixin:
         now = time.time()
         with self._transaction() as db:
             batch = db.execute(
-                "SELECT session_id FROM engineer_batches WHERE batch_id=?",
+                "SELECT session_id,goal_id,children_json FROM engineer_batches "
+                "WHERE batch_id=?",
                 (batch_id,),
             ).fetchone()
             if batch is None:
                 raise RuntimeStoreError("unknown engineer batch")
             if batch["session_id"] != session_id:
                 raise RuntimeStoreError("engineer terminal marker session binding mismatch")
+            persisted_children = _safe_children(
+                _decode_json(batch["children_json"], "children", list),
+                allow_none=False,
+                expected_goal_id=str(batch["goal_id"] or ""),
+                trusted_persisted=True,
+            ) or []
+            persisted_child = next(
+                (child for child in persisted_children
+                 if child.get("child_id") == child_id),
+                None,
+            )
+            if persisted_child is None:
+                raise RuntimeStoreError(
+                    "engineer terminal marker child_id is not persisted")
+            legacy_generation_missing = "generation" not in persisted_child
+            if (persisted_child.get("task_id") != task_id
+                    or persisted_child.get("envelope_hash") != envelope_hash
+                    or (legacy_generation_missing and generation != 0)
+                    or (not legacy_generation_missing
+                        and persisted_child.get("generation") != generation)):
+                raise RuntimeStoreError(
+                    "engineer terminal marker child binding mismatch")
+            if legacy_generation_missing:
+                needs_reconciliation = True
+                if not reason_code:
+                    reason_code = "legacy_child_generation_missing"
             existing = db.execute(
                 """SELECT * FROM engineer_terminal_markers
                    WHERE batch_id=? AND child_id=?""",

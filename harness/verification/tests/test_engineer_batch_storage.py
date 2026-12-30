@@ -48,6 +48,69 @@ class EngineerBatchStorageTests(unittest.TestCase):
             "recovery_required",
         )
 
+    def test_terminal_marker_requires_persisted_child_binding(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                child = self._children("running")[0]
+                child["envelope_hash"] = "e" * 64
+                child.update({"generation": 2})
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running", children=[child],
+                    expected_status="starting")
+                marker = {
+                    "session_id": "web-chat", "batch_id": "batch-1",
+                    "child_id": child["child_id"], "task_id": child["task_id"],
+                    "generation": 2, "envelope_hash": child["envelope_hash"],
+                    "status": "failed", "run_id": "child-run",
+                }
+                self.assertEqual(
+                    store.record_engineer_terminal_marker(**marker)["child_id"],
+                    child["child_id"],
+                )
+                for field, value in (
+                        ("child_id", "orphan"),
+                        ("task_id", "other-task"),
+                        ("generation", 3),
+                        ("envelope_hash", "f" * 64)):
+                    altered = dict(marker, **{field: value})
+                    with self.subTest(field=field), self.assertRaises(RuntimeStoreError):
+                        store.record_engineer_terminal_marker(**altered)
+            finally:
+                store.close()
+
+    def test_legacy_child_without_generation_accepts_zero_marker_once(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                child = self._children("running")[0]
+                child["envelope_hash"] = "e" * 64
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running", children=[child],
+                    expected_status="starting")
+                marker = {
+                    "session_id": "web-chat", "batch_id": "batch-1",
+                    "child_id": child["child_id"], "task_id": child["task_id"],
+                    "generation": 0, "envelope_hash": child["envelope_hash"],
+                    "status": "failed", "run_id": "child-run",
+                }
+                first = store.record_engineer_terminal_marker(**marker)
+                self.assertTrue(first["needs_reconciliation"])
+                self.assertEqual(
+                    first["reason_code"], "legacy_child_generation_missing")
+                self.assertEqual(store.record_engineer_terminal_marker(**marker), first)
+                with self.assertRaisesRegex(
+                        RuntimeStoreError,
+                        "^engineer terminal marker child binding mismatch$"):
+                    store.record_engineer_terminal_marker(
+                        **{**marker, "generation": 1})
+            finally:
+                store.close()
+
     @staticmethod
     def _create_session(store: SQLiteRuntimeStore, session_id: str = "web-chat") -> None:
         store.create_session(session_id, {"kind": "web-chat"})
