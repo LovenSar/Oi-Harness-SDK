@@ -3402,3 +3402,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　部分终止证据批次中，父进程被强杀时仅有1个Child终止标记，新进程读回同一Goal并把其余Child置为`needs_reconciliation`，`recover`返回`engineer_batch_recovery_required`，没有伪造完成。完整证据对照中，4个Child均有权威`oi_supervisor` Receipt且Prompt profile字段完整，强杀后新进程读回批次为`completed`，显式`recover`返回`resumed=true`，Goal进入`running`。原始摘要为`_temp/real-svip-parallel-force-kill-20261230-122326/summary.json`和`_temp/real-svip-parallel-force-kill-20261230-123037/summary.json`。
 - **设计决策**　保留“Receipt齐全才允许跨进程恢复”的fail-closed门槛。SSE轮询负责让新进程观察持久事件，不能替代工程师Receipt、Envelope绑定和BinaryGrade证据。
 - **适用边界**　本次为两次真实SVIP并行强杀实验，不足以给出长期故障率。尚未覆盖父进程强杀与SQLite写入同一瞬间、工程师产生写副作用、浏览器网络断线重连和多代次并发恢复。临时夹具修正了Goal持久化和handoff绑定，未产生生产逻辑改动。
+
+
+### 2026-12-30　SSE断线重连与代次游标扩展复核
+
+定位　`harness/verification/tests/test_web_chat.py`中的SSE重连、代次游标、跨进程回放和事件序号测试。
+
+- **原始问题**　此前已证明跨进程SQLite轮询能把事件送入SSE，但页面断线重连、旧代次游标和历史刷新回退仍需要与服务端回放一起复核。
+- **验证结果**　固定现有实现运行`python -m pytest -q harness/verification/tests/test_web_chat.py -k "sse_reconnect or generation_cursor or cross_process or EventHub or events" --disable-warnings`，23项通过。覆盖断线后保留流式前缀、使用快照游标重连、旧代次重置、事件序号单调、历史刷新不回退游标和跨进程SQLite事件回放。
+- **设计决策**　继续复用现有EventHub持久游标与页面重连逻辑，本轮没有新增事件总线、重连状态机或前端缓存。
+- **适用边界**　这是定向HTTP/SSE夹具和页面脚本回归，不等于真实浏览器网络抖动、代理缓存或移动端断网场景已经验证。
