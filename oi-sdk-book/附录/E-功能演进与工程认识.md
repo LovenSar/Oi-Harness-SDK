@@ -4646,3 +4646,17 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：4次顾问规划成功的运行均完成工程师批次、直接验证器和父Goal`completed/verified`。第45次在顾问规划阶段返回`INCOMPLETE_REASONING/plan_incomplete`，未进入工程师批次。
 - 结论：父Goal晚到批次的投影竞态在规划成功路径中为4/4收敛。总体任务闭环为4/5，剩余失败属于顾问规划稳定性，不能计入父Goal投影修复成功率。
 - 未验证范围：强杀进程后的真实恢复、跨进程Goal继续执行、连续多批次交错、长时间任务和顾问规划重试策略。
+
+### 2026-12-30　顾问规划不完整响应的预算内重试
+
+- 原始问题：真实SVIP第45次规划返回`INCOMPLETE_REASONING/plan_incomplete`。虽然配置了`max_attempts=2`，但原逻辑只对低于2048的输出预算重试，4096预算会直接结束。
+- 设计决策：仅当响应分类为`INCOMPLETE_REASONING`、存在有限`advisor_budget`且仍有剩余尝试次数时，复用同一任务、Prompt profile和`RequestAttemptBudget`重试一次。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、传输错误和无预算情况不重试。
+- 消融证据：新增回归证明4096输出预算加两次尝试会执行第二次规划，拒答和过滤路径仍保持单次。真实SVIP第45次尚未用新重试逻辑重跑。
+- 适用边界：重试只处理规划不完整，不改变安全拒答，不保证第二次规划一定通过验证。
+
+### 2026-12-30　顾问规划不完整时的预算内重试
+
+- 原始问题：真实SVIP复测中，顾问一次返回`INCOMPLETE_REASONING/plan_incomplete`时，只有低于2048输出Token的请求会自动重试。较大但有剩余`max_attempts`预算的请求会直接结束，长程Goal无法进入工程师阶段。
+- 设计决策：仅对`INCOMPLETE_REASONING`启用显式剩余次数重试，复用同一`RequestAttemptBudget`、任务、Prompt profile和验收标准。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`及其他安全分类不重试。
+- 消融证据：离线回归验证`max_output_tokens=4096`且`max_attempts=2`时恰好调用两次，重试仍绑定原预算。原有低预算重试和不必要拒答安全路由保持通过。
+- 适用边界：本次只验证规划层重试契约，尚未用真实SVIP重复测量重试后的完成率、Token增量和延迟收益。

@@ -5042,6 +5042,34 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_plan_retries_incomplete_reasoning_with_remaining_advisor_budget(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _RetryAdvisorFakeModel("incomplete")
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan-budget-retry",
+                    "parent_intent_hash": "b" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 4096,
+                    "advisor_budget": {"max_attempts": 2},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(adapter.plan_calls, 2)
+                self.assertTrue(result["plan"]["retry"]["attempted"])
+                self.assertEqual(
+                    result["plan"]["retry"]["retry_max_output_tokens"], 4096)
+            finally:
+                session.close()
+
     def test_goal_plan_incomplete_reasoning_exposes_safe_route_without_engineer(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel()

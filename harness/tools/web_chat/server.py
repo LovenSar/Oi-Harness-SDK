@@ -2173,28 +2173,41 @@ class ChatSession:
             return self._goal_error(str(exc), "invalid_plan_request")
         plan_retry: dict[str, Any] | None = None
         planned_bundles: tuple[GoalContractBundle, ...] = ()
-        if (
-                requested_max_output_tokens is not None
-                and requested_max_output_tokens > 0
-                and requested_max_output_tokens < 2048
-                and not result.accepted
-                and (
-                    result.classification == "INCOMPLETE_REASONING"
-                    or (
-                        result.classification == "ADVISOR_PLAN_INVALID"
-                        and result.reason == "advisor plan failed validation"
-                    )
+        low_output_retry = (
+            requested_max_output_tokens is not None
+            and requested_max_output_tokens > 0
+            and requested_max_output_tokens < 2048
+            and not result.accepted
+            and (
+                result.classification == "INCOMPLETE_REASONING"
+                or (
+                    result.classification == "ADVISOR_PLAN_INVALID"
+                    and result.reason == "advisor plan failed validation"
                 )
-        ):
+            )
+        )
+        budget_incomplete_retry = (
+            requested_max_output_tokens is not None
+            and requested_max_output_tokens > 0
+            and not result.accepted
+            and result.classification == "INCOMPLETE_REASONING"
+            and request_budget is not None
+            and request_budget.max_attempts is not None
+            and request_budget.attempts_used < request_budget.max_attempts
+        )
+        if low_output_retry or budget_incomplete_retry:
             initial_input_tokens = result.input_tokens
             initial_output_tokens = result.output_tokens
             initial_duration_seconds = result.duration_seconds
-            retry_budget = 2048 - requested_max_output_tokens
-            retry_max_output_tokens = min(
-                max(requested_max_output_tokens * 2,
-                    requested_max_output_tokens + 1),
-                retry_budget,
-            )
+            if budget_incomplete_retry and not low_output_retry:
+                retry_max_output_tokens = requested_max_output_tokens
+            else:
+                retry_budget = 2048 - requested_max_output_tokens
+                retry_max_output_tokens = min(
+                    max(requested_max_output_tokens * 2,
+                        requested_max_output_tokens + 1),
+                    retry_budget,
+                )
             plan_retry = {
                 "attempted": True,
                 "reason": result.classification,
