@@ -608,6 +608,9 @@ def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
         refs.add("tool_output_sha256")
         refs.add(f"tool_output_sha256:{call.id}")
         refs.add(f"tool_output_sha256:{call.id}:{output_digest}")
+        if (isinstance(requested_path, str)
+                and envelope_path_allowed(envelope, workspace, requested_path)):
+            refs.add(f"tool_output_sha256:{requested_path}")
     return tuple(sorted(refs))
 
 

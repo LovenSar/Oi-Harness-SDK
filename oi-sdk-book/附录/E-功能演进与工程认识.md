@@ -4537,3 +4537,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　两个子进程都发出真实`tool_completed`事件，随后记录原始`budget_exceeded`运行事件。Goal批次最终为`failed`，两个子项均有OI生成的`receipt_hash`，没有BinaryGrade，未出现`worker exited before runtime startup`。
 - **设计决策**　运行事件保留模型真实终态，批次账本使用标准失败状态，证据门不把预算耗尽提升为成功。
 - **适用边界**　本次验证预算边界和失败receipt收敛，不是双工程师完成率或并行性能结论。
+
+### 2026-12-30　授权工具输出的路径别名证据
+
+定位　`harness/src/oi_core/engineer_envelope.py`的`tool_evidence_refs`与`harness/verification/tests/test_engineer_envelope.py`。
+
+- **原始问题**　顾问可能把成功文件读取的证据写成`tool_output_sha256:<requested_path>`。证据生产器此前只提供通用标识、调用级引用和实际输出摘要哈希，严格相等匹配会把已成功且已授权的工具结果判为缺证据。
+- **最小方案**　在既有输出摘要引用旁增加授权路径别名。仅当工具成功、输出非空且`requested_path`通过现有路径白名单校验时生成，不删除或替换通用、调用级和实际摘要哈希引用。
+- **消融证据**　定向回归验证授权路径同时保留全部旧引用并新增路径别名，未授权路径继续返回空证据；未写入原始输出或文件哈希。
+- **设计决策**　复用`tool_evidence_refs`现有成功判定和`envelope_path_allowed`，不放宽`evidence_ref_satisfies`的严格相等语义，避免任意路径字符串成为证据。
+- **适用边界**　本步只解决证据命名契约的一致性，不证明顾问一定会选择该别名，也不覆盖真实SVIP批次的整体完成率或其他工具类型。

@@ -303,7 +303,35 @@ class EngineerEnvelopeTests(unittest.TestCase):
         self.assertIn("tool_output_sha256", refs)
         self.assertIn("tool_output_sha256:call-1", refs)
         self.assertTrue(any(ref.startswith("tool_output_sha256:call-1:") for ref in refs))
+        self.assertIn("tool_output_sha256:workspace/artifact-A", refs)
         self.assertFalse(any("file_sha256" in ref for ref in refs))
+
+    def test_tool_output_path_alias_requires_authorized_path(self):
+        envelope = make_envelope()
+        call = ToolCall("call-alias", "read_file", {"path": "workspace/other.txt"})
+        result = ToolResult("call-alias", "read_file", "untrusted contents")
+
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+
+        self.assertNotIn("tool_output_sha256:workspace/other.txt", refs)
+        self.assertEqual(refs, ())
+
+    def test_tool_output_path_alias_satisfies_strict_required_evidence(self):
+        envelope = make_envelope(
+            acceptance_rubric=(BinaryRubric(
+                "path-output", "authorized read has a path-bound output digest",
+                ("tool_output_sha256:workspace/artifact-A",),
+            ),),
+            required_evidence=("tool_output_sha256:workspace/artifact-A",),
+        )
+        call = ToolCall("call-alias-grade", "read_file", {
+            "path": "workspace/artifact-A",
+        })
+        result = ToolResult("call-alias-grade", "read_file", "file contents")
+
+        grade = binary_grade_from_tool_result(envelope, call, result, "C:/work")
+
+        self.assertEqual(grade.status, "accepted")
 
     def test_failed_or_out_of_scope_tool_has_no_success_or_path_evidence(self):
         envelope = make_envelope()
