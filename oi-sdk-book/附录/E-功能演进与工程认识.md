@@ -3376,3 +3376,5 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　在监控线程对账前复用已有`_promote_engineer_terminal_markers()`，先把完整且绑定正确的Child终态写入Receipt，再读取桥接快照。没有新增账本或状态机。
 - **消融证据**　沿用“`result()`终态+旧`snapshot()`”回归，并断言监控路径至少调用一次终态晋级。回归通过，Child保持`failed`，不被降级或连带标记为`cancelled`。
 - **适用边界**　只晋级`needs_reconciliation=false`且绑定、代次和证据引用均合法的标记。缺失或不一致的标记仍按原有fail-closed路径处理。真实SVIP复跑仍需继续观察失败原因，不把失败Child计为任务成功。
+
+- **真实复测**　`_temp/real-svip-advisor-parallel-v5-20261230-120631/summary.json`显示四个真实工程师均已启动，三项为`completed`、一项为`failed`。失败项保留为`failed`并带有`oi_supervisor` Receipt，四个终态标记均为`needs_reconciliation=false`，未观察到兄弟任务被取消。该结果只证明终态投影和并行保活，不代表四项任务全部成功。
