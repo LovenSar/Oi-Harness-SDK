@@ -4185,3 +4185,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　同一runtime的压缩不会再破坏已确认接管，预算充足时Goal可以在真实SVIP上完成并落下确定性Binary Grade。前一轮30,000Token停止是预算边界样本，不能归因于接管失败。
 - **设计决策**　保留60,000Token样本作为真实成功证据，同时保留30,000Token失败样本作为预算消融对照。成功结论限定在只读文件夹具和当前模型组合，不外推到写工具、并行工程师或Provider缓存迁移。
 - **适用边界**　本次只验证单工程师、单Goal、单进程内的真实闭环，尚未覆盖跨进程恢复后再次接管、并行批次和长时间多代次运行。
+
+### 2026-12-30　真实SVIP同时绑定顾问与工程师Prompt profile
+
+定位　真实运行目录`_temp/real-durable-handoff-probe-bothprofiles-20261230/`的`goal_runner_result`和Goal快照。
+
+- **消融条件**　固定上一轮60,000Token真实成功夹具，只新增显式DeepSeek顾问Prompt profile`model_prompt.deepseek.structured`，工程师继续使用Astra profile。任务、工具、权限、上下文窗口和验收Rubric不变。
+- **真实证据**　Goal为`completed/verified`，Binary Grade为`accepted`，证据为`tool_success:read_file`，`handoff_confirmed=true`。顾问profile版本5、模型`deepseek-v4.1-flash-1214`、模板哈希`af7d264e...cfca`已落账。工程师profile版本2、模型`gpt-6.3-astra`、模板哈希`7bc903c6...0538`已落账。总Token 46,247，耗时199.336秒。
+- **新增认识**　模型专属Prompt profile可以在同一Goal控制链中分别绑定和审计，且不改变任务验收标准。顾问与工程师的模板哈希、版本和模型标识均进入运行证据。
+- **设计决策**　保留“同任务同Rubric、模型可使用各自profile”的比较口径，不把不同profile结果当成同Prompt横比。
+- **适用边界**　本次是单Goal、单工程师、只读工具的真实成功样本，尚未覆盖并行工程师、跨进程恢复后重新绑定两个profile和写工具副作用。
