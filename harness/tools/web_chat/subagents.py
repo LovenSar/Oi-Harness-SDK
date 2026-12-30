@@ -180,9 +180,15 @@ def _bound_engineer_envelope(request: SubagentRequest) -> EngineerTaskEnvelope |
     if not isinstance(metadata, Mapping):
         raise ValueError("engineer request metadata is missing")
     # Older extension callers may use the generic engineer role without an
-    # EngineerTaskEnvelope.  Only the envelope-shaped handoff carries the
-    # report_schema marker emitted by engineer_subagent_request.
+    # EngineerTaskEnvelope.  A Goal-internal request is different.  Its
+    # goal/envelope identity is already a claim of controlled dispatch, so it
+    # must fail closed instead of falling through to all tools and parent
+    # context when the envelope marker is missing.
     if "report_schema" not in metadata:
+        if any(key in metadata for key in ("goal_id", "envelope_hash")):
+            raise ValueError(
+                "Goal engineer request requires an EngineerTaskEnvelope"
+            )
         return None
     try:
         payload = json.loads(request.task)

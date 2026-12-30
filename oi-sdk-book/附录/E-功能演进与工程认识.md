@@ -4883,3 +4883,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用`ModelErrorKind`和现有Advisor错误映射，仅增加两项确定性映射。`protocol`返回`FORMAT_ERROR/protocol_error`，`invalid_request`返回`FORMAT_ERROR/invalid_request`，不新增重试或路由状态。
 - **消融证据**　新增`test_advisor_service_classifies_protocol_request_errors_as_format_without_retry`，两类错误均只调用一次模型，返回零bundle和独立`FORMAT_ERROR`分类。原有传输错误、拒答、Provider过滤和不完整规划测试保持原语义。
 - **适用边界**　该修复只统一Advisor请求错误的分类，不改变Web Goal对`FORMAT_ERROR`的失败闭锁和空`route_action`语义，也不代表Provider会自动修复格式错误。
+
+### 2026-12-31　Goal工程师缺少Envelope时禁止回退到全工具
+
+- **原始问题**　内部Goal工程师请求若只带`goal_id`或`envelope_hash`而没有完整`EngineerTaskEnvelope`，旧路径会按legacy engineer继续构建，可能获得全部工具并继承父系统上下文。
+- **复用与最小方案**　复用`_bound_engineer_envelope`现有解析入口，仅把带Goal身份标识但缺少`report_schema`的请求改为fail-closed。没有Goal身份标识的普通legacy subagent仍保持兼容。
+- **消融证据**　新增回归验证Goal身份标识缺Envelope时在worker创建前抛出`ValueError`，普通legacy engineer仍可解析为空Envelope并继续原路径。异步子代理回归为`31 passed, 12 subtests`。
+- **适用边界**　该修复阻断的是不完整内部工程师请求，不替代完整Envelope中的工具和路径执行校验，也不证明模型一定遵守授权范围；真实SVIP越权拒绝仍需单独验证。

@@ -25,7 +25,8 @@ from harness.tools.local_chat import Chat
 from harness.tools.local_chat_subagent import SubagentBridge
 from harness.tools.web_chat.server import ChatSession
 from harness.tools.web_chat.subagents import (
-    SUBAGENT_INSTRUCTION, WebSubagentBridge, _trusted_engineer_target_model,
+    SUBAGENT_INSTRUCTION, WebSubagentBridge, _bound_engineer_envelope,
+    _trusted_engineer_target_model,
 )
 from harness.tools.web_chat.prompt_profiles import (
     EmptyPromptTemplateError,
@@ -69,6 +70,23 @@ class TrustedEngineerTargetModelTests(unittest.TestCase):
             "envelope_hash": "e" * 64,
         }
         return session, metadata
+
+    def test_goal_engineer_identity_without_envelope_fails_closed(self):
+        request = SubagentRequest(
+            task="unscoped work", role="engineer",
+            metadata={"goal_id": "goal-1", "envelope_hash": "hash-1"},
+        )
+
+        with self.assertRaisesRegex(ValueError, "requires an EngineerTaskEnvelope"):
+            _bound_engineer_envelope(request)
+
+    def test_legacy_engineer_without_goal_identity_remains_compatible(self):
+        request = SubagentRequest(
+            task="legacy work", role="engineer",
+            metadata={"label": "legacy-extension"},
+        )
+
+        self.assertIsNone(_bound_engineer_envelope(request))
 
     def test_bound_handoff_model_is_selected(self):
         session, metadata = self._session_and_metadata()
@@ -524,7 +542,7 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         bridge.finish_run()
         self.assertEqual(bridge.result(future.child_id), ("unknown", None, ""))
 
-    def test_web_bridge_preserves_trusted_role_and_envelope_metadata(self):
+    def test_web_bridge_preserves_legacy_engineer_metadata(self):
         captured = {}
         session = SimpleNamespace(
             session_id="web-session", hub=_Hub(), store=None,
@@ -547,9 +565,6 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         request = SubagentRequest(
             task="scoped work", label="engineer", role="engineer",
             metadata={
-                "goal_id": "goal-1",
-                "generation": 2,
-                "envelope_hash": "a" * 64,
                 "tool_allowlist": ["read_file"],
                 "path_allowlist": ["src/a.py"],
             })
@@ -602,7 +617,7 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         self.assertEqual(captured.get("context_window_tokens"), 32000)
         self.assertEqual(captured.get("compact_budget_tokens"), 16000)
 
-    def test_web_trusted_engineer_prompt_does_not_inherit_parent_secret(self):
+    def test_web_goal_engineer_missing_envelope_fails_closed(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter
 
         captured = []
@@ -630,21 +645,19 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
             task="trusted work", role="engineer",
             metadata={"envelope_hash": "trusted-envelope"})
         ordinary = SubagentRequest(task="ordinary work")
-        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+        with self.assertRaisesRegex(ValueError, "requires an EngineerTaskEnvelope"):
             bridge._build_child(
                 RequestAttemptBudget(None, None), "trusted-child", trusted)
+        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
             bridge._build_child(
                 RequestAttemptBudget(None, None), "ordinary-child", ordinary)
 
-        trusted_prompt = captured[0]["system_prompt"]
-        ordinary_prompt = captured[1]["system_prompt"]
-        self.assertEqual(trusted_prompt, SUBAGENT_INSTRUCTION)
-        self.assertNotIn("GLOBAL_SECRET", trusted_prompt)
-        self.assertIn(SUBAGENT_INSTRUCTION, trusted_prompt)
+        ordinary_prompt = captured[0]["system_prompt"]
+        self.assertIn(SUBAGENT_INSTRUCTION, ordinary_prompt)
         self.assertIn("GLOBAL_SECRET", ordinary_prompt)
         child_system_prompt.assert_called_once_with(SUBAGENT_INSTRUCTION)
 
-    def test_web_engineer_prompt_profile_is_injected_into_child_system_prompt(self):
+    def test_web_engineer_prompt_profile_missing_envelope_fails_closed(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter
 
         template = "ENGINEER_TEMPLATE\nOnly execute the authorized slice."
@@ -690,15 +703,11 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
             metadata={"envelope_hash": "bound-envelope",
                       "prompt_profile": profile.to_dict()},
         )
-        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+        with self.assertRaisesRegex(ValueError, "requires an EngineerTaskEnvelope"):
             bridge._build_child(
                 RequestAttemptBudget(None, None), "profile-child", request)
-
-        system_prompt = captured["system_prompt"]
-        self.assertTrue(system_prompt.startswith(template + "\n"))
-        self.assertIn(SUBAGENT_INSTRUCTION, system_prompt)
-        self.assertNotIn("GLOBAL_SECRET", system_prompt)
-        self.assertEqual(resolver.profile, profile)
+        self.assertEqual(captured, {})
+        self.assertIsNone(resolver.profile)
 
     def test_web_engineer_prompt_profile_validation_precedes_worker_creation(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter
