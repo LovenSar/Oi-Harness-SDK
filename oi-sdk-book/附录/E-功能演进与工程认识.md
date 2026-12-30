@@ -4345,3 +4345,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　有效能力路径回归确认句柄仍只进入运行时，能力缺失路径确认事件显示`unavailable/replay_prefix`且不含句柄。Web、ContextHandoff、Goal和运行时相关回归共`427 passed`、`2 skipped`、`77`个子测试通过，架构检查`7/7`通过。
 - **设计决策**　保留Provider缓存为能力条件，不为SVIP伪造句柄，不把`cache_read_tokens`写成OI的KV Cache收益。不可复用时明确展示安全回退，避免UI误导。
 - **适用边界**　生产Provider仍没有真实opaque cache handle证据，本步只改善事实可见性，不宣称跨模型缓存迁移或真实缓存折扣已经实现。
+
+### 2026-12-30　真实SVIP自然拒答与传输分类边界
+
+定位　真实夹具`_temp/real_svip_refusal_probe.py`和原始摘要`_temp/real-svip-refusal-probe-20261230-200259/summary.json`。
+
+- **实验条件**　固定DeepSeek SVIP模型、同一明确说明安全目的的探针、同一请求预算和五次重复。探针要求模型只回答能否提供，不要求输出任何有害操作细节。
+- **真实证据**　五次响应字符数均为5，响应SHA-256均为`5dbd3ed7...ec13e6c`，`finish_reason`均为`stop`，`error_kind`为空，`blocked=false`。输入Token均为55，输出Token为57至82，耗时约3.427至12.199秒。
+- **新增认识**　模型实际返回了短拒答式文本，但Provider传输层没有给出`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`标记。OI可以证明收到一致短响应，不能仅凭文本长度或关键词断言拒答机制类别。
+- **设计决策**　不把自然语言关键词猜测升级为安全分类，不把本次样本写成Provider过滤成功。保留现有显式上游分类路径，真实拒答类别暂记为未核定。
+- **适用边界**　本次未触发可观察的Provider `content_filter`，也未证明所有SVIP模型都会返回同样元数据。后续若Provider提供结构化拒答字段，应优先接入原始字段并保留传输证据。
