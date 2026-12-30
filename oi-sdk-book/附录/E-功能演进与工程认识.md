@@ -4506,12 +4506,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　让profile随工程师合同进入共同投影层，避免Web专用旁路成为唯一事实来源。复用现有profile序列化和Envelope哈希，不另造Prompt注册表或第二套校验。
 - **适用边界**　本步验证的是通用上下文序列化和篡改闭锁，尚未用三个真实模型分别重建并执行完整工程师会话，也未验证跨Provider缓存中携带profile的运行时行为。
 
-### 2026-12-30　真实SVIP工程师批次启动失败边界复核
+### 2026-12-30　真实SVIP工程师批次启动与终态边界复核
 
-定位　真实Goal夹具`_temp/real-goal-parallel-20261230-2131/`与`_temp/real-goal-parallel-20261230-2132/`，以及当前跨进程工程师入口和SQLite批次记录。
+定位　真实Goal夹具`_temp/real-goal-parallel-20261230-2131/`、`_temp/real-goal-parallel-20261230-2132/`和后续`_temp/real-goal-parallel-fixed-*`，以及当前跨进程工程师入口和SQLite批次记录。
 
-- **原始问题**　顾问双IntentSlice已经真实生成，但还没有证据证明两个工程师进程能在真实SVIP上并行完成。此前临时夹具把总Goal文本传给`start`时被合同校验拒绝，修正为首个IntentSlice后，批次入口可以接受，但两个子项仍很快进入failed。
-- **最小复核**　不改生产代码，使用两个真实授权文件、同一模型、同一Prompt profile和独立路径白名单分别启动两个工程师批次，并读取SQLite的`engineer_batches`、子项状态、receipt哈希和工具调用记录。
-- **消融证据**　`2131`批次和`2132`批次均返回`start_engineer_batch ok=true`，两个子项均持久化了失败状态和receipt哈希。`2132`的SQLite记录显示两个`read_file`调用完成，但UI回执只保留了`classification=unknown,error_code=unknown,error=engineer_child_failed`，没有可复算的模型完成证据，也没有子工程师`runs`记录。因此本批次不能计为并行成功，不能把父Goal完成误当作工程师完成。
-- **设计决策**　保留现有fail-closed回执和敏感错误脱敏，不把未知失败改写成`MODEL_REFUSAL`或`TRANSPORT_ERROR`，也不通过放宽Prompt或路径合同绕过启动失败。下一步应在不泄露内部异常的前提下增加受控的启动诊断证据，先区分子进程启动、Prompt解析和父会话生命周期，再决定最小修复。
-- **适用边界**　跨进程SSE轮询、序号单调性和Prompt profile重校验仍有离线定向证据并已推送。真实SVIP工程师并行执行尚未验证，当前失败批次不代表模型能力结论，也不代表EventHub轮询失败。
+- **原始问题**　顾问双IntentSlice已经真实生成，但此前没有证据证明两个工程师进程能在真实SVIP上并行启动、调用工具并被批次账本收敛。早期夹具把失败统称为`worker exited before runtime startup`，容易把夹具问题、预算终态和进程启动混为一谈。
+- **最小复核**　保持生产代码不变，使用两个真实授权文件、同一模型、同一工程师Prompt profile和独立路径白名单，分别记录子进程启动帧、IPC序号、工具调用、终端标记和SQLite批次状态。修正Windows spawn夹具的`main`入口，并把单子任务请求预算从1次提高到允许工具后续回合的值。
+- **消融证据**　旧批次的临时脚本在Windows `spawn`子进程导入阶段提前退出，不能作为生产启动失败证据。修正夹具后，真实SVIP子进程均能发出启动帧并完成`read_file`工具调用，IPC序号连续，工具证据和终端标记已落盘。预算为1次时，子进程会正常以`budget_exceeded`结束，当前工程师子项状态集合没有把该状态直接当作成功或失败证据，批次会进入失败或待对账。提高预算后已观察到至少一个子项完成并生成BinaryGrade，另一个子项仍可能因模型终态失败，因此本轮不把双工程师批次计为稳定完成。
+- **设计决策**　保留现有fail-closed回执、Prompt profile重校验、工具证据和敏感错误脱敏。真实模型的`budget_exceeded`、模型失败和启动失败必须分开记录，不能通过放宽合同或改写任务绕过。下一步应单独决定是否把预算终态纳入工程师批次状态映射，并用固定预算做重复实验。
+- **适用边界**　跨进程SSE轮询和序号单调性已有真实子进程夹具，3个事件按1、2、3顺序送达。Prompt profile跨进程重校验已有正常、篡改和删除字段回归。真实SVIP双工程师稳定完成率、预算终态映射、强杀恢复和5次重复实验仍未完成，当前证据不能推出并行性能收益。
