@@ -3072,3 +3072,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　使用DeepSeek真实SVIP请求同一授权任务，只调用顾问规划入口，不启动工程师执行，保留现有Prompt profile、Envelope、稀疏ContextHandoff和SQLite提案落盘路径。
 - **A/B证据**　A使用未排序的禁止事项，入口按确定性契约拒绝并返回`invalid_plan_request`。B按契约排序后真实SVIP规划成功，提案状态为`pending`，生成1个工程师Envelope，包含`read_file`与单一路径白名单、Binary Rubric、Prompt profile版本和哈希。SQLite journal与`goal.json`均存在，ContextHandoff为`sparse_projection`，目标模型记录为`gpt-6.3-astra`，顾问模型为`deepseek-v4.1-flash-1214`。
 - **适用边界与未验证范围**　本次证明真实顾问规划和交接提案可以落盘，不证明Astra工程师端点可用，也没有启动真实工程师工具执行。下一步需要在可用工程师模型配置下完成一次受限执行，并记录工具事件和Binary Grading证据。
+
+### 2026-12-30　真实SVIP顾问到Astra工程师的Goal闭环
+
+定位　`_temp/real-goal-e2e-clean-20261230-0815xx` · Web `ChatSession.goal_action` · SQLite `runs/tool_invocations/ui_events`
+
+- **原始问题**　真实顾问规划已经能生成工程师提案，但还没有证明审批后能切换到工程师模型、只携带授权投影并完成工具任务。
+- **最小方案**　沿用上一条真实提案链，使用DeepSeek作为顾问、Astra作为工程师，预算设为2次请求和4096模型Token。工程师只获得单个`read_file`工具和`workspace/authorized.txt`路径白名单。
+- **A/B证据**　A将请求预算设为1次，Astra成功调用授权工具，但工具后的最终报告没有请求余量，Goal按`budget_exceeded/request_attempts`停止。B使用同一任务、同一Prompt profile和同一授权范围，将请求预算设为2次，真实闭环完成，状态为`completed/done`，2次模型请求、1次工具调用、输入Token2038、输出Token282、总计2320、耗时8.068秒。SQLite保存运行结果、工具结果、检查点和Goal状态，SSE事件包含`model_request`、`model_response`、`tool_call`和`run_finished`。
+- **设计决策**　工具调用后的总结请求计入模型请求预算，`max_attempts=1`不能作为完整工具任务的成功夹具。工程师模型身份从ContextHandoff和Prompt profile中得到，未把顾问完整上下文注入工程师请求。
+- **适用边界与未验证范围**　这证明单工程师、单工具、短任务的真实切换闭环，不代表多工程师并行、长会话压缩后的Astra接管或跨进程Goal恢复已经通过。重复复用已结束Goal目录时曾出现`goal_state_write_failed`，干净目录的首轮闭环通过，重启后恢复仍需单独补测。
