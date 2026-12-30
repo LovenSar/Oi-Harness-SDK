@@ -3569,3 +3569,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　在已有`plan_retry`投影中增加`initial_duration_seconds`、`retry_duration_seconds`、`cumulative_duration_seconds`和`duration_complete`。两个阶段都存在非负数值时才写入累计值，否则统一写入`null`并保留完整性标记。该字段只用于观测，不参与重试条件、拒答路由或预算决策。
 - **消融证据**　保留原有重试替身与拒答/过滤不重试回归，仅增加阶段耗时字段的非负性和可加和断言。定向测试证明现有安全边界未改变。
 - **适用边界**　耗时是适配器请求边界内的墙钟近似，不等同于Provider内部排队、网络分段或Token首字节耗时。顾问跨请求累计预算仍未强制接入。
+
+### 2026-12-30　顾问规划显式预算的共享强制边界
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py`的顾问请求准入、`harness/tools/web_chat/server.py`的Goal `advisor_budget`解析以及`test_web_chat_goal_svip.py`的预算回归。
+
+- **原始问题**　顾问重试已有输出上限和累计遥测，但没有一个由调用方显式声明、覆盖初次请求和重试的统一预算。仅记录用量不能阻止第二次请求继续消耗额度。
+- **最小方案**　复用`RequestAttemptBudget`和模型适配器已有的`estimate_request_tokens`。`advisor_budget`只接受`max_tokens`与`max_attempts`，初次规划和一次重试共享同一个预算实例。请求前先做估算预留，Provider返回后按真实用量结算，未知用量按预留保守结算。未提供`advisor_budget`时保持原有行为。
+- **消融证据**　`max_attempts=1`时首轮后重试不再发起，适配器调用次数为1并返回`BUDGET_EXCEEDED`；`max_tokens`小于请求估算时适配器调用次数为0；缺少`max_output_tokens`时拒绝无法严格估算的Token预算。三项定向回归通过。
+- **设计决策**　预算不足是确定性阻断，不能降级成模型重试、改写任务或换模型。预算投影记录上限、已用尝试数、已用Token和`enforced`标记，便于审计。
+- **适用边界**　`max_tokens`需要同时提供`max_output_tokens`才能形成保守请求估算；Provider内部缓存折扣、排队费用和跨Provider账单不在本预算账本内。未声明`advisor_budget`的历史调用仍不受顾问累计Token强制限制。

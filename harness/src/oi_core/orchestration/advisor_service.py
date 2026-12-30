@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..contracts import ModelRequestContext, ModelResponse, PromptProfile
+from ..budget import RequestAttemptBudget
 from ..errors import ModelErrorKind, ModelRequestError, ModelResponseErrorKind
 from ..goal import GoalContractBundle
 from .intent_planner import AdvisorIntentPlanner, AdvisorPlanError
@@ -234,6 +235,7 @@ class AdvisorPlanService:
             max_output_tokens: int | None = None,
             response_format: str | None = None,
             cancel_event: Any | None = None, deadline: float | None = None,
+            request_budget: RequestAttemptBudget | None = None,
     ) -> AdvisorPlanResult:
         """Generate and validate one plan.  All failures return zero bundles."""
         started = time.monotonic()
@@ -310,19 +312,44 @@ class AdvisorPlanService:
                     "ADVISOR_PLAN_INVALID", started=started,
                     reason="prompt_profile_template_invalid", profile=profile)
             system_prompt = template + "\n" + system_prompt
+        messages = [{"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content}]
+        budget_reserved = False
+        if request_budget is not None:
+            try:
+                request_budget.begin_request()
+                estimator = getattr(self.adapter, "estimate_request_tokens", None)
+                if not callable(estimator):
+                    raise TypeError("advisor adapter must provide estimate_request_tokens")
+                reservation = estimator(messages, max_output_tokens or 0)
+                if type(reservation) is not int or reservation < 0:
+                    raise TypeError("advisor token estimate must be a non-negative integer")
+                if not request_budget.reserve_attempt(reservation):
+                    request_budget.settle_request(None, None)
+                    return self._failure(
+                        "BUDGET_EXCEEDED", started=started,
+                        reason="advisor budget exhausted", profile=profile)
+                budget_reserved = True
+            except (TypeError, ValueError, RuntimeError):
+                request_budget.settle_request(None, None)
+                return self._failure(
+                    "ADVISOR_PLAN_INVALID", started=started,
+                    reason="advisor budget cannot be enforced", profile=profile)
         request_context = ModelRequestContext(
             cancel_event=cancel_event if cancel_event is not None else threading.Event(),
             reserve_attempt=None, deadline=deadline,
             max_output_tokens=max_output_tokens, allow_tool_calls=False,
             response_format=response_format,
         )
+        response: ModelResponse | None = None
         try:
             response = self.adapter.complete_with_context(
-                [{"role": "system", "content": system_prompt},
-                 {"role": "user", "content": user_content}],
+                messages,
                 request_context,
             )
         except ModelRequestError as exc:
+            if request_budget is not None and budget_reserved:
+                request_budget.settle_request(exc.input_tokens, exc.output_tokens)
             classification, reason = self._request_error_classification(exc)
             return self._failure(
                 classification, started=started, reason=reason,
@@ -331,8 +358,15 @@ class AdvisorPlanService:
                 profile=profile,
             )
         except Exception:
+            if request_budget is not None and budget_reserved:
+                request_budget.settle_request(None, None)
             return self._failure("TRANSPORT_ERROR", started=started,
                                  reason="model request failed", profile=profile)
+        if request_budget is not None and budget_reserved:
+            request_budget.settle_request(
+                getattr(response, "input_tokens", None),
+                getattr(response, "output_tokens", None),
+            )
 
         if not isinstance(response, ModelResponse):
             return self._failure("ADVISOR_PLAN_INVALID", started=started,

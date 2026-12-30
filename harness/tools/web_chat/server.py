@@ -44,6 +44,7 @@ from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from oi_core.capabilities import DomainCapabilities, default_capabilities
+from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import PromptProfile, RunStatus, ToolCall, ToolResult
 from oi_core.context import LlmAutoCompactor
 from oi_core.context_handoff import ContextHandoff
@@ -2019,11 +2020,41 @@ class ChatSession:
                 engineer_prompt_profile=engineer_profile,
                 prompt_profile_resolver=self.prompt_profile_resolver,
             )
+            raw_advisor_budget = payload.get("advisor_budget")
+            advisor_budget: dict[str, int] | None = None
+            if raw_advisor_budget is not None:
+                if not isinstance(raw_advisor_budget, Mapping):
+                    raise ValueError("advisor_budget must be an object")
+                unknown_budget_fields = set(raw_advisor_budget) - {
+                    "max_tokens", "max_attempts"}
+                if unknown_budget_fields:
+                    raise ValueError("advisor_budget contains unsupported fields")
+                advisor_budget = {}
+                for key in ("max_tokens", "max_attempts"):
+                    value = raw_advisor_budget.get(key)
+                    if value is None:
+                        continue
+                    if type(value) is not int or value < 0:
+                        raise ValueError(
+                            f"advisor_budget.{key} must be a non-negative integer")
+                    advisor_budget[key] = value
+                if not advisor_budget:
+                    raise ValueError(
+                        "advisor_budget must include max_tokens or max_attempts")
+            request_budget = (
+                RequestAttemptBudget(**advisor_budget)
+                if advisor_budget is not None else None)
             requested_max_output_tokens = (
                 payload.get("max_output_tokens")
                 if type(payload.get("max_output_tokens")) is int
                 else None
             )
+            if (advisor_budget is not None
+                    and "max_tokens" in advisor_budget
+                    and requested_max_output_tokens is None):
+                return self._goal_error(
+                    "advisor_budget.max_tokens requires max_output_tokens",
+                    "invalid_advisor_budget")
             result = service.plan(
                 goal_id=goal_id, parent_intent_hash=parent_hash,
                 generation=generation, authorized_tools=tools,
@@ -2032,6 +2063,7 @@ class ChatSession:
                 prohibitions=prohibitions,
                 engineer_prompt_profile=engineer_profile,
                 max_output_tokens=requested_max_output_tokens,
+                request_budget=request_budget,
             )
         except (TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "invalid_plan_request")
@@ -2072,6 +2104,7 @@ class ChatSession:
                 prohibitions=prohibitions,
                 engineer_prompt_profile=engineer_profile,
                 max_output_tokens=retry_max_output_tokens,
+                request_budget=request_budget,
             )
             retry_input_tokens = result.input_tokens
             retry_output_tokens = result.output_tokens
@@ -2202,6 +2235,13 @@ class ChatSession:
                     "proposal bundle persistence could not be verified",
                     "proposal_unavailable")
         safe = result.to_dict()
+        if advisor_budget is not None:
+            safe["advisor_budget"] = {
+                **advisor_budget,
+                "attempts_used": request_budget.attempts_used,
+                "tokens_used": request_budget.tokens_used,
+                "enforced": True,
+            }
         if plan_retry is not None:
             safe["retry"] = plan_retry
         if result.accepted and self._goal_proposal is not None:

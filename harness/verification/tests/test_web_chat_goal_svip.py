@@ -3558,6 +3558,89 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_plan_advisor_max_attempts_is_shared_by_retry(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _RetryAdvisorFakeModel("incomplete")
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-budget-attempts",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                    "advisor_budget": {"max_attempts": 1},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(adapter.plan_calls, 1)
+                self.assertEqual(result["plan"]["classification"],
+                                 "BUDGET_EXCEEDED")
+                self.assertEqual(result["plan"]["advisor_budget"], {
+                    "max_attempts": 1, "attempts_used": 1,
+                    "tokens_used": 0, "enforced": True,
+                })
+            finally:
+                session.close()
+
+    def test_goal_plan_advisor_token_budget_rejects_before_provider_call(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-budget-tokens",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                    "advisor_budget": {"max_tokens": 15},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(adapter.calls, 0)
+                self.assertEqual(result["plan"]["classification"],
+                                 "BUDGET_EXCEEDED")
+            finally:
+                session.close()
+
+    def test_goal_plan_advisor_token_budget_requires_output_cap(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-budget-invalid",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "advisor_budget": {"max_tokens": 100},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "invalid_advisor_budget")
+                self.assertEqual(adapter.calls, 0)
+            finally:
+                session.close()
+
     def test_goal_plan_retry_keeps_initial_and_retry_within_total_budget(self):
         with TemporaryDirectory() as tmp:
             adapter = _RetryAdvisorFakeModel("incomplete")
