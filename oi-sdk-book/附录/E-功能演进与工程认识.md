@@ -4988,3 +4988,5 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　两轮各3次真实请求全部在首请求返回`HTTP 503`，Provider错误码为`system_cpu_overloaded`，CPU读数约93.5%至95.2%，OI没有进入工具调用、Token计量或完成态。失败目录为`_temp/smoke-v6-20261231-042143`和`_temp/smoke-v6-20261231-042239`。
 - **新增认识**　这组失败属于Provider容量状态，不能归因于OI的工具调用、Prompt profile或SSE实现，也不能把0/3当作任务正确率结论。后续真实SVIP复测需要Provider恢复后重新执行同一夹具，并保留本次失败作为独立失败样本。
 - **适用边界**　当前没有产生新的真实成功证据，不能据此宣称适配器或工具链退化，也不把Provider 503自动重试成成功。
+
+- **恢复复测**　等待60秒后按完全相同夹具再次运行，3次仍在首请求返回`HTTP 503 system_cpu_overloaded`，CPU读数为95.3%。新增失败目录为`_temp/smoke-v6-20261231-042430`。该外部容量阻塞连续三轮复测均重现，真实SVIP成功闭环暂不能继续验证。
