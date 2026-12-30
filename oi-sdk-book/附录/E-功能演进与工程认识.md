@@ -3481,3 +3481,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **验证方法**　在390×844 Chromium页面中注入`engineer_batch_started`和`engineer_batch_reconciled`事件，读取实际`#event-list`文本。
 - **结果**　事件面板同时出现事件类型、`batch_id`、状态和`MISSING_AUTHORIZATION`分类，结果为`batch_events_visible=true`。这补充了Node DOM回归之外的真实浏览器事件投影证据。
 - **适用边界**　本次通过页面入口注入事件，没有连接真实后端SSE网络。网络断线、代理缓存和真实批次长连接仍需单独验证。
+
+
+### 2026-12-30　真实Web服务到Chromium的工程师批次SSE联调
+
+定位　临时联调夹具`_temp/real-browser-sse-backend-1/result.json`，复用现有`serve`、`ChatSession`、`EventHub`和页面SSE连接。
+
+- **验证方法**　启动真实Web HTTP服务和SQLite Journal，使用真实Chromium访问服务首页。服务端通过`EventHub.publish`发布`engineer_batch_started`与`engineer_batch_reconciled`，浏览器通过实际`EventSource`连接接收事件。
+- **结果**　浏览器事件面板读取到两个事件及`backend-batch`、`recovery_required`和`MISSING_AUTHORIZATION`字段，结果为`backend_sse_to_browser=true`。这证明页面投影、SSE入口、EventHub和服务端事件发布在同一真实联调链路中连通。
+- **适用边界**　本次使用FakeModel和本地服务，只验证事件传输与页面显示，不代表真实SVIP模型请求、代理断线、长连接重连和多进程服务部署已经通过。
