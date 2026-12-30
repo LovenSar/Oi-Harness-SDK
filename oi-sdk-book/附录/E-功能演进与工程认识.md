@@ -3304,3 +3304,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用已有`_reconcile_goal_projection`，仅在运行回调返回`needs_reconciliation`时执行一次。只有权威状态、任务记录和既有绑定检查一致时才会把投影收敛到完成态，其他真实对账状态继续保持闭锁。
 - **消融证据**　A为原逻辑，模拟权威完成与投影写失败后，回调结束仍保留`needs_reconciliation`。B为单因素调用已有投影校验，新增回归确认`status=completed`、`phase=done`和任务终态均被恢复。相关Web Goal、持久化和子代理回归171项/63个子测试通过，`arch_guard` 7/7通过。
 - **适用边界**　该修复只处理同一进程结束回调中的投影滞后，不宣称两个文件系统边界具备物理原子性。权威状态缺失、任务绑定不一致、Grade无效或批次仍需对账时仍保持`needs_reconciliation`。
+
+### 2026-12-30　真实跨模型ContextHandoff五次稳定性验证
+
+定位　`_temp/real-durable-handoff-astra-5run-summary.json`及其五个独立Journal目录，覆盖`harness/src/oi_core/goal.py`、`context_handoff.py`和`harness/tools/web_chat/goal_bridge.py`的现有接管链。
+
+- **原始问题**　此前只有单次DeepSeek→Astra接管证据，无法判断阈值触发、稀疏交接、模型切换和完成态投影是否稳定。
+- **验证方法**　固定同一授权夹具、同一任务、同一模型和0.8上下文阈值，连续运行五次，每次使用独立会话和工作目录，保存原始`events.jsonl`、`goal-state.json`和`goal.json`。
+- **结果**　五次均出现一次`context_compacted`，模型事件均包含`deepseek-v4.1-flash-1214`和`gpt-6.3-astra`，`handoff_confirmed=true`，`handoff_mode=replay_prefix`，权威状态与Web投影均为`completed`。本组接管成功率为5/5。
+- **设计决策**　保留跨模型时的`replay_prefix`降级路径。Provider缓存句柄仍只有契约和安全降级测试，没有真实SVIP opaque cache handle证据，不能把`cache_read_tokens`当作OI已复用KV Cache。
+- **适用边界**　该结果只证明固定只读夹具下的五次稳定接管，不代表任意长任务、任意模型组合或Provider缓存句柄都已验证。拒答/过滤真实SVIP批次仍未核定。
