@@ -4008,6 +4008,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　顾问计划、人工审批和工程师执行保持三个边界。只把审批后的Envelope和ContextHandoff交给工程师，不把顾问原始回复正文写入工程师上下文或状态账本。
 - **适用边界**　这是一次真实SVIP成功样本，证明计划链路和模型身份分离可以工作，不代表跨模型接管的5次稳定率、Provider缓存迁移、长会话压缩后的自动切换或多工程师并行恢复。
 
+### 2026-12-30　真实Advisor→Engineer闭环重复批次的成功率
+
+定位　真实运行目录`_temp/real-plan-handoff-1738/`、`real-plan-handoff-repeat-1..8/`及各自Journal/Goal快照。
+
+- **消融条件**　固定同一SVIP环境、同一DeepSeek顾问profile、Astra工程师profile、授权文件`allowed.txt`、`read_file`白名单、验收标准和模型预算。每次使用独立会话与工作目录。
+- **真实证据**　基线与新增8次共9次运行中，5次新增运行最终为`completed/done/verified`，1次为`paused/verification`，2次在顾问阶段因`INCOMPLETE_REASONING/plan_incomplete`没有生成bundle。基线成功样本加上新增成功样本，至少5次完整闭环可从Goal快照和工具事件复核。新增批次的完整成功率按5/8记录，不能写成100%。
+- **新增认识**　顾问计划不完整是独立失败类别，不能算工程师失败，也不能通过自动改写、拆题或换模型绕过。只有顾问生成可审计Envelope、审批通过、工程师工具证据满足Rubric且Goal进入`verified`，才计为完整闭环。
+- **设计决策**　保留当前安全路由和人工审批门，统计时分开记录`plan_incomplete`、`verification`和`completed`，不把部分成功平均成完成率。
+- **适用边界**　该批次只覆盖一个只读文件任务，未覆盖复杂多步计划、真实压缩后的顾问接管、写工具副作用、Provider缓存迁移或长时间并发恢复。
+
 ### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
 
 定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
