@@ -4547,3 +4547,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　定向回归验证授权路径同时保留全部旧引用并新增路径别名，未授权路径继续返回空证据；未写入原始输出或文件哈希。
 - **设计决策**　复用`tool_evidence_refs`现有成功判定和`envelope_path_allowed`，不放宽`evidence_ref_satisfies`的严格相等语义，避免任意路径字符串成为证据。
 - **适用边界**　本步只解决证据命名契约的一致性，不证明顾问一定会选择该别名，也不覆盖真实SVIP批次的整体完成率或其他工具类型。
+
+### 2026-12-30　真实SVIP路径级证据别名复验
+
+定位　真实夹具`_temp/real-goal-parallel-run15.py`与`_temp/real_goal_parallel_path_alias.py`，以及对应SQLite事件账本。
+
+- **原始问题**　路径级`tool_output_sha256:<requested_path>`别名已通过离线严格证据门，但需要确认真实工程师回执可以消费该命名。先前双工程师夹具只要求通用证据，无法证明别名被实际使用。
+- **最小复验**　保持DeepSeek模型、工程师Prompt profile、工具集合和独立路径白名单不变。第一次双工程师复跑使用通用证据，第二次把`tool_output_sha256:a.txt`和`tool_output_sha256:b.txt`写入验收条件，均通过真实SVIP执行。
+- **消融证据**　第一次复跑两个子项均为`completed`，批次为`completed`，但Grade只含通用`path_allowlist/tool_output_sha256/tool_success`。第二次复跑中B子项返回`tool_output_sha256:b.txt`并被自动验证为`accepted`，证明路径别名能进入真实Grade。A子项实际完成两次`read_file`，随后模型继续尝试自行计算SHA-256，运行以`cancelled`结束，未生成Grade。
+- **新增认识**　证据命名修复已经在真实SVIP路径上生效，但模型无法从当前`read_file`输出直接获得可报告的SHA-256时会反复推理，导致单项不完整。证据门与模型任务可完成性必须分开统计。
+- **设计决策**　保留严格路径证据别名和失败闭锁，不为模型偷偷增加未授权计算工具，也不把一个子项的真实成功外推为双工程师稳定完成。后续应单独设计带确定性摘要输出的同口径夹具，再评估并行完成率。
+- **适用边界**　本次证明了路径级别名的真实消费和一个模型不完整样本，不证明双工程师五次稳定率、SHA-256任务的模型能力或并行性能收益。
