@@ -3412,3 +3412,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **验证结果**　固定现有实现运行`python -m pytest -q harness/verification/tests/test_web_chat.py -k "sse_reconnect or generation_cursor or cross_process or EventHub or events" --disable-warnings`，23项通过。覆盖断线后保留流式前缀、使用快照游标重连、旧代次重置、事件序号单调、历史刷新不回退游标和跨进程SQLite事件回放。
 - **设计决策**　继续复用现有EventHub持久游标与页面重连逻辑，本轮没有新增事件总线、重连状态机或前端缓存。
 - **适用边界**　这是定向HTTP/SSE夹具和页面脚本回归，不等于真实浏览器网络抖动、代理缓存或移动端断网场景已经验证。
+
+
+### 2026-12-30　前端工程师批次事件与模型角色可观测性补齐
+
+定位　`harness/tools/web_chat/page.py` 的`onEvent`与`refresh`，以及`harness/verification/tests/test_web_chat.py`页面脚本回归。
+
+- **原始问题**　服务端已经发布`engineer_batch_started`和`engineer_batch_reconciled`，但页面没有处理这两类SSE事件，用户看不到批次状态、分类和对账原因。`provider_changed`只更新模型选择器，顾问与工程师角色栏可能继续显示旧模型。
+- **最小方案**　复用现有`addEvent`把批次事件写入事件面板，保留`batch_id`、`status`、`classification`、`reason`、`children`和`recovery_scope`。模型切换后复用现有`refresh`和`syncModelRoles`读取服务端状态，不新增前端状态机。
+- **A/B证据**　A为原路径，批次事件被静默忽略，模型角色栏不刷新。B为本次单因素改动，新增两条Node回归，验证批次事件字段可见和角色栏同步。专项测试`2 passed, 114 deselected`，完整页面测试`114 passed, 2 skipped, 4 subtests passed`，`arch_guard.py`通过7/7。
+- **适用边界**　这是页面事件投影和状态同步修复，不等于真实浏览器Viewport布局、移动端溢出和网络抖动已经验收。事件仍以服务端SQLite/SSE为事实来源，前端不改变Goal状态机或恢复权限。

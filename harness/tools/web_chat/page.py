@@ -2264,6 +2264,14 @@ function onEvent(event) {
     renderGoalState(data.goal);
     addEvent(kind, data.reason || '', {goal: data.goal}, data.ts);
   }
+  else if (kind === 'engineer_batch_started'
+      || kind === 'engineer_batch_reconciled') {
+    addEvent(kind, data.status || data.classification || '', {
+      batch_id: data.batch_id, status: data.status,
+      classification: data.classification, reason: data.reason,
+      children: data.children, recovery_scope: data.recovery_scope
+    }, data.ts);
+  }
   else if (kind === 'user_message') { addUser(data.text); }
   else if (kind === 'token') {
     if (data.message_id && draftId !== data.message_id) {
@@ -2348,6 +2356,7 @@ function onEvent(event) {
     }
     currentModel = data.model || '';
     syncModelPicker(currentModel);
+    refresh({expectedSession: activeHistorySession, skipEventCursor: true});
     addEvent('provider_changed', data.provider || '', {
       provider: data.provider, base_url: data.base_url, model: data.model
     }, data.ts);

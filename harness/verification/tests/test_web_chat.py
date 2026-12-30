@@ -446,6 +446,51 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_engineer_batch_events_are_visible_with_reconciliation_fields(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({kind: 'engineer_batch_started',
+    batch_id: 'batch-1', status: 'running', classification: 'parallel',
+    children: [{child_id: 'child-1', status: 'running'}], ts: 101})});
+  onEvent({data: JSON.stringify({kind: 'engineer_batch_reconciled',
+    batch_id: 'batch-1', status: 'recovery_required',
+    classification: 'MISSING_AUTHORIZATION', reason: 'receipt missing',
+    recovery_scope: 'metadata_discovery_only', ts: 102})});
+  const text = eventsPane.textContent;
+  if (!text.includes('engineer_batch_started')
+      || !text.includes('engineer_batch_reconciled')
+      || !text.includes('batch-1')
+      || !text.includes('recovery_required')
+      || !text.includes('MISSING_AUTHORIZATION')) {
+    throw new Error('engineer batch events did not expose batch status and classification');
+  }
+""")
+
+    def test_page_provider_changed_refreshes_model_roles(self):
+        self._assert_page_action(r"""
+  activeHistorySession = 'roles-session';
+  globalThis.fetch = async (url) => {
+    if (url === '/api/state') return {ok: true, status: 200, json: async () => ({
+      session_id: 'roles-session', busy: false, status: 'idle', messages: [],
+      message_count: 0, events: [], event_cursor: 'roles:2',
+      model: 'engineer-new', advisor_model: 'advisor-new', engineer_model: 'engineer-new',
+      advisor_profile: {prompt_id: 'model_prompt.deepseek.structured', prompt_version: '5'},
+      engineer_profile: {prompt_id: 'model_prompt.astra.authorization_first', prompt_version: '2'},
+      sessions: {active: 'roles-session', sessions: [{id: 'roles-session', name: 'roles',
+        workspace: 'work/roles', status: 'idle', busy: false, messages: 0}]}
+    })};
+    throw new Error('unexpected fetch: ' + url);
+  };
+  modelRolesEl.textContent = '顾问：旧顾问 · 旧档案 ｜ 工程师：旧工程师 · 旧档案';
+  onEvent({data: JSON.stringify({kind: 'provider_changed', provider: 'p2',
+    base_url: 'https://example.invalid/v1', model: 'engineer-new', ts: 103})});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (!modelRolesEl.textContent.includes('advisor-new')
+      || !modelRolesEl.textContent.includes('engineer-new')
+      || modelRolesEl.textContent.includes('旧顾问')) {
+    throw new Error('provider_changed did not refresh advisor and engineer roles');
+  }
+""")
+
     def test_page_goal_plan_proposed_route_is_visible_without_retry(self):
         self._assert_page_action(r"""
   const fetchUrls = [];
