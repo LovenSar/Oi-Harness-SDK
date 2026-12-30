@@ -4798,3 +4798,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 原始证据：`_temp/real-svip-goal-force-kill-20261231-010840/summary.json`。
 - 结果：`sqlite_commit_done=true`，子进程退出码为1；新进程观察到`task_generation_mismatch`后，读取SQLite Goal快照并返回`reconciled=true`、`recovery.kind=sqlite_goal_snapshot`，最终Goal为`completed/verified`，Binary Grade为`accepted`，代次保持1，未重新调用模型。
 - 结论：同一条件提交已经完成但进程随后崩溃时，第二进程可以消费已提交的Goal快照并幂等收敛。该样本不覆盖提交前强杀、未决工具副作用或Provider缓存迁移。
+
+### 2026-12-31　固定四工程师并行的真实SVIP五次复测
+
+- 原始问题：已有一次四工程师并行成功样本，但顾问自动拆分可能只产生一个bundle，不能把顾问规划结果当作并行稳定性证据。
+- 消融边界：复用现有`EngineerTaskEnvelope`、`SubagentBridge`和Astra工程师Prompt profile，只固定四个显式授权文件任务，不改变生产代码，不把顾问随机拆分纳入本批次。
+- 复测条件：同一真实SVIP模型`deepseek-v4.1-flash-1214`作为适配器、同一`model_prompt.astra.authorization_first`版本2、四个独立只读路径、相同工具白名单和子任务预算，使用五个全新时间戳工作区运行。
+- 原始证据：`_temp/real-svip-parallel-engineers-budget8-fixed-rerun-20261231-011934/summary.json`、`011944/summary.json`、`011954/summary.json`、`012003/summary.json`、`012014/summary.json`，每次均保留Journal和事件记录。
+- 结果：5/5批次启动4个子代理，20/20工程师Receipt为`completed`，每批事件均记录4个`subagent_started`；总Token分别为6503、6543、6434、6493、6454，墙钟耗时分别为9.39、9.29、7.80、9.92、8.60秒。每个子代理均带有同一Prompt profile版本和独立Envelope哈希，工具证据仅指向自己的授权文件。
+- 结论：显式四Envelope的工程师层并行在这组真实SVIP只读夹具中达到5/5批次、20/20子任务完成。该结果不证明顾问自动拆分稳定，不证明父Goal自动BinaryGrade收敛，也不覆盖写工具、副作用回滚、强杀恢复或Provider内部缓存迁移。
