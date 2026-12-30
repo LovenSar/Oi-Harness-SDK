@@ -245,3 +245,50 @@ def test_goal_event_long_burst_stays_observable_in_real_browser(tmp_path, monkey
         server.server_close()
         worker.join(2)
         session.close()
+
+
+def test_goal_events_are_observable_in_two_real_browser_tabs(tmp_path, monkeypatch):
+    """Verify two Chromium tabs independently observe the same Goal stream."""
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    model = Script()
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pw.sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=binary, args=["--disable-gpu"])
+            context = browser.new_context(viewport={"width": 1280, "height": 844})
+            pages = [context.new_page(), context.new_page()]
+            errors = [[] for _ in pages]
+            for page, page_errors in zip(pages, errors):
+                page.set_default_timeout(12000)
+                page.on("pageerror", lambda err, bucket=page_errors: bucket.append(str(err)))
+                page.goto(f"http://127.0.0.1:{server.server_address[1]}/",
+                          wait_until="domcontentloaded")
+                page.wait_for_timeout(500)
+
+            markers = ("two-tabs-00", "two-tabs-01")
+            for marker in markers:
+                session.hub.publish(
+                    "goal_recovery_result", ok=False,
+                    error=marker, recovery={"kind": "blocked"})
+            for page in pages:
+                for marker in markers:
+                    page.locator("#event-list details.evt").filter(
+                        has_text=marker).first.wait_for(state="attached")
+                events = page.locator("#event-list details.evt")
+                for marker in markers:
+                    assert events.filter(has_text=marker).count() == 1
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert all(not page_errors for page_errors in errors)
+            context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()
