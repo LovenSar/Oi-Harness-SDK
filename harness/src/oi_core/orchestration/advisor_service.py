@@ -192,6 +192,10 @@ class AdvisorPlanService:
         value = str(value or "").strip().lower()
         if value == _INCOMPLETE_REQUEST:
             return "INCOMPLETE_REASONING", "plan_incomplete"
+        if value == ModelErrorKind.PROTOCOL.value:
+            return "FORMAT_ERROR", "protocol_error"
+        if value == ModelErrorKind.INVALID_REQUEST.value:
+            return "FORMAT_ERROR", "invalid_request"
         if value in {_DEADLINE_REQUEST, _BUDGET_REQUEST}:
             return "TRANSPORT_ERROR", value
         return "TRANSPORT_ERROR", "model request failed"

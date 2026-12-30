@@ -8,7 +8,7 @@ from hashlib import sha256
 import pytest
 
 from oi_core.contracts import ModelResponse, PromptProfile, ToolCall
-from oi_core.errors import ModelRequestError, ModelResponseErrorKind
+from oi_core.errors import ModelErrorKind, ModelRequestError, ModelResponseErrorKind
 from oi_core.orchestration import AdvisorPlanService
 
 
@@ -259,6 +259,24 @@ def test_advisor_service_classifies_transport_error_without_retry():
     result = _run(_service(adapter))
 
     assert result.classification == "TRANSPORT_ERROR"
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1
+
+
+@pytest.mark.parametrize(("error_kind", "reason"), [
+    (ModelErrorKind.PROTOCOL, "protocol_error"),
+    (ModelErrorKind.INVALID_REQUEST, "invalid_request"),
+])
+def test_advisor_service_classifies_protocol_request_errors_as_format_without_retry(
+        error_kind, reason):
+    adapter = _FakeAdapter(error=ModelRequestError(
+        "provider rejected the request", kind=error_kind))
+
+    result = _run(_service(adapter))
+
+    assert result.accepted is False
+    assert result.classification == "FORMAT_ERROR"
+    assert result.reason == reason
     assert result.bundles == ()
     assert len(adapter.calls) == 1
 

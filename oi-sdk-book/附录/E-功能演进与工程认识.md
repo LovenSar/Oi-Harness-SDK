@@ -4876,3 +4876,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　复用`commit_task_turn_with_goal_snapshot`的SQLite事务、`goal_snapshots`恢复源和现有跨进程`DurableGoalRunner`入口。测试只把强杀后的`goal.json`改回合法的`running/model_run`投影，不改生产代码，也不引入跨文件事务或第二套锁。
 - **消融证据**　新测试`test_goal_snapshot_repairs_old_json_projection_after_task_commit_crash`与既有强杀、损坏投影测试共`3 passed`。SQLite中的任务状态和Goal快照均为`completed`时，新进程两次恢复都不构建运行时，最终把旧投影修复为`completed`，证明恢复不依赖投影是否损坏。
 - **适用边界**　该回归只证明SQLite事务提交后的旧投影修复，不宣称`goal.json`与SQLite具备跨文件物理原子性，也不覆盖断电导致SQLite本身未持久化、文件系统回滚或外部工具副作用回滚。
+
+### 2026-12-31　Advisor协议请求错误统一归类为FORMAT_ERROR
+
+- **原始问题**　Advisor服务的`_request_error_classification`只把截止、预算和不完整响应单独分类，`protocol`与`invalid_request`会落入通用`TRANSPORT_ERROR`，与Web层已采用的`FORMAT_ERROR`口径不一致。
+- **复用与最小方案**　复用`ModelErrorKind`和现有Advisor错误映射，仅增加两项确定性映射。`protocol`返回`FORMAT_ERROR/protocol_error`，`invalid_request`返回`FORMAT_ERROR/invalid_request`，不新增重试或路由状态。
+- **消融证据**　新增`test_advisor_service_classifies_protocol_request_errors_as_format_without_retry`，两类错误均只调用一次模型，返回零bundle和独立`FORMAT_ERROR`分类。原有传输错误、拒答、Provider过滤和不完整规划测试保持原语义。
+- **适用边界**　该修复只统一Advisor请求错误的分类，不改变Web Goal对`FORMAT_ERROR`的失败闭锁和空`route_action`语义，也不代表Provider会自动修复格式错误。
