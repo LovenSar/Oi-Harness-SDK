@@ -3309,6 +3309,10 @@ class ChatSession:
             except Exception:
                 pass
 
+        # Child-owned terminal markers are durable evidence. Promote them
+        # before reading the bridge snapshot because the snapshot can still
+        # expose the older needs_reconciliation state during shutdown.
+        self._promote_engineer_terminal_markers()
         try:
             batches = self.store.list_engineer_batches(self.session_id)
         except Exception:

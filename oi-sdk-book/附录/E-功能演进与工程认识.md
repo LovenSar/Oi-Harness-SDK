@@ -3358,3 +3358,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　沿用现有对账链，在monitor中把已消费的`bridge.result()`终态作为本次对账的权威覆盖值，仅作用于对应Child。存储聚合在仍有`starting/running`子任务时保持批次`running`，待全部子任务进入终态后才对残留对账缺口闭锁为`recovery_required`。Goal启动时固定父运行标识，父Goal返回后由持久批次状态决定是否继续保活。
 - **消融证据**　新增陈旧snapshot回归确认`failed`不会被降级为`needs_reconciliation`，新增存储聚合回归确认“对账缺口+运行中子任务”保持`running`且“全部终态”才进入`recovery_required`。Web Goal定向回归140项/63个子测试、工程师存储回归30项/16个子测试通过，`arch_guard` 7/7通过。
 - **适用边界**　本修复只解决同一进程内桥接快照滞后和父Goal提前收尾，不宣称跨进程子进程结果具备文件级原子性。Receipt缺失、绑定不一致或所有子任务均已终态仍按现有fail-closed对账路径处理。
+
+### 2026-12-30　父Goal收尾前晋级工程师终态标记
+
+定位　`harness/tools/web_chat/server.py` 的`_auto_reconcile_engineer_batches`与`harness/verification/tests/test_engineer_terminal_marker.py`。
+
+- **原始问题**　真实SVIP四子批次中，失败Child的SQLite终态标记已经是`failed`且绑定完整，但桥接`snapshot()`仍返回旧的`needs_reconciliation`。父Goal收尾时先做普通对账，导致已知失败再次被降级为待对账。
+- **最小方案**　复用已有`_promote_engineer_terminal_markers()`，在自动对账读取批次前先晋级完整、合法、不可疑的子进程终态标记。晋级后批次进入真实终态，滞后的桥接快照不再覆盖已落盘的Receipt。
+- **消融证据**　新增回归构造`failed`终态标记与滞后`needs_reconciliation`快照。加入晋级前置后，Child保持`failed`并生成`oi_supervisor` Receipt，兄弟任务不会被标成`cancelled`。真实SVIP四子批次原始日志显示4个Child均有终态标记，其中1个`completed`、3个`failed`，没有兄弟取消证据。
+- **适用边界**　只有绑定、代次、证据引用和`needs_reconciliation=false`均满足时才晋级。缺证据、绑定错误或标记不存在时仍进入原有fail-closed对账路径。

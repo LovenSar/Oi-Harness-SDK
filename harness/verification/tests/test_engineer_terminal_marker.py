@@ -299,6 +299,46 @@ class EngineerTerminalMarkerTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_auto_reconcile_promotes_failed_marker_before_stale_snapshot(self):
+        bundle = _bundle()
+        with TemporaryDirectory() as root:
+            session = ChatSession(
+                Path(root), adapter=_Model(), executor=_Executor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                session._goal_proposal = _approved_proposal(bundle)
+                _create_running_batch(session.store, bundle)
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, "batch-marker", "child-marker",
+                    bundle.engineer_envelope.task_id,
+                    bundle.engineer_envelope.generation,
+                    bundle.envelope_hash, "failed", "child-run",
+                    ["tool_success"], False, "",
+                )
+
+                class _StaleSnapshotBridge:
+                    dispatcher = SimpleNamespace(_parent_run_id="parent-run")
+
+                    @staticmethod
+                    def snapshot():
+                        return [{
+                            "child_id": "child-marker",
+                            "status": "needs_reconciliation",
+                        }]
+
+                session.subagent_bridge = _StaleSnapshotBridge()
+                session._auto_reconcile_engineer_batches("parent-run")
+
+                batch = session.store.get_engineer_batch("batch-marker")
+                child = batch["children"][0]
+                self.assertEqual(batch["status"], "failed")
+                self.assertEqual(child["status"], "failed")
+                self.assertEqual(child["receipt_authority"], "oi_supervisor")
+                self.assertNotEqual(child["status"], "cancelled")
+            finally:
+                session.close()
+
     def test_parent_reconcile_still_owns_normal_receipt_path(self):
         bundle = _bundle()
         with TemporaryDirectory() as root:
