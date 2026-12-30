@@ -3111,3 +3111,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　DeepSeek v5真实生成两个独立Envelope，分别授权`workspace/alpha.txt`和`workspace/beta.txt`。两个Astra工程师均产生真实`read_file`工具完成事件，SQLite中两个Binary Grade均为`accepted`且分数为1，证据包含`tool_output_sha256`和`tool_success`。
 - **设计决策**　保留顾问生成证据要求、工程师独立Prompt profile和正式`start_engineer_batch`入口，不把模型自述当作证据。Grade由OI确定性工具结果计算并持久化。
 - **边界与未验证范围**　一个子进程的终止标记为`failed`，批次状态为`recovery_required`，父运行在300秒实验上限后被取消。此次证明了证据门和并行工具执行链路，尚未证明两个子进程都能在长等待下稳定收敛为`completed`，也未证明批次恢复后自动重试能够安全完成。
+
+### 2026-12-30　真实批次重启恢复的安全闭锁
+
+定位　`_temp/real-svip-advisor-parallel-v5-20261230-085205/workspace/journal/runtime.db` 的重启后恢复探针
+
+- **原始问题**　真实并行批次中一个子进程拥有有效工具证据和`accepted` Grade，但终止标记为`failed`，批次进入`recovery_required`。需要确认重启后是否会错误放行。
+- **实验结果**　重新打开同一SQLite工作区后，Goal保持`needs_reconciliation`，恢复动作返回`engineer_batch_recovery_required`和“engineer batch recovery requires an authoritative receipt”。成功子任务的Grade和Receipt被保留，失败子任务没有被提升为成功。
+- **设计决策**　保持fail-closed恢复语义。工具证据只能证明工具副作用可观察，不能替代工程师最终终态和权威Receipt。没有完整Receipt时不自动重试、不覆盖旧代次、不把批次改为`completed`。
+- **适用边界与未验证范围**　已验证重启后的安全阻断和证据保留，尚未验证在提供新的权威失败Receipt后，管理员对账或新代次重试能否完整收敛。
