@@ -4120,6 +4120,7 @@ class ChatSession:
                         event_kind="goal_runner_result",
                         event_publish_error=str(exc)[:200],
                     )
+                    self._persist_goal_locked()
 
     @staticmethod
     def _goal_evidence_refs(value: Any) -> list[str] | None:

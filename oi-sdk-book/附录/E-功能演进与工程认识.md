@@ -4416,6 +4416,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　恢复状态优先保护证据真实性，不沿用旧成功结果。没有新增账本或清理循环，继续由后续对账重新产生受验证receipt。
 - **适用边界**　本步未覆盖跨进程同时写入receipt和恢复状态的压力场景，也未单独重复验证恢复状态更新的幂等快照，但现有CAS和终态不可变测试继续生效。
 
+### 2026-12-30　Goal结果事件发布失败仍持久化终态证据
+
+定位　`harness/tools/web_chat/server.py`中的`_goal_runner_finished`异常分支和`harness/verification/tests/test_web_chat_goal_svip.py`的Goal事件失败回归。
+
+- **原始问题**　`goal_runner_result`事件发布失败时，内存Goal会记录`event_publish_failed`，但原逻辑没有再次写入`journal/goal.json`。进程重启后终态仍可能存在，事件失败证据却丢失。
+- **最小方案**　复用现有`_persist_goal_locked`，在同一`self.lock`内先更新失败标记，再尝试持久化。持久化自身失败继续由既有函数吞掉并返回False，不把观测故障升级成运行失败。
+- **消融证据**　事件发布被模拟为抛异常后，Goal仍保持completed/done，磁盘`goal.json`同时保留`event_publish_failed=true`和`event_kind=goal_runner_result`。Goal Web全量`185 passed`、`65`个子测试通过，差异检查通过。
+- **设计决策**　终态和故障证据属于同一Goal投影，沿用现有原子JSON写入，不另造事件失败账本。SSE仍只负责观测，不能反向改变Goal终态。
+- **适用边界**　本步未单独模拟`atomic_json`自身失败时的降级测试，也未声称Goal JSON与SQLite快照形成跨文件原子事务。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

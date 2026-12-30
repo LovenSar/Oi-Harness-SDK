@@ -4021,6 +4021,8 @@ class GoalWebContractTests(unittest.TestCase):
                     "can_resume": False, "reason": "",
                     "execution": {},
                 }
+                with session.lock:
+                    self.assertTrue(session._persist_goal_locked())
                 original_publish = session.hub.publish
 
                 def publish(kind, **kwargs):
@@ -4042,6 +4044,15 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(goal["phase"], "done")
                 self.assertTrue(goal["execution"]["event_publish_failed"])
                 self.assertEqual(goal["execution"]["event_kind"],
+                                 "goal_runner_result")
+                persisted = json.loads(
+                    (Path(tmp) / "journal" / "goal.json").read_text(
+                        encoding="utf-8"))
+                persisted_goal = persisted["goal"]
+                self.assertEqual(persisted_goal["status"], "completed")
+                self.assertEqual(persisted_goal["phase"], "done")
+                self.assertTrue(persisted_goal["execution"]["event_publish_failed"])
+                self.assertEqual(persisted_goal["execution"]["event_kind"],
                                  "goal_runner_result")
             finally:
                 session.close()
