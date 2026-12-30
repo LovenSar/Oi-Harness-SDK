@@ -3978,6 +3978,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　保留“未知工具结果先对账、缺失预算快照先显式确认、确认后加载持久化Goal快照再启动新代次”的顺序，不自动猜测副作用或历史Token。
 - **适用边界**　这五次只证明该单一授权夹具的恢复闭环，不能外推到写工具、网络中断、多工程师批次、Provider缓存迁移或多机文件系统。
 
+### 2026-12-30　真实接管复测暴露连续压缩与预算耗尽边界
+
+定位　当前复测目录`_temp/real-durable-handoff-v12/journal/events.jsonl`和`goal-state.json`。
+
+- **原始问题**　已有一次真实DeepSeek→Astra接管成功记录，但单次证据不足以证明源模型在窗口压力下稳定停下并交给目标模型。
+- **真实证据**　本次同口径复测真实触发多次`context_compacted`，源模型继续重复`read_file`工具调用，未形成新的目标模型运行，最终出现`budget_exceeded`，Goal落为`failed/adapter_error`。事件账本记录了模型请求、压缩、工具调用和预算终态，不能把该样本计入接管成功。
+- **新增认识**　“已生成handoff”与“目标模型已接管并完成”是两个独立条件。源模型在压缩后仍继续运行时，需要单独验证停止信号、代次切换和预算消耗的先后关系。
+- **设计决策**　本条只记录失败证据，不通过改写Prompt、拆题或切换模型绕过Provider或预算边界。下一步应先用离线夹具定位handoff停止/恢复的确定性状态转换，再做真实SVIP重复验证。
+- **适用边界**　该样本是单次真实复测，不能推出所有接管都会失败；当前也没有新的生产修复，旧的单次成功证据仍只能作为控制链已具备的事实。
+
 ### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
 
 定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
