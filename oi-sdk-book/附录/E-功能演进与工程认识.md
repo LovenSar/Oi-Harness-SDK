@@ -3808,3 +3808,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　注入`goal_recovery`发布异常的回归确认`recover_session()`仍被调用，返回结果按原`start_refused`路径收敛，Goal最终为`paused`而非`recovering`，并保留`event_publish_failed`与事件类型证据。恢复相关既有回归继续通过。
 - **设计决策**　持久Goal状态和恢复执行是真相，开始事件只承担可观测性。只隔离该前置事件，避免吞掉`recover_session()`内部的真实状态或数据异常。
 - **适用边界**　覆盖恢复开始事件的发布异常。恢复过程中的状态事件、恢复结果事件或最终持久化失败仍由各自既有边界处理，不能由本条外推为全链路原子性。
+
+### 2026-12-30　检查点事件失败不得丢失已写入的Goal检查点
+
+定位　`harness/tools/web_chat/server.py` 的`_goal_checkpoint`，以及`test_web_chat_goal_svip.py`的检查点事件失败回归。
+
+- **原始问题**　检查点已经更新到Goal内存状态后，`goal_checkpoint`事件发布异常会直接中断后续`goal_state`发布和持久化，调用方无法区分“检查点已写入”和“观测事件失败”。
+- **最小方案**　仅捕获检查点事件发布异常，记录到Goal执行元数据，再继续现有`_publish_goal_state()`落盘路径。检查点字段、证据引用和状态转换不变。
+- **消融证据**　注入检查点事件异常后，接口仍返回`ok=true`并带`event_publish_failed`，Goal保持`checkpointed`，`journal/goal.json`能读回同一`checkpoint_ref`。HTTP和Goal相关回归继续通过。
+- **设计决策**　检查点持久状态优先于旁路事件，避免观测故障造成已完成检查点丢失。没有新增事件账本或重复持久化路径。
+- **适用边界**　覆盖`goal_checkpoint`单个事件发布异常。若Goal状态持久化本身失败，仍由原有错误和恢复机制处理，不宣称跨文件原子事务。

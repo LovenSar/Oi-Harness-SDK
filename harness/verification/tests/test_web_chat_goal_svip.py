@@ -3486,6 +3486,47 @@ class GoalWebContractTests(unittest.TestCase):
                 server.server_close()
                 session.close()
 
+    def test_goal_checkpoint_persists_when_checkpoint_event_publish_fails(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "checkpoint-event-failure",
+                    "objective": "record checkpoint",
+                    "acceptance": "checkpoint is durable",
+                    "status": "paused", "phase": "paused",
+                    "next_action": "resume", "generation": 1,
+                    "can_resume": True, "reason": "",
+                    "evidence_refs": [],
+                }
+                original_publish = session.hub.publish
+
+                def publish(kind, **kwargs):
+                    if kind == "goal_checkpoint":
+                        raise RuntimeError("event hub unavailable")
+                    return original_publish(kind, **kwargs)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=publish):
+                    result = session.goal_action({
+                        "action": "checkpoint", "checkpoint_ref": "cp-failure",
+                        "evidence_refs": ["evidence:1"],
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["event_publish_failed"])
+                self.assertEqual(result["goal"]["checkpoint_ref"], "cp-failure")
+                self.assertEqual(result["goal"]["phase"], "checkpointed")
+                self.assertTrue(
+                    result["goal"]["execution"]["event_publish_failed"])
+                persisted = json.loads(
+                    (Path(tmp) / "journal" / "goal.json").read_text(
+                        encoding="utf-8"))
+                self.assertEqual(
+                    persisted["goal"]["checkpoint_ref"], "cp-failure")
+            finally:
+                session.close()
+
     def test_missing_svip_goal_http_rejects_and_goal_sse_exposes_block(self):
         credentials = ("legacy-llm-secret", "legacy-web-secret")
         with TemporaryDirectory() as tmp, patch.dict(

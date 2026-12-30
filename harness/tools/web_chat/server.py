@@ -3918,12 +3918,30 @@ class ChatSession:
             self._goal["next_action"] = "resume"
             self._goal["can_resume"] = not self.busy
             goal = self._goal_copy_locked()
-        self.hub.publish("goal_checkpoint", checkpoint_ref=checkpoint_ref,
-                         evidence_refs=list(goal["evidence_refs"]), goal=goal,
-                         session_id=self.session_id)
+        event_publish_error = ""
+        try:
+            self.hub.publish("goal_checkpoint", checkpoint_ref=checkpoint_ref,
+                             evidence_refs=list(goal["evidence_refs"]), goal=goal,
+                             session_id=self.session_id)
+        except Exception as exc:
+            # 检查点已经写入内存状态。事件只负责观测，不能阻断后续状态落盘。
+            event_publish_error = str(exc)[:200]
+            with self.lock:
+                if self._goal is not None:
+                    execution = self._goal.get("execution")
+                    if not isinstance(execution, dict):
+                        execution = {}
+                        self._goal["execution"] = execution
+                    execution.update(
+                        event_publish_failed=True,
+                        event_kind="goal_checkpoint",
+                        event_publish_error=event_publish_error,
+                    )
         self._publish_goal_state()
         return self._goal_result(True, checkpoint_ref=checkpoint_ref,
-                                 evidence_refs=list(goal["evidence_refs"]))
+                                 evidence_refs=list(goal["evidence_refs"]),
+                                 event_publish_failed=bool(event_publish_error),
+                                 event_publish_error=event_publish_error)
 
     def _goal_control(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         blocked = self._contract_bundle_missing_error()
