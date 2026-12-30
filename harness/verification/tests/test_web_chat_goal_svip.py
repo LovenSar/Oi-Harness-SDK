@@ -955,10 +955,12 @@ class GoalWebContractTests(unittest.TestCase):
                 budget = RequestAttemptBudget(max_attempts=2, max_tokens=64)
                 adapter = WebGoalTaskAdapter(
                     session, goal_id="goal-web", prompt="完成当前Goal")
+                session.active_run_id = "provisional-request-id"
                 runtime = adapter.build_runtime(request_budget=budget)
                 dispatcher = session.subagent_bridge.dispatcher
                 self.assertIsNotNone(dispatcher)
                 self.assertEqual(dispatcher._parent_run_id, runtime.run_id)
+                self.assertEqual(session.active_run_id, runtime.run_id)
             finally:
                 try:
                     session.subagent_bridge.finish_run()

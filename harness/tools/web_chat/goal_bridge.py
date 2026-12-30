@@ -458,6 +458,14 @@ class WebGoalTaskAdapter:
         runtime_budget = getattr(runtime, "request_budget", None)
         if subagent_bridge is not None and runtime_budget is not None:
             subagent_bridge.bind(runtime_budget, runtime.run_id)
+            # The Goal starter initially uses the adapter request id as a
+            # provisional parent identity. Once the runtime exists, the
+            # dispatcher runtime id is authoritative. Keep both sides equal
+            # before replaying a queued engineer batch.
+            with self.session.lock:
+                self.session.active_run_id = runtime.run_id
+                if isinstance(getattr(self.session, "_goal", None), dict):
+                    self.session._goal["run_id"] = runtime.run_id
             pending_batch = None
             with self.session.lock:
                 pending_batch = getattr(

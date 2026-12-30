@@ -4814,3 +4814,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：只在Goal状态为`starting`、会话仍`busy`且dispatcher尚未绑定的窄窗口暂存已完成合同校验的请求。父运行绑定后复用同一`_goal_start_engineer_batch`入口重新校验Goal、Envelope、权限、预算和父运行标识再派发。运行中Goal缺dispatcher继续闭锁，父运行失败或取消时清空队列，重复请求不重复启动。
 - 消融证据：新增`test_start_engineer_batch_queues_only_during_parent_startup_window`、`test_start_engineer_batch_does_not_queue_running_goal_without_dispatcher`和`test_failed_parent_clears_queued_engineer_batch`，定向3项通过；相关Goal测试197项通过，架构检查通过。
 - 适用边界：这是内存中的启动窗口排队，不承诺进程崩溃后自动恢复未派发请求；跨进程恢复仍须依赖已落盘的Goal/批次合同和现有对账门禁。
+
+### 2026-12-31　修正Goal启动队列的父运行身份竞态
+
+- 原始问题：真实SVIP队列复测`_temp/real-svip-advisor-astra-queue-20261231-013715/summary.json`中，队列在父dispatcher尚未绑定时正确进入`engineer_batch_queued`，但回放时会因临时`active_run_id`仍是adapter request id而返回`parent_run_mismatch`。这证明前一版只解决了等待时序，没有闭合父运行身份。
+- 设计决策：`WebGoalTaskAdapter.build_runtime`完成`subagent_bridge.bind(runtime_budget, runtime.run_id)`后，把`ChatSession.active_run_id`和Goal投影的`run_id`同步为同一个`runtime.run_id`，然后才回放队列。父运行ID仍严格比较，不放宽错ID。
+- 消融证据：新增回归确认runtime绑定后`active_run_id == dispatcher._parent_run_id`，运行中错ID仍返回`parent_run_mismatch`，队列回放只消费一次；完整`test_web_chat_goal_svip.py`为198 passed、69 subtests，`arch_guard.py`七项通过。真实复测`_temp/real-svip-advisor-astra-queue-20261231-014220/summary.json`出现`engineer_batch_started`，随后`engineer_batch_queue_result(ok=true)`和`engineer_batch_reconciled`，未再出现`parent_run_mismatch`。
+- 适用边界：该样本证明队列回放的身份匹配和批次启动，脚本在Goal最终快照收敛前结束，因此不能单独作为完整父Goal最终完成率证据；跨进程恢复和Provider缓存仍按既有边界处理。
