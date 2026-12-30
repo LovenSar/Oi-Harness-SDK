@@ -3373,6 +3373,25 @@ class ChatSession:
 
     def _finalize_verified_engineer_goal(self) -> bool:
         """Atomically close a parent Goal after a late engineer-batch verdict."""
+        # A late verifier may run after the child batch has settled but before
+        # the parent task's own terminal transition.  Never finalize while a
+        # batch for this Goal is still active, even if the projection is stale.
+        goal_id = ""
+        with self.lock:
+            if isinstance(self._goal, Mapping):
+                goal_id = str(self._goal.get("goal_id") or "")
+        if self.store is None or not goal_id:
+            return False
+        try:
+            live_batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            return False
+        if any(
+                isinstance(batch, Mapping)
+                and batch.get("goal_id") == goal_id
+                and str(batch.get("status") or "") in {"starting", "running"}
+                for batch in live_batches):
+            return False
         adapter = self._goal_adapter
         verifier = getattr(adapter, "_engineer_batch_verifier_verdict", None)
         bundle = getattr(adapter, "contract_bundle", None)
@@ -3437,6 +3456,12 @@ class ChatSession:
             task = self.store.get_task(str(state.task_id or ""))
         except (OSError, TypeError, ValueError, RuntimeError):
             return False
+        task_status = str(task.get("status") or "")
+        running_task_verification = (
+            task_status == "running"
+            and state.status == "paused"
+            and state.reason in {"awaiting_verification", "binary_grade_required"}
+        )
         if (state.status not in {"needs_reconciliation", "paused"}
                 or state.reason not in {
                     "binary_grade_required", "awaiting_verification",
@@ -3446,7 +3471,8 @@ class ChatSession:
                     "task_generation_mismatch",
                 }
                 or not isinstance(task, Mapping)
-                or task.get("status") not in {"completed", "needs_reconciliation", "queued"}
+                or (task_status not in {"completed", "needs_reconciliation", "queued"}
+                    and not running_task_verification)
                 or task.get("generation") != state.task_generation
                 or state.goal_id != self._goal.get("goal_id")):
             return False

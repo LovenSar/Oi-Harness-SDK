@@ -6770,6 +6770,77 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_finalize_verified_engineer_goal_closes_running_parent_task(self):
+        """Accepted child evidence may close the parent task's late transition."""
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("batch-running-parent", self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                task_id = bundle.engineer_envelope.task_id
+                batch_id = "batch-running-parent"
+                child_id = "child-running-parent"
+                receipt = EngineerReceipt.issue(
+                    batch_id=batch_id, child_id=child_id,
+                    envelope=bundle.engineer_envelope, status="completed")
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "paused", "phase": "verification",
+                    "next_action": "verify", "can_resume": True,
+                    "reason": "awaiting_verification",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "running",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                }
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="running",
+                    checkpoint_ref="cp-running")
+                state = GoalState(
+                    status="paused", goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="verification", next_action="verify",
+                    reason="awaiting_verification", intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash, handoff_id=bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    checkpoint_ref="cp-running")
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+                session.engineer_batch_verifier = lambda projection: {
+                    "verified": True, "evidence_refs": ["tool_success"]}
+                session._goal_adapter = SimpleNamespace(
+                    contract_bundle=bundle,
+                    _engineer_batch_verifier_verdict=lambda: (
+                        True, ("tool_success",)))
+                batch = {
+                    "batch_id": batch_id, "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "completed", "children": [{
+                        "child_id": child_id, "task_id": task_id, "generation": 1,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "completed", "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }]}
+                with patch.object(
+                        session.store, "list_engineer_batches",
+                        return_value=[{"goal_id": bundle.engineer_envelope.goal_id,
+                                       "status": "running"}]):
+                    self.assertFalse(session._finalize_verified_engineer_goal())
+                with patch.object(session, "_engineer_batches_projection",
+                                  return_value=[batch]):
+                    self.assertTrue(session._finalize_verified_engineer_goal())
+                self.assertEqual(session.store.get_task(task_id)["status"], "completed")
+                self.assertEqual(session.goal_snapshot()["goal"]["status"], "completed")
+            finally:
+                session.close()
+
     def test_goal_recover_allows_recovery_with_bound_engineer_receipt(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("batch-recover-receipt", self._engineer_profile())
