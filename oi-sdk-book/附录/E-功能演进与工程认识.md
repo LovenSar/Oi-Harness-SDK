@@ -4769,3 +4769,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 原始证据：`_temp/real-goal-parallel-fresh-1798649459-1`至`_temp/real-goal-parallel-fresh-1798649669-5`。
 - 结果：5/5顾问计划被接受，5/5工程师批次完成，5/5工具证据包含`tool_output_sha256:a.txt`和`tool_output_sha256:b.txt`，5/5父Goal为`completed/verified`，父级自动验证器均为`accepted`。
 - 结论：晚到工程师批次收敛修复在这组隔离真实SVIP复测中达到5/5闭环。该结果只证明当前只读双文件夹具的稳定性，不外推写工具、副作用回滚、跨进程强杀或Provider缓存迁移。
+
+### 2026-12-31　真实SVIP低窗口上下文接管五次复测
+
+- 复测条件：每次使用独立时间戳工作区，固定DeepSeek顾问、Astra工程师Prompt profile、只读授权文件夹具和`sparse_projection`接管合同，连续5次。
+- 原始汇总：`_temp/real-svip-handoff-5x-results.json`。独立运行目录为`_temp/real-durable-handoff-profile10-batch-*`。
+- 结果：5/5最终为`completed/verified`，5/5`handoff_confirmed=true`，5/5目标模型为`gpt-6.3-astra`，请求均包含接管摘要哈希和`[COMPACTED CONTEXT]`标记。
+- 结论：低窗口上下文的稀疏接管和目标Prompt profile在这组真实SVIP只读任务中达到5/5闭环。该证据证明的是回放式上下文交接，不证明Provider内部KV Cache句柄迁移或跨模型缓存复用。
