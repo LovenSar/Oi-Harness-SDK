@@ -773,6 +773,7 @@ class GoalController:
         self._handoff_triggered = False
         self._handoff_repeat_blocked = False
         self._active_runtime: Any | None = None
+        self._handoff_confirmed_during_runtime = False
 
     @property
     def contract_bundle(self) -> GoalContractBundle | None:
@@ -1032,6 +1033,7 @@ class GoalController:
                     intent_hash=str(payload.get("intent_hash") or ""),
                     envelope_hash=str(payload.get("envelope_hash") or ""),
                 )
+                self._handoff_confirmed_during_runtime = True
             except Exception:
                 self._handoff_failed = True
                 try:
@@ -1053,6 +1055,11 @@ class GoalController:
             ),
         )
         if type(window) is not int or window <= 0 or type(trigger) is not int:
+            return
+        if self._handoff_confirmed_during_runtime:
+            # The engineer's own compaction belongs to this confirmed runtime.
+            # A later beat may still create a fresh handoff after run() resets
+            # this ephemeral marker.
             return
         # context_window_tokens 始终表示模型物理上限；只有合法且不超过物理
         # 上限的压缩预算才可作为 auto/to_fit 的比例尺，旧事件继续按物理窗口算。
@@ -1460,6 +1467,7 @@ class GoalController:
             self._handoff_failed = False
             self._handoff_triggered = False
             self._handoff_repeat_blocked = False
+            self._handoff_confirmed_during_runtime = False
             try:
                 if self.contract_bundle is not None:
                     if not self._accepts_keyword(self.adapter, "engineer_context"):

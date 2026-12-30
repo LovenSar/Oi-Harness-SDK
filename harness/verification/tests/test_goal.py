@@ -628,6 +628,35 @@ def test_model_started_mismatch_keeps_recovery_required_and_skips_result(
     assert adapter.handle_result_calls == 0
 
 
+def test_confirmed_model_start_ignores_compaction_in_same_runtime(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _CompactionAdapter(_compact_payload())
+    controller = GoalController(
+        tmp_path / "same-runtime-compaction.json",
+        _spec(contract_bundle=bundle), adapter,
+    )
+    controller.run()
+    handoff = controller.spec.contract_bundle.context_handoff
+    controller._on_runtime_event(SimpleNamespace(
+        kind="model_started",
+        payload={
+            "handoff_id": handoff.handoff_id,
+            "generation": bundle.intent_slice.generation,
+            "intent_hash": bundle.intent_hash,
+            "envelope_hash": bundle.envelope_hash,
+        },
+    ))
+    assert controller.load_state().handoff_confirmed is True
+    controller._active_runtime = object()
+    controller._on_runtime_event(SimpleNamespace(
+        kind="context_compacted", payload=_compact_payload(),
+    ))
+    state = controller.load_state()
+    assert state.handoff_confirmed is True
+    assert state.handoff_id == handoff.handoff_id
+
+
 def test_late_model_started_from_replaced_handoff_is_ignored(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(

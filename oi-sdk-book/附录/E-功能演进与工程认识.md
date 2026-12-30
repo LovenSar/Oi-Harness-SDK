@@ -4154,3 +4154,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　目标模型已被真实调用只能证明接管请求发生，不能证明接管确认、目标继续执行和Goal完成。当前自动接管后若再次触发压缩，仍可能生成新的待确认合同，长程闭环尚未收敛。
 - **设计决策**　保留该样本为部分证据，不通过提高预算、伪造事件或改写任务把它计为成功。下一步应单独处理“目标模型代次内压缩”和“接管确认生命周期”的契约，再做新的真实SVIP复测。
 - **适用边界**　本样本不证明Provider内部KV Cache迁移、不证明多次接管成功率，也不改变跨进程SSE和工程师Prompt profile已通过离线及双进程定向测试的结论。
+
+### 2026-12-30　区分同一工程师runtime内压缩与下一代接管
+
+定位　`harness/src/oi_core/goal.py` 的 `GoalController._on_runtime_event`、`run` 和 `model_started` 处理，以及`test_confirmed_model_start_ignores_compaction_in_same_runtime`。
+
+- **原始问题**　真实SVIP日志显示Astra已经收到稀疏上下文并运行，但同一runtime内的`context_compacted`仍会把已确认接管重新置为待接管，最终停在`context_handoff`。同时，已有测试要求跨beat再次运行时允许生成新的handoff。
+- **最小方案**　复用现有`handoff_confirmed`和runtime事件顺序，增加一个仅存在于内存的`_handoff_confirmed_during_runtime`标记。当前runtime收到绑定正确的`model_started`后置位，同一runtime后续压缩直接保留原接管状态。每次新beat开始时清零，因此不改变跨beat接管语义，也不新增持久化字段。
+- **消融证据**　新增同runtime压缩回归通过，Goal全量`60 passed`，Web恢复与工程师Prompt profile定向`5 passed`，架构检查`7/7`。此前跨beat连续handoff测试仍保持通过，说明没有把所有后续接管错误合并掉。
+- **设计决策**　保留内核对同一runtime和下一beat的区分，暂不把Provider缓存句柄或跨模型KV迁移写入实现。真实SVIP复测尚未证明该修复已完成整条任务，只证明了目标模型运行和原问题边界。
+- **适用边界**　内存标记只覆盖单个GoalController生命周期。进程崩溃后依靠持久化handoff重新确认，不能把该标记当作跨进程恢复凭据。
