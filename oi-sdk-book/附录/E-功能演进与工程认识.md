@@ -4175,3 +4175,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实SVIP证据**　Astra真实请求的`request_message_count=3`，包含`[COMPACTED CONTEXT]`和接管摘要哈希，最终`handoff_confirmed=true`。同runtime压缩未再次产生待确认合同。任务后续因`budget_exhausted/model_tokens`停止，未形成完整任务成功证据。
 - **设计决策**　确认“目标模型启动并完成接管”与“Goal最终完成”是两个独立验收项。保留预算终止事实，不把本次样本计为完成率成功。
 - **适用边界**　尚未验证多次跨进程恢复、Provider缓存句柄复用和真实工具任务在预算充足时的最终Binary Grade。
+
+### 2026-12-30　60,000Token真实SVIP复测完成顾问到工程师接管闭环
+
+定位　真实运行目录`_temp/real-durable-handoff-probe-budget60k-20261230/`的`journal/goal-state.json`、SQLite UI事件账本和`goal_runner_result`。
+
+- **消融条件**　沿用上一轮同一授权文件、同一IntentSlice、同一EngineerTaskEnvelope、同一DeepSeek顾问、Astra Prompt profile、同一1200Token上下文窗口和同一工具集合，仅将Goal Token预算从30,000提高到60,000，并将观察窗口从120秒提高到300秒。
+- **真实证据**　Goal最终为`completed/verified`，`handoff_confirmed=true`，`last_grade.status=accepted`，唯一Rubric得分为1，证据为`tool_success:read_file`。Astra真实运行请求包含接管摘要标记和摘要哈希。账本记录22次模型请求、21次压缩、126次工具调用，输入Token 24,254、输出Token 2,657、总Token 26,911、耗时114.064秒。
+- **新增认识**　同一runtime的压缩不会再破坏已确认接管，预算充足时Goal可以在真实SVIP上完成并落下确定性Binary Grade。前一轮30,000Token停止是预算边界样本，不能归因于接管失败。
+- **设计决策**　保留60,000Token样本作为真实成功证据，同时保留30,000Token失败样本作为预算消融对照。成功结论限定在只读文件夹具和当前模型组合，不外推到写工具、并行工程师或Provider缓存迁移。
+- **适用边界**　本次只验证单工程师、单Goal、单进程内的真实闭环，尚未覆盖跨进程恢复后再次接管、并行批次和长时间多代次运行。
