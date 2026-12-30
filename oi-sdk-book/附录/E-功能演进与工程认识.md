@@ -4821,3 +4821,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：`WebGoalTaskAdapter.build_runtime`完成`subagent_bridge.bind(runtime_budget, runtime.run_id)`后，把`ChatSession.active_run_id`和Goal投影的`run_id`同步为同一个`runtime.run_id`，然后才回放队列。父运行ID仍严格比较，不放宽错ID。
 - 消融证据：新增回归确认runtime绑定后`active_run_id == dispatcher._parent_run_id`，运行中错ID仍返回`parent_run_mismatch`，队列回放只消费一次；完整`test_web_chat_goal_svip.py`为198 passed、69 subtests，`arch_guard.py`七项通过。真实复测`_temp/real-svip-advisor-astra-queue-20261231-014220/summary.json`出现`engineer_batch_started`，随后`engineer_batch_queue_result(ok=true)`和`engineer_batch_reconciled`，未再出现`parent_run_mismatch`。
 - 适用边界：该样本证明队列回放的身份匹配和批次启动，脚本在Goal最终快照收敛前结束，因此不能单独作为完整父Goal最终完成率证据；跨进程恢复和Provider缓存仍按既有边界处理。
+
+### 2026-12-31　真实SVIP顾问到Astra工程师队列接管五次终态复测
+
+- 原始问题：启动窗口队列和父运行ID修复已有单次成功，但此前实验在父Goal终态写入前提前关闭，不能证明完整链路收敛。
+- 复测条件：每次使用全新时间戳工作区和Goal ID，DeepSeek顾问`model_prompt.deepseek.structured`版本5负责规划，Astra工程师`model_prompt.astra.authorization_first`版本2负责执行；`start`后立即提交工程师批次，等待批次终态与父Goal终态后才关闭会话。
+- 原始证据：`_temp/real-svip-advisor-astra-queue-terminal-5x-summary.json`，以及五个独立目录`real-svip-advisor-astra-queue-20261231-014517`、`014612`、`014638`、`014713`、`014729`。失败样本`014554`因`ADVISOR_PLAN_INVALID`单独保留，不计入成功率。
+- 结果：5/5顾问计划`accepted`，5/5请求先产生`engineer_batch_queued`，随后`engineer_batch_started`和`engineer_batch_queue_result(ok=true)`；5/5批次完成，5/5父Goal为`completed/done`，5/5自动BinaryGrade为`accepted`，工程师Prompt profile均为Astra v2。总Token分别为2694、3802、2630、3895、3957，耗时分别为11.829、10.349、10.613、15.735、15.520秒。
+- 消融证据：与修复前失败样本`real-svip-advisor-astra-queue-20261231-013715`对照，修复前队列回放因`parent_run_mismatch`失败且没有`engineer_batch_started`；修复后保持严格运行ID匹配并完成5/5。
+- 适用边界：该批次是单工程师只读任务，证明的是顾问到Astra工程师的队列接管和父Goal终态收敛，不外推多工程师并行稳定性、写工具副作用回滚、Provider内部KV Cache迁移或其他任务类型。
