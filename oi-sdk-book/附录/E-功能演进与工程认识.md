@@ -3472,3 +3472,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **结果**　两个Viewport下`#goal-status`和`#model-roles`均可见。桌面状态栏`scrollWidth=clientWidth=1055`、页面宽度为1280。移动状态栏`scrollWidth=clientWidth=390`、页面宽度为390，未观察到横向溢出。截图保存于`_temp/browser-layout-desktop.png`和`_temp/browser-layout-mobile.png`。
 - **设计决策**　保留当前Goal状态例外显示和模型角色栏省略规则，不新增浏览器专用分支。
 - **适用边界**　这是本机Chromium、静态页面和注入状态下的真实Viewport验证，不覆盖真实后端SSE网络抖动、系统字体缩放、代理缓存和移动设备原生浏览器差异。
+
+
+### 2026-12-30　真实Chromium工程师批次SSE事件投影复核
+
+定位　`_temp/browser-sse-event-results.json`，使用Playwright Chromium打开现有页面源码并调用真实页面`onEvent`入口。
+
+- **验证方法**　在390×844 Chromium页面中注入`engineer_batch_started`和`engineer_batch_reconciled`事件，读取实际`#event-list`文本。
+- **结果**　事件面板同时出现事件类型、`batch_id`、状态和`MISSING_AUTHORIZATION`分类，结果为`batch_events_visible=true`。这补充了Node DOM回归之外的真实浏览器事件投影证据。
+- **适用边界**　本次通过页面入口注入事件，没有连接真实后端SSE网络。网络断线、代理缓存和真实批次长连接仍需单独验证。
