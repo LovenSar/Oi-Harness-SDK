@@ -549,6 +549,51 @@ def _validate_engineer_receipt(
         raise RuntimeStoreError("engineer child receipt binding mismatch") from exc
 
 
+def _aggregate_engineer_batch_grade(
+        *, batch_id: str, goal_id: str, status: str,
+        task_ids: Sequence[str], children: Sequence[Mapping[str, Any]],
+        ) -> dict[str, Any] | None:
+    """Project a fully accepted batch into a deterministic batch-level summary."""
+    if status != "completed" or len(children) != len(task_ids):
+        return None
+    projected_children: list[dict[str, Any]] = []
+    accepted_refs: set[str] = set()
+    rubric_hashes: set[str] = set()
+    for child in children:
+        if child.get("status") != "completed" or "grade" not in child:
+            return None
+        try:
+            grade = BinaryGrade.from_dict(child["grade"])
+        except Exception:
+            return None
+        if grade.status != "accepted":
+            return None
+        child_refs = sorted(set(grade.evidence_refs))
+        accepted_refs.update(child_refs)
+        rubric_hashes.add(grade.rubric_hash)
+        projected_children.append({
+            "child_id": child["child_id"],
+            "task_id": child["task_id"],
+            "grade_status": grade.status,
+            "rubric_hash": grade.rubric_hash,
+            "envelope_hash": child["envelope_hash"],
+            "evidence_refs": child_refs,
+        })
+    projected_children.sort(key=lambda item: (item["child_id"], item["task_id"]))
+    return {
+        "status": "accepted",
+        "authority": "automated_check",
+        "batch_id": batch_id,
+        "goal_id": goal_id,
+        "task_ids": sorted(task_ids),
+        "child_count": len(projected_children),
+        "accepted_count": len(projected_children),
+        "rubric_hashes": sorted(rubric_hashes),
+        "evidence_refs": sorted(accepted_refs),
+        "children": projected_children,
+    }
+
+
 class EngineerBatchStorageMixin:
     """Persist Web engineer batch identity and restart discovery metadata."""
 
@@ -1045,6 +1090,13 @@ class EngineerBatchStorageMixin:
             "task_ids": task_ids,
             "runtime_config": runtime_config,
             "children": children,
+            "aggregate_grade": _aggregate_engineer_batch_grade(
+                batch_id=str(row["batch_id"] or ""),
+                goal_id=str(row["goal_id"] or ""),
+                status=str(row["status"] or ""),
+                task_ids=task_ids,
+                children=children,
+            ),
             "terminal_markers": [
                 EngineerBatchStorageMixin._engineer_terminal_marker_row(item)
                 for item in marker_rows

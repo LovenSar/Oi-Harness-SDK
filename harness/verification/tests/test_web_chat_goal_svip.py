@@ -6347,6 +6347,24 @@ class GoalWebContractTests(unittest.TestCase):
                              if item["batch_id"] == started["batch_id"])
                 self.assertEqual(batch["status"], "completed")
                 self.assertEqual(batch["children"][0]["grade"], grade)
+                aggregate = batch["aggregate_grade"]
+                self.assertEqual(aggregate["status"], "accepted")
+                self.assertEqual(aggregate["authority"], "automated_check")
+                self.assertEqual(aggregate["batch_id"], started["batch_id"])
+                self.assertEqual(aggregate["goal_id"], bundle.engineer_envelope.goal_id)
+                self.assertEqual(aggregate["task_ids"], [bundle.engineer_envelope.task_id])
+                self.assertEqual(aggregate["child_count"], 1)
+                self.assertEqual(aggregate["accepted_count"], 1)
+                self.assertEqual(aggregate["rubric_hashes"], [grade["rubric_hash"]])
+                self.assertEqual(aggregate["evidence_refs"], ["tool_success"])
+                self.assertEqual(aggregate["children"], [{
+                    "child_id": child_id,
+                    "task_id": bundle.engineer_envelope.task_id,
+                    "grade_status": "accepted",
+                    "rubric_hash": grade["rubric_hash"],
+                    "envelope_hash": grade["envelope_hash"],
+                    "evidence_refs": ["tool_success"],
+                }])
                 event = next(item for item in reversed(session.hub.snapshot())
                              if item["kind"] == "engineer_batch_reconciled")
                 self.assertEqual(event["children"][0]["grade"], grade)
@@ -6694,8 +6712,27 @@ class GoalWebContractTests(unittest.TestCase):
                              if item["child_id"] == child_id)
                 self.assertEqual(child["status"], "completed")
                 self.assertNotIn("grade", child)
+                self.assertIsNone(result["engineer_batches"][0]["aggregate_grade"])
+                self.assertEqual(
+                    session.store.get_engineer_batch(started["batch_id"])["status"],
+                    "completed",
+                )
             finally:
                 session.close()
+
+    def test_reconcile_rejected_grade_keeps_batch_completed_without_aggregate(self):
+        def reject_grade(grade):
+            grade["item_scores"] = [{
+                "rubric_id": "exists", "score": 0, "evidence_refs": [],
+            }]
+            grade["evidence_refs"] = []
+            grade["status"] = "rejected"
+            return grade
+
+        result, stored, _serialized = self._reconcile_grade_snapshot(reject_grade)
+        self.assertTrue(result["ok"])
+        self.assertEqual(stored["status"], "completed")
+        self.assertIsNone(stored["aggregate_grade"])
 
     def test_reconcile_rejects_single_child_grade_with_wrong_binding(self):
         with TemporaryDirectory() as tmp:
