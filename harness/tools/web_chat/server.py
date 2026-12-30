@@ -4455,7 +4455,12 @@ class ChatSession:
         if not isinstance(current, dict) or not current.get("goal_id"):
             return None
         if str(current.get("status") or "") == "completed":
-            return None
+            result = self._goal_result(
+                True, resumed=False, reconciled=True,
+                recovery={"kind": "already_completed", "status": "completed"},
+            )
+            self._publish_goal_recovery_result(result)
+            return result
         envelope = getattr(bundle, "engineer_envelope", None)
         task_id = str(current.get("task_id") or "").strip()
         if not task_id and envelope is not None:
@@ -4807,6 +4812,9 @@ class ChatSession:
                 error_code="engineer_batch_recovery_required",
                 recovery_blocked="engineer_batch_recovery_required",
             )
+        completed_snapshot = self._recover_completed_goal_snapshot(owner)
+        if completed_snapshot is not None:
+            return completed_snapshot
         has_completed_receipt = any(
             isinstance(batch, Mapping)
             and batch.get("status") == "completed"
@@ -4836,9 +4844,6 @@ class ChatSession:
                 error_code="engineer_batch_verifier_failed",
                 recovery_blocked="engineer_batch_verifier_failed",
             )
-        completed_snapshot = self._recover_completed_goal_snapshot(owner)
-        if completed_snapshot is not None:
-            return completed_snapshot
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")

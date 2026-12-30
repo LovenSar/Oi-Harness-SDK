@@ -4733,3 +4733,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 复测条件：真实SVIP normal run 58中两个工程师子任务均为`completed`且Receipt完整。强杀后注入同一合同、Session标识和父Verifier，再调用`recover`。
 - 结果：父Goal恢复为`completed/verified`，保留证据`tool_output_sha256:a.txt`，未重新启动模型。
 - 适用边界：该样本证明当前合同和父Verifier可完成一次真实接管，不代表供应商内部缓存跨进程迁移，也不覆盖缺少合同或Verifier的恢复。
+
+### 2026-12-30　Goal恢复幂等性
+
+- 原始问题：首次Receipt接管已将Goal和task条件提交为completed，第二次recover仍可能重新进入工程师批次路径并尝试启动模型。
+- 设计决策：复用`_recover_completed_goal_snapshot`，当当前投影已是completed时直接返回成功恢复结果，不增加代次、不调用模型。
+- 消融证据：同一Session连续两次recover的回归通过，第二次保持`completed`和原代次，模型调用为0。
+- 适用边界：仅适用于当前Goal投影已完成的幂等恢复，不替代未完成状态的Receipt验证。

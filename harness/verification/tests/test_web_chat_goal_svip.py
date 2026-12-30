@@ -6443,6 +6443,18 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(model.calls, 0)
                 recover.assert_not_called()
                 start.assert_not_called()
+                with patch.object(session, "recover_session",
+                                  side_effect=AssertionError("second recover must not start model")) as recover2, \
+                     patch.object(session, "_start_durable_goal",
+                                  side_effect=AssertionError("second recover must not start Goal")) as start2:
+                    second = session.goal_action({
+                        "action": "recover", "owner": "receipt-verifier-test-2",
+                    })
+                self.assertTrue(second["ok"])
+                self.assertEqual(second["goal"]["status"], "completed")
+                self.assertEqual(second["goal"]["generation"], 1)
+                recover2.assert_not_called()
+                start2.assert_not_called()
             finally:
                 session.close()
 
