@@ -3389,3 +3389,5 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实证据**　子进程使用真实SVIP启动并被强杀。恢复入口返回`ok=true`，Goal代次推进到2但保持`needs_reconciliation`。随后提交带绑定证据的`continue_after_reconciliation`，返回`ready_for_recovery=true`并将任务重新置为`queued`。显式`recover`后代次推进到3，真实SVIP再次请求并成功调用`read_file`，最终Goal为`completed`，任务为`completed`，BinaryGrade为`accepted`。
 - **设计决策**　保留两步门控。恢复发现与人工确认分离，确认动作只恢复已绑定任务和证据，不直接替代模型执行；新代次必须再经过显式`recover`。
 - **适用边界**　本次验证覆盖单Goal、单工程师、单只读工具和一次强杀后的真实继续，不代表并行批次强杀、工具副作用未知、跨进程多代次并发恢复或Provider缓存迁移已经完成。
+
+- **五次稳定性复测**　使用同一真实SVIP强杀夹具重复5次，摘要目录为`_temp/real-svip-goal-force-kill-20261230-121640`、`_temp/real-svip-goal-force-kill-20261230-121745`、`_temp/real-svip-goal-force-kill-20261230-121802`、`_temp/real-svip-goal-force-kill-20261230-121820`和`_temp/real-svip-goal-force-kill-20261230-121831`。5/5次先保持`needs_reconciliation`，5/5次人工确认返回`ready_for_recovery=true`，5/5次显式`recover`后新代次均完成，最终Goal与任务均为`completed`。这证明当前单Goal、单工程师、单只读工具的强杀恢复闭环具有重复稳定性。
