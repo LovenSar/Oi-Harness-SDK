@@ -3641,6 +3641,91 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_plan_persists_advisor_budget_and_reloads_it(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            adapter = _AdvisorFakeModel()
+            session = ChatSession(
+                workspace, adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            request = {
+                "action": "plan", "goal_id": "goal-plan",
+                "parent_intent_hash": "a" * 64, "generation": 1,
+                "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                "authorized_tools": ["read_file"],
+                "authorized_paths": ["workspace/a.txt"],
+                "prohibitions": ["不得读取其他路径"],
+                "report_schema": "oi.engineer.report.v1",
+                "max_output_tokens": 512,
+                "advisor_budget": {"max_tokens": 5000, "max_attempts": 2},
+            }
+            try:
+                result = session.goal_action(request)
+                self.assertTrue(result["ok"])
+                expected = result["plan"]["advisor_budget"]
+                persisted = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(
+                        encoding="utf-8"))
+                self.assertEqual(
+                    persisted["proposal"]["advisor_budget"], expected)
+                self.assertNotIn("secret_response", persisted["proposal"])
+            finally:
+                session.close()
+            reopened = ChatSession(
+                workspace, adapter=_AdvisorFakeModel(), executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                self.assertEqual(
+                    reopened._goal_proposal["advisor_budget"], expected)
+                self.assertEqual(
+                    reopened._proposal_metadata(reopened._goal_proposal)[
+                        "advisor_budget"], expected)
+            finally:
+                reopened.close()
+
+    def test_goal_plan_loads_legacy_proposal_without_advisor_budget(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            adapter = _AdvisorFakeModel()
+            session = ChatSession(
+                workspace, adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                })
+                self.assertTrue(result["ok"])
+                goal_path = workspace / "journal" / "goal.json"
+                payload = json.loads(goal_path.read_text(encoding="utf-8"))
+                payload["proposal"].pop("advisor_budget", None)
+                goal_path.write_text(
+                    json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            finally:
+                session.close()
+            reopened = ChatSession(
+                workspace, adapter=_AdvisorFakeModel(), executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                self.assertIsNotNone(reopened._goal_proposal)
+                self.assertNotIn("advisor_budget", reopened._goal_proposal)
+            finally:
+                reopened.close()
+
     def test_goal_plan_retry_keeps_initial_and_retry_within_total_budget(self):
         with TemporaryDirectory() as tmp:
             adapter = _RetryAdvisorFakeModel("incomplete")

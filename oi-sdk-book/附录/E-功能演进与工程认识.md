@@ -3619,3 +3619,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实SVIP证据**　本轮真实SVIP Goal使用的是`sparse_projection`或`replay_prefix`交接，未观察到真实Provider cache handle。因此真实Provider缓存复用当前应标记为“未实现/未核定”，不能计入已验证能力。
 - **设计决策**　保留`provider_cache`作为显式能力接口和fake门控测试，但把持久化恢复的安全降级固定为`replay_prefix`。只有取得真实Provider句柄生命周期、恢复和用量证据后，才允许把该项升级为真实可评分能力。
 - **适用边界**　当前结论只覆盖OI内部接管契约和SVIP实际观测，不推断供应商内部缓存机制，也不宣称Token成本因缓存而降低。
+
+### 2026-12-30　顾问预算摘要随Goal提案持久化
+
+定位　`harness/tools/web_chat/server.py` 的Goal proposal加载、写入和元数据投影，以及 `test_web_chat_goal_svip.py` 的重启回归。
+
+- **原始问题**　`advisor_budget` 之前只存在计划响应和SSE安全摘要中，进程重启后无法从`goal.json`复原本次顾问预算审计信息。
+- **最小方案**　仅在proposal中保存`max_tokens`、`max_attempts`、`attempts_used`、`tokens_used`和`enforced`五个安全字段。加载时严格校验类型和字段集合，旧proposal缺少该可选字段仍按原契约读取。
+- **消融证据**　新增回归先写入显式预算提案，再从`goal.json`重建会话并核对摘要一致。另以删除`advisor_budget`字段的旧格式提案重载，确认兼容。原始模型响应和敏感字段不会进入持久化结构。
+- **设计决策**　预算摘要属于Goal提案的可审计控制面，和工程师Envelope一起持久化，但不改变批准、重试或执行语义。
+- **适用边界**　持久化的是OI账本摘要，不是Provider账单或内部缓存状态。字段只记录本次计划阶段已知的请求预算，不代表后续工程师执行预算。

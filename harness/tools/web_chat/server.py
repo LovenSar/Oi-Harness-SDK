@@ -976,9 +976,10 @@ class ChatSession:
             "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
             "status", "bundles",
         }
-        allowed = required | {"bundle_set_hash"}
+        allowed = required | {"bundle_set_hash", "advisor_budget"}
         proposal_keys = set(proposal)
-        if ((proposal_keys != required and proposal_keys != allowed)
+        if (not required.issubset(proposal_keys)
+                or not proposal_keys.issubset(allowed)
                 or proposal.get("session_id") != self.session_id):
             return None
         if proposal.get("status") not in {"pending", "approved"}:
@@ -990,6 +991,19 @@ class ChatSession:
         if (type(proposal.get("generation")) is not int
                 or proposal["generation"] < 0):
             return None
+        if "advisor_budget" in proposal:
+            budget = proposal["advisor_budget"]
+            if not isinstance(budget, Mapping):
+                return None
+            if set(budget) != {
+                    "max_tokens", "max_attempts", "attempts_used",
+                    "tokens_used", "enforced"}:
+                return None
+            if (any(type(budget.get(key)) is not int or budget[key] < 0
+                    for key in ("max_tokens", "max_attempts", "attempts_used",
+                                "tokens_used"))
+                    or type(budget.get("enforced")) is not bool):
+                return None
         try:
             bundle_set = self._proposal_bundle_set(proposal)
         except (TypeError, ValueError, KeyError):
@@ -1027,13 +1041,16 @@ class ChatSession:
 
     @staticmethod
     def _proposal_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
-        return {
+        metadata = {
             key: record.get(key, "") for key in (
                 "proposal_id", "session_id", "goal_id", "generation", "task_id",
                 "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
                 "status", "bundle_set_hash",
             )
         }
+        if "advisor_budget" in record:
+            metadata["advisor_budget"] = dict(record["advisor_budget"])
+        return metadata
 
     def _safe_goal_grade(self, value: Any) -> dict[str, Any] | None:
         if value is None:
@@ -2214,6 +2231,13 @@ class ChatSession:
                 "bundles": [bundle.to_dict() for bundle in planned_bundles],
                 "bundle_set_hash": bundle_set.bundle_set_hash,
             }
+            if advisor_budget is not None and request_budget is not None:
+                self._goal_proposal["advisor_budget"] = {
+                    **advisor_budget,
+                    "attempts_used": request_budget.attempts_used,
+                    "tokens_used": request_budget.tokens_used,
+                    "enforced": True,
+                }
             with self.lock:
                 persisted = self._persist_goal_locked()
             stored = self._load_goal_proposal() if persisted else None
