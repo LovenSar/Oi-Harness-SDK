@@ -3928,3 +3928,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　先完成一次Goal并写入同revision SQLite快照，再篡改`goal.json`状态为`paused`。新增夹具恢复为`completed`，工程师运行时构造次数为0，投影被修复；原有损坏JSON恢复测试同步通过。
 - **设计决策**　这解决的是逻辑恢复一致性，不宣称Goal JSON与SQLite具备物理跨文件事务。跨文件系统、断电瞬间和外部副作用仍由现有pending intent与对账门处理。
 - **适用边界**　本轮只覆盖同机SQLite与JSON投影的同revision分叉，不覆盖Provider缓存、真实SVIP网络中断或多机文件系统语义。
+
+### 2026-12-30　真实SVIP强杀后的工具副作用对账
+
+定位　`_temp/real_svip_tool_kill_reconcile_v4.py`及运行目录`_temp/real-svip-goal-force-kill-20261230-163209/summary.json`。
+
+- **原始问题**　工程师子进程在只读工具`read_file`执行中被强杀时，OI不能猜测工具是否已经产生副作用，也不能把未知结果直接算作完成。
+- **最小方案**　复用现有Journal、工具操作账本、`needs_reconciliation`恢复门和`continue_after_reconciliation`人工确认入口，不增加自动重放或模型改写。
+- **真实证据**　DeepSeek真实SVIP请求启动后，工具执行中强杀子进程。恢复发现1条`state=unknown`的`read_file`操作，Goal保持`needs_reconciliation`，没有重复模型运行。人工回执可将操作标记为`completed`，但Goal随后仍要求显式继续恢复，未把该样本计为自动完成。
+- **设计决策**　未知外部副作用必须先对账再继续。自动恢复只负责保持安全闭锁，人工确认和后续Goal恢复分开记录。
+- **适用边界**　本次是一次真实SVIP强杀探针，证明安全拒绝猜测和操作账本可见性，不证明工具副作用的外部可逆性、自动继续成功率或长程稳定性。夹具在人工对账后仍需新的干净工作区才能做完整五次恢复统计。
