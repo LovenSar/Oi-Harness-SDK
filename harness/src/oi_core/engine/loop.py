@@ -868,6 +868,13 @@ class RunLoopMixin:
                                            input_id=self.start_input_id,
                                            task_id=self.task_id)
                 journal_started = True
+                # This snapshot is written only after the run and its initial
+                # messages are durable, and before any model request starts.
+                # It records zero usage at a known boundary.  If a request is
+                # later in flight, the invocation ledger remains the authority
+                # for recovery and prevents this snapshot being treated as a
+                # completed request.
+                self._save_checkpoint("run_started", 0)
             except Exception as exc:
                 totals.error = f"runtime journal failed: {type(exc).__name__}: {exc}"[:1000]
                 self._close_lifecycle(RunStatus.PERSISTENCE_ERROR)

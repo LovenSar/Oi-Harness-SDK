@@ -4752,3 +4752,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - A queued task with `budget_snapshot_missing` now returns `budget_confirmation_required` before model recovery.
 - Existing budget confirmation remains the only path that can re-arm a fresh generation.
 - This is fail-closed evidence. It does not claim the original budget snapshot was persisted by the force-kill fixture.
+
+### 2026-12-31　首次运行预算快照
+
+- 原始问题：Goal首次启动时，任务账本虽已保存预算，但模型首请求前尚无checkpoint。进程在首请求边界被中断时，恢复无法区分“尚未消耗”与“预算快照缺失”。
+- 设计决策：复用现有Runtime checkpoint接口，在`begin_run`成功、首个模型请求前写入`run_started`快照。快照只记录该已知边界的零用量和有限上限，不新增账本。
+- 消融证据：`harness/verification/tests/atoms/test_checkpoint_a_group.py`验证首次快照包含`max_attempts/max_tokens`及零用量，checkpoint失败仍只产生独立`checkpoint_failed`事件且不阻断run；`test_goal_durable.py`与该测试共`140 passed`。
+- 适用边界：模型请求已在途时，未决调用账仍是恢复权威，不能把启动快照当作请求完成后的用量。真实SVIP强杀回放需另行确认首请求前快照已落盘。
+
+- 真实SVIP复测：`_temp/real-svip-goal-force-kill-20261231-004301/summary.json`记录强杀前已写入`run_started`预算快照，恢复先进入`pending_task_start_requires_reconciliation`，显式对账后再次恢复为`completed`。
+- 结论：启动快照解决了预算快照缺失这一断点，但跨进程恢复仍要求人工确认未决启动意图，未自动绕过对账门禁。

@@ -66,7 +66,8 @@ def _tool_response(call_id: str = "c1", name: str = "probe") -> ModelResponse:
     )
 
 
-def _build(model, *, journal=None, policy=None, max_turns: int = 5):
+def _build(model, *, journal=None, policy=None, max_turns: int = 5,
+           max_request_attempts=None, max_model_tokens=None):
     from oi_core.engine.runtime import AgentRuntime
     return AgentRuntime(
         model=model,
@@ -76,6 +77,8 @@ def _build(model, *, journal=None, policy=None, max_turns: int = 5):
         policy=policy or _Policy(PolicyAction.ALLOW),
         tool_specs={"probe": _PROBE},
         max_turns=max_turns,
+        max_request_attempts=max_request_attempts,
+        max_model_tokens=max_model_tokens,
     )
 
 
@@ -433,7 +436,7 @@ def test_checkpoint_repeat_save_is_idempotent(path):
 
 
 def test_checkpoint_triggers_tool_batch_and_finish():
-    """触发点③④：工具批完成后与 run 结束前各落一次；短轮次不触发十轮与审批分支。"""
+    """启动边界、工具批完成和 run 结束均落盘；短轮次不触发十轮与审批分支。"""
     journal = RecordingJournal()
     model = FakeModel([_tool_response("c1"), assistant("done")])
     result = _build(model, journal=journal, max_turns=5).run()
@@ -442,6 +445,15 @@ def test_checkpoint_triggers_tool_batch_and_finish():
     by_trigger = {}
     for save in journal.saves:
         by_trigger.setdefault(save["state"]["trigger"], []).append(save)
+    started = by_trigger.get("run_started", [])
+    assert len(started) == 1
+    assert started[0]["state"]["turn"] == 0
+    assert started[0]["state"]["budget"] == {
+        "request_attempts": 0,
+        "tokens_used": 0,
+        "max_attempts": None,
+        "max_tokens": None,
+    }
     assert len(by_trigger.get("tool_batch", [])) == 1
     assert len(by_trigger.get("before_finish", [])) == 1
     assert "turn_interval" not in by_trigger
@@ -461,6 +473,24 @@ def test_checkpoint_triggers_before_approval():
                        and save["state"]["pending_approvals"] == ["c1"]]
     assert len(approval_saves) == 1
     assert any(save["state"]["trigger"] == "before_finish" for save in journal.saves)
+
+
+def test_run_started_checkpoint_captures_zero_finite_budget():
+    """首次请求前的快照记录有限预算和零用量，恢复无需猜测上限。"""
+    journal = RecordingJournal()
+    model = FakeModel([assistant("done")])
+    result = _build(model, journal=journal, max_request_attempts=2,
+                    max_model_tokens=100).run()
+
+    assert result.status is RunStatus.COMPLETED
+    started = next(save for save in journal.saves
+                   if save["state"]["trigger"] == "run_started")
+    assert started["state"]["budget"] == {
+        "request_attempts": 0,
+        "tokens_used": 0,
+        "max_attempts": 2,
+        "max_tokens": 100,
+    }
 
 
 def test_checkpoint_triggers_every_ten_turns():
@@ -485,5 +515,8 @@ def test_checkpoint_save_failure_does_not_interrupt_run():
 
     assert result.status is RunStatus.COMPLETED
     failed = [event for event in journal.events if event.kind == "checkpoint_failed"]
-    assert len(failed) == 1
-    assert "checkpoint" in failed[0].payload["error"].lower()
+    assert len(failed) == 2
+    assert {event.payload["trigger"] for event in failed} == {
+        "run_started", "before_finish",
+    }
+    assert all("checkpoint" in event.payload["error"].lower() for event in failed)
