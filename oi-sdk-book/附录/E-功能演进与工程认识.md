@@ -3530,3 +3530,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增替身首轮返回空Schema、第二轮返回合法计划的回归，确认512初始预算下第二次使用1024且总和不超过2048。原有拒答/过滤不重试回归保持通过，完整Goal/SVIP测试`142 passed`、63个子测试通过，`arch_guard.py` 7/7通过，差异检查通过。
 - **设计决策**　只修复可由同一任务、同一模型和同一Prompt profile再次生成的结构化输出格式问题，不把明确拒答、Provider过滤或宿主配置错误包装成可重试失败，也不通过改写任务目的绕过安全路由。
 - **适用边界**　本修复只覆盖Web规划入口的一次结构化解析重试，不是顾问多代次完整输入/输出Token账本，也不保证真实Provider的计划格式一定稳定。真实Fable波动仍需在新夹具下复测。
+
+### 2026-12-30　顾问结构化计划失败的安全重试真实验证
+
+定位　提交`c1c7b4d`、`harness/tools/web_chat/server.py`的Goal plan重试分支、`harness/verification/tests/test_web_chat_goal_svip.py`以及真实批次`_temp/real-svip-fable-goal-20261230-133006/summary.json`。
+
+- **原始问题**　真实SVIP顾问规划中，输出可能不是完整的结构化计划。旧逻辑只对`INCOMPLETE_REASONING`重试，结构化解析失败直接停机；如果把所有失败都重试，又会误触发明确拒答或Provider过滤的绕过路径。
+- **最小方案**　只对`ADVISOR_PLAN_INVALID`且原因严格等于`advisor plan failed validation`重试一次，复用原有一次重试和`2048 - 初始上限`预算，不重试`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、宿主契约错误或传输错误。
+- **离线证据**　新增结构化计划首轮失败、二轮成功回归。定向测试3项通过，完整Goal/SVIP测试`142 passed`、63个子测试通过，`arch_guard.py`通过7/7。
+- **真实证据**　固定DeepSeek顾问、Fable工程师档案、同一授权读取任务和顾问`max_output_tokens=1024`连续运行5次。4/5次触发了第二次`1024`Token请求，1次计划被接受，4次最终仍分类为`INCOMPLETE_REASONING`或二次结构校验失败。该批次证明重试边界真实生效，但没有证明完成率提升，不能把1/5成功写成收益。
+- **适用边界**　本修复只处理可重试的结构化计划格式失败，不改变拒答和过滤的安全停机。顾问多代次输入/输出累计账本仍未实现，真实Provider波动仍需单独测量。
